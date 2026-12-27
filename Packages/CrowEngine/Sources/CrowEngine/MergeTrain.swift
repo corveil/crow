@@ -112,8 +112,13 @@ public final class MergeTrain {
         /// The workflows that hold the `CI Gate` job, as last seen.
         var gatedWorkflows: [String] = []
         var conventionAt: Date?
-        /// Cars that merged lately, by when.
-        var merges: [Int: Date] = [:]
+        struct Merge: Codable, Equatable {
+            var at: Date
+            var base: String
+        }
+
+        /// Cars that merged lately.
+        var merges: [Int: Merge] = [:]
         /// The cars that have `ci:full` on the train's account: it counted on
         /// a suite, or updated a labeled branch. While the label stays on,
         /// each new head runs a suite the train would have paid for.
@@ -498,8 +503,9 @@ public final class MergeTrain {
         _ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, need: MergeTrainNeed, gated: Bool, now: Date
     ) async {
         // One that had passed before the car got its turn counts too: in
-        // charge, the train would have paid for it.
-        if gated, need.state == .testing || need.step == .merge { countSuite(repo, &m, pr: pr, now: now) }
+        // charge, the train would have paid for it. A car that only keeps its
+        // state while GitHub can't say isn't moving, and plans nothing.
+        if gated, need.progress == .moving, need.state == .testing || need.step == .merge { countSuite(repo, &m, pr: pr, now: now) }
         guard let step = need.step, !hasFailed(pr, m, now: now) else { return }
         await act(step, repo, &m, pr: pr, why: need.reasons.joined(separator: "; "), now: now)
     }
@@ -508,11 +514,11 @@ public final class MergeTrain {
     private func countSuite(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
         m.labelIsOurs.insert(pr.number)
         guard m.logged.insert("suite:\(pr.number):\(pr.head)").inserted else { return }
-        // A car that merged out of turn since the last suite put this one
-        // behind. The train would not have merged it then.
+        // A car that merged out of turn into the same base since the last
+        // suite put this one behind. The train would not have merged it then.
         var ahead: [Int] = []
         if let turn = m.turn, turn.pr == pr.number, let tested = turn.testedAt {
-            ahead = m.merges.filter { $0.value >= tested && $0.key != pr.number }.keys.sorted()
+            ahead = m.merges.filter { $0.value.at >= tested && $0.value.base == pr.base && $0.key != pr.number }.keys.sorted()
         }
         if m.turn?.pr == pr.number { m.turn?.testedAt = now }
         log.append(.init(
@@ -640,11 +646,11 @@ public final class MergeTrain {
         case "MERGED":
             let at = pr.mergedAt ?? now
             record(repo, pr, .happened, .merged, at, nil)
-            m.merges[number] = at
+            m.merges[number] = .init(at: at, base: pr.base)
         case "CLOSED": record(repo, pr, .happened, .closed, now, nil)
         default: record(repo, pr, .happened, .left, now, "no longer a Ship PR of a live session")
         }
-        m.merges = m.merges.filter { now.timeIntervalSince($0.value) < 86_400 }
+        m.merges = m.merges.filter { now.timeIntervalSince($0.value.at) < 86_400 }
         m.seen[number] = nil
         m.passedOver = [:]
         m.labelIsOurs.remove(number)

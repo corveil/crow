@@ -31,7 +31,7 @@ Where the base branch requires up-to-date branches, one PR has the **turn**, and
 | `needs_you` | `conflict`, `red_checks` or `stale_approval`. Its agent fixes the first two; the third needs another review |
 
 - A PR that needs a new commit gives up its turn at once. One that waits on something else keeps it for 10 minutes, or for 30 once its suite has passed on an up-to-date commit. Either happens only when another PR could go.
-- When GitHub says `UNKNOWN`, the PR keeps its state and nothing is planned.
+- When GitHub says `UNKNOWN`, the PR keeps its state and nothing is planned. A suite that is already running because of the train still counts.
 - When a PR merges outside the train while another is being tested, the tested one is behind and is updated at once. Its label stays on.
 - Before it starts a suite, the train waits up to 45 minutes for a suite running on a PR that isn't its own, such as another person's.
 - In a repo without the CI Gate convention no `ci:full` is planned, and `testing` means the PR's ordinary checks are running.
@@ -61,7 +61,7 @@ Per repo it gives the full suites per merged PR, planned and happened, and per P
 
 - `planned.merges_refused` counts merges the gate stopped on the read right before. No planned merge is ever one the gate refused at that moment.
 - A suite that passed before the PR got its turn counts as planned once the train plans the merge, because the train would have had to run it. So does each one that runs on a new commit while `ci:full` is on because of the train, even if the PR is waiting for another review. A run that skipped its jobs isn't a suite, and each run and each planned commit counts once, also when a PR leaves the train and comes back.
-- `forced_suites` are suites the plan needed only because another PR merged out of turn. They aren't in `planned.suites_per_pr`.
+- `forced_suites` are suites the plan needed only because another PR merged into the same base out of turn. They aren't in `planned.suites_per_pr`.
 - What happened is read once a minute, so a suite that started and was replaced within one is missed. [`crow get-merge-numbers`](merge-numbers.md) has the exact counts.
 
 ## Files

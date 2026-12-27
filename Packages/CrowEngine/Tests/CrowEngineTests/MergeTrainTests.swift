@@ -17,6 +17,8 @@ struct MergeTrainTests {
         var prs: [Int: CIQueuePR] = [:]
         var behind: [Int: Int?] = [:]
         var strict: Bool? = true
+        /// Bases that need no up-to-date branches, whatever `strict` says.
+        var looseBases: Set<String> = []
         var now = Date(timeIntervalSince1970: 1_800_000_000)
         var reads = 0
         var writes: [String] = []
@@ -37,7 +39,7 @@ struct MergeTrainTests {
                 behindBy: { _, _, sha in
                     self.prs.values.first { $0.head == sha }.flatMap { self.behind[$0.number] ?? 0 }
                 },
-                requiresUpToDate: { _, _ in self.strict },
+                requiresUpToDate: { _, base in self.looseBases.contains(base) ? false : self.strict },
                 now: { self.now })
         }
 
@@ -411,6 +413,53 @@ struct MergeTrainTests {
         // The suite the merge cost is not the train's own.
         let suites = train.log.rows.filter { $0.pr == 1 && $0.kind == .suite }
         #expect(suites.map { $0.forced ?? false } == [false, true])
+    }
+
+    /// A PR stacked on this one, or one into a release branch, can't put it
+    /// behind: a suite after that merge is the plan's own.
+    @Test func aMergeIntoAnotherBaseForcesNoSuite() async {
+        for (base, loose) in [("b1", true), ("release", false)] {
+            let test = MergeTrainTests()
+            let gh = test.gh
+            test.add(1)
+            test.add(2)
+            gh.prs[2]?.base = base
+            if loose { gh.looseBases = [base] }
+            let train = test.train(acting: false)
+            await test.tick(train)
+            gh.label(1, .running)
+            await test.tick(train)
+            gh.merge(2)
+            gh.behind = [:]
+            gh.push(1)
+            await test.tick(train)
+            await test.tick(train)
+            let suites = train.log.rows.filter { $0.pr == 1 && $0.kind == .suite }
+            #expect(suites.map { $0.forced ?? false } == [false, false], "\(base)")
+            #expect(train.log.rows.contains { $0.pr == 2 && $0.kind == .merged })
+        }
+    }
+
+    /// A state that is only kept while GitHub can't say plans no suite for a
+    /// head that came meanwhile.
+    @Test func aNewHeadGitHubCannotJudgeYetPlansNoSuite() async {
+        for compareFails in [true, false] {
+            let test = MergeTrainTests()
+            let gh = test.gh
+            test.add(1)
+            let train = test.train(acting: false)
+            await test.tick(train)
+            #expect(test.planned(train, 1).count { $0 == .suite } == 1)
+            gh.push(1)
+            if compareFails { gh.behind = [1: Int?.none] } else { gh.prs[1]?.mergeable = "UNKNOWN" }
+            await test.tick(train)
+            #expect(test.state(train, 1) == .testing)
+            #expect(test.planned(train, 1).count { $0 == .suite } == 1, "compare fails: \(compareFails)")
+            gh.behind = [:]
+            gh.prs[1]?.mergeable = "MERGEABLE"
+            await test.tick(train)
+            #expect(test.planned(train, 1).count { $0 == .suite } == 2)
+        }
     }
 
     @Test func unknownTakesNoStepAndKeepsTheState() async {
