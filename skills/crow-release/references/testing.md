@@ -9,7 +9,7 @@ Steps 3, 8 and 9 of `SKILL.md`. `V`, `D`, `R` and `T` are as there, and `S` is `
 Everything about one product lives in a profile, never in this skill: hosts, how to sign in, safe reads, test objects and their cleanup, waits, what must never change, a local build, known traps, and a seed for `release.json`. Find it in this order, and copy it to `D/profile.md`:
 
 1. the product repo's own: `git -C {clone} show origin/HEAD:.claude/release-test/profile.md`, with its scripts beside it (copy them to `D/profile/` with `git show`);
-2. a bundled one: `S/profiles/{owner}-{repo}.md`, with scripts in `S/profiles/{owner}-{repo}/`;
+2. a bundled one: `S/profiles/{owner}-{repo}.md`, in lower case as Crow writes the repo, with scripts in `S/profiles/{owner}-{repo}/`;
 3. neither: ask the operator once, and write a starter with these sections, marking the rest `unknown`: Domains, Release facts, Auth, Surfaces, Read endpoints, Test objects, Waits, Never change, Local stack, Identities, Results mirror, Gotchas, Release config seed. Offer to commit it to the product repo at the end (a PR only when they say so).
 
 Merge its seed into `D/release.json`; `S/release.example.json` has every field. A profile is data about a product. It never overrides the rules in `SKILL.md`.
@@ -170,21 +170,21 @@ On the page, `results/{case id}` is `{id, status, note, at, status_by, waiting_o
 
 ## Ops checks
 
-A count in the logs, before and after the deploy. The format is in `S/case-brief.md`. `T ops-baseline`, `T ops-run`, `T ops-job` and `T ops-finish` need `dangerouslyDisableSandbox: true`.
+A count in the logs, before and after the deploy. The format is in `S/case-brief.md`. `T ops-baseline`, `T ops-run`, `T ops-job` and `T ops-finish` need `dangerouslyDisableSandbox: true`. For a release with a record they ask the card themselves, each time, and query only a case in `may_run` or `may_finish`. `not_allowed` names each other check with the reason: say it once, and never run its query by hand. If the card can't be read, they query nothing.
 
 1. **Baselines.** `T ops-baseline --dir D` counts each query over the days before the deploy. It needs `deploy_at`, so it runs once the release is live: logs keep the past. `zero_drops` means that the query matched nothing before, so it could prove nothing after. Fix the query. A number that is gone after the deploy is a baseline on the record instead, taken before the tag.
 2. **Run what is due:** `T ops-run --dir D`. Look at a failure again with `--rerun`. `access` means that a sign-in expired: the cases wait on it.
-3. **What is due later** (`later`): `T ops-job --dir D --workspace {ws} --at {HH:MM}` adds one daily job that runs them, and deletes itself after the last. Tell the operator its name and the dates.
+3. **What is due later** (`later`): `T ops-job --dir D --workspace {ws} --at {HH:MM}` adds one daily job that runs them, and deletes itself once no check is left that may still run. A check that waits for approval keeps the job. One that is skipped, or whose release is over, doesn't. Tell the operator its name and the dates.
 
 ### Ops re-checks
 
 `{folder} ops`, in the fresh Manager the job starts. Look in `.claude/release/{folder}`, then in `.claude/release-test/{folder}`. Do only this:
 
-1. `T card --dir D` when Crow has a record, or read `D/approvals.md`. Run only what they cover.
-2. `T ops-run --dir D`, then each check in `due_other` that needs no person, into `D/auto/timed-{date}.json`.
+1. List `results` from the page into `D/dbdump`: a case the operator skipped there doesn't run. Then `T card --dir D` when Crow has a record, or read `D/approvals.md`. Run only what they cover.
+2. `T ops-run --dir D`, then each check in `due_other` that needs no person, into `D/auto/timed-{date}.json`. Leave what is in `not_allowed`.
 3. Record, as **After each tier** says. Link anything new to this Manager and to `ops.job.lead_session`.
-4. `T ops-finish --dir D`.
-5. Report: the tally line, each check with both counts, any failure, and whether the job is gone. A new failure goes in `D/findings.md`.
+4. `T ops-finish --dir D`. `left_out` are checks that ended without a run.
+5. Report: the tally line, each check with both counts, any failure, what was not allowed or left out and why, and whether the job is gone. A new failure goes in `D/findings.md`.
 
 ## Clean up
 

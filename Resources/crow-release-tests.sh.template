@@ -65,7 +65,10 @@
 #                       window (the N days before release.json deploy_at) and
 #                       record the counts in RUN/ops/baseline.json. Exits 1
 #                       when a sign-in expired, a query failed, or a "drops"
-#                       check matched nothing before the deploy
+#                       check matched nothing before the deploy. It and ops-run
+#                       ask the card first, and query only cases it lets run
+#                       (may_run, may_finish). not_allowed names the others, and
+#                       why. A release Crow has no record of has no card
 #   due         --dir RUN [--now T]
 #                       every check with a `when`: due now, later (with its
 #                       date), or done (an ops check already run)
@@ -76,9 +79,11 @@
 #                       expired sign-in is waiting_on access, never a fail
 #   ops-job     --dir RUN --workspace W --at HH:MM
 #                       register the daily "{slug} ops re-checks" job (crow job
-#                       add --new-manager) when a check is due after today
+#                       add --new-manager) when a check that may still run is
+#                       due after today
 #   ops-finish  --dir RUN [--now T]
-#                       once no check is left to run, delete that job
+#                       once no check is left that may still run, delete that
+#                       job. left_out names those that ended without a run
 #
 # RUN is {devRoot}/.claude/release/{name}-{version}. A folder from before the two
 # release skills were one, {devRoot}/.claude/release-test/{slug}, works too: the
@@ -88,8 +93,8 @@
 # cases fail validation or something the operator or the agent must act on
 # stopped it, 2 on a usage or environment error. Result docs read back from the
 # page never fail tally: viewers wrote them, so they are reported, not trusted.
-# Requires jq 1.6 or newer; sources needs git and gh (GH_BIN), card, ops-job and
-# ops-finish need crow (CROW_BIN), sign-in and loopback-probe need node
+# Requires jq 1.6 or newer; sources needs git and gh (GH_BIN), card and
+# the ops- commands need crow (CROW_BIN), sign-in and loopback-probe need node
 # (NODE_BIN). --now (YYYY-MM-DDTHH:MM:SSZ, default the current UTC time) is the
 # clock `when` is judged against.
 
@@ -132,7 +137,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,94p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,99p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -1403,9 +1408,13 @@ cmd_sources() {
            "url: \(.url // "")",
            "",
            (.body // "")' "$f" | write_atomic "$RUN_DIR/prs/$pr.md" || die "sources" "could not write prs/$pr.md"
-    jq -c '{pr: .number, labels: [(.labels // [])[] | .name],
+    # An issue of this repo has no repo here. GitHub may write the name with
+    # capitals, and Crow doesn't.
+    # shellcheck disable=SC2016
+    jq -c --arg repo "$REPO" '{pr: .number, labels: [(.labels // [])[] | .name],
             issues: [(.closingIssuesReferences // [])[]
-                     | {n: .number, repo: (if (.repository | type) == "object" then "\(.repository.owner.login)/\(.repository.name)" else null end)}]}' \
+                     | {n: .number, repo: (if (.repository | type) == "object" then "\(.repository.owner.login)/\(.repository.name)" else null end)}
+                     | if ((.repo // "") | ascii_downcase) == ($repo | ascii_downcase) then .repo = null else . end]}' \
       "$f" >> "$WORK/pr-meta.jsonl"
   done
 
@@ -1553,7 +1562,7 @@ find_regressions() { # find_regressions <prev sha> <releases json>
   local cand
   # shellcheck disable=SC2016
   cand=$(jq -rs --argjson since "$(( prev_ct > 86400 ? prev_ct - 86400 : 0 ))" '
-    unique_by([.repo, .number])[]
+    unique_by([(.repo | ascii_downcase), .number])[]
     | select(.state == "closed" and .reason != "not_planned")
     | select(((.closed_at // "") | test("^[0-9]{4}-")) and ((.closed_at | fromdateiso8601) >= $since))
     | "\(.repo)\t\(.number)"' "$WORK/rg-items.jsonl")
@@ -1615,14 +1624,17 @@ find_regressions() { # find_regressions <prev sha> <releases json>
     | ($releases | map(select(.tagName == $prev)) | .[0].publishedAt | ts) as $prev_pub
     | ($prev_pub // $prev_ct) as $from
     | ($rel[0].publishedAt | ts) as $to
-    | (reduce $closers[] as $c ({}; .["\($c.repo)#\($c.number)"] = $c.closed_by)) as $cb
-    | [ $items | unique_by([.repo, .number]) | .[]
+    # A repo is the same one however its name is written: Crow uses lower case,
+    # GitHub the owner'"'"'s, and a task list whatever was typed.
+    | def ours: ((. // "") | ascii_downcase) == ($repo | ascii_downcase);
+    (reduce $closers[] as $c ({}; .["\($c.repo)#\($c.number)"] = $c.closed_by)) as $cb
+    | [ $items | unique_by([(.repo | ascii_downcase), .number]) | .[]
         | . + {ref: "\(.repo)#\(.number)"}
         | . + {closed_by: ($cb[.ref] // [])} ] as $all
     | [ $all[] | select(.state == "closed" and .reason != "not_planned")
         | . as $i
-        | ([.closed_by[] | select(.repo == $repo and (.number | IN($prs[])))] | length > 0) as $in_release
-        | ((.repo != $repo) and ((.closed_by | length) > 0)
+        | ([.closed_by[] | select((.repo | ours) and (.number | IN($prs[])))] | length > 0) as $in_release
+        | ((.repo | ours | not) and ((.closed_by | length) > 0)
            and ((.closed_at | ts) as $t | $t != null and $t > $from and ($to == null or $t <= $to))) as $cross
         | select($in_release or $cross)
         | (.body | verify_section) as $sec
@@ -1704,7 +1716,7 @@ cmd_fixes() {
           notes: ([ (if ($opt | length) > 0 then "Optional checks left out (run only if the operator asks): " + ([$opt[] | .step] | join("; ")) + "." else empty end),
                     (if ($r.verify_found | not) then "The issue has no Verify after release list: write checks from it before the tests run." else empty end) ] | join(" ")),
           fix: {issue: $r.ref, url: $r.url, epic: $r.epic, epic_tag: $r.epic_tag, closed_by: [$r.closed_by | arr | .[] | "\(.repo)#\(.number)"]} }
-        + (if $r.repo == $run_repo then {issues: [$r.number]} else {} end)
+        + (if ($r.repo | ascii_downcase) == ($run_repo // "" | ascii_downcase) then {issues: [$r.number]} else {} end)
       | if .notes == "" then del(.notes) else . end ]
   ' "$src" > "$WORK/fixes.json" 2>&1 || die "fixes" "could not build the fix cases: $(cat "$WORK/fixes.json")"
   local count
@@ -2004,11 +2016,43 @@ run_query() { # run_query <query> <start> <end> <log groups json>
   fi
 }
 
+# What the card says, right now, of each case (references/testing.md, The card).
+# An ops check reads production with nobody watching, days later, so it is asked
+# here and not left to whoever starts it. A dry run: it tells Crow nothing.
+# → $WORK/gate.json: {case: {why, ended}} for each case that may not run. ended:
+# no approval on the card lets it run any more. Empty for a release Crow has no
+# record of: what was approved is in approvals.md then, in words.
+ops_gate() { # ops_gate <step>
+  local rec="$RUN_DIR/record.json" planned out rc
+  echo '{}' > "$WORK/gate.json"
+  [[ -f "$rec" ]] || return 0
+  planned=$(jq -r 'if type != "object" then error("not an object") else .planned != false end' "$rec" 2>/dev/null) \
+    || die "$1" "record.json can't be read, so it isn't known what is approved: run release.sh facts first"
+  [[ "$planned" == "true" ]] || return 0
+  out=$(bash "${BASH_SOURCE[0]}" card --dir "$RUN_DIR" ${DATA_DIR:+--data "$DATA_DIR"} --now "$NOW" --dry-run); rc=$?
+  if [[ $rc -ne 0 ]]; then printf '%s\n' "$out"; exit "$rc"; fi
+  printf '%s\n' "$out" > "$WORK/gate-card.json"
+  # shellcheck disable=SC2016
+  jq -c --slurpfile k "$WORK/gate-card.json" '$k[0] as $k
+    | [ .cases[] | .id as $id
+        | ([$k.waits[] | select(.cases | index([$id]) != null) | .name] | .[0]) as $line
+        | (if $k.over != null then {why: "the release is \($k.over | gsub("_"; " "))", ended: true}
+           elif ($k.skipped | index([$id])) != null then {why: "it is skipped", ended: true}
+           elif $k.approvals == "off" then {why: "approvals are off here, so nothing runs against production", ended: false}
+           elif ($k.may_run + $k.may_finish | index([$id])) != null then null
+           elif $line != null then {why: "it waits for approval on the card: \($line)", ended: false}
+           elif $k.not_live != null then {why: "the release is not known to be live (\($k.not_live | gsub("_"; " ")))", ended: false}
+           else {why: "its approval is used up: tests.sh card --reopen \($id) asks for a new one", ended: true} end)
+        | select(. != null) | {key: $id, value: .} ] | from_entries' "$WORK/valid.json" > "$WORK/gate.json" \
+    || die "$1" "could not read what the card allows"
+}
+
 ops_signin() { jq -r '(.ops.signin // "") | if type == "string" and length > 0 then . else "the ops sign-in in the profile'"'"'s ops section" end' "$WORK/release.json"; }
 
 cmd_ops_baseline() {
   ops_load ops-baseline
   ops_runner ops-baseline
+  ops_gate ops-baseline
   local bl="$RUN_DIR/ops/baseline.json"
   if [[ -f "$bl" ]] && jq -e 'type == "object"' "$bl" >/dev/null 2>&1 && [[ $REFRESH -eq 0 ]]; then
     cp "$bl" "$WORK/bl.json"
@@ -2017,18 +2061,18 @@ cmd_ops_baseline() {
   fi
   # Every ops check, and whether its recorded baseline is still current.
   # shellcheck disable=SC2016
-  jq -c --arg deploy "$DEPLOY_AT" --slurpfile bl "$WORK/bl.json" "$OPS"'
+  jq -c --arg deploy "$DEPLOY_AT" --slurpfile bl "$WORK/bl.json" --slurpfile g "$WORK/gate.json" "$OPS"'
     ($deploy | fromdateiso8601) as $dep
     | ops_checks($dep)[] | . as $k
     | ({expect, query, log_groups, baseline: "\(.days)d"} | base_for($bl[0]; $k.case; $deploy)) as $b
-    | . + {current: ($b != null), from: ($dep - .days * 86400 | todate), to: $deploy}' \
+    | . + {why: ($g[0][$k.case].why // null), current: ($b != null), from: ($dep - .days * 86400 | todate), to: $deploy}' \
     "$WORK/valid.json" > "$WORK/ops.jsonl" || die "ops-baseline" "could not list the ops checks"
   : > "$WORK/took.jsonl"; : > "$WORK/fails.jsonl"
   local line key access=""
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     key=$(jq -r '.key' <<<"$line")
-    if [[ "$(jq -r '.current' <<<"$line")" == "true" ]]; then continue; fi
+    if [[ "$(jq -r '.current or .why != null' <<<"$line")" == "true" ]]; then continue; fi
     if [[ -n "$access" ]]; then
       jq -c --arg m "$access" '{key, kind: "access", message: $m}' <<<"$line" >> "$WORK/fails.jsonl"; continue
     fi
@@ -2063,6 +2107,7 @@ cmd_ops_baseline() {
     | {status: (if ($fails | length) > 0 or ($zero | length) > 0 then "error" else "ok" end),
        step: "ops-baseline", out: $out, deploy_at,
        checks: ($all | length), ran: ($took | length), kept: ([$all[] | select(.current)] | length),
+       not_allowed: [$all[] | select(.why != null and (.current | not)) | {key, how: "ops", why}],
        counts: [.checks | to_entries[] | select(.key | IN($all[].key)) | {key, count: .value.count, per_day: .value.per_day, days: .value.days}],
        zero_drops: $zero,
        access: (if ($acc | length) > 0 then {message: $acc[0].message, next: $signin, waiting: [$acc[].key]} else null end),
@@ -2122,6 +2167,7 @@ cmd_due() {
 cmd_ops_run() {
   ops_load ops-run
   ops_runner ops-run
+  ops_gate ops-run
   ops_schedule
   local bl="$RUN_DIR/ops/baseline.json" runs="$RUN_DIR/ops/runs.json"
   if [[ -f "$bl" ]] && jq -e 'type == "object"' "$bl" >/dev/null 2>&1; then cp "$bl" "$WORK/bl.json"; else echo '{}' > "$WORK/bl.json"; fi
@@ -2135,7 +2181,14 @@ cmd_ops_run() {
     | . as $k
     | ({expect, query, log_groups, baseline: "\(.days)d"} | base_for($bl[0]; $k.case; $deploy)) as $b
     | . + {base: $b, from: $deploy, to: $now, secs: ($n - $dep)}' \
-    "$WORK/valid.json" > "$WORK/run.jsonl" || die "ops-run" "could not list the due ops checks"
+    "$WORK/valid.json" > "$WORK/due-ops.jsonl" || die "ops-run" "could not list the due ops checks"
+  # Only those whose case the card lets run. The rest are named, never queried.
+  # shellcheck disable=SC2016
+  jq -c --slurpfile g "$WORK/gate.json" 'select($g[0][.case] == null)' "$WORK/due-ops.jsonl" > "$WORK/run.jsonl" \
+    && jq -c -n --slurpfile g "$WORK/gate.json" --slurpfile ops "$WORK/due-ops.jsonl" --slurpfile d "$WORK/due.json" '
+      [($ops[] | {case, key, how: "ops"}), ($d[0].due[] | select(.how != "ops") | {case, key, how})
+       | select($g[0][.case] != null) | {key, how, why: $g[0][.case].why}]' > "$WORK/not-allowed.json" \
+    || die "ops-run" "could not tell which checks may run"
 
   : > "$WORK/ran.jsonl"; : > "$WORK/fails.jsonl"
   local line access=""
@@ -2222,7 +2275,8 @@ cmd_ops_run() {
 
   ops_schedule
   # shellcheck disable=SC2016
-  jq -c --arg src "$src" --argjson wrote "$wrote" --arg signin "$signin" --slurpfile ran "$WORK/ran.jsonl" --slurpfile fails "$WORK/fails.jsonl" '
+  jq -c --arg src "$src" --argjson wrote "$wrote" --arg signin "$signin" --slurpfile ran "$WORK/ran.jsonl" --slurpfile fails "$WORK/fails.jsonl" \
+    --slurpfile g "$WORK/gate.json" --slurpfile no "$WORK/not-allowed.json" '
     ([$fails[] | select(.kind == "access")]) as $acc
     | {status: "ok", now, deploy_at, ran: ($ran | length),
        pass: [$ran[] | select(.verdict == "pass") | .key], fail: [$ran[] | select(.verdict == "fail") | {key, sentence}],
@@ -2230,7 +2284,8 @@ cmd_ops_run() {
        needs_baseline: [$fails[] | select(.kind == "baseline") | .key],
        errors: [$fails[] | select(.kind == "error") | "\(.key): \(.message)"],
        source: (if $wrote then $src else null end),
-       due_other: [.due[] | select(.how != "ops") | {key, how, needs, when}],
+       not_allowed: $no[0],
+       due_other: [.due[] | select(.how != "ops" and $g[0][.case] == null) | {key, how, needs, when}],
        later: [.later[] | {key, how, when, due_at}], ops_left: .ops_left, next_at}' "$WORK/due.json"
 }
 
@@ -2265,11 +2320,16 @@ cmd_ops_job() {
   [[ -n "$WORKSPACE" ]] || die "parse_args" "--workspace is required: where the job's fresh Manager runs"
   [[ "$AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "parse_args" "--at must be HH:MM, the daily time the job runs"
   ops_load ops-job
+  ops_gate ops-job
   ops_schedule
   local name slug prompt id out
   name=$(ops_job_name); slug=$(basename "$RUN_DIR"); prompt="/crow-release $slug ops"
-  if [[ "$(jq '.later | length' "$WORK/due.json")" == "0" ]]; then
-    jq -cn --arg name "$name" '{status: "ok", registered: false, name: $name, note: "no check waits for a later date: no job needed"}'
+  # shellcheck disable=SC2016
+  if [[ "$(jq --slurpfile g "$WORK/gate.json" '[.later[] | select($g[0][.case].ended != true)] | length' "$WORK/due.json")" == "0" ]]; then
+    # shellcheck disable=SC2016
+    jq -c --arg name "$name" --slurpfile g "$WORK/gate.json" '{status: "ok", registered: false, name: $name,
+      note: (if (.later | length) == 0 then "no check waits for a later date: no job needed" else "no check that waits for a later date may still run: no job needed" end),
+      left_out: [.later[] | {key, why: $g[0][.case].why}]}' "$WORK/due.json"
     return 0
   fi
   ops_find_job ops-job
@@ -2294,25 +2354,34 @@ cmd_ops_job() {
 
 cmd_ops_finish() {
   ops_load ops-finish
+  ops_gate ops-finish
   ops_schedule
-  local left id name out
+  local left dropped id name out
   name=$(ops_job_name)
-  left=$(jq -c '[.later[] | {key, when, due_at}] + [.due[] | select(.how == "ops") | {key, when, due_at}]' "$WORK/due.json")
+  # A check that no approval lets run any more doesn't keep the job: it would
+  # start a Manager every day for nothing. One that waits for approval does.
+  # shellcheck disable=SC2016
+  jq -c --slurpfile g "$WORK/gate.json" '[.later[], (.due[] | select(.how == "ops")) | $g[0][.case] as $no
+      | {key, when, due_at, ended: ($no.ended == true)} + (if $no != null then {why: $no.why} else {} end)]
+      | {left: map(select(.ended | not) | del(.ended)), dropped: map(select(.ended) | {key, why})}' "$WORK/due.json" > "$WORK/finish.json" \
+    || die "ops-finish" "could not tell which checks are left"
+  left=$(jq -c '.left' "$WORK/finish.json"); dropped=$(jq -c '.dropped' "$WORK/finish.json")
   if [[ "$left" != "[]" ]]; then
-    jq -cn --arg name "$name" --argjson left "$left" --slurpfile d "$WORK/due.json" \
-      '{status: "ok", deleted: false, name: $name, note: "checks are still to run: the job stays", left: $left, next_at: $d[0].next_at}'
+    jq -cn --arg name "$name" --argjson left "$left" --argjson dropped "$dropped" --slurpfile d "$WORK/due.json" \
+      '{status: "ok", deleted: false, name: $name, note: "checks are still to run: the job stays", left: $left, left_out: $dropped, next_at: $d[0].next_at}'
     return 0
   fi
   ops_find_job ops-finish
   id="$JOB_ID"
   if [[ -z "$id" ]]; then
-    jq -cn --arg name "$name" '{status: "ok", deleted: false, name: $name, note: "nothing is left to run, and no job by that name exists"}'
+    jq -cn --arg name "$name" --argjson dropped "$dropped" '{status: "ok", deleted: false, name: $name, note: "nothing is left to run, and no job by that name exists", left_out: $dropped}'
     return 0
   fi
   out=$("$CROW_BIN" job delete --id "$id" 2>&1) || die "ops-finish" "crow job delete failed: ${out:0:300}"
   jq -e '.deleted == true' <<<"$out" >/dev/null 2>&1 || die "ops-finish" "crow job delete did not confirm: ${out:0:300}"
   set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg now "$NOW" '{id: $id, name: $name, deleted_at: $now}')" merge
-  jq -cn --arg id "$id" --arg name "$name" '{status: "ok", deleted: true, job_id: $id, name: $name, note: "every check has run: the job deleted itself"}'
+  jq -cn --arg id "$id" --arg name "$name" --argjson dropped "$dropped" '{status: "ok", deleted: true, job_id: $id, name: $name, left_out: $dropped,
+    note: (if ($dropped | length) == 0 then "every check has run: the job deleted itself" else "nothing that is left may run any more: the job deleted itself" end)}'
 }
 
 sub="${1:-}"

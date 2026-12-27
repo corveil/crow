@@ -250,6 +250,27 @@ check "facts leaves out what moved to the next release" "$open_holds 1 acme/api@
 check "and says what is left in production, and whether a roll-back may run" '["Key 1"] true rerun started' "$(jq -r '"\([.left_in_production[].name]) \(.rollback.approved) \(.last_action.kind) \(.last_action.outcome)"' <<<"$out")"
 lacks "no call tags or approves" "$(cut -d'|' -f2 "$FAKE_CROW_DB.log" | sort -u | tr '\n' ' ')" "tag"
 
+echo "== a repo with capitals in its name =="
+# Crow writes owner/name in lower case; GitHub, and so every URL, as its owner did.
+fresh_db
+db '(.. | strings) |= (gsub("github.com/acme/api"; "github.com/Acme/Widgets") | gsub("acme/api"; "acme/widgets"))'
+W="$TMP/release/widgets-v2.4.0"
+r facts --dir "$W" --release acme/widgets@v2.4.0 >/dev/null
+jq -s '.' <(item 51 "Retry-After on 429s" '.url = "https://github.com/Acme/Widgets/pull/51"') <(item 52 "Drop the old column" '.url = "https://github.com/Acme/Widgets/pull/52"') \
+  <(item "$DIRECT" "Version bump") <(item 51 "The infra change it needs" '.url = "https://github.com/Acme/infra/pull/51"') > "$TMP/w1.json"
+out=$(r add --dir "$W" --study "$TMP/w1.json")
+check "its changes get the ids of this repo's, another repo's does not" '["pr-51","pr-52","c-abcdef012345","infra-51"]' "$(jq -c '.added' <<<"$out")"
+check "nothing is left to study, and nothing is gone" "[] []" "$(r facts --dir "$W" | jq -c '.to_study, .gone' | paste -sd' ' -)"
+out=$(r build --dir "$W"); rc=$?
+check "the page builds: every change has its write-up" "0 ok" "$rc $(jq -r '.status' <<<"$out")"
+mkdir -p "$W/dbdump/decisions"
+jq -n '{status: "hold", note: "Wait for the client", by: "u1", at: "2026-12-27T10:00:00Z"}' > "$W/dbdump/decisions/pr-51.json"
+r read-back --dir "$W" --apply >/dev/null
+check "a hold on the page is on the record with its change" "#51" "$(jq -r '.release.holds[0].change' "$FAKE_CROW_DB")"
+db '.list = [{id: "acme/widgets@v2.4.0", repo: "acme/widgets", version: "v2.4.0", state: null, blockers: [], change_count: 3, live_at: null}]'
+out=$(r current --repo Acme/Widgets)
+check "current finds the plan, whatever the case it is asked in" "acme/widgets v2.4.0 widgets-v2.4.0" "$(jq -r '"\(.repo) \(.planned[0].version) \(.planned[0].folder)"' <<<"$out")"
+
 echo "== adopt (an old dossier) =="
 O="$TMP/release-review/acme"; mkdir -p "$O/raw/decisions" "$O/raw/checks" "$O/raw/runbook"
 jq -n '{title: "Acme Release Review", verdict: {level: "low", headline: "Ship", paragraphs: ["p"]}, deploy_order: ["Infra first"], blockers: [],

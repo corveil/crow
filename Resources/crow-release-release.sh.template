@@ -162,6 +162,8 @@ crow_json() {
 
 cmd_current() {
   [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "parse_args" "--repo is required: owner/name"
+  # Crow names a repo in lower case, however it is typed, and so its folder.
+  REPO=$(tr '[:upper:]' '[:lower:]' <<<"$REPO")
   work_dir
   crow_json current "$WORK/list.json" release list --repo "$REPO"
   # A repo Crow has no release of yet: its last tag, when crow can find one.
@@ -310,8 +312,9 @@ def reqlist($k; $why): if (.[$k] | type) == "array" and (.[$k] | length) > 0 and
 def urlfield($k): if (.[$k] // null) == null or (.[$k] | is_url) then [] else ["\($k) must be an http(s) URL"] end;
 def boolfield($k): if (.[$k] | type) == "null" or (.[$k] | type) == "boolean" then [] else ["\($k) must be true or false"] end;
 # An item about something of another repo: a pull request the release depends
-# on. Its number means nothing here.
-def other_repo($repo): (.url // "") | test("^https://github[.]com/[^/]+/[^/]+/") and (startswith("https://github.com/\($repo)/") | not);
+# on. Its number means nothing here. Crow writes a repo in lower case and GitHub
+# as its owner did, so case never makes it another repo.
+def other_repo($repo): (.url // "") | ascii_downcase | test("^https://github[.]com/[^/]+/[^/]+/") and (startswith("https://github.com/\($repo | ascii_downcase)/") | not);
 # The change of the record an item is about, or null.
 def own_change($repo): if other_repo($repo) then null elif (.pr | type) == "number" then "#\(.pr)" elif (.sha | type) == "string" then .sha[0:12] else null end;
 def where_($what; $i): "\($what) \($i + 1)" + (if (.id | type) == "string" then " (\(.id))" else "" end);

@@ -817,6 +817,7 @@ case "$1 $2" in
   "issue view")
     # -R names the repo: issue-<owner>-<repo>-<N>.json first, then issue-<N>.json.
     r=""; prev=""; for a in "$@"; do [[ "$prev" == "-R" ]] && r="$a"; prev="$a"; done
+    r=$(tr '[:upper:]' '[:lower:]' <<<"$r")   # GitHub ignores case in a repo's name
     f="$FAKE_GH_DIR/issue-${r//\//-}-$3.json"; [[ -f "$f" ]] || f="$FAKE_GH_DIR/issue-$3.json"
     [[ -f "$f" ]] && cat "$f" || { echo "not found" >&2; exit 1; } ;;
   "issue list")   [[ -f "$FAKE_GH_DIR/fail-list" ]] && { echo "HTTP 502" >&2; exit 1; }; cat "$FAKE_GH_DIR/epics.json" ;;
@@ -1062,6 +1063,27 @@ MD
   jq 'map(select(.tagName != "v2.4.0"))' "$GHD/releases.json" > "$GHD/r.json" && mv "$GHD/r.json" "$GHD/releases.json"
   out=$(record "$TMP/srun2"; sources --dir "$TMP/srun2"); rc=$?
   check "it runs before the tag exists, and a fix closed since counts" '0 ["acme/api#91","acme/tracker#20","acme/tracker#22","acme/tracker#24"]' "$rc $(jq -c '.regressions | sort' <<<"$out")"
+
+  # A repo with capitals: Crow's record has acme/api, GitHub answers Acme/API.
+  # Its own issues and fixes are still its own, and an issue that a task list
+  # names in another case is the same issue.
+  GHC="$TMP/gh-caps"; cp -R "$GHD" "$GHC"
+  for f in "$GHC"/*.json; do
+    jq '(.. | strings) |= (gsub("acme/"; "Acme/") | gsub("Acme/api"; "Acme/API")) | (.. | objects | select(has("login")) | .login) |= sub("^acme$"; "Acme")
+        | (.. | objects | select(.name == "api") | .name) = "API"' "$f" > "$TMP/x" && mv "$TMP/x" "$f"
+  done
+  jq 'map(if .number == 80 then .body += "\n- [ ] T3 — acme/Api#93 Named again" else . end)' "$GHC/epics.json" > "$TMP/x" && mv "$TMP/x" "$GHC/epics.json"
+  echo '{"number": 93, "title": "Finding 93", "state": "OPEN", "stateReason": "", "closedAt": null, "body": "", "url": "https://github.com/Acme/API/issues/93"}' > "$GHC/issue-acme-api-93.json"
+  CRUN="$TMP/srun-caps"; record "$CRUN"
+  out=$(GH_BIN="$TMP/fake-gh" FAKE_GH_DIR="$GHC" bash "$RT_SH" sources --path "$G/clone" --dir "$CRUN" --customer-label globex); rc=$?
+  check "a repo with capitals in its name: the customer's PRs by issue label too" "0 [52,54]" "$rc $(jq -c '.customer_prs' <<<"$out")"
+  check "  …its own issue is saved as its own" "yes" "$([[ -s "$CRUN/issues/40.md" ]] && echo yes || ls "$CRUN/issues")"
+  check "  …a fix closed by a PR of the release counts as such" "Acme/API#91 closed by a PR in this release" "$(jq -r '.regressions[] | select(.number == 91) | "\(.ref) \(.why)"' "$CRUN/regressions.json")"
+  check "  …one closed by a PR outside it is no cross-repo fix" '["Acme/API#91","Acme/tracker#20","Acme/tracker#22","Acme/tracker#24"] ["Acme/API#92"]' \
+    "$(jq -c '([.regressions[].ref] | sort), [.closed_not_in_release[].ref]' "$CRUN/regressions.json" | paste -sd' ' -)"
+  check "  …an issue named in two cases is one" "1" "$(jq '[.known_open[] | select(.number == 93)] | length' "$CRUN/regressions.json")"
+  rt fixes --dir "$CRUN" >/dev/null
+  check "  …and its fix case links the issue" "[91]" "$(jq -c '.[] | select(.id | endswith(":91")) | .issues' "$CRUN/cases/fixes.json")"
 
   mv "$GHD/pr-54.json" "$GHD/gone"
   out=$(record "$TMP/srun4"; sources --dir "$TMP/srun4"); rc=$?
@@ -1796,6 +1818,101 @@ out=$(o4 ops-run --runner "$O/fake/runner" --now 2026-12-19T15:00:00Z)
 check "  …so ops-run lists no other due check on a later day" "[]" "$(jq -c '.due_other' <<<"$out")"
 out=$(o4 ops-finish --now 2026-12-23T15:00:00Z)
 check "  …and a due ops check still keeps the job until it runs" "false mixed#1" "$(jq -r '"\(.deleted) \(.left[0].key)"' <<<"$out")"
+
+# An ops check of a release with a record runs only while the card lets its
+# case run (crow#2020, review round 5): the daily job has nobody watching.
+echo "== ops checks and the card =="
+export FAKE_CROW_DB="$TMP/crow.json"
+G5="$TMP/ops5"; mkdir -p "$G5/fake"; cp "$O/fake/runner" "$G5/fake/runner"
+cat > "$G5/fake/crow" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == job ]]; then exec "$O/fake/crow" "\$@"; else exec "$SCRIPT_DIR/fake_crow.sh" "\$@"; fi
+SH
+chmod +x "$G5/fake/crow"
+READS='Read-only checks: Docs'; WRITE='Write, then read the log (writes)'
+db5() { jq "$@" "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"; }
+g5() { CROW_BIN="$G5/fake/crow" rt "$@" --dir "$G5"; }
+q5() { : > "$FAKE_OPS/calls"; g5 "$@" --runner "$G5/fake/runner" --now "${AT5:-2026-12-17T15:00:00Z}"; }
+queried() { grep -c . "$FAKE_OPS/calls" || true; }
+fresh5() { # a live release: two cases that read a log, one that writes first
+  rm -rf "$G5/ops" "$G5/auto" "$G5/dbdump" "$G5/card.json" "$FAKE_OPS/jobs.json" "$FAKE_CROW_DB.log"; mkdir -p "$G5/cases"
+  : > "$FAKE_OPS/crow-calls"
+  jq -n '{approved: {}, changes: {}, list: [], release: {id: "acme/api@v2.5.0", tests: [], holds: [], questions: [], stopped: null, watch: {state: "live", since: "2026-12-16T14:00:00Z"}, card: {approvals: {offers: [], given: [], stopped: null}}}}' > "$FAKE_CROW_DB"
+  echo '{"planned": true, "id": "acme/api@v2.5.0", "changes": [{"id": "#61", "pr": 61}]}' > "$G5/record.json"
+  jq 'del(.ops.job)' "$O/release.json" > "$G5/release.json"
+  jq -n 'def ops($e; $w): {expect: $e, how: "ops", needs: "ops", query: "filter @message like /purge/", log_groups: ["/ecs/api"], trend: "present", when: $w};
+    def c($id; $area; $t): {id: $id, area: $area, title: $t, prs: [61], what_changed: "x", steps: ["s"]};
+    [ c("purge"; "Docs"; "The purge logs") + {expected: ["It logs", "The page shows it"], checks: [ops(0; "deploy+1d"), {expect: 1, how: "api", needs: "auth-read", when: "deploy+1d"}]},
+      c("weekly"; "Docs"; "The weekly run logs") + {expected: ["It logs"], checks: [ops(0; "deploy+7d") + {trend: "steady"}]},
+      c("writes"; "Keys"; "Write, then read the log") + {does: "Creates one TEST key and deletes it.", expected: ["It is made", "It logs"], checks: [{expect: 0, how: "api", needs: "prod-write"}, ops(1; "deploy+1d")]} ]' > "$G5/cases/ops.json"
+  g5 card >/dev/null
+}
+approve5() { db5 --arg t "$1" '.approved[$t] = ([.release.tests[] | select(.title == $t) | .does][0])'; }
+page5() { mkdir -p "$G5/dbdump/results"; jq -n --arg s "$2" '{status: $s, note: "n", status_by: "u1"}' > "$G5/dbdump/results/$1.json"; }
+
+fresh5; n=$(grep -c '|note|' "$FAKE_CROW_DB.log"); out=$(q5 ops-run); rc=$?
+check "nothing approved: ops-run queries nothing" "0 0 0 null" "$rc $(queried) $(jq -r '"\(.ran) \(.source)"' <<<"$out")"
+check "  …and names each check that is due, whatever runs it" '["purge#0","writes#1","purge#1"] []' "$(jq -c '[.not_allowed[].key], .due_other' <<<"$out" | paste -sd' ' -)"
+contains "  …with the line it waits on" "$(jq -r '.not_allowed[0].why' <<<"$out")" "waits for approval on the card: $READS"
+check "  …and tells Crow nothing" "$n" "$(grep -c '|note|' "$FAKE_CROW_DB.log")"
+out=$(q5 ops-baseline); rc=$?
+check "ops-baseline queries nothing either, and says so" '0 0 ["weekly#0"]' "$rc $(queried) $(jq -c '[.not_allowed[].key] - ["purge#0", "writes#1"]' <<<"$out")"
+approve5 "$READS"
+out=$(q5 ops-baseline)
+check "approved, ops-baseline takes the ones of the approved line" '2 2 ["writes#1"]' "$(queried) $(jq -r '.ran' <<<"$out") $(jq -c '[.not_allowed[].key]' <<<"$out")"
+out=$(q5 ops-run)
+check "approved, ops-run runs what is due and leaves the rest" '1 ["purge#0"] ["purge#1"] ["writes#1"]' "$(queried) $(jq -c '.pass, [.due_other[].key], [.not_allowed[].key]' <<<"$out" | paste -sd' ' -)"
+db5 '.approved = {}'
+out=$(q5 ops-run --rerun)
+check "an approval that ended stops --rerun too" "0" "$(queried)"
+
+fresh5; approve5 "$READS"; page5 purge skip
+out=$(q5 ops-run)
+check "a skipped case is not queried, approved or not" '0 it is skipped' "$(queried) $(jq -r '.not_allowed[] | select(.key == "purge#0") | .why' <<<"$out")"
+
+fresh5; approve5 "$READS"; approve5 "$WRITE"
+db5 '.release.actions = [{kind: "tag", outcome: "pushed"}, {kind: "rollback", outcome: "done", attempt: 1}] | .release.run = {id: 1, attempt: 1}'
+out=$(q5 ops-run)
+check "nor is anything of a release that was rolled back" '0 the release is rolled back' "$(queried) $(jq -r '[.not_allowed[].why] | unique | join(",")' <<<"$out")"
+check "  …its baselines neither" "0" "$(q5 ops-baseline >/dev/null; queried)"
+
+fresh5; approve5 "$READS"; db5 '.release.watch = {state: "running"}'
+out=$(q5 ops-run)
+contains "nor before the release is known to be live" "$(queried) $(jq -r '.not_allowed[0].why' <<<"$out")" "0 the release is not known to be live (running)"
+fresh5; db5 'del(.release.card.approvals)'
+out=$(q5 ops-run)
+contains "nor with approvals off" "$(queried) $(jq -r '.not_allowed[0].why' <<<"$out")" "0 approvals are off here"
+
+fresh5; approve5 "$WRITE"
+mkdir -p "$G5/auto"; echo '{"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16", "results": {"writes": {"verdict": "open", "covered": [0], "changed": true, "evidence": ["made"], "waiting_on": "time", "next": "+1d"}}}' > "$G5/auto/tier3.json"
+out=$(q5 ops-run)
+check "the log read that is left of a case whose write ran may be finished" '1 ["writes#1"]' "$(queried) $(jq -c '.pass' <<<"$out")"
+page5 writes fail; g5 card >/dev/null; rm -rf "$G5/ops" "$G5/auto"/ops-*; out=$(q5 ops-run)
+contains "  …but not once its result is on the record: the approval is used up" "$(queried) $(jq -r '.not_allowed[] | select(.key == "writes#1") | .why' <<<"$out")" "0 its approval is used up"
+
+fresh5; approve5 "$READS"; : > "$FAKE_OPS/calls"
+out=$(FAKE_CROW_DOWN=1 q5 ops-run); rc=$?
+contains "when Crow can't be asked, nothing is queried" "$rc $(queried) $out" '2 0 {"status":"error","step":"card"'
+echo 'half {' > "$G5/record.json"; out=$(q5 ops-run); rc=$?
+check "nor with a record that can't be read" "2 0" "$rc $(queried)"
+echo '{"planned": false, "id": "acme/api@v2.5.0", "changes": [{"id": "#61", "pr": 61}]}' > "$G5/record.json"; out=$(FAKE_CROW_DOWN=1 q5 ops-run); rc=$?
+check "a release Crow has no record of has no card to ask" '0 2 []' "$rc $(queried) $(jq -c '.not_allowed' <<<"$out")"
+
+# The job lives as long as a check may still run.
+fresh5; job5() { g5 "$@" --now "${AT5:-2026-12-17T15:00:00Z}"; }
+out=$(job5 ops-job --workspace acme --at 09:30)
+check "a check that waits for approval still gets the job" "true" "$(jq -r '.registered' <<<"$out")"
+out=$(AT5=2026-12-24T15:00:00Z job5 ops-finish)
+check "  …and keeps it, saying why" 'false ["purge#0","weekly#0","writes#1"] true' "$(jq -r '"\(.deleted) \([.left[].key] | sort) \(all(.left[]; .why | contains("waits for approval")))"' <<<"$out")"
+page5 weekly skip; page5 purge skip; page5 writes skip
+out=$(job5 ops-finish)
+check "once every check left is skipped, the job is deleted" 'true ["purge#0","weekly#0","writes#1"]' "$(jq -r '"\(.deleted) \([.left_out[].key] | sort)"' <<<"$out")"
+contains "  …and it doesn't say that they ran" "$(jq -r '.note' <<<"$out")" "nothing that is left may run any more"
+fresh5; job5 ops-job --workspace acme --at 09:30 >/dev/null; db5 '.release.closed = {at: "t", by: "x", reason: "r"}'
+check "nor does a release that is over keep it" "true" "$(job5 ops-finish | jq -r '.deleted')"
+out=$(job5 ops-job --workspace acme --at 09:30)
+check "  …or get a new one" 'false ["weekly#0"]' "$(jq -r '"\(.registered) \([.left_out[].key])"' <<<"$out")"
+unset FAKE_CROW_DB
 
 echo "== ops runner (Corveil profile: logs_insights.sh) =="
 LI="$SCRIPT_DIR/profiles/corveil-corveil/logs_insights.sh"
