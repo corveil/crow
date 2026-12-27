@@ -74,12 +74,26 @@ public final class ReleaseStore: @unchecked Sendable {
     public let directory: URL
     private let lock = NSLock()
     private let log: @Sendable (String) -> Void
+    /// Called after each write, with the lock held: hand off, don't read.
+    private let changed: @Sendable () -> Void
+    /// Goes up with each write and each file moved aside.
+    private var writes = 0
 
     public init(
-        directory: URL = ReleaseStore.defaultDirectory, log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
+        directory: URL = ReleaseStore.defaultDirectory, log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) },
+        changed: @escaping @Sendable () -> Void = {}
     ) {
         self.directory = directory
         self.log = log
+        self.changed = changed
+    }
+
+    /// Whether something was written since an earlier count.
+    var writeCount: Int { lock.withLock { writes } }
+
+    private func wrote() {
+        writes += 1
+        changed()
     }
 
     public func recordURL(_ id: ReleaseID) -> URL {
@@ -248,6 +262,7 @@ public final class ReleaseStore: @unchecked Sendable {
                 "\(name) can't be read (\(reason)), and \(url.path) couldn't be moved aside: \(error.localizedDescription)")
         }
         log("[release] \(name) can't be read (\(reason)); moved to \(aside.path)")
+        wrote()
         throw Self.asideError(name, aside)
     }
 
@@ -300,6 +315,7 @@ public final class ReleaseStore: @unchecked Sendable {
             try? fm.removeItem(at: temp)
             throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
         }
+        wrote()
         // The rename itself. The new file is in place by now, so a file system
         // that can't flush a folder doesn't make this a failed write.
         let folderFD = open(folder.path, O_RDONLY)

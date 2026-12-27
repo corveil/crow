@@ -1,6 +1,8 @@
 import CrowCore
 import CrowEngine
+import CrowGit
 import CrowIPC
+import CrowPersistence
 import Foundation
 import Testing
 @testable import CrowDaemon
@@ -45,6 +47,18 @@ struct ReleaseRPCHandlerTests {
         #expect(list["releases"]?.arrayValue?.first?.objectValue?["change_count"] == .int(1))
     }
 
+    /// What a session noted is on the release's card (crow#2017).
+    @Test func aNoteIsOnTheCard() async throws {
+        let id: JSONValue = .string("acme/api@v0.6.0")
+        _ = try await handlers()["release-plan"]!(["release": id])
+        let noted = try await handlers()["release-note"]!([
+            "release": id, "kind": .string("check"), "name": .string("CI"), "result": .string("passed"),
+        ])
+        let release = noted["release"]?.objectValue
+        #expect(release?["notes"]?.arrayValue?.count == 1)
+        #expect(release?["card"]?.objectValue?["headline"] == .string("Ready to tag"))
+    }
+
     @Test func aRefusalIsInvalidParams() async throws {
         let error = await #expect(throws: DaemonRPCError.self) {
             _ = try await handlers()["release-recipe-set"]!([
@@ -84,6 +98,29 @@ struct ReleaseRPCHandlerTests {
         #expect(try await allowed() == .bool(false))
         _ = try await RPCCaller.$isWebUI.withValue(true) { try await handlers["release-version-url-allow"]!(params) }
         #expect(try await allowed() == .bool(true))
+    }
+
+    /// The card and the Inbox read their lines from `list-sessions` (crow#2017).
+    @Test @MainActor func listSessionsHasTheReleasesSessionsWorkOn() async throws {
+        let session = UUID().uuidString
+        _ = try await handlers()["release-plan"]!(["release": .string("acme/api@v0.6.0"), "session": .string(session)])
+        let devRoot = FileManager.default.temporaryDirectory.appendingPathComponent("release-rows-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: devRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: devRoot) }
+        func rows(_ releases: ReleaseRPC?) async -> [JSONValue]? {
+            let router = makeCommandRouter(
+                appState: AppState(), store: JSONStore.temporary(), git: GitManager(), devRoot: devRoot.path, cockpit: nil,
+                releases: releases)
+            return await router.handle(request: JSONRPCRequest(id: 1, method: "list-sessions")).result?["releases"]?.arrayValue
+        }
+        let row = await rows(ReleaseRPC(
+            store: ReleaseStore(directory: folder), planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" }))))?
+            .first?.objectValue
+        #expect(row?["id"] == .string("acme/api@v0.6.0"))
+        #expect(row?["session_id"]?.stringValue?.lowercased() == session.lowercased())
+        #expect(row?["headline"] == .string("Being planned"))
+        #expect(row?["waits_on_you"] == .null)
+        #expect(await rows(nil) == [])
     }
 
     /// Nothing an agent can call approves a release (ADR 0046).

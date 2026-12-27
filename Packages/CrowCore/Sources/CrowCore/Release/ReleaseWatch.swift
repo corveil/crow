@@ -110,6 +110,9 @@ public struct ReleaseWatch: Codable, Equatable, Sendable {
 
     public var tag: Tag?
     public var redJobs: [RedJob]
+    /// What production answered when it wasn't this version, in words
+    /// (crow#2017); nil when nothing could be read.
+    public var serving: String?
     /// The version of the recipe it was last judged by: the repo's newest one,
     /// which can be newer than the plan's.
     public var recipeVersion: Int?
@@ -143,7 +146,7 @@ public struct ReleaseWatch: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case state, reason, since, detail, history, tag, redJobs = "red_jobs", recipeVersion = "recipe_version"
+        case state, reason, since, detail, history, tag, redJobs = "red_jobs", serving, recipeVersion = "recipe_version"
         case problem, ended, resumedAt = "resumed_at"
     }
 }

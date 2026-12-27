@@ -15,7 +15,10 @@ const { findChrome, launch } = require('./browser');
 //     fit a phone with no sideways scroll and no number cut off;
 //   - New (crow#1988), with a request, a Manager, an issue link, a pull request
 //     link and a failed start, its options open: every control on the screen,
-//     and none covering another.
+//     and none covering another;
+//   - the release card (crow#2017) stays on screen while an SDK session's log
+//     scrolls and above a terminal, fits both widths, leaves the session most
+//     of the screen, and can be read in both themes and worked by keyboard.
 //
 // Needs a Chrome. Without one it is skipped, except in CI, where that fails.
 // CROW_WEB_TEST_SHOTS=<dir> also saves a screenshot of each state.
@@ -521,6 +524,125 @@ async function ciChips(chrome, where, size) {
   await page.close();
 }
 
+// ---------------------------------------------------------------------------
+// The release card, as crowd sends it in each state (release-card.test.js has
+// the words).
+// ---------------------------------------------------------------------------
+const RELEASES = require('./fixtures/release-cards.json');
+
+function releaseState(name) {
+  const shift = Date.now() - 60000 - Date.parse(RELEASES[name].now);
+  return JSON.parse(JSON.stringify(RELEASES[name]), (k, v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:]+Z$/.test(v)
+    ? new Date(Date.parse(v) + shift).toISOString() : v));
+}
+
+// What is wrong with how the card is drawn: "" when nothing is.
+function releaseCardProblems(terminal) {
+  const card = document.getElementById('detail-release');
+  const box = card.getBoundingClientRect();
+  const under = document.getElementById(terminal ? 'terminal-wrap' : 'agent-log').getBoundingClientRect();
+  const bad = [];
+  if (box.left < 0 || box.right > innerWidth + 0.5) bad.push('it is wider than the screen');
+  if (card.scrollWidth > card.clientWidth) bad.push('it scrolls sideways');
+  if (box.top < document.getElementById('detail-header').getBoundingClientRect().bottom - 0.5) bad.push('it covers the header');
+  if (box.bottom > under.top + 0.5) bad.push('it covers the session');
+  if (under.height < 140) bad.push('the session is left ' + Math.round(under.height) + ' px');
+  // Contrast of every text on it, against the card (its panels are close to it).
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgb = (color, over) => {
+    canvas.clearRect(0, 0, 1, 1);
+    for (const c of [over, color]) { if (c) { canvas.fillStyle = c; canvas.fillRect(0, 0, 1, 1); } }
+    return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const light = (c) => {
+    const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const node of card.querySelectorAll('*')) {
+    const own = [...node.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim());
+    if (!own || !node.getClientRects().length || node.matches('.release-sr, button:disabled')) continue;
+    let ground = getComputedStyle(card).backgroundColor;
+    for (let n = node; n !== card; n = n.parentElement) {
+      const c = getComputedStyle(n).backgroundColor;
+      if (c !== 'rgba(0, 0, 0, 0)') { ground = c; break; }
+    }
+    const [a, b] = [light(rgb(getComputedStyle(node).color, ground)), light(rgb(ground))];
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < 4.5) bad.push('"' + node.textContent.slice(0, 30) + '" has contrast ' + ratio.toFixed(1));
+  }
+  return bad.join('; ');
+}
+
+async function releaseCards(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  const show = async (name, waits) => {
+    await page.run(async (s, aws) => {
+      uiConfig.isLocal = true;
+      Object.assign(window.__server['list-sessions'], { releases: [s.row], aws_waits: aws });
+      window.__server['release-get'] = { release: s.release };
+      await refreshSessions();
+      await loadRelease(s.row.id);
+    }, releaseState(name), waits || []);
+    await page.until(name, (headline) => document.querySelector('#detail-release .release-steps')
+      && document.querySelector('#detail-release .release-headline').textContent === headline,
+    waits ? 'Sign in to AWS to go on' : RELEASES[name].release.card.headline);
+    await page.frames();
+  };
+  const wait = [{ profile: 'demo', state: 'signed_out', signed_in: false, message: 'AWS profile demo is signed out.', since: AT,
+    signing_in: null, sign_in_error: null, sessions: [{ session_id: SESSION, session_name: 'api-retry-backoff',
+      steps: ['Read the task count', 'Read the service log'], since: AT }] }];
+  for (const theme of ['dark', 'light']) {
+    await page.run((t) => {
+      if (t === 'light') document.documentElement.dataset.theme = 'light';
+      else delete document.documentElement.dataset.theme;
+    }, theme);
+    for (const name of Object.keys(RELEASES)) {
+      await show(name, name === 'testing' ? wait : null);
+      for (const open of [true, false]) {
+        await page.run((o) => { if (releaseIsOpen() !== o) toggleReleaseCard(); }, open);
+        await page.frames();
+        const bad = await page.run(releaseCardProblems, false);
+        check(where + ' ' + theme + ': the release card, ' + name + (open ? '' : ', closed') + ', fits and can be read', !bad, bad);
+        if (open === (where === 'desktop')) await shot(page, where + '-release-' + name + '-' + theme);
+      }
+    }
+  }
+  const scrolled = await page.run(() => {
+    const card = document.getElementById('detail-release');
+    const log = document.getElementById('agent-log');
+    const top = card.getBoundingClientRect().top;
+    log.scrollTop = 0;
+    const from = log.scrollTop;
+    log.scrollTop = log.scrollHeight;
+    return { moved: log.scrollTop - from, card: card.getBoundingClientRect().top - top };
+  });
+  check(where + ': it stays while the conversation scrolls', scrolled.moved > 0 && scrolled.card === 0, JSON.stringify(scrolled));
+
+  // Tab reaches everything on it, in order.
+  await show('testing', wait);
+  await page.run(() => { if (!releaseIsOpen()) toggleReleaseCard(); });
+  const stops = await page.run(() => [...document.querySelectorAll('#detail-release a[href], #detail-release button, #release-body')]
+    .filter((n) => { n.focus(); return document.activeElement === n && n.tabIndex === 0 && getComputedStyle(n).outlineStyle !== 'none'; })
+    .map((n) => (n.id || n.textContent)));
+  check(where + ': the keyboard reaches its links, its buttons and its details, and shows where it is',
+    ['Less', 'Sign in on this Mac', 'Sign in from my phone', 'release-body', 'Release page', 'GitHub run', 'Tag v0.6.0']
+      .every((name) => stops.includes(name)), stops.join(', '));
+
+  // The same session in a terminal.
+  await page.run(async (id) => {
+    window.__server['list-sessions'].sessions[0].agent_runtime = 'terminal';
+    window.__server['list-sessions'].aws_waits = [];
+    await refreshSessions();
+    showHome();
+    await selectSession(id);
+  }, SESSION);
+  await show('deploying');
+  const bad = await page.run(releaseCardProblems, true);
+  check(where + ': a terminal session has the same card', !bad, bad);
+  await shot(page, where + '-release-terminal');
+  await page.close();
+}
+
 (async () => {
   const bin = findChrome();
   if (!bin) {
@@ -550,6 +672,9 @@ async function ciChips(chrome, where, size) {
     console.log('New:');
     await newBox(chrome, 'desktop', DESKTOP);
     await newBox(chrome, 'phone', PHONE);
+    console.log('The release card:');
+    await releaseCards(chrome, 'desktop', DESKTOP);
+    await releaseCards(chrome, 'phone', PHONE);
     console.log('The CI chip:');
     await ciChips(chrome, 'desktop', DESKTOP);
     await ciChips(chrome, 'phone', PHONE);

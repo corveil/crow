@@ -8,8 +8,8 @@ let releaseURLWebOnlyMessage =
     "Only the operator does this, in Crow's web UI: Settings → Integrations → Releases."
 
 /// `crow release` (crow#2015, ADR 0046): plan a release, hold it, ask about
-/// it, order it after another, follow it (crow#2016), and keep the repo's
-/// recipe. ``ReleaseRPC`` does the work.
+/// it, order it after another, follow it (crow#2016), note what its card shows
+/// (crow#2017), and keep the repo's recipe. ``ReleaseRPC`` does the work.
 ///
 /// Nothing here tags, approves or deploys, and there is no RPC for it to
 /// call. `release-changes` is a read: it fetches `origin` into the clone, and
@@ -38,6 +38,7 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
         "release-get": { params in try await mapRPCError { try service().get(params) } },
         "release-watch": { params in try await mapRPCError { try await service().watch(params) } },
         "release-read-add": { params in try await mapRPCError { try service().addRead(params) } },
+        "release-note": { params in try await mapRPCError { try service().note(params) } },
         "release-urls": { params in try await mapRPCError { try service().urls(params) } },
         "release-version-url-allow": { params in
             let releases = try service()
@@ -53,9 +54,10 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
 extension ReleaseRPC {
     /// The operator's records, planned from the clones in the workspaces'
     /// folders under `devRoot`. Its watcher isn't started.
-    static func live(devRoot: String) -> ReleaseRPC {
+    /// `changed` is called when a record or a recipe was written.
+    static func live(devRoot: String, changed: @escaping @Sendable () -> Void = {}) -> ReleaseRPC {
         // One store for both: its lock holds within one instance.
-        let store = ReleaseStore()
+        let store = ReleaseStore(changed: changed)
         return ReleaseRPC(
             store: store,
             planner: ReleasePlanner(io: .live(workspaceFolders: {

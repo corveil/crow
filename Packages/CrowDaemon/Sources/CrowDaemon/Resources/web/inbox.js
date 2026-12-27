@@ -68,6 +68,12 @@
 // `aws-login-start`, whose reply is the only place the link and the code are:
 // a page that didn't start the sign-in shows that one runs, without them.
 // The card goes once the account matches, and crowd tells the session.
+//
+// Releases (crow#2017): `list-sessions` lists the releases sessions work on
+// (`releases`, release-card.js). One that waits on the operator shows as one
+// card with what it waits for and Open session, where its own card is. While
+// its session waits on an AWS sign-in, the sign-in's card is its one entry and
+// names it. A record that can't be read shows too, with where its file is.
 
 // ---------------------------------------------------------------------------
 // State
@@ -366,13 +372,28 @@ function inboxEntries() {
   for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
   for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
   for (const aws of inboxAwsWaits) list.push({ aws, created_at: aws.since || '' });
+  list.push(...inboxReleaseEntries());
   return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
     || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
 }
 
+// The releases that wait on the operator, and the records that can't be read. A
+// session that is over waits on nobody, and an AWS sign-in's card names its own.
+function inboxReleaseEntries() {
+  const list = [];
+  for (const release of releaseRows) {
+    if (release.unreadable) { list.push({ release, created_at: '' }); continue; }
+    const s = release.waits_on_you && inboxListedSession(release.session_id);
+    if (!s || s.status === 'completed' || s.status === 'archived' || releaseAwsWaits(s.id).length) continue;
+    list.push({ release, session: s, created_at: release.waits_on_you.since || '' });
+  }
+  return list;
+}
+
 // A card's key: its request, its dispatch run, its offer, its job, its repo,
-// its AWS profile, its asking PR's session, or its session.
+// its AWS profile, its release, its asking PR's session, or its session.
 function inboxEntryKey(entry) {
+  if (entry.release) return 'v:' + entry.release.id;
   if (entry.aws) return 'w:' + entry.aws.profile;
   if (entry.job) return 'j:' + entry.job.job_id;
   if (entry.merges) return 'm:' + entry.merges.repo;
@@ -393,6 +414,14 @@ function inboxRequest(sessionId, requestId) {
 function inboxChanged() {
   if (typeof renderSidebar === 'function') renderSidebar();
   if (selectedBoard === 'inbox' && typeof renderBoard === 'function') renderBoard();
+  // The release card shows the same sign-ins (crow#2017).
+  renderReleaseCard();
+}
+
+// The entries that are no question or approval of an agent's.
+function inboxHasItems() {
+  return inboxJobs.length > 0 || inboxMergeAlerts.length > 0 || inboxAwsWaits.length > 0
+    || inboxReleaseEntries().length > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -400,7 +429,7 @@ function inboxChanged() {
 // ---------------------------------------------------------------------------
 
 function inboxCountText(n) {
-  const items = inboxJobs.length || inboxMergeAlerts.length || inboxAwsWaits.length || sessions.some(mergeAsked);
+  const items = inboxHasItems() || sessions.some(mergeAsked);
   if (items) return n + (n === 1 ? ' item waits' : ' items wait') + ' in the Inbox';
   return n + (n === 1 ? ' question or approval waits' : ' questions and approvals wait') + ' in the Inbox';
 }
@@ -420,8 +449,8 @@ function inboxOffered() {
   // Nor does an approved PR that waits for Ship or Hold (crow#1977).
   if (sessions.some(mergeAsked)) return true;
   // Nor does a job that keeps failing (crow#1980), a merge alert (crow#1982),
-  // or an AWS sign-in a session waits on (crow#2014).
-  if (inboxJobs.length || inboxMergeAlerts.length || inboxAwsWaits.length) return true;
+  // an AWS sign-in a session waits on (crow#2014), or a release (crow#2017).
+  if (inboxHasItems()) return true;
   return sessions.some((s) => s.agent_runtime === 'sdk'
     && s.status !== 'completed' && s.status !== 'archived');
 }
@@ -536,7 +565,7 @@ function renderInboxBoard(root) {
   let list = inboxChild(board, 'inbox-list');
   if (!list) {
     board.appendChild(el('div', 'inbox-intro',
-      'Every open question and approval from this machine\u2019s SDK sessions, every approved PR set to Ask me, every AWS sign-in a session waits on, every job that keeps failing, and every repo whose merges cost more than usual, oldest first.'));
+      'Every open question and approval from this machine\u2019s SDK sessions, every approved PR set to Ask me, every AWS sign-in a session waits on, every release that waits on you, every job that keeps failing, and every repo whose merges cost more than usual, oldest first.'));
     list = el('div', 'inbox-list');
     list.setAttribute('role', 'list');
     board.appendChild(list);
@@ -589,10 +618,11 @@ function renderInboxBoard(root) {
 // draft drawing creates reads as one with no picks, so the next render keeps
 // the card.
 function inboxCardSig(entry) {
+  if (entry.release) return JSON.stringify(['release', entry.release, entry.session ? entry.session.name : null]);
   if (entry.aws) {
     const profile = entry.aws.profile;
     return JSON.stringify(['aws', entry.aws, inboxAwsFlows.get(profile) || null, inboxAwsErrors.get(profile) || '',
-      inboxLocal(), entry.aws.sessions.map((w) => inboxListedSession(w.session_id) != null)]);
+      inboxLocal(), entry.aws.sessions.map((w) => [inboxListedSession(w.session_id) != null, inboxAwsReleases(w)])]);
   }
   if (entry.merges) return JSON.stringify(['merges', entry.merges]);
   if (entry.job) return JSON.stringify(['job', entry.job, inboxJobSession(entry.job) != null]);
@@ -643,6 +673,7 @@ function inboxRestoreFocus(node, focus) {
 
 function inboxCard(entry) {
   if (entry.aws) return inboxAwsCard(entry.aws);
+  if (entry.release) return inboxReleaseCard(entry.session, entry.release);
   if (entry.job) return inboxJobCard(entry.job);
   if (entry.merges) return inboxMergeCard(entry.merges);
   if (entry.dispatch) return inboxDispatchCard(entry.dispatch);
@@ -1191,6 +1222,16 @@ function inboxAwsLink(value) {
   return u.protocol === 'https:' && !u.username && !u.password && AWS_SIGNIN_HOST.test(u.hostname) ? value : null;
 }
 
+// The releases a waiting session works on, in words: those that go on, or else
+// its newest. One that is live with no test listed counts as finished, and its
+// session can still wait to test it.
+function inboxAwsReleases(wait) {
+  const rows = releaseRowsOf(wait.session_id).filter((r) => !r.unreadable);
+  const open = rows.filter((r) => !r.finished);
+  return (open.length ? open : rows.slice(0, 1))
+    .map((r) => releaseName(r) + ': ' + (r.waits_on_you ? r.waits_on_you.text : r.headline));
+}
+
 // A profile sessions wait on: where it stands, who waits with which steps,
 // and the way to sign in. Everything is drawn as text.
 function inboxAwsCard(aws) {
@@ -1222,10 +1263,18 @@ function inboxAwsCard(aws) {
     const steps = el('ul', 'inbox-aws-steps');
     for (const step of wait.steps || []) steps.appendChild(el('li', null, step));
     block.appendChild(steps);
+    for (const text of inboxAwsReleases(wait)) block.appendChild(el('div', 'inbox-note inbox-aws-release', 'Release ' + text));
     body.appendChild(block);
   }
   card.appendChild(body);
+  inboxAwsControls(card, aws);
+  return card;
+}
 
+// The way to sign in to a profile, at the end of `card`: the sign-in that
+// runs, why the last one failed, and the buttons. The release card has the
+// same ones (crow#2017).
+function inboxAwsControls(card, aws) {
   const flow = inboxAwsFlows.get(aws.profile) || null;
   const running = flow || aws.signing_in;
   if (running) card.appendChild(inboxAwsFlowPanel(aws, flow));
@@ -1259,7 +1308,6 @@ function inboxAwsCard(aws) {
       () => startInboxAws(aws.profile, 'device'));
   }
   if (actions.childNodes.length) card.appendChild(actions);
-  return card;
 }
 
 // The sign-in that runs: its link and code when this page started it.
@@ -1333,6 +1381,41 @@ async function cancelInboxAws(profile) {
     inboxAwsErrors.set(profile, 'Couldn’t cancel the sign-in: ' + ((e && e.message) || String(e || 'error')));
   }
   inboxChanged();
+}
+
+// ---------------------------------------------------------------------------
+// Releases (crow#2017)
+// ---------------------------------------------------------------------------
+
+// A release that waits on the operator, or a record that can't be read (then
+// with no session). It has nothing to press here but the way to its session.
+function inboxReleaseCard(s, release) {
+  const card = el('article', 'inbox-card inbox-card-release');
+  card.setAttribute('role', 'listitem');
+  card.dataset.release = release.id;
+  const head = el('div', 'inbox-card-head');
+  head.appendChild(el('span', 'inbox-kind', 'Release'));
+  head.appendChild(el('span', 'inbox-release-name', releaseName(release)));
+  if (s) head.appendChild(inboxWaitedNode(release.waits_on_you.since));
+  card.appendChild(head);
+  const body = el('div', 'inbox-body');
+  body.appendChild(el('div', 'inbox-offer-text', s ? release.waits_on_you.text : release.unreadable));
+  if (s) {
+    const line = el('div', 'inbox-aws-who', 'Session: ');
+    const name = el('button', 'inbox-session', s.name);
+    name.type = 'button';
+    name.title = 'Open ' + s.name;
+    name.onclick = (e) => { e.preventDefault(); openInboxSession(s.id); };
+    line.appendChild(name);
+    body.appendChild(line);
+  }
+  card.appendChild(body);
+  if (s) card.appendChild(inboxOpenActions(s.id));
+  // The session may work on more than one: open it at this release.
+  card.addEventListener('click', (e) => {
+    if (s && e.target.closest('button')) releasePicks.set(s.id, { id: release.id, chosen: false });
+  }, true);
+  return card;
 }
 
 // ---------------------------------------------------------------------------

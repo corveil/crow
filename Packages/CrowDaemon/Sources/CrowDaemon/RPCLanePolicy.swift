@@ -235,6 +235,7 @@ enum RPCLanePolicy {
         // Reads GitHub first, as a plan does (crow#2016).
         "release-watch": .on("release"),
         "release-read-add": .on("release"),
+        "release-note": .on("release"),
         "release-recipe-set": .on("repo"),
         "release-version-url-allow": .on("repo"),
         "workspace-add": .fixed(.config),

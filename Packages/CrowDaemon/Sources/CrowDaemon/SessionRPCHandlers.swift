@@ -68,7 +68,8 @@ func makeSessionHandlers(
     sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
     sharedJobs: SharedJobsService? = nil,
     mergeNumbers: MergeNumbersService? = nil,
-    awsSignIn: AWSSignInService? = nil
+    awsSignIn: AWSSignInService? = nil,
+    releases: ReleaseRPC? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -408,6 +409,9 @@ func makeSessionHandlers(
                 // AWS profiles that sessions wait on (crow#2014), for the
                 // Inbox's sign-in cards.
                 "aws_waits": await MainActor.run { awsSignIn?.inboxJSON() } ?? .array([]),
+                // The releases sessions work on (crow#2017), for each one's
+                // card and the Inbox.
+                "releases": releases?.sessionsJSON() ?? .array([]),
             ]
         },
 

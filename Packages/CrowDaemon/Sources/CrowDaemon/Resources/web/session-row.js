@@ -15,6 +15,10 @@ function activityIndicator(s) {
   if (mergeAsked(s) && !s.attention && !s.pending_request && !readsWorking(s, Date.now())) {
     return { color: 'var(--orange)', pulse: true };
   }
+  // So does its release (crow#2017), under the same rule.
+  if (releaseAsks(s) && !s.attention && !s.pending_request && !readsWorking(s, Date.now())) {
+    return { color: 'var(--orange)', pulse: true };
+  }
   if (s.status !== 'active') {
     return { color: STATUS_COLOR[s.status] || 'var(--text-muted)' };
   }
@@ -643,9 +647,9 @@ function sessionRowPill(s) {
   const pill = sdk ? sdkStatusPill(s) : (termPill || waitingOnChildrenPillOf(s));
   // A review that waits on the operator (crow#1919) colors the dot of every
   // row, an active SDK row's included, whatever its pill says. So does an
-  // approved PR that waits for Ship or Hold (crow#1977), unless the agent
-  // works or asks something itself.
-  const asks = mergeAsked(s) && !(pill && ['working', 'approval', 'question', 'plan'].includes(pill.kind));
+  // approved PR that waits for Ship or Hold (crow#1977) and a release that
+  // waits (crow#2017), unless the agent works or asks something itself.
+  const asks = (mergeAsked(s) || !!releaseAsks(s)) && !(pill && ['working', 'approval', 'question', 'plan'].includes(pill.kind));
   const ind = reviewPromptStopped(s) || asks ? activityIndicator(s)
     : sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
   return { sdk, termPill, pill, ind };
@@ -693,6 +697,8 @@ function sessionRowSignature(s) {
       prBadgeView(live.pr, live.auto_merge_state, s.auto_merge, live.auto_rebase_state, live.ci_full)] : null,
     // The merge setting's word, and the question it asks (crow#1977).
     mergeSettingRowView(s), s.merge_ask ? s.merge_ask.message : null,
+    // What its release waits on the operator for (crow#2017).
+    releaseAsks(s),
     // The children's chips (crow#1830).
     childChipsView(s),
     background.length
@@ -765,7 +771,7 @@ function sessionRow(s) {
     : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
   let wash = s.attention ? 'var(--attention-wash)' : (done ? 'var(--bg-done)' : '');
   if (sdk) ({ accent, wash } = sdkRowTone(pill));
-  if (reviewPromptStopped(s) || mergeAsked(s)) { accent = 'var(--orange)'; wash = 'var(--attention-wash)'; }
+  if (reviewPromptStopped(s) || mergeAsked(s) || releaseAsks(s)) { accent = 'var(--orange)'; wash = 'var(--attention-wash)'; }
   row.style.borderLeftColor = accent;
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
@@ -889,6 +895,13 @@ function sessionRow(s) {
     const rs = el('span', 'badge review-stopped-badge', 'Review needs you');
     rs.title = s.review_prompt_stop.message;
     badges.appendChild(rs);
+  }
+  // Its release waits on the operator (crow#2017).
+  const release = releaseAsks(s);
+  if (release) {
+    const rw = el('span', 'badge release-waits-badge', 'Release needs you');
+    rw.title = release;
+    badges.appendChild(rw);
   }
   if (s.is_explore) {
     const exp = el('span', 'explore-badge', 'Exploring');

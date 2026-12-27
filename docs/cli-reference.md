@@ -3280,6 +3280,27 @@ Note a read-only check that a planned release turned out to need. It is listed i
 crow release add-read --release acme/api@v0.6.0 --check "aws logs tail /acme/api --since 10m"
 ```
 
+### `crow release note`
+
+Note what the session found out, for the [release's card](releases.md#the-release-card). Crow runs none of it. `--kind` is one of:
+
+| `--kind` | `--name` | `--result` |
+|---|---|---|
+| `risk` | A change in the list: `#612`, `612` or a SHA. `--note` says why it is risky | none |
+| `check` | What was checked | `passed` or `failed` |
+| `baseline` | What was measured before the deploy | `taken` or `missing` |
+| `test` | What to test after it | `open`, `passed`, `failed` or `skipped` |
+
+The same kind and name again replaces the note, and `--remove` takes it off. A check counts only for the commit that was pinned when you noted it.
+
+```bash
+crow release note --release acme/api@v0.6.0 --kind risk --name 612 --note "The migration locks the table"
+crow release note --release acme/api@v0.6.0 --kind check --name "CI on the commit" --result passed
+crow release note --release acme/api@v0.6.0 --kind test --name "Read the service log" --result open
+```
+
+Give a test that needs AWS the same name in `crow aws wait --step`, so the card can tell it from the tests that can run without it.
+
 ### `crow release urls`
 
 The version URLs in the recipes, and which of them Crow may read. Only the operator allows one, in the web UI under Settings → Integrations → Releases.

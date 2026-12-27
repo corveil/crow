@@ -31,6 +31,7 @@ async function refreshArtifacts(id) {
 // to the session being left. Re-selecting the current session leaves both.
 function showSelectedSessionStrips(previousId) {
   renderArtifactsStrip();
+  if (typeof releaseOnSession === 'function') releaseOnSession();
   if (previousId === selectedId) return;
   const rec = document.getElementById('detail-recordings');
   if (rec) { rec.innerHTML = ''; rec.classList.remove('has-recordings'); }

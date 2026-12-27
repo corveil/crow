@@ -4,9 +4,9 @@ import Foundation
 ///
 /// `crowd` keeps it in Application Support (`ReleaseStore`). `crow release`
 /// writes the plan, the holds, the questions and the order. `ReleaseWatcher`
-/// writes `watch`, `run` and `live` (crow#2016). The approvals, actions and
-/// tests have their place here, and stay empty until the tickets that fill
-/// them (#2018, #2020).
+/// writes `watch`, `run` and `live` (crow#2016). The approvals and actions
+/// have their place here, and stay empty until the ticket that fills them
+/// (#2018).
 ///
 /// A field added later must be optional, or raise ``currentSchema``: an older
 /// `crowd` refuses a newer schema and leaves the file alone.
@@ -52,6 +52,9 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     /// The read-only checks it needs, and which came after the plan; nil in a
     /// record from before they were kept.
     public var reads: [ReleaseRead]?
+    /// The risky changes, the checks and the baselines, as the session found
+    /// them (crow#2017); nil in a record from before they were kept.
+    public var notes: [ReleaseNote]?
     public var tests: [ReleaseTest]
 
     /// The Crow session that works on it.
@@ -102,7 +105,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schema, repo, version, commit, createdAt = "created_at", plannedAt = "planned_at"
         case since, sinceCommit = "since_commit", sinceChosen = "since_chosen", changes, holds, questions, after
-        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, tests, session, page
+        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, notes, tests, session, page
     }
 }
 
@@ -299,11 +302,57 @@ public struct ReleaseLive: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey { case at, evidence, recipeVersion = "recipe_version" }
 }
 
-/// One test of the released version (#2020).
+/// Something the session found out about a release before its tag (crow#2017),
+/// for its card: a risky change, a check or a baseline. Crow keeps it and works
+/// none of it out.
+public struct ReleaseNote: Codable, Equatable, Sendable {
+    /// A new case must raise ``ReleaseRecord/currentSchema``.
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        /// `name` is the ``ReleaseChange/id``, `note` is why.
+        case risk
+        /// `result` is `passed` or `failed`.
+        case check
+        /// What production does before the deploy. `result` is `taken` or
+        /// `missing`.
+        case baseline
+
+        public var results: [String] {
+            switch self {
+            case .risk: []
+            case .check: ["passed", "failed"]
+            case .baseline: ["taken", "missing"]
+            }
+        }
+    }
+
+    public var kind: Kind
+    public var name: String
+    public var result: String?
+    public var note: String?
+    public var at: Date
+    public var session: String?
+    /// The commit the release was pinned to then. A check of another commit
+    /// says nothing about this one.
+    public var commit: String
+
+    public init(
+        kind: Kind, name: String, result: String?, note: String?, at: Date, session: String?, commit: String
+    ) {
+        self.kind = kind
+        self.name = name
+        self.result = result
+        self.note = note
+        self.at = at
+        self.session = session
+        self.commit = commit
+    }
+}
+
+/// One test of the released version, as `crow release note --kind test` keeps it.
 public struct ReleaseTest: Codable, Equatable, Sendable {
     public var id: String
     public var title: String
-    /// `passed`, `failed`, …; nil until it ran.
+    /// `passed`, `failed` or `skipped`; nil until it ran.
     public var result: String?
     public var at: Date?
     public var note: String?

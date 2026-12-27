@@ -74,6 +74,10 @@ public actor ReleaseWatcher {
         }
     }
 
+    /// When each release was last read from GitHub, for its card (crow#2017).
+    /// In memory only: most looks change nothing, and nothing is written then.
+    public nonisolated let looks = ReleaseLooks()
+
     private let store: ReleaseStore
     private let io: IO
     private let now: @Sendable () -> Date
@@ -345,11 +349,13 @@ public actor ReleaseWatcher {
             // First, so a record that can't be written doesn't stay due.
             due[id] = timing.next(start.record, after: now())
             if misses[id, default: 0] >= timing.misses {
+                looks.fail(id.description)
                 try? save(id, start) { Self.applyUnreachable(problem, to: &$0, now: now()) }
             }
             return problem
         }
         misses[id] = nil
+        looks.note(id.description, at: now())
         do {
             try save(id, start) { record in
                 Self.apply(facts, note: note, to: &record, start: start, now: now())
@@ -450,6 +456,7 @@ public actor ReleaseWatcher {
         move(&record, to: verdict.state, reason: verdict.reason, detail: verdict.detail, now: now)
         record.watch?.tag = tag
         record.watch?.redJobs = judge.redJobs
+        record.watch?.serving = verdict.evidence == nil ? judge.serving : nil
         record.watch?.recipeVersion = tag == nil ? nil : start.recipe?.version
         record.watch?.problem = note
         record.watch?.ended = verdict.ended
@@ -504,6 +511,24 @@ public actor ReleaseWatcher {
         let new = (start.recipe?.recipe.reads ?? []).filter { !known.contains($0) }
         if !new.isEmpty { record.addReads(new, fromRecipe: true, planned: false, at: now) }
     }
+}
+
+/// When each release was last read from GitHub, by id, and whether the reads
+/// fail now.
+public final class ReleaseLooks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var times: [String: Date] = [:]
+    private var failing: Set<String> = []
+
+    func note(_ id: String, at time: Date) {
+        lock.withLock {
+            times[id] = time
+            failing.remove(id)
+        }
+    }
+    func fail(_ id: String) { lock.withLock { _ = failing.insert(id) } }
+    func last(_ id: String) -> Date? { lock.withLock { times[id] } }
+    func isFailing(_ id: String) -> Bool { lock.withLock { failing.contains(id) } }
 }
 
 extension ReleaseRecipe {

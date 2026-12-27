@@ -66,7 +66,8 @@ function clearPageDataOnExpiry() {
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
   if (typeof chatState !== 'undefined') chatState = null;
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
-  ['sidebar', 'board', 'detail-header', 'detail-artifacts', 'detail-recordings', 'tabbar', 'chat-view', 'agent-view']
+  if (typeof clearReleaseData === 'function') clearReleaseData(); // crow#2017
+  ['sidebar', 'board', 'detail-header', 'detail-release', 'detail-artifacts', 'detail-recordings', 'tabbar', 'chat-view', 'agent-view']
     .forEach((id) => { const n = document.getElementById(id); if (n) n.textContent = ''; });
 }
 function restoreSidebarCache() {
@@ -599,6 +600,9 @@ async function refreshSessions() {
     if (typeof inboxOnMergeAlerts === 'function') inboxOnMergeAlerts(res.merge_alerts);
     // And the AWS sign-ins sessions wait on (inbox.js, crow#2014).
     if (typeof inboxOnAwsWaits === 'function') inboxOnAwsWaits(res.aws_waits);
+    // And the releases sessions work on: the open one's card, and the ones
+    // that wait on the operator in the Inbox (release-card.js, crow#2017).
+    if (typeof releaseOnRows === 'function') releaseOnRows(res.releases);
     // New's Host field, while `machines.picker` is on
     // (machine-picker.js, crow#1832).
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);
@@ -632,7 +636,10 @@ async function refreshSessions() {
         renderHeader(open);
       }
     }
-  } catch (_) { /* transient — next poll retries */ }
+  } catch (_) {
+    // Transient: the next poll retries. The release card says how old it is.
+    if (typeof releaseOnSession === 'function') releaseOnSession();
+  }
 }
 
 // Batched live per-session state (remote-control + PR). Merged into the sidebar

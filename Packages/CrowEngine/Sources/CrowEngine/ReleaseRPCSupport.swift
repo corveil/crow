@@ -16,6 +16,7 @@ public struct ReleaseRPC: Sendable {
     /// Follows what is planned here, on the same store. Nil: nothing does.
     public let watcher: ReleaseWatcher?
     let now: @Sendable () -> Date
+    private let inbox = InboxRows()
 
     /// Whole seconds: the files store no fractions, so what a write answers
     /// with is what a later read gives.
@@ -299,6 +300,77 @@ public struct ReleaseRPC: Sendable {
         return false
     }
 
+    // MARK: Notes
+
+    /// `release-note`: what the session found out, for the release's card
+    /// (crow#2017): a risky change, a check, a baseline or a test. The same
+    /// kind and name again replaces it. Nothing runs it.
+    public func note(_ params: [String: JSONValue]) throws -> [String: JSONValue] {
+        try edit(params) { record, _ in
+            let kind = try requiredText(params, "kind")
+            let name = try requiredText(params, "name")
+            let result = try text(params, "result")
+            let words = try text(params, "note")
+            let remove = try flag(params, "remove")
+            func requireRoom(_ count: Int) throws {
+                guard count < Self.maxTexts else { throw ReleaseError("\(record.id) has \(Self.maxTexts) of them already") }
+            }
+            func requireResult(_ allowed: [String]) throws -> String {
+                guard let result, allowed.contains(result) else {
+                    throw ReleaseError("the result of a \(kind) is \(allowed.joined(separator: " or "))")
+                }
+                return result
+            }
+
+            if kind == "test" {
+                let index = record.tests.firstIndex { $0.title == name }
+                if remove {
+                    guard let index else { throw ReleaseError("\(record.id) has no test '\(name)'") }
+                    record.tests.remove(at: index)
+                    return
+                }
+                let result = try requireResult(["open", "passed", "failed", "skipped"])
+                if index == nil { try requireRoom(record.tests.count) }
+                let number = record.tests.compactMap { Int($0.id.dropFirst()) }.max() ?? 0
+                var test = index.map { record.tests[$0] } ?? ReleaseTest(id: "t\(number + 1)", title: name)
+                test.result = result == "open" ? nil : result
+                test.at = result == "open" ? nil : now()
+                test.note = words
+                if let index { record.tests[index] = test } else { record.tests.append(test) }
+                return
+            }
+
+            guard let kind = ReleaseNote.Kind(rawValue: kind) else {
+                throw ReleaseError(
+                    "'\(kind)' isn't a kind of note: use \(ReleaseNote.Kind.allCases.map(\.rawValue).joined(separator: ", ")) or test")
+            }
+            var notes = record.notes ?? []
+            // A risk on a change the plan no longer has can still be removed.
+            let known = notes.contains { $0.kind == kind && $0.name == name }
+            let key = kind == .risk && !(remove && known) ? try Self.change(["change": .string(name)], of: record) ?? name : name
+            let index = notes.firstIndex { $0.kind == kind && $0.name == key }
+            if remove {
+                guard let index else { throw ReleaseError("\(record.id) has no \(kind.rawValue) '\(name)'") }
+                notes.remove(at: index)
+            } else {
+                if kind == .risk {
+                    guard words != nil else { throw ReleaseError("say why it is risky with --note") }
+                    guard result == nil else { throw ReleaseError("a risk has no result") }
+                }
+                let note = ReleaseNote(
+                    kind: kind, name: key, result: kind == .risk ? nil : try requireResult(kind.results), note: words,
+                    at: now(), session: try uuid(params, "from_session"), commit: record.commit)
+                if let index {
+                    notes[index] = note
+                } else {
+                    try requireRoom(notes.count)
+                    notes.append(note)
+                }
+            }
+            record.notes = notes
+        }
+    }
+
     private func edit(
         _ params: [String: JSONValue], _ change: (inout ReleaseRecord, ReleaseStore.Transaction) throws -> Void
     ) throws -> [String: JSONValue] {
@@ -330,12 +402,14 @@ public struct ReleaseRPC: Sendable {
             let repo = try text(params, "repo").map(ReleaseID.validatedRepo)
             return try store.transaction { store in
                 let (records, badRecords) = store.records()
+                let recipes = store.recipes().recipes
                 let unreadable = (badRecords + store.recipes().unreadable).filter {
                     repo == nil || $0.name.split(separator: "@").first.map(String.init) == repo
                 }
                 return [
                     "releases": .array(try records.filter { repo == nil || $0.repo == repo }.map { record in
-                        .object([
+                        let card = Self.card(record, in: store, among: records, recipe: recipes.first { $0.repo == record.repo }, now: now())
+                        return .object([
                             "id": .string(record.id), "repo": .string(record.repo), "version": .string(record.version),
                             "commit": .string(record.commit), "since": .string(record.since),
                             "created_at": Self.date(record.createdAt), "planned_at": Self.date(record.plannedAt),
@@ -346,6 +420,7 @@ public struct ReleaseRPC: Sendable {
                             "state": Self.string(record.watch?.state.rawValue),
                             "state_since": record.watch.map { Self.date($0.since) } ?? .null,
                             "watching": .bool(watching(record)),
+                            "headline": .string(card.headline), "waits_on_you": card.waitsJSON,
                             "session": Self.string(record.session), "page": Self.string(record.page),
                         ])
                     }),
@@ -353,6 +428,47 @@ public struct ReleaseRPC: Sendable {
                         .object(["what": .string($0.what.rawValue), "name": .string($0.name), "reason": .string($0.reason)])
                     }),
                 ]
+            }
+        }
+    }
+
+    /// The rows of ``sessionsJSON()``, kept while nothing was written: a page
+    /// asks for them every few seconds, and each record is a file.
+    private final class InboxRows: @unchecked Sendable {
+        static let lifetime: TimeInterval = 30
+        private let lock = NSLock()
+        private var kept: (rows: JSONValue, writes: Int, at: Date)?
+
+        func rows(writes: Int, now: Date, _ make: () -> JSONValue) -> JSONValue {
+            lock.withLock {
+                if let kept, kept.writes == writes, abs(now.timeIntervalSince(kept.at)) < Self.lifetime { return kept.rows }
+                let rows = make()
+                kept = (rows, writes, now)
+                return rows
+            }
+        }
+    }
+
+    /// `list-sessions`' `releases` (crow#2017): a line for each release a
+    /// session works on, for that session's card and the Inbox, and one for
+    /// each record that can't be read.
+    public func sessionsJSON() -> JSONValue {
+        inbox.rows(writes: store.writeCount, now: now()) {
+            store.transaction { store in
+                let (records, unreadable) = store.records()
+                let recipes = store.recipes().recipes
+                let rows = records.filter { $0.session != nil }.map { record -> JSONValue in
+                    let card = Self.card(record, in: store, among: records, recipe: recipes.first { $0.repo == record.repo }, now: now())
+                    return .object([
+                        "id": .string(record.id), "repo": .string(record.repo), "version": .string(record.version),
+                        "session_id": Self.string(record.session), "headline": .string(card.headline),
+                        "waits_on_you": card.waitsJSON,
+                        "finished": .bool(card.finished), "created_at": Self.date(record.createdAt),
+                    ])
+                }
+                return .array(rows + unreadable.map {
+                    .object(["id": .string($0.name), "unreadable": .string($0.reason)])
+                })
             }
         }
     }
@@ -447,7 +563,7 @@ public struct ReleaseRPC: Sendable {
         guard case .object(var release) = try Self.json(record) else { throw ReleaseError("\(record.id) can't be shown") }
         for key in ["recipe_version", "run", "live", "watch", "session", "page"] where release[key] == nil { release[key] = .null }
         release["schema"] = nil
-        if release["reads"] == nil { release["reads"] = .array([]) }
+        for key in ["reads", "notes"] where release[key] == nil { release[key] = .array([]) }
         release["watching"] = .bool(watching(record))
         release["id"] = .string(record.id)
         release["blockers"] = .array(try Self.blockers(record, in: store))
@@ -459,12 +575,55 @@ public struct ReleaseRPC: Sendable {
                 "current_version": .int(history.current?.version ?? number),
             ])
         }
+        release["card"] = Self.card(
+            record, in: store, among: store.records().records, recipe: try? store.recipe(record.repo), now: now()
+        ).json(look: look(record))
         return more.merging(["release": .object(release)]) { first, _ in first }
     }
 
     /// Whether Crow will look at it again by itself.
     private func watching(_ record: ReleaseRecord) -> Bool {
         watcher != nil && ReleaseWatcher.Timing().next(record, after: now()) != nil
+    }
+
+    /// How old what Crow knows of GitHub is. `late`: Crow follows the release,
+    /// and hasn't read it for three times as long as it should take. `failing`:
+    /// the last reads failed, and `problem` says why.
+    private func look(_ record: ReleaseRecord) -> JSONValue {
+        let last = watcher?.looks.last(record.id)
+        var late = false
+        if watching(record), let last, let next = ReleaseWatcher.Timing().next(record, after: last) {
+            late = now().timeIntervalSince(last) > 3 * next.timeIntervalSince(last)
+        }
+        return .object([
+            "at": last.map(Self.date) ?? .null, "late": .bool(late),
+            "failing": .bool(watcher?.looks.isFailing(record.id) ?? false), "problem": Self.string(record.watch?.problem),
+        ])
+    }
+
+    private static func card(
+        _ record: ReleaseRecord, in store: ReleaseStore.Transaction, among records: [ReleaseRecord],
+        recipe: ReleaseRecipeHistory?, now: Date
+    ) -> ReleaseCard {
+        ReleaseCard(
+            record, recipe: recipe?.current?.recipe, waitsFor: waitsFor(record, in: store).map(\.id),
+            freedAt: record.after.compactMap { id in try? store.record(ReleaseID(id))?.live?.at }.max(),
+            others: records.filter { $0.repo == record.repo && $0.id != record.id }, now: now)
+    }
+
+    /// The releases it waits for that aren't live, and why each still counts.
+    private static func waitsFor(
+        _ record: ReleaseRecord, in store: ReleaseStore.Transaction
+    ) -> [(id: String, why: String)] {
+        record.after.compactMap { id in
+            do {
+                guard let other = try store.record(try ReleaseID(id)) else { return (id, "there is no release \(id) any more") }
+                return other.live == nil ? (id, "\(id) isn't live yet") : nil
+            } catch {
+                // Not known to be live, so it still blocks.
+                return (id, error.localizedDescription)
+            }
+        }
     }
 
     /// What stands between the plan and its tag: open holds, open questions,
@@ -475,17 +634,7 @@ public struct ReleaseRPC: Sendable {
         }
         return record.openHolds.map { row("hold", $0.id, $0.change, $0.reason) }
             + record.openQuestions.map { row("question", $0.id, $0.change, $0.question) }
-            + record.after.compactMap { id in
-                do {
-                    guard let other = try store.record(try ReleaseID(id)) else {
-                        return row("after", id, nil, "there is no release \(id) any more")
-                    }
-                    return other.live == nil ? row("after", id, nil, "\(id) isn't live yet") : nil
-                } catch {
-                    // Not known to be live, so it still blocks.
-                    return row("after", id, nil, error.localizedDescription)
-                }
-            }
+            + waitsFor(record, in: store).map { row("after", $0.id, nil, $0.why) }
     }
 
     private static func json(_ value: some Encodable) throws -> JSONValue {
