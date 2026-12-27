@@ -11,7 +11,7 @@ import Foundation
 /// `crowd` refuses a newer schema and leaves the file alone. One an older
 /// `crowd` mustn't lose when it saves belongs in ``neededSchema`` too.
 public struct ReleaseRecord: Codable, Equatable, Sendable {
-    public static let currentSchema = 2
+    public static let currentSchema = 3
 
     public var schema: Int
     /// `owner/name`, lowercased.
@@ -62,6 +62,19 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     public var stopped: ReleaseStop?
     /// What the session still has to be told about it (crow#2018).
     public var messages: [ReleaseMessage]?
+    /// What the operator chose after a failure, or while Crow couldn't tell
+    /// (crow#2019).
+    public var choices: [ReleaseChoice]?
+    /// The commands that would roll it back, as the session wrote them (crow#2019).
+    public var rollback: ReleaseRollback?
+    /// Set once the operator closed it without testing (crow#2019).
+    public var closed: ReleaseClosed?
+    /// Set once a later version was tagged and took over its open tests (crow#2019).
+    public var replaced: ReleaseReplaced?
+    /// What the tests left in production, until it is cleaned up (crow#2019).
+    public var objects: [ReleaseObject]?
+    /// The hours in which it mustn't be tagged (crow#2019).
+    public var noTag: ReleaseNoTagHours?
 
     /// The Crow session that works on it.
     public var session: String?
@@ -97,15 +110,23 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
 
     /// The oldest schema that keeps all of this record: 1, unless it holds
     /// what the operator approved or stopped. A `crowd` from before crow#2018
-    /// would drop that when it saved the record, and forget a push.
+    /// would drop that when it saved the record, and forget a push. One from
+    /// before crow#2019 would forget what was chosen after a failure, and what
+    /// was handed on.
     public var neededSchema: Int {
+        let recovered = choices != nil || rollback != nil || closed != nil || replaced != nil || objects != nil || noTag != nil
+            || stopped?.movedTo != nil || actions.contains { $0.kind != ReleaseAction.tag }
+            || holds.contains { $0.from != nil || $0.movedTo != nil }
+            || questions.contains { $0.from != nil || $0.movedTo != nil }
+            || tests.contains { $0.from != nil || $0.movedTo != nil }
+        if recovered { return 3 }
         let plain = approvals.isEmpty && actions.isEmpty && findings == nil && stopped == nil && messages == nil
             && !tests.contains { $0.effects != nil || $0.does != nil || $0.approval != nil || $0.unapproved != nil }
         return plain ? 1 : 2
     }
 
-    public var openHolds: [ReleaseHold] { holds.filter { $0.cleared == nil } }
-    public var openQuestions: [ReleaseQuestion] { questions.filter { $0.cleared == nil } }
+    public var openHolds: [ReleaseHold] { holds.filter { $0.cleared == nil && $0.movedTo == nil } }
+    public var openQuestions: [ReleaseQuestion] { questions.filter { $0.cleared == nil && $0.movedTo == nil } }
 
     /// The change `text` names: `#123` or `123` for a pull request, or a
     /// commit's SHA, at least 7 characters of it.
@@ -122,7 +143,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
         case schema, repo, version, commit, createdAt = "created_at", plannedAt = "planned_at"
         case since, sinceCommit = "since_commit", sinceChosen = "since_chosen", changes, holds, questions, after
         case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, notes, tests, findings
-        case stopped, messages, session, page
+        case stopped, messages, choices, rollback, closed, replaced, objects, noTag = "no_tag", session, page
     }
 }
 
@@ -183,6 +204,12 @@ public struct ReleaseHold: Codable, Equatable, Sendable {
     public var at: Date
     public var session: String?
     public var cleared: ReleaseCleared?
+    /// The stopped release it came from (crow#2019).
+    public var from: String?
+    /// The release it moved to when this one was stopped (crow#2019).
+    public var movedTo: String?
+
+    enum CodingKeys: String, CodingKey { case id, change, reason, at, session, cleared, from, movedTo = "moved_to" }
 
     public init(id: String, change: String?, reason: String, at: Date, session: String?) {
         self.id = id
@@ -202,6 +229,11 @@ public struct ReleaseQuestion: Codable, Equatable, Sendable {
     public var at: Date
     public var session: String?
     public var cleared: ReleaseCleared?
+    /// As ``ReleaseHold/from`` and ``ReleaseHold/movedTo``.
+    public var from: String?
+    public var movedTo: String?
+
+    enum CodingKeys: String, CodingKey { case id, change, question, at, session, cleared, from, movedTo = "moved_to" }
 
     public init(id: String, change: String?, question: String, at: Date, session: String?) {
         self.id = id
@@ -227,6 +259,12 @@ public struct ReleaseApproval: Codable, Equatable, Sendable {
         case tests
         /// Filing the findings in `items`.
         case filing
+        /// Running the failed jobs of its run again, once (crow#2019).
+        case rerun
+        /// Cancelling its run before the deploy job starts (crow#2019).
+        case cancelRun = "cancel_run"
+        /// Running the commands in `items`, once: they roll it back (crow#2019).
+        case rollback
     }
 
     /// `reads-1`, `tag-2`, …; `recipe-3` for version 3 of the recipe.
@@ -317,11 +355,15 @@ public struct ReleaseEnded: Codable, Equatable, Sendable {
 public struct ReleaseStop: Codable, Equatable, Sendable {
     public var at: Date
     public var by: String
+    /// The next plan, which its changes and holds moved to (crow#2019).
+    public var movedTo: String?
 
     public init(at: Date, by: String) {
         self.at = at
         self.by = by
     }
+
+    enum CodingKeys: String, CodingKey { case at, by, movedTo = "moved_to" }
 }
 
 /// A line for the release's session. It is kept until the session took it, so
@@ -354,10 +396,46 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
         case notPushed = "not_pushed"
     }
 
+    /// How asking GitHub to run the failed jobs again ended (crow#2019).
+    public enum RerunOutcome: String, Sendable, CaseIterable {
+        case started
+        /// Someone had run it again already.
+        case outside
+        /// Nothing was run again. The operator can approve again.
+        case notDone = "not_done"
+    }
+
+    /// How cancelling the run ended (crow#2019).
+    public enum CancelOutcome: String, Sendable, CaseIterable {
+        /// GitHub took the request, or gave no clear answer. The run says how
+        /// it ends.
+        case asked
+        /// The run ended before its deploy job started.
+        case stopped
+        /// The run stopped, and how far it got isn't known: a repo with no
+        /// deploy job may have published some of it.
+        case partway
+        case tooLate = "too_late"
+        case notDone = "not_done"
+        /// Another run took its place before Crow saw how it ended.
+        case lost
+    }
+
+    /// What the session said of the roll-back it ran (crow#2019).
+    public enum RollbackOutcome: String, Sendable, CaseIterable {
+        case done, failed
+        /// Its commands were changed or removed after the operator approved
+        /// them, before the session said how it went. Some may have run.
+        case unreported
+    }
+
     public static let tag = "tag"
+    public static let rerun = "rerun"
+    public static let cancelRun = "cancel_run"
+    public static let rollback = "rollback"
 
     public var id: String
-    /// `tag`; more kinds come with #2019.
+    /// `tag`, `rerun`, `cancel_run` or `rollback`.
     public var kind: String
     /// The ``ReleaseApproval/id`` that allowed it.
     public var approval: String?
@@ -366,6 +444,16 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
     /// How it ended; nil while it isn't known.
     public var outcome: String?
     public var detail: String?
+    /// The run it was about, and the attempt that had failed, was cancelled or
+    /// was rolled back (crow#2019).
+    public var run: Int?
+    public var attempt: Int?
+    /// A roll-back that was reported while that attempt still deployed. The
+    /// deploy may have finished over it, so it says nothing about production.
+    public var duringDeploy: Bool?
+    /// When a read of GitHub, long enough after a tag or a run again, didn't
+    /// show it. Nil: it showed, or GitHub wasn't read since.
+    public var unseenAt: Date?
 
     public init(id: String, kind: String, approval: String?, startedAt: Date) {
         self.id = id
@@ -376,6 +464,7 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, approval, startedAt = "started_at", finishedAt = "finished_at", outcome, detail
+        case run, attempt, duringDeploy = "during_deploy", unseenAt = "unseen_at"
     }
 }
 
@@ -498,10 +587,21 @@ public struct ReleaseTest: Codable, Equatable, Sendable {
     public var approval: String?
     /// True when it ran while approvals were on and none named it.
     public var unapproved: Bool?
+    /// The release that handed it on, open (crow#2019).
+    public var from: String?
+    /// The release it moved to. It isn't open here any more.
+    public var movedTo: String?
 
     public init(id: String, title: String) {
         self.id = id
         self.title = title
+    }
+
+    /// It still has to run, here.
+    public var isOpen: Bool { result == nil && movedTo == nil }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, result, at, note, effects, does, approval, unapproved, from, movedTo = "moved_to"
     }
 }
 

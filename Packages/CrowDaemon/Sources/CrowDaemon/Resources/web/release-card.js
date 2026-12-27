@@ -6,7 +6,9 @@
 // Where it reads:
 //   - `list-sessions` lists every release a session works on (`releases`):
 //     its version, a few words, and what it waits on the operator for. The
-//     Inbox and the session's row read the same lines.
+//     Inbox and the session's row read the same lines. One that others wait
+//     for (`holds_lane`) is there without a session too, and shows in the
+//     primary Manager when its session is gone (crow#2019).
 //   - `release-get` has the open session's release in full. crowd works out
 //     its steps and words (`card`, CrowEngine's ReleaseCard); this file draws
 //     them. It is read again with every `list-sessions`.
@@ -17,8 +19,10 @@
 // an agent shows can look like it, stand in for it or change it. What an agent
 // wrote into the record is drawn as text.
 
-// The last `releases` of list-sessions, readable ones and not.
+// The last `releases` of list-sessions, readable ones and not, and what they
+// were drawn from.
 let releaseRows = [];
+let releaseRowsSig = '';
 // release id → { data, at, error, loading, again }: `at` is when it was last
 // read, `error` why the last read failed. The last good read stays.
 const releaseReads = new Map();
@@ -49,9 +53,19 @@ const RELEASE_SIGN_IN = 'Sign in to AWS to go on';
 
 function sameReleaseSession(a, b) { return !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase(); }
 
-function releaseRowsOf(sessionId) {
-  return releaseRows.filter((r) => sameReleaseSession(r.session_id || releaseSessionOf.get(r.id), sessionId));
+// The session whose page has a release's card: its own, or the primary Manager
+// when that is gone and other releases wait for this one. Only its card frees
+// them.
+function releaseHome(row) {
+  const id = row.session_id || releaseSessionOf.get(row.id) || null;
+  const own = inboxListedSession(id);
+  if (own) return own.id;
+  return row.holds_lane && inboxListedSession(PRIMARY_MANAGER_ID) ? PRIMARY_MANAGER_ID : id;
 }
+
+function releaseIsOver(s) { return s.status === 'completed' || s.status === 'archived'; }
+
+function releaseRowsOf(sessionId) { return releaseRows.filter((r) => sameReleaseSession(releaseHome(r), sessionId)); }
 
 // The release the card shows: the operator's pick, else one that waits on the
 // operator (the one it showed first), else the one it showed while that isn't
@@ -77,10 +91,11 @@ function releaseAwsWaits(sessionId) {
 }
 
 // Why a session's release waits on the operator, or null. For its row and the
-// Inbox: a session that is over waits on nobody.
+// Inbox: a session that is over waits on nobody, unless other releases wait
+// for its own.
 function releaseAsks(s) {
-  if (!s || s.status === 'completed' || s.status === 'archived') return null;
-  const rows = releaseRowsOf(s.id);
+  if (!s) return null;
+  const rows = releaseRowsOf(s.id).filter((r) => r.holds_lane || !releaseIsOver(s));
   if (rows.length && releaseAwsWaits(s.id).length) return RELEASE_SIGN_IN;
   const row = rows.find((r) => r.waits_on_you);
   return row ? releaseName(row) + ': ' + row.waits_on_you.text : null;
@@ -95,9 +110,12 @@ function releaseName(row) { return row.version ? row.repo + ' ' + row.version : 
 // After each `list-sessions`: its `releases`.
 function releaseOnRows(rows) {
   const next = Array.isArray(rows) ? rows.filter((r) => r && r.id) : [];
-  const changed = JSON.stringify(next) !== JSON.stringify(releaseRows);
   releaseRows = next;
   for (const r of next) if (r.session_id) releaseSessionOf.set(r.id, r.session_id);
+  // A session that ended or went moves its release, too.
+  const sig = JSON.stringify(next.map((r) => { const s = inboxListedSession(releaseHome(r)); return [r, s && s.id, s && s.status]; }));
+  const changed = sig !== releaseRowsSig;
+  releaseRowsSig = sig;
   if (changed && typeof inboxChanged === 'function') inboxChanged();
   releaseOnSession();
 }
@@ -113,6 +131,7 @@ function releaseOnSession() {
 // a read that is still under way brings nothing back.
 function clearReleaseData() {
   releaseRows = [];
+  releaseRowsSig = '';
   releaseReads.clear();
   releaseSessionOf.clear();
   releasePicks.clear();
@@ -270,6 +289,16 @@ function releaseFact(facts, label, value) {
   facts.appendChild(row);
 }
 
+// What a test left in production stays on the card until it is cleaned up.
+function releaseLeft(facts, r) {
+  const left = r.objects.filter((o) => !o.cleaned_at);
+  if (left.length) releaseFact(facts, 'Left in production', left.map((o) => '○ ' + o.name + (o.note ? ': ' + o.note : '')));
+}
+
+// The session that is told what the operator does here. One that is archived or
+// gone isn't: crowd tells the primary Manager instead (ReleaseMessenger).
+function releaseAgent(r) { const s = inboxListedSession(r.session); return s && s.status !== 'archived' ? s : null; }
+
 function releaseShips(r) { return releaseCount(r.changes.length, 'change') + ' since ' + r.since; }
 
 const RELEASE_BLOCKER = { hold: 'On hold', question: 'Not answered', after: 'Waits' };
@@ -282,6 +311,7 @@ function releaseBeforeTag(facts, r) {
     ? risky.map(([n, c]) => [releaseLink(c.id, c.url), ' ' + c.title + ': ' + n.note]) : 'None noted');
   releaseFact(facts, 'Held or unanswered', r.blockers.length
     ? r.blockers.map((b) => (RELEASE_BLOCKER[b.kind] || b.kind) + (b.change ? ' (' + b.change + ')' : '') + ': ' + b.text) : 'None');
+  if (r.no_tag) releaseFact(facts, 'Not to be tagged', r.no_tag.windows.join('; ') + ' (' + r.no_tag.time_zone + ')');
   const checks = notes('check').map((n) => (n.commit === r.commit
     ? (n.result === 'passed' ? '✓ Passed: ' : '✗ Failed: ') + n.name + (n.note ? ' (' + n.note + ')' : '') + ', ' + releaseWhen(n.at)
     : '○ Not checked at this commit: ' + n.name + ' ' + n.result + ' at ' + n.commit.slice(0, 7)));
@@ -308,7 +338,11 @@ function releaseAfterTag(facts, r) {
   if (failed.length) releaseFact(facts, 'What failed', failed);
   const expected = red(true);
   if (expected.length) releaseFact(facts, 'Red as expected', expected);
-  const tests = r.tests;
+  if (r.closed) releaseFact(facts, 'Closed', 'By ' + r.closed.by + ', ' + releaseWhen(r.closed.at) + ': ' + r.closed.reason);
+  releaseLeft(facts, r);
+  const tests = r.tests.filter((t) => !t.moved_to);
+  const moved = r.tests.filter((t) => t.moved_to).map((t) => t.title + ' → ' + t.moved_to);
+  if (moved.length) releaseFact(facts, 'Tests that moved', moved);
   const bad = tests.filter((t) => t.result === 'failed');
   if (tests.length) {
     const done = tests.filter((t) => t.result).length;
@@ -334,7 +368,7 @@ function releaseAwsBlock(waits, r) {
     releaseFact(facts, 'Waiting on it', steps);
     if (r && aws === waits[waits.length - 1].aws) {
       // `crow aws wait` keeps each step on one line, so compare them that way.
-      const free = r.tests.filter((t) => !t.result && !waiting.has(t.title.split(/\s+/).join(' '))).map((t) => t.title);
+      const free = r.tests.filter((t) => !t.result && !t.moved_to && !waiting.has(t.title.split(/\s+/).join(' '))).map((t) => t.title);
       releaseFact(facts, 'Can run without it', free.length ? free : 'No other test is listed');
     }
     part.appendChild(facts);
@@ -411,6 +445,12 @@ function buildReleaseCard(root, rows, row, read, waits) {
   if (age.warn || !r) root.appendChild(el('div', 'release-age' + (age.warn ? ' release-warn' : ''), (age.warn ? '⚠\uFE0E ' : '') + age.text));
   if (waits.length) root.appendChild(releaseAwsBlock(waits, r));
   if (!r) return;
+  if (row.holds_lane && !releaseAgent(r)) {
+    root.appendChild(el('div', 'release-note release-orphan', inboxListedSession(r.session)
+      ? 'Its session is archived, and other releases may wait for this one. What you ask of the session goes to the Manager.'
+      : (r.session ? 'Its session is gone' : 'It has no session')
+        + ', and other releases may wait for this one. It shows here until they don’t, and what you ask of its session goes to this Manager.'));
+  }
   const approvals = releaseApprovalBlock(r, read);
   if (approvals) root.appendChild(approvals);
 

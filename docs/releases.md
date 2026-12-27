@@ -1,6 +1,6 @@
 # Releases
 
-Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged, and shows it as [one card](#the-release-card) in its session. It never deploys, and it tags only what you approve on that card, while the trial `release.approvals` is on ([Approving on the card](#approving-on-the-card)). With the trial off, which is the default, you tag by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
+Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged, and shows it as [one card](#the-release-card) in its session. It tags, runs again or cancels only what you approve on that card, while the trial `release.approvals` is on ([Approving on the card](#approving-on-the-card)). With the trial off, which is the default, you tag by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
 
 ## The record
 
@@ -72,7 +72,7 @@ Crow judges by the repo's **newest** recipe, draft or not, so a wrong name in it
 
 **How often it looks:** every 30 seconds while tagged or running, every minute for a new plan. After that it slows down, and stops when the outcome is settled: at once for `live`, a day after a failure in case someone runs it again, a week for one it can't tell, 30 days for a plan nobody tags. Time that `crowd` was off or the Mac asleep doesn't end a release: Crow looks again and carries on. `watching` is `false` then, and `crow release watch` starts it again. With no release under way Crow asks GitHub nothing.
 
-It only reads: every call to GitHub is a `GET`.
+Following only reads: every call it makes to GitHub is a `GET`.
 
 ### Version URLs need your yes
 
@@ -92,16 +92,17 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 
 **It only shows**, unless [approvals](#approving-on-the-card) are on. You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
 
-**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
+**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. A completed or archived session's release isn't there, unless [other releases may wait for it](#one-release-at-a-time). If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
 
 - the plan has an open question, or is ready to tag;
 - with [approvals](#approving-on-the-card) on, something it needs isn't approved: the recipe, until it is tagged; its checks, until it is known how it went, and after that only those the session adds; a test that hasn't run; a finding to file;
 - the tag is at another commit than the plan;
-- the deploy or the publishing failed, or something before the deploy did. This ends when you go on with a later version: plan it after the failure, or tag it. One you had planned already doesn't end it;
+- the deploy or the publishing failed, or something before the deploy did. This ends when you go on with a later version: plan it after the failure, or tag it. One you had planned already doesn't end it. With approvals on, a plan alone doesn't end it: you [say on the card](#when-a-release-fails) how to go on;
 - it is live or published with a failed check, and no test has a result yet;
-- Crow can't tell how it went for a reason you can look into: the version URL needs your yes, the run hasn't started or takes too long, the GitHub release isn't complete, or production still doesn't show the version 15 minutes later.
+- Crow can't tell how it went for a reason you can look into: the version URL needs your yes, the run hasn't started or takes too long, the GitHub release isn't complete, or production still doesn't show the version 15 minutes later;
+- with approvals on, nothing has happened to its plan for [7 days](#stopping-a-plan).
 
-The last two, and what waits for an approval, end when a later version is tagged. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
+The last two, and what waits for an approval, end when a later version is tagged. With approvals on, that is a version of the same series (`web-v2` says nothing about `v1`) that was tagged after this one: a hotfix you planned later and tagged first doesn't count. A release that may still be deploying goes on asking whatever is tagged after it. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
 
 **It says how old it is.** The card follows the record by itself. When GitHub or the record can't be read, or Crow has stopped following the release, it says so with the time of what it shows.
 
@@ -120,7 +121,14 @@ crow release note --release acme/api@v0.6.0 --kind test --name "The sign-in page
 
 The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, every check noted at another commit has been noted again (or taken off with `--remove`), no baseline is missing, and nothing blocks it. With nothing noted, the card says *no checks yet*. The release skills note these while approvals are on. With the trial off they work as before, and note nothing.
 
-What the tests turned up is noted with `--kind finding`, `open` until it is `filed`.
+What the tests turned up is noted with `--kind finding`, `open` until it is `filed`. Something a test made in production is noted with `--kind object`:
+
+```bash
+crow release note --release acme/api@v0.6.0 --kind object --name "Order 1042 in the test org" --result left --note "Delete it on the orders page"
+crow release note --release acme/api@v0.6.0 --kind object --name "Order 1042 in the test org" --result cleaned
+```
+
+It stays on the card under **Left in production** until it is `cleaned`, also after the release is closed or replaced.
 
 ## Approving on the card
 
@@ -130,9 +138,7 @@ A trial, off by default ([trial flags](trial-flags.md), [#2018](https://github.c
 crow flag on release.approvals
 ```
 
-> **Until [#2019](https://github.com/corveil/crow/issues/2019), use it only for repos whose tag doesn't deploy to a production that other repos share.** Crow doesn't yet hold a deploy back while another one runs in the same lane. The card says which repos share it. Running a deploy again, cancelling a run and rolling back are still by hand too.
-
-With it on, the card has buttons. You can approve five things, each on its own:
+With it on, the card has buttons. You can approve these, each on its own:
 
 | Approval | What it covers |
 |---|---|
@@ -141,6 +147,9 @@ With it on, the card has buttons. You can approve five things, each on its own:
 | **Tag and deploy** | Pushing one tag at one commit, and what that starts |
 | **Tests** | The listed tests that write, spend money or reach people. A test nobody described is listed as *nobody said what it changes* |
 | **Filing** | The listed findings, filed as issues |
+| **Run again** | Running the failed jobs of one run again, once ([after a failure](#when-a-release-fails)) |
+| **Cancel the run** | Cancelling one run |
+| **Roll back** | The exact commands listed. The session's agent runs them |
 
 - **An approval names exactly what it covers**, and each opens a dialog that lists it. The record keeps who approved, when and what the card showed. The name is the clone's git name, or your Mac account's: it says whose Crow it was, and proves no one's identity.
 - **It works once.** A second click, or a click on another device, shows what became of the first. A test that changes something is covered for one run: to run it again, the session opens it again and you approve it again. A check that only reads may run as often as it takes.
@@ -155,6 +164,8 @@ With it on, the card has buttons. You can approve five things, each on its own:
 - a change is on hold, a question is open, or the release waits for another one;
 - a check failed, has to be done again at this commit, or none is noted yet;
 - a baseline is missing;
+- another release [goes first](#one-release-at-a-time);
+- the plan [allows no tag at this hour](#hours-without-a-tag);
 - the release is stopped.
 
 A change nobody decided about doesn't lock it: approving the tag ships everything that isn't on hold.
@@ -177,11 +188,94 @@ A hold, a question, a failed check or a new plan ends the approval at once, also
 | The Mac slept through the countdown | The approval has ended, and it asks you again |
 | The trial was turned off during the countdown | Nothing is pushed |
 
-**Hold** puts one change, or the release, on hold. **Stop**, until the tag is pushed, ends the release's approvals; the recipe's stays. You can take a stop back, and approve again.
+**Hold** puts one change, or the release, on hold. **Stop** ends a release that isn't tagged yet ([Stopping a plan](#stopping-a-plan)).
 
 ### The session waits for the card
 
 Crow tells the release's session what you approved, held or stopped and how the tag ended, one message each, once it isn't busy. With the trial on, `crow-release-review` plans the release, notes what it found and waits for that message. It never pushes a tag. `crow-release-test` runs only the checks and tests that an approval names, and files only the findings that one names. `crow release show` has the approval beside each check, test and finding, or `null`. A test that ran without one says *Ran without your approval* on the card.
+
+### When a release fails
+
+The card says what is live and what you can do. Crow does none of it by itself.
+
+| How it went | What the card offers |
+|---|---|
+| Failed before the deploy: production is unchanged | **Run again**, **Fix it in the next version** |
+| The deploy job failed. The card says what production serves now, as far as the recipe's `live` check can tell, and which version was live before | **Run again**, **Fix it in the next version**, **Roll back** |
+| The publishing failed, in a repo with no deploy | **Run again**, **Fix it in the next version** |
+| It is live, with a failed check | **Look into it**, **Go on to Test** |
+| Crow can't tell yet | **Keep waiting**, **Open the run** |
+| A roll-back of a release that was out failed, or its approved commands changed before a result, so what production runs isn't known | **Fix it in the next version**, **Roll back**, **It is still live. Go on** |
+
+**Run again** and **Roll back** need your approval, each works once, and each is locked while [another release goes first](#one-release-at-a-time). The others are choices: they change nothing in production, and the session is told. **Keep waiting** counts for an hour. Then the card asks again.
+
+**Run again** runs the failed jobs of the same run again. The tag stays where it is: a version that was tagged is never tagged again. Crow asks GitHub once. When the answer gets lost, or Crow restarts, it reads the run to see whether it runs again, and never asks a second time. If someone started it again on GitHub meanwhile, the card says so and Crow asks for nothing.
+
+**Cancel the run** shows while the run goes on, until the deploy job starts. GitHub can be too late, so the card says what came of it: it stopped before the deploy, it was too late, or GitHub said no. In a repo with no deploy job, nothing tells when a run begins to publish. The button then stays until the run ends, and after a cancel the card says that some of it may be published already.
+
+**Roll back** takes two steps:
+
+1. You choose **Roll back**, and the session works out the commands and writes them down. It runs none of them.
+   ```bash
+   crow release rollback --release acme/api@v0.6.0 --command "aws ecs update-service --cluster acme --service api --task-definition api:41"
+   ```
+2. The card shows exactly those commands, and you approve them. The agent runs them, in that order, once, and says how it went with `--result done` or `--result failed`. Crow runs none of them and can't check it: *Rolled back* is the session's word.
+
+When the commands change or are removed after you approved them, the approval ends and the session is told to run nothing. Some may have run by then, so the card says that production isn't known, and the release holds its lane until you say how to go on or a new roll-back is done. To run anything again, it writes the commands again, and you approve again. While an approved roll-back isn't reported, no other release of the repo or its lane can be tagged. If the session is gone, the card shows [in the primary Manager](#one-release-at-a-time), and you can report it with the same command.
+
+A release that is live can be rolled back too: the session writes the commands, and the card offers them.
+
+What Crow sees of a deploy goes before what the session says. A roll-back that is reported while the deploy still goes on doesn't count: the release is deploying, holds its lane and can't be closed, and how the deploy ends decides.
+
+Crow looks at a release for a day after its roll-back. When someone runs it again on GitHub, it is deploying again: the card says so, and it goes first in its lane until that ends.
+
+### Stopping a plan
+
+**Stop** ends the approvals of a release that isn't tagged; the recipe's stays. Its changes, open holds, open questions and open tests move to the next plan of the repo, as soon as there is one. A hold on a change that shipped meanwhile doesn't move. You can take a stop back, and approve again: its holds then count here again, and the next plan keeps its copies.
+
+When Crow pushed a tag and it isn't on GitHub any more, as when someone deleted it before its run was seen, the card says so. See that nothing deploys, then stop the release. The card says it only once a read of GitHub didn't find the tag.
+
+While GitHub can't be read after a push, or after a run was started again, the release may be deploying. The card says that Crow can't tell, the release holds its lane, and it can't be stopped or closed. After a day the card asks, and it can be closed.
+
+After 7 days in which nothing happened to a plan, Crow asks once whether to stop it. **Keep it** ends the question for good.
+
+### Closing without testing
+
+After the deploy, **Close without testing** ends a release that still has open tests. It asks for a reason, and can't be taken back. The open tests move to the next release, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying. When GitHub couldn't be reached for a day, it can be closed too, whatever Crow last knew: also when its run was overdue, or when Crow never heard whether GitHub took a push or a run again. A deploy that fails after the close opens the release again.
+
+### One release at a time
+
+**Tag and deploy** is locked while another release of the repo, or of its [lane](#the-recipe), goes first. The card names the release it waits for. That is one that
+
+- is being tagged, deployed, run again or rolled back;
+- failed, until you choose **Fix it in the next version**, it is rolled back, or a later version of it is tagged;
+- was out and its roll-back failed or was never reported, until you say how to go on, close it, or a later version of it is tagged;
+- had its tag pushed by Crow and lost it on GitHub, until you stop it;
+- was tagged or started again by Crow, and GitHub can't be read since;
+- went in a way Crow can't tell, until you close it, or a later version of it is tagged.
+
+Whenever it waits for your answer, the card of that release asks for it, and isn't finished until then.
+
+You can always reach that card. When the release has no session, or its session was deleted, the card shows in the primary Manager, and the Inbox leads there, for as long as other releases may wait for it. What you ask of the session, such as the commands of a roll-back, then goes to that Manager. It also goes there when the session is archived.
+
+Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A release that was tagged counts in each lane its recipe named since the plan, also when it is run again or rolled back: a recipe that changes frees nothing. A record or a recipe that can't be read locks the tag as well.
+
+A release [ordered](cli-reference.md#crow-release-order) after another waits until that one is live, in whatever lane it is. One that was rolled back isn't live.
+
+Once a release is out and in **Test**, the next one can be tagged. The earlier one is then marked *Replaced*, and its open tests move to the later one. When the tag comes during its deploy, as when someone pushes it by hand, that happens after the deploy ends.
+
+**Crow only knows the releases planned in it.** It can't see a tag that someone pushed without a plan, or a release in another person's Crow. To be sure, give the deploy job a `concurrency` group on GitHub.
+
+### Hours without a tag
+
+A plan can name hours in which it must not be tagged. They are in the Mac's time zone, and count for that release only:
+
+```bash
+crow release plan --release acme/api@v0.6.0 --no-tag "22:00-06:00" --no-tag "fri 16:00-24:00" --no-tag "sat,sun 00:00-24:00"
+crow release plan --release acme/api@v0.6.0 --no-tag none      # no such hours any more
+```
+
+A window belongs to the day it starts on. Planning again without `--no-tag` keeps them.
 
 ### What this doesn't stop
 
@@ -222,7 +316,7 @@ A recipe is a JSON file that says how a repo releases. Every field:
 | `live` | How to tell which version is live: any of the three kinds. `[]` when only a command can tell; the session's agent then looks. |
 | `known_red` | Jobs that are red on a good release, and why. Never the deploy job. |
 | `publish` | For a repo with no deploy: the `release_files` a release has. |
-| `lane` | The production system the repo deploys to, by the same name in every repo that shares it. One deploy at a time per lane. Needed with `deploy`. |
+| `lane` | The production system the repo deploys to, by the same name in every repo that shares it. With [approvals](#one-release-at-a-time) on, one release of a lane deploys at a time. Needed with `deploy`. |
 
 A recipe has a `deploy` or a `publish`, not both. It has neither only when a tag starts nothing.
 

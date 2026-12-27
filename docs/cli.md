@@ -196,12 +196,13 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow release clear`](#crow-release-clear) | End a hold, or answer a question |
 | [`crow release hold`](#crow-release-hold) | Say a release must not be tagged, and why |
 | [`crow release list`](#crow-release-list) | List the releases, newest first |
-| [`crow release note`](#crow-release-note) | Note a risky change, a check, a baseline, a test or a finding, for the release's card |
+| [`crow release note`](#crow-release-note) | Note a risky change, a check, a baseline, a test, a finding or a test object, for the release's card |
 | [`crow release order`](#crow-release-order) | Make a release wait until another one is live |
 | [`crow release plan`](#crow-release-plan) | Record a release: pin its commit and list the changes since the last tag |
 | [`crow release recipe`](#crow-release-recipe) | Read and write how a repo releases |
 | [`crow release recipe set`](#crow-release-recipe-set) | Save a repo's recipe as a draft |
 | [`crow release recipe show`](#crow-release-recipe-show) | Show a repo's recipe, and whether it is a draft |
+| [`crow release rollback`](#crow-release-rollback) | Write down the commands that roll a release back, or how running them went. Runs nothing |
 | [`crow release show`](#crow-release-show) | Show one release's whole record |
 | [`crow release urls`](#crow-release-urls) | List the version URLs in the recipes, and which of them Crow may read |
 | [`crow release watch`](#crow-release-watch) | Look at a release on GitHub now, and go on following it |
@@ -3317,10 +3318,10 @@ crow relaunch-agent --session <session>
 Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys.
 
 ```
-crow release <plan|changes|hold|ask|clear|order|add-read|note|watch|list|show|urls|recipe>
+crow release <plan|changes|hold|ask|clear|order|add-read|note|rollback|watch|list|show|urls|recipe>
 ```
 
-Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`add-read`](#crow-release-add-read), [`note`](#crow-release-note), [`watch`](#crow-release-watch), [`list`](#crow-release-list), [`show`](#crow-release-show), [`urls`](#crow-release-urls), [`recipe`](#crow-release-recipe).
+Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`add-read`](#crow-release-add-read), [`note`](#crow-release-note), [`rollback`](#crow-release-rollback), [`watch`](#crow-release-watch), [`list`](#crow-release-list), [`show`](#crow-release-show), [`urls`](#crow-release-urls), [`recipe`](#crow-release-recipe).
 
 ---
 
@@ -3431,7 +3432,7 @@ blockers says what stands between each one and its tag. unreadable lists the rec
 
 ## `crow release note`
 
-Note a risky change, a check, a baseline, a test or a finding, for the release's card.
+Note a risky change, a check, a baseline, a test, a finding or a test object, for the release's card.
 
 ```
 crow release note --release <release> --kind <kind> --name <name> [--result <result>] [--note <note>] [--effect <effect> ...] [--does <does>] [--remove]
@@ -3444,6 +3445,7 @@ check     --result passed or failed
 baseline  --result taken or missing
 test      --result open, passed, failed or skipped
 finding   --result open or filed: what the tests turned up
+object    --result left or cleaned: what a test made in production, with how to clean it up in --note
 
 While the trial release.approvals is on, say what a test does when you list it, with --does and one --effect for each thing it does. `--effect none` is for a test that only reads. The operator approves those words, and changed words need a new approval. A result leaves both as they are.
 
@@ -3452,8 +3454,8 @@ Give a test that needs AWS the same name in `crow aws wait --step`, so the card 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
-| `--kind` | `<kind>` | yes | What it is: risk, check, baseline, test or finding |
-| `--name` | `<name>` | yes | The change, or what was checked, measured, tested or found |
+| `--kind` | `<kind>` | yes | What it is: risk, check, baseline, test, finding or object |
+| `--name` | `<name>` | yes | The change, or what was checked, measured, tested, found or left |
 | `--result` | `<result>` | no | How it went. What it can be depends on the kind |
 | `--note` | `<note>` | no | Why the change is risky, or a few words more |
 | `--effect` | `<effect>` _(repeatable)_ | no | What a test does besides reading: writes, spends or reaches_people, or none. Repeatable |
@@ -3485,7 +3487,7 @@ Both must be planned. A circle is refused.
 Record a release: pin its commit and list the changes since the last tag.
 
 ```
-crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>] [--read <read> ...]
+crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>] [--read <read> ...] [--no-tag <no-tag> ...]
 ```
 
 Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A start you chose with --since stays until you pass another. A version origin already has a tag for is refused. From then on Crow looks for the tag on GitHub and follows what it starts: see `crow release show`.
@@ -3499,6 +3501,7 @@ Nothing is tagged. Run it again to list the changes again: the holds, questions 
 | `--session` | `<session>` | no | The session that works on it (default for a new plan: $CROW_SESSION_ID) |
 | `--page` | `<page>` | no | The release's page on claude.ai |
 | `--read` | `<read>` _(repeatable)_ | no | A read-only check this release needs that isn't in the recipe, in words or as the command. Repeatable. Crow only lists it |
+| `--no-tag` | `<no-tag>` _(repeatable)_ | no | Hours in which it must not be tagged, in this Mac's time: 22:00-06:00, or with days 'fri 16:00-24:00'. Repeatable. 'none' ends them |
 
 ---
 
@@ -3545,6 +3548,28 @@ lane_shared_with lists the other repos whose recipe names the same lane.
 | --- | --- | --- | --- |
 | `--repo` | `<repo>` | yes | The repo: owner/name |
 | `--recipe-version` | `<recipe-version>` | no | An earlier version, by number (default: the newest) |
+
+---
+
+## `crow release rollback`
+
+Write down the commands that roll a release back, or how running them went. Runs nothing.
+
+```
+crow release rollback --release <release> [--command <command> ...] [--result <result>] [--note <note>] [--remove]
+```
+
+The card shows the exact commands, and the operator approves those words. Run them only once rollback.approval in `crow release show` names an approval: those commands, in that order, once. Other commands end the approval, and need a new one. Then say how it went with --result. Until then no other release of the repo or its lane is tagged.
+
+It needs the trial release.approvals.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--command` | `<command>` _(repeatable)_ | no | A command, as it will be run, on one line. Repeatable, in order |
+| `--result` | `<result>` | no | How running them went: done or failed |
+| `--note` | `<note>` | no | What the commands do, or what happened |
+| `--remove` | — | no | Take the commands away |
 
 ---
 

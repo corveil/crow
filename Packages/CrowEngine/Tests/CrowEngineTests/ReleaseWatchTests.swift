@@ -5,7 +5,8 @@ import Testing
 @testable import CrowEngine
 
 /// GitHub as ``ReleaseWatcher`` sees it, and a clock: an invented repo whose
-/// tag, runs and release a test sets. It fails the test on anything but a read.
+/// tag, runs and release a test sets. It fails the test on anything but a read,
+/// unless the test says what a write does (``onPost``).
 final class ReleaseWatchFixture: @unchecked Sendable {
     static let planned = String(repeating: "a", count: 40)
     static let other = String(repeating: "b", count: 40)
@@ -26,6 +27,7 @@ final class ReleaseWatchFixture: @unchecked Sendable {
         var commit = ReleaseWatchFixture.planned
         var status = "completed"
         var conclusion: String?
+        var attempt = 1
         var started: Date
         var minutes = 10
         var jobs: [Job] = []
@@ -35,6 +37,11 @@ final class ReleaseWatchFixture: @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [[String]] = []
     private var _urlReads: [String] = []
+    private var _posts: [String] = []
+    /// What GitHub was asked to do, by path.
+    var posts: [String] { lock.withLock { _posts } }
+    /// What a `POST` does. Nil: none may come.
+    var onPost: ((_ path: String) throws -> Void)?
     var calls: [[String]] { lock.withLock { _calls } }
     var urlReads: [String] { lock.withLock { _urlReads } }
 
@@ -56,7 +63,7 @@ final class ReleaseWatchFixture: @unchecked Sendable {
     lazy var store = ReleaseStore(directory: folder, log: { _ in })
 
     /// A new one on the same files is a restarted crowd.
-    func watcher() -> ReleaseWatcher {
+    func watcher(handsOn: Bool = false) -> ReleaseWatcher {
         ReleaseWatcher(
             store: ReleaseStore(directory: folder, log: { _ in }),
             io: .init(
@@ -65,14 +72,33 @@ final class ReleaseWatchFixture: @unchecked Sendable {
                     return try answer(args)
                 },
                 readURL: { [self] url in lock.withLock { _urlReads.append(url) }; return version }),
-            now: { [self] in now }, log: { _ in })
+            handsOn: { handsOn }, now: { [self] in now }, log: { _ in })
     }
 
-    func service(_ watcher: ReleaseWatcher, approving: Bool = false) -> ReleaseRPC {
+    /// Its waits pass at once on this clock.
+    func runner(_ watcher: ReleaseWatcher?, isOn: @escaping @Sendable () -> Bool = { true }) -> ReleaseRunner {
+        ReleaseRunner(
+            store: ReleaseStore(directory: folder, log: { _ in }), watcher: watcher,
+            io: .init(
+                gh: { [self] args in
+                    guard args.count == 4, Array(args[0..<3]) == ["api", "--method", "POST"] else { return try answer(args) }
+                    lock.withLock { _posts.append(args[3]) }
+                    guard let onPost else {
+                        Issue.record("GitHub was asked to do something: \(args[3])")
+                        throw ReleaseError("refused")
+                    }
+                    try onPost(args[3])
+                    return "{}"
+                },
+                sleep: { [self] in now = now.addingTimeInterval($0) }),
+            isOn: isOn, now: { [self] in now }, log: { _ in })
+    }
+
+    func service(_ watcher: ReleaseWatcher, runner: ReleaseRunner? = nil, approving: Bool = false) -> ReleaseRPC {
         ReleaseRPC(
             store: store,
             planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" })),
-            watcher: watcher, approving: { approving }, now: { [self] in now })
+            watcher: watcher, runner: runner, approving: { approving }, now: { [self] in now })
     }
 
     func plan(_ recipe: String?, allow: Bool = true) throws {
@@ -176,21 +202,25 @@ final class ReleaseWatchFixture: @unchecked Sendable {
                 "assets": files.map { ["name": $0, "state": "uploaded"] },
             ])
         }
+        func run(_ run: Run) -> [String: Any] {
+            [
+                "id": run.id, "html_url": "https://github.com/acme/api/actions/runs/\(run.id)", "status": run.status,
+                "conclusion": run.conclusion ?? NSNull(), "event": run.event, "head_branch": run.tag,
+                "head_sha": run.commit, "run_attempt": run.attempt, "run_started_at": SharedISO8601.plain.string(from: run.started),
+                // GitHub moves this one again months later.
+                "updated_at": "2030-01-01T00:00:00Z",
+            ]
+        }
+        if path.hasPrefix("actions/runs/"), let id = Int(path.dropFirst("actions/runs/".count)), let found = runs.first(where: { $0.id == id }) {
+            return try json(run(found))
+        }
         if path.hasPrefix("actions/workflows/"), path.hasSuffix("/runs") {
             let workflow = path.split(separator: "/")[2]
             let found = runs.filter {
                 $0.workflow == workflow && (fields["status"] == nil || $0.status == fields["status"])
                     && (fields["head_sha"] == nil || $0.commit == fields["head_sha"])
             }
-            return try json(["workflow_runs": found.map { run in
-                [
-                    "id": run.id, "html_url": "https://github.com/acme/api/actions/runs/\(run.id)", "status": run.status,
-                    "conclusion": run.conclusion ?? NSNull(), "event": run.event, "head_branch": run.tag,
-                    "head_sha": run.commit, "run_attempt": 1, "run_started_at": SharedISO8601.plain.string(from: run.started),
-                    // GitHub moves this one again months later.
-                    "updated_at": "2030-01-01T00:00:00Z",
-                ] as [String: Any]
-            }])
+            return try json(["workflow_runs": found.map(run)])
         }
         if path.hasPrefix("actions/runs/"), path.hasSuffix("/jobs"), let id = Int(path.split(separator: "/")[2]),
            let run = runs.first(where: { $0.id == id }) {

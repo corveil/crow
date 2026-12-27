@@ -126,14 +126,15 @@ struct ReleaseRPCHandlerTests {
 
     // MARK: Approving (crow#2018)
 
-    static let cardOnly = ["release-approve", "release-tag-cancel", "release-stop"]
+    static let cardOnly = ["release-approve", "release-tag-cancel", "release-stop", "release-choose", "release-close"]
 
     /// Nothing an agent can call approves a release (ADR 0046): what does
     /// answers only the web UI, and has neither a verb nor an MCP tool.
     @Test func whatApprovesHasNoVerbAndNoTool() throws {
-        let words = ["tag", "approve", "deploy", "push", "rollback", "stop"]
+        let words = ["tag", "approve", "deploy", "push", "rollback", "stop", "choose", "close", "rerun", "cancel"]
         let found = makeReleaseHandlers(releases: nil).keys.filter { method in words.contains { method.contains($0) } }
-        #expect(Set(found) == Set(Self.cardOnly))
+        // The session writes a roll-back down. That approves and runs nothing.
+        #expect(Set(found) == Set(Self.cardOnly + ["release-rollback"]))
         for method in Self.cardOnly {
             let row = try #require(ParityLedger.rpcMethods.first { $0.method == method })
             #expect(row.coverage.exemptionReason?.contains("operator's yes") == true && row.mcp == .none, "\(method)")
@@ -152,7 +153,7 @@ struct ReleaseRPCHandlerTests {
         let offer = try #require(planned["release"]?.objectValue?["card"]?.objectValue?["approvals"]?.objectValue?["offers"]?
             .arrayValue?.first?.objectValue)
         #expect(offer["id"] == .string("recipe-1"))
-        let params: [String: JSONValue] = ["release": id, "id": offer["id"]!, "shown": offer["shown"]!, "stopped": .bool(true)]
+        let params: [String: JSONValue] = ["release": id, "id": offer["id"]!, "shown": offer["shown"]!, "stopped": .bool(true), "reason": .string("x")]
         for method in Self.cardOnly {
             let error = await #expect(throws: DaemonRPCError.self) { _ = try await handlers[method]!(params) }
             #expect(error?.localizedDescription.contains("release's card") == true, "\(method)")

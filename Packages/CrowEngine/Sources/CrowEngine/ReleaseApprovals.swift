@@ -3,7 +3,8 @@ import CrowIPC
 import Foundation
 
 /// What the operator can approve on a release's card now, what locks the tag,
-/// and where a tag that was approved stands (crow#2018, ADR 0046).
+/// where a tag that was approved stands (crow#2018, ADR 0046), and what the
+/// operator can choose when it failed or can't be told (crow#2019).
 ///
 /// Worked out here from the record and the recipe, so the card, the check of an
 /// approval that comes in and the last check before the push can't disagree.
@@ -41,16 +42,40 @@ struct ReleaseApprovals: Equatable {
         var secondsLeft: Int
     }
 
+    /// What the operator can say about a failure, or about what Crow can't tell.
+    /// It is no approval: it changes nothing in production.
+    struct Choice: Equatable {
+        var id: String
+        var kind: ReleaseChoice.Kind
+        var title: String
+    }
+
     let offers: [Offer]
+    let choices: [Choice]
+    /// Where to look at the run, while Crow can't tell how it goes.
+    let runURL: String?
     let push: Push?
     /// How the last try to tag ended, when it isn't plain from the rest.
     let note: String?
+    /// How the last run again, cancel or roll-back went.
+    let report: String?
     /// Why the tag can't be approved. Also while there is no offer to tag.
     let tagLocks: [String]
+    let stage: ReleaseStage
+    /// The releases that go first (crow#2019).
+    let lane: [ReleaseLane.Lock]
+    /// A later version took over, so nobody is asked about this one.
+    let isOvertaken: Bool
+    /// Since when nothing happened to a plan, once that is a week.
+    let quietSince: Date?
     /// When the recipe in force was approved; nil while it is a draft.
     let recipeApproval: ReleaseRecipeHistory.Approval?
     /// The release can be stopped, or the stop undone.
     let canStop: Bool
+    /// The release can be closed without testing it.
+    let canClose: Bool
+    /// Why it can't be closed, when it was tagged and may still deploy.
+    let closeLock: String?
 
     private let record: ReleaseRecord
     private let recipe: ReleaseRecipeHistory?
@@ -59,18 +84,25 @@ struct ReleaseApprovals: Equatable {
     /// - Parameters:
     ///   - waitsFor: why each release it waits for still counts.
     ///   - sharing: the other repos in the recipe's lane.
+    ///   - lane: the releases that have to finish first.
     ///   - others: the repo's other releases.
     init(
         _ record: ReleaseRecord, recipe: ReleaseRecipeHistory?, waitsFor: [String], sharing: [String],
-        others: [ReleaseRecord], now: Date
+        lane: [ReleaseLane.Lock] = [], others: [ReleaseRecord], now: Date
     ) {
         self.record = record
         self.recipe = recipe
         self.now = now
         let current = recipe?.current
         recipeApproval = current?.approved
-        tagLocks = Self.locks(record, recipe: current, waitsFor: waitsFor)
+        self.lane = lane
+        tagLocks = Self.locks(record, recipe: current, waitsFor: waitsFor) + lane.map(\.words)
+            + [record.noTag?.lock(at: now)].compactMap { $0 }
+        quietSince = record.quietSince(at: now)
+        report = Self.report(record)
 
+        let stage = record.stage(at: now)
+        self.stage = stage
         let seen = record.watch?.tag
         let tagged = seen?.commit == record.commit
         let settled = record.tagAction?.outcome.flatMap(ReleaseAction.TagOutcome.init)
@@ -87,13 +119,32 @@ struct ReleaseApprovals: Equatable {
         }
 
         let onGitHub = seen != nil || [.pushed, .outside, .elsewhere].contains(settled)
-        canStop = !onGitHub && push?.state != .pushing
+        // A tag that is gone starts nothing any more, so stopping ends it.
+        canStop = (!onGitHub || stage == .tagGone) && push?.state != .pushing
         note = Self.note(record, tagged: tagged)
+
+        let choice = record.choice(at: now)
+        let later = others.first(where: record.isOvertaken(by:))
+        isOvertaken = later != nil || record.replaced != nil
+        let isUnderWay = record.isRerunning(at: now) || record.openRollback != nil
+        choices = Self.choices(record, stage: stage, current: choice, isUnderWay: isUnderWay, overtaken: isOvertaken, quiet: quietSince != nil)
+        runURL = stage == .unread || (tagged && record.watch?.state == .cantTell)
+            ? record.run?.url ?? "https://github.com/\(record.repo)/actions" : nil
+        let isOver = record.isClosed || record.replaced != nil
+        let longUnread = record.isLongUnread(at: now)
+        closeLock = isOver ? nil
+            : stage == .unread ? (longUnread ? nil : "It can't be closed while it may be deploying, and GitHub can't be read")
+            : tagged && stage == .deploying ? "It can't be closed during a deploy" : nil
+        canClose = !isOver && longUnread || tagged && !isOver
+            && ([.unclear, .rolledBack, .halfRolledBack].contains(stage)
+                || (stage == .out && (!record.openTests.isEmpty || record.watch?.reason == .noLiveCheck)))
 
         guard record.stopped == nil, tagged || seen == nil else {
             offers = []
             return
         }
+        // Nobody is asked for what a release that isn't out, or is over, needs.
+        let isTestable = !isOver && ![.failed, .unclear, .rolledBack, .halfRolledBack, .tagGone, .unread].contains(stage) && !isUnderWay
         var offers: [Offer] = []
         func offer(
             _ kind: Kind, id: String? = nil, _ title: String, items: [String], locks: [String] = [], warnings: [String] = [],
@@ -110,10 +161,17 @@ struct ReleaseApprovals: Equatable {
                 .recipe, id: "recipe-\(current.version)", "How \(record.repo) releases (version \(current.version))",
                 items: current.recipe.words, since: max(current.savedAt, record.plannedAt),
                 // It is for the tag. The next plan asks for it again.
-                isNeeded: !tagged)
+                isNeeded: !tagged && stage != .tagGone && stage != .unread)
+        }
+        if tagged, !isOver, !isOvertaken {
+            for found in Self.recovery(record, stage: stage, choice: choice, lane: lane, publishes: current?.recipe.deploy == nil, now: now) {
+                offer(
+                    found.kind, found.title, items: found.items, locks: found.locks, since: found.since,
+                    isNeeded: found.isNeeded)
+            }
         }
         let reads = (record.reads ?? []).filter { record.approval(.reads, covering: $0.check) == nil }
-        let quiet = record.tests.filter { $0.result == nil && $0.onlyReads && record.approval(.reads, covering: $0.words) == nil }
+        let quiet = record.tests.filter { $0.isOpen && $0.onlyReads && record.approval(.reads, covering: $0.words) == nil }
         if !reads.isEmpty || !quiet.isEmpty {
             // Once it is out, what the plan listed is no longer waited for:
             // only a test that hasn't run, or a check the session asked for since.
@@ -122,26 +180,27 @@ struct ReleaseApprovals: Equatable {
             offer(
                 .reads, "The checks that only read", items: reads.map(\.check) + quiet.map(\.words),
                 since: wanted.map(\.at).min() ?? record.live?.at ?? record.plannedAt,
-                isNeeded: !wanted.isEmpty || !quiet.isEmpty)
+                isNeeded: isTestable && (!wanted.isEmpty || !quiet.isEmpty))
         }
         if !onGitHub, push == nil {
             var warnings: [String] = []
             if let lane = current?.recipe.lane, !sharing.isEmpty {
                 warnings.append(
-                    "\(sharing.joined(separator: ", ")) deploys to \(lane) too, and Crow doesn't check whether it is deploying now")
+                    "\(sharing.joined(separator: ", ")) deploys to \(lane) too. Crow waits for the releases planned here, "
+                        + "and can't see one that was tagged without a plan")
             }
-            if let later = others.first(where: { $0.createdAt > record.createdAt && $0.watch?.tag?.commit == $0.commit }) {
+            if let later {
                 warnings.append("\(later.version) was planned after this release and is tagged already")
             }
             offer(
                 .tag, "Tag and deploy", items: Self.tagItems(record, current?.recipe), locks: tagLocks, warnings: warnings,
                 since: record.plannedAt)
         }
-        let tests = record.tests.filter { $0.result == nil && !$0.onlyReads && record.approval(.tests, covering: $0.words) == nil }
+        let tests = record.tests.filter { $0.isOpen && !$0.onlyReads && record.approval(.tests, covering: $0.words) == nil }
         if !tests.isEmpty {
             offer(
                 .tests, "The tests that change something", items: tests.map(\.words),
-                since: record.live?.at ?? record.plannedAt)
+                since: record.live?.at ?? record.plannedAt, isNeeded: isTestable)
         }
         let findings = (record.findings ?? []).filter { $0.filedAt == nil && record.approval(.filing, covering: $0.words) == nil }
         if !findings.isEmpty {
@@ -170,6 +229,9 @@ struct ReleaseApprovals: Equatable {
             case .tag: "the tag"
             case .tests: Self.count(count, "test")
             case .filing: "filing \(Self.count(count, "finding"))"
+            case .rerun: "running the failed jobs again"
+            case .cancelRun: "cancelling the run"
+            case .rollback: "the roll-back"
             }
         }
         return "Approve " + (names.count == 1 ? names[0] : names.dropLast().joined(separator: ", ") + " and " + names.last!)
@@ -301,9 +363,8 @@ extension ReleaseRecord {
         }
     }
 
-    /// A line for its session, when it has one.
+    /// A line for its session, or for whoever stands in for it.
     mutating func tell(_ text: String, at now: Date) {
-        guard session != nil else { return }
         messages = (messages ?? []) + [ReleaseMessage(
             text: "[crow] \(text)\nConfirm it with `crow release show --release \(id)` before you act on it.\n", at: now)]
     }
@@ -412,6 +473,13 @@ extension ReleaseApprovals {
             "given": .array(given.map(\.json)),
             "stopped": record.stopped.map { .object(["by": .string($0.by), "at": date($0.at)]) } ?? .null,
             "can_stop": .bool(canStop),
+            "choices": .array(choices.map { choice in
+                .object(["id": .string(choice.id), "kind": .string(choice.kind.rawValue), "title": .string(choice.title)])
+            }),
+            "run_url": runURL.map(JSONValue.string) ?? .null,
+            "report": report.map(JSONValue.string) ?? .null,
+            "can_close": .bool(canClose),
+            "close_lock": closeLock.map(JSONValue.string) ?? .null,
         ])
     }
 
@@ -452,6 +520,7 @@ extension ReleaseApprovals {
     private func state(_ approval: ReleaseApproval) -> String {
         if let ended = approval.ended { return "Ended. \(ended.why)" }
         if let action = record.actions.last(where: { $0.approval == approval.id }) {
+            if action.kind != ReleaseAction.tag { return Self.words(action) }
             return switch action.outcome.flatMap(ReleaseAction.TagOutcome.init) {
             case .pushed: "Used: the tag was pushed"
             case .outside: "Not used: tagged outside this card"

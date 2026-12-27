@@ -378,13 +378,14 @@ function inboxEntries() {
 }
 
 // The releases that wait on the operator, and the records that can't be read. A
-// session that is over waits on nobody, and an AWS sign-in's card names its own.
+// session that is over waits on nobody, unless other releases wait for its own,
+// and an AWS sign-in's card names its own.
 function inboxReleaseEntries() {
   const list = [];
   for (const release of releaseRows) {
     if (release.unreadable) { list.push({ release, created_at: '' }); continue; }
-    const s = release.waits_on_you && inboxListedSession(release.session_id);
-    if (!s || s.status === 'completed' || s.status === 'archived' || releaseAwsWaits(s.id).length) continue;
+    const s = release.waits_on_you && inboxListedSession(releaseHome(release));
+    if (!s || (releaseIsOver(s) && !release.holds_lane) || releaseAwsWaits(s.id).length) continue;
     list.push({ release, session: s, created_at: release.waits_on_you.since || '' });
   }
   return list;

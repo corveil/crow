@@ -45,6 +45,8 @@ struct ReleaseCommandParsingTests {
         #expect(verbs == [
             "plan", "changes", "hold", "ask", "clear", "order", "add-read", "note", "watch", "list", "show", "urls", "recipe",
             "set",
+            // It only writes down the commands (crow#2019).
+            "rollback",
         ])
     }
 
@@ -61,6 +63,18 @@ struct ReleaseCommandParsingTests {
             == .string(session))
         #expect(try ReleasePlan.parse(Self.release + ["--read", "a", "--read", "b"]).params(environment: [:])["reads"]
             == .array([.string("a"), .string("b")]))
+        #expect(try ReleasePlan.parse(Self.release + ["--no-tag", "22:00-06:00", "--no-tag", "fri 16:00-24:00"]).params(environment: [:])["no_tag"]
+            == .array([.string("22:00-06:00"), .string("fri 16:00-24:00")]))
+        #expect(try ReleasePlan.parse(Self.release + ["--no-tag", "none"]).params(environment: [:])["no_tag"] == .array([.string("none")]))
+    }
+
+    @Test func aRollBackSendsItsCommandsInOrder() throws {
+        let written = try ReleaseRollbackCommand.parse(Self.release + ["--command", "b --all", "--command", "a", "--note", "Back to v1"])
+        #expect(written.params(environment: [:]) == [
+            "release": .string("acme/api@v0.6.0"), "commands": .array([.string("b --all"), .string("a")]), "note": .string("Back to v1"),
+        ])
+        #expect(try ReleaseRollbackCommand.parse(Self.release + ["--result", "done"]).params(environment: [:])["result"] == .string("done"))
+        #expect(try ReleaseRollbackCommand.parse(Self.release + ["--remove"]).params(environment: [:])["remove"] == .bool(true))
     }
 
     @Test(arguments: [
@@ -82,6 +96,11 @@ struct ReleaseCommandParsingTests {
         ["note", "--release", "acme/api@v1", "--kind", "finding", "--name", "F", "--result", "passed"],
         ["approve", "--release", "acme/api@v1", "--id", "tag-1"], ["tag", "--release", "acme/api@v1"], ["stop", "--release", "acme/api@v1"],
         ["plan", "--release", "acme/api@v1", "--read", ""], ["watch"], ["urls", "--repo", "api"],
+        ["plan", "--release", "acme/api@v1", "--no-tag", "at night"],
+        ["note", "--release", "acme/api@v1", "--kind", "object", "--name", "Customer 42", "--result", "open"],
+        ["rollback", "--release", "acme/api@v1"], ["rollback", "--release", "acme/api@v1", "--command", " "],
+        ["rollback", "--release", "acme/api@v1", "--command", "x", "--result", "done"],
+        ["rollback", "--release", "acme/api@v1", "--result", "perhaps"],
         ["recipe", "show"], ["tag", "--release", "acme/api@v1"],
     ])
     func badValuesAreRefused(_ args: [String]) {

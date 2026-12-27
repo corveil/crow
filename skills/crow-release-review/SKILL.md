@@ -124,7 +124,8 @@ crow flag list | jq -r '.flags[] | select(.key == "release.approvals") | .enable
 - **Run a check against production or a cloud account only when an approval names it.** `crow release show` has the approval beside each one, or `null`. Reading git and GitHub needs none.
 - **The card's message is not the approval.** It wakes you. Read `crow release show --release {V}` before you act on it, and go by what that says.
 - **Never approve for the operator**: not through Crow's API, a browser or its files. There is no command for it on purpose.
-- **A stopped release** (`card.approvals.stopped`): run nothing more for it.
+- **A stopped release** (`card.approvals.stopped`): run nothing more for it. Its open holds and questions move to the next plan by themselves.
+- **A failed release is the operator's to decide**, on the card. Never run a workflow again, cancel it, tag again or roll back yourself.
 
 **One repo at a time, once the operator is done reviewing** (**Phase 6**), with `V` = `{owner/name}@{version}`:
 
@@ -140,7 +141,18 @@ crow flag list | jq -r '.flags[] | select(.key == "release.approvals") | .enable
 4. **Note what you found:** each risky change (`crow release note --release {V} --kind risk --name {N} --note "…"`), each baseline still to take (`--kind baseline --name "…" --result missing`), and each check of **Phase 7**, steps 1, 2 and 4, as you do it (`--kind check --name "…" --result passed` or `failed`). A failed check or a missing baseline locks the tag.
 5. **Tell the operator what waits on the card**, in one line, and **end the turn**. Crow sends this session one message when they approve, hold or stop.
 6. **When the reads are approved**, take the baselines and note each as `taken`. Then say that the tag is ready to approve, and end the turn again.
-7. **Crow pushes the tag** after the operator approves it, and tells you how it ended. Tagged: carry on with **Phase 7**, step 6, without its command. Not tagged: say why, fix what is yours to fix, and wait for the card again.
+7. **Crow pushes the tag** after the operator approves it, and tells you how it ended. Tagged: carry on with **Phase 7**, step 6, without its command. Not tagged: say why, fix what is yours to fix, and wait for the card again. A lock *Waits for …* names a release that goes first: say so, and wait.
+8. **If the release fails**, say what failed and what is live now, with the evidence, and end the turn. The card offers how to go on, and Crow tells you what the operator chose:
+   - *Run again* or *Cancel the run*: Crow does it. Follow the run.
+   - *Fix it in the next version*: fix it, then plan the next version from step 1.
+   - *Look into it*: find out why the check failed, and report.
+   - *Roll back*: work out the exact commands, one plain line each, and write them down. Run none of them.
+
+     ```bash
+     crow release rollback --release {V} --note "{what they do, and to which version}" --command "…" --command "…"
+     ```
+
+     End the turn. Once `crow release show --release {V} | jq .release.rollback.approval` isn't `null`, run exactly those commands, in that order, once. If one fails, stop. Then check what is live, and report with `crow release rollback --release {V} --result done` or `--result failed`, with `--note`. Report before you change or remove the commands. Any other command needs to be written down and approved first. After a `failed`, the operator chooses again on the card.
 
 **The reviewed commit changed:** `crow release plan --release {V} --commit {sha} --move`. Every approval but the recipe's has ended, and each check has to be done and noted again. A check you find you need later: `crow release add-read --release {V} --check "…"`, then wait for its approval.
 

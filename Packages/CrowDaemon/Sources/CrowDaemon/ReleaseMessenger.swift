@@ -6,6 +6,9 @@ import Foundation
 /// ended (crow#2018): one message each, under the same holds as a child notice.
 /// The messages wait in the release's record, so a restart loses none.
 ///
+/// When the session is archived or gone and other releases wait for this one, the
+/// primary Manager is told: the release's card shows there (crow#2019).
+///
 /// Nothing runs while no message waits: it is told when a record was written,
 /// and looks again on its own only while a session can't take its message.
 @MainActor
@@ -66,7 +69,8 @@ final class ReleaseMessenger {
         let releases = releases
         let waiting = await Task.detached { releases.pendingMessages() }.value
         var wait: TimeInterval?
-        for (session, release, message) in waiting {
+        for pending in waiting {
+            let (release, message) = (pending.release, pending.message)
             if sent.contains(message.id) {
                 releases.messageDone(release, message.id)
                 continue
@@ -76,7 +80,13 @@ final class ReleaseMessenger {
                 wait = min(wait ?? left, left)
                 continue
             }
-            switch readiness(session) {
+            var session = pending.session ?? AppState.managerSessionID
+            var ready = pending.session.map(readiness) ?? .drop("it has none")
+            if case .drop = ready, pending.holdsLane {
+                session = AppState.managerSessionID
+                ready = readiness(session)
+            }
+            switch ready {
             case .drop(let why):
                 log("[release] session \(session.uuidString) isn't told about \(release): \(why)")
                 failures[release] = nil

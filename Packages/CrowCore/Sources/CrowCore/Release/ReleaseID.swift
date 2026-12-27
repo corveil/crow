@@ -67,9 +67,10 @@ public struct ReleaseID: Hashable, Sendable, CustomStringConvertible {
     /// The glob pattern of this version's tags: what comes
     /// before its first digit, then a digit. `v0.6.0` looks for `v[0-9]*`, so
     /// a repo that tags `api-v1.0` and `web-v1.0` keeps the two apart.
-    public var tagPattern: String {
-        String(version.prefix { !$0.isNumber }) + "[0-9]*"
-    }
+    public var tagPattern: String { String(Self.series(of: version)) + "[0-9]*" }
+
+    /// What the versions of one series have in common: all before the first digit.
+    public static func series(of version: String) -> Substring { version.prefix { !$0.isNumber } }
 
     private static func isPlain(_ character: Character) -> Bool {
         character.isASCII && (character.isLetter || character.isNumber)
