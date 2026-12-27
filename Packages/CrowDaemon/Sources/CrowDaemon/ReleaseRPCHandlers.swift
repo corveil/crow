@@ -67,7 +67,7 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
         "release-stop": { params in try await mapRPCError { try await fromCard().stop(params) } },
         "release-choose": { params in try await mapRPCError { try await fromCard().choose(params) } },
         "release-close": { params in try await mapRPCError { try await fromCard().close(params) } },
-        "release-rollback": { params in try await mapRPCError { try service().rollback(params) } },
+        "release-rollback": { params in try await mapRPCError { try await service().rollback(params) } },
         "release-order": { params in try await mapRPCError { try service().order(params) } },
         "release-list": { params in try await mapRPCError { try service().list(params) } },
         "release-get": { params in try await mapRPCError { try service().get(params) } },

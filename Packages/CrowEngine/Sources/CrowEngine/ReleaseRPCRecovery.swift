@@ -44,6 +44,8 @@ extension ReleaseRPC {
                             + "Run none of them: the operator approves those words on the card first.", at: time)
                 case .look:
                     record.tell("\(by) asks you to look into the check of \(id) that failed: \(record.watch?.detail ?? "")", at: time)
+                case .test where approvals.stage == .halfRolledBack:
+                    record.tell("\(by) says \(id) is still live although its roll-back failed. Go on with its tests.", at: time)
                 case .test:
                     record.tell("\(by) goes on to the tests of \(id), with the failed check known.", at: time)
                 case .wait:
@@ -102,7 +104,14 @@ extension ReleaseRPC {
 
     /// `release-rollback {release, commands | result | remove, note?}`: the
     /// commands that would roll it back, or how running them went.
-    public func rollback(_ params: [String: JSONValue]) throws -> [String: JSONValue] {
+    public func rollback(_ params: [String: JSONValue]) async throws -> [String: JSONValue] {
+        let reply = try writeRollback(params)
+        // Someone may run it again on GitHub, so Crow goes on looking.
+        if case .string? = params["result"] { await watcher?.planned(try refusing { try release(params) }) }
+        return reply
+    }
+
+    private func writeRollback(_ params: [String: JSONValue]) throws -> [String: JSONValue] {
         let commands = try refusing {
             try requireOn()
             return try texts(params, "commands")
@@ -132,6 +141,8 @@ extension ReleaseRPC {
                     startedAt: approval?.at ?? time)
                 action.finishedAt = time
                 action.outcome = outcome.rawValue
+                action.run = rollback.run ?? record.run?.id
+                action.attempt = rollback.attempt ?? record.run?.attempt ?? 1
                 action.detail = [approval == nil ? "No approval covered it" : nil, note].compactMap { $0 }.joined(separator: ". ")
                 if action.detail?.isEmpty == true { action.detail = nil }
                 record.actions.append(action)

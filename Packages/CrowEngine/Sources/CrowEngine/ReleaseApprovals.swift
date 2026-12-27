@@ -61,6 +61,7 @@ struct ReleaseApprovals: Equatable {
     let report: String?
     /// Why the tag can't be approved. Also while there is no offer to tag.
     let tagLocks: [String]
+    let stage: ReleaseStage
     /// The releases that go first (crow#2019).
     let lane: [ReleaseLane.Lock]
     /// Since when nothing happened to a plan, once that is a week.
@@ -98,6 +99,8 @@ struct ReleaseApprovals: Equatable {
         quietSince = record.quietSince(at: now)
         report = Self.report(record)
 
+        let stage = record.stage(at: now)
+        self.stage = stage
         let seen = record.watch?.tag
         let tagged = seen?.commit == record.commit
         let settled = record.tagAction?.outcome.flatMap(ReleaseAction.TagOutcome.init)
@@ -114,19 +117,20 @@ struct ReleaseApprovals: Equatable {
         }
 
         let onGitHub = seen != nil || [.pushed, .outside, .elsewhere].contains(settled)
-        canStop = !onGitHub && push?.state != .pushing
+        // A tag that is gone starts nothing any more, so stopping ends it.
+        canStop = (!onGitHub || stage == .tagGone) && push?.state != .pushing
         note = Self.note(record, tagged: tagged)
 
-        let stage = record.stage(at: now), choice = record.choice(at: now)
-        let later = others.contains { $0.isInSeries(with: record) && record.isOvertaken(by: $0) }
+        let choice = record.choice(at: now)
+        let later = others.contains { record.isOvertaken(by: $0) && $0.isInSeries(with: record) }
         let isUnderWay = record.isRerunning(at: now) || record.openRollback != nil
         choices = Self.choices(record, stage: stage, current: choice, isUnderWay: isUnderWay, overtaken: later, quiet: quietSince != nil)
         runURL = tagged && record.watch?.state == .cantTell
             ? record.run?.url ?? "https://github.com/\(record.repo)/actions" : nil
-        let isOver = record.closed != nil || record.replaced != nil
+        let isOver = record.isClosed || record.replaced != nil
         closeLock = tagged && !isOver && (stage == .deploying || stage == .tagging) ? "It can't be closed during a deploy" : nil
         canClose = tagged && !isOver
-            && (stage == .unclear || stage == .rolledBack
+            && ([.unclear, .rolledBack, .halfRolledBack].contains(stage)
                 || (stage == .out && (!record.openTests.isEmpty || record.watch?.reason == .noLiveCheck)))
 
         guard record.stopped == nil, tagged || seen == nil else {
@@ -134,7 +138,7 @@ struct ReleaseApprovals: Equatable {
             return
         }
         // Nobody is asked for what a release that isn't out, or is over, needs.
-        let isTestable = !isOver && ![.failed, .unclear, .rolledBack].contains(stage) && !isUnderWay
+        let isTestable = !isOver && ![.failed, .unclear, .rolledBack, .halfRolledBack, .tagGone].contains(stage) && !isUnderWay
         var offers: [Offer] = []
         func offer(
             _ kind: Kind, id: String? = nil, _ title: String, items: [String], locks: [String] = [], warnings: [String] = [],
@@ -151,7 +155,7 @@ struct ReleaseApprovals: Equatable {
                 .recipe, id: "recipe-\(current.version)", "How \(record.repo) releases (version \(current.version))",
                 items: current.recipe.words, since: max(current.savedAt, record.plannedAt),
                 // It is for the tag. The next plan asks for it again.
-                isNeeded: !tagged)
+                isNeeded: !tagged && stage != .tagGone)
         }
         if tagged, !isOver, !later {
             for found in Self.recovery(record, stage: stage, choice: choice, lane: lane, now: now) {

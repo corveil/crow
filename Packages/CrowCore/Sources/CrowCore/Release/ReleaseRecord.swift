@@ -436,8 +436,8 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
     /// How it ended; nil while it isn't known.
     public var outcome: String?
     public var detail: String?
-    /// The run it was about, and the attempt that had failed or was cancelled
-    /// (crow#2019).
+    /// The run it was about, and the attempt that had failed, was cancelled or
+    /// was rolled back (crow#2019).
     public var run: Int?
     public var attempt: Int?
 

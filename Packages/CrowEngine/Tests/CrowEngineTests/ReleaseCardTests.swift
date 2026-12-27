@@ -346,7 +346,7 @@ private let approvalScenes: [(name: String, make: @Sendable () async throws -> S
     ("approve_rollback", {
         let scene = try await approved()
         try await scene.tagged { [$0.deployRun(failed, conclusion: "failure")] }
-        _ = try scene.service.rollback([
+        _ = try await scene.service.rollback([
             "release": release, "note": "Deploys v0.5.9 again",
             "commands": .array(["gh workflow run rollback.yml -f to=v0.5.9", "./scripts/check-version  v0.5.9"])])
         return scene

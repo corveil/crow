@@ -84,6 +84,8 @@ extension ReleaseRPC {
                     // lane that is approved now finds this one under way.
                     asked = try Self.addAction(offer, to: &record, now: time)
                 case .rollback:
+                    record.rollback?.run = record.run?.id
+                    record.rollback?.attempt = record.run?.attempt ?? 1
                     record.tell(
                         "\(by) approved rolling back \(id) (approval \(offer.id)). Run exactly these commands, in this order, once, "
                             + "and nothing else:\n" + offer.shown.items.map { "- \($0)" }.joined(separator: "\n")

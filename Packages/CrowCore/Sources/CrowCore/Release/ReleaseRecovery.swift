@@ -47,6 +47,10 @@ public struct ReleaseRollback: Codable, Equatable, Sendable {
     public var note: String?
     public var at: Date
     public var session: String?
+    /// The run and its attempt when it was approved: what it takes back. A
+    /// later attempt deploys anew.
+    public var run: Int?
+    public var attempt: Int?
 
     public init(commands: [String], note: String?, at: Date, session: String?) {
         self.commands = commands

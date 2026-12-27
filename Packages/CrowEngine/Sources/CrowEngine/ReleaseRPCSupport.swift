@@ -518,7 +518,7 @@ public struct ReleaseRPC: Sendable {
             return try store.transaction { store in
                 let (records, badRecords) = store.records()
                 let recipes = store.recipes().recipes
-                let lane = on ? ReleaseLane(store, now: now()) : nil
+                let lane = on ? ReleaseLane(store, read: (records, badRecords), now: now()) : nil
                 let unreadable = (badRecords + store.recipes().unreadable).filter {
                     repo == nil || $0.name.split(separator: "@").first.map(String.init) == repo
                 }
@@ -577,7 +577,7 @@ public struct ReleaseRPC: Sendable {
             store.transaction { store in
                 let (records, unreadable) = store.records()
                 let recipes = store.recipes().recipes
-                let lane = on ? ReleaseLane(store, now: now()) : nil
+                let lane = on ? ReleaseLane(store, read: (records, unreadable), now: now()) : nil
                 let rows = records.filter { $0.session != nil }.map { record -> JSONValue in
                     let card = card(
                         record, in: store, among: records, recipe: recipes.first { $0.repo == record.repo }, lane: lane,
@@ -747,6 +747,7 @@ public struct ReleaseRPC: Sendable {
             do {
                 guard let other = try store.record(try ReleaseID(id)) else { return (id, "there is no release \(id) any more") }
                 if other.lastRollback == .done { return (id, "\(id) was rolled back") }
+                if other.isHalfRolledBack { return (id, "the roll-back of \(id) failed, so whether it is live isn't known") }
                 return other.live == nil ? (id, "\(id) isn't live yet") : nil
             } catch {
                 // Not known to be live, so it still blocks.

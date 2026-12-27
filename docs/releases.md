@@ -205,6 +205,7 @@ The card says what is live and what you can do. Crow does none of it by itself.
 | The publishing failed, in a repo with no deploy | **Run again**, **Fix it in the next version** |
 | It is live, with a failed check | **Look into it**, **Go on to Test** |
 | Crow can't tell yet | **Keep waiting**, **Open the run** |
+| A roll-back of a release that was out failed, so what production runs isn't known | **Fix it in the next version**, **Roll back**, **It is still live. Go on** |
 
 **Run again** and **Roll back** need your approval, each works once, and each is locked while [another release goes first](#one-release-at-a-time). The others are choices: they change nothing in production, and the session is told. **Keep waiting** counts for an hour. Then the card asks again.
 
@@ -224,15 +225,19 @@ When the commands change after you approved them, the approval ends and the sess
 
 A release that is live can be rolled back too: the session writes the commands, and the card offers them.
 
+Crow looks at a release for a day after its roll-back. When someone runs it again on GitHub, it is deploying again: the card says so, and it goes first in its lane until that ends.
+
 ### Stopping a plan
 
 **Stop** ends the approvals of a release that isn't tagged; the recipe's stays. Its changes, open holds, open questions and open tests move to the next plan of the repo, as soon as there is one. A hold on a change that shipped meanwhile doesn't move. You can take a stop back, and approve again: its holds then count here again, and the next plan keeps its copies.
+
+When Crow pushed a tag and it isn't on GitHub any more, as when someone deleted it before its run was seen, the card says so. See that nothing deploys, then stop the release.
 
 After 7 days in which nothing happened to a plan, Crow asks once whether to stop it. **Keep it** ends the question for good.
 
 ### Closing without testing
 
-After the deploy, **Close without testing** ends a release that still has open tests. It asks for a reason, and can't be taken back. The open tests move to the next release, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying.
+After the deploy, **Close without testing** ends a release that still has open tests. It asks for a reason, and can't be taken back. The open tests move to the next release, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying. When GitHub couldn't be reached for a day, it can be closed too. A deploy that fails after the close opens the release again.
 
 ### One release at a time
 
@@ -240,6 +245,8 @@ After the deploy, **Close without testing** ends a release that still has open t
 
 - is being tagged, deployed, run again or rolled back;
 - failed, until you choose **Fix it in the next version**, or it is rolled back;
+- was out and its roll-back failed, until you say how to go on or close it;
+- had its tag pushed by Crow and lost it on GitHub, until you stop it;
 - went in a way Crow can't tell, until you close it, or a later version of it is tagged.
 
 Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A record or a recipe that can't be read locks the tag as well.

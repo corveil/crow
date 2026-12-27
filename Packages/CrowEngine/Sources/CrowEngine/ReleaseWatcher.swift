@@ -55,6 +55,9 @@ public actor ReleaseWatcher {
             if record.isRerunning(at: looked) || record.openCancel.map({ looked.timeIntervalSince($0.startedAt) < 3 * 3600 }) == true {
                 return looked.addingTimeInterval(busy)
             }
+            if ![.tagged, .running].contains(watch.state), record.isWatchedAfterRollback(at: looked) {
+                return looked.addingTimeInterval(slow)
+            }
             let start = max(watch.since, watch.resumedAt ?? .distantPast)
             func every(_ interval: TimeInterval, upTo limit: TimeInterval, from: Date) -> Date? {
                 looked.timeIntervalSince(from) < limit ? looked.addingTimeInterval(interval) : nil
@@ -441,7 +444,7 @@ public actor ReleaseWatcher {
             facts.published = try await reader.published(id.version, repo: id.repo)
         }
         // Not before the version may have changed, and not once it was seen live.
-        if record.live == nil, ReleaseWatchJudge.mayHaveChanged(recipe, facts) {
+        if record.live == nil || Self.deploysAnew(record, recipe, facts), ReleaseWatchJudge.mayHaveChanged(recipe, facts) {
             for case .versionURL(let url, _, _) in recipe.live {
                 guard start.allowed.contains(url) else {
                     facts.readings[url] = .notAllowed
@@ -456,13 +459,22 @@ public actor ReleaseWatcher {
         return (facts, note)
     }
 
+    /// The run was started again after a roll-back: that it was live before
+    /// says nothing about now.
+    private static func deploysAnew(_ record: ReleaseRecord, _ recipe: ReleaseRecipe?, _ facts: ReleaseFacts) -> Bool {
+        guard let live = record.live, let workflow = recipe.flatMap(ReleaseWatchJudge.mainWorkflow), let run = facts.runs[workflow],
+              let back = record.actions.last(where: { $0.kind == ReleaseAction.rollback }) else { return false }
+        return live.at <= back.finishedAt ?? back.startedAt
+            && back.isBefore(run: run.id, attempt: run.attempt, startedAt: run.startedAt)
+    }
+
     // MARK: - Recording
 
     private static func apply(
         _ facts: ReleaseFacts, note: String?, to record: inout ReleaseRecord, start: Start, now: Date
     ) {
         noteReads(&record, start: start, now: now)
-        if !start.liveStands { record.live = nil }
+        if !start.liveStands || Self.deploysAnew(record, start.recipe?.recipe, facts) { record.live = nil }
         var tag = record.watch?.tag
         if facts.tag != tag?.commit { tag = facts.tag.map { ReleaseWatch.Tag(commit: $0, seenAt: now) } }
         let judge = ReleaseWatchJudge(
@@ -474,7 +486,6 @@ public actor ReleaseWatcher {
         record.watch?.serving = verdict.evidence == nil ? judge.serving : nil
         record.watch?.recipeVersion = tag == nil ? nil : start.recipe?.version
         record.watch?.problem = note
-        record.watch?.ended = verdict.ended
         if var run = judge.run {
             // The same as before but for the time: nothing to write.
             if let before = record.run {
@@ -487,6 +498,9 @@ public actor ReleaseWatcher {
         if record.live == nil, let evidence = verdict.evidence {
             record.live = ReleaseLive(at: now, evidence: evidence, recipeVersion: start.recipe?.version)
         }
+        // After the run: a new attempt ends what followed the roll-back.
+        let goesOn = record.isWatchedAfterRollback(at: now)
+        record.watch?.ended = verdict.ended && !goesOn
         record.settleCancel(at: now)
     }
 

@@ -256,6 +256,22 @@ struct ReleaseLaneTests {
         #expect(offer?.strings("locks") == ["Waits for acme/web@v2.0.0: it is deploying"])
     }
 
+    /// Releases that are over cost next to nothing, however many there are.
+    /// It took most of a minute when each was compared with every other.
+    @Test func aLongHistoryIsListedFast() async throws {
+        let scene = try await LaneScene()
+        for number in 0..<200 {
+            try scene.add("acme/api@v0.4.\(number)", number % 3 == 0 ? .deployFailed : .live, created: Double(number) * 60 - 90_000) {
+                $0.session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
+            }
+        }
+        let clock = ContinuousClock()
+        let took = clock.measure { _ = scene.api.service.sessionsJSON() }
+        #expect(took < .seconds(10), "\(took)")
+        // Each failure is answered by the later ones.
+        #expect(scene.api.locks().isEmpty)
+    }
+
     // MARK: Order and hours
 
     @Test func aLinkedReleaseWaitsUntilTheOneBeforeItIsLive() async throws {

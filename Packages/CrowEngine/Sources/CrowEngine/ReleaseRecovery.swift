@@ -9,6 +9,9 @@ enum ReleaseStage: Equatable {
     case planned
     /// Its tag was approved, is being pushed, or was pushed and not seen yet.
     case tagging
+    /// Crow pushed its tag, and it isn't on GitHub any more. Whether it started
+    /// something isn't known.
+    case tagGone
     /// The deploy goes on, or may: production can change at any moment.
     case deploying
     case failed
@@ -18,6 +21,8 @@ enum ReleaseStage: Equatable {
     case out
     /// Its roll-back is done.
     case rolledBack
+    /// Its roll-back failed, so what production runs isn't known.
+    case halfRolledBack
 }
 
 enum ReleaseRecovery {
@@ -27,6 +32,13 @@ enum ReleaseRecovery {
     static let waitsFor: TimeInterval = 60 * 60
     /// A plan nothing happened to for this long is asked about, once.
     static let quietFor: TimeInterval = 7 * 24 * 3600
+    /// How long a tag that was pushed may take to show.
+    static let tagShowsWithin: TimeInterval = 10 * 60
+    /// GitHub couldn't be reached for this long: nobody knows how it went.
+    static let unreachableFor: TimeInterval = 24 * 3600
+    /// How long a release that was rolled back is still looked at: someone may
+    /// run it again on GitHub.
+    static let watchesRollbackFor: TimeInterval = 24 * 3600
 }
 
 extension ReleaseRecord {
@@ -62,30 +74,67 @@ extension ReleaseRecord {
         approvals.last { $0.kind == ReleaseApproval.Kind.rollback.rawValue && $0.ended == nil && $0.used == nil }
     }
 
-    /// The last roll-back that was run, unless the run was started again since.
-    var lastRollback: ReleaseAction.RollbackOutcome? {
+    /// The last roll-back that was run, unless the run was started again since,
+    /// here or on GitHub.
+    var rollbackAction: ReleaseAction? {
         guard let action = actions.last(where: { action in
             action.kind == ReleaseAction.rollback
                 || (action.kind == ReleaseAction.rerun && action.outcome != ReleaseAction.RerunOutcome.notDone.rawValue)
         }), action.kind == ReleaseAction.rollback else { return nil }
-        return action.outcome.flatMap(ReleaseAction.RollbackOutcome.init)
+        if let run, action.isBefore(run: run.id, attempt: run.attempt ?? 1, startedAt: run.startedAt) { return nil }
+        return action
+    }
+
+    var lastRollback: ReleaseAction.RollbackOutcome? {
+        rollbackAction?.outcome.flatMap(ReleaseAction.RollbackOutcome.init)
+    }
+
+    /// The last roll-back failed, and the operator hasn't said since that this
+    /// version is still live.
+    var isHalfRolledBack: Bool {
+        guard lastRollback == .failed, let ended = rollbackAction?.finishedAt else { return false }
+        return choices?.contains { $0.kind == .test && $0.at >= ended } != true
+    }
+
+    /// Closed, unless its deploy failed after that: then it is open again.
+    var isClosed: Bool {
+        guard let closed else { return false }
+        return watch.map { $0.state.isFailure && $0.since > closed.at } != true
+    }
+
+    /// Whether it is still looked at because of a roll-back.
+    func isWatchedAfterRollback(at now: Date) -> Bool {
+        guard let ended = rollbackAction?.finishedAt else { return false }
+        return now.timeIntervalSince(ended) < ReleaseRecovery.watchesRollbackFor
     }
 
     func stage(at now: Date) -> ReleaseStage {
         guard isTagged else {
             let settled = tagAction?.outcome.flatMap(ReleaseAction.TagOutcome.init)
             let onItsWay = watch?.tag == nil && (settled == .pushed || settled == .outside)
-            return countingTag != nil || isPushing || onItsWay ? .tagging : .planned
+            if countingTag != nil || isPushing { return .tagging }
+            guard onItsWay, let action = tagAction else { return .planned }
+            let pushed = action.finishedAt ?? action.startedAt
+            return now.timeIntervalSince(pushed) < ReleaseRecovery.tagShowsWithin ? .tagging : .tagGone
         }
         if isRerunning(at: now) || openRollback != nil { return .deploying }
         if lastRollback == .done { return .rolledBack }
+        let stage = watchedStage(at: now)
+        return isHalfRolledBack && (stage == .out || stage == .unclear) ? .halfRolledBack : stage
+    }
+
+    /// The stage as the watcher saw it, whatever was done about it since.
+    private func watchedStage(at now: Date) -> ReleaseStage {
         switch watch?.state {
         case .planned, .taggedElsewhere, .tagged, .running, nil: return .deploying
         case .failedBeforeDeploy, .deployFailed, .publishFailed: return .failed
         case .live, .liveWithFailedCheck, .published, .publishedWithFailedCheck, .nothingToDeploy: return .out
         case .cantTell:
             switch watch?.reason {
-            case .githubUnreachable, .runOverdue, nil: return .deploying
+            case .githubUnreachable:
+                let since = watch?.since ?? now
+                return now.timeIntervalSince(since) < ReleaseRecovery.unreachableFor ? .deploying : .unclear
+            case .runOverdue, nil: return .deploying
             // The job passed, and only the session's agent can look further.
             case .noLiveCheck: return .out
             case .noRecipe, .runNotStarted, .noDeployJob, .deploySkipped, .urlNotAllowed, .notSeenLive, .notPublished: return .unclear
@@ -137,9 +186,7 @@ extension ReleaseRecord {
     /// Whether both are versions of the same thing: `v1.0` and `v1.1` are, and
     /// `web-v1.1` is another.
     func isInSeries(with other: ReleaseRecord) -> Bool {
-        guard repo == other.repo, let mine = try? ReleaseID(repo: repo, version: version),
-              let theirs = try? ReleaseID(repo: other.repo, version: other.version) else { return false }
-        return mine.tagPattern == theirs.tagPattern
+        repo == other.repo && ReleaseID.series(of: version) == ReleaseID.series(of: other.version)
     }
 
     // MARK: What it leaves
@@ -150,6 +197,13 @@ extension ReleaseRecord {
 
     /// The deploy job started, so cancelling the run is too late.
     var deployStarted: Bool { !(["queued", "waiting", "pending", "requested"] as [String?] + [nil]).contains(run?.deployStatus) }
+}
+
+extension ReleaseAction {
+    /// Whether this attempt of a run started after what the action was about.
+    func isBefore(run: Int, attempt: Int, startedAt: Date?) -> Bool {
+        run == self.run ? attempt > (self.attempt ?? 1) : (startedAt ?? .distantFuture) > self.startedAt
+    }
 }
 
 // MARK: - A cancel, as the run ended

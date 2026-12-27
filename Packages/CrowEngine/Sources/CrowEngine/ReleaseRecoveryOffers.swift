@@ -25,13 +25,18 @@ extension ReleaseApprovals {
             return Choice(id: "\(kind.rawValue)-\(record.watch?.history.count ?? 0).\(given + 1)", kind: kind, title: title)
         }
         if quiet { return [choice(.keep, "Keep it")] }
-        guard record.isTagged, record.closed == nil, record.replaced == nil, !overtaken, !isUnderWay, stage != .rolledBack
+        guard record.isTagged, !record.isClosed, record.replaced == nil, !overtaken, !isUnderWay, stage != .rolledBack
         else { return [] }
+        let back = record.rollback == nil ? [choice(.rollback, "Roll back")] : []
+        if stage == .halfRolledBack {
+            let isOut = record.watch?.state.isOut == true || record.watch?.reason == .noLiveCheck
+            return ([choice(.nextVersion, "Fix it in the next version")] + back + (isOut ? [choice(.test, "It is still live. Go on")] : []))
+                .filter { $0.kind != current }
+        }
         let all: [Choice] = switch record.watch?.state {
         case .failedBeforeDeploy, .publishFailed: [choice(.nextVersion, "Fix it in the next version")]
         case .deployFailed:
-            [choice(.nextVersion, "Fix it in the next version")]
-                + (record.rollback == nil ? [choice(.rollback, "Roll back")] : [])
+            [choice(.nextVersion, "Fix it in the next version")] + back
         case .liveWithFailedCheck, .publishedWithFailedCheck: [choice(.look, "Look into it"), choice(.test, "Go on to Test")]
         case .cantTell where record.watch?.reason != .noLiveCheck: [choice(.wait, "Keep waiting")]
         default: []
@@ -72,7 +77,7 @@ extension ReleaseApprovals {
 
         // Nothing reached production before the deploy, so there is nothing to
         // take back.
-        let mayHaveChanged = watch.state == .deployFailed || stage == .out || stage == .unclear
+        let mayHaveChanged = watch.state == .deployFailed || [.out, .unclear, .halfRolledBack].contains(stage)
         if mayHaveChanged, !isUnderWay, let rollback = record.rollback {
             found.append(Recovery(
                 kind: .rollback, title: "Roll back", items: rollback.commands, locks: lane, since: rollback.at,
