@@ -111,7 +111,7 @@ crow select-session --session <uuid>
 
 ### `crow mark-session-visited`
 
-Record that the operator opened a session, now. An SDK session's `unseen_completion` (see [`crow get-session`](#crow-get-session)) is true when its latest run completed after the last visit (or, never visited, after the session was created). The web UI calls it when it opens an SDK session, and when a refresh finds the open session with an unseen completion. Prints `{"session_id": "...", "visited_at": "<ISO 8601>"}`.
+Record that the operator opened a session, now. An SDK session's `unseen_completion` (see [`crow get-session`](#crow-get-session)) is true when its latest run completed after the last visit (or, never visited, after the session was created). The week after which an idle session [moves to Later](automation.md#snooze) counts from it too, for every kind of session. The web UI calls it when it opens a session, when a refresh finds the open one with an unseen completion or a Woke pill, and hourly while one stays open on screen. Prints `{"session_id": "...", "visited_at": "<ISO 8601>"}`.
 
 ```bash
 crow mark-session-visited --session <uuid>
@@ -121,9 +121,17 @@ crow mark-session-visited --session <uuid>
 
 Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context`, `parent_session_id` and `notify_parent`, the same values `crow get-session` returns.
 
-Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order)). Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
+Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it.
 
-A parent's row carries `children` (crow#1830), oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `kind`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `waiting_children` (Waiting on N: its own run ended while children of its own, other than Managers, are live), `completed`, or null. An active child can draw any of them; an In review or Paused SDK child draws only `waiting_children`. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key. See [Child sessions](automation.md#child-sessions).
+`state` and `needs_you` (crow#1987) say where the sidebar shows the session and why. `state` is `needs_you`, `working` (every other open session, idle ones included), `later` (snoozed) or `done`. `needs_you` lists what waits on you, most urgent first, as `{kind, message, since}`; it is empty when nothing does. A snoozed session keeps its list. [The sidebar's four sections](automation.md#the-sidebars-four-sections) lists the kinds. `status` is separate: it is what `crow set-status` stores.
+
+```bash
+crow list-sessions | jq -r '.sessions[] | select(.state == "needs_you") | [.name, .needs_you[0].message] | @tsv'
+```
+
+Beside `sessions`, `flags` maps each global [trial flag](trial-flags.md) to whether it is on, so the web UI follows `crow flag on|off` within one poll.
+
+A parent's row carries `children` (crow#1830), oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `kind`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `waiting_children` (Waiting on N: its own run ended while children of its own, other than Managers, are live), `completed`, or null. Any open child can draw one. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key. See [Child sessions](automation.md#child-sessions).
 
 The web sidebar [nests](automation.md#nested-sessions) a session under its `parent_session_id`. Beside `sessions`, `failing_jobs` lists the [jobs that keep failing](#job-commands), and `merge_alerts` the repos [whose merges cost more than usual](merge-numbers.md#when-a-number-jumps), and `aws_waits` the AWS profiles [a session waits on](automation.md#aws-sign-ins), for the web Inbox.
 
@@ -263,6 +271,8 @@ crow set-status --session <uuid> archived --with-children
 | `--session`               | yes      | Session UUID                                            |
 | *(positional)* `STATUS`   | yes      | `active`, `paused`, `inReview`, `completed`, `archived` |
 | `--with-children`         | no       | With `archived`: archive the session's live children too |
+
+`paused` is an older name for setting a session aside (crow#1987). It snoozes the session with no end time, as `crow snooze-session --indefinitely --wake-on review,checks,closed` does, keeps an open session's status, and prints the snooze fields too. Like any snooze you give no end time, it [holds the session](automation.md#snooze). `active` ends a snooze. `inReview` doesn't: it is about the PR.
 
 Prints `{session_id, status}`. Completing a session also prints `live_children` (crow#1830): how many of its children are still live (not completed or archived). That counts every session that names it as parent, not only `spawn-child`'s. They keep running; auto-complete would have waited for them, except for Managers ([Child sessions](automation.md#child-sessions)).
 
@@ -456,7 +466,7 @@ They also carry `review_prompt_stop`: `{message, since}` while the session waits
 
 ### Snooze: `crow snooze-session`, `crow unsnooze-session`
 
-Snoozing hides a session until a time. It wakes early only when it needs you (crow#1828). [Snooze](automation.md#snooze) covers the sidebar's Snoozed section, the parked runner and the Woke pill.
+Snoozing sets a session aside until a time. It wakes early only when it needs you (crow#1828). [Snooze](automation.md#snooze) covers the sidebar's Later section, the move there after a week idle, the parked runner and the Woke pill.
 
 ```bash
 crow snooze-session --session <uuid> --until 2026-12-22T09:00          # local time
@@ -466,15 +476,15 @@ crow snooze-session --session <uuid> --indefinitely --wake-on closed
 crow unsnooze-session --session <uuid>
 ```
 
-Give exactly one of `--until` (ISO 8601: with no zone it is this machine's local time, sent to crowd in UTC), `--for` (`90m`, `3h`, `1h30m`, `2d`, `1w`) or `--indefinitely` (stored as `9999-12-31T23:59:59Z`; a `--for` that runs past it is indefinitely). `--wake-on` adds PR events that end the snooze early: `review` (a reviewer requests changes, or the self-review asks for changes), `checks` (a check newly fails) and `closed` (merged or closed). Snoozing a snoozed session starts a new snooze from now.
+Give exactly one of `--until` (ISO 8601: with no zone it is this machine's local time, sent to crowd in UTC), `--for` (`90m`, `3h`, `1h30m`, `2d`, `1w`) or `--indefinitely` (stored as `9999-12-31T23:59:59Z`; a `--for` that runs past it is indefinitely). With no end time Crow also starts no work in the session by itself: [what a hold covers](automation.md#snooze). `--wake-on` adds PR events that end the snooze early: `review` (a reviewer requests changes, or the self-review asks for changes), `checks` (a check newly fails) and `closed` (merged or closed). Snoozing a snoozed session starts a new snooze from now.
 
-crowd checks every snoozed session every 30 s and ends the snooze at its time, or on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (from the web composer, or `crow send` run outside a Crow session), or a `--wake-on` event. A finished run never wakes it, and Crow's own prompts reach the agent without ending the snooze. Any open session can be snoozed except the primary Manager; a session completed or archived while snoozed leaves the snooze, with no wake. A snooze is refused while the agent waits on an approval. A question may be open: it stays open and doesn't wake the session.
+crowd checks every snoozed session every 30 s and ends the snooze at its time, or on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (from the web composer, or `crow send` run outside a Crow session), anything else that puts a session under [Needs you](automation.md#the-sidebars-four-sections) (its agent stopping, a merge or rebase Crow gave up on), or a `--wake-on` event. A finished run never wakes it, and Crow's own prompts reach the agent without ending the snooze. Any open session can be snoozed except the primary Manager; a session completed or archived while snoozed leaves the snooze, with no wake. A snooze is refused while the agent waits on an approval. A question may be open: it stays open and doesn't wake the session.
 
 ```json
 {"ok": true, "session_id": "3f2a…", "name": "feature/retries", "indefinitely": false,
  "snoozed_until": "2026-12-22T15:00:00.000Z", "snoozed_at": "2026-12-21T16:02:11.418Z",
  "snooze_wake_on": ["review", "checks"], "last_snooze_wake_at": null, "last_snooze_wake_reason": null,
- "snooze_woke": false}
+ "snooze_woke": false, "snoozed_for_idle": false}
 ```
 
 `unsnooze-session` ends the snooze as your own choice. That isn't a wake, so `last_snooze_wake_at` stays as it was. It answers `was_snoozed: false`, and changes nothing, for a session that isn't snoozed.
@@ -487,8 +497,9 @@ crowd checks every snoozed session every 30 s and ends the snooze at its time, o
 | `snoozed_at` | ISO 8601: when it was snoozed. Only events after this wake it |
 | `snooze_wake_on` | The PR events that also wake it: `review`, `checks`, `closed`; empty when none |
 | `last_snooze_wake_at` | ISO 8601: when a snooze last ended on its own, or `null` |
-| `last_snooze_wake_reason` | Why: `timer`, `approval`, `question`, `failed_run`, `operator_message`, `review`, `checks` or `closed`, or `null` |
+| `last_snooze_wake_reason` | Why: `timer`, `approval`, `question`, `failed_run`, `operator_message`, `attention`, `agent_exited`, `merge_ask`, `merge_blocked`, `rebase_stuck`, `review_stopped`, `second_pr`, `release`, `review`, `checks` or `closed`, or `null` |
 | `snooze_woke` | `true` while it shows the Woke pill: it woke after you last opened it ([`crow mark-session-visited`](#crow-mark-session-visited) clears it) |
+| `snoozed_for_idle` | `true` when Crow snoozed it by itself after a week idle ([turn it off](#crow-ui-get--set)) |
 
 ### AWS sign-ins: `crow aws`
 
@@ -843,6 +854,7 @@ Display preferences for the web UI. This does not start, stop, or open the UI.
 crow ui get
 crow ui set --hide-session-details true
 crow ui set --brandmark-color pink
+crow ui set --move-idle-to-later false
 crow ui set --chat-view true
 crow ui set --debug-mode true
 ```
@@ -851,6 +863,7 @@ crow ui set --debug-mode true
 | ------------------------ | -------- | ------------------------------------------------------------------ |
 | `--hide-session-details` | no¹      | `true` or `false` — hide ticket title and repo/branch sidebar lines |
 | `--brandmark-color`      | no¹      | `gold` (default) or `pink` — color of the particle crow brandmark; connected browsers recolor it in place, and `/brand.svg` (favicon, login card) serves the new color |
+| `--move-idle-to-later`   | no¹      | `true` (default) or `false` — move a session to Later by itself once it has been idle for 7 days ([Snooze](automation.md#snooze)) |
 | `--chat-view`            | no¹      | `true` or `false` — show the experimental [web Chat view](web-chat-view.md) toggle in session headers (default `false`) |
 | `--debug-mode`           | no¹      | `true` or `false` — debug mode: diagnostic features, today the sidebar recording indicator, context badge and PR rounds badge (default `false`) |
 
@@ -1499,7 +1512,7 @@ Notes:
 - `effective` reports what a new session of each role *would* get. If it names a kind that isn't available — an agent whose binary left `PATH`, say — the CLI warns on stderr: that role's sessions will not launch.
 - `by_kind` echoes the stored map verbatim, including a hand-edited key that isn't a real role. Such a key shows up in `by_kind` and is absent from `effective`; that difference is the tell.
 - **The SDK runtime flag has two layers.** `--sdk-runtime` is the global opt-in; `--work-runtime` and `--review-runtime` are the runtimes new coding sessions and new PR reviews get while it is on, `--job-runtime` the runtime of scheduled job runs whose job says `default` ([Scheduled jobs on the SDK](agent-runtime.md#scheduled-jobs)), and `--manager-runtime` the one new Managers get (crow#1634). Turning the flag off keeps the stored choices, but every role resolves to `terminal` until it is back on, and Crow moves SDK sessions and Managers back to a terminal at their next idle moment. Setting a runtime doesn't move a session that already exists: use `crow set-runtime`. A review, job run or Manager resolves to `sdk` only when its agent is Claude Code, or Codex where this host can start it (`harnesses.codex`, crow#1875). One that would take Codex onto the SDK before `crowd`'s first host check has answered waits for that check (20 s at most), the primary Manager included; held back, it gets a terminal and the log says why. The flag is separate from the Chat view (`crow ui set --chat-view`). Over RPC the params are `sdk_runtime_enabled` (a boolean) and `sdk_runtime_by_kind` (`{"work": "terminal"|"sdk", "review": "terminal"|"sdk", "job": "terminal"|"sdk", "manager": "terminal"|"sdk"}`); all four roles are accepted in this release. A role that isn't a session kind, or a value other than `true`/`false` or `terminal`/`sdk`, is rejected before anything is written.
-- **`--sdk-continue-after-restart` decides what happens to a turn a runner's exit cut short** ([#1625](https://github.com/corveil/crow/issues/1625)). A `crowd` restart or upgrade alone cuts nothing: the runner outlives `crowd`, which reattaches to it. When the runner itself is gone (it crashed, or the machine rebooted), Crow ends that turn as failed with `runner_exited`, expires its pending approvals, keeps its pending questions answerable by message, and resumes the conversation by its id. With this setting on (the default), Crow then sends the agent a prompt that starts "Continue where you left off." and asks it to check the outcome of any step that changes state before it repeats it. It does so only when no approval or question was open on the turn, the session isn't completed, archived or paused, and fewer than 3 continuations have chained within 5 minutes. Otherwise, or with the setting off, the session posts "Stopped when the runner exited. Send a message to continue." Over RPC the param is `sdk_continue_after_restart` (a boolean).
+- **`--sdk-continue-after-restart` decides what happens to a turn a runner's exit cut short** ([#1625](https://github.com/corveil/crow/issues/1625)). A `crowd` restart or upgrade alone cuts nothing: the runner outlives `crowd`, which reattaches to it. When the runner itself is gone (it crashed, or the machine rebooted), Crow ends that turn as failed with `runner_exited`, expires its pending approvals, keeps its pending questions answerable by message, and resumes the conversation by its id. With this setting on (the default), Crow then sends the agent a prompt that starts "Continue where you left off." and asks it to check the outcome of any step that changes state before it repeats it. It does so only when no approval or question was open on the turn, the session isn't completed, archived or [set aside with no end time](automation.md#snooze), and fewer than 3 continuations have chained within 5 minutes. Otherwise, or with the setting off, the session posts "Stopped when the runner exited. Send a message to continue." Over RPC the param is `sdk_continue_after_restart` (a boolean).
 - **`--sdk-prompt-suggestions` decides whether an SDK session suggests your next message** ([#1734](https://github.com/corveil/crow/issues/1734)). On (the default), the runner asks Claude Code for a suggestion after each reply, and the SDK view shows it grayed out in the message box (Tab or Option+click uses it). Each suggestion is a small extra model call. A runner reads the setting when it starts, so a change applies to runners started after it; the view hides suggestions at once. Settings → Experimental's **Suggest your next message** writes the same field. Over RPC the param is `sdk_prompt_suggestions` (a boolean).
 - Not to be confused with the older web-facing `list-agents` RPC, whose per-agent `default` flag means the *registry* default (whichever agent registered first). `default_agent_kind` here is the *configured* default; a `known` row deliberately carries no `default` field.
 

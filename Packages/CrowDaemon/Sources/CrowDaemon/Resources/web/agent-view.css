@@ -897,6 +897,9 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .inbox-offer-link { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .inbox-offer-why { color: var(--text-muted); }
 .inbox-release-name { font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.inbox-card-needs .inbox-kind { color: var(--orange); }
+.inbox-need-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.inbox-card-needs .agent-request-actions { margin-top: 10px; }
 .inbox-card-job .inbox-kind { color: var(--red); }
 .inbox-card.inbox-card-job { border-left-color: var(--red); }
 .inbox-job-error { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }

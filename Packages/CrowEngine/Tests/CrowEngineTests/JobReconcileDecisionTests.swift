@@ -16,27 +16,31 @@ struct JobReconcileDecisionTests {
     // MARK: - Eligibility (shouldReconcile)
 
     @Test func adoptsActiveUnwatchedJob() {
-        #expect(JobScheduler.shouldReconcile(kind: .job, status: .active, alreadyWatched: false))
+        #expect(JobScheduler.shouldReconcile(kind: .job, status: .active, held: false, alreadyWatched: false))
     }
 
     @Test func skipsAlreadyWatchedJob() {
         // Runs we fired are already watched with their real delivery timestamp;
         // re-adopting would clobber their settle timing.
-        #expect(!JobScheduler.shouldReconcile(kind: .job, status: .active, alreadyWatched: true))
+        #expect(!JobScheduler.shouldReconcile(kind: .job, status: .active, held: false, alreadyWatched: true))
     }
 
     @Test func skipsNonJobKinds() {
         for kind: SessionKind in [.work, .review, .manager] {
-            #expect(!JobScheduler.shouldReconcile(kind: kind, status: .active, alreadyWatched: false))
+            #expect(!JobScheduler.shouldReconcile(kind: kind, status: .active, held: false, alreadyWatched: false))
         }
     }
 
     @Test func skipsNonActiveStatuses() {
-        // Only `.active` job sessions are candidates — a completed/paused/
-        // in-review/archived job must not be adopted (and re-completed).
-        for status: SessionStatus in [.completed, .paused, .inReview, .archived] {
-            #expect(!JobScheduler.shouldReconcile(kind: .job, status: status, alreadyWatched: false))
+        // Only `.active` job sessions are candidates — a completed/in-review/
+        // archived job must not be adopted (and re-completed).
+        for status: SessionStatus in [.completed, .inReview, .archived] {
+            #expect(!JobScheduler.shouldReconcile(kind: .job, status: status, held: false, alreadyWatched: false))
         }
+    }
+
+    @Test func skipsAJobSetAsideWithNoEndTime() {
+        #expect(!JobScheduler.shouldReconcile(kind: .job, status: .active, held: true, alreadyWatched: false))
     }
 
     // MARK: - Adoption contract (via the shared finishDecision)

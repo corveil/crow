@@ -125,11 +125,18 @@ struct SessionChildrenTests {
             == "usage_limit")
         #expect(SessionChildren.pillKind(row: terminalRow(["agent_state": .string("exited"), "attention": .string("question")])) == "exited")
         #expect(SessionChildren.pillKind(row: terminalRow(["activity": .string("done")])) == nil)
+        // An agent that only says it is at its prompt asks for nothing.
+        #expect(SessionChildren.pillKind(row: terminalRow(["attention": .string("idle_prompt")])) == nil)
         #expect(SessionChildren.pillKind(row: terminalRow(["kind": .string("manager"), "activity": .string("working")])) == nil)
     }
 
-    @Test func onlyAnActiveSessionDrawsAPill() {
-        for status in ["paused", "inReview", "completed", "archived"] {
+    /// In review is about the PR (crow#1987): the agent's pill draws all the same.
+    @Test func everyOpenSessionDrawsItsPill() {
+        for status in ["active", "paused", "inReview"] {
+            #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status), "unseen_completion": .bool(true)])) == "completed")
+            #expect(SessionChildren.pillKind(row: terminalRow(["status": .string(status), "activity": .string("working")])) == "working")
+        }
+        for status in ["completed", "archived"] {
             #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status), "unseen_completion": .bool(true)])) == nil)
             #expect(SessionChildren.pillKind(row: terminalRow(["status": .string(status), "activity": .string("working")])) == nil)
         }
@@ -157,14 +164,13 @@ struct SessionChildrenTests {
         #expect(SessionChildren.pillKind(row: terminalRow([:]), liveChildren: 1) == nil)
     }
 
-    /// An In review or Paused SDK session is held for its children too, so it
-    /// draws Waiting on N, and only that (review of crow#1830).
-    @Test func anOpenSdkSessionOutOfActiveDrawsOnlyWaitingOnN() {
+    /// An In review SDK session is held for its children too (review of crow#1830).
+    @Test func anSdkSessionInReviewWaitsOnItsChildren() {
         for status in ["inReview", "paused"] {
             #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status)]), liveChildren: 1) == "waiting_children")
             #expect(SessionChildren.pillKind(row: sdkRow([
                 "status": .string(status), "activity": .string("working"), "agent_state": .string("working")]),
-                liveChildren: 1) == nil)
+                liveChildren: 1) == "working")
             #expect(SessionChildren.pillKind(row: sdkRow(["status": .string(status)]), liveChildren: 0) == nil)
         }
         for status in ["completed", "archived"] {

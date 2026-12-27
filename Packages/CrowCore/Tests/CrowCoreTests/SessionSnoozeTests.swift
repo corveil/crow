@@ -40,6 +40,19 @@ struct SessionSnoozeTests {
         #expect(!old.isSnoozed)
     }
 
+    @Test func onlyAnOpenSessionTheOperatorSnoozedWithNoEndTimeIsHeld() throws {
+        var s = snoozed(until: SessionSnooze.indefiniteUntil)
+        #expect(s.isHeld)
+        #expect(try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(s)).isHeld, "over a restart")
+        s.snoozedForIdle = true
+        #expect(!s.isHeld, "Crow set it aside, for being idle")
+        s.snoozedForIdle = false
+        s.status = .completed
+        #expect(!s.isHeld)
+        #expect(!snoozed(until: after).isHeld, "until a time")
+        #expect(!Session(name: "open").isHeld)
+    }
+
     @Test func wrongTypesAndUnknownWordsDecodeTolerantly() throws {
         let wrong = #"""
             {"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","status":"active","createdAt":0,"updatedAt":0,

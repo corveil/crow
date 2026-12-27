@@ -763,10 +763,13 @@ public enum CrowDaemon {
 
         // Session snoozes (crow#1828): a push, so open browsers move a row the
         // moment it is snoozed or wakes; and the 30 s check, so a snooze ends on
-        // time, or on a wake event, with every browser closed.
+        // time, or on a wake event, and a session idle for a week moves to Later
+        // (crow#1987), with every browser closed.
         if let sessionService {
             await MainActor.run {
                 let snooze = sessionService.snooze
+                snooze.config = { ConfigStore.loadConfig(devRoot: options.devRoot) }
+                snooze.paneCommands = { TerminalRouter.paneCurrentCommands() }
                 snooze.onChange = { Task { await eventHub.broadcast() } }
                 snooze.start()
             }
@@ -908,6 +911,15 @@ public enum CrowDaemon {
         await releases.watcher?.start()
         await releases.tagger?.start()
         await releases.runner?.start()
+        // For the snooze check, with every browser closed: `list-sessions`
+        // reads them too (crow#1987). A wait can start with time alone.
+        Task {
+            while !Task.isCancelled {
+                let waits = ReleaseRPC.waits(in: releases.sessionsJSON())
+                await MainActor.run { appState.releaseWaits = waits }
+                try? await Task.sleep(for: .seconds(SessionSnooze.checkInterval))
+            }
+        }
 
         // One durable startup line so "were automations even armed?" is
         // answerable from the log alone, without a rebuild (CROW-782).

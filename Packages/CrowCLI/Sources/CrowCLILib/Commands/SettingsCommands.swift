@@ -227,6 +227,11 @@ public struct UISet: ParsableCommand {
     var brandmarkColor: String?
 
     @Option(
+        name: .customLong("move-idle-to-later"),
+        help: "Move a session to Later by itself after 7 days idle (true or false; default true)")
+    var moveIdleToLater: Bool?
+
+    @Option(
         name: .customLong("switcher-enabled"),
         help: "Enable the session switcher overlay (true or false)")
     var switcherEnabled: Bool?
@@ -270,7 +275,7 @@ public struct UISet: ParsableCommand {
     public init() {}
 
     public func validate() throws {
-        guard hideSessionDetails != nil || brandmarkColor != nil
+        guard hideSessionDetails != nil || brandmarkColor != nil || moveIdleToLater != nil
             || switcherEnabled != nil || switcherBinding != nil
             || switcherCaptureInTerminal != nil || switcherOrder != nil || switcherPreview != nil
             || !switcherIncludes.isEmpty || chatView != nil || debugMode != nil else {
@@ -303,6 +308,9 @@ public struct UISet: ParsableCommand {
         }
         if let brandmarkColor {
             params["brandmark_color"] = .string(brandmarkColor)
+        }
+        if let moveIdleToLater {
+            params["move_idle_to_later"] = .bool(moveIdleToLater)
         }
         if let switcherEnabled {
             params["switcher_enabled"] = .bool(switcherEnabled)

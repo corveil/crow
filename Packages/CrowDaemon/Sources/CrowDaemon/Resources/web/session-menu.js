@@ -152,78 +152,96 @@ function placeContextMenu(menu, x, y) {
   armContextMenuClose();
 }
 
+// The one way to finish a session (crow#1987), null for a Manager, which has
+// no end but Delete, and for one that is finished already. A review that failed
+// is completed, and finishing it says you have seen that.
+function canFinishSession(s) {
+  return !!s && s.kind !== 'manager' && (!isTerminal(s) || hasNeed(s, 'review_failed'));
+}
+
+// Whether finishing it can close its issue too: it has one that isn't known to
+// be closed. A review's ticket isn't its own.
+function finishClosesTicket(s) {
+  return !!s.ticket_url && s.kind !== 'review' && s.ticket_state !== 'closed' && !isTerminal(s);
+}
+
+// Finish a session. With an open issue it asks whether to close that too, so
+// there is one Finish and not two. Reopen undoes the session's half of it.
+async function finishSession(s) {
+  if (!finishClosesTicket(s)) { await sessionAction('complete-session', s.id); await refreshSessions(); return; }
+  const closes = s.provider === 'github' || s.provider === 'gitlab';
+  const body = el('div', 'finish-dialog');
+  const label = el('label', 'finish-close-ticket');
+  const cb = el('input');
+  cb.type = 'checkbox';
+  label.append(cb, document.createTextNode((closes ? ' Close ' : ' Mark done: ') + (s.ticket_badge || 'its issue') + ' too'));
+  body.append(el('div', 'finish-what', 'It moves to Done. Its worktree and terminals stay until it is deleted.'), label);
+  if (!await modalDialog({ title: 'Finish ' + s.name, body, okLabel: 'Finish' })) return;
+  await sessionAction(cb.checked ? 'mark-issue-done' : 'complete-session', s.id);
+  await refreshSessions();
+}
+
+// What finishes a session or brings it back, and what sets it aside: the
+// header's buttons and the menu's first items are these same ones.
+function sessionStateItems(s) {
+  const items = [];
+  if (canFinishSession(s)) items.push({ label: 'Finish', icon: 'check', action: () => finishSession(latestSession(s)) });
+  else if (s.kind !== 'manager' && isTerminal(s)) {
+    items.push({ label: 'Reopen', icon: 'uturn', action: async () => { await sessionAction('set-session-active', s.id); await refreshSessions(); } });
+  }
+  for (const it of snoozeMenuItems(s)) items.push(Object.assign({ icon: 'clock' }, it));
+  return items;
+}
+
+// Delete is for a finished session, and for a Manager, which never finishes.
+// Finish an open one first; the sidebar's select mode deletes any.
+function canDeleteSession(s) { return s.kind === 'manager' || isTerminal(s); }
+
 function sessionMenuItems(s) {
   const items = [];
+  const manager = s.kind === 'manager';
   const prUrl = prUrlForSession(s);
   // Copy-link items first — available for any session with an issue and/or PR.
   if (s.ticket_url) items.push({ label: 'Copy issue link', action: () => copyToClipboard(s.ticket_url) });
   if (prUrl) items.push({ label: 'Copy PR link', action: () => copyToClipboard(prUrl) });
   if (s.ticket_url || prUrl) items.push({ sep: true });
-  // Snooze or unsnooze it (crow#1828).
-  const snooze = typeof snoozeMenuItems === 'function' ? snoozeMenuItems(s) : [];
-  if (snooze.length) items.push(...snooze, { sep: true });
+  const state = sessionStateItems(s);
+  if (state.length) items.push(...state, { sep: true });
+  // In the menu, not only behind the header's double-click, so it works on
+  // touch (crow#1987).
+  items.push({ label: 'Rename', action: () => renameSession(s.id, latestSession(s).name) });
   // Org-goal tagging (#723) — any non-manager session can ladder its work up to
   // an org KPI/goal. Managers are excluded from PR/issue tracking, so no goal.
-  if (s.kind !== 'manager') {
+  if (!manager) {
     items.push({ label: s.org_goal ? 'Edit org goal…' : 'Set org goal…', action: () => setSessionGoal(s.id, s.org_goal) });
     if (s.org_goal) items.push({ label: 'Clear org goal', action: () => clearSessionGoal(s.id) });
-    items.push({ sep: true });
   }
-  if (s.kind === 'manager') {
-    // Maintenance actions (restart manager / reload tmux) live in Settings → About;
-    // the manager row menu stays minimal: rename and delete.
-    items.push({ label: 'Rename', action: () => renameSession(s.id, s.name) });
-    // Extra Managers can switch coding agents mid-flight (CROW-1283); the
-    // primary Manager stays on Settings + restart, so it never gets this item.
-    if (!s.is_primary_manager) {
-      items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-    }
-    // Every Manager gets the MCP opt-out (CROW-1562). send_prompt never
-    // reaches the primary, but answer_question can, so it needs the switch too.
-    items.push(mcpWritesMenuItem(s));
-    // Move the Manager's conversation between the terminal and the SDK
-    // runtime (crow#1634), the primary included.
-    const managerRuntime = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
-    if (managerRuntime) items.push(managerRuntime);
-    items.push({ sep: true });
-    items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
-    return items;
+  items.push({ sep: true });
+  // The ticket's board column. The session stays where it is in the sidebar.
+  if (!manager && s.kind !== 'review' && s.status === 'active' && s.ticket_url && s.can_set_project_status) {
+    items.push({ label: 'Move ticket to In Review', action: () => sessionAction('mark-in-review', s.id) });
   }
-  if (s.kind === 'review') {
-    // Retention deletes completed and archived sessions. Offer the same
-    // Lock/Unlock a work session gets, so a finished review can outlive
-    // cleanup.retentionHours (CROW-1304). An in-progress review keeps this
-    // shorter menu — it is not eligible until it completes or is archived.
-    if (s.status === 'completed' || s.status === 'archived') {
-      items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
-    }
-    items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-    // A review moves between the terminal and the SDK runtime too (crow#1635).
-    const reviewRuntimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
-    if (reviewRuntimeItem) items.push(reviewRuntimeItem);
-    items.push(mcpWritesMenuItem(s));
-    items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
-    return items;
+  // Retention deletes completed and archived sessions, and Lock keeps one. A
+  // review can be locked once it is finished (CROW-1304).
+  if (!manager && (s.kind !== 'review' || isTerminal(s))) {
+    items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
   }
-  if (s.status === 'active' && s.ticket_url && s.can_set_project_status) {
-    items.push({ label: 'Mark as In Review', action: () => sessionAction('mark-in-review', s.id) });
-  }
-  if ((s.status === 'active' || s.status === 'inReview') && s.ticket_url) {
-    const closes = s.provider === 'github' || s.provider === 'gitlab';
-    items.push({ label: closes ? 'Close Issue' : 'Mark Issue Done', action: () => sessionAction('mark-issue-done', s.id) });
-  }
-  if (s.status === 'active' || s.status === 'inReview') {
-    items.push({ label: 'Mark as Completed', action: () => sessionAction('complete-session', s.id) });
-  }
-  items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
+  // Every session gets the MCP opt-out (CROW-1562), the primary Manager too:
+  // send_prompt never reaches it, but answer_question can.
   items.push(mcpWritesMenuItem(s));
-  // Mid-session agent switch when credits run out (CROW-627).
-  items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-  // Move the conversation between the terminal and the SDK runtime (crow#1624).
+  // Mid-session agent switch when credits run out (CROW-627, CROW-1283). The
+  // primary Manager stays on Settings + restart, so it never gets this item.
+  if (!(manager && s.is_primary_manager)) {
+    items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
+  }
+  // Move the conversation between the terminal and the SDK runtime (crow#1624,
+  // crow#1634, crow#1635), the primary Manager's included.
   const runtimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
   if (runtimeItem) items.push(runtimeItem);
-  items.push({ sep: true });
-  items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
+  if (canDeleteSession(s)) {
+    items.push({ sep: true });
+    items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
+  }
   return items;
 }
 
@@ -333,29 +351,5 @@ async function sessionAction(method, id, extra) {
     } else {
       alertModal(method + ' failed: ' + (e.message || e));
     }
-  }
-}
-
-// "In Review" with an in-flight spinner — mirrors native's ProgressView swap
-// while `isMarkingInReview` (CROW-749). On success the status transition pushes
-// a re-render that drops the button (status leaves `active`); on error we
-// restore the button and surface the failure.
-async function markInReviewAction(btn, id) {
-  if (!btn || btn.disabled) return;
-  btn.disabled = true;
-  const saved = btn.innerHTML;
-  btn.innerHTML = '';
-  btn.appendChild(el('span', 'action-spinner'));
-  try {
-    const res = await rpc('mark-in-review', { session_id: id });
-    // The session moved but the board didn't — e.g. GitLab, or a board with no
-    // column mapping to In Review (#876). Not an error, but the button's name
-    // promises a board move, so say so rather than looking like a clean success.
-    if (res && typeof res.warning === 'string' && res.warning) alertModal(res.warning);
-    // Leave the button disabled: the ensuing state push re-renders the header.
-  } catch (e) {
-    btn.disabled = false;
-    btn.innerHTML = saved;
-    alertModal('mark-in-review failed: ' + (e.message || e));
   }
 }

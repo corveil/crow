@@ -433,6 +433,9 @@ public final class AppState {
     /// pane after a `crowd` restart. Cleared when an agent owns the pane again
     /// or a new launch is typed.
     public var agentExitedTerminals: [UUID: AgentExitMark] = [:]
+    /// The releases that wait on the operator (crow#2017), newest first, as
+    /// crowd last read the records.
+    public var releaseWaits: [ReleaseWait] = []
 
     /// SDK sessions whose turn was stopped (Stop or Force stop, by
     /// `AgentInputRouter.interrupt`), each with when, until the next message
@@ -1067,6 +1070,11 @@ public final class SessionHookState {
     /// fires after the user's turn has ended. Cleared on the next
     /// UserPromptSubmit, which marks the start of a new real turn.
     public var lastTopLevelStopAt: Date?
+    /// The turn that ended at ``lastTopLevelStopAt`` failed (`StopFailure`).
+    /// `activityState` can't say so by itself: a background subagent's
+    /// permission prompt, once answered, leaves `waiting` behind a turn that
+    /// ended well.
+    public private(set) var lastTurnFailed: Bool = false
     /// The agent was (re)launched and no hook event has arrived since
     /// (CROW-1475). Set by ``AppState/noteAgentLaunch(sessionID:)`` and by
     /// ``resetForAgentRelaunch()``; cleared by the next hook event. False for
@@ -1101,6 +1109,21 @@ public final class SessionHookState {
     public var runtimeStatus: RuntimeSessionStatus?
 
     public init() {}
+
+    /// Apply what a hook event says about the end of the turn. A failure is
+    /// the event that both ends the turn and leaves the agent waiting.
+    public func applyTurnEnd(_ transition: AgentStateTransition) {
+        switch transition.lastTopLevelStopAt {
+        case .leave:
+            break
+        case .clear:
+            lastTopLevelStopAt = nil
+            lastTurnFailed = false
+        case .set(let date):
+            lastTopLevelStopAt = date
+            lastTurnFailed = transition.newActivityState == .waiting
+        }
+    }
 
     /// How long after Crow sends `/compact` a `PostCompact` is still taken as
     /// its result. A compaction of a very large context takes about a minute;
@@ -1155,6 +1178,7 @@ public final class SessionHookState {
         lastToolActivity = nil
         hookEvents = []
         lastTopLevelStopAt = nil
+        lastTurnFailed = false
         // `usageLimit` stays: the account is still limited after a relaunch
         // (CROW-1541). The usage-limit monitor clears it on a new turn, at
         // the reset time, or when the session leaves Codex.
@@ -1177,15 +1201,19 @@ public struct PersistedHookState: Codable, Sendable, Equatable {
     public var activityState: AgentActivityState
     public var pendingNotification: HookNotification?
     public var lastTopLevelStopAt: Date?
+    /// Nil in a store written before it existed, which reads as not failed.
+    public var lastTurnFailed: Bool?
 
     public init(
         activityState: AgentActivityState = .idle,
         pendingNotification: HookNotification? = nil,
-        lastTopLevelStopAt: Date? = nil
+        lastTopLevelStopAt: Date? = nil,
+        lastTurnFailed: Bool? = nil
     ) {
         self.activityState = activityState
         self.pendingNotification = pendingNotification
         self.lastTopLevelStopAt = lastTopLevelStopAt
+        self.lastTurnFailed = lastTurnFailed
     }
 }
 
@@ -1196,7 +1224,8 @@ extension SessionHookState {
         PersistedHookState(
             activityState: activityState,
             pendingNotification: pendingNotification,
-            lastTopLevelStopAt: lastTopLevelStopAt
+            lastTopLevelStopAt: lastTopLevelStopAt,
+            lastTurnFailed: lastTurnFailed ? true : nil
         )
     }
 
@@ -1205,6 +1234,7 @@ extension SessionHookState {
         activityState = snapshot.activityState
         pendingNotification = snapshot.pendingNotification
         lastTopLevelStopAt = snapshot.lastTopLevelStopAt
+        lastTurnFailed = snapshot.lastTurnFailed ?? false
     }
 }
 

@@ -252,6 +252,18 @@ public struct Session: Identifiable, Codable, Sendable {
     public var snoozeWakeOn: [SnoozePRWake]
     public var lastSnoozeWakeAt: Date?
     public var lastSnoozeWakeReason: SnoozeWakeReason?
+    // crow#1987. What already needed the operator when the session was
+    // snoozed, so only something new wakes it (`SessionSnooze.newNeed`): nil
+    // on a snooze from before Crow kept it. `snoozedForIdle` marks the snooze
+    // Crow started itself after a week idle, which also ends when the session
+    // works again. `snoozeEndedAt` is when the last snooze ended, however it
+    // did: the week counts from there too. `snoozeHoldEndedAt` is the same for
+    // a snooze that held the session (``isHeld``): a job run's time limit
+    // counts from there. All tolerant, like the rest.
+    public var snoozeKnownNeeds: [SessionNeedKind]?
+    public var snoozedForIdle: Bool = false
+    public var snoozeEndedAt: Date?
+    public var snoozeHoldEndedAt: Date?
 
     // The session whose agent created this one (crow#1820): the Manager whose
     // `/crow-workspace` made a work session, the session that ran `crow
@@ -353,6 +365,16 @@ public struct Session: Identifiable, Codable, Sendable {
     /// Whether the session is snoozed (crow#1828): hidden until
     /// ``snoozedUntil`` or a wake event.
     public var isSnoozed: Bool { snoozedUntil != nil }
+
+    /// Whether the operator set the session aside with no end time, which
+    /// `paused` used to say (crow#1987). Crow then starts no work in it by
+    /// itself: it doesn't continue a turn a runner's exit cut short, and
+    /// doesn't drive its job run. A snooze until a time, and the one Crow
+    /// makes after a week idle, only move the session to Later.
+    public var isHeld: Bool {
+        guard let snoozedUntil, !snoozedForIdle, SessionSnooze.isOpen(self) else { return false }
+        return SessionSnooze.isIndefinite(snoozedUntil)
+    }
 
     /// Whether a snooze ended on its own (``lastSnoozeWakeAt``) after the
     /// operator last opened the session: the sidebar's Woke pill (crow#1828).
@@ -782,6 +804,11 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt = (try? container.decodeIfPresent(Date.self, forKey: .lastSnoozeWakeAt)) ?? nil
         lastSnoozeWakeReason = ((try? container.decodeIfPresent(String.self, forKey: .lastSnoozeWakeReason)) ?? nil)
             .flatMap(SnoozeWakeReason.init(rawValue:))
+        snoozeKnownNeeds = ((try? container.decodeIfPresent([String].self, forKey: .snoozeKnownNeeds)) ?? nil)
+            .map { $0.compactMap(SessionNeedKind.init(rawValue:)) }
+        snoozedForIdle = (try? container.decodeIfPresent(Bool.self, forKey: .snoozedForIdle)) ?? nil ?? false
+        snoozeEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeEndedAt)) ?? nil
+        snoozeHoldEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeHoldEndedAt)) ?? nil
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
         // Tolerant: absent or a wrong type reads as no key (crow#1935).

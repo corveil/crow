@@ -159,9 +159,11 @@ public enum MCPToolCatalog {
         name: "get_board_summary",
         title: "Crow board summary",
         description: """
-            Counts of Crow sessions by status (active, inReview, paused, completed, \
-            archived), with the session names under each. Start here to get the shape \
-            of the board before drilling into a specific session.
+            Counts of Crow sessions by status (active, inReview, completed, \
+            archived), with the session names under each, and by where the sidebar \
+            shows them (by_state: needs_you waits on the operator, working is every \
+            other open session, later is snoozed, done is finished). Start here to \
+            get the shape of the board before drilling into a specific session.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -182,7 +184,9 @@ public enum MCPToolCatalog {
                 .filter { includeManagers || $0["kind"]?.stringValue != "manager" }
 
             var byStatus: [String: [JSONValue]] = [:]
+            var byState: [String: Int] = [:]
             for row in rows {
+                if let state = row["state"]?.stringValue { byState[state, default: 0] += 1 }
                 let status = row["status"]?.stringValue ?? "unknown"
                 byStatus[status, default: []].append(.string(row["name"]?.stringValue ?? ""))
             }
@@ -196,6 +200,7 @@ public enum MCPToolCatalog {
                 "total": .int(rows.count),
                 "counts": .object(counts),
                 "names": .object(names),
+                "by_state": .object(byState.mapValues { .int($0) }),
             ])
         })
 
@@ -203,8 +208,9 @@ public enum MCPToolCatalog {
         name: "list_sessions",
         title: "List Crow sessions",
         description: """
-            Crow sessions with their status, agent, linked ticket and worktree. \
-            Filter by status or kind. Use get_session for one session's full detail.
+            Crow sessions with their status, agent, linked ticket and worktree, and \
+            what each one needs the operator for (needs_you). Filter by status, \
+            state or kind. Use get_session for one session's full detail.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -212,7 +218,14 @@ public enum MCPToolCatalog {
                 "status": .object([
                     "type": .string("string"),
                     "enum": .array(sessionStatuses.map { .string($0) }),
-                    "description": .string("Only sessions in this status."),
+                    "description": .string(
+                        "Only sessions in this status. paused is an older name for a snoozed session, and matches those."),
+                ]),
+                "state": .object([
+                    "type": .string("string"),
+                    "enum": .array(SessionState.allCases.map { .string($0.rawValue) }),
+                    "description": .string(
+                        "Only sessions here in the sidebar: needs_you, working, later (snoozed) or done."),
                 ]),
                 "kind": .object([
                     "type": .string("string"),
@@ -227,11 +240,13 @@ public enum MCPToolCatalog {
         backingMethods: ["list-sessions"],
         run: { arguments, invoke in
             let status = try optionalEnum(arguments, "status", allowed: sessionStatuses)
+            let state = try optionalEnum(arguments, "state", allowed: SessionState.allCases.map(\.rawValue))
             let kind = try optionalEnum(arguments, "kind", allowed: sessionKinds)
             let limit = try limit(from: arguments, default: 50)
 
             let rows = try await sessionRows(invoke)
-                .filter { status == nil || $0["status"]?.stringValue == status }
+                .filter { status == nil || matches($0, status: status) }
+                .filter { state == nil || $0["state"]?.stringValue == state }
                 .filter { kind == nil || $0["kind"]?.stringValue == kind }
 
             let trimmed = rows.prefix(limit).map { row in
@@ -791,7 +806,10 @@ public enum MCPToolCatalog {
         "working_since", "latest_run_completed_at", "unseen_completion",
         // The session's snooze (crow#1828): every kind's row carries these.
         "snoozed_until", "snoozed_at", "snooze_wake_on", "last_snooze_wake_at", "last_snooze_wake_reason",
-        "snooze_woke",
+        "snooze_woke", "snoozed_for_idle",
+        // Where the sidebar shows it, and what it needs the operator for
+        // (crow#1987).
+        "state", "needs_you",
         // Why a review ended without a verdict (crow#1921); null otherwise.
         "review_failure",
         // Crow stopped prompting about its review (crow#1919); null otherwise.
@@ -824,6 +842,13 @@ public enum MCPToolCatalog {
         return (result["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
     }
 
+    /// Whether a row is in `status`. No row is `paused` any more: the word
+    /// names the snoozed ones (crow#1987).
+    static func matches(_ row: [String: JSONValue], status: String?) -> Bool {
+        if status == SessionStatus.paused.rawValue { return row["snoozed_until"]?.stringValue != nil }
+        return row["status"]?.stringValue == status
+    }
+
     /// `list-sessions-live`'s rows, keyed by upper-case session UUID. Every session
     /// is in it, so a caller picks out the row it needs and nothing else.
     private static func liveSessions(_ invoke: @escaping MCPInvoke) async throws -> [String: JSONValue] {
@@ -839,7 +864,7 @@ public enum MCPToolCatalog {
     static func scrubRuntimeFields(_ row: [String: JSONValue]) -> [String: JSONValue] {
         let scrub = ActivityScrubber(localPath: nil)
         var out = row
-        for key in ["doing_now", "pending_request"] {
+        for key in ["doing_now", "pending_request", "needs_you"] {
             if let value = out[key] { out[key] = scrub.clean(value) }
         }
         if let tasks = out["background_tasks"] {

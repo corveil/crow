@@ -542,6 +542,7 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | -------------------- | ------- | ---------------- | -------------------------------------------------------- |
 | `hideSessionDetails` | `false` | boolean          | Hides ticket title and repo/branch lines in sidebar rows |
 | `brandmarkColor`     | `gold`  | `gold` \| `pink` | Color of the particle crow: the animated sidebar and empty-state mark, and the static `/brand.svg` behind the favicon, login card, manifest and About. The UI accent and the desktop app icon stay gold. An unknown value reads as `gold` |
+| `moveIdleToLater`    | `true`  | boolean          | Moves a session to [Later](automation.md#snooze) by itself once it has been idle for 7 days (crow#1987). Read on every 30 s check; no restart |
 
 **`ciQueue`** — the experimental [CI queue controller](ci-queue-controller.md) (crow#1787): serialize the label-gated `ci:full` suite across session PRs, one holder per CI Gate repo, with no agent in the loop. Read with `crow ci-queue status`, written with `crow ci-queue set --enabled true|false` or Settings → Experimental → CI queue. Read fresh every poll; no restart. Per-repo controls (hold, order, let-run, stop) live in `{devRoot}/.claude/ci-queues/{owner}-{name}.json`, not here.
 
@@ -659,13 +660,15 @@ Worktrees are created **at the same level as the main repo**, not in a `worktree
 
 ## Session Lifecycle
 
-| State       | Trigger                                                                    | Sidebar indicator                                             |
+A session's stored `status`. Where the sidebar shows it is its [state](automation.md#the-sidebars-four-sections): Needs you, Working, Later or Done.
+
+| Status      | Trigger                                                                    | Sidebar indicator                                             |
 | ----------- | -------------------------------------------------------------------------- | ------------------------------------------------------------- |
 | `active`    | Created from New, the board, `/crow-workspace` or `crow new-session`       | Green dot (or gray / yellow / blue during terminal init)      |
-| `inReview`  | PR opened or manually marked in review                                     | Gold eye icon                                                 |
-| `completed` | PR merged and its ticket, if any, not still open, or issue closed (auto-detected), or manual "Mark as Completed" | Gold checkmark                                                |
+| `inReview`  | PR opened or manually marked in review                                     | A line about the PR on the row                                |
+| `completed` | PR merged and its ticket, if any, not still open, or issue closed (auto-detected), or manual **Finish** | Gold checkmark                                                |
 | `archived`  | Manual                                                                     | Gray archive icon                                             |
-| `paused`    | Manual                                                                     | Yellow indicator                                              |
+| `paused`    | An older name for a [snooze](automation.md#snooze) with no end time. Accepted, never stored | Under Later                                  |
 
 ## Terminal Readiness
 

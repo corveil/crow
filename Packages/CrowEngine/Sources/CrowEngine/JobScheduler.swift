@@ -682,6 +682,11 @@ public final class JobScheduler {
                 self.watchedRuns[sessionID] = nil
                 return
             }
+            // Set aside with no end time: the prompts wait (crow#1987).
+            if self.appState.sessions.first(where: { $0.id == sessionID })?.isHeld == true {
+                self.sendSequentially(prompts, sessionID: sessionID, terminalID: terminalID)
+                return
+            }
             TerminalRouter.send(terminal, text: prompts[0] + "\n")
             self.sendSequentially(Array(prompts.dropFirst()), sessionID: sessionID, terminalID: terminalID)
         }
@@ -717,6 +722,7 @@ public final class JobScheduler {
         for session in appState.sessions where Self.shouldReconcile(
             kind: session.kind,
             status: session.status,
+            held: session.isHeld,
             alreadyWatched: watchedRuns[session.id] != nil
         ) {
             // An SDK run (crow#1633) has no terminal to judge: it resumes from
@@ -741,13 +747,15 @@ public final class JobScheduler {
     /// Whether an unwatched session should be adopted for finish-watching on
     /// reconciliation (CROW-579). Pure so it's unit-testable without an
     /// `AppState`. The stateful caller additionally requires a managed terminal
-    /// to derive readiness.
+    /// to derive readiness. A job the operator set aside with no end time
+    /// (`Session.isHeld`) is adopted once that ends.
     static func shouldReconcile(
         kind: SessionKind,
         status: SessionStatus,
+        held: Bool,
         alreadyWatched: Bool
     ) -> Bool {
-        kind == .job && status == .active && !alreadyWatched
+        kind == .job && status == .active && !held && !alreadyWatched
     }
 
     /// Auto-complete watched job runs whose agent has finished successfully.
@@ -761,10 +769,14 @@ public final class JobScheduler {
         // Mutating `watchedRuns` inside the loop is safe: `for (_, _) in dict`
         // iterates a value copy, so the mutation just triggers copy-on-write.
         for (sessionID, run) in watchedRuns {
+            let session = appState.sessions.first { $0.id == sessionID }
+            // Set aside with no end time: not completed, and its time limit
+            // counts from when that ends.
+            if session?.isHeld == true { continue }
             let decision = Self.finishDecision(
                 now: now,
-                status: appState.sessions.first(where: { $0.id == sessionID })?.status,
-                startedAt: run.startedAt,
+                status: session?.status,
+                startedAt: max(run.startedAt, session?.snoozeHoldEndedAt ?? .distantPast),
                 promptsDeliveredAt: run.promptsDeliveredAt,
                 readiness: appState.terminalReadiness[run.terminalID],
                 activityState: appState.hookState(for: sessionID).activityState,

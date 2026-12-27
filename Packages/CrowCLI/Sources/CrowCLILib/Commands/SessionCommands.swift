@@ -198,7 +198,8 @@ public struct SelectSession: ParsableCommand {
 }
 
 /// Record that the operator opened a session (#1621). An SDK session's
-/// `unseen_completion` is true when its latest run completed after this.
+/// `unseen_completion` is true when its latest run completed after this, and
+/// the week before an idle session moves to Later counts from it (crow#1987).
 public struct MarkSessionVisited: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "mark-session-visited",
@@ -315,6 +316,11 @@ public struct SetStatus: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "set-status", abstract: "Set session status",
         discussion: """
+            paused is an older name for setting a session aside: it snoozes the \
+            session with no end time, as crow snooze-session --indefinitely \
+            --wake-on review,checks,closed does. An open session keeps its status; a \
+            completed or archived one is reopened as active. active ends a snooze.
+
             Archiving a session that has live children (sessions crow spawn-child \
             started from it, not completed or archived) leaves them running and says \
             so in a warning. --with-children archives them too; it goes with archived \

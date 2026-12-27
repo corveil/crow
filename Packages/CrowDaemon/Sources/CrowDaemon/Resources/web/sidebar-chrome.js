@@ -343,9 +343,8 @@ function sidebarLeftStack() {
   pills.push(rev);
   pills.push(scratchPill());
 
-  // The Inbox (crow#1714), with its count of open questions and approvals,
-  // shows only where the SDK runtime is (inboxOffered).
-  if (inboxOffered()) pills.push(inboxPill());
+  // The Inbox (crow#1714), with the same count as the Needs you heading.
+  pills.push(inboxPill());
 
   // The Merge train page (crow#1978), while the train or the CI queue is on.
   if (mergeTrainOffered()) {

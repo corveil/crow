@@ -63,8 +63,6 @@ function releaseHome(row) {
   return row.holds_lane && inboxListedSession(PRIMARY_MANAGER_ID) ? PRIMARY_MANAGER_ID : id;
 }
 
-function releaseIsOver(s) { return s.status === 'completed' || s.status === 'archived'; }
-
 function releaseRowsOf(sessionId) { return releaseRows.filter((r) => sameReleaseSession(releaseHome(r), sessionId)); }
 
 // The release the card shows: the operator's pick, else one that waits on the
@@ -88,17 +86,6 @@ function releaseAwsWaits(sessionId) {
     if (mine.length) found.push({ aws, steps: [].concat(...mine.map((w) => w.steps || [])) });
   }
   return found;
-}
-
-// Why a session's release waits on the operator, or null. For its row and the
-// Inbox: a session that is over waits on nobody, unless other releases wait
-// for its own.
-function releaseAsks(s) {
-  if (!s) return null;
-  const rows = releaseRowsOf(s.id).filter((r) => r.holds_lane || !releaseIsOver(s));
-  if (rows.length && releaseAwsWaits(s.id).length) return RELEASE_SIGN_IN;
-  const row = rows.find((r) => r.waits_on_you);
-  return row ? releaseName(row) + ': ' + row.waits_on_you.text : null;
 }
 
 function releaseName(row) { return row.version ? row.repo + ' ' + row.version : row.id; }

@@ -110,6 +110,9 @@ body {
 }
 .shelf-toggle:hover { color: var(--accent); }
 .shelf-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* Needs you (crow#1987): the one heading that asks for something. */
+.divider-needs { color: var(--orange); }
+.divider-needs .shelf-count { border-color: var(--orange); }
 .shelf-chevron { flex: 0 0 auto; width: 10px; }
 .shelf-toggle .divider-label { flex: 0 1 auto; }
 .shelf-count {
@@ -302,7 +305,7 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 /* The session's agent exited to a shell (CROW-1540). */
 .agent-exited-badge, .review-failed-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* Crow stopped prompting about a review, so it waits on the operator (crow#1919). */
-.review-stopped-badge, .release-waits-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.review-stopped-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
 /* Who merges the session's PR (crow#1977, merge-setting.js): one word on the
    row and in the header, a button that opens the three choices. Drawn as an
    outline, so it reads as a control beside the filled badges. */
@@ -342,6 +345,19 @@ button.ctx-item.merge-setting-item:hover, button.ctx-item.merge-setting-item:foc
 /* Snooze (crow#1828): a snoozed row's wake time, and the Woke pill a woken
    session carries until it is opened. */
 .snooze-badge { color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.need-badge { background: var(--bg-deep); }
+/* A job or a review: an icon beside its agent's (crow#1987). */
+.kind-icon { flex: 0 0 auto; display: inline-flex; color: var(--text-secondary); }
+/* What waits on you and is no session: opens the Inbox. */
+.needs-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; margin: 0 0 6px; padding: 7px 10px;
+  background: var(--bg-card); border: 1px solid var(--border-subtle); border-left: 3px solid var(--orange); border-radius: 8px;
+  color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
+}
+.needs-item:hover, .needs-item:focus-visible { border-color: var(--accent); border-left-color: var(--orange); outline: none; }
+.needs-item-kind { flex: 0 0 auto; color: var(--orange); font-size: 10px; font-weight: 600; }
+.needs-item-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finish-close-ticket { display: flex; align-items: center; gap: 6px; margin-top: 10px; cursor: pointer; }
 .snooze-woke-badge { color: var(--accent); background: var(--accent-soft); }
 .row-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .pr-badge {

@@ -271,6 +271,30 @@ struct MCPServerTests {
         #expect(session["agent_display_name"] == nil)
     }
 
+    /// crow#1987: `state` filters on the sidebar's four sections, and `paused`,
+    /// an older name for a snoozed session, still finds those.
+    @Test("list_sessions filters by state, and by the old paused status")
+    func listSessionsFiltersByState() async throws {
+        func row(_ name: String, _ state: String, snoozed: JSONValue = .null) -> JSONValue {
+            .object(["id": .string(name), "name": .string(name), "status": .string("active"), "kind": .string("work"),
+                     "state": .string(state), "snoozed_until": snoozed, "needs_you": .array([])])
+        }
+        let spy = InvokeSpy(responses: ["list-sessions": ["sessions": .array([
+            row("asks", "needs_you"), row("idle", "working"), row("set aside", "later", snoozed: .string("9999-12-31T00:00:00Z")),
+        ])]])
+        func names(_ arguments: [String: JSONValue]) async throws -> [String] {
+            let result = try result(await send(
+                "tools/call", params: ["name": .string("list_sessions"), "arguments": .object(arguments)],
+                invoke: spy.invoke))
+            return (result["structuredContent"]?.objectValue?["sessions"]?.arrayValue ?? [])
+                .compactMap { $0.objectValue?["name"]?.stringValue }
+        }
+        #expect(try await names(["state": .string("needs_you")]) == ["asks"])
+        #expect(try await names(["state": .string("later")]) == ["set aside"])
+        #expect(try await names(["status": .string("paused")]) == ["set aside"])
+        #expect(try await names([:]).count == 3)
+    }
+
     /// #1621: `doing_now` and `pending_request` carry agent-written text, so
     /// every tool that hands them out scrubs them as `get_session_activity`
     /// does.

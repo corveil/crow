@@ -234,5 +234,5 @@ The review board triages PRs queued for AI review:
 - **Bulk delete** — selection mode that removes multiple sessions at once.
 - **Multi-select + batch Start Review** — kick off several reviews in one action.
 - **Filtering** — inline filter on the tickets list, mirrored across the review board.
-- **Quick action buttons on the session detail header** — open PR, mark in review, copy branch.
-- **Move to Active** — return a completed session to active without deleting it.
+- **Quick action buttons on the session detail header** — open PR, finish, snooze, copy branch.
+- **Reopen** — return a finished session to active without deleting it.

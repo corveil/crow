@@ -783,14 +783,16 @@ public final class SessionService {
         if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
             appState.sessions[idx].status = status
             appState.sessions[idx].updatedAt = Date()
-            // Reopened by hand: no longer a failed review (crow#1921).
-            if status == .active { appState.sessions[idx].reviewFailure = nil }
+            // Reopened or finished by hand: no longer a failed review
+            // (crow#1921, crow#1987). The review that fails records why after
+            // it is completed.
+            appState.sessions[idx].reviewFailure = nil
         }
 
         store.mutate { data in
             if let idx = data.sessions.firstIndex(where: { $0.id == id }) {
                 data.sessions[idx].status = status
-                if status == .active { data.sessions[idx].reviewFailure = nil }
+                data.sessions[idx].reviewFailure = nil
                 data.sessions[idx].updatedAt = Date()
             }
         }

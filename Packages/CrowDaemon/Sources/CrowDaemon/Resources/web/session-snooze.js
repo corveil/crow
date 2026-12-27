@@ -8,8 +8,9 @@
 // indefinitely, or a date and time picked by hand. A session with a PR can also
 // wake on a change request, a failing check or the PR closing. Snoozing the
 // open session goes home, so its SDK view lets go of the runner and crowd can
-// park it. The Snoozed section is in sidebar.js and the badges in
-// session-row.js.
+// park it. This is the one way to set a session aside (crow#1987): it moves to
+// Later until its time comes or it needs you. Later is in sidebar.js and the
+// badges in session-row.js.
 
 // The PR events last ticked in the dialog, per browser.
 const SNOOZE_WAKE_ON_KEY = 'crow.snooze.wakeOn';
@@ -30,7 +31,7 @@ function snoozePresets(now) {
     { key: 'evening', label: pastEvening ? 'Tomorrow evening' : 'This evening', until: at(pastEvening ? 1 : 0, 18) },
     { key: 'tomorrow', label: 'Tomorrow morning', until: at(1, 9) },
     { key: 'monday', label: 'Monday morning', until: at(toMonday, 9) },
-    { key: 'indefinite', label: 'Indefinitely', until: null },
+    { key: 'indefinite', label: 'Until it needs me', until: null },
   ];
 }
 
@@ -60,8 +61,8 @@ function rememberedSnoozeWakeOn() {
 // session isn't offered one, but a snoozed one can always be unsnoozed.
 function snoozeMenuItems(s) {
   if (!s || isPrimaryManager(s)) return [];
-  if (s.snoozed_until) return [{ label: 'Unsnooze', action: () => unsnoozeSession(s.id) }];
-  if (s.status === 'completed' || s.status === 'archived') return [];
+  if (snoozedInSidebar(s)) return [{ label: 'Unsnooze', action: () => unsnoozeSession(s.id) }];
+  if (isTerminal(s)) return [];
   return [{ label: 'Snooze…', action: () => openSnoozeDialog(latestSession(s)) }];
 }
 
@@ -140,7 +141,7 @@ function snoozeDialog(s, now) {
       card.appendChild(prBox);
     }
     card.appendChild(el('div', 'snooze-note',
-      'It also wakes for an approval, a question, a failed run, or a message you send it.'));
+      'It moves to Later, and comes back early when it needs you or you message it.'));
 
     const actions = el('div', 'text-prompt-actions');
     const cancel = el('button', 'text-prompt-btn', 'Cancel');
@@ -174,7 +175,7 @@ function applySnoozeFields(id, res) {
   const s = sessions.find((x) => x.id === id);
   if (!s || !res) return;
   for (const k of ['snoozed_until', 'snoozed_at', 'snooze_wake_on', 'last_snooze_wake_at',
-    'last_snooze_wake_reason', 'snooze_woke']) {
+    'last_snooze_wake_reason', 'snooze_woke', 'snoozed_for_idle']) {
     if (k in res) s[k] = res[k];
   }
 }

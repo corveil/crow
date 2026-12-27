@@ -92,7 +92,7 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 
 **It only shows**, unless [approvals](#approving-on-the-card) are on. You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
 
-**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. A completed or archived session's release isn't there, unless [other releases may wait for it](#one-release-at-a-time). If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
+**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. The session is under [Needs you](automation.md#the-sidebars-four-sections) until then, and a snoozed one wakes when its release starts to wait. A completed or archived session's release isn't there, unless [other releases may wait for it](#one-release-at-a-time). If the session waits for an AWS sign-in too, that sign-in is the one entry, here and in the sidebar, and it names the release. A release waits on you when:
 
 - the plan has an open question, or is ready to tag;
 - with [approvals](#approving-on-the-card) on, something it needs isn't approved: the recipe, until it is tagged; its checks, until it is known how it went, and after that only those the session adds; a test that hasn't run; a finding to file;

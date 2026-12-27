@@ -118,6 +118,7 @@ struct SettingsRPCSupportTests {
         #expect(json == .object([
             "sidebar": .object([
                 "hide_session_details": .bool(true), "brandmark_color": .string("gold"),
+                "move_idle_to_later": .bool(true),
             ]),
             "switcher": SettingsRPC.switcherJSON(SwitcherSettings()),
             "chat_view": .object(["enabled": .bool(true)]),

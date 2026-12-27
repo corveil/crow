@@ -2,9 +2,9 @@ import Foundation
 
 // Snoozing a session (crow#1828).
 //
-// A snoozed session leaves the sidebar's sections for a folded Snoozed one
-// until its time comes, or until something that needs the operator happens
-// after it was snoozed. Its SDK runner is parked as soon as the park guards
+// A snoozed session is under Later in the sidebar (crow#1987) until its time
+// comes, or until something that needs the operator happens after it was
+// snoozed. Its SDK runner is parked as soon as the park guards
 // allow (crow#1818), and the session keeps working: Crow's own prompts still
 // reach it and don't end the snooze. This file holds the rules; crowd's
 // `SessionSnoozeController` applies them every 30 s.
@@ -62,6 +62,24 @@ public enum SnoozeWakeReason: String, Codable, Sendable, CaseIterable {
     case checks
     /// Its PR was merged or closed (`--wake-on closed`).
     case closed
+    // The rest of what puts a session under Needs you (crow#1987,
+    // `SessionNeedKind.baselineWake`).
+    /// The agent raised something that is neither a question nor an approval.
+    case attention
+    /// The agent stopped running.
+    case agentExited = "agent_exited"
+    /// Its approved PR waits for Ship or Hold.
+    case mergeAsk = "merge_ask"
+    /// Crow gave up merging its PR.
+    case mergeBlocked = "merge_blocked"
+    /// Crow gave up rebasing its branch.
+    case rebaseStuck = "rebase_stuck"
+    /// Crow stopped prompting about its review.
+    case reviewStopped = "review_stopped"
+    /// It opened a second PR.
+    case secondPR = "second_pr"
+    /// The release it works on waits for the operator (crow#2017).
+    case release
 
     /// What happened, for the log line and the sidebar's Woke pill.
     public var phrase: String {
@@ -74,6 +92,14 @@ public enum SnoozeWakeReason: String, Codable, Sendable, CaseIterable {
         case .review: "its PR got a change request"
         case .checks: "a check on its PR failed"
         case .closed: "its PR was merged or closed"
+        case .attention: "the agent raised something"
+        case .agentExited: "the agent stopped running"
+        case .mergeAsk: "its PR is approved and waits for you"
+        case .mergeBlocked: "Crow can't merge its PR"
+        case .rebaseStuck: "Crow can't rebase its branch"
+        case .reviewStopped: "its review waits for you"
+        case .secondPR: "it opened a second PR"
+        case .release: "its release waits for you"
         }
     }
 }
@@ -239,6 +265,35 @@ public enum SessionSnooze {
         if wakeOn.contains(.closed), let previous, previous.open, !current.open { return .closed }
         return nil
     }
+
+    // MARK: - What was already there
+
+    /// How long after crowd starts a snooze compares nothing with
+    /// ``Session/snoozeKnownNeeds``: until then PRs haven't been read and
+    /// agents are still coming back, so a session can read as stopped, or as
+    /// having nothing blocked, when neither is so.
+    public static let needsSettle: TimeInterval = 300
+
+    /// The first of `needs` that wasn't there when the session was snoozed,
+    /// as a wake reason, and the kinds to remember from here: one that has
+    /// gone is forgotten, so it wakes the session if it comes back. A
+    /// session snoozed before Crow kept this (`known` nil) remembers what is
+    /// there now, and wakes for nothing.
+    public static func newNeed(
+        known: [SessionNeedKind]?, needs: [SessionNeed]
+    ) -> (wake: SnoozeWakeReason?, known: [SessionNeedKind]) {
+        let now = SessionNeedKind.allCases.filter { kind in
+            kind.baselineWake != nil && needs.contains { $0.kind == kind }
+        }
+        guard let known else { return (nil, now) }
+        return (now.first { !known.contains($0) }?.baselineWake, now)
+    }
+
+    // MARK: - A week idle
+
+    /// How long a session sits idle before it moves to Later by itself
+    /// (crow#1987, `sidebar.moveIdleToLater`).
+    public static let idleLimit: TimeInterval = 7 * 86_400
 
     /// A duration for `crow snooze-session --for`: whole numbers with a unit,
     /// `s`, `m`, `h`, `d` or `w`, run together (`90m`, `3h`, `1h30m`, `2d`).

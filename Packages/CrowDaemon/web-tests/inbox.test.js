@@ -2,6 +2,7 @@ const fs = require('fs');
 const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { WEB, loadClientSource } = require('./load-client');
+const { withNeedsAll } = require('./needs-fixture');
 
 // crow#1714: the Inbox (inbox.js). Every open question and approval across
 // this machine's SDK sessions on one board, oldest first, answered in place.
@@ -190,7 +191,7 @@ function load() {
   T.setRpc(async (method, params) => {
     T.calls.push({ method, params });
     if (method === 'list-sessions') {
-      return { sessions: T.server.sessions, flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs,
+      return { sessions: withNeedsAll(T.server.sessions), flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs,
         merge_alerts: T.server.merge_alerts, aws_waits: T.server.aws_waits };
     }
     // Open Scorecard goes there; what it draws is scorecard.test.js's.
@@ -274,7 +275,8 @@ async function run() {
     eq('reads A, B and C, and nothing else', T.reads().sort(), ['A', 'B', 'C']);
     check('each read asks for one item: the requests ride the snapshot',
       T.called('get-agent-snapshot').every((c) => c.params.limit === 1));
-    eq('four open requests, the exited agent\'s and the completed session\'s left out', T.inboxCount(), 4);
+    eq('five sessions wait: the exited agent and the terminal question count, the completed one doesn\'t, and two '
+      + 'requests of one session count once', T.inboxCount(), 5);
 
     await T.land(w.rows.map((r) => Object.assign({}, r)));
     eq('an unchanged poll reads nothing again', T.reads().length, 3);
@@ -304,7 +306,15 @@ async function run() {
     await T.land(w.rows);
     T.selectBoard('inbox');
     await settle();
-    const cards = T.cards();
+    // What can't be answered here has a card that says so, and opens the session.
+    const plain = T.$$('#board .inbox-card-needs');
+    eq('a card each for the terminal question and the exited agent', plain.map((c) => c.querySelector('.inbox-session').textContent),
+      ['terminal-one', 'exited-one']);
+    eq('…named for what it is', plain.map((c) => c.querySelector('.inbox-kind').textContent), ['Question', 'Agent exited']);
+    eq('…saying what crowd says', plain[0].querySelector('.inbox-need-text').textContent, 'The agent asked a question.');
+    eq('…with Open session alone', plain.map((c) => [...c.querySelectorAll('.agent-request-actions button')]
+      .map((b) => b.textContent)), [['Open session'], ['Open session']]);
+    const cards = T.cards().filter((c) => c.dataset.request);
     eq('one card per open request, oldest first across sessions',
       cards.map((c) => c.dataset.request), [w.qOld.request_id, w.aB.request_id, w.qA.request_id, w.multi.request_id]);
     eq('each names its session', cards.map((c) => c.querySelector('.inbox-session').textContent),
@@ -314,7 +324,7 @@ async function run() {
     eq('how long each has waited', cards.map((c) => c.querySelector('.inbox-waited').textContent),
       ['waiting 30m', 'waiting 12m', 'waiting 5m', 'waiting 2m']);
     check('the wait has the time it was asked', /^Asked /.test(cards[1].querySelector('.inbox-waited').title));
-    eq('the board head counts them', T.$('#board .inbox-total').textContent, '4 waiting');
+    eq('the board head counts them', T.$('#board .inbox-total').textContent, '5 waiting');
 
     const qa = T.card(w.qA.request_id);
     eq('the session\'s ticket', qa.querySelector('.inbox-ticket').textContent, 'Issue #1714Question inbox');
@@ -366,10 +376,12 @@ async function run() {
     const rows = T.$$('#sidebar .nav-pills-row').map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
     eq('rows: Scorecard · Reviews, Scratch · Inbox, Manager', rows,
       [['Scorecard', 'Reviews'], ['Scratch', 'Inbox'], ['Manager']]);
-    eq('the Inbox pill counts every open request', T.pillBadge() && T.pillBadge().textContent, '4');
-    check('…and says what it counts', /4 questions and approvals wait in the Inbox/.test(T.pillBadge().title));
-    eq('the ☰ carries the count too', T.backBadge() && T.backBadge().textContent, '4');
-    check('…and says it', /4 questions and approvals wait in the Inbox/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
+    eq('the Inbox pill counts every session that needs you', T.pillBadge() && T.pillBadge().textContent, '5');
+    eq('…and so does the Needs you heading',
+      T.$('#sidebar .divider-needs .shelf-count') && T.$('#sidebar .divider-needs .shelf-count').textContent, '5');
+    check('…and says what it counts', /5 things wait on you/.test(T.pillBadge().title));
+    eq('the ☰ carries the count too', T.backBadge() && T.backBadge().textContent, '5');
+    check('…and says it', /5 things wait on you/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
     check('the ☰ still reads as its glyph', T.$('#back-to-sidebar').textContent.startsWith('☰'));
     T.click(T.$$('#sidebar .nav-pill').find((p) => p.querySelector('.pill-label').textContent === 'Inbox'));
     await settle();
@@ -385,51 +397,53 @@ async function run() {
   }
 
   // -------------------------------------------------------------------------
-  console.log('\nThe SDK runtime flag: no Inbox pill while every session runs in a terminal');
+  console.log('\nThe pill always shows: terminal sessions wait on you too (crow#1987)');
   {
     const T = load();
     const config = (enabled) => () => ({ config: JSON.stringify({ sdkRuntime: { enabled } }) });
     const labels = () => T.$$('#sidebar .nav-pills-row')
       .map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
-    const inboxPillNode = () => T.$$('#sidebar .nav-pill').find((p) => p.querySelector('.pill-label').textContent === 'Inbox');
     const terminal = { id: 'T', name: 'terminal-one', status: 'active', kind: 'work', agent_runtime: 'terminal',
       attention: 'question' };
     T.server['get-config'] = config(false);
     await T.loadUIConfig();
     T.sessionsLoaded = true;
     await T.land([PRIMARY, terminal]);
-    eq('flag off, every session in a terminal: no Inbox pill, the Manager beside Scratch', labels(),
-      [['Scorecard', 'Reviews'], ['Scratch', 'Manager']]);
-    check('…and no badge on the ☰', !T.backBadge());
-    await T.land([terminal]);
-    eq('…and with no primary Manager either, Scratch spans row 2', labels(),
-      [['Scorecard', 'Reviews'], ['Scratch']]);
+    eq('the SDK runtime off and every session in a terminal: the pill shows', labels(),
+      [['Scorecard', 'Reviews'], ['Scratch', 'Inbox'], ['Manager']]);
+    eq('…counting the terminal session that asks', T.pillBadge().textContent, '1');
+    eq('…and so does the ☰', T.backBadge().textContent, '1');
 
     T.selectBoard('inbox');
     await settle();
+    T.click(T.button(T.$('#board .inbox-card-needs'), 'Open session'));
+    eq('its card opens it', T.opened, ['T']);
+    const card = T.$('#board .inbox-card-needs');
+    await T.land([PRIMARY, Object.assign({}, terminal)]);
+    check('an unchanged poll keeps the card', T.$('#board .inbox-card-needs') === card);
+    await T.land([PRIMARY, Object.assign({}, terminal, { name: 'renamed' })]);
+    eq('a rename shows on it', T.$('#board .inbox-card-needs .inbox-session').textContent, 'renamed');
+
+    // Snoozed, it is in Later: neither counted nor listed.
+    await T.land([PRIMARY, Object.assign({}, terminal, { snoozed_until: '9999-12-31T00:00:00Z' })]);
+    eq('snoozed, it isn\'t counted', T.inboxCount(), 0);
+    eq('…or listed', T.cards().length, 0);
+
+    await T.land([PRIMARY, Object.assign({}, terminal, { attention: null })]);
     const note = () => T.$('#board .inbox-empty').textContent;
-    check('the board, reached at #/inbox, says it lists SDK sessions and none runs there',
-      /no session runs on the Agent SDK/.test(note()));
-    check('…and where to turn the SDK on', /Settings → Experimental/.test(note()));
-    check('…not that nothing waits', !/Nothing waits on you/.test(note()));
+    check('with nothing waiting, the board says so', /Nothing waits on you/.test(note()));
+    check('…and doesn\'t ask for the SDK', !/Agent SDK/.test(note()));
+    eq('…and the pill stays', labels()[1], ['Scratch', 'Inbox']);
 
-    // A Settings save or a CLI write reloads the config, which repaints the
-    // sidebar through its signature: the flag must be in it.
-    T.server['get-config'] = config(true);
-    await T.loadUIConfig();
-    eq('flag on: the Inbox pill shows', labels()[1], ['Scratch', 'Inbox']);
-    check('…saying nothing waits', /nothing waits on you/.test(inboxPillNode().title));
-    T.renderBoard();
-    check('…and the open board says so too, in place', /Nothing waits on you/.test(note()));
-
-    T.server['get-config'] = config(false);
-    await T.loadUIConfig();
-    eq('flag off again: the pill goes', labels()[1], ['Scratch']);
-    await T.land([terminal, sdk('N', 'idle-one', { pending_request: null })]);
-    eq('flag off, but a session still runs on the SDK: the pill shows, as the runtime switch does',
-      labels()[1], ['Scratch', 'Inbox']);
-    await T.land([terminal, sdk('N', 'idle-one', { pending_request: null, status: 'archived' })]);
-    eq('…but not for an archived one', labels()[1], ['Scratch']);
+    // One session, several things, each said on its one card.
+    await T.land([PRIMARY, Object.assign({}, terminal, { attention: null, needs_you: [
+      { kind: 'merge_blocked', message: 'PR #9: a required check failed <b>twice</b>.', since: ago(20) },
+      { kind: 'rebase_stuck', message: 'The rebase stopped on a conflict.', since: ago(5) },
+    ] })]);
+    eq('a session with two things is one card', T.cards().length, 1);
+    check('…saying both, as text', /failed <b>twice<\/b>/.test(T.cards()[0].textContent)
+      && /stopped on a conflict/.test(T.cards()[0].textContent) && !T.cards()[0].querySelector('.inbox-need-text b'));
+    eq('…waiting since the first', T.cards()[0].querySelector('.inbox-waited').textContent, 'waiting 20m');
   }
 
   // -------------------------------------------------------------------------
@@ -461,7 +475,7 @@ async function run() {
     release();
     await settle();
     check('answered, it leaves the list', !T.card(w.aB.request_id));
-    eq('the count drops', [T.inboxCount(), T.pillBadge().textContent, T.backBadge().textContent], [3, '3', '3']);
+    eq('the count drops', [T.inboxCount(), T.pillBadge().textContent, T.backBadge().textContent], [4, '4', '4']);
 
     // crowd still lists it until its status catches up: it stays gone.
     await T.land(w.rows.map((r) => (r.id === 'B'
@@ -469,7 +483,7 @@ async function run() {
     check('a read that still holds it open keeps it hidden', !T.card(w.aB.request_id) && T.inboxSettled.has(w.aB.request_id));
     await T.land(w.rows.map((r) => (r.id === 'B' ? Object.assign({}, r, { pending_request: null }) : r)));
     check('once crowd drops it, the session leaves and the answer is forgotten',
-      !T.inboxSettled.has(w.aB.request_id) && T.inboxCount() === 3);
+      !T.inboxSettled.has(w.aB.request_id) && T.inboxCount() === 4);
 
     // The "…" menu: Always allow this session.
     const aE = approval('E', 1);
@@ -645,7 +659,7 @@ async function run() {
     eq('no answer-question for it', T.called('answer-question').length, 2);
     eq('it is put away for the session view too', T.agentDismissed.get('A').get(w.qOld.request_id), 'sent');
     check('…and leaves the list', !T.card(w.qOld.request_id));
-    eq('nothing is left', T.cards().length, 1); // B's approval
+    eq('one request is left', T.cards().filter((c) => c.dataset.request).length, 1); // B's approval
   }
 
   // -------------------------------------------------------------------------
@@ -668,7 +682,7 @@ async function run() {
     check('…saying what its row knows and why it couldn\'t load',
       /The agent asked a question\. Couldn’t load it: store closed/.test(stand.textContent));
     check('…with Open session', !!T.button(stand, 'Open session'));
-    eq('it counts once', T.inboxCount(), 3);
+    eq('it counts once', T.inboxCount(), 5);
 
     T.server['answer-question'] = () => { throw new Error('runner gone'); };
     let card = T.card(w.qA.request_id);
@@ -767,7 +781,7 @@ async function run() {
     const T = load();
     T.sessionsLoaded = true;
     await T.land([PRIMARY, sdk('N', 'idle-one', { pending_request: null }),
-      sdk('X', 'exited-one', { agent_state: 'exited', pending_request: pending(question('X', 40)) })]);
+      sdk('X', 'exited-one', { status: 'completed', agent_state: 'exited', pending_request: pending(question('X', 40)) })]);
     T.selectBoard('inbox');
     await settle();
     eq('nothing is read', T.reads(), []);
@@ -788,7 +802,7 @@ async function run() {
     eq('…just now', T.card(q.request_id).querySelector('.inbox-waited').textContent, 'just now');
     check('…and the empty note goes', !T.$('#board .inbox-empty'));
     eq('the ☰ counts it', T.backBadge().textContent, '1');
-    check('…in the singular', /1 question or approval waits/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
+    check('…in the singular', /1 thing waits on you/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
     T.card(q.request_id).querySelector('.inbox-waited').dataset.since = ago(3);
     T.tickInboxWaited();
     eq('the wait moves on without a redraw', T.card(q.request_id).querySelector('.inbox-waited').textContent, 'waiting 3m');
@@ -820,7 +834,7 @@ async function run() {
     eq('with the flag off, nothing is read', T.called('machine-dispatch-get').length, 0);
     eq('…and nothing waits', T.inboxCount(), 0);
     T.renderSidebar();
-    check('…and with the SDK off, no Inbox pill', !T.$$('#sidebar .nav-pill').some((p) => p.textContent.startsWith('Inbox')));
+    check('…and the pill has no badge', T.pillBadge() === null);
 
     T.server.flags = { 'machines.dispatch': true };
     await T.land([PRIMARY]);
@@ -913,10 +927,10 @@ async function run() {
       offer(PR2, 77, 'acme/app', 2, { branch: 'fix/<b>bold</b>', reasons: ['add_link_skip'] }),
     ] })];
     await T.land(rows());
-    eq('each offer waits', T.inboxCount(), 2);
+    eq('the session with the offers waits', T.inboxCount(), 1);
     T.renderSidebar();
     check('the Inbox pill shows with no SDK session', !!T.pillBadge());
-    eq('…counting them', T.pillBadge().textContent, '2');
+    eq('…counting it once', T.pillBadge().textContent, '1');
     const archived = Object.assign({}, rows()[1], { status: 'archived' });
     await T.land([PRIMARY, archived]);
     eq('an archived session offers nothing', T.inboxCount(), 0);
@@ -998,7 +1012,8 @@ async function run() {
     await T.land([PRIMARY, PARENT]);
     eq('no offers left, nothing waits', T.inboxCount(), 0);
     await T.land(rows());
-    eq('an offer listed again after it went is shown again', T.inboxCount(), 2);
+    eq('an offer listed again after it went is shown again', T.inboxCount(), 1);
+    eq('…each with its card', T.$$('#board .inbox-card-offer').length, 2);
 
     // A failed spawn keeps the card under the reason.
     T.server['spawn-child'] = () => { throw new Error('PR #42 is held by session other'); };
@@ -1076,7 +1091,7 @@ async function run() {
     eq('an approved one waits', T.inboxCount(), 1);
     T.renderSidebar();
     check('the Inbox pill shows with no SDK session', !!T.pillBadge());
-    check('…without calling it a question', /1 item waits in the Inbox/.test(T.pillBadge().title));
+    check('…without calling it a question', /1 thing waits on you/.test(T.pillBadge().title));
     T.selectBoard('inbox');
     await settle();
     const card = T.$('#board .inbox-card-ask');
@@ -1131,7 +1146,7 @@ async function run() {
     T.renderSidebar();
     check('the Inbox pill shows with no SDK session', !!T.pillBadge());
     eq('…counting them', T.pillBadge().textContent, '2');
-    check('…without calling them questions', /2 items wait in the Inbox/.test(T.pillBadge().title));
+    check('…without calling them questions', /2 things wait on you/.test(T.pillBadge().title));
 
     T.selectBoard('inbox');
     await settle();
@@ -1159,7 +1174,7 @@ async function run() {
     await T.land([PRIMARY]);
     eq('…and so does the last one', T.$$('#board .inbox-card').length, 0);
     T.renderSidebar();
-    check('…with the pill', T.pillBadge() === undefined);
+    check('…and the badge', T.pillBadge() === null);
   }
 
   // -------------------------------------------------------------------------
@@ -1180,7 +1195,7 @@ async function run() {
     await T.land([PRIMARY]);
     T.renderSidebar();
     eq('one item per repo, however many numbers', T.pillBadge().textContent, '2');
-    check('…not called questions', /2 items wait in the Inbox/.test(T.pillBadge().title));
+    check('…not called questions', /2 things wait on you/.test(T.pillBadge().title));
 
     T.selectBoard('inbox');
     await settle();
@@ -1226,7 +1241,9 @@ async function run() {
     await land(aws());
     T.renderSidebar();
     eq('one card per profile, with no SDK session', T.pillBadge().textContent, '1');
-    check('…not called a question', /1 item waits in the Inbox/.test(T.pillBadge().title));
+    check('…not called a question', /1 thing waits on you/.test(T.pillBadge().title));
+    check('…and it has a row under Needs you, counted there too', /AWS sign-in/.test(T.$('#sidebar').textContent)
+      && T.$('#sidebar .divider-needs .shelf-count').textContent === '1');
     T.selectBoard('inbox');
     await settle();
     eq('where the profile stands', text('.inbox-aws-state'), 'AWS profile demo is signed out.');
