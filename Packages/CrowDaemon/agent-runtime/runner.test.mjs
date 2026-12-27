@@ -177,6 +177,15 @@ test('query options keep Crow hooks on, use the session permission mode and neve
   assert.equal(PERMISSION_MODES.includes('bypassPermissions'), false);
 });
 
+// crow#1989: Crow's own skills for the session. A plugin named here loads
+// under any setting sources, a review's ['user'] included.
+test('query options load the skills plugin, and none when crowd names none', () => {
+  const want = [{ type: 'local', path: '/dev/.claude/session-plugin' }];
+  assert.deepEqual(runnerQueryOptions({ cwd: '/w', env: {}, skillsPlugin: want[0].path }).plugins, want);
+  assert.deepEqual(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {}, skillsPlugin: want[0].path }).plugins, want);
+  assert.equal('plugins' in runnerQueryOptions({ cwd: '/w', env: {} }), false);
+});
+
 // crow#1698: the SDK view stops background tasks one by one, so Stop ends
 // only the turn and leaves background subagents and workflows running.
 test('query options declare the per-task stop affordance', () => {
@@ -489,6 +498,25 @@ test('a start with a bad setting_sources or settings is refused before anything 
     type: 'start', command_id: 'ok', options: { cwd: '/r', claude: '/c', setting_sources: [] },
   });
   assert.equal(r.ok, true, r.error);
+});
+
+test('a start\'s skills_plugin reaches the query, and one that isn\'t an absolute folder is refused (crow#1989)', async () => {
+  const { runner, bridges, fake } = setup();
+  const c = await connect(runner);
+  for (const [i, bad] of ['session-plugin', ['/dev/p'], 7].entries()) {
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'bad' + i, options: { cwd: '/r', claude: '/c', skills_plugin: bad },
+    });
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.match(r.error, /skills_plugin must be an absolute folder/);
+  }
+  assert.equal(bridges.length, 0);
+  const r = await command(runner, c, {
+    type: 'start', command_id: 'ok', options: { cwd: '/r', claude: '/c', skills_plugin: '/dev/.claude/session-plugin' },
+  });
+  assert.equal(r.ok, true, r.error);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.deepEqual(fake.state.options.plugins, [{ type: 'local', path: '/dev/.claude/session-plugin' }]);
 });
 
 test('an extra Manager\'s development root reaches the query as its only additional directory', async () => {

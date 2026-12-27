@@ -37,7 +37,7 @@ struct CodexSharedSetupTests {
                 steps.append(label)
                 try? body()
             })
-        #expect(steps == ["Codex scaffold", "Codex config.toml", "Codex MCP mirror"])
+        #expect(steps == ["Codex scaffold", "Codex session skills", "Codex config.toml", "Codex MCP mirror"])
         #expect(added == ["jira"])
         #expect(FileManager.default.fileExists(atPath: devRoot + "/AGENTS.md"))
         let toml = try String(contentsOfFile: codexHome + "/config.toml", encoding: .utf8)
@@ -54,6 +54,27 @@ struct CodexSharedSetupTests {
         #expect(CodexSharedSetup.mirrorLogLine(added: again, codexHome: codexHome) == nil)
         let after = try String(contentsOfFile: codexHome + "/config.toml", encoding: .utf8)
         #expect(after == toml)
+    }
+
+    /// crow#1989: Codex loads a plugin from its cache only as a real folder,
+    /// so the skills the scaffold wrote are copied there.
+    @Test("copies Crow's session skills into Codex's plugin cache, never enabling them in config.toml")
+    func copiesTheSessionSkills() throws {
+        let dir = try tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let devRoot = dir.appendingPathComponent("dev").path
+        let codexHome = dir.appendingPathComponent("codex-home").path
+        #expect(CodexSessionSkills.launchOverride(codexHome: codexHome) == "")
+        let files = ["skills/crow-cli/SKILL.md": "cli", "skills/crow-cli/reference.md": "ref"]
+        try SessionSkills.install(files: files, at: SessionSkills.pluginDirectory(devRoot: devRoot))
+
+        CodexSharedSetup.install(
+            devRoot: devRoot, codexHome: codexHome, mirrorClaudeMCP: false,
+            claudeJSONPath: dir.appendingPathComponent("none.json").path, attempt: { _, body in try? body() })
+        let cache = codexHome + "/plugins/cache/crow-sessions/crow/local"
+        #expect(try SessionSkills.files(at: cache) == files)
+        #expect(CodexSessionSkills.launchOverride(codexHome: codexHome) == CodexSessionSkills.configOverride)
+        #expect(try !String(contentsOfFile: codexHome + "/config.toml", encoding: .utf8).contains("plugins"))
     }
 
     @Test("mirroring off and no dev root skip their steps; a failing step doesn't stop the rest")

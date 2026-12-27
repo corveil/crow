@@ -774,6 +774,9 @@ test('codexStartProblem checks the effort, the model and the gateway, and refuse
   assert.match(codexStartProblem({ writable_roots: '/dev/root' }, {}), /writable_roots must be a list of absolute folders/);
   assert.match(codexStartProblem({ writable_roots: ['dev/root'] }, {}), /writable_roots must be a list of absolute folders/);
   assert.match(codexStartProblem({ review_isolation: 'yes' }, {}), /review_isolation must be true or false/);
+  // Crow's own skills (crow#1989).
+  assert.equal(codexStartProblem({ skills_plugin: '/dev/.claude/session-plugin' }, {}), null);
+  assert.match(codexStartProblem({ skills_plugin: 'session-plugin' }, {}), /skills_plugin must be an absolute folder/);
   // Both harnesses read their earlier turns back (crow#1874).
   assert.equal(codexStartProblem({ resume: THREAD, import_history: true }, {}), null);
   assert.equal(codexStartProblem({ mcp_servers: { crow: { command: '/bin/crow-mcp' }, docs: { url: 'https://mcp.example.test' } } }, {}), null);
@@ -840,6 +843,7 @@ function fakeCodex(answers = {}, { holdExit = false } = {}) {
     'thread/start': (p) => ({ thread: { id: THREAD }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
     'thread/resume': (p) => ({ thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
     'turn/start': () => { turns += 1; return { turn: { id: `T${turns}`, status: 'inProgress', items: [] } }; },
+    'skills/extraRoots/set': () => ({}),
     'turn/interrupt': () => ({}),
     'turn/steer': (p) => ({ turnId: p.expectedTurnId }),
   };
@@ -991,6 +995,31 @@ test('a start loads the thread read-only, and each turn carries the mode\'s poli
   assertValid(events);
   await bridge.close();
   assert.equal(c.closed, true);
+});
+
+test('Crow\'s session skills are an extra skills root set before the thread loads, on every app-server (crow#1989)', async () => {
+  const { bridge, codex } = makeBridge({ options: { skillsPlugin: '/dev/.claude/session-plugin' } });
+  await bridge.load();
+  assert.deepEqual(codex.last.params('skills/extraRoots/set'), [{ extraRoots: ['/dev/.claude/session-plugin/skills'] }]);
+  const sent = codex.last.methods();
+  assert.ok(sent.indexOf('skills/extraRoots/set') < sent.indexOf('thread/start'), sent.join());
+
+  const resumed = makeBridge({ options: { resume: THREAD, skillsPlugin: '/dev/.claude/session-plugin' } });
+  await resumed.bridge.load();
+  const order = resumed.codex.last.methods();
+  assert.ok(order.indexOf('skills/extraRoots/set') < order.indexOf('thread/resume'), order.join());
+});
+
+test('a Codex that refuses the skills root still starts the session; one that dies there doesn\'t (crow#1989)', async () => {
+  const failing = (kind) => makeBridge({ options: { skillsPlugin: '/dev/.claude/session-plugin' }, answers: {
+    'skills/extraRoots/set': () => { throw Object.assign(new Error('unknown method'), { kind }); },
+  } });
+  const refused = failing('rpc');
+  await refused.bridge.load();
+  assert.equal(refused.codex.last.params('thread/start').length, 1);
+  const dead = failing('exited');
+  await assert.rejects(dead.bridge.load(), /unknown method/);
+  assert.equal(dead.codex.last.params('thread/start').length, 0);
 });
 
 test('an extra Manager\'s development root is a writable root of every workspace-write turn (crow#1875)', async () => {
@@ -3041,8 +3070,10 @@ test('a review start says it keeps the clone\'s config out; any other start says
   await flush();
   const work = await command(plain, { type: 'start', command_id: 's1', options: {
     cwd: '/dev/.crow/managers/m', harness: 'codex', binary: '/opt/codex/bin/codex', writable_roots: ['/dev'],
+    skills_plugin: '/dev/.claude/session-plugin',
   } });
   assert.equal(work.ok, true, work.error);
+  assert.deepEqual(plain.codex.last.params('skills/extraRoots/set'), [{ extraRoots: ['/dev/.claude/session-plugin/skills'] }]);
   assert.equal('review_isolation' in work, false);
   await command(plain, { type: 'message', command_id: uuid(1), text: 'go' });
   await flush();

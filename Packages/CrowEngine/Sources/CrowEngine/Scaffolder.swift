@@ -332,6 +332,12 @@ public struct Scaffolder {
         }
         removeRetiredSkills(claudeDir: claudeDir)
 
+        // The few skills a work, review or job session can use, as a plugin
+        // its launch names (crow#1989): those sessions never see the folder
+        // above.
+        try SessionSkills.install(
+            files: Self.sessionSkillFiles(), at: SessionSkills.pluginDirectory(devRoot: devRoot))
+
         // Shared attribution footer rules (issue #443)
         let attributionFooterPath = (attributionSkillsDir as NSString).appendingPathComponent("FOOTER.md")
         let attributionFooter = Self.bundledAttributionFooter()
@@ -747,6 +753,20 @@ public struct Scaffolder {
     /// the variable so the same file also loads as a Claude Code plugin.
     static func renderSkill(_ body: String, skill: String, agentKind: AgentKind) -> String {
         SkillDirectory.expand(CrowAttribution.expandSkillBody(body, agentKind: agentKind), skill: skill)
+    }
+
+    /// The session plugin's files (``SessionSkills``), relative to its folder.
+    /// `SkillDirectory` isn't applied: `.claude/skills/<name>/` is a path from
+    /// the dev root, and these sessions run in a worktree. A test keeps both
+    /// that path and its variable out of these skills.
+    static func sessionSkillFiles() -> [String: String] {
+        [
+            "skills/crow-catch-up/SKILL.md":
+                CrowAttribution.expandSkillBody(bundledCatchUpSkill(), agentKind: .claudeCode),
+            "skills/\(ManagerContext.cliSkillName)/SKILL.md": ManagerContext.cliSkill(),
+            "skills/\(ManagerContext.cliSkillName)/reference.md": ManagerContext.cliReference(),
+            "skills/crow-show-image/SKILL.md": bundledShowImageSkill(),
+        ]
     }
 
     /// The Manager context scaffolded to `{devRoot}/.claude/CLAUDE.md`. One

@@ -212,6 +212,25 @@ struct ReviewSDKLaunchTests {
         #expect(f.service.agentRuntimeStartOptions(sessionID: f.session.id).isEmpty)
     }
 
+    /// crow#1989: every work, review and job runner, on both harnesses, is told
+    /// where Crow's session skills are. A Manager has its own.
+    @Test func everySessionButAManagerGetsTheSkillsPlugin() throws {
+        let f = try Self.fixture()
+        defer { f.cleanUp() }
+        let plugin = SessionSkills.pluginDirectory(devRoot: f.devRoot)
+        try SessionSkills.install(files: ["skills/crow-cli/SKILL.md": "x"], at: plugin)
+        for harness in [AgentKind.claudeCode, .codex] {
+            for kind in SessionKind.allCases {
+                var session = f.session
+                session.kind = kind
+                session.agentKind = harness
+                f.appState.sessions = [session]
+                let options = f.service.agentRuntimeStartOptions(sessionID: session.id)
+                #expect(options["skills_plugin"] == (kind == .manager ? nil : .string(plugin)), "\(harness) \(kind)")
+            }
+        }
+    }
+
     // MARK: - The gateway
 
     /// A review runner's gateway comes through its environment, the headers
@@ -707,7 +726,8 @@ struct ReviewSDKLaunchTests {
             TmuxBinding(socketPath: (root as NSString).appendingPathComponent("tmux.sock"), sessionName: "crow-cockpit",
                         windowIndex: 1, windowID: "@1")
         }
-        // Never the live config's workspaces (ADR 0012).
+        // Never the live pointer, nor the live config's workspaces (ADR 0012).
+        service.managerDevRoot = { devRoot }
         service.review.reviewPolicy = { _ in (ReviewSeverity.defaultBlocking, nil) }
         let session = Session(name: "review-widgets-7", kind: .review, agentRuntime: .sdk)
         let worktree = SessionWorktree(

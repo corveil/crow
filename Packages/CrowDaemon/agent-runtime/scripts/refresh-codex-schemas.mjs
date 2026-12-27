@@ -50,7 +50,7 @@ export const RUNNER_METHODS = {
     'initialize',
     'thread/start', 'thread/resume', 'thread/read', 'thread/unarchive', 'thread/turns/list',
     'turn/start', 'turn/steer', 'turn/interrupt',
-    'model/list', 'config/read',
+    'model/list', 'config/read', 'skills/extraRoots/set',
     'account/read', 'account/rateLimits/read',
   ],
   clientNotifications: ['initialized'],

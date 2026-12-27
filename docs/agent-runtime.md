@@ -203,6 +203,7 @@ crow agents set --review-runtime sdk          # every new review, while the SDK 
 | Crow's hooks (status, activity) | Given to the runner by `crowd` | Written to the clone's `settings.local.json` |
 | Crow's allowlist and sandbox settings | Given to the runner by `crowd` | Written to the clone's `settings.json` |
 | The review skill | Sent inline, in the first message and again with every re-review; never read from the clone | `/crow-review-pr`, from the clone's skill copy |
+| Crow's own skills for sessions (`crow:crow-cli` and two more) | Given to the runner by `crowd`, from `{devRoot}/.claude/session-plugin/` | Named on the launch, from the same folder |
 | Claude in Chrome | Never (`--no-chrome`) | Your Claude Code default |
 
 - The runner loads **user settings only** (Claude Code's `settingSources: ["user"]`). Crow's hooks and its bundled allowlist reach it as flag settings from `crowd`, never from a file in the clone, so a PR can't replace them. `crowd` won't start a review's runner without those sources.

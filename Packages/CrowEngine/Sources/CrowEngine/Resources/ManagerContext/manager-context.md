@@ -39,7 +39,7 @@ crow list-worktrees --session <uuid>
 crow list-terminals --session <uuid>
 crow send --session <uuid> --terminal <uuid> "text to send"
 crow list-tickets / crow list-reviews           → board payloads verbatim; filter with jq
-crow work-on-issue --url "..."                  → types /crow-workspace <url> into the Manager
+crow work-on-issue --url "..."                  → types the setup command for <url> into the Manager
 crow start-work --url "..." [--explore] [--unattended]  → setup.sh's JSON; one ticket URL to a session, no LLM
 crow start-review --url "<pr-url>"              → {"session_id":"<uuid>"}
 crow create-manager [--agent KIND] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-]
@@ -56,12 +56,10 @@ To hand work to a new Manager, do it in one call: `crow create-manager --workspa
 - `--session` always expects a full UUID (e.g., `a1b2c3d4-e5f6-7890-abcd-ef1234567890`), not a session name
 - Always capture the `session_id` from `new-session` output before using it in subsequent commands
 - The Manager session UUID is always `00000000-0000-0000-0000-000000000000` — do not delete it
-- Use `/crow-workspace` skill for full workspace setup (worktrees + session + Claude Code). For one ticket URL it runs `crow start-work` and stops on `ok`; on an error it runs its full flow, with `--session-id` from `partial.session_id`
-- With the experimental deterministic dispatch on (`crow automation set --deterministic-dispatch true`), board, Scratch, MCP and `crow:auto` URLs run `start-work` and never reach the primary Manager. A failure opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0041)
 - **Worktree paths go DIRECTLY under the workspace folder**: `{devRoot}/{workspace}/{repo}-{number}-{slug}` — NOT in a subfolder
 - Use `$TMPDIR` (not `/tmp`) for temporary files. Every session shares it, so put `$CROW_SESSION_ID` in each file name
-- The `crow` CLI is safe to run concurrently. To start several sessions yourself, start them one at a time, in order (`crow-workspace`, **Several sessions**)
-- Add `crow:merge` only when the operator, or the prompt that started your session, says to for that PR (`crow-workspace`, **Who adds `crow:merge`**)
+- The `crow` CLI is safe to run concurrently. To start several sessions yourself, start them one at a time, in order
+- Add `crow:merge` only when the operator, or the prompt that started your session, says to for that PR
 
 ## Never print the gateway key
 
@@ -100,9 +98,15 @@ git worktree add /path -b feature/name --no-track origin/main
 
 ## Bundled skills
 
-Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-diagnose`, `crow-ci-queue`, `crow-catch-up`, `crow-review-pr`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+Every session has `crow-cli` (above), `crow-catch-up` and `crow-show-image`; a review also has `crow-review-pr`. Each one's description says when to use it. In a work, review or job session, Claude Code and Codex list the first three as `crow:<name>`.
 
-Old names moved: `crow-batch-workspace` → `crow-workspace`; `crow-create-ticket` → `crow-diagnose` (quick mode); `crow-modernize` → `crow-catch-up` (PR mode); `crow-record-decisions` → `.claude/skills/crow-decision-pages/REFERENCE.md`.
+### Managers only
+
+**A work, review or job session doesn't have these skills**, so don't call one there. A Manager has them in `.claude/skills/`: `crow-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-diagnose`, `crow-ci-queue` and `my-follow-ups`. A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+
+- `/crow-workspace` does the full workspace setup. For one ticket URL it runs `crow start-work` and stops on `ok`; on an error it runs its full flow, with `--session-id` from `partial.session_id`. It also holds **Several sessions** and **Who adds `crow:merge`**
+- With the experimental deterministic dispatch on (`crow automation set --deterministic-dispatch true`), board, Scratch, MCP and `crow:auto` URLs run `start-work` and never reach the primary Manager. A failure opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0041)
+- Old names moved: `crow-batch-workspace` → `crow-workspace`; `crow-create-ticket` → `crow-diagnose` (quick mode); `crow-modernize` → `crow-catch-up` (PR mode); `crow-record-decisions` → `.claude/skills/crow-decision-pages/REFERENCE.md`
 
 ## Fetching Ticket / PR Data
 

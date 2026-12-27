@@ -129,6 +129,7 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
     ├── config.json                   # workspace config (workspaces + defaults)
     ├── pages.json                    # decision-page registry (`crow page register` / `crow page list`)
     ├── prompts/                      # prompt files for crow-workspace sessions
+    ├── session-plugin/               # the Crow skills work, review and job sessions get
     └── skills/
         ├── crow-workspace/           # /crow-workspace skill (one ticket or several) + setup.sh
         ├── crow-review-pr/           # /crow-review-pr skill

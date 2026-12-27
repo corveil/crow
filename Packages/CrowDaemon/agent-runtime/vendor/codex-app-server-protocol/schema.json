@@ -55,6 +55,10 @@
           "params": "#/definitions/v2/ConfigReadParams",
           "result": "#/definitions/v2/ConfigReadResponse"
         },
+        "skills/extraRoots/set": {
+          "params": "#/definitions/v2/SkillsExtraRootsSetParams",
+          "result": "#/definitions/v2/SkillsExtraRootsSetResponse"
+        },
         "account/read": {
           "params": "#/definitions/v2/GetAccountParams",
           "result": "#/definitions/v2/GetAccountResponse"
@@ -7999,6 +8003,27 @@
         "required": [
           "model"
         ],
+        "type": "object"
+      },
+      "SkillsExtraRootsSetParams": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "extraRoots": {
+            "items": {
+              "$ref": "#/definitions/v2/AbsolutePathBuf"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "extraRoots"
+        ],
+        "title": "SkillsExtraRootsSetParams",
+        "type": "object"
+      },
+      "SkillsExtraRootsSetResponse": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "SkillsExtraRootsSetResponse",
         "type": "object"
       },
       "SortDirection": {

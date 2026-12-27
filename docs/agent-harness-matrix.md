@@ -50,6 +50,7 @@ capabilities, update this table in the same PR.
 | Hook async delivery | ✅ `PostToolUse*` async | ⚠️ declared, timing unverified | ✅ `PostToolUse` async, **gated on `codex ≥ 0.148.0`** (older → sync; CROW-999/1060) — timing safe by construction (CROW-1065); **`Interrupt` stays sync** (CROW-1177; mutates completion). Moot in `.work`/`.job` linked worktrees, where no Codex hook loads (#1669) | ⚠️ names verified, timing unverified | ❌ sync-only (async support unverified) | ❌ no `async` in Antigravity's schema — all sync | ❌ sync-only (async field unverified; declaring one risks a parse failure) |
 | MCP (e.g. Jira) | ✅ `jira` MCP server via `~/.claude.json` | ✅ `jira` bridged into `~/.cursor/mcp.json` (#829) | ✅ mirrored from `~/.claude.json` into `config.toml` | ✅ mirrored from `~/.claude.json` into `opencode.json` (CROW-831) | ✅ mirrored from `~/.claude.json` into `~/.grok/config.toml` (CROW-1205) | ✅ mirrored from `~/.claude.json` into `~/.gemini/config/mcp_config.json` (CROW-1207) | ✅ mirrored from `~/.claude.json` into `~/.config/muse/settings.json` (CROW-1209) |
 | Review (`/crow-review-pr`) | ✅ slash-command | ✅ inlined skill body | ✅ inlined skill body | ✅ inlined skill body | ✅ inlined skill body (human-gated) | ✅ inlined skill body (#902) | ✅ inlined skill body (#1033); strip-not-trust |
+| Crow's skills in a session | ✅ `--plugin-dir` / SDK `plugins` (crow#1989) | ❌ | ✅ plugin cache + `-c` / `skills/extraRoots/set` (crow#1989) | ❌ | ❌ | ❌ | ❌ |
 | Initial-prompt injection | ✅ prompt-file contents as argv + deferred paste | ✅ job/review, `--`-separated (CROW-968); handoff launcher auto-wired (#829); `.work` bare | ✅ `.job` + `.review` (prompt-file contents as argv) | ✅ run-then-`--continue` | ✅ positional `[PROMPT]` (`.work` seed, CROW-1144); run-then-`-c` (`.job`/`.review`) | ✅ `-p "$prompt"` (`.job`/`.review`, #902); `.work` bare | ✅ `muse exec --prompt-file` then `muse resume` (`.job`/`.review`); `.work` bare TUI |
 | Gateway env / trust seed / telemetry | ✅ Claude special-case | ⚠️ trust seed only (`--trust`, per-launch, every kind) | ⚠️ trust seed (`[projects."…"]` in `config.toml`) + gateway **opt-in per gateway** (`-c` provider overrides → Corveil `/v1/responses`, CROW-1407 / ADR 0030); no telemetry | ❌ | ⚠️ trust seed only (`[folders."…"]` in `~/.grok/trusted_folders.toml`) | ❌ | ⚠️ trust seed only (`--trust-workspace`, per-launch, withheld from `.review`) |
 | Rename passthrough (`/rename`) | ✅ | ✅ | ✅ | ✅ | ✅ (alias `/title`) | ❌ unverified on v1.1.7 (opt-out `nil`) | ❌ unverified (documented slash set has no `/rename`; opt-out `nil`) |
@@ -1372,6 +1373,23 @@ copy written into the review clone keeps its frontmatter, or Claude wouldn't loa
 the skill at all. `prepareReviewClone` renders the workspace verdict policy into
 one body and forks it two ways, so the strip has to sit on the inlined side of
 that fork (in `cursorReviewPrompt`), not upstream of it.
+
+### Crow's skills in a session (crow#1989)
+
+Claude Code and Codex look for project skills only up to the root of the git
+repository, and a worktree is one, so neither finds `{devRoot}/.claude/skills/`.
+Crow names a small plugin on each work, review and job launch instead
+([ADR 0044](adr/0044-session-skills-plugin.md)):
+
+- **Claude Code:** `--plugin-dir` in a terminal, the SDK's `plugins` on the SDK
+  runtime. Checked on 2.1.358, also with only the `user` setting source.
+- **Codex:** `skills/extraRoots/set` on the SDK runtime. A terminal launch has
+  no such flag, so Crow keeps a copy in `$CODEX_HOME/plugins/cache/` and turns
+  it on with `-c plugins.crow@crow-sessions.enabled=true` (no quotes in the
+  key; the version folder must be real, not a symlink). Checked on 0.171.0 and
+  0.180.0.
+- **The others** get no skills. They can read
+  `{devRoot}/.claude/skills/crow-cli/reference.md` as a file.
 
 ### Initial-prompt injection
 

@@ -14,7 +14,7 @@
 //     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
 //                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?,
-//                 writable_roots?, review_isolation?}}
+//                 writable_roots?, review_isolation?, skills_plugin?}}
 //                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
@@ -36,6 +36,9 @@
 //                the result says review_isolation: true, so crowd can tell a runner that
 //                applies it from an older one. The start answers once Codex has loaded
 //                the thread, so one that can't start or resume fails it.)
+//                (skills_plugin: the absolute folder of the plugin that holds Crow's
+//                skills for a work, review or job session; crow#1989. Claude loads it
+//                as a local plugin, Codex as an extra skills root)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
@@ -80,6 +83,7 @@
 // retrying after a reconnect) gets the first answer again. A message's id is
 // also its SDK message uuid, so its turn and item ids derive from it.
 
+import { isAbsolute } from 'node:path';
 import {
   EFFORT_LEVELS, SETTINGS_DELIVERY, appliedOptions, chromeEnabledByDefault, chromeExtraArgs, modelCatalog,
   readIdleOptions, stripInheritedSession,
@@ -161,6 +165,11 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * Crow's hooks and allowlist, so nothing in its clone (the PR head) is
  * loaded. A work session sends neither and loads all three sources.
  *
+ * `skillsPlugin` is crowd's folder of Crow's own skills for the session
+ * (crow#1989), loaded as a local plugin (`--plugin-dir`). A plugin named this
+ * way loads whatever the setting sources are, so a review gets it too, where
+ * skills from `additionalDirectories` need the `project` source.
+ *
  * `chrome` is Claude in Chrome (crow#1682): `true` passes `--chrome`, `false`
  * `--no-chrome`. A `claude` the SDK spawns never turns it on by itself, even
  * with the operator's "Enabled by default" on, so the runner decides (see
@@ -189,7 +198,7 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
-  settingSources, settings, chrome, promptSuggestions,
+  settingSources, settings, chrome, promptSuggestions, skillsPlugin,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -210,6 +219,7 @@ export function runnerQueryOptions({
   if (model) options.model = model;
   if (effort) options.effort = effort;
   if (additionalDirectories && additionalDirectories.length) options.additionalDirectories = [...additionalDirectories];
+  if (skillsPlugin) options.plugins = [{ type: 'local', path: skillsPlugin }];
   if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
   const chromeArgs = chromeExtraArgs(chrome);
   if (Object.keys(chromeArgs).length) options.extraArgs = { ...(options.extraArgs || {}), ...chromeArgs };
@@ -624,6 +634,9 @@ export function createRunner(deps) {
     if (o.prompt_suggestions != null && typeof o.prompt_suggestions !== 'boolean') {
       return fail('options.prompt_suggestions must be true or false');
     }
+    if (o.skills_plugin != null && (typeof o.skills_plugin !== 'string' || !isAbsolute(o.skills_plugin))) {
+      return fail('options.skills_plugin must be an absolute folder');
+    }
     let sdk;
     try {
       sdk = await harnesses[harness]();
@@ -654,6 +667,7 @@ export function createRunner(deps) {
       chrome,
       // As sent (checked above); `runnerQueryOptions` owns the default.
       promptSuggestions: o.prompt_suggestions,
+      skillsPlugin: o.skills_plugin || null,
     });
     reportedMode = queryOptions.permissionMode;
     claudeQuery = sdk.query;
@@ -720,6 +734,7 @@ export function createRunner(deps) {
         model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
         writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
+        skillsPlugin: o.skills_plugin || null,
       },
       onFatal: (why) => {
         if (!answered) { diedStarting = why; return; }

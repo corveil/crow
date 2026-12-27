@@ -85,6 +85,15 @@ public enum ClaudeLaunchArgs {
         return " --resume \(shellQuote(id))"
     }
 
+    /// The flag that loads Crow's session skills (``SessionSkills``, crow#1989),
+    /// with a leading space, or `""` when no plugin is installed. Not
+    /// `--add-dir`: that also loads a folder's skills, but it makes the folder
+    /// one of the session's working directories, which it may write to.
+    public static func skillsPluginSuffix(_ pluginDirectory: String?) -> String {
+        guard let pluginDirectory, !pluginDirectory.isEmpty else { return "" }
+        return " --plugin-dir \(shellQuote(pluginDirectory))"
+    }
+
     /// Shell prefix that applies (or clears) the AI-gateway env vars on the
     /// `claude` launch line (CROW-402). Placed immediately before the `claude`
     /// binary path so it overrides any value exported by the user's `~/.zshrc`

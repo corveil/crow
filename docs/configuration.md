@@ -63,6 +63,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/my-follow-ups/`                                    | The follow-up page's config, recommendations, URL, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), and each run's reads |
 | `{devRoot}/.claude/skills/crow-cli/SKILL.md`                          | `crow-cli` skill: tells agents how to look up a verb          |
 | `{devRoot}/.claude/skills/crow-cli/reference.md`                      | The per-verb `crow` reference, read on demand (CROW-1443)     |
+| `{devRoot}/.claude/session-plugin/`                                   | The Crow skills work, review and job sessions get (`crow:crow-cli`, `crow:crow-catch-up`, `crow:crow-show-image`), named on each launch. Rewritten at every launch, and anything else in it is deleted ([ADR 0044](adr/0044-session-skills-plugin.md)). Codex reads a copy in `$CODEX_HOME/plugins/cache/crow-sessions/` |
 | `{devRoot}/crow-reviews/`                                             | Temporary clones for PR reviews and `/crow-diagnose` (reserved name) |
 
 ## Workspace Configuration

@@ -163,7 +163,8 @@ public enum CrowDaemon {
                 OpenAICodexAgent(
                     hookConfigWriter: CodexHookConfigWriter(
                         asyncHooksSupported: codexAsyncHooks.supported),
-                    autoReviewSupported: codexAutoReview),
+                    autoReviewSupported: codexAutoReview,
+                    skillsOverride: codexSkillsOverride),
                 available: true)
         }
 

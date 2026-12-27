@@ -70,9 +70,11 @@ public actor CodexLauncher {
     }
 
     /// Write `prompt` to a temp file and return the launch command.
+    /// `skillsOverride` is ``CodexSessionSkills/launchOverride(codexHome:)``.
     public func launchCommand(
         sessionID: UUID, worktreePath: String, prompt: String,
-        gatewayRoute: CodexGatewayArgs.Route? = nil
+        gatewayRoute: CodexGatewayArgs.Route? = nil,
+        skillsOverride: String = ""
     ) throws -> String {
         let tmpDir = FileManager.default.temporaryDirectory
         let promptPath = tmpDir.appendingPathComponent("crow-codex-\(sessionID.uuidString)-prompt.md")
@@ -84,7 +86,7 @@ public actor CodexLauncher {
                 // Inline rendering, like every other Codex launch (CROW-1319).
                 // CROW-1410 startup-notice and CROW-1407 gateway overrides
                 // sit right after the binary.
-                prefix: "\(OpenAICodexAgent.launchPrefix(binary: nil, gatewayRoute: gatewayRoute)) \(OpenAICodexAgent.inlineRenderingFlag)",
+                prefix: "\(OpenAICodexAgent.launchPrefix(binary: nil, gatewayRoute: gatewayRoute))\(skillsOverride) \(OpenAICodexAgent.inlineRenderingFlag)",
                 promptPath: promptPath.path).trimmingCharacters(in: .newlines) + "\n"
     }
 

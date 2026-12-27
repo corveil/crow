@@ -68,7 +68,7 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0029 | [Scratch Ticket opens a Manager](./0029-scratch-ticket-opens-a-manager.md) | Accepted | 2026-09-22 |
 | 0030 | [Codex routes through the workspace gateway, opt-in per gateway](./0030-codex-through-the-workspace-gateway.md) | Accepted | 2026-11-04 |
 | 0031 | [Observations are diagnosed in Crow before they become tickets](./0031-observations-are-diagnosed-before-they-become-tickets.md) | Accepted (scoped by 0039) | 2026-11-09 |
-| 0032 | [The Manager context is a slim core; the CLI reference loads on demand](./0032-slim-manager-context-on-demand-cli-reference.md) | Accepted (amended by 0040) | 2026-11-11 |
+| 0032 | [The Manager context is a slim core; the CLI reference loads on demand](./0032-slim-manager-context-on-demand-cli-reference.md) | Accepted (amended by 0040 and 0044) | 2026-11-11 |
 | 0033 | [Crow chat on the Claude Agent SDK runs in a TypeScript sidecar that crowd supervises](./0033-agent-sdk-chat-typescript-sidecar.md) | Superseded in part by 0035 | 2026-11-25 |
 | 0034 | [Terminals are bound to a tagged tmux window, not a window index](./0034-tagged-tmux-window-identity.md) | Accepted | 2026-12-01 |
 | 0035 | [Claude sessions can run on Crow's SDK runtime instead of a tmux pane](./0035-sdk-runtime-for-claude-sessions.md) | Accepted | 2026-12-08 |
@@ -76,7 +76,8 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0037 | [Decision pages publish their items as data next to the page](./0037-decision-pages-publish-items-as-data.md) | Accepted | 2026-12-11 |
 | 0038 | [Decisions made on a decision page are recorded in Corveil](./0038-decisions-recorded-in-corveil.md) | Accepted (amended by [0043](./0043-fewer-skills-one-owner-per-rule.md)) | 2026-12-11 |
 | 0039 | [A thread needs no ticket, and a ticket still needs a diagnosis](./0039-a-thread-needs-no-ticket.md) | Accepted | 2026-12-20 |
-| 0040 | [Judgment in skills, mechanics in crowd](./0040-judgment-in-skills-mechanics-in-crowd.md) | Accepted | 2026-12-20 |
+| 0040 | [Judgment in skills, mechanics in crowd](./0040-judgment-in-skills-mechanics-in-crowd.md) | Accepted (amended by 0044) | 2026-12-20 |
 | 0041 | [Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target](./0041-deterministic-dispatch-primary-manager-not-a-target.md) | Accepted (experimental) | 2026-12-20 |
 | 0042 | [Codex joins the SDK runtime through a per-session `codex app-server`](./0042-codex-on-the-sdk-runtime.md) | Accepted (amended by [crow#1875](https://github.com/corveil/crow/issues/1875)) | 2026-12-21 |
 | 0043 | [Fewer skills: one owner per rule, and a shared reference for decision pages](./0043-fewer-skills-one-owner-per-rule.md) | Accepted | 2026-12-26 |
+| 0044 | [Work, review and job sessions get their Crow skills from a plugin named at launch](./0044-session-skills-plugin.md) | Accepted | 2026-12-26 |

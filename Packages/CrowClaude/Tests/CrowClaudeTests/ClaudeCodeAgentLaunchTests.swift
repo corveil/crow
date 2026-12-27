@@ -41,6 +41,37 @@ struct ClaudeCodeAgentLaunchTests {
         }
     }
 
+    /// crow#1989: a worktree can't reach the skills in the dev root, so the
+    /// launch names the plugin. A Manager loads those skills itself.
+    @Test func everySessionButAManagerNamesTheSkillsPlugin() throws {
+        let agent = ClaudeCodeAgent(skillsPlugin: { "/dev root/.claude/session-plugin" })
+        for kind in SessionKind.allCases {
+            for dispatched in [false, true] {
+                let cmd = try #require(agent.autoLaunchCommand(
+                    session: Session(name: "s", kind: kind, reviewPromptDispatched: dispatched),
+                    worktreePath: "/tmp/wt", remoteControlEnabled: false, autoPermissionMode: false,
+                    telemetryPort: nil))
+                #expect(cmd.contains(" --plugin-dir '/dev root/.claude/session-plugin'") == (kind != .manager), "\(cmd)")
+                #expect(try #require(command(kind: kind, dispatched: dispatched)).contains("--plugin-dir") == false)
+            }
+        }
+        #expect(!agent.managerLaunchCommand(
+            sessionName: "m", remoteControlEnabled: false, autoPermissionMode: false,
+            telemetryPort: nil).contains("--plugin-dir"))
+    }
+
+    /// The handoff launch (another agent's session continued in Claude) too.
+    @Test func aHandoffLaunchNamesTheSkillsPlugin() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("claude-handoff-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let agent = ClaudeCodeAgent(skillsPlugin: { "/dev/.claude/session-plugin" })
+        let cmd = try await agent.launchCommand(sessionID: UUID(), worktreePath: dir.path, prompt: "go")
+        #expect(cmd.contains(" --plugin-dir '/dev/.claude/session-plugin'"))
+        let without = try await self.agent.launchCommand(sessionID: UUID(), worktreePath: dir.path, prompt: "go")
+        #expect(!without.contains("--plugin-dir"))
+    }
+
     @Test func managerAutoLaunchResumesByIdNeverContinue() throws {
         let fresh = try #require(command(kind: .manager, dispatched: false))
         #expect(!fresh.contains("--continue"))

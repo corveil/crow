@@ -1,6 +1,6 @@
 # 0032 — The Manager context is a slim core; the CLI reference loads on demand
 
-- **Status:** Accepted; amended by [0040](./0040-judgment-in-skills-mechanics-in-crowd.md) (the bundled-skills section)
+- **Status:** Accepted; amended by [0040](./0040-judgment-in-skills-mechanics-in-crowd.md) (the bundled-skills section) and [0044](./0044-session-skills-plugin.md) (how work, review and job sessions get `crow-cli`)
 - **Date:** 2026-11-11
 - **Deciders:** @dhilgaertner
 
