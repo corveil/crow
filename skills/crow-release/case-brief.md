@@ -51,7 +51,7 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 
 `id` is the result's key in the page db: letters, digits and `_ - . ~ : @ +` only, unique, and never renamed later.
 
-**`does`** is required on a case with a check that `needs` `prod-write`, `member`, `org-wide`, `cost` or `external`, and left out on the others. A case on a local build or a test org needs it only for money and messages, because those are real there too: a paid model call is `cost`, a real email is `external`. When an expected result needs two things, such as `test-org` and `external`, give it one check for each. In one or two sentences: what running it creates, changes, spends or sends, the limit, and how it is undone. The operator approves exactly these words, for one run, so write them for someone who hasn't read the case. Keep a case that changes something apart from one that only reads: a case is approved as a whole.
+**`does`** is required on a case with a check that `needs` `prod-write`, `member`, `org-wide`, `cost` or `external`, and left out on the others. So is a case that `needs` `test-org` or `staging`, unless it runs on the local build (`how: local`) or a person does it: others share those systems. A case on the local build needs `does` only for money and messages, because those are real there too: a paid model call is `cost`, a real email is `external`. When an expected result needs two things, such as `test-org` and `external`, give it one check for each. In one or two sentences: what running it creates, changes, spends or sends, the limit, and how it is undone. The operator approves exactly these words, for one run, so write them for someone who hasn't read the case. Keep a case that changes something apart from one that only reads: a case is approved as a whole.
 
 **`checks` routing.** Write one entry per `expected` item (`expect` is its 0-based index). It tells the lead how that item can be verified, so nothing has to be triaged again.
 
@@ -76,8 +76,8 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `external`: sends email or chat messages, or posts something
 - `member`: needs a non-admin view. Route a capability gate, a hidden button or a refusal page a non-admin sees as `how: browser-auth` + `needs: member`: the lead puts the profile's standing test member on a `TEST` role over the API, and reads the pages with the member's saved sign-in. Never `human`
 - `chrome`: needs a real Chrome: the operator's own browser profile, a browser extension, or a third-party sign-in the operator completes in their own browser. Those go to a second agent in Claude in Chrome, the slowest route, so use it only when headless Playwright with a saved sign-in can't do the check (page reads, role-gated buttons and settings toggles it can)
-- `test-org`: needs a second org we may break
-- `staging`
+- `test-org`: needs a second org we may break. On the local build, with `how: local`
+- `staging`: the same. Any other `how` means a real, shared staging
 - `ops`: database, logs, cloud console or cluster access. Route it `how: ops` with a query (below), not `env`
 - `next-release`
 
@@ -106,7 +106,7 @@ Pick the cheapest route that really proves the item: if the API shows what the U
 - At least one negative or edge check per feature where the PR describes one: refusals, error messages, limits.
 - For things only logs, the database or CI can show, use testability `ops-only`. A log or database read gets a `how: ops` check with its `query`, `trend` and `when` (above); CI goes to `ci`. Purely internal or test-only PRs need no case (above).
 - **One fresh object per deduplicated expectation.** When an effect fires once per object (a notice per server, an email per key), a later step on the same object shows nothing new. Have the steps create a new test object for each expectation that rides on such an effect.
-- **Cases the real org can't host** (a second org, a member, an empty org, anything under the profile's "Never change") get `needs: test-org`. When the profile has a local stack, the lead runs them there: write the steps so they work on a fresh local org too.
+- **Cases the real org can't host** (a second org, a member, an empty org, anything under the profile's "Never change") get `needs: test-org`. When the profile has a local stack, give them `how: local`, because the lead runs them there: write the steps so they work on a fresh local org.
 - **Exports:** have the steps fetch a file through the API, never by clicking a file name or a Download control.
 - Flag anything destructive or risky on prod in `notes`. Prefer a `TEST … (delete me)` object scoped as narrowly as the profile allows over changing real objects or org-wide settings. Anything the profile lists under "Never change" needs `test-org`.
 - Plain, short wording.

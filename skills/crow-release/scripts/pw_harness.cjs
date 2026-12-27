@@ -164,7 +164,7 @@ async function start(outDir, opts = {}) {
     let cfg = null;
     const waiting = reason => ({
       ok: false, identity, reason,
-      waiting: { verdict: 'open', waiting_on: 'operator', next: signInStep(runDir, identity) },
+      waiting: { verdict: 'open', changed: false, waiting_on: 'operator', next: signInStep(runDir, identity) },
     });
     if (identity) {
       cfg = signInConfig();

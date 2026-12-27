@@ -200,7 +200,7 @@ Crow pushes the tag and follows it. You get one message with how the tag ended. 
 | `live_with_failed_check`, `published_with_failed_check` | It is out. Read each red job's log and say whether users are affected. The card asks the operator to look into it or to go on: step 8 once they went on. A job that is red on every good release belongs in the recipe's `known_red`. |
 | `failed_before_deploy` | **Production is unchanged.** Say that first. |
 | `deploy_failed`, `publish_failed` | Find out what production serves now, with an approved read, before you say anything about it. |
-| `cant_tell` | Its `reason` says what is missing. With `no_live_check`, look yourself with an approved read. It isn't a failure until something says so. |
+| `cant_tell` | Its `reason` says what is missing. With `no_live_check`, look yourself with an approved read, and set `deploy_at` in `release.json` once production runs it. It isn't a failure until something says so. |
 | `tagged_elsewhere` | Someone tagged another commit. Stop, and show both commits. |
 
 **A failure, in five lines the operator can act on:**

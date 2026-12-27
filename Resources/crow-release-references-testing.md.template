@@ -46,15 +46,15 @@ It tells Crow which tests there are, the smoke test in `release.json` included, 
 
 | A case that | Is on the card as |
 |---|---|
-| writes in production, or spends or reaches people wherever it runs (`prod-write`, `org-wide`, `member`, `cost`, `external`) | a test of its own, with `does`. It needs its own approval |
+| writes in production, or spends or reaches people wherever it runs (`prod-write`, `org-wide`, `member`, `cost`, `external`), or runs on a shared `test-org` or `staging` | a test of its own, with `does`. It needs its own approval |
 | only reads | one line per area, **Read-only checks**. The approval of the read-only checks covers it |
-| runs on a build on this machine, spends nothing and reaches nobody | one line, **Checks on a local build** |
+| runs on a build on this machine (`how: local`), spends nothing and reaches nobody | one line, **Checks on a local build** |
 | only a person can do, and changes nothing | one line, **Checks a person does** |
 | has no `checks` | a test of its own that never runs, and is in `undescribed` until it says what it needs |
 
-- **`may_run` is the list of cases you may run now.** Run nothing else. Run `T card` again right before each tier: an approval can end.
+- **`may_run` is the list of cases you may run now.** Run nothing else. Run `T card` again right before each tier: an approval can end. It is empty until the release is out, and `not_live` says where it stands. When Crow has no way to look (`no_live_check`), look yourself, and set `deploy_at` in `release.json` once production runs it.
 - **Changed words need a new approval.** Get `does` right before the operator looks. A shared line names its cases, and its approval covers those alone. A case you add later waits on a line of its own, such as **Read-only checks: Docs, part 2**.
-- **One approval, one run**, for a case that changes something. It has run once a source in `D/auto` covers what changes something, or the page has its result, so write the source as soon as it ran. Do everything in the case that changes something in that one run. What is left and only reads is in `may_finish`: finish that, and change nothing more.
+- **One approval, one run**, for a case that changes something. It has run once a source in `D/auto` covers what changes something or says `changed: true`, or the page has its result, so write the source as soon as it ran. A write that timed out halfway is a run too. `unclear` lists the cases whose result doesn't say: they count as run until it does. Do everything in the case that changes something in that one run. What is left and only reads is in `may_finish`: finish that, and change nothing more.
 - **To run it again:** record what the first run found, list `results` once more, then `T card --dir D --reopen {case id}`. That uses up the old approval, even when no result was recorded, and puts the case on the card with the words it has now. The first run's results move from `D/auto` to `D/card.json`. The page keeps the old status until the new run is merged, and `reopened` lists what still has to run again. Never reopen a case that hasn't run: its approval is gone too.
 - **`skipped`** lists the cases that are `skip` or `superseded`. They don't run, approved or not. To run one after all, the operator takes the skip off the page (or you do, when you set it), then `--reopen`. It needs a new approval.
 - **`over`** says that nothing more is run for this release: it was `stopped`, `closed`, `replaced` or `rolled_back`, or its roll-back is under way or failed. `moved` lists its tests that went to the next one.
@@ -149,6 +149,7 @@ if (!s.ok) { /* s.waiting goes on each case of this identity: the sign-in expire
 
 - `verdict`: `pass`, `fail`, `blocked`, `skip`, `superseded` (a later decision made it moot: link it) or `open`.
 - `covered`: the indexes of the expected results it checked.
+- `changed`, on a case that changes something: `true` once the run got to the part that does, or may have, whatever came of it. `false` when it stopped before, such as at the sign-in, or only did the reads: then the case may still run. Leave it out only when `covered` already names what changes something.
 - `evidence`: at least one sentence, except for `open`.
 - `waiting_on` and `next` on every `open` and `blocked`: `operator`, `agent`, `access` (a sign-in, a key, an account) or `time`, and the one step that unblocks it.
 - `prefix`: `Auto-checked`, `Runs`, `UI` or `Local {version}`, with the date.

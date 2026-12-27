@@ -62,7 +62,8 @@ Anything on this list is already approved: don't ask the operator again. Stay in
   - `verdict` is `pass`, `fail`, `blocked`, `skip` or `open`. `covered` lists the 0-based indexes of the case's `expected` results you checked; `pass` or `fail` counts only when every expected result is covered, by you or by an earlier note.
   - `evidence` is one or more plain sentences of what you saw (no secrets). Every verdict but `open` needs at least one.
   - On `open` or `blocked`, add `waiting_on` (`operator`, `agent`, `access` or `time`: who it waits on now) and `next` (the one step that unblocks it, like "the operator signs in to the member window"), and `still_manual` for what's left.
-  - A later result for the same case replaces the earlier one: write the whole entry again.
+  - On a case that changes something, add `changed`: `true` once you clicked what changes it, also when it failed, timed out or you can't tell, and `false` when you stopped before. Then don't try it again: the lead needs a new approval first.
+  - A later result for the same case replaces the earlier one: write the whole entry again. `changed: true` stays `true`.
 - Never write a status the operator set on the page; if your evidence disagrees with one, say so in the report.
 
 {CASE_LIST}

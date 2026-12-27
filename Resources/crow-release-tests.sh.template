@@ -267,15 +267,34 @@ def timing($dep; $now):
                  + ([ $timed[] | select(.at != null and .at <= $now) ] | length)) };
 def time_next: "\(.when) (" + (if .at == null then "set deploy_at in release.json" else (.at | day_of) end) + "): expected[\(.expect)]";
 def by_person: .how == "human";
-# What a check runs on: a build on this machine is not production.
-def on_local: .how == "local" or .needs == "test-org" or .needs == "staging";
+# What a check runs on: only how says that it is a build on this machine. A
+# staging or a test org that is reached any other way is a system others share.
+def on_local: .how == "local";
 # What a check does beyond reading. A write to a throwaway local database isn'"'"'t
-# one, and a person looking as a member changes nothing. Money and messages
+# one, and a person looking as a member or in a test org changes nothing. With
+# needs test-org or staging nobody said that it only reads. Money and messages
 # count wherever it runs: a local build that calls a paid model still spends.
 def effect:
   if .needs == "cost" then "spends" elif .needs == "external" then "reaches_people"
-  elif .how == "local" or (by_person and .needs == "member") then empty
-  elif .needs == "prod-write" or .needs == "org-wide" or .needs == "member" then "writes" else empty end;
+  elif on_local or (by_person and (.needs == "member" or .needs == "test-org" or .needs == "staging")) then empty
+  elif .needs | . == "prod-write" or . == "org-wide" or . == "member" or . == "test-org" or . == "staging" then "writes" else empty end;
+# With no checks nobody said what it needs, so it could do anything.
+def effects: if (.checks | arr | length) == 0 then ["reaches_people", "spends", "writes"] else [.checks | arr | .[] | select(type == "object") | effect] | unique end;
+# The expected results that running a case again is about: those of its checks
+# that change something, or all of them when it only reads.
+def at_stake:
+  ([.checks | arr | .[] | select(type == "object") | select([effect] | length > 0) | .expect] | unique) as $x
+  | if ($x | length) > 0 then $x else [range(0; .expected | arr | length)] end;
+def set_off: . == "skip" or . == "superseded";
+# Input: one result of a source, for a case with these $stake that $changes
+# something or not. Was that run? "yes", "no", or "unclear": it checked none of
+# what changes something, and doesn'"'"'t say (changed) whether it got that far.
+def was_run($stake; $changes):
+  (.covered | arr) as $c
+  | if any($c[]; . as $i | $stake | index([$i]) != null) then "yes"
+    elif $changes and (.changed | type) == "boolean" then (if .changed then "yes" else "no" end)
+    elif ($c | length) == 0 and (.verdict == "pass" or .verdict == "fail") then "yes"
+    elif $changes and (.verdict | set_off | not) then "unclear" else "no" end;
 # The baseline recorded for one ops check (input: the check), or null when
 # none was taken or it was taken for another query, window or deploy time.
 def base_for($bl; $id; $deploy):
@@ -626,8 +645,9 @@ cmd_page_data() {
 #
 # One approval is one run of a case that changes something. Crow uses an
 # approval up when a result arrives, so a run Crow hasn't heard of has to count
-# here: a case has run once a source (RUN/auto) covers what changes something,
-# or the page has its result, whichever comes first. --reopen is the only way to
+# here: a case has run once a source (RUN/auto) covers what changes something or
+# says that it got that far (changed), or the page has its result, whichever
+# comes first. One that doesn't say counts as run. --reopen is the only way to
 # run it again. It uses up an approval that is still unused, opens the test with
 # the words it has now, and moves the old run's results out of RUN/auto into
 # RUN/card.json (reopened), so neither they nor the page's old status count as
@@ -641,26 +661,17 @@ cmd_page_data() {
 CARD="$COMMON$SECTIONS"'
 def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
 def oneline: gsub("\\s+"; " ") | trim;
-# With no checks nobody said what it needs, so it could do anything.
-def effects: if (.checks | arr | length) == 0 then ["reaches_people", "spends", "writes"] else [.checks | arr | .[] | select(type == "object") | effect] | unique end;
 def words: (if (.does | nonempty) then .does
             else ([.checks | arr | .[] | select(type == "object") | select([effect] | length > 0) | .note | select(nonempty)] | join("; "))
               | if length > 0 then . else null end end);
-# The expected results that running a case again is about: those of its checks
-# that change something, or all of them when it only reads.
-def at_stake:
-  ([.checks | arr | .[] | select(type == "object") | select([effect] | length > 0) | .expect] | unique) as $x
-  | if ($x | length) > 0 then $x else [range(0; .expected | arr | length)] end;
-# Input: one result of a source. Did it run what is at stake?
-def is_run($stake):
-  (.covered | arr) as $c
-  | if ($c | length) == 0 then .verdict == "pass" or .verdict == "fail" else any($c[]; . as $i | $stake | index($i) != null) end;
-def set_off: . == "skip" or . == "superseded";
-# Input: the cases and the smoke test. → {id: {status, ran, off, page, auto, old}}.
+# Input: the cases and the smoke test. → {id: {status, ran, unclear, off, page, auto, old}}.
+# `ran`: it changed something, or may have, whatever its verdict: a write that
+# timed out is a run. `unclear`: nothing says which. $had: what had run before,
+# so a result that was written over still counts.
 # `old` are the results to set aside when this case is the one that is opened
 # again. `off`: somebody decided that it isn'"'"'t run. That holds until it is
 # opened again, also when the page is cleared or its dump is missing.
-def states($page; $srcs; $was; $skipped; $reopen):
+def states($page; $srcs; $was; $skipped; $had; $reopen):
   [ (.smoke[], .cases[]) | . as $c | at_stake as $stake | ((effects | length) > 0) as $changes
     | ($page[$c.id] // "open") as $p
     | ($was[$c.id] // null) as $w
@@ -668,20 +679,25 @@ def states($page; $srcs; $was; $skipped; $reopen):
     | ($again and ($w.was | arr | index([$p]) != null)) as $stale
     | [ $srcs[] | .source as $s | .data as $d | ($d.results | obj | .[$c.id]) | select(type == "object")
         | {source: $s, prefix: ($d.prefix // null), date: ($d.date // null), result: .} ] as $all
-    | [ $all[] | select(.result | is_run($stake)) ] as $runs
+    | [ $all[] | select(.result | was_run($stake; $changes) != "no") ] as $runs
+    | ([$all[] | .result | was_run($stake; $changes)]) as $said
+    | ($changes and $c.id != $reopen and (($had | index([$c.id])) != null or ($said | index(["yes"])) != null
+        or (($stale | not) and ($p == "pass" or $p == "fail")))) as $sure
+    | ($changes and $c.id != $reopen and ($sure | not) and (($said | index(["unclear"])) != null
+        or ($p == "blocked" and ($stale | not) and ($said | index(["no"])) == null))) as $unclear
     | ([range(0; $c.expected | arr | length)] - [$all[].result.covered | arr | .[]]) as $left
     # As merge judges it: pass and fail only when every expected result is covered.
     | (if ($left | length) > 0 then "open"
        elif any($all[]; .result.verdict == "fail") then "fail"
        elif any($runs[]; .result.verdict == "pass") then "pass" else "open" end) as $auto
     | {key: $c.id, value: (
-        {page: $p, auto: $auto, old: [$all[] | select((.result | is_run($stake)) or .result.verdict == "fail" or (.result.verdict | set_off))],
+        {page: $p, auto: $auto, old: [$all[] | select((.result | was_run($stake; $changes) != "no") or .result.verdict == "fail" or (.result.verdict | set_off))],
+         unclear: $unclear, sure: $sure, ran: ($sure or $unclear),
          off: ($c.id != $reopen and (($p | set_off)
                or (($p == "open" or $p == "blocked" or $stale) and (any($all[]; .result.verdict | set_off) or ($skipped | index([$c.id])) != null))))}
-        + if $c.id == $reopen then {status: "open", ran: false}
-          else {status: (if $stale or ($changes and $p == "open") then $auto else $p end),
-                ran: ($changes and (($runs | length) > 0 or (($stale | not) and ($p == "pass" or $p == "fail"))))} end
-        + {pending: ($c.id == $reopen or ($again and ($runs | length) == 0 and ($stale or $p == "open")))} )} ] | from_entries;
+        + if $c.id == $reopen then {status: "open"}
+          else {status: (if $stale or ($changes and $p == "open") then $auto else $p end)} end
+        + {pending: ($c.id == $reopen or ($again and ($sure | not) and ($runs | length) == 0 and ($stale or $p == "open")))} )} ] | from_entries;
 # Input: the release, as Crow shows it. Why nothing more is run for it, or null.
 def over:
   .run as $run
@@ -697,6 +713,16 @@ def over:
     # operator says on the card that this version still is.
     elif any(.choices | arr | .[]; .kind == "test" and (.at // "") >= ($back.finished_at // "")) then null
     else "half_rolled_back" end;
+# Input: the release. Why its tests can'"'"'t run yet, or null once it is out. With a
+# red check the operator says on the card to go on to the tests. When Crow has no
+# way to look, $deploy_at in release.json says that somebody did.
+def not_live($deploy_at):
+  (.watch | obj) as $w | ($w.state // "planned") as $s
+  | if ($s | IN("live", "published", "nothing_to_deploy")) then null
+    elif ($s | IN("live_with_failed_check", "published_with_failed_check"))
+         and any(.choices | arr | .[]; .kind == "test" and (.at // "") >= ($w.since // "")) then null
+    elif $s == "cant_tell" and $w.reason == "no_live_check" and ($deploy_at | iso_ok) then null
+    else $s end;
 def result_of($st):
   [.cases[] | $st[.] // "open"] as $r
   | if ($r | length) == 0 then "open"
@@ -815,12 +841,14 @@ cmd_card() {
     --slurpfile known "$WORK/known.json" --slurpfile srcs "$WORK/sources.jsonl" --arg reopen "$REOPEN" --arg now "$NOW" "$CARD"'
     ($show[0].release.tests | arr) as $there
     | ($known[0].reopened | obj) as $was
-    | states($st[0]; $srcs; $was; ($known[0].skipped | arr); $reopen) as $state
+    | states($st[0]; $srcs; $was; ($known[0].skipped | arr); ($known[0].ran | arr); $reopen) as $state
     | ($state | map_values(.status)) as $st
     | (reduce $there[] as $t ({}; .[$t.title] = $t)) as $by
     | [tests($rel[0] | obj; $there; $st; ($show[0].release.card.approvals // null) != null)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
     | ($show[0].release | over) as $over
-    | { tests: $tests, over: $over,
+    | { tests: $tests, over: $over, not_live: ($show[0].release | not_live($rel[0] | obj | .deploy_at // null)),
+        ran: [$state | to_entries[] | select(.value.sure) | .key],
+        unclear: [$state | to_entries[] | select(.value.unclear) | .key],
         pending: [$state | to_entries[] | select(.value.pending) | .key],
         old: (if $reopen == "" then [] else $state[$reopen].old end),
         reopened: (($was | with_entries(.key as $k | ($state[$k] // null) as $s
@@ -859,7 +887,7 @@ cmd_card() {
   local move args effect out n=0
   if [[ $DRY_RUN -eq 0 ]]; then
     # Known first: a run that stops halfway must still know its own tests.
-    jq -c --slurpfile k "$WORK/known.json" '{tests: ([$k[0].tests[], .tests[].name] | unique), reopened: ($k[0].reopened // {}), skipped: ($k[0].skipped // [])}' "$WORK/card.json" | write_atomic "$known" || die "card" "could not write $known"
+    jq -c --slurpfile k "$WORK/known.json" '{tests: ([$k[0].tests[], .tests[].name] | unique), reopened: ($k[0].reopened // {}), skipped: ($k[0].skipped // []), ran: ($k[0].ran // [])}' "$WORK/card.json" | write_atomic "$known" || die "card" "could not write $known"
     while IFS= read -r move; do
       [[ -n "$move" ]] || continue
       args=(release note --release "$id" --kind test --name "$(jq -r '.name' <<<"$move")")
@@ -889,7 +917,7 @@ cmd_card() {
   jq -c --slurpfile show "$WORK/show.json" --arg reopen "$REOPEN" --argjson dry "$([[ $DRY_RUN -eq 1 ]] && echo true || echo false)" '
     ($show[0].release) as $r
     | (($r.card.approvals // null) != null) as $on
-    | .over as $over | .off as $off
+    | .over as $over | .off as $off | ($over == null and .not_live == null) as $go
     | (reduce ($r.tests // [])[] as $t ({}; .[$t.title] = $t)) as $by
     | [ .tests[] | . as $t | ($by[$t.name] // {}) as $c
         | ($c.result == "passed" or $c.result == "failed") as $over
@@ -899,11 +927,12 @@ cmd_card() {
                used: (($t.effects | length) > 0 and ($over or $t.ran)), finish: ($t.ran and ($over | not))}
         # Crow says skipped: then nothing in it is run.
         | .off = [.cases[] | select($c.result == "skipped" or ([.] | inside($off)))] | .left = .cases - .off ] as $rows
-    | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), over: $over,
+    | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), over: $over, not_live,
        tests: ($rows | length),
        changed: (if $dry then [] else [.moves[] | {do, name}] end), would_change: (if $dry then .moves else [] end),
-       may_run: (if $on and $over == null then [$rows[] | select(.approval != null and .same and .described and (.used | not)) | .left[]] else [] end),
-       may_finish: (if $on and $over == null then [$rows[] | select(.approval != null and .finish) | .left[]] else [] end),
+       may_run: (if $on and $go then [$rows[] | select(.approval != null and .same and .described and (.used | not)) | .left[]] else [] end),
+       may_finish: (if $on and $go then [$rows[] | select(.approval != null and .finish) | .left[]] else [] end),
+       unclear,
        skipped: ([$rows[].off[]] | unique),
        reopened: .pending,
        moved: [$rows[] | select(.moved_to != null) | {name, to: .moved_to}],
@@ -913,7 +942,7 @@ cmd_card() {
        ran_without_approval: [($r.tests // [])[] | select(.unapproved == true) | .title],
        undescribed}' "$WORK/card.json" > "$WORK/card-out.json" || die "card" "could not read what is approved"
   if [[ $DRY_RUN -eq 0 ]]; then
-    jq -c --slurpfile o "$WORK/card-out.json" --arg now "$NOW" '{tests: [.tests[].name], may_run: $o[0].may_run, skipped: $o[0].skipped, reopened, at: $now}' "$WORK/card.json" \
+    jq -c --slurpfile o "$WORK/card-out.json" --arg now "$NOW" '{tests: [.tests[].name], may_run: $o[0].may_run, skipped: $o[0].skipped, ran, reopened, at: $now}' "$WORK/card.json" \
       | write_atomic "$known" || die "card" "could not write $known"
   fi
   cat "$WORK/card-out.json"
@@ -1098,6 +1127,7 @@ def entry_errors($c):
        else "verdict must be one of \(VERDICTS | join(", "))" end),
       (if (.covered // []) | idxlist($c.n) then empty
        else "covered must list 0-based indexes of the case'"'"'s expected results (0 to \($c.n - 1))" end),
+      (if (.changed // null) == null or (.changed | type) == "boolean" then empty else "changed must be true or false: did the run change something, or may it have?" end),
       (if (.evidence // []) | strlist then empty else "evidence must be a list of strings" end),
       (if (.verdict | type) == "string" and .verdict != "open" and ((.evidence // []) | length) == 0
        then "\(.verdict) needs evidence: what was checked and what it showed" else empty end),
@@ -1120,8 +1150,8 @@ def paragraph:
 # Input: the validate output. → the merge result.
 def merge($docs; $srcs; $rel; $now):
   deploy_ts($rel | obj) as $dep
-  | ([.smoke[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr)}]
-     + [.cases[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr)}]
+  | ([.smoke[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr), stake: at_stake, changes: ((effects | length) > 0)}]
+     + [.cases[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr), stake: at_stake, changes: ((effects | length) > 0)}]
    | map({key: .id, value: .}) | from_entries) as $cmap
   | (reduce ($docs[] | select(.id != null)) as $x ({}; .[$x.id] = {b: ($x.raw | body | obj), version: ($x.version // null)})) as $db
   | [ $srcs | to_entries[] | .key as $order | .value | . as $f | "auto/\(.source).json" as $file
@@ -1143,7 +1173,9 @@ def merge($docs; $srcs; $rel; $now):
   | { sources: [ $per[] | {source, file, prefix: (.prefix // null), date: (.date // null), results: (.total // 0), merged: (.entries | length)} ],
       merged: ([ $per[] | {key: .source, value: (.entries | length)} ] | from_entries),
       errors: ($errors + (if ($srcs | length) == 0 then ["no agent result sources: write auto/{source}.json first (references/testing.md, Results)"] else [] end)),
-      warnings: [ $per[] | select((.errors | length) == 0 and (.entries | length) == 0 and .emptied != true) | "\(.file) contributed 0 results" ] }
+      warnings: ([ $per[] | select((.errors | length) == 0 and (.entries | length) == 0 and .emptied != true) | "\(.file) contributed 0 results" ]
+        + [ $entries[] | $cmap[.id] as $c | select(.r | was_run($c.stake; $c.changes) == "unclear")
+            | "auto/\(.source).json \(.id): this case changes something. Say changed: true when the run got that far or may have, or false when it stopped before. Until then it counts as run" ]) }
   | if (.errors | length) > 0 then . else
     . as $head
     | [ $entries | group_by(.id)[] | sort_by(.date, .order) as $es
@@ -2178,7 +2210,7 @@ cmd_ops_run() {
             elif $tm.runnable == 0 and ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
             else null end) as $w
          | .[$id] = ({verdict: (if ($ran | map(.verdict == "fail") | any) then "fail" elif ($ran | length) > 0 then "pass" else "open" end),
-                      covered: [$ran[].expect],
+                      covered: [$ran[].expect], changed: false,
                       evidence: [$ran[].sentence]}
                      + ($w // (if ($ran | length) == 0 then {waiting_on: "agent", next: "run ops-run again"} else {} end)))))}' \
     "$WORK/valid.json" > "$WORK/src.json" || die "ops-run" "could not write the day's source"

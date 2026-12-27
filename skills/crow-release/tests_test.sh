@@ -203,7 +203,7 @@ echo "== card =="
 export FAKE_CROW_DB="$TMP/crow.json" CROW_BIN="$SCRIPT_DIR/fake_crow.sh"
 fresh_card() { # one release with no test yet, the trial on, and its run folder $C
   rm -f "$FAKE_CROW_DB.log"
-  jq -n '{approved: {}, changes: {}, list: [], release: {id: "acme/api@v2.4.0", tests: [], holds: [], questions: [], stopped: null, card: {approvals: {offers: [], given: [], stopped: null}}}}' > "$FAKE_CROW_DB"
+  jq -n '{approved: {}, changes: {}, list: [], release: {id: "acme/api@v2.4.0", tests: [], holds: [], questions: [], stopped: null, watch: {state: "live", since: "2026-12-26T10:00:00Z"}, card: {approvals: {offers: [], given: [], stopped: null}}}}' > "$FAKE_CROW_DB"
   C=$(mutate a-gateway.json '.[0].checks[1].needs = "prod-write" | .[0].does = "Creates one TEST key and deletes it."')
   rm -rf "$C/dbdump" "$C/auto"; record 51 52 53 54 55
 }
@@ -212,6 +212,7 @@ ran() { # ran <source> <case> <verdict> <covered>: what a run writes to auto/
   mkdir -p "$C/auto"; [[ -f "$C/auto/$1.json" ]] || echo '{"prefix": "Runs (2026-12-27, API/CLI):", "date": "2026-12-27", "results": {}}' > "$C/auto/$1.json"
   jq --arg c "$2" --arg v "$3" --argjson n "$4" '.results[$c] = {verdict: $v, covered: $n, evidence: ["\($v)"], waiting_on: "agent", next: "x"}' "$C/auto/$1.json" > "$C/x" && mv "$C/x" "$C/auto/$1.json"
 }
+changed() { jq --arg c "$2" --argjson v "$3" '.results[$c].changed = $v' "$C/auto/$1.json" > "$C/x" && mv "$C/x" "$C/auto/$1.json"; } # changed <source> <case> <true|false>
 test_of() { jq -r --arg k "$KEY" '.release.tests[] | select(.title == $k) | '"$1" "$FAKE_CROW_DB"; }
 card() { rt card --dir "$C" "$@"; }
 approve() { jq --arg t "$1" '.approved[$t] = ([.release.tests[] | select(.title == $t) | .does][0])' "$FAKE_CROW_DB" > "$FAKE_CROW_DB.t" && mv "$FAKE_CROW_DB.t" "$FAKE_CROW_DB"; }
@@ -285,7 +286,7 @@ check "and a new approval frees one more run" '["retry-after"]' "$(card | jq -c 
 fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after fail '[0, 1]'
 out=$(card)
 check "a run counts before it is on the page" '[] failed' "$(jq -c '.may_run' <<<"$out") $(test_of .result)"
-fresh_card; card >/dev/null; approve "$KEY"; ran tier3 retry-after open '[0]'
+fresh_card; card >/dev/null; approve "$KEY"; ran tier3 retry-after open '[0]'; changed tier3 retry-after false
 check "a source that covers only what reads is not the run" '["retry-after"] []' "$(card | jq -c '.may_run, .may_finish' | paste -sd' ' -)"
 ran tier4 retry-after open '[1]'; jq '.[0].expected += ["later"] | .[0].checks += [{expect: 2, how: "api", needs: "auth-read"}]' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"
 check "the change has run, so only what reads may be finished" '[] ["retry-after"] null' "$(card | jq -c '.may_run, .may_finish' | paste -sd' ' -) $(test_of .result)"
@@ -436,6 +437,60 @@ rm -rf "$C/dbdump"
 check "and stays out when the dump of the page is missing" '["docs-page"] ["r2"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
 result r2 pass
 check "a result set since ends the skip" '["docs-page","r2"] []' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+
+# A write that stopped halfway checked nothing, and is a run all the same.
+state_of() { jq -c '[.may_run, .may_finish, .unclear]' <<<"$1"; }
+for verdict in blocked open; do
+  fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after $verdict '[]'; changed tier4 retry-after true; out=$(card)
+  check "$verdict after it changed something: it doesn't run again" '[[],["retry-after"],[]] []' "$(state_of "$out") $(jq -c '.may_run' "$C/card.json")"
+  [[ $verdict == open ]] || result retry-after blocked
+  check "nor once the page has it" '[[],["retry-after"],[]]' "$(state_of "$(card)")"
+  echo '{"prefix": "p", "date": "2026-12-27", "results": {}}' > "$C/auto/tier4.json"; ran tier4 retry-after blocked '[]'; changed tier4 retry-after false
+  check "nor when a later result was written over it" '[]' "$(card | jq -c '.may_run')"
+  card --reopen retry-after >/dev/null
+  check "opened again, it waits for a new approval" '[] true' "$(card | jq -c --arg k "$KEY" '.may_run, any(.waits[]; .name == $k)' | paste -sd' ' -)"
+  approve "$KEY"
+  check "and then it may run once more" '["retry-after"]' "$(card | jq -c '.may_run')"
+  fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after $verdict '[]'; changed tier4 retry-after false
+  check "$verdict before it changed anything: it may still run" '[["retry-after"],[],[]]' "$(state_of "$(card)")"
+  fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after $verdict '[]'; out=$(card)
+  check "$verdict, and nobody said which: it counts as run" '[[],["retry-after"],["retry-after"]]' "$(state_of "$out")"
+  contains "and merge asks" "$(mkdir -p "$C/dbdump/results"; rt merge --dir "$C" | jq -r '.warnings | join(" | ")')" "auto/tier4.json retry-after: this case changes something. Say changed"
+  changed tier4 retry-after false
+  check "until the result says so" '[["retry-after"],[],[]]' "$(state_of "$(card)")"
+done
+fresh_card; card >/dev/null; approve "$KEY"; result retry-after blocked
+check "blocked on the page alone doesn't say either" '[[],["retry-after"],["retry-after"]]' "$(state_of "$(card)")"
+ran tier4 retry-after blocked '[]'; changed tier4 retry-after '"no"'
+contains "changed is true or false" "$(rt merge --dir "$C")" "changed must be true or false"
+fresh_card; card >/dev/null; approve 'Read-only checks: Docs'; ran t docs-page blocked '[]'; result docs-page blocked
+check "a case that only reads needs none of this" '[["docs-page"],[],[]] []' "$(state_of "$(card)") $(rt merge --dir "$C" | jq -c '.warnings')"
+
+# Nothing runs before the release is out.
+watch() { jq --argjson w "$1" '.release.watch = $w' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"; card | jq -c '[.not_live, .may_run]'; }
+fresh_card; card >/dev/null; approve "$KEY"
+check "not before the tag" '["planned",[]]' "$(watch null)"
+for s in tagged running failed_before_deploy deploy_failed cant_tell tagged_elsewhere publish_failed live_with_failed_check; do
+  check "not while it is $s" '["'$s'",[]]' "$(watch '{"state": "'$s'", "since": "2026-12-26T10:00:00Z"}')"
+done
+for s in live published nothing_to_deploy; do check "once it is $s" '[null,["retry-after"]]' "$(watch '{"state": "'$s'"}')"; done
+jq '.release.choices = [{kind: "test", at: "2026-12-26T11:00:00Z"}]' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
+check "with a red check, once the operator went on" '[null,["retry-after"]]' "$(watch '{"state": "live_with_failed_check", "since": "2026-12-26T10:00:00Z"}')"
+check "and not on a word from before it" '["live_with_failed_check",[]]' "$(watch '{"state": "live_with_failed_check", "since": "2026-12-26T12:00:00Z"}')"
+check "Crow can't look, and nobody else did" '["cant_tell",[]]' "$(watch '{"state": "cant_tell", "reason": "no_live_check"}')"
+smoke '.deploy_at = "2026-12-26T10:00:00Z"'
+check "somebody looked" '[null,["retry-after"]]' "$(watch '{"state": "cant_tell", "reason": "no_live_check"}')"
+check "but not when Crow could have" '["cant_tell",[]]' "$(watch '{"state": "cant_tell", "reason": "not_seen_live"}')"
+
+# A shared staging or test org is not this machine.
+for needs in staging test-org; do
+  fresh_card; gateway '.[0].checks[1].needs = "'$needs'" | .[0].does = "Deletes 3 users on the shared one."'; card >/dev/null
+  check "$needs over the API is a test of its own" '["Deletes 3 users on the shared one.",["writes"],null]' "$(line "$KEY")"
+  gateway 'del(.[0].does)'
+  contains "check-cases asks what it does" "$(rt check-cases --dir "$C" | jq -r '.warnings | join(" | ")')" "(retry-after): changes something but has no does"
+  fresh_card; gateway '.[0].checks = [{expect: 0, how: "local", needs: "'$needs'"}, {expect: 1, how: "local", needs: "none"}] | del(.[0].does)'; card >/dev/null
+  check "and on the local build it shares that line" 'true null' "$(line 'Checks on a local build' | jq -c '.[0] | contains("(retry-after)")') $(line "$KEY")"
+done
 
 # What is in the release is what Crow's record says, not a list from last week.
 fresh_card; record 51 52 53 54 55 56
