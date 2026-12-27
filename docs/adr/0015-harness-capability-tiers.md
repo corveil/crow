@@ -311,7 +311,8 @@ deliberate, documented gaps (full grid in the
 > review handoff) is retired — the predicate now refuses nothing, kept only as
 > the single coupling point for a hypothetical future review-incapable harness.
 > Antigravity's **self-host** axis gap remains **permanent** (closed-source,
-> Google-auth-locked; *corrected 2026-12-27:* not permanent, see the
+> Google-auth-locked; *corrected 2026-12-27:* neither permanent nor locked to
+> Google's sign-in, see the
 > [matrix](../agent-harness-matrix.md#antigravity-tier-2--experimental)); this amendment closes only the review deferral, not the
 > Tier-2 classification.
 
@@ -371,8 +372,8 @@ deliberate, documented gaps (full grid in the
 > `muse` CLI) — joined as an explicit **Tier-2 / experimental** target, the
 > same class as Antigravity (#860): a real, driveable CLI that lands below the
 > self-hostable harnesses and ships with honest, documented gaps (closed-source
-> + Meta-auth-locked ⇒ a *permanent* self-host ❌; *corrected 2026-12-27:* not
-> permanent, its endpoint is configurable). Its gaps live in the same
+> + Meta-auth-locked ⇒ a *permanent* self-host ❌; *corrected 2026-12-27:*
+> neither permanent nor locked to Meta's sign-in, its endpoint is configurable). Its gaps live in the same
 > [capability matrix](../agent-harness-matrix.md) column. Bounded auto-permission
 > is the documented `--disable-approval` flag (sandbox stays); Crow never emits
 > `--yolo` or `--disable-sandbox`. Review is strip-not-trust (withhold

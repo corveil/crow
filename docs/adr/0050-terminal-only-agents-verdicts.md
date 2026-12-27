@@ -53,6 +53,16 @@ The work is epic [#2035](https://github.com/corveil/crow/issues/2035). It is fil
 
 **What ACP version 1 lacks, the runner or the agent's profile covers.** It has no queue, so the runner holds one, as it does for Codex. It has no steering of its own: Grok Build has a vendor method, and Antigravity takes a second prompt as a steer. Token counts and subagent detail vary by agent, and the capability set says what is missing.
 
+**Crow's brief goes in ACP's `systemPrompt` field when the agent advertises it.** The brief is the text that tells an agent how to ask the operator a question. The field has been part of version 1 since [2026-11-06](https://agentclientprotocol.com/announcements/client-system-prompt-stabilized). It is optional, and a client must not send it to an agent that doesn't advertise `sessionCapabilities.systemPrompt`. No study checked whether Grok Build or Antigravity does, so their probes do.
+
+- **Advertised:** the client sends the brief in `append` mode, which adds to the agent's own instructions, when it creates a session and again each time it loads or resumes one.
+- **Not advertised:** the client puts the brief in the session's first message, as a text block of its own, and again in the first message after each load or resume. The view doesn't show it as the operator's words. This is weaker: the agent reads it as part of a user's message, and a compaction can drop it. The probe checks whether it survives one, and whether the client can tell that one happened.
+- **Either way,** the brief leaves out the permission mode, which can change mid-session. Codex's brief includes it, because Codex takes a new one with any turn.
+
+An agent that doesn't advertise the field can still move. Its questions may be harder to answer from the Inbox, and the probe's verdict says so.
+
+**A rejection can't carry a message.** In version 1 the answer to an approval is one of the agent's own options, or `cancelled`. The runner reports `supports_feedback: false`, and a decline sent with a reason is refused, as on most of Codex's approvals. The operator declines, then sends the reason as an ordinary message.
+
 ### 3. OpenCode and Muse Code use their own protocols
 
 Both also speak ACP, and one client for all four would be less code. Their own protocols are worth the extra:
@@ -62,7 +72,9 @@ Both also speak ACP, and one client for all four would be less code. Their own p
 | OpenCode | Its built-in queue, a message sent with a rejection, changing permission rules mid-session, and a place for Crow's brief |
 | Muse Code | Steering, plan mode, and any promise of compatibility: Meta calls its ACP mode experimental |
 
-ACP stays the fallback for both.
+OpenCode takes the brief as a session instruction entry, and Muse Code as `developerPrompt`. Muse's replaces the developer text from the user's own settings, so its probe checks how to keep both.
+
+ACP stays the fallback for both. Decision 2's rules for the brief and for rejections would then apply to them too.
 
 ### 4. Rules for every new runner
 
@@ -82,12 +94,14 @@ The study left these open and recommended an answer to each. The operator's appr
 
 **`auto` isn't offered on OpenCode.** It has no sandbox and no automatic reviewer, so `auto` would mean running everything unasked.
 
+**Running without asking stays possible, as a separate choice.** The study asked for that, and [#2039](https://github.com/corveil/crow/issues/2039) builds it for jobs and Managers. It is off until the operator turns it on for OpenCode, and its help text says there is no sandbox. The existing auto-permission settings don't turn it on. That matters most for a Manager, which starts in `auto` by default on Claude Code and Codex ([ADR 0004](./0004-manager-auto-permission-mode.md)): on OpenCode it starts in `default` and asks, until the operator makes this choice. Work sessions and reviews don't get it.
+
 | Crow's mode | On OpenCode |
 |---|---|
 | `plan` | Edits are denied. Commands ask. |
 | `default` | Edits, commands and reads outside the project ask. |
 | `acceptEdits` | Edits in the project are allowed. The rest asks. |
-| `auto` | Not offered. A session whose settings ask for it starts in `default` and says so. |
+| `auto` | Not offered. A session whose settings ask for it starts in `default` and says so, unless the operator has made the separate choice above for jobs or Managers. |
 | `dontAsk` | Anything that would ask is denied. |
 
 ### 6. What still needs the terminal

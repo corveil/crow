@@ -6,7 +6,8 @@ Crow can drive several coding agents ("harnesses") through one adapter protocol,
 **Grok Build** (xai-org/grok-build), the Tier-2 **Antigravity** (Google's
 `agy` CLI), and the Tier-2 **Muse Code** (Meta's `muse` CLI). Claude Code is the reference implementation and the default; the
 others ship with deliberate gaps, and Antigravity / Muse ship as **Tier-2 /
-experimental** (closed-source, vendor-auth-locked — see their sections below).
+experimental** (closed-source, and as Crow runs them they use the vendor's own
+sign-in and models — see their sections below).
 
 This page is the living reference for **what each harness can do and why the
 gaps exist**. The *architecture* of the adapter is
@@ -142,7 +143,9 @@ yet.
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | Read, 1.0.45 source and 1.0.116 / 2.0.25 binaries | Read, to 1.6.4 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
 | **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
+| **A message with a rejection** | Yes | No: ACP has no place for one | No, the same | No, the same | Not checked |
 | **Questions** | Yes | No | Yes, vendor method | Yes | Yes |
+| **Crow's brief** | Yes, a session instruction entry | Not checked | Not known: ACP's `systemPrompt`, if the agent advertises it ([#2040](https://github.com/corveil/crow/issues/2040)) | Not known, the same ([#2043](https://github.com/corveil/crow/issues/2043)) | Yes, `developerPrompt`; it replaces the user's own |
 | **Steer / queue** | Both | Neither: a second prompt cancels the turn | Both, vendor methods | Steer; Crow would hold the queue | Both |
 | **Interrupt, resume by id, model choice** | Yes | Yes | Yes | Yes | Yes |
 | **Usage** | Yes | No over ACP | Partly | Partly | Yes |
