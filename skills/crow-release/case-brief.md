@@ -51,7 +51,7 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 
 `id` is the result's key in the page db: letters, digits and `_ - . ~ : @ +` only, unique, and never renamed later.
 
-**`does`** is required on a case with a check that `needs` `prod-write`, `member`, `org-wide`, `cost` or `external`, and left out on the others. In one or two sentences: what running it creates, changes, spends or sends, the limit, and how it is undone. The operator approves exactly these words, for one run, so write them for someone who hasn't read the case. Keep a case that changes something apart from one that only reads: a case is approved as a whole.
+**`does`** is required on a case with a check that `needs` `prod-write`, `member`, `org-wide`, `cost` or `external`, and left out on the others. A case on a local build or a test org needs it only for money and messages, because those are real there too: a paid model call is `cost`, a real email is `external`. When an expected result needs two things, such as `test-org` and `external`, give it one check for each. In one or two sentences: what running it creates, changes, spends or sends, the limit, and how it is undone. The operator approves exactly these words, for one run, so write them for someone who hasn't read the case. Keep a case that changes something apart from one that only reads: a case is approved as a whole.
 
 **`checks` routing.** Write one entry per `expected` item (`expect` is its 0-based index). It tells the lead how that item can be verified, so nothing has to be triaged again.
 

@@ -387,6 +387,56 @@ check "a long list goes on as many lines as it takes, each case once" '2 31 true
 approve "$DOCS"; n=$(notes)
 check "and one approval covers one of them" "true true" "$(card | jq -r '"\((.may_run | length) > 0 and (.may_run | length) < 31) \((.may_run | length) + ([.waits[] | select(.name | startswith("Read-only checks: Docs")) | .cases[]] | length) == 31)"')"
 
+# Money and messages are real wherever a case runs, so they are never on a line
+# that says it only touches this machine.
+gateway() { jq "$1" "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"; }
+for route in '"local"; "cost"; "spends"' '"local"; "external"; "reaches_people"' '"human"; "external"; "reaches_people"' '"human"; "cost"; "spends"' '"human"; "prod-write"; "writes"'; do
+  how=$(cut -d';' -f1 <<<"$route"); needs=$(cut -d';' -f2 <<<"$route"); effect=$(cut -d';' -f3 <<<"$route" | tr -d ' "')
+  fresh_card; gateway '.[0].checks = [{expect: 0, how: "local", needs: "none"}, {expect: 1, how: '"$how"', needs: '"$needs"'}] | .[0].does = "Spends up to $50 and emails a customer."'
+  out=$(card)
+  check "$how with needs$needs is a test of its own, in its own words" '["Spends up to $50 and emails a customer.",["'"$effect"'"],null] true' "$(line "$KEY") $(jq -c --arg k "$KEY" 'any(.waits[]; .name == $k)' <<<"$out")"
+done
+approve "$KEY"; ran local retry-after pass '[0, 1]'
+check "and for one run" '[]' "$(card | jq -c '.may_run')"
+gateway '.[0].checks = [{expect: 0, how: "local", needs: "none"}, {expect: 1, how: "local", needs: "cost"}] | del(.[0].does)'
+contains "check-cases asks for its does" "$(rt check-cases --dir "$C" | jq -r '.warnings | join(" | ")')" "(retry-after): changes something but has no does"
+fresh_card; gateway '.[0].checks = [{expect: 0, how: "local", needs: "none"}, {expect: 1, how: "local", needs: "prod-write"}]'; card >/dev/null
+check "a write to a local database stays on the shared line" 'true null' "$(line 'Checks on a local build' | jq -c '.[0] | contains("(retry-after)")') $(line "$KEY")"
+fresh_card; gateway '.[0].checks[1].needs = "auth-read"'; card >/dev/null
+check "a does is shown also when the checks only read" '["Creates one TEST key and deletes it.",[],null]' "$(line "$KEY")"
+contains "and check-cases says that they don't fit" "$(rt check-cases --dir "$C" | jq -r '.warnings | join(" | ")')" "(retry-after): has a does, but its checks only read"
+
+# A case somebody decided against doesn't run, also when it was approved before.
+for verdict in skip superseded; do
+  fresh_card; card >/dev/null; approve "$KEY"; card >/dev/null; result retry-after $verdict; out=$(card)
+  check "$verdict on the page takes an approved test out of may_run" '[] [] ["retry-after"] "skipped"' "$(jq -c '.may_run, .may_finish, .skipped' <<<"$out" | paste -sd' ' -) $(line "$KEY" | jq -c '.[2]')"
+  check "and out of what the browser harness reads" '[] ["retry-after"]' "$(jq -c '.may_run, .skipped' "$C/card.json" | paste -sd' ' -)"
+  out=$(card --reopen retry-after); rc=$?
+  contains "it isn't opened while the page says $verdict" "$rc $out" "2 "
+  contains "and the reason is said" "$out" "the page says $verdict for retry-after"
+  rm "$C/dbdump/results/retry-after.json"
+  check "clearing the page alone frees nothing" '[] ["retry-after"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+  out=$(card --reopen retry-after)
+  check "opened again, it waits for a new approval" '[] [] true' "$(jq -c --arg k "$KEY" '.may_run, .skipped, any(.waits[]; .name == $k)' <<<"$out" | paste -sd' ' -)"
+  approve "$KEY"
+  check "and then it may run" '["retry-after"] []' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+  result retry-after $verdict
+  check "until it is set to $verdict once more" '[] ["retry-after"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+done
+fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after superseded '[]'
+check "a source that says superseded counts before the page has it" '[] ["retry-after"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+card --reopen retry-after >/dev/null; approve "$KEY"
+check "and is set aside when the case is opened again" '["retry-after"] []' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+fresh_card; result retry-after skip; out=$(card)
+check "skipped before anyone approved it, it waits for nobody" 'false ["retry-after"]' "$(jq -c --arg k "$KEY" 'any(.waits[]; .name == $k), .skipped' <<<"$out" | paste -sd' ' -)"
+# On a shared line only the one that was skipped is left out.
+fresh_card; add r2; card >/dev/null; approve "$DOCS"; result r2 skip
+check "one skipped case leaves the others of its line alone" '["docs-page"] ["r2"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+rm -rf "$C/dbdump"
+check "and stays out when the dump of the page is missing" '["docs-page"] ["r2"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+result r2 pass
+check "a result set since ends the skip" '["docs-page","r2"] []' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+
 # What is in the release is what Crow's record says, not a list from last week.
 fresh_card; record 51 52 53 54 55 56
 out=$(card); rc=$?

@@ -46,16 +46,17 @@ It tells Crow which tests there are, the smoke test in `release.json` included, 
 
 | A case that | Is on the card as |
 |---|---|
-| writes, spends or reaches people (`prod-write`, `org-wide`, `member`, `cost`, `external`) | a test of its own, with `does`. It needs its own approval |
+| writes in production, or spends or reaches people wherever it runs (`prod-write`, `org-wide`, `member`, `cost`, `external`) | a test of its own, with `does`. It needs its own approval |
 | only reads | one line per area, **Read-only checks**. The approval of the read-only checks covers it |
-| runs on a build on this machine | one line, **Checks on a local build** |
-| only a person can do | one line, **Checks a person does** |
+| runs on a build on this machine, spends nothing and reaches nobody | one line, **Checks on a local build** |
+| only a person can do, and changes nothing | one line, **Checks a person does** |
 | has no `checks` | a test of its own that never runs, and is in `undescribed` until it says what it needs |
 
 - **`may_run` is the list of cases you may run now.** Run nothing else. Run `T card` again right before each tier: an approval can end.
 - **Changed words need a new approval.** Get `does` right before the operator looks. A shared line names its cases, and its approval covers those alone. A case you add later waits on a line of its own, such as **Read-only checks: Docs, part 2**.
 - **One approval, one run**, for a case that changes something. It has run once a source in `D/auto` covers what changes something, or the page has its result, so write the source as soon as it ran. Do everything in the case that changes something in that one run. What is left and only reads is in `may_finish`: finish that, and change nothing more.
 - **To run it again:** record what the first run found, list `results` once more, then `T card --dir D --reopen {case id}`. That uses up the old approval, even when no result was recorded, and puts the case on the card with the words it has now. The first run's results move from `D/auto` to `D/card.json`. The page keeps the old status until the new run is merged, and `reopened` lists what still has to run again. Never reopen a case that hasn't run: its approval is gone too.
+- **`skipped`** lists the cases that are `skip` or `superseded`. They don't run, approved or not. To run one after all, the operator takes the skip off the page (or you do, when you set it), then `--reopen`. It needs a new approval.
 - **`over`** says that nothing more is run for this release: it was `stopped`, `closed`, `replaced` or `rolled_back`, or its roll-back is under way or failed. `moved` lists its tests that went to the next one.
 - **`from_earlier`** lists tests that Crow moved here from an earlier release and that have no case. Make the cases with `T gaps` from that release's folder, then take the old line off: `crow release note --release {V} --kind test --name "{name}" --remove`.
 - Ops reads are `how: ops`, so they are read-only checks too. Name the log groups in the case.

@@ -41,7 +41,7 @@ case "$verb" in
             (if $d != "" then .does = $d else . end) | (if $se == 1 then .effects = $e else . end) | .note = (if $t == "" then null else $t end)
             | (if $r == "open" then del(.result, .ran_under, .unapproved)
                else (.result == null) as $first | .result = $r
-                 | if $first then (if ($ok[.title] // null) == .does then .ran_under = "a1" else .unapproved = true end) else . end end) end)
+                 | if $first then (if ($ok[.title] // null) == .does then .ran_under = "a1" elif $r == "skipped" then . else .unapproved = true end) else . end end) end)
         # One run uses up the approval of a test that changes something. Opening it does not.
         | if ($r == "passed" or $r == "failed") and any(.release.tests[]; .title == $n and ((.effects // []) | length) > 0 and .ran_under != null) then del(.approved[$n]) else . end'
     fi ;;
