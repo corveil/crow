@@ -199,7 +199,11 @@ for skill in $retired_skills; do
         fail=1
     fi
     require Packages/CrowEngine/Sources/CrowEngine/Scaffolder.swift "name: \"${skill}\""
-    stale="$(grep -rn --include='*.md' --include='*.html' --include='*.sh' -- "/${skill}\\b" skills || true)"
+    # As a command (/name), or as a path into its folder. Only what finishes a run
+    # of the old release skill, and its tests, may name that folder (crow#2020).
+    stale="$(grep -rnE --include='*.md' --include='*.html' --include='*.sh' -- "(^|[^[:alnum:]_])/${skill}\\b" skills || true)"
+    stale="${stale}$(grep -rn --include='*.md' --include='*.html' --include='*.sh' -- "[[:alnum:]_]/${skill}\\b" skills \
+        | grep -vE '^skills/crow-release/(references/takeover\.md|tests\.sh|tests_test\.sh):' || true)"
     if [ -n "$stale" ]; then
         echo "DRIFT: a skill still sends the agent to /${skill} (crow#1985):" >&2
         echo "$stale" | head -5 >&2

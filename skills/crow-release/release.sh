@@ -281,7 +281,7 @@ cmd_facts() {
     items="$RUN_DIR/items.json"
   fi
   # shellcheck disable=SC2016
-  jq -c --slurpfile i "$items" "$COMMON"' $i[0] as $items | .repo as $repo | .commit as $commit | '"$DIGEST" "$rec" || die "facts" "could not read the record"
+  jq -c --slurpfile i "$items" "$COMMON"' [(.changes // [])[].id] as $ids | .repo as $repo | ($i[0] | full_shas($repo // ""; $ids)) as $items | .commit as $commit | '"$DIGEST" "$rec" || die "facts" "could not read the record"
 }
 
 cmd_news() {
@@ -339,6 +339,14 @@ def boolfield($k): if (.[$k] | type) == "null" or (.[$k] | type) == "boolean" th
 def other_repo($repo): (.url // "") | ascii_downcase | test("^https://github[.]com/[^/]+/[^/]+/") and (startswith("https://github.com/\($repo | ascii_downcase)/") | not);
 # The change of the record an item is about, or null.
 def own_change($repo): if other_repo($repo) then null elif (.pr | type) == "number" then "#\(.pr)" elif (.sha | type) == "string" then .sha[0:12] else null end;
+# The record names a commit by its first 12 digits. A shorter hash that fits only
+# one of its changes ($ids) is that one.
+def full_shas($repo; $ids):
+  if type == "object" and (.items | type) == "array" then .items |= map(
+    if type == "object" and (.sha | type) == "string" and (.sha | length) < 12 and (other_repo($repo) | not) then
+      .sha as $s | [$ids[] | select(startswith("#") | not) | select(startswith($s))] as $fits
+      | if ($fits | length) == 1 then .sha = $fits[0] else . end
+    else . end) else . end;
 def where_($what; $i): "\($what) \($i + 1)" + (if (.id | type) == "string" then " (\(.id))" else "" end);
 def list_of($k): if (.[$k] | type) == "array" then .[$k] else [] end;
 
@@ -394,7 +402,10 @@ load_items() { # → $WORK/items.json, validated; exits 1 with the errors
     jq -cn --argjson e "$res" '{status: "error", step: "check", errors: $e}'
     exit 1
   fi
-  cp "$f" "$WORK/items.json"
+  local rec="$RUN_DIR/record.json"
+  jq -e 'objects' "$rec" > "$WORK/known.json" 2>/dev/null || echo '{}' > "$WORK/known.json"
+  # shellcheck disable=SC2016
+  jq --slurpfile r "$WORK/known.json" "$COMMON"'full_shas($r[0].repo // ""; [($r[0].changes // [])[].id])' "$f" > "$WORK/items.json" || die "check" "could not read $f"
 }
 
 check_study() { # check_study <file>: exits 1 with the errors
@@ -441,7 +452,7 @@ cmd_add() {
     ($r[0].repo // "") as $repo
     | def key: own_change($repo) | if . == null then null elif startswith("#") then "pr-\(.[1:])" else "c-\(.)" end;
     $p[0] as $page
-    | [.[] | if type == "array" then .[] else .items[] end] as $new
+    | ({items: [.[] | if type == "array" then .[] else .items[] end]} | full_shas($repo; [($r[0].changes // [])[].id]) | .items) as $new
     | (($page.items | length) > 0) as $later
     | reduce $new[] as $n ({items: $page.items, added: [], changed: []};
         ($n.id // ($n | key) // (($n.url // "" | capture("^https://github[.]com/[^/]+/(?<r>[^/]+)/") // {r: "other"} | .r) + "-\($n.pr)")) as $id
@@ -646,7 +657,10 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
        write: "update", seen_write: (if .seen_exists then "update" else "set" end), seen_version} ] as $to_act
 | [ $rows[] | select(.ok and .exists and .said) | . as $i
     | "On the page: " as $on_change | "On the page, \($i.id): " as $on_item
-    | def mine($f): (.[$f] | startswith($on_item)) or ($i.own != null and .change == $i.own and (.[$f] | startswith($on_change)));
+    # From a release that was stopped, about a change this one lacks: Crow puts
+    # the change in front of its words (ReleaseHandOn).
+    | def mine($f): (.[$f] | startswith($on_item)) or ($i.own != null and .change == $i.own and (.[$f] | startswith($on_change)))
+        or ($i.own != null and .change == null and (.from // null) != null and (.[$f] | startswith("\($i.own): " + $on_change)));
       [($r.holds // [])[] | select(mine("reason"))] as $all_holds
     | [($r.questions // [])[] | select(mine("question"))] as $all_asks
     | [$all_holds[] | select((.from // null) == null)] as $holds | [$all_asks[] | select((.from // null) == null)] as $asks

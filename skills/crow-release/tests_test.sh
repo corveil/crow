@@ -2039,6 +2039,30 @@ check "an expired SSO sign-in exits 3 as access" "3 access" "$rc $(jq -r '.statu
 contains "  …naming the sign-in" "$out" 'aws sso login --profile corveil-prod'
 rm -f "$FAKE_OPS/aws-expired"
 
+# A test pass the crow-release-test skill started: its release.json names the
+# runner by its path in that skill, and Crow has removed that skill since.
+OLD="$TMP/old-root"; O6="$OLD/.claude/release-test/acme-v2.5.0"; mkdir -p "$O6/cases" "$O6/prs"
+echo 61 > "$O6/prs/list.txt"
+OLD_LI=.claude/skills/crow-release-test/profiles/corveil-corveil/logs_insights.sh
+jq -n '[{id: "purge", area: "Ops", title: "The purge logs", prs: [61], what_changed: "x", steps: ["s"], expected: ["It logs"],
+         checks: [{expect: 0, how: "ops", needs: "ops", query: "filter @message like /purge/", log_groups: ["/ecs/api"], trend: "present", when: "deploy+1d"}]}]' > "$O6/cases/ops.json"
+old() { ( cd "$OLD" && AWS_BIN="$O/fake/aws" rt "$@" --dir "$O6" --now 2026-12-19T15:00:00Z ); }
+runner() { jq --argjson r "$1" '{repo, tag, deploy_at, ops: {runner: $r}}' "$O/release.json" > "$O6/release.json"; rm -rf "$O6/auto" "$O6/ops"; }
+runner "$(jq -cn --arg li "$OLD_LI" '["bash", $li, "--profile", "acme-prod", "--region", "us-east-1"]')"
+check "an old pass's ops check runs, though the old skill is gone" '1 ["purge#0"] []' "$(old ops-run | jq -r '"\(.ran) \(.pass) \(.errors // [])"')"
+contains "  …with the rest of its runner as it was" "$(tail -1 "$FAKE_OPS/aws-calls")" "--profile acme-prod"
+check "  …and its baseline is taken" "1" "$(old ops-baseline --refresh | jq -r '.ran')"
+runner "$(jq -cn --arg li "$OLD/$OLD_LI" '["bash", $li]')"
+check "  …also when the path is absolute" "1" "$(old ops-run | jq -r '.ran')"
+ln -s "$LI" "$O/fake/li"; runner "$(jq -cn --arg li "$O/fake/li" '$li')"
+check "a runner anywhere else is left as it is" "1" "$(old ops-run | jq -r '.ran')"
+# The operator's own profile stayed in the old folder: it is the one that runs.
+mkdir -p "$OLD/$(dirname "$OLD_LI")"; printf '#!/usr/bin/env bash\necho mine >> "$FAKE_OPS/mine"; echo "{\\"status\\":\\"ok\\",\\"count\\":3}"\n' > "$OLD/$OLD_LI"
+runner "$(jq -cn --arg li "$OLD_LI" '["bash", $li]')"
+check "  …and a file that is still in the old folder is used" "1 mine" "$(old ops-run | jq -r '.ran') $(cat "$FAKE_OPS/mine")"
+runner '["bash", ".claude/skills/crow-release-test/profiles/acme-api/ops_query.sh"]'
+contains "  …and one that is nowhere is an error" "$(old ops-run | jq -r '.errors | tostring')" "crow-release-test/profiles/acme-api/ops_query.sh"
+
 echo "== usage =="
 out=$(rt bogus --dir "$RUN"); rc=$?
 check "an unknown subcommand exits 2" "2" "$rc"

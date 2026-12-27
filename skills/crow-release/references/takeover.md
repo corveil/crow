@@ -18,7 +18,7 @@ A job, a note or a habit can still say `crow-release-review …` or `crow-releas
 | Asked | Do |
 |---|---|
 | `crow-release-review owner/repo …` | Step 1 of `SKILL.md`, for each repo. `--next owner/repo=VERSION` is the version, `--target` its commit, `--since` where its changes start. `--workspace NAME` means the repos cloned there: confirm the list first. |
-| `crow-release-review {slug} check [owner/repo …]` | The daily check (`references/daily.md`) for each repo in `repos` of `.claude/release-review/{slug}/items.json`. A repo that has no plan yet, while its dossier isn't shipped: take it over first. With no such folder, `{slug}` is the repo's own name. |
+| `crow-release-review {slug} check [owner/repo …]` | The daily check (`references/daily.md`) for each repo in `repos` of `.claude/release-review/{slug}/items.json`. A repo that has no plan yet, while its dossier isn't shipped: take it over first. In a shared job's run, look in `$CROW_JOB_STATE_DIR/release-review/{slug}/items.json` first. With neither, `{slug}` is the repo's own name. |
 | `crow-release-review {slug}`, or `{slug} verify REPO_ID` | Take that release over, or finish its checks (below). |
 | `crow-release-test owner/repo [--tag vX]` | A version that is out already, in **What you were asked**. Without `--tag`, the newest published release. |
 | `crow-release-test {slug}` | Finish that pass where it is (below). |
@@ -28,6 +28,8 @@ A job, a note or a habit can still say `crow-release-review …` or `crow-releas
 ## Take over a dossier
 
 A dossier could hold several repos. Here each release has a folder and a page of its own, so do this once per repo (`repos[].id` in its `items.json`).
+
+In a shared job's run (`$CROW_JOB_STATE_DIR` is set), first pull `release/{repo name}` (`references/daily.md`): when it holds this release, another run took it over already, so go on with that. If it doesn't, the newest dossier is `$CROW_JOB_STATE_DIR/release-review/{slug}` when that exists. Use it as the `--from` below and for `artifact-url`, only read it, and dump the page into `D/raw` with `--data D/raw`.
 
 1. **Read the old page's db** into the old folder: `ArtifactData` `list` on `decisions`, `checks`, `runbook` and `notes`, with `url` from its `artifact-url` and `out_dir` = `{old}/raw`.
 2. **Plan the release**, step 1 of `SKILL.md`. The version is the dossier's `to` once the operator has confirmed it. Pass `--since` when the dossier has one (`since` or `since_sha`) and the repo has no version tags.
@@ -65,6 +67,7 @@ The cases, the results and the note format are the same, so `T` works on the old
 1. Dump `results` from the page in `D/artifact-url` (or `plan_url` in `release.json`) into `D/dbdump`, then `T tally --dir D`.
 2. `D/approvals.md` still counts for what it names. When the release has a record in Crow and approvals are on, the card counts instead: `R facts --dir D --release {V}`, then `T card --dir D`.
 3. Go on with step 8 of `SKILL.md`. `R build --dir D` writes `D/page.html` in the new layout. Publish it to the **same URL**: the results are keyed by case id, and stay. Its capabilities change: pass `{"db": {}, "user": {"scopes": ["profile"]}}` that one time. If the artifact's file was named `test-plan.html`, pass `url` all the same.
-4. **Its ops job** runs `crow-release-test {slug} ops`. The old name sends it here, and it finds its folder. `T ops-finish` deletes the job once no check is left that may still run.
+4. **Paths into the old skill.** `D/profile.md`, `D/chrome/brief.md` and the scripts you wrote there can name `.claude/skills/crow-release-test/…`. That folder is gone: the same file is in `.claude/skills/crow-release/…`, and `release-test.sh` is `tests.sh` now. Put the new path in a script before you run it. `ops-run` and `ops-baseline` find a runner saved with the old path by themselves.
+5. **Its ops job** runs `crow-release-test {slug} ops`. The old name sends it here, and it finds its folder. `T ops-finish` deletes the job once no check is left that may still run.
 
 A carry-over of an old pass: `T gaps --dir D --from .claude/release-test/{slug}` with `D` the new release's folder.

@@ -130,6 +130,19 @@ check "nothing is left to study" "0" "$(r facts --dir "$D" | jq '.to_study | len
 item 51 "Retry-After on every 429" | jq -s '.' > "$TMP/s3.json"
 out=$(r add --dir "$D" --study "$TMP/s3.json")
 check "a change studied again keeps its id and place" '[] ["pr-51"] Retry-After on every 429' "$(jq -r '"\(.added) \(.changed)"' <<<"$out") $(jq -r '.items[0].title' "$D/items.json")"
+# The record has the first 12 digits of a commit. A shorter hash is the same one.
+mkdir -p "$TMP/short"; cp "$D/record.json" "$D/release.json" "$TMP/short/"
+item abcdef0 "Version bump" | jq -s '.' > "$TMP/s0.json"
+r add --dir "$TMP/short" --study "$TMP/s1.json" --study "$TMP/s0.json" >/dev/null
+check "a short hash is its change" 'c-abcdef012345 [] []' "$(jq -r '.items[2].id' "$TMP/short/items.json") $(r facts --dir "$TMP/short" | jq -r '"\([.to_study[].id]) \(.gone)"')"
+check "and the page builds" "ok" "$(r build --dir "$TMP/short" | jq -r '.status')"
+jq '.items[2] |= (.sha = "abcdef0" | .id = "bump")' "$TMP/short/items.json" > "$TMP/x" && mv "$TMP/x" "$TMP/short/items.json"
+check "also one that is on the page already" '[] []' "$(r facts --dir "$TMP/short" | jq -r '"\([.to_study[].id]) \(.gone)"')"
+out=$(r add --dir "$TMP/short" --study "$TMP/s2.json")
+check "the full hash replaces it, and it keeps its id" '["bump"] 3' "$(jq -c '.changed' <<<"$out") $(jq '.items | length' "$TMP/short/items.json")"
+jq '.changes += [{id: "abcdef099999", pr: null}]' "$TMP/short/record.json" > "$TMP/x" && mv "$TMP/x" "$TMP/short/record.json"
+jq '.items[2].sha = "abcdef0"' "$TMP/short/items.json" > "$TMP/x" && mv "$TMP/x" "$TMP/short/items.json"
+contains "one that fits two changes is neither" "$(r build --dir "$TMP/short" | jq -c '.unwritten')" "abcdef012345"
 item 54 "Later" | jq -s '.' > "$TMP/s4.json"
 r add --dir "$D" --study "$TMP/s4.json" --now 2026-12-27T00:00:00Z >/dev/null
 check "a change added later carries the day" "2026-12-27" "$(jq -r '.items[3].added' "$D/items.json")"
@@ -331,6 +344,16 @@ dec pr-52 "" "" 2026-12-27T09:20:00Z; dec pr-51 question "Why?" 2026-12-27T09:20
 check "taking it off, or changing it, ends this page's own only" '["h1","q1","q2"]' "$(still_open)"
 dec pr-52 ship "" 2026-12-27T09:30:00Z; dec pr-51 ship "" 2026-12-27T09:30:00Z
 check "OK to ship ends what moved in too" '[]' "$(still_open)"
+# The next plan lacked #60 then, so Crow put the change in front of the words.
+fresh_db; rm -f "$B/decisions"/*.json; cp "$D/items.json" "$TMP/items-m"
+db '.release.holds = [{id: "h1", change: null, reason: "#60: On the page: not yet", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}, {id: "h2", change: null, reason: "#6: On the page: another", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}]
+  | .release.questions = [{id: "q1", change: null, question: "#60: On the page: when?", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}]'
+jq --argjson i "$(item 60 "The other half" '.id = "pr-60" | .not_merged = true')" '.items += [$i]' "$TMP/items-m" > "$D/items.json"
+dec pr-60 hold "Mine" 2026-12-27T09:00:00Z
+check "one whose change this plan lacks stands beside a mark" '["h1","h2","h3","q1"]' "$(still_open)"
+dec pr-60 ship "" 2026-12-27T09:10:00Z
+check "and OK to ship ends it" '["h2"]' "$(still_open)"
+mv "$TMP/items-m" "$D/items.json"
 fresh_db; rm -f "$B/decisions"/*.json; dec pr-52 hold "Wait" 2026-12-27T09:00:00Z; still_open >/dev/null
 noted pr-52 "A new page, and only a note" 2026-12-27T10:00:00Z
 check "nor does a note alone end a hold of this release, on a page that never had the mark" '["h1"]' "$(still_open)"

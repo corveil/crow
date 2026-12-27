@@ -2029,6 +2029,18 @@ ops_load() { # ops_load <step>
     || die "$1" "release.json needs deploy_at, when prod started serving the tag, as YYYY-MM-DDTHH:MM:SSZ: release.sh facts writes it once Crow sees the release live"
 }
 
+# A run folder of the crow-release-test skill saved paths into that skill, such
+# as its profile's runner. Crow has removed those files, and they are here under
+# the same names (crow#2020). A file that is still there is the operator's own.
+moved_path() { # moved_path <word of the runner>
+  local word="$1" old new
+  if [[ "$word" =~ ([^[:space:]=\'\"]*skills/crow-release-test/)([^[:space:]\'\"]+) ]]; then
+    old="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"; new="$SCRIPT_DIR/${BASH_REMATCH[2]}"
+    if [[ ! -e "$old" && -e "$new" ]]; then word="${word%%"$old"*}$new${word#*"$old"}"; fi
+  fi
+  printf '%s' "$word"
+}
+
 # The runner as an argv array (RUNNER_ARGV).
 RUNNER_ARGV=()
 ops_runner() { # ops_runner <step>
@@ -2048,6 +2060,8 @@ ops_runner() { # ops_runner <step>
   fi
   [[ ${#RUNNER_ARGV[@]} -gt 0 && -n "${RUNNER_ARGV[0]}" ]] \
     || die "$1" "no ops runner: set ops.runner in release.json from the profile's ops section, or pass --runner"
+  local i
+  for i in "${!RUNNER_ARGV[@]}"; do RUNNER_ARGV[i]=$(moved_path "${RUNNER_ARGV[i]}"); done
 }
 
 # Runs one query. Sets RQ_KIND (ok, access, error), RQ_COUNT and RQ_MSG.
