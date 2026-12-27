@@ -66,7 +66,7 @@ crow release watch --release acme/api@v0.6.0     # look right now
 | `not_seen_live` | The deploy passed, and the check doesn't show this version, or couldn't be read |
 | `not_published` | The run passed, and the GitHub release is missing, a draft, or lacks a file |
 
-`watch.history` has each change with its time. `run` is the run as last seen. `live` is set when this version was first seen live or published, and stays: the next release changes what the address answers, not that this one was live. It counts only while the recipe tells what is live in the same way. If you correct that part, Crow checks again at the next look, by itself for the newest live release within a day, else with `crow release watch`. A release that waits for it (`crow release order`) is then free.
+`watch.history` has each change with its time. `run` is the run as last seen. `live` is set when this version was first seen live or published, and stays: the next release changes what the address answers, not that this one was live. It counts only while the recipe tells what is live in the same way. If you correct that part, Crow checks again, by itself within a day and after that with `crow release watch`. A release that a later one has replaced keeps its `live`, because an address only answers for what runs now. A release that waits for it (`crow release order`) is then free.
 
 Crow judges by the repo's **newest** recipe, draft or not, so a wrong name in it can be fixed while a release is under way. `watch.recipe_version` says which one it used.
 
@@ -121,7 +121,7 @@ There are three kinds of check:
 | `kind` | Fields |
 |---|---|
 | `github_job` | `workflow` (a file in `.github/workflows`), `job` (the name GitHub shows) |
-| `version_url` | `url` (`https`, no user name or password), `field` (the dotted path in a JSON answer; leave it out when the answer is plain text), `reports` (`version`, the default, or `commit`) |
+| `version_url` | `url` (`https`, no user name or password), `field` (the dotted path in a JSON answer; leave it out when the answer is plain text), `reports` (`version`, the default, or `commit`). For the tag `web-v1.0` a version is `web-v1.0`, `v1.0` or `1.0` |
 | `release_files` | `files`: names on the GitHub release. `{version}` is the version without its leading `v`, `{tag}` the tag |
 
 Anything else is refused with a reason, including a shell command and a field Crow doesn't know.

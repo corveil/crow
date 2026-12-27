@@ -120,7 +120,7 @@ enum ReleaseVersionURL {
         }
         if let found {
             let matches = switch reports {
-            case .version: bare(found) == bare(record.version)
+            case .version: names(of: record.version).contains(found)
             case .commit: isCommit(found, record.commit)
             }
             if matches { return .this }
@@ -145,20 +145,33 @@ enum ReleaseVersionURL {
         return (here as? NSNumber)?.stringValue
     }
 
-    private static func bare(_ version: String) -> String {
-        version.first == "v" && version.dropFirst().first?.isNumber == true ? String(version.dropFirst()) : version
+    /// How a server may name the version of a tag: `web-v1.0` as itself, `v1.0`
+    /// or `1.0`. Not `api-v1.0`, which is another one's.
+    static func names(of tag: String) -> Set<String> {
+        let number = number(in: tag)
+        return [tag, number, "v\(number)"]
     }
 
-    /// `v0.6.0` or `0.6.0` as a whole: not inside `10.6.0`, `0.6.01` or
-    /// `0.6.0-rc.1`.
+    /// The tag from its version number on: at a `v` and a digit that start a
+    /// word, else a digit that does, else its first digit.
+    private static func number(in tag: String) -> String {
+        for pattern in ["(?<![A-Za-z0-9.])v(?=[0-9])", "(?<![A-Za-z0-9.])(?=[0-9])", "(?=[0-9])"] {
+            if let found = tag.range(of: pattern, options: .regularExpression) { return String(tag[found.upperBound...]) }
+        }
+        return tag
+    }
+
+    /// `v0.6.0` or `0.6.0` as a whole: not inside `10.6.0`, `0.6.01`,
+    /// `0.6.0-rc.1` or `web-v0.6.0`.
     static func containsVersion(_ text: String, _ version: String) -> Bool {
-        let wanted = bare(version)
+        names(of: version).contains { containsWhole(text, $0) }
+    }
+
+    private static func containsWhole(_ text: String, _ wanted: String) -> Bool {
         var from = text.startIndex
         while let found = text.range(of: wanted, range: from..<text.endIndex) {
-            var before = text[..<found.lowerBound]
-            if before.last == "v", wanted.first?.isNumber == true { before = before.dropLast() }
             let after = text[found.upperBound...]
-            let startsClean = before.last.map { !isPart($0) && $0 != "." && $0 != "-" } ?? true
+            let startsClean = text[..<found.lowerBound].last.map { !isPart($0) && $0 != "." && $0 != "-" } ?? true
             let endsClean = switch after.first {
             case nil: true
             case ".": after.dropFirst().first.map { !isPart($0) } ?? true

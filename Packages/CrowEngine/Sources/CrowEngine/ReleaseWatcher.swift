@@ -185,21 +185,19 @@ public actor ReleaseWatcher {
 
     /// The repo's recipe changed, or an address in it was allowed: what
     /// couldn't be told before may be plain now, and what a wrong recipe
-    /// called live may not be. That last one only for the newest live release
-    /// and within a day: an address answers with what runs now, so it can say
-    /// nothing about an older one.
+    /// called live may not be, for a day. A release that a later one replaced
+    /// is left alone: an address answers with what runs now.
     func recipeChanged(_ repo: String) {
         changes[repo, default: 0] += 1
         let (records, recipes) = store.transaction { store in
             (store.records().records.filter { $0.repo == repo }, try? store.recipe(repo))
         }
-        let lastLive = records.compactMap(\.live?.at).max()
         for record in records {
             guard let id = try? ReleaseID(repo: record.repo, version: record.version) else { continue }
-            let doubtful = record.live.map { live in
-                live.at == lastLive && now().timeIntervalSince(live.at) < timing.day && !Self.stands(live, recipes)
+            let doubtful = record.live.map {
+                now().timeIntervalSince($0.at) < timing.day && !Self.stands($0, recipes)
             } ?? false
-            if record.watch?.state == .cantTell || doubtful {
+            if record.watch?.state == .cantTell || doubtful, !Self.isReplaced(record, among: records) {
                 try? resume(id)
                 due[id] = now()
             } else if due[id] != nil {
@@ -215,6 +213,21 @@ public actor ReleaseWatcher {
         guard let version = live.recipeVersion else { return true }
         guard let then = recipes?.version(version)?.recipe, let now = recipes?.current?.recipe else { return false }
         return now.tellsLive(as: then)
+    }
+
+    /// Whether a release of the repo that was tagged later may have changed
+    /// what runs. By its tag and not by its `live`, which can be in doubt at
+    /// the same time.
+    private static func isReplaced(_ record: ReleaseRecord, among records: [ReleaseRecord]) -> Bool {
+        guard let tagged = record.watch?.tag?.seenAt else { return false }
+        return records.contains { other in
+            guard other.repo == record.repo, other.id != record.id, let watch = other.watch, let tag = watch.tag,
+                  tag.commit == other.commit else { return false }
+            switch watch.state {
+            case .planned, .taggedElsewhere, .tagged, .failedBeforeDeploy: return false
+            default: return (tag.seenAt, other.createdAt) > (tagged, record.createdAt)
+            }
+        }
     }
 
     /// `crow release watch`: look now, and go on following it, also when it had
@@ -279,7 +292,11 @@ public actor ReleaseWatcher {
             let found = try store.transaction { store -> Start? in
                 guard var record = try store.record(id) else { return nil }
                 let recipes = try store.recipe(id.repo)
-                let liveStands = record.live.map { Self.stands($0, recipes) } ?? true
+                // What was live before a later release replaced it was live:
+                // nothing can be asked about it any more.
+                let liveStands = record.live.map {
+                    Self.stands($0, recipes) || Self.isReplaced(record, among: store.records().records)
+                } ?? true
                 if !liveStands { record.live = nil }
                 // A list that can't be read allows nothing.
                 let allowed = try? store.allowedURLs(id.repo)
@@ -307,10 +324,10 @@ public actor ReleaseWatcher {
         } catch {
             let problem = "GitHub couldn't be read: \(error.localizedDescription)"
             misses[id, default: 0] += 1
+            // First, so a record that can't be written doesn't stay due.
+            due[id] = timing.next(start.record, after: now())
             if misses[id, default: 0] >= timing.misses {
                 try? save(id, start) { Self.applyUnreachable(problem, to: &$0, now: now()) }
-            } else {
-                due[id] = timing.next(start.record, after: now())
             }
             return problem
         }

@@ -105,6 +105,21 @@ final class ReleaseWatchFixture: @unchecked Sendable {
         }
     }
 
+    /// Another release of the repo, tagged now at a commit of its own.
+    func laterRelease(_ version: String, state: ReleaseWatch.State) throws -> ReleaseID {
+        let later = try ReleaseID(repo: id.repo, version: version)
+        try store.transaction { store in
+            var record = ReleaseRecord(
+                id: later, commit: Self.other, createdAt: now, since: id.version, sinceCommit: Self.planned, changes: [])
+            record.watch = ReleaseWatch(at: now, state: state, detail: "")
+            record.watch?.tag = .init(commit: Self.other, seenAt: now)
+            record.watch?.ended = true
+            if state == .live { record.live = ReleaseLive(at: now, evidence: "", recipeVersion: 1) }
+            try store.save(record)
+        }
+        return later
+    }
+
     var record: ReleaseRecord { try! store.transaction { try $0.record(id)! } }
     var watch: ReleaseWatch { record.watch! }
     var states: [ReleaseWatch.State] { watch.history.map(\.state) }
@@ -710,6 +725,22 @@ struct ReleaseWatchVersionURLTests {
         #expect((ReleaseVersionURL.says(text, field: nil, reports: .version, record: Fixture.sample) == .this) == matches)
     }
 
+    /// A tag can have a prefix, which a server needn't know (crow#2015).
+    @Test(arguments: [
+        ("web-v1.0", "1.0", true), ("web-v1.0", "v1.0", true), ("web-v1.0", "web-v1.0", true),
+        ("web-v1.0", "api-v1.0", false), ("web-v1.0", "1.0.1", false), ("web-v1.0", "11.0", false),
+        ("web2-v1.0", "1.0", true), ("web2-v1.0", "2-v1.0", false), ("web-1.0", "1.0", true), ("rel1.0", "1.0", true),
+        ("v0.6.0-rc.1", "0.6.0-rc.1", true), ("v0.6.0-rc.1", "0.6.0", false), ("1.0", "v1.0", true),
+    ])
+    func aTagsPrefixIsNotPartOfItsVersion(tag: String, answer: String, matches: Bool) throws {
+        var record = Fixture.sample
+        record.version = tag
+        let field = ReleaseVersionURL.says("{\"v\":\"\(answer)\"}", field: "v", reports: .version, record: record)
+        #expect((field == .this) == matches)
+        let text = ReleaseVersionURL.says("running \(answer).", field: nil, reports: .version, record: record)
+        #expect((text == .this) == matches)
+    }
+
     @Test func aFieldOrACommitIsReadToo() {
         func says(_ text: String, _ field: String?, _ reports: ReleaseCheck.Reports) -> ReleaseVersionURL.Says {
             ReleaseVersionURL.says(text, field: field, reports: reports, record: Fixture.sample)
@@ -899,6 +930,96 @@ struct ReleaseWatchFollowTests {
         _ = try await watcher.watch(github.id)
         #expect(github.watch.state == .live)
         #expect(github.record.live == live)
+    }
+
+    /// v0.6.0 went live and is still followed for its failed check. An hour
+    /// later v0.7.0 is live, so the address can't answer for v0.6.0 any more.
+    @Test func aReplacedReleaseStaysLiveWhenTheRecipeChanges() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe)
+        github.tag = Fixture.planned
+        var run = github.deployRun(passed, conclusion: "failure")
+        run.jobs.append(.init(name: "Integration", conclusion: "failure"))
+        github.runs = [run]
+        github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        let live = github.record.live
+        #expect(github.watch.state == .liveWithFailedCheck && live != nil)
+
+        github.wait(minutes: 60)
+        let next = try github.laterRelease("v0.7.0", state: .live)
+        github.version = .success(#"{"build":{"version":"0.7.0"}}"#)
+        try github.setRecipe(Fixture.deployRecipe.replacingOccurrences(of: "\"live\": [", with:
+            "\"live\": [{\"kind\": \"github_job\", \"workflow\": \"deploy.yml\", \"job\": \"Build\"},"))
+        await watcher.recipeChanged("acme/api")
+        await watcher.look(github.id)
+        #expect(github.watch.state == .liveWithFailedCheck)
+        #expect(github.record.live == live)
+        // Also while v0.7.0's own `live` is in doubt, and when someone asks.
+        try github.store.transaction { store in
+            var record = try store.record(next)!
+            record.live = nil
+            try store.save(record)
+        }
+        _ = try await watcher.watch(github.id)
+        #expect(github.record.live == live)
+    }
+
+    /// Only the newest can be told from an address, so the rest aren't polled.
+    @Test func aRecipeChangeDoesntReviveAReplacedRelease() async throws {
+        let github = Fixture()
+        let noLive = #"{"tag_starts":[{"workflow":"deploy.yml","does":"Deploys"}],"lane":"acme-prod","#
+            + #""deploy":{"kind":"github_job","workflow":"deploy.yml","job":"Deploy to production"}}"#
+        try github.plan(noLive)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(passed)]
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        #expect(github.watch.reason == .noLiveCheck && github.watch.ended)
+
+        github.wait(minutes: 60)
+        // One that never reached the deploy replaced nothing.
+        let next = try github.laterRelease("v0.7.0", state: .failedBeforeDeploy)
+        try github.setRecipe(Fixture.deployRecipe)
+        await watcher.recipeChanged("acme/api")
+        #expect(!github.watch.ended)
+        await watcher.look(github.id)
+        #expect(github.watch.reason == .notSeenLive)
+
+        try github.store.transaction { store in
+            var record = try store.record(github.id)!
+            record.watch?.ended = true
+            try store.save(record)
+            var later = try store.record(next)!
+            later.watch?.move(to: .live, detail: "", at: github.now)
+            try store.save(later)
+        }
+        let restarted = github.watcher()
+        await restarted.recipeChanged("acme/api")
+        #expect(github.watch.ended)
+        #expect(await restarted.nextLook == nil)
+    }
+
+    /// GitHub is unreachable and the record can't be written: it isn't due
+    /// again at once.
+    @Test func aRecordThatCantBeWrittenIsntLookedAtInALoop() async throws {
+        let github = Fixture()
+        try github.plan(Fixture.deployRecipe)
+        github.tag = Fixture.planned
+        github.runs = [github.deployRun(going, done: false)]
+        let watcher = github.watcher()
+        await watcher.look(github.id)
+        github.offline = true
+        let folder = github.store.recordURL(github.id).deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        for _ in 0..<4 {
+            github.wait(minutes: 1)
+            await watcher.tick()
+            #expect(try #require(await watcher.nextLook) > github.now)
+        }
+        #expect(github.watch.state == .running)
     }
 
     @Test func aLookThatSawNothingNewWritesNothing() async throws {
