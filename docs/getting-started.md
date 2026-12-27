@@ -137,17 +137,16 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
         ├── crow-triage/              # /crow-triage skill + page.html + triage.sh
         ├── crow-ci-queue/            # /crow-ci-queue skill + queue.sh
         ├── crow-backlog-brief/       # /crow-backlog-brief skill + page.html + brief.sh
-        ├── crow-release-review/      # /crow-release-review skill + page.html + release.sh
+        ├── crow-release/             # /crow-release skill + release.sh + tests.sh + page.html + briefs + references/ + profiles/
         ├── crow-control-room/        # /crow-control-room skill + page.html + control-room.sh
         ├── crow-diagnose/            # /crow-diagnose skill (full, or --quick for a plain ticket) + diagnose.sh
-        ├── crow-release-test/        # /crow-release-test skill + release-test.sh + page.html + briefs + profiles/
         ├── crow-decision-pages/      # not a skill: the decision-page steps the page skills share + record.sh
         ├── crow-catch-up/            # /crow-catch-up skill: is an idle session, or an old PR, still worth it?
         ├── my-follow-ups/            # /my-follow-ups skill (Corveil follow-ups)
         └── crow-cli/                 # crow-cli skill: the per-verb CLI reference, read on demand
 ```
 
-`.claude/commands/` holds `/crow-image`, and a one-line command for each skill name that moved (`/crow-batch-workspace`, `/crow-create-ticket`, `/crow-modernize`, `/crow-record-decisions`): it says where the skill went and runs that one.
+`.claude/commands/` holds `/crow-image`, and a one-line command for each skill name that moved (`/crow-batch-workspace`, `/crow-create-ticket`, `/crow-modernize`, `/crow-record-decisions`, `/crow-release-review`, `/crow-release-test`): it says where the skill went and runs that one.
 
 ## 6. Install (Optional)
 

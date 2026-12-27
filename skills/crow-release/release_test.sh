@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+# Unit tests for release.sh (crow#2020): the facts from Crow's record, what is
+# new since the plan, the write-ups and their ids, the page build, what the page
+# sends back and how it reaches the record, taking over an old dossier, and a
+# shared job's state. Nothing touches Crow, GitHub or claude.ai: fake_crow.sh
+# stands in for crow.
+
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+R_SH="$SCRIPT_DIR/release.sh"
+export CROW_BIN="$SCRIPT_DIR/fake_crow.sh"
+
+pass=0; fail=0
+check() { # check <description> <expected> <actual>
+  if [[ "$2" == "$3" ]]; then pass=$((pass+1)); echo "  ok: $1"
+  else fail=$((fail+1)); echo "  FAIL: $1"; echo "    expected: [$2]"; echo "    actual:   [$3]"; fi
+}
+contains() { # contains <description> <haystack> <needle>
+  if [[ "$2" == *"$3"* ]]; then pass=$((pass+1)); echo "  ok: $1"
+  else fail=$((fail+1)); echo "  FAIL: $1"; echo "    [$2] does not contain [$3]"; fi
+}
+lacks() { # lacks <description> <haystack> <needle>
+  if [[ "$2" != *"$3"* ]]; then pass=$((pass+1)); echo "  ok: $1"
+  else fail=$((fail+1)); echo "  FAIL: $1"; echo "    [$2] should not contain [$3]"; fi
+}
+
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/crow-2020-release.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
+export FAKE_CROW_DB="$TMP/crow.json"
+r() { bash "$R_SH" "$@"; }
+calls() { grep -c "^release|$1|" "$FAKE_CROW_DB.log" 2>/dev/null || true; }
+
+HEAD=1111111111111111111111111111111111111111
+BASE=0000000000000000000000000000000000000000
+DIRECT=abcdef0123456789abcdef0123456789abcdef01
+fresh_db() {
+  rm -f "$FAKE_CROW_DB.log"
+  jq -n --arg head "$HEAD" --arg base "$BASE" --arg direct "$DIRECT" '
+    [ {id: "#51", pr: 51, title: "Retry-After on 429s", url: "https://github.com/acme/api/pull/51", commits: ["aaa"]},
+      {id: "#52", pr: 52, title: "Drop the old column", url: "https://github.com/acme/api/pull/52", commits: ["bbb"]},
+      {id: $direct[0:12], pr: null, title: "Bump the version", url: null, commits: [$direct]} ] as $changes
+    | {approved: {},
+       release: {id: "acme/api@v2.4.0", repo: "acme/api", version: "v2.4.0", commit: $head, since: "v2.3.0", since_commit: $base, changes: $changes,
+                 holds: [], questions: [], after: [], reads: [{check: "Read the log", approval: null}], tests: [], stopped: null, live: null, session: "s", page: null,
+                 notes: [{kind: "check", name: "CI", result: "passed", commit: $base}, {kind: "baseline", name: "Errors", result: "missing"}, {kind: "risk", name: "#52", note: "Drops a column"}],
+                 recipe: {version: 1, status: "draft"}, watch: {state: "planned", detail: "Not tagged yet", red_jobs: []},
+                 card: {headline: "Not ready to tag", approvals: {offers: [{kind: "recipe", title: "Approve the recipe", locks: []}], given: [], stopped: null}}},
+       changes: {repo: "acme/api", commit: $head, since: "v2.3.0", since_commit: $base, changes: $changes, warnings: []},
+       list: []}' > "$FAKE_CROW_DB"
+}
+db() { jq "$@" "$FAKE_CROW_DB" > "$FAKE_CROW_DB.t" && mv "$FAKE_CROW_DB.t" "$FAKE_CROW_DB"; }
+item() { # item <pr or sha> <title> [jq filter]
+  jq -n --arg k "$1" --arg t "$2" '{title: $t, audience: "API users", category: "api", before: "B", after: "A", fixes: "F", pros: ["p"], cons: ["None found"], risk_level: "low", risk: "None"}
+    + (if ($k | test("^[0-9]+$") and ($k | length) < 12) then {pr: ($k | tonumber), url: "https://github.com/acme/api/pull/\($k)"} else {sha: $k} end) | '"${3:-.}"
+}
+
+echo "== facts =="
+fresh_db
+D="$TMP/release/api-v2.4.0"
+out=$(r facts --dir "$D" --release acme/api@v2.4.0); rc=$?
+check "facts exits 0" "0" "$rc"
+check "names the release and its state" "acme/api@v2.4.0 planned true" "$(jq -r '"\(.release) \(.state) \(.planned)"' <<<"$out")"
+check "the card's approvals say that the trial is on" "on" "$(jq -r '.approvals' <<<"$out")"
+check "every change waits for a write-up" '["pr-51","pr-52","c-abcdef012345"]' "$(jq -c '[.to_study[].id]' <<<"$out")"
+check "a check noted at another commit is stale" "true" "$(jq -r '.checks[0].stale' <<<"$out")"
+check "says what the card offers" "recipe" "$(jq -r '.offers[0].kind' <<<"$out")"
+check "release.json follows the record" "acme/api v2.4.0 v2.3.0 null" "$(jq -r '"\(.repo) \(.tag) \(.prev_tag) \(.deploy_at)"' "$D/release.json")"
+db '.release.card.approvals = null | .release.live = {at: "2026-12-28T09:00:00Z"} | .release.watch.state = "live"'
+jq '.product = "Acme"' "$D/release.json" > "$D/r" && mv "$D/r" "$D/release.json"
+out=$(r facts --dir "$D")
+check "a later run needs only the folder" "acme/api@v2.4.0" "$(jq -r '.release' <<<"$out")"
+check "no approvals on the card: the trial is off" "off" "$(jq -r '.approvals' <<<"$out")"
+check "deploy_at is when Crow saw it live, and the rest is kept" "2026-12-28T09:00:00Z Acme" "$(jq -r '"\(.deploy_at) \(.product)"' "$D/release.json")"
+out=$(FAKE_CROW_DOWN=1 r facts --dir "$D"); rc=$?
+check "no daemon exits 2" "2" "$rc"
+contains "and says why" "$(jq -r '.message' <<<"$out")" "connection failed"
+N="$TMP/release/api-v2.2.0"
+out=$(r facts --dir "$N" --repo acme/api --version v2.2.0 --since v2.1.0)
+check "a release Crow has no record of has no card" "no_card false 3" "$(jq -r '"\(.approvals) \(.planned) \(.changes)"' <<<"$out")"
+contains "its contents come from crow release changes" "$(cat "$FAKE_CROW_DB.log")" "release|changes|--repo|acme/api|--commit|v2.2.0|--since|v2.1.0|"
+n=$(calls changes); r facts --dir "$N" >/dev/null
+check "and are not asked again" "$n" "$(calls changes)"
+
+echo "== current =="
+db '.list = [{id: "acme/api@v2.4.0", repo: "acme/api", version: "v2.4.0", state: null, blockers: [], change_count: 3, live_at: null},
+             {id: "acme/api@v2.3.9", repo: "acme/api", version: "v2.3.9", state: "running", blockers: [], change_count: 1, live_at: null},
+             {id: "acme/api@v2.3.0", repo: "acme/api", version: "v2.3.0", state: "live", blockers: [], change_count: 9, live_at: "2026-12-01T00:00:00Z"}]'
+out=$(r current --repo acme/api)
+check "sorts planned, under way and done" "v2.4.0 v2.3.9 v2.3.0" "$(jq -r '"\(.planned[0].version) \(.under_way[0].version) \(.last_done.version)"' <<<"$out")"
+check "names each run folder" "api-v2.4.0" "$(jq -r '.planned[0].folder' <<<"$out")"
+check "guesses the next version" "v2.4.1" "$(jq -r '.next_version_guess' <<<"$out")"
+
+db '.list = [] | .changes.since = "v2.3.0"'
+check "with no release in Crow, guesses from the last tag" "v2.3.1" "$(r current --repo acme/api | jq -r '.next_version_guess')"
+db '.changes.since = "abcdef0123"'
+check "a start that is no version gives no guess" "null" "$(r current --repo acme/api | jq -r '.next_version_guess')"
+
+echo "== news =="
+fresh_db; r facts --dir "$D" --release acme/api@v2.4.0 >/dev/null
+out=$(r news --dir "$D")
+check "nothing merged since the plan" "0 false" "$(jq -r '"\(.count) \(.can_move)"' <<<"$out")"
+db '.changes.commit = "2222" | .changes.changes += [{id: "#53", pr: 53, title: "New", url: "u"}]'
+out=$(r news --dir "$D")
+check "something merged, and nothing is approved: the plan can move" '["#53"] true' "$(jq -r '"\([.new[].change]) \(.can_move)"' <<<"$out")"
+db '.release.card.approvals.given = [{kind: "recipe", state: "In force"}]'
+check "the recipe's approval survives a move" "true" "$(r news --dir "$D" | jq -r '.can_move')"
+db '.release.card.approvals.given += [{kind: "reads", state: "In force"}]'
+out=$(r news --dir "$D")
+check "any other approval would end" "false" "$(jq -r '.can_move' <<<"$out")"
+contains "and it says so" "$(jq -r '.why' <<<"$out")" "ask before you move it"
+db '.release.card.approvals.given = [] | .release.watch.state = "running"'
+contains "a tag that is out can't move" "$(r news --dir "$D" | jq -r '.why')" "belongs to the next release"
+check "news changes nothing" "0" "$(calls hold)$(calls note | sed 's/^0$//')"
+
+echo "== check and add =="
+fresh_db; r facts --dir "$D" --release acme/api@v2.4.0 >/dev/null
+jq -s '.' <(item 51 "Retry-After on 429s") <(item 52 "Drop the old column" '.risk_level = "high" | .blocker = "Old workers read it" | .no_test = "Nothing to see"') > "$TMP/s1.json"
+item "$DIRECT" "Version bump" | jq -s '{items: .}' > "$TMP/s2.json"
+check "good study files pass" '{"status":"ok","items":3}' "$(r check --study "$TMP/s1.json" --study "$TMP/s2.json")"
+jq '.[0].risk_level = "huge" | del(.[1].before)' "$TMP/s1.json" > "$TMP/bad.json"
+out=$(r check --study "$TMP/bad.json"); rc=$?
+check "a bad study file exits 1" "1" "$rc"
+contains "and names each problem" "$(jq -r '.errors | join(" | ")' <<<"$out")" "before is required"
+out=$(r add --dir "$D" --study "$TMP/bad.json"); rc=$?
+check "add refuses it and writes nothing" "1 no" "$rc $([[ -f "$D/items.json" ]] && echo yes || echo no)"
+out=$(r add --dir "$D" --study "$TMP/s1.json" --study "$TMP/s2.json")
+check "add fills the ids" '["pr-51","pr-52","c-abcdef012345"]' "$(jq -c '.added' <<<"$out")"
+check "nothing is left to study" "0" "$(r facts --dir "$D" | jq '.to_study | length')"
+item 51 "Retry-After on every 429" | jq -s '.' > "$TMP/s3.json"
+out=$(r add --dir "$D" --study "$TMP/s3.json")
+check "a change studied again keeps its id and place" '[] ["pr-51"] Retry-After on every 429' "$(jq -r '"\(.added) \(.changed)"' <<<"$out") $(jq -r '.items[0].title' "$D/items.json")"
+item 54 "Later" | jq -s '.' > "$TMP/s4.json"
+r add --dir "$D" --study "$TMP/s4.json" --now 2026-12-27T00:00:00Z >/dev/null
+check "a change added later carries the day" "2026-12-27" "$(jq -r '.items[3].added' "$D/items.json")"
+check "one that is not in the record is reported" '["pr-54"]' "$(r facts --dir "$D" | jq -c '.gone')"
+jq 'del(.items[3])' "$D/items.json" > "$D/i" && mv "$D/i" "$D/items.json"
+item 51 "The infra change it needs" '.url = "https://github.com/acme/infra/pull/51"' | jq -s '.' > "$TMP/s5.json"
+r add --dir "$D" --study "$TMP/s5.json" >/dev/null
+check "a pull request of another repo never takes this repo's number" "infra-51 0" "$(jq -r '.items[3].id' "$D/items.json") $(r facts --dir "$D" | jq '.gone | length')"
+
+echo "== build =="
+jq '. + {verdict: {level: "medium", headline: "Ship </script> it", paragraphs: ["Because."]}, blockers: [{title: "T", why: "W"}], rollback: [{text: "Tag the old commit", cmd: "x"}]}' "$D/items.json" > "$D/i" && mv "$D/i" "$D/items.json"
+out=$(r build --dir "$D" --now 2026-12-27T08:00:00Z); rc=$?
+check "build exits 0" "0" "$rc"
+check "counts" "4 0" "$(jq -r '"\(.items) \(.cases)"' <<<"$out")"
+lacks "fills both placeholders" "$(cat "$D/page.html")" "__RELEASE_"
+contains "the title names the version" "$(grep -m1 '<title>' "$D/page.html")" "<title>Acme v2.4.0 release</title>"
+lacks "no text can close the data block" "$(sed -n '/id="data"/,/<\/script>/p' "$D/page.html" | sed '$d')" "</script>"
+check "the page knows whether the card takes approvals" "true" "$(sed -n '/id="data"/,/<\/script>/p' "$D/page.html" | sed '1d;$d' | jq '.meta.approvals')"
+E="$D/published/items.json"
+check "the envelope keeps the contract" "decision-page/1 crow-release api-v2.4.0 null" "$(jq -r '"\(.contract) \(.surface) \(.run_id) \(.page_url)"' "$E")"
+check "every item has every field" '["choices","evidence","group","id","recommend","risk","summary","title","url"]' "$(jq -c '[.items[] | keys] | unique | .[0]' "$E")"
+check "a blocker recommends Hold" "hold" "$(jq -r '.items[] | select(.id == "pr-52") | .recommend.choice' "$E")"
+echo 'https://claude.ai/code/artifact/0000' > "$D/artifact-url"
+r build --dir "$D" >/dev/null
+check "the URL comes from artifact-url" "https://claude.ai/code/artifact/0000" "$(jq -r '.page_url' "$E")"
+if command -v node >/dev/null 2>&1; then
+  check "the data round-trips and the page's script parses (node)" "Ship </script> it | v2.4.0 | 1" "$(node -e '
+    const html = require("fs").readFileSync(process.argv[1], "utf8");
+    const m = html.match(/<script type="application\/json" id="data">\n([\s\S]*?)\n<\/script>/);
+    const d = JSON.parse(m[1]);
+    const code = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(x => x[1]);
+    code.forEach(c => new Function(c));
+    console.log([d.page.verdict.headline, d.meta.version, code.length].join(" | "));' "$D/page.html" 2>&1)"
+fi
+mkdir -p "$D/prs" "$D/cases"
+printf '51\n52\n' > "$D/prs/list.txt"
+case_for() { jq -n --argjson prs "$1" '[{id: "c1", area: "API", title: "T", prs: $prs, what_changed: "w", steps: ["s"], expected: ["e"], checks: [{expect: 0, how: "api", needs: "auth-read"}]}]'; }
+case_for '[]' > "$D/cases/a.json"
+out=$(r build --dir "$D"); rc=$?
+check "once there are cases, a PR with none fails the build" "1 [51]" "$rc $(jq -c '.untested' <<<"$out")"
+case_for '[51]' > "$D/cases/a.json"
+out=$(r build --dir "$D"); rc=$?
+check "a no_test reason stands in for a case" "0 1" "$rc $(jq -r '.cases' <<<"$out")"
+db '.release.changes += [{id: "#60", pr: 60, title: "Unstudied", url: "u"}]'; r facts --dir "$D" >/dev/null
+out=$(r build --dir "$D"); rc=$?
+check "a change with no write-up fails the build" '1 ["#60"]' "$rc $(jq -c '.unwritten' <<<"$out")"
+T="$TMP/old-pass"; mkdir -p "$T/cases" "$T/prs"; cp "$D/cases/a.json" "$T/cases/"; echo 51 > "$T/prs/list.txt"
+echo '{"repo": "acme/api", "tag": "v2.2.0", "prev_tag": "v2.1.0", "product": "Acme"}' > "$T/release.json"
+out=$(r build --dir "$T"); rc=$?
+check "a test pass from before builds too: tests, no write-ups" "0 0 1 Acme v2.2.0 release" "$rc $(jq -r '"\(.items) \(.cases) \(.title)"' <<<"$out")"
+out=$(r report --dir "$D" --out "$D/report.md"); contains "the report is Markdown" "$(cat "$D/report.md")" "## Verdict: medium risk"
+
+echo "== read-back =="
+fresh_db; r facts --dir "$D" --release acme/api@v2.4.0 >/dev/null
+B="$D/dbdump"; mkdir -p "$B/decisions" "$B/seen"
+dec() { jq -n --arg s "$2" --arg n "$3" --arg at "$4" '{status: (if $s == "" then null else $s end), note: $n, by: "user_1", at: $at}' > "$B/decisions/$1.json"; }
+# shellcheck disable=SC2016
+dec pr-52 hold 'Wait for the workers $(touch /tmp/never) `x`' 2026-12-27T09:00:00Z
+dec pr-51 question "" 2026-12-27T09:01:00Z
+out=$(r read-back --dir "$D")
+check "without --apply it only says what it would do" "2 false 0" "$(jq -r '"\(.record | length) \(.applied)"' <<<"$out") $(calls hold)"
+out=$(r read-back --dir "$D" --apply); rc=$?
+check "a Hold reaches the record, on its change" "0 #52" "$rc $(jq -r '.release.holds[0].change' "$FAKE_CROW_DB")"
+# shellcheck disable=SC2016
+check "with the operator's words, exactly" 'On the page: Wait for the workers $(touch /tmp/never) `x`' "$(jq -r '.release.holds[0].reason' "$FAKE_CROW_DB")"
+check "a Question reaches it too, also with no words" "#51 On the page: marked Question, with no words" "$(jq -r '.release.questions[0] | "\(.change) \(.question)"' "$FAKE_CROW_DB")"
+check "both wait on Claude" '["pr-51","pr-52"]' "$(jq -c '[.to_act[].id]' <<<"$out")"
+check "record.json has them" "1" "$(jq '.holds | length' "$D/record.json")"
+r read-back --dir "$D" --apply >/dev/null
+check "reading again adds nothing" "1 1" "$(calls hold) $(calls ask)"
+dec pr-52 hold "Wait for the old workers" 2026-12-27T09:30:00Z
+r read-back --dir "$D" --apply >/dev/null
+check "new words replace the hold, never leaving a gap" '["hold","clear"] h2' "$(grep -v '|show|' "$FAKE_CROW_DB.log" | tail -2 | cut -d'|' -f2 | jq -Rsc 'split("\n")[:2]') $(jq -r '[.release.holds[] | select(.cleared == null)][0].id' "$FAKE_CROW_DB")"
+rm "$B/decisions/pr-51.json"
+r read-back --dir "$D" --apply >/dev/null
+check "a decision that is missing from the dump ends nothing" "null" "$(jq -c '.release.questions[0].cleared' "$FAKE_CROW_DB")"
+dec pr-51 ship "" 2026-12-27T09:40:00Z
+r read-back --dir "$D" --apply >/dev/null
+check "OK to ship ends the question" "The page now says OK to ship." "$(jq -r '.release.questions[0].cleared.note' "$FAKE_CROW_DB")"
+db '.release.holds[1].cleared = {at: "2026-12-27T10:00:00Z", note: "Ended on the card"}'
+out=$(r read-back --dir "$D" --apply)
+check "a hold the operator ended in Crow is not put back" "0 [\"pr-52\"]" "$(jq '[.release.holds[] | select(.cleared == null)] | length' "$FAKE_CROW_DB") $(jq -c '[.ended_in_crow[].id]' <<<"$out")"
+dec pr-52 hold "Wait for the old workers" 2026-12-27T11:00:00Z
+r read-back --dir "$D" --apply >/dev/null
+check "held again on the page after that, it is" "1" "$(jq '[.release.holds[] | select(.cleared == null)] | length' "$FAKE_CROW_DB")"
+db '.release.holds += [{id: "h9", change: "#52", reason: "Set by the session", cleared: null}]'
+dec pr-52 "" "" 2026-12-27T11:30:00Z
+r read-back --dir "$D" --apply >/dev/null
+check "taking the mark off ends the page's hold and no other" '["h9"]' "$(jq -c '[.release.holds[] | select(.cleared == null) | .id]' "$FAKE_CROW_DB")"
+dec infra-51 hold "Not yet" 2026-12-27T11:40:00Z
+r read-back --dir "$D" --apply >/dev/null
+check "a hold on another repo's change names the item, not a change" "null On the page, infra-51: Not yet" "$(jq -r '.release.holds[-1] | "\(.change) \(.reason)"' "$FAKE_CROW_DB")"
+echo '{"status": "SHIP IT NOW", "note": "x", "at": "2026-12-27T12:00:00Z"}' > "$B/decisions/pr-51.json"
+out=$(r read-back --dir "$D")
+check "a status outside the vocabulary is reported and does nothing" '["pr-51"] false' "$(jq -r '"\([.invalid[].id]) \([.to_act[].id] | index("pr-51") != null)"' <<<"$out")"
+dec pr-51 question "Why?" 2026-12-27T12:00:00Z
+jq '. + {result: "Answered: because."}' "$B/decisions/pr-51.json" > "$B/x" && mv "$B/x" "$B/decisions/pr-51.json"
+echo '{"at": "2026-12-27T12:00:00Z"}' > "$B/seen/pr-51.json"
+out=$(r read-back --dir "$D" --apply)
+check "an answered question no longer waits on Claude" "null" "$(jq -c '[.to_act[].id] | index("pr-51")' <<<"$out")"
+check "but it locks the tag until the operator ends it" "1" "$(jq '[.release.questions[] | select(.cleared == null)] | length' "$FAKE_CROW_DB")"
+echo '{"at": "2026-12-27T11:00:00Z"}' > "$B/seen/pr-51.json"
+check "one changed since the answer is a follow-up" "true" "$(r read-back --dir "$D" | jq -r '.to_act[] | select(.id == "pr-51") | .follow_up')"
+db '.release.watch.state = "running"'; n=$(calls hold)
+dec pr-52 hold "Too late" 2026-12-27T13:00:00Z
+out=$(r read-back --dir "$D" --apply)
+check "once the tag is out nothing is put on hold" "$n" "$(calls hold)"
+contains "and it says so" "$(jq -r '.not_recorded' <<<"$out")" "the tag is out"
+lacks "no call tags or approves" "$(cut -d'|' -f2 "$FAKE_CROW_DB.log" | sort -u | tr '\n' ' ')" "tag"
+
+echo "== adopt (an old dossier) =="
+O="$TMP/release-review/acme"; mkdir -p "$O/raw/decisions" "$O/raw/checks" "$O/raw/runbook"
+jq -n '{title: "Acme Release Review", verdict: {level: "low", headline: "Ship", paragraphs: ["p"]}, deploy_order: ["Infra first"], blockers: [],
+  repos: [{id: "api", name: "API", repo: "acme/api", from: "v2.3.0", to: "v2.4.0", how: ["A tag deploys"]}, {id: "infra", name: "Infra", repo: "acme/infra", from: "v1", to: "v2"}],
+  runbook: [{id: "rb-01", phase: "Before", action: "Dry run"}, {id: "rb-02", phase: "Before", action: "Warn staff"}],
+  items: [ {id: "api-51", repo: "api", pr: 51, url: "https://github.com/acme/api/pull/51", test_steps: [{id: "api-51-1", step: "Header", how: "curl", expect: "set", needs: "agent"}, {id: "api-51-2", step: "Mail", how: "look", expect: "one mail", needs: "human"}]},
+           {id: "api-52", repo: "api", pr: 52, url: "https://github.com/acme/api/pull/52", test_steps: []},
+           {id: "api-c", repo: "api", sha: "abcdef0", test_steps: []},
+           {id: "api-40", repo: "api", pr: 40, shipped_in: "v2.3.0", test_steps: [{id: "api-40-1", step: "S", how: "h", expect: "e", needs: "agent+aws"}]},
+           {id: "infra-9", repo: "infra", pr: 9, test_steps: []} ] | map(. + {title: "T", audience: "a", category: "api", before: "b", after: "a", fixes: "f", pros: ["p"], cons: ["c"], risk_level: "low", risk: "r"})}' > "$O/items.json"
+echo '{"status": "hold", "note": "Not yet", "at": "t"}' > "$O/raw/decisions/api-52.json"
+echo '{"status": "pass", "note": "Seen", "by": "agent"}' > "$O/raw/checks/api-51-1.json"
+echo '{"done": true}' > "$O/raw/runbook/rb-01.json"
+out=$(r adopt --from "$O" --dir "$TMP/release/none"); rc=$?
+check "a dossier of several repos needs --repo-id" "1" "$rc"
+A="$TMP/release/adopted"; mkdir -p "$A"; fresh_db; r facts --dir "$A" --release acme/api@v2.4.0 >/dev/null
+out=$(r adopt --from "$O" --dir "$A" --repo-id api --now 2026-12-27T00:00:00Z); rc=$?
+check "takes this repo's unshipped changes, with their old ids" '0 ["api-51","api-52","api-c"]' "$rc $(jq -c '[.items[].id]' "$A/items.json")"
+check "they count as studied" "0 0" "$(r facts --dir "$A" | jq -r '"\(.to_study | length) \(.gone | length)"')"
+check "the taken-over write-ups pass the check" "ok" "$(r check --dir "$A" | jq -r '.status')"
+check "test steps become a case that passes check-cases" "ok 1" "$(bash "$SCRIPT_DIR/tests.sh" check-cases --dir "$A" | jq -r '"\(.status) \(.cases)"')"
+check "what had run comes along as a source" "open [0]" "$(jq -r '.results["t-api-51"] | "\(.verdict) \(.covered)"' "$A/auto/review.json")"
+check "decisions are listed to bring over" "#52 hold Not yet false" "$(jq -r '.decisions[0] | "\(.change) \(.decision) \(.note) \(.done)"' <<<"$out")"
+check "so are the steps nobody ticked" '["Warn staff"]' "$(jq -c '[.steps_left[].action]' <<<"$out")"
+out=$(r adopt --from "$O" --dir "$A" --repo-id api); rc=$?
+check "it never overwrites a page that exists" "2" "$rc"
+out=$(r adopt --from "$O" --dir "$TMP/release/shipped" --repo-id api --shipped v2.3.0)
+check "changes that shipped unverified go to their own release" '["api-40"] 1' "$(jq -c '[.items[].id]' "$TMP/release/shipped/items.json") $(jq -r '.cases' <<<"$out")"
+
+echo "== state (a shared job) =="
+S="$TMP/job/release/api"; mkdir -p "$TMP/job"
+jq '.identities = {admin: {email: "a@example.com"}}' "$D/release.json" > "$D/x" && mv "$D/x" "$D/release.json"
+out=$(CROW_JOB_STATE_DIR="$TMP/job" r state pull --root "$TMP/other" --state-dir "$S"); rc=$?
+check "nothing saved yet is fine" "0 null" "$rc $(jq -r '.dir' <<<"$out")"
+out=$(CROW_JOB_STATE_DIR="$TMP/job" r state push --dir "$D" --state-dir "$S"); rc=$?
+check "push saves the run" '0 ["slug","items.json","release.json","cases.json","artifact-url"]' "$rc $(jq -c '.files' <<<"$out")"
+lacks "never who is signed in" "$(cat "$S/release.json")" "example.com"
+out=$(CROW_JOB_STATE_DIR="$TMP/job" r state pull --root "$TMP/other" --state-dir "$S")
+check "pull puts it back in the same folder" "$TMP/other/api-v2.4.0" "$(jq -r '.dir' <<<"$out")"
+check "with its cases and its URL" "same same" "$(cmp -s <(jq -S . "$D/cases/a.json") <(jq -S . "$TMP/other/api-v2.4.0/cases/a.json") && echo same) $(cmp -s "$D/artifact-url" "$TMP/other/api-v2.4.0/artifact-url" && echo same)"
+out=$(CROW_JOB_STATE_DIR="$TMP/job" r state push --dir "$D" --state-dir "$TMP/job"); rc=$?
+check "push refuses the job state itself" "2" "$rc"
+out=$(CROW_JOB_STATE_DIR="$TMP/gone" r state push --dir "$D" --state-dir "$TMP/gone/release/api"); rc=$?
+check "a run that has ended says so" "1" "$rc"
+echo '../../evil' > "$S/slug"
+out=$(CROW_JOB_STATE_DIR="$TMP/job" r state pull --root "$TMP/other" --state-dir "$S"); rc=$?
+check "a saved folder name can't leave the root" "1" "$rc"
+
+echo
+echo "$pass passed, $fail failed"
+[[ $fail -eq 0 ]]

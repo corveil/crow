@@ -516,7 +516,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 
 ## Check it works
 
-The checks a release review runs, in the [`/crow-release-review` test-step format](ticket-standard.md#acceptance-and-verification). Agent checks only read; the human checks turn the feature on and use it.
+The checks to run after a release, in the [ticket standard's format](ticket-standard.md#acceptance-and-verification). Agent checks only read; the human checks turn the feature on and use it.
 
 - **The runtime is off by default**
   - needs: `agent`

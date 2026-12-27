@@ -175,6 +175,16 @@ def shown(pr, key):
     return [{k: v for k, v in x.items() if k != "after"} for x in pr.get(key, []) if happened(x.get("after"), pr)]
 
 
+def landed(pr):
+    """The commit on the base that a merged PR became, by the (#N) in its subject."""
+    return git("--git-dir", remote, "log", "-1", "--format=%H", "--fixed-strings", f"--grep=(#{pr['number']})", f"refs/heads/{pr.get('baseRefName', 'main')}") if pr.get("state") == "MERGED" else ""
+
+
+def pr_range(pr):
+    c = landed(pr)
+    return [f"{c}^", c] if c else [f"refs/heads/{pr.get('baseRefName', 'main')}...refs/heads/{pr['headRefName']}"]
+
+
 def pr_view(pr):
     settle(pr)
     head = pr_head(pr)
@@ -199,7 +209,7 @@ def pr_view(pr):
         decision = last[-1] if last else "REVIEW_REQUIRED"
     red = any(c["conclusion"] in ("FAILURE",) for c in checks)
     blocked = mergeable == "CONFLICTING" or decision != "APPROVED" or red
-    files = [l.split("\t") for l in git("--git-dir", remote, "diff", "--numstat", f"refs/heads/{base}...refs/heads/{pr['headRefName']}").splitlines()]
+    files = [l.split("\t") for l in git("--git-dir", remote, "diff", "--numstat", *pr_range(pr)).splitlines()]
     commits = [dict(zip(("oid", "messageHeadline", "committedDate"), l.split("\x1f")))
                for l in git("--git-dir", remote, "log", "--reverse", "--format=%H\x1f%s\x1f%cI", f"refs/heads/{base}..refs/heads/{pr['headRefName']}").splitlines()]
     return {"number": pr["number"], "id": f"PR_{pr['number']}", "title": pr["title"], "body": pr["body"], "state": pr.get("state", "OPEN"), "isDraft": pr.get("isDraft", False),
@@ -212,7 +222,7 @@ def pr_view(pr):
             "statusCheckRollup": checks, "files": [{"path": f[2], "additions": int(f[0] or 0), "deletions": int(f[1] or 0)} for f in files if len(f) == 3 and f[0] != "-"],
             "additions": sum(int(f[0]) for f in files if f[0].isdigit()), "deletions": sum(int(f[1]) for f in files if f[1].isdigit()), "changedFiles": len(files),
             "commits": commits, "createdAt": pr.get("createdAt", "2026-12-20T15:00:00Z"), "updatedAt": "2026-12-22T18:00:00Z",
-            "mergedAt": pr.get("mergedAt"), "closedAt": pr.get("mergedAt"), "mergeCommit": None, "mergedBy": None, "autoMergeRequest": None, "headRepository": {"name": repo.split("/")[1]},
+            "mergedAt": pr.get("mergedAt"), "closedAt": pr.get("mergedAt"), "mergeCommit": {"oid": landed(pr)} if landed(pr) else None, "mergedBy": None, "autoMergeRequest": None, "headRepository": {"name": repo.split("/")[1]},
             "headRepositoryOwner": {"login": repo.split("/")[0]}, "isCrossRepository": False, "closingIssuesReferences": []}
 
 
@@ -380,7 +390,7 @@ def pr_cmd(verb, args):
         save(); log(); sys.exit(1 if any(c["conclusion"] == "fail" for c in cs) else 8 if any(c["conclusion"] == "pending" for c in cs) else 0)
     if verb == "diff":
         flags = ["--name-only"] if "--name-only" in opts else []
-        print(git("--git-dir", remote, "diff", *flags, f"refs/heads/{p.get('baseRefName', 'main')}...refs/heads/{p['headRefName']}")); return
+        print(git("--git-dir", remote, "diff", *flags, *pr_range(p))); return
     if verb == "edit":
         if _body is not None:
             p["body"] = _body

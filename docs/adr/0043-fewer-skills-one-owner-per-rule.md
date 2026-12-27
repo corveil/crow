@@ -1,6 +1,6 @@
 # 0043 — Fewer skills: one owner per rule, and a shared reference for decision pages
 
-- **Status:** Accepted
+- **Status:** Accepted; amended 2026-12-27 (crow#2020, one release skill)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -33,9 +33,11 @@ Copies of a rule had drifted apart. One skill started sessions in parallel and a
 
 This amends [ADR 0038](./0038-decisions-recorded-in-corveil.md): the record step is a section of the reference and not a skill. What it records doesn't change, including the `external_id` and the `recorded_by: "crow-record-decisions"` property, so decisions already in Corveil still match.
 
+**One release skill (amended 2026-12-27, [#2020](https://github.com/corveil/crow/issues/2020)).** `crow-release-review` and `crow-release-test` fold into `crow-release`. "What is in this release, and may it ship?" and "does it work?" are one question about one release, and the operator had to carry the answer from one skill, page and folder to the other. What both worked out for themselves (the changes, the outcome, what is approved) now comes from Crow's record ([ADR 0046](./0046-one-record-per-release-and-a-recipe-per-repo.md)). Their old arguments still mean something: the skill's `references/takeover.md` maps them, because a scheduled job may send them. A retired skill can have subfolders, so the scaffolder removes those too, once they are empty.
+
 ## Consequences
 
-- 13 skills instead of 17, and 12 once the merge train retires `crow-ci-queue` ([#1983](https://github.com/corveil/crow/issues/1983)).
+- 13 skills instead of 17, 12 since #2020, and 11 once the merge train retires `crow-ci-queue` ([#1983](https://github.com/corveil/crow/issues/1983)).
 - Several sessions start more slowly: in order, where the batch skill ran its setups at once.
 - A plain ticket no longer gets `crow:auto` unless the operator asks for Crow to start it, so filing one doesn't start a session by itself.
 - A page skill needs a second read, of the reference, when it publishes. In return a fix to the steps is made once.

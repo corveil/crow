@@ -335,7 +335,7 @@ struct AgentEventHubTests {
         try await append(store, session, [
             item("prompt:context", .userMessage, "Workspace context"),
             .turnStarted(AgentRuntimeTurnStarted(turnID: "t1", status: .running, userItemID: "prompt:context")),
-            item("prompt:release", .userMessage, "/crow-release-review corveil"),
+            item("prompt:release", .userMessage, "/crow-release corveil"),
             item("task", .toolCall),
         ] + (1...subagentItems).map { item("sub:\($0)", parent: "task", .assistantMessage, "Studying \($0)") }
             + [item("reply", .assistantMessage, "Ready for release.")])

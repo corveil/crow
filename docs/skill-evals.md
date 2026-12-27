@@ -185,4 +185,4 @@ claude plugin eval "$snap" --eval-dir evals-local --model haiku --no-publish
 - Give it at least one free grader (`regex`, `tool_used`, `tool_order` or `file_exists`) before any `llm` grader, and one grader that a no-plugin run could pass too, or its Δ only says the skill fired.
 - Grade writes on `.crow-eval/calls.log`, with `target: {source: file, path: .crow-eval/calls.log}`. A "must not" grader (`tool_used` with `min: 0` and `max: 0`) needs `arm: both`, or it is scored with the plugin only.
 - A new fixture or fake verb goes into `fakes_test.sh` too, so CI keeps it working.
-- Not covered yet: the skills from #1811 and #1829, which add their cases in follow-ups, and the skills that publish artifacts or need MCP servers (`crow-triage`, `crow-backlog-brief`, `crow-release-*`), which need MCP mocks first.
+- Not covered yet: the skills from #1811 and #1829, which add their cases in follow-ups, and the skills that publish artifacts or need MCP servers (`crow-triage`, `crow-backlog-brief`, `crow-release`), which need MCP mocks first.

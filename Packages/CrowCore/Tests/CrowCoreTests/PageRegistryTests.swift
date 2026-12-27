@@ -251,7 +251,7 @@ struct PageRegistryTests {
 
     @Test func aPageWithNoItemsFileHasNoCountsAndNoProblem() {
         let summary = DecisionPageStatus.summarize(RegisteredPage(
-            url: url, surface: "crow-release-review", title: "Release v1.4", registeredAt: t0, lastRun: t0))
+            url: url, surface: "crow-release", title: "Release v1.4", registeredAt: t0, lastRun: t0))
         #expect(summary.title == "Release v1.4")
         #expect(summary.itemCount == nil)
         #expect(summary.waiting == nil)
@@ -327,7 +327,7 @@ struct PageRegistryTests {
         let devRoot = try tempDevRoot("detail-none")
         defer { try? FileManager.default.removeItem(atPath: devRoot) }
         let bare = DecisionPageStatus.detail(RegisteredPage(
-            url: url, surface: "crow-release-review", title: "Release v1.4", registeredAt: t0, lastRun: t0))
+            url: url, surface: "crow-release", title: "Release v1.4", registeredAt: t0, lastRun: t0))
         #expect(bare.items == nil)
         #expect(bare.summary.title == "Release v1.4")
         #expect(bare.summary.problem == nil)

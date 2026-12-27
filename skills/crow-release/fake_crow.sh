@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# A stand-in for `crow release`, for release_test.sh and tests_test.sh. It keeps
+# one release in $FAKE_CROW_DB ({release, changes, list}) and logs each call to
+# $FAKE_CROW_DB.log. Like the real one it has no verb that tags or approves: a
+# test approves by putting a test's title and exact words in .approved.
+set -uo pipefail
+db="$FAKE_CROW_DB"
+printf '%s\n' "$(printf '%s|' "$@")" >> "$db.log"
+[[ "${FAKE_CROW_DOWN:-}" != "1" ]] || { echo "Error: connection failed" >&2; exit 1; }
+[[ "$1" == "release" ]] || { echo "Error: unexpected crow $1" >&2; exit 1; }
+verb="$2"; shift 2
+save() { jq "$@" "$db" > "$db.tmp" && mv "$db.tmp" "$db"; }
+name=""; result=""; note=""; does=""; effects='[]'; remove=0; reason=""; question=""; change=""; id=""; said_effects=0; since=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --name) name="$2"; shift 2 ;; --result) result="$2"; shift 2 ;; --note) note="$2"; shift 2 ;; --does) does="$2"; shift 2 ;;
+    --effect) said_effects=1; [[ "$2" == none ]] || effects=$(jq -c --arg e "$2" '. + [$e]' <<<"$effects"); shift 2 ;;
+    --remove) remove=1; shift ;; --reason) reason="$2"; shift 2 ;; --question) question="$2"; shift 2 ;;
+    --change) change="$2"; shift 2 ;; --id) id="$2"; shift 2 ;; --since) since="$2"; shift 2 ;;
+    --release|--repo|--kind|--commit) shift 2 ;;
+    *) echo "Error: unknown option $1" >&2; exit 64 ;;
+  esac
+done
+now="${FAKE_CROW_NOW:-2026-12-27T12:00:00Z}"
+case "$verb" in
+  show)
+    # An approval covers a test's exact words, and one run of a test that changes something.
+    jq '.approved as $ok | {release: (.release | .tests = [(.tests // [])[] | . as $t | .approval = (if .ran_under then .ran_under elif ($ok[.title] // null) == .does then "a1" else null end) | del(.ran_under)])}' "$db" ;;
+  list) jq '{releases: .list, unreadable: []}' "$db" ;;
+  changes) jq --arg s "$since" '.changes' "$db" ;;
+  hold) save --arg r "$reason" --arg c "$change" --arg n "$now" '.release.holds += [{id: "h\((.release.holds | length) + 1)", change: (if $c == "" then null else $c end), reason: $r, at: $n, cleared: null}]' ;;
+  ask) save --arg r "$question" --arg c "$change" --arg n "$now" '.release.questions += [{id: "q\((.release.questions | length) + 1)", change: (if $c == "" then null else $c end), question: $r, at: $n, cleared: null}]' ;;
+  clear) save --arg i "$id" --arg t "$note" --arg n "$now" '(.release.holds[], .release.questions[]) |= (if .id == $i then .cleared = {at: $n, note: $t} else . end)' ;;
+  note)
+    if [[ $remove -eq 1 ]]; then save --arg n "$name" '.release.tests |= map(select(.title != $n))'
+    else
+      save --arg n "$name" --arg r "$result" --arg t "$note" --arg d "$does" --argjson e "$effects" --argjson se "$said_effects" '
+        .approved as $ok
+        | (if any(.release.tests[]; .title == $n) then . else .release.tests += [{title: $n}] end)
+        | .release.tests |= map(if .title != $n then . else
+            (if $d != "" then .does = $d else . end) | (if $se == 1 then .effects = $e else . end) | .note = (if $t == "" then null else $t end)
+            | (if $r == "open" then del(.result, .ran_under, .unapproved)
+               else (.result == null) as $first | .result = $r
+                 | if $first then (if ($ok[.title] // null) == .does then .ran_under = "a1" else .unapproved = true end) else . end end) end)'
+    fi ;;
+  *) echo "Error: crow release has no verb $verb" >&2; exit 64 ;;
+esac

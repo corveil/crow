@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # crow-decision-pages record helper (#1713) — the deterministic half of
 # recording a decision page's decisions in Corveil. The MCP calls and the
-# write-back live in REFERENCE.md; /crow-backlog-brief, /crow-triage and /crow-release-review call
+# write-back live in REFERENCE.md; /crow-backlog-brief, /crow-triage and /crow-release call
 # the step after they act on a decision.
 #
 #   plan --items F [--items F ...] --decisions PATH --corveil yes|no
@@ -25,19 +25,20 @@
 #
 # --items takes any of: a decision page's published/items.json (the envelope
 # in docs/decision-pages.md), a /crow-backlog-brief round's brief.json (its
-# cards and its `earlier` actions), or a /crow-release-review items.json. Pass
-# it more than once to join several; the first file names the surface.
+# cards and its `earlier` actions), or the items.json of a crow-release-review
+# dossier (from before crow#2020). Pass it more than once to join several; the
+# first file names the surface.
 #
 # --decisions takes the directory `ArtifactData list` wrote with out_dir
 # (<out_dir>/decisions/<doc_id>.json), or one JSON file: an array of docs, an
 # {id: doc} map, or the inline list output (one {id, data, version} per line).
-# --notes is the same for a release review page's `notes` collection. Viewers
+# --notes is the same for such a dossier's `notes` collection. Viewers
 # wrote those docs, so bad fields are reported, never trusted.
 #
 # --profiles is what ArtifactData `profiles` returned for the deciders' user
 # ids: an array of {id, name}, an {id: name} map, or one {id, name} per line.
 # --results is an {item id: "one line"} map of what Claude did, for a surface
-# whose docs carry no `result` (the release review). --result is the line for
+# whose docs can carry no `result` (a release). --result is the line for
 # every other decided item, limited to --repo.
 #
 # --flags is `crow flag list` output saved to a file. --recorded is the
@@ -207,6 +208,10 @@ def BRIEF_LABELS: {go: "Kick off now", later: "Deprioritize", drop: "Close ticke
 def BRIEF_REC: {kickoff: "go", defer: "later", close: "drop"};
 def RELEASE_CHOICES: [{value: "ship", "label": "OK to ship"}, {value: "question", "label": "Question"}, {value: "hold", "label": "Hold"}];
 
+# The release page, and the dossiers its older skill left: a change that ships
+# gets its result from the release, and a hold never does.
+def is_release: . == "crow-release" or . == "crow-release-review";
+
 def brief_item($run):
   (if (.buttons | type) == "object" then .buttons else {} end) as $b
   | { id, title: (.title // .key // .id), url: (.url // null), repo: null, run_id: $run,
@@ -273,7 +278,7 @@ def page_of($f):
         result: (($results[$it.id] | text)
                  // ($d.result? | if is_final then . else null end)
                  // (if ($default | length) > 0 and $status != null
-                        and ($surface != "crow-release-review" or $status != "hold") then $default else null end)),
+                        and (($surface | is_release | not) or $status != "hold") then $default else null end)),
         marker: ($d.corveil? | if type == "object" then . else null end),
         version: ($d._version? // null)
       } ]
@@ -293,12 +298,12 @@ def page_of($f):
     if .stale then false
     elif $surface == "crow-triage" then .status == "later" or .status == "drop" or (.status == "go" and .ticket != null)
     elif $surface == "crow-backlog-brief" then (.status != null or .note != null) and .result != null
-    elif $surface == "crow-release-review" then .status != null and .result != null
+    elif ($surface | is_release) then .status != null and .result != null
     else .status != null and (.result != null or .ticket != null) end;
   def waiting_why:
     if .stale then "the decision changed after Claude acted on it: waiting for an action on the new one"
     elif $surface == "crow-triage" then "Kick off with no ticket filed yet"
-    elif $surface == "crow-release-review" then
+    elif ($surface | is_release) then
       (if .status == "hold" then "a hold needs its own line in --results: what was agreed" else "no result yet: pass --results or --result" end)
     else "no final result yet" end;
   [ $rows[] | select(decided and (acted | not)) | {id: .it.id, status, why: waiting_why} ] as $waiting

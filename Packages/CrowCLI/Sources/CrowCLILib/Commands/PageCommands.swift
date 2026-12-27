@@ -6,7 +6,7 @@ import Foundation
 /// The `crow page` verb family (CROW-1712): the registry of decision pages
 /// this machine published, at `{devRoot}/.claude/pages.json`.
 ///
-/// `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` register
+/// `/crow-triage`, `/crow-backlog-brief` and `/crow-release` register
 /// their page on every publish; `/crow-control-room` publishes one page that
 /// lists them. `list` reads each page's local `items.json` and last decisions
 /// read on every call, so `waiting` is current as of the skill's last read-back.

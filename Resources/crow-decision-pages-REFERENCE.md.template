@@ -1,6 +1,6 @@
 # Crow decision pages
 
-The steps every Crow decision page shares: publish it, register it, hand it over, read the decisions back, write back what you did, and record the decisions in Corveil. `/crow-triage`, `/crow-backlog-brief`, `/crow-release-review` and `/my-follow-ups page` follow this file instead of each spelling the steps out. This file isn't a skill, so nothing activates it: a page skill sends you here.
+The steps every Crow decision page shares: publish it, register it, hand it over, read the decisions back, write back what you did, and record the decisions in Corveil. `/crow-triage`, `/crow-backlog-brief`, `/crow-release` and `/my-follow-ups page` follow this file instead of each spelling the steps out. This file isn't a skill, so nothing activates it: a page skill sends you here.
 
 A page skill's **Its values** table fills in the names below, and its own text says what differs on that page. Where the two disagree, the page skill wins for its own page. The data format, for tools that read a page, is in [docs/decision-pages.md](https://github.com/corveil/crow/blob/main/docs/decision-pages.md).
 
@@ -98,7 +98,7 @@ Write only `ticket` and `result`, with `ArtifactData` `update` on `decisions/{it
 
 A decision page keeps what a person decided in its own database, and nowhere else. This step copies each decision into the org's Corveil graph once Claude has acted on it, so the graph learns why a ticket was dropped or a change was held, and the decision outlives the page.
 
-`/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` run it after they act, each with its own files (**Files**). `/my-follow-ups page` doesn't: acting on a follow-up already writes the outcome to its `FollowUp` in Corveil. Run it by hand the same way when the operator asks to record a page's decisions. It writes through Corveil's existing ontology tools only.
+`/crow-triage`, `/crow-backlog-brief` and `/crow-release` run it after they act, each with its own files (**Files**). `/my-follow-ups page` doesn't: acting on a follow-up already writes the outcome to its `FollowUp` in Corveil. Run it by hand the same way when the operator asks to record a page's decisions. It writes through Corveil's existing ontology tools only.
 
 Trial flags (#1810) use the same step. Each new Crow feature runs as a one-week trial flag, and someone gives it a keep-or-kill verdict with `crow flag verdict`. The **`crow-flags` surface** records each verdict as one Corveil Decision. There is no page: the record lives in a local mark file (**The crow-flags surface**).
 
@@ -127,7 +127,7 @@ Below, `X` is `bash {this folder}/record.sh`, the script next to this file, run 
 |---|---|---|---|
 | `/crow-triage` | `.claude/triage/{slug}/record` | `.claude/triage/{slug}/published/items.json` | |
 | `/crow-backlog-brief` | `R/record` (the round folder) | `R/brief.json` | `--url-file .claude/backlog-brief/{slug}/artifact-url` |
-| `/crow-release-review` | `D/record` | `D/items.json` | `--url-file D/artifact-url`, `--notes K/notes`, `--repo {id} --result "…"`, `--results K/results.json` |
+| `/crow-release` | `D/record` | `D/published/items.json` | `--result "Shipped in {name} {version}"`, once it is live |
 | `crow-flags` (trial-flag verdicts, from `/crow-control-room`) | `.claude/crow-flags` | none: `flags-plan --flags`, see **The crow-flags surface** | `--recorded .claude/crow-flags/recorded.json` |
 
 ### Steps
@@ -144,10 +144,10 @@ Look for the Corveil MCP server's `ontology_create_entity` tool. Its name carrie
 They changed when you acted, so read them fresh:
 
 ```bash
-rm -rf K && mkdir -p K/decisions K/notes
+rm -rf K && mkdir -p K/decisions
 ```
 
-`ArtifactData` `list` on `decisions` (and, for the release review, on `notes`), with `url` = the page, `query` = `{"limit": 1000}` and `out_dir` = `K`. List every page of a `next_cursor`. Keep each doc's **version** from the list result: the files hold bare bodies.
+`ArtifactData` `list` on `decisions`, with `url` = the page, `query` = `{"limit": 1000}` and `out_dir` = `K`. List every page of a `next_cursor`. Keep each doc's **version** from the list result: the files hold bare bodies.
 
 **Who decided:** collect the distinct `by` user ids, call `ArtifactData` `profiles` with them, and write what it returned to `K/profiles.json` with your file writer, as `[{"id": "…", "name": "…"}]`. Skip this when no doc has a `by`.
 
@@ -248,7 +248,7 @@ One `Decision` per decided item, once Claude has acted on it:
 |---|---|
 | `/crow-triage` | **Later** or **Drop**, or **Kick off** with a filed `ticket`. |
 | `/crow-backlog-brief` | A decision or a note, and a final `result` (not `Pending: …`). `earlier` actions count too. |
-| `/crow-release-review` | A decision, and a result for it: `--result` for the repo that went live, or its own line in `--results`. A **Hold** always needs its own line, saying what was agreed. |
+| `/crow-release` | A decision, and a result for it: its own final `result`, else `--result` once the release is live. A **Hold** always needs its own `result`, saying what was agreed. |
 | `crow-flags` | A verdict, `keep` or `kill`, given with `crow flag verdict`. Recorded once per trial (**The crow-flags surface**). |
 
 **A change after the action.** A viewer's change merges over the doc, so the `ticket` and `result` Claude wrote stay on it. They belong to the choice Claude acted on, not to the new one:

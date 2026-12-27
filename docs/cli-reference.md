@@ -967,7 +967,7 @@ A path that isn't executable right now is **saved with a warning**, not rejected
 Scheduled jobs (CROW-604) are timed prompt-sets — the Jobs sidebar feature, as CLI verbs. A job runs in one of two places:
 
 - **A repo** (`--workspace` + `--repo`). When it fires, Crow creates a session, clones the repo if needed, makes a fresh worktree and branch, launches the configured agent, and sends the job's prompts in order.
-- **A Manager** (`--manager`, CROW-1606). No repo, worktree, branch or job session. This is how a Manager loop such as `/crow-backlog-brief … check`, `/crow-release-review` or a project skill runs on a schedule, keeping its state in the Manager.
+- **A Manager** (`--manager`, CROW-1606). No repo, worktree, branch or job session. This is how a Manager loop such as `/crow-backlog-brief … check`, `/crow-release` or a project skill runs on a schedule, keeping its state in the Manager.
   - `--manager <session-id>` sends the prompts to that Manager, looked up on each run: typed into its agent terminal, or one turn each when it runs on the [SDK runtime](agent-runtime.md#jobs-that-run-in-a-manager). Only a ready Manager gets the prompt: idle, not taking another run's prompts, and, for Claude Code, with nothing typed in its prompt box (the check auto-compact makes before its `/compact`), so a paste never joins an operator's unsent draft. A **scheduled** run whose Manager is busy (working, at a permission prompt, starting, or at its usage limit) polls every 15 seconds for up to 30 minutes, or one interval if that is shorter, then sends or skips. Once a Manager it waited for reads ready, it gets one more 15-second poll, so an operator replying to the turn that just ended has started typing before the prompt box is read. A **manual** run (`crow job run`, Run now) doesn't wait: it fails with the Manager's state. A Manager in a terminal whose agent exited to a shell fails the run; one on the SDK has its runner started. A Manager that **no longer exists** is replaced: the run opens another, named after the job, in the workspace the last run found the old one in (else `defaults.managerWorkspace`), and every job aimed at the old one runs in the new one from then on. With neither workspace to open it in, the run fails and says how to point the job somewhere. Later prompts each wait for the Manager to be ready again. One run at a time goes into a Manager: from its first prompt until 20 seconds after its last (on the SDK, until its last turn ends), another run aimed at that Manager (another job's, or this job's next) treats it as busy, even while it reads idle.
   - `--manager <workspace>` opens a fresh Manager tagged with that workspace on each run (`create-manager` semantics), named after the job and the run time, with the first prompt as its launch argv (on the SDK, its first message), after the workspace brief. Behind the brief a slash command isn't at the start of the message and wouldn't expand, so a `/command` prompt goes in wrapped in an instruction to run it. A launch that comes up without that prompt (`create-manager`'s `seeded: false`) fails the run. Each run's Manager stays open until you close it, so a short interval piles them up: give such a job a schedule measured in hours or days.
 
@@ -3189,7 +3189,7 @@ crow skin default clear
 
 ## Page Commands
 
-The decision-page registry (CROW-1712): which decision pages this machine published, at `{devRoot}/.claude/pages.json`. `/crow-triage`, `/crow-backlog-brief` and `/crow-release-review` register their page on every publish, and `/crow-control-room` publishes one page that lists them. A page's items and decisions follow the [decision-page contract](decision-pages.md); the registry only records where they are, and reads them on every `list` and `get`. MCP's `list_pages` and `get_page` read the same two verbs ([MCP → Decision pages](mcp.md#decision-pages-list_pages-and-get_page)).
+The decision-page registry (CROW-1712): which decision pages this machine published, at `{devRoot}/.claude/pages.json`. `/crow-triage`, `/crow-backlog-brief` and `/crow-release` register their page on every publish, and `/crow-control-room` publishes one page that lists them. A page's items and decisions follow the [decision-page contract](decision-pages.md); the registry only records where they are, and reads them on every `list` and `get`. MCP's `list_pages` and `get_page` read the same two verbs ([MCP → Decision pages](mcp.md#decision-pages-list_pages-and-get_page)).
 
 ### `crow page register`
 
@@ -3200,10 +3200,10 @@ crow page register --surface crow-triage --url https://claude.ai/artifact/CGuQYf
   --items .claude/triage/corveil-ci/published/items.json --decisions .claude/triage/corveil-ci/raw/decisions
 # {"created":true,"page":{"url":"https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ","surface":"crow-triage","title":"CI Ticket Triage",
 #   "last_run":"2026-12-11T15:02:11Z","session":"…","waiting":15,...},"registry":"…/.claude/pages.json"}
-crow page register --surface crow-release-review --url https://claude.ai/artifact/… --title "Release api v2.4.0"
+crow page register --surface crow-release --url https://claude.ai/artifact/… --title "Release api v2.4.0"
 ```
 
-A page with no `--items` (the release review today) is listed with no counts.
+A page with no `--items` is listed with no counts.
 
 ### `crow page list`
 

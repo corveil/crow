@@ -8,6 +8,8 @@ the fake `gh` reads.
 """
 import atexit, fcntl, json, os, re, sys, tempfile, time, uuid
 
+import release_record
+
 STATE = os.environ["FIELD_STATE"]
 argv = sys.argv[1:]
 DB = os.path.join(STATE, "crow.json")
@@ -77,7 +79,7 @@ def log():
 
 verb = argv[0] if argv else "--help"
 sid = os.environ.get("CROW_SESSION_ID", "")
-KNOWN = "list-sessions get-session set-status set-ticket add-link list-links list-worktrees list-terminals send rename-session new-session start-work start-review work-on-issue spawn-child create-manager todo attribution add-merge-label merge-gate set-autonomy mark-wip review gateway ci-queue retry-auto-merge complete-session mark-in-review mark-issue-done list-tickets list-reviews workspace job defaults automation agents review page get-ticket".split()
+KNOWN = "list-sessions get-session set-status set-ticket add-link list-links list-worktrees list-terminals send rename-session new-session start-work start-review work-on-issue spawn-child create-manager todo attribution add-merge-label merge-gate set-autonomy mark-wip review gateway ci-queue retry-auto-merge complete-session mark-in-review mark-issue-done list-tickets list-reviews workspace job defaults automation agents review page get-ticket release flag aws".split()
 if verb in ("--help", "-h", "help"):
     print("OVERVIEW: Manage Crow sessions, worktrees and boards.\n\nUSAGE: crow <subcommand>\n\nSUBCOMMANDS:\n" + "\n".join("  " + k for k in KNOWN)); sys.exit(0)
 if verb not in KNOWN:
@@ -150,6 +152,14 @@ elif verb == "gateway":
     out({"gateway_set": bool(g), "base_url": g.get("baseURL"), "headers": {k: v if "--reveal" in argv else "" for k, v in g.get("customHeaders", {}).items()}})
 elif verb == "automation" and argv[1:2] == ["get"]:
     out({"automation": {"auto_merge_watcher_enabled": True, "auto_create_watcher_enabled": True, "auto_respond": {"respond_to_failed_checks": True, "respond_to_changes_requested": True}}})
+elif verb == "flag":
+    out({"flags": [{"key": k, "enabled": bool(v), "description": "A trial, off by default"} for k, v in {"release.approvals": False, **db.get("flags", {})}.items()]}) if argv[1:2] == ["list"] else refuse("only the operator turns a trial on or off here")
+elif verb == "aws":
+    out({"signed_in": True, "profile": opt("--profile")})
+elif verb == "release":
+    gh = json.load(open(os.path.join(STATE, "github.json")))
+    said, why = release_record.run(argv, db, gh["repo"], gh["remote"])
+    out(said) if said is not None else refuse(why)
 elif verb == "ci-queue":
     out({"enabled": False, "repos": []})
 elif verb == "add-link":

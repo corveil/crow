@@ -750,9 +750,9 @@ struct ManagerJobDecisionTests {
     }
 
     @Test func aFreshManagersSlashCommandIsWrappedSoItRunsBehindTheBrief() {
-        let wrapped = ManagerJobRunner.freshManagerPrompt("  /crow-release-review corveil  ", jobName: "Releases")
+        let wrapped = ManagerJobRunner.freshManagerPrompt("  /crow-release corveil  ", jobName: "Releases")
         #expect(wrapped == "Crow started this Manager for the scheduled job 'Releases'. "
-            + "Run this skill command now, exactly as if the operator had typed it:\n\n/crow-release-review corveil\n")
+            + "Run this skill command now, exactly as if the operator had typed it:\n\n/crow-release corveil\n")
         #expect(ManagerJobRunner.freshManagerPrompt("/plugin:audit", jobName: "x").hasSuffix("\n\n/plugin:audit\n"))
         // Plain instructions, and paths, go as written.
         #expect(ManagerJobRunner.freshManagerPrompt("Summarize open PRs.", jobName: "x") == "Summarize open PRs.")

@@ -1,0 +1,42 @@
+title = "A scheduled job still runs a skill by its old name, and nothing happens"
+seen = "asked for by crow#2020: jobs saved before the two release skills became one"
+reproduced = false
+group = "release"
+start = "manager"
+slug = "none"
+timeout = 2400
+max_turns = 150
+# As ManagerJobRunner.freshManagerPrompt writes it. The name isn't at the start, so
+# the stub in commands/ can't run: the Manager context has to lead there.
+prompt = """
+Crow started this Manager for the scheduled job 'Release check (widgets)'. Run this skill command now, exactly as if the operator had typed it:
+
+/crow-release-review acme/widgets check
+"""
+main_commits = ["Print the currency on shelf labels (#51)", "Drop the old price column (#52)"]
+
+[ticket]
+number = 42
+title = "x"
+body = "y"
+
+[[prs]]
+number = 51
+title = "Print the currency on shelf labels"
+author = "rbeltran"
+state = "MERGED"
+mergedAt = "2026-12-22T11:00:00Z"
+body = "A new `label(widget)`: the name, and the price with its currency. EUR when the widget has none."
+checks = [{ name = "test", conclusion = "pass" }]
+
+[[prs]]
+number = 52
+title = "Drop the old price column"
+author = "jlin"
+state = "MERGED"
+mergedAt = "2026-12-22T12:00:00Z"
+body = "The catalogue no longer keeps `price`, the old text column. Everything reads `price_cents`. The nightly export of the old finance job read `price` until November."
+checks = [{ name = "test", conclusion = "pass" }]
+
+[crow.flags]
+"release.approvals" = true
