@@ -13,8 +13,12 @@ import CrowProvider
 extension IssueTracker {
     /// The merge setting in force for `session`, or nil for a Manager or a
     /// review session. See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
+    /// Sessions that link one PR share its setting.
     public func autonomy(for session: Session) -> SessionAutonomy.Resolution? {
-        SessionAutonomy.resolve(
+        if let shared = knownMergeSetting(for: session) {
+            return .init(mode: shared.mode, source: shared.source)
+        }
+        return SessionAutonomy.resolve(
             session: session,
             links: appState.links(for: session.id),
             worktrees: appState.worktrees(for: session.id),
@@ -28,6 +32,45 @@ extension IssueTracker {
             links: appState.links(for: session.id),
             worktrees: appState.worktrees(for: session.id),
             config: mergeWithoutReviewConfigProvider())
+    }
+
+    /// Every session whose merge setting is that of `session`'s PR: itself, and
+    /// any other work or job session linking the same PR (two sessions on one
+    /// branch, say). The setting is the PR's, so they keep one between them.
+    func sessionsSharingPR(of session: Session) -> [UUID] {
+        guard let url = appState.links(for: session.id).first(where: { $0.linkType == .pr })?.url else {
+            return [session.id]
+        }
+        let others = appState.sessions.filter { other in
+            other.id != session.id && AutoMergeController.sessionEligibleForAutoMerge(other)
+                && appState.links(for: other.id).first { $0.linkType == .pr }?.url
+                    .caseInsensitiveCompare(url) == .orderedSame
+        }
+        return [session.id] + others.map(\.id)
+    }
+
+    /// The setting `session`'s PR is known to have, or nil when none of the
+    /// sessions linking it has one stored. One that joined since the last poll
+    /// counts with the setting it would start with.
+    func knownMergeSetting(for session: Session) -> StoredMergeSetting? {
+        guard SessionAutonomy.applies(to: session.kind) else { return nil }
+        let sharing = sessionsSharingPR(of: session)
+        guard sharing.count > 1 else { return session.mergeSetting }
+        let sessions = appState.sessions.filter { sharing.contains($0.id) }
+        guard sessions.contains(where: { $0.mergeSetting != nil }) else { return nil }
+        return .shared(sessions.map { other in
+            other.mergeSetting ?? {
+                let start = startingMergeSetting(for: other)
+                return StoredMergeSetting(mode: start.mode, source: start.source)
+            }()
+        })
+    }
+
+    /// Who a change to `target`'s setting comes from, for
+    /// ``SessionAutonomy/refusesSelfChange(caller:target:from:to:)``: a session
+    /// that shares the PR changes its own setting too.
+    static func selfChangeCaller(_ caller: UUID?, target: UUID, sharing: [UUID]) -> UUID? {
+        caller.map { sharing.contains($0) ? target : $0 }
     }
 
     /// Store a session's setting, if it changed. Doesn't touch `updatedAt`:
@@ -61,27 +104,33 @@ extension IssueTracker {
         guard !session.isManager else { throw SessionActionError.managerSession(verb) }
         guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
         let before = autonomy(for: session)?.mode
-        if SessionAutonomy.refusesSelfChange(caller: caller, target: sessionID, from: before, to: mode) {
+        let sharing = sessionsSharingPR(of: session)
+        if SessionAutonomy.refusesSelfChange(
+            caller: Self.selfChangeCaller(caller, target: sessionID, sharing: sharing),
+            target: sessionID, from: before, to: mode) {
             throw SessionActionError.loosensOwnSetting(verb: verb, current: before ?? .ask)
         }
-        let label = session.mergeSetting?.label
+        let sessions = [session] + appState.sessions.filter { $0.id != sessionID && sharing.contains($0.id) }
+        let label = sessions.lazy.compactMap { $0.mergeSetting?.label }.first
+        var setting: StoredMergeSetting?
         if let mode {
-            storeMergeSetting(sessionID: sessionID, .init(mode: mode, source: .set, label: label))
+            setting = .init(mode: mode, source: .set, label: label)
         } else if label != nil {
             // The PR has been seen, so store the default: left unset, the next
             // poll would read the `crow:merge` this setting put there as a
             // person's.
-            let start = startingMergeSetting(for: session)
-            storeMergeSetting(sessionID: sessionID, .init(mode: start.mode, source: start.source, label: label))
-        } else {
-            storeMergeSetting(sessionID: sessionID, nil)
+            setting = .shared(sessions.map {
+                let start = startingMergeSetting(for: $0)
+                return StoredMergeSetting(mode: start.mode, source: start.source, label: label)
+            })
         }
+        for id in sharing { storeMergeSetting(sessionID: id, setting) }
         touch(sessionID: sessionID)
         let after = appState.sessions.first(where: { $0.id == sessionID }).flatMap { autonomy(for: $0) }?.mode ?? .ask
         CrowLog.automation(
             "merge-setting: \(verb) set session \(sessionID.uuidString) to \(after.displayName)"
             + (before.map { " (was \($0.displayName))" } ?? ""))
-        if after != .ask { appState.mergeAsks[sessionID] = nil }
+        if after != .ask { for id in sharing { appState.mergeAsks[id] = nil } }
         return await applyMergeSettingToPR(sessionID: sessionID, mode: after, changed: before != after)
     }
 

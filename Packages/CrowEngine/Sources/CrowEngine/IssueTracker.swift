@@ -135,18 +135,17 @@ public final class IssueTracker {
     /// until AppDelegate wires it (CROW-312).
     public var autoCreateWatcherEnabledProvider: () -> Bool = { false }
 
-    /// Reads the latest config for the auto-merge watcher's per-repo
+    /// Reads the latest config for the merge gate's per-repo
     /// merge-without-review opt-in (CROW-1763,
     /// ``WorkspaceInfo/mergeWithoutReviewRepos``) and self-review opt-in
     /// (CROW-1767, ``WorkspaceInfo/selfReviewRepos``, which adds the
-    /// `crow/review` gate). Consulted only for a PR whose repo forbids GitHub
-    /// auto-merge, so the disk read is rare. Defaults to `nil`, which means
-    /// "no repo opted in": the direct-merge fallback keeps requiring an
+    /// `crow/review` gate), and for the setting a session starts with. Defaults
+    /// to `nil`, which means "no repo opted in": the gate keeps requiring an
     /// approval until crowd wires this.
     public var mergeWithoutReviewConfigProvider: () -> AppConfig? = { nil }
 
-    /// Fires after Crow has successfully enabled GitHub native auto-merge
-    /// on a PR. Wired in AppDelegate to post the user-facing notification.
+    /// Fires after Crow has merged a PR set to Ship (crow#1977; it used to
+    /// arm GitHub auto-merge, hence the name). Wired in AppDelegate to post the user-facing notification.
     /// (The durable audit-log line is `NSLog`'d at the call site so it
     /// lands in Console regardless of notification settings.)
     public var onAutoMergeEnabled: ((UUID, String, Int) -> Void)?
@@ -1113,7 +1112,10 @@ public final class IssueTracker {
         guard !session.isManager else { throw SessionActionError.managerSession(verb) }
         guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
         let current = autonomy(for: session)?.mode
-        if SessionAutonomy.refusesSelfChange(caller: caller, target: sessionID, from: current, to: .ship) {
+        let sharing = sessionsSharingPR(of: session)
+        if SessionAutonomy.refusesSelfChange(
+            caller: Self.selfChangeCaller(caller, target: sessionID, sharing: sharing),
+            target: sessionID, from: current, to: .ship) {
             throw SessionActionError.loosensOwnSetting(verb: verb, current: current ?? .ask)
         }
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
@@ -1142,10 +1144,12 @@ public final class IssueTracker {
             // already has a `CI Gate` check (CROW-1306).
             try await autoMerge.writeMergeLabel(
                 sessionID: sessionID, prURL: prLink.url, present: true, backend: backend)
-            storeMergeSetting(sessionID: sessionID, StoredMergeSetting(
-                mode: .ship, source: .set, label: .init(prURL: prLink.url, present: true)))
+            for id in sharing {
+                storeMergeSetting(sessionID: id, StoredMergeSetting(
+                    mode: .ship, source: .set, label: .init(prURL: prLink.url, present: true)))
+                appState.mergeAsks[id] = nil
+            }
             autoMerge.labelWriteFailures[prLink.url] = nil
-            appState.mergeAsks[sessionID] = nil
             // Targeted re-evaluation so the auto-merge watcher acts on this PR
             // now, with the label present, instead of on the next scheduled
             // poll — without paying for (or being silently skipped by) a full

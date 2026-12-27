@@ -4,7 +4,8 @@ import CrowProvider
 
 // MARK: - The merge setting and its label (crow#1977)
 //
-// Each session's PR has one stored merge setting: Ship, Ask me or Hold. The
+// Each session's PR has one stored merge setting: Ship, Ask me or Hold. It is
+// stored on the session, and sessions linking one PR hold the same one. The
 // `crow:merge` label mirrors it, both ways. crowd puts the label on a Ship PR
 // and takes it off any other, and a person who adds or removes the label on
 // GitHub changes the setting: adding it is Ship, removing it is Ask me.
@@ -65,12 +66,41 @@ extension AutoMergeController {
         return LabelSync(setting: setting, write: wanted == labeled ? nil : wanted)
     }
 
+    /// Pure: ``syncLabel(stored:start:prURL:labeled:settling:)`` for all the
+    /// sessions that link one PR, as one setting for the PR
+    /// (``StoredMergeSetting/shared(_:)``). A session with none yet, joining a
+    /// PR crowd already follows, brings only what it starts with: the label it
+    /// finds may be one crowd put there for another. Nil for no session.
+    nonisolated static func syncLabel(
+        sharing sessions: [(stored: StoredMergeSetting?, start: SessionAutonomy.Resolution)],
+        prURL: String, labeled: Bool, settling: Bool
+    ) -> LabelSync? {
+        let seen = sessions.compactMap { $0.stored?.labelSeen(onPR: prURL) }
+        let settings = sessions.map { session in
+            session.stored == nil && !seen.isEmpty
+                ? StoredMergeSetting(mode: session.start.mode, source: session.start.source)
+                : syncLabel(
+                    stored: session.stored, start: session.start, prURL: prURL, labeled: labeled,
+                    settling: settling).setting
+        }
+        guard var setting = StoredMergeSetting.shared(settings) else { return nil }
+        // crowd just wrote the label and this poll doesn't show it yet.
+        let unsettled = settling && seen.contains(!labeled)
+        setting.label = .init(prURL: prURL, present: unsettled ? !labeled : labeled)
+        let wanted = setting.mode == .ship
+        return LabelSync(setting: setting, write: unsettled || wanted == labeled ? nil : wanted)
+    }
+
     /// Bring every session's setting and its PR's label into step with what
     /// this poll saw, and turn off GitHub auto-merge an earlier Crow armed on a
     /// PR that isn't Ship. Runs whether or not the watcher is on: the setting
     /// is shown either way, and GitHub would merge an armed PR without it.
     func applyMergeSettings(byURL: [String: ViewerPR]) {
-        for session in appState.sessions where Self.sessionEligibleForAutoMerge(session) {
+        // Once per PR: the sessions that share one are settled together.
+        var settled: Set<UUID> = []
+        for session in appState.sessions
+        where Self.sessionEligibleForAutoMerge(session) && !settled.contains(session.id) {
+            settled.formUnion(owner.sessionsSharingPR(of: session))
             applyMergeSetting(sessionID: session.id, byURL: byURL)
         }
     }
@@ -87,7 +117,8 @@ extension AutoMergeController {
 
     /// Store what this look at the PR says its setting is, and return what
     /// GitHub has to be told, or nil when nothing is due: the PR is in line,
-    /// or crowd failed lately and `now` isn't set (a retry sets it).
+    /// or crowd failed lately and `now` isn't set (a retry sets it). Covers
+    /// every session that links the PR.
     func mergeSettingWork(
         sessionID: UUID, byURL: [String: ViewerPR], now: Bool = false
     ) -> (@MainActor (AutoMergeController) async -> Void)? {
@@ -101,22 +132,31 @@ extension AutoMergeController {
         // Only a host whose labels crowd can both write and take off (GitHub):
         // elsewhere the setting has no label to mirror.
         guard let backend = codeBackend(for: session), Self.canMirrorLabel(backend),
-              !labelWriting.contains(sessionID) else { return nil }
+              !labelWriting.contains(link.url) else { return nil }
+        let sharing = owner.sessionsSharingPR(of: session)
+        let sessions = [session] + appState.sessions.filter { $0.id != sessionID && sharing.contains($0.id) }
         let settling = labelWrittenAt[link.url].map {
             owner.mergeIO.now().timeIntervalSince($0) < Self.labelWriteSettleTime
         } ?? false
-        let sync = Self.syncLabel(
-            stored: session.mergeSetting, start: owner.startingMergeSetting(for: session),
-            prURL: link.url, labeled: Self.hasAutoMergeLabel(pr: pr), settling: settling)
-        if let before = session.mergeSetting?.mode, before != sync.setting.mode {
-            CrowLog.automation(
-                "merge-setting: #\(pr.number) crow:merge was \(sync.setting.mode == .ship ? "added" : "removed") "
-                + "on GitHub — \(before.displayName) → \(sync.setting.mode.displayName) (session \(sessionID.uuidString))")
-            labelWriteFailures[link.url] = nil
+        let labeled = Self.hasAutoMergeLabel(pr: pr)
+        guard let sync = Self.syncLabel(
+            sharing: sessions.map { ($0.mergeSetting, owner.startingMergeSetting(for: $0)) },
+            prURL: link.url, labeled: labeled, settling: settling) else { return nil }
+        for other in sessions {
+            if let before = other.mergeSetting?.mode, before != sync.setting.mode {
+                let why = other.mergeSetting?.labelSeen(onPR: link.url) == !labeled
+                    ? "crow:merge was \(sync.setting.mode == .ship ? "added" : "removed") on GitHub"
+                    : "takes the setting its PR has in another session"
+                CrowLog.automation(
+                    "merge-setting: #\(pr.number) \(why) — \(before.displayName) → "
+                    + "\(sync.setting.mode.displayName) (session \(other.id.uuidString))")
+                labelWriteFailures[link.url] = nil
+            }
+            owner.storeMergeSetting(sessionID: other.id, sync.setting)
         }
-        owner.storeMergeSetting(sessionID: sessionID, sync.setting)
 
-        let armed = sync.setting.mode != .ship && session.autoMergeEnabledAt != nil
+        let wasArmed = sessions.contains { $0.autoMergeEnabledAt != nil }
+        let armed = sync.setting.mode != .ship && wasArmed
         // A PR on Hold with `ci:full`: a reviewer on another Crow, which can't
         // see this setting, added it on approving. Off again, so no later push
         // runs the suite.
@@ -126,7 +166,7 @@ extension AutoMergeController {
         // On Ship an armed PR stays armed, and Crow leaves the merge to GitHub.
         // Once somebody (or GitHub) turned that off, nothing would merge it.
         // In flight means Crow itself just merged it.
-        let maybeOff = sync.setting.mode == .ship && session.autoMergeEnabledAt != nil
+        let maybeOff = sync.setting.mode == .ship && wasArmed
             && !autoMergeInFlight.contains(link.url)
         guard sync.write != nil || armed || suite || maybeOff else {
             settingInLine(sessionID: sessionID, prURL: link.url)
@@ -194,9 +234,15 @@ extension AutoMergeController {
     /// on the session's row.
     private func settingInLine(sessionID: UUID, prURL: String) {
         labelWriteFailures[prURL] = nil
-        if appState.autoMergeState[sessionID]?.reason == AutoMergeSkipReason.settingNotApplied.rawValue {
-            appState.autoMergeState[sessionID] = nil
+        for id in sharing(sessionID)
+        where appState.autoMergeState[id]?.reason == AutoMergeSkipReason.settingNotApplied.rawValue {
+            appState.autoMergeState[id] = nil
         }
+    }
+
+    /// `sessionID` and the other sessions that link its PR.
+    private func sharing(_ sessionID: UUID) -> [UUID] {
+        appState.sessions.first { $0.id == sessionID }.map { owner.sessionsSharingPR(of: $0) } ?? [sessionID]
     }
 
     /// Say on the session's row that its setting isn't in force on the PR, once
@@ -220,23 +266,29 @@ extension AutoMergeController {
     }
 
     /// Put `crow:merge` on the PR or take it off, and remember that crowd did,
-    /// so the next polls don't read the change as a person's.
+    /// so the next polls don't read the change as a person's, in any session
+    /// that links the PR.
     func writeMergeLabel(sessionID: UUID, prURL: String, present: Bool, backend: CodeBackend) async throws {
-        labelWriting.insert(sessionID)
-        defer { labelWriting.remove(sessionID) }
+        labelWriting.insert(prURL)
+        defer { labelWriting.remove(prURL) }
         if present {
             try await ensureMergeLabelOnce(repo: IssueTracker.repoSlug(fromPRURL: prURL), backend: backend)
             try await backend.addMergeLabel(prURL: prURL)
-            owner.pendingMergeLabelSessions.insert(sessionID)
         } else {
             try await backend.removeLabel(prURL: prURL, name: Self.autoMergeLabel)
-            owner.pendingMergeLabelSessions.remove(sessionID)
         }
         labelWrittenAt[prURL] = owner.mergeIO.now()
-        appState.prStatus[sessionID]?.hasMergeLabel = present
-        if var setting = appState.sessions.first(where: { $0.id == sessionID })?.mergeSetting {
-            setting.label = .init(prURL: prURL, present: present)
-            owner.storeMergeSetting(sessionID: sessionID, setting)
+        for id in sharing(sessionID) {
+            if present {
+                owner.pendingMergeLabelSessions.insert(id)
+            } else {
+                owner.pendingMergeLabelSessions.remove(id)
+            }
+            appState.prStatus[id]?.hasMergeLabel = present
+            if var setting = appState.sessions.first(where: { $0.id == id })?.mergeSetting {
+                setting.label = .init(prURL: prURL, present: present)
+                owner.storeMergeSetting(sessionID: id, setting)
+            }
         }
         CrowLog.automation(
             "merge-setting: \(present ? "added crow:merge to" : "took crow:merge off") \(prURL) "
@@ -248,7 +300,7 @@ extension AutoMergeController {
     /// it was already off. Crow itself hasn't armed any since crow#1977.
     func turnOffGitHubAutoMerge(sessionID: UUID, prURL: String) async -> String? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              session.autoMergeEnabledAt != nil, let backend = codeBackend(for: session) else { return nil }
+              wasArmed(sharing(sessionID)), let backend = codeBackend(for: session) else { return nil }
         do {
             try await backend.disableAutoMerge(prURL: prURL)
         } catch {
@@ -264,22 +316,28 @@ extension AutoMergeController {
     /// fails changes nothing, and the next poll asks again.
     func noticeGitHubAutoMergeOff(sessionID: UUID, prURL: String) async {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              session.autoMergeEnabledAt != nil, let backend = codeBackend(for: session),
+              wasArmed(sharing(sessionID)), let backend = codeBackend(for: session),
               (try? await backend.isAutoMergeOff(prURL: prURL)) == true else { return }
         CrowLog.automation(
             "merge-setting: GitHub auto-merge is off on \(prURL), so Crow merges it (session \(sessionID.uuidString))")
         forgetGitHubAutoMerge(sessionID: sessionID)
-        if appState.autoMergeState[sessionID]?.reason == AutoMergeSkipReason.alreadyEnabled.rawValue {
-            appState.autoMergeState[sessionID] = nil
+        for id in sharing(sessionID)
+        where appState.autoMergeState[id]?.reason == AutoMergeSkipReason.alreadyEnabled.rawValue {
+            appState.autoMergeState[id] = nil
         }
     }
 
+    private func wasArmed(_ ids: [UUID]) -> Bool {
+        appState.sessions.contains { ids.contains($0.id) && $0.autoMergeEnabledAt != nil }
+    }
+
     private func forgetGitHubAutoMerge(sessionID: UUID) {
-        if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
+        let ids = sharing(sessionID)
+        for idx in appState.sessions.indices where ids.contains(appState.sessions[idx].id) {
             appState.sessions[idx].autoMergeEnabledAt = nil
         }
         store.mutate { data in
-            if let idx = data.sessions.firstIndex(where: { $0.id == sessionID }) {
+            for idx in data.sessions.indices where ids.contains(data.sessions[idx].id) {
                 data.sessions[idx].autoMergeEnabledAt = nil
             }
         }

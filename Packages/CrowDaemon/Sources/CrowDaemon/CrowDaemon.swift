@@ -808,7 +808,7 @@ public enum CrowDaemon {
 
         // Wire the IssueTracker's config-flag providers and its notification-only
         // outcome hooks. Terminal-INDEPENDENT, so this runs whenever `crowd` runs —
-        // enabling GitHub native auto-merge is a pure gh/GraphQL call and
+        // merging a Ship PR is a pure gh/GraphQL call and
         // auto-rebase is pure git; neither needs tmux, and a broadcast needs only
         // the event hub. Bundling these behind the cockpit is what silently killed
         // every automation on a daemon started without tmux (CROW-782): the

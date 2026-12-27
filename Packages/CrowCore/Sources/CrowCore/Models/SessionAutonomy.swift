@@ -278,6 +278,20 @@ public struct StoredMergeSetting: Codable, Sendable, Equatable {
         label = (try? c.decodeIfPresent(SeenLabel.self, forKey: .label)) ?? nil
     }
 
+    /// The one setting of a PR that several sessions link, from each one's
+    /// own. One somebody chose beats a session's default, and of those left
+    /// the one that lets Crow do least applies: linking a PR someone put on
+    /// Hold never makes it Ship. Nil only for an empty list.
+    public static func shared(_ settings: [StoredMergeSetting]) -> StoredMergeSetting? {
+        let chosen = settings.filter { $0.source == .set || $0.source == .label }
+        var tightest: StoredMergeSetting?
+        for setting in chosen.isEmpty ? settings : chosen {
+            if let current = tightest, !current.mode.isLooser(than: setting.mode) { continue }
+            tightest = setting
+        }
+        return tightest
+    }
+
     /// Whether `crow:merge` was last known to be on the PR at `url`, or nil
     /// when crowd hasn't seen that PR.
     public func labelSeen(onPR url: String) -> Bool? {

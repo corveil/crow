@@ -43,7 +43,14 @@ extension AutoMergeController {
             autoMergeInFlight.remove(pr.url)
             return
         }
-        guard await prHasCrowAuthoredCommit(pr: pr, backend: backend) else {
+        let authored: Bool
+        do {
+            authored = try await prHasCrowAuthoredCommit(pr: pr, backend: backend)
+        } catch {
+            mergeAttemptFailed(session: session, pr: pr, error: error)
+            return
+        }
+        guard authored else {
             // Leaves `autoMergeInFlight` set (one log line, not one per poll);
             // record why so the summary doesn't just say "in-flight" forever.
             autoMergePermanentSkips[pr.url] = AutoMergeSkipReason.noCrowSessionTrailer.rawValue
@@ -59,7 +66,8 @@ extension AutoMergeController {
             return
         }
         // The setting may have changed since the gate passed.
-        if let current = appState.sessions.first(where: { $0.id == session.id }), current.mergeSetting != nil,
+        if let current = appState.sessions.first(where: { $0.id == session.id }),
+           owner.knownMergeSetting(for: current) != nil,
            owner.autonomy(for: current)?.mode != .ship {
             autoMergeInFlight.remove(pr.url)
             CrowLog.automation("auto-merge: #\(pr.number) not merged — it is no longer set to Ship")
@@ -72,26 +80,33 @@ extension AutoMergeController {
             try await backend.merge(prURL: pr.url, method: .squash, matchHeadCommit: pr.headRefOid)
             recordAutoMergeSuccess(session: session, pr: pr)
         } catch {
-            if let refusal = Self.mergeRefusal(error) {
-                releaseRefusedPinnedMerge(pr: pr, why: refusal)
-                return
-            }
-            let headKey = "\(pr.url)\n\(pr.headRefOid)"
-            let failures = (mergeFailureCounts[headKey] ?? 0) + 1
-            guard failures >= Self.maxMergeFailures else {
-                mergeFailureCounts[headKey] = failures
-                releaseRefusedPinnedMerge(
-                    pr: pr, why: "try \(failures) of \(Self.maxMergeFailures) failed: "
-                        + String(error.localizedDescription.prefix(200)))
-                return
-            }
-            mergeFailureCounts[headKey] = nil
-            autoMergePermanentSkips[pr.url] = AutoMergeSkipReason.directMergeFailed.rawValue
-            CrowLog.automation(
-                "auto-merge: #\(pr.number) merge failed \(failures) times (will NOT retry): "
-                + error.localizedDescription)
-            publishAutoMergeVerdict(.directMergeFailed, session: session, pr: pr)
+            mergeAttemptFailed(session: session, pr: pr, error: error)
         }
+    }
+
+    /// An attempt to merge `pr` failed, in the merge or in the read of its
+    /// commits before it: try again on the next poll, or latch. See
+    /// ``attemptDirectMerge(session:pr:)``.
+    private func mergeAttemptFailed(session: Session, pr: ViewerPR, error: Error) {
+        if let refusal = Self.mergeRefusal(error) {
+            releaseRefusedPinnedMerge(pr: pr, why: refusal)
+            return
+        }
+        let headKey = "\(pr.url)\n\(pr.headRefOid)"
+        let failures = (mergeFailureCounts[headKey] ?? 0) + 1
+        guard failures >= Self.maxMergeFailures else {
+            mergeFailureCounts[headKey] = failures
+            releaseRefusedPinnedMerge(
+                pr: pr, why: "try \(failures) of \(Self.maxMergeFailures) failed: "
+                    + String(error.localizedDescription.prefix(200)))
+            return
+        }
+        mergeFailureCounts[headKey] = nil
+        autoMergePermanentSkips[pr.url] = AutoMergeSkipReason.directMergeFailed.rawValue
+        CrowLog.automation(
+            "auto-merge: #\(pr.number) merge failed \(failures) times (will NOT retry): "
+            + error.localizedDescription)
+        publishAutoMergeVerdict(.directMergeFailed, session: session, pr: pr)
     }
 
     /// A pinned merge that didn't go through and gets another try: clear the
@@ -157,7 +172,14 @@ extension AutoMergeController {
             CrowLog.automation("auto-merge: #\(pr.number) update-branch skipped:no-code-backend")
             return
         }
-        guard await prHasCrowAuthoredCommit(pr: pr, backend: backend) else {
+        let authored: Bool
+        do {
+            authored = try await prHasCrowAuthoredCommit(pr: pr, backend: backend)
+        } catch {
+            updateBranchFailed(pr: pr, headKey: headKey, error: error)
+            return
+        }
+        guard authored else {
             // Authorship can't change without a new commit, and a new commit
             // means a new head key — so record the reason rather than letting
             // the per-head guard report the vaguer
@@ -181,25 +203,30 @@ extension AutoMergeController {
             CrowLog.automation(
                 "auto-merge: #\(pr.number) branch updated from base (session \(session.id.uuidString), was BEHIND)")
         } catch {
-            // A *failed* update leaves `headRefOid` unchanged, so the per-head
-            // guard's "retry once the branch moves" is a deadlock: the branch
-            // is precisely what didn't move. Retry a bounded number of times
-            // instead, mirroring `attemptRebase`'s `.failed` branch.
-            let failures = (autoUpdateBranchFailureCounts[headKey] ?? 0) + 1
-            autoUpdateBranchFailureCounts[headKey] = failures
-            let willRetry = Self.shouldRetryFailedUpdateBranch(failureCount: failures)
-            if willRetry { autoUpdateBranchAttempted.remove(headKey) }
-            CrowLog.automation(
-                "auto-merge: #\(pr.number) updateBranch failed (attempt \(failures)/"
-                + "\(Self.maxAutoUpdateBranchFailureRetries), "
-                + "\(willRetry ? "will retry" : "giving up until head changes")): "
-                + "\(error.localizedDescription.prefix(200))")
+            updateBranchFailed(pr: pr, headKey: headKey, error: error)
         }
     }
 
+    /// A *failed* update leaves `headRefOid` unchanged, so the per-head
+    /// guard's "retry once the branch moves" is a deadlock: the branch
+    /// is precisely what didn't move. Retry a bounded number of times
+    /// instead, mirroring `attemptRebase`'s `.failed` branch.
+    private func updateBranchFailed(pr: ViewerPR, headKey: String, error: Error) {
+        let failures = (autoUpdateBranchFailureCounts[headKey] ?? 0) + 1
+        autoUpdateBranchFailureCounts[headKey] = failures
+        let willRetry = Self.shouldRetryFailedUpdateBranch(failureCount: failures)
+        if willRetry { autoUpdateBranchAttempted.remove(headKey) }
+        CrowLog.automation(
+            "auto-merge: #\(pr.number) updateBranch failed (attempt \(failures)/"
+            + "\(Self.maxAutoUpdateBranchFailureRetries), "
+            + "\(willRetry ? "will retry" : "giving up until head changes")): "
+            + "\(error.localizedDescription.prefix(200))")
+    }
+
     /// Fetch the PR's commits and return true iff at least one carries a
-    /// `Crow-Session: <uuid>` trailer matching a known session.
-    func prHasCrowAuthoredCommit(pr: ViewerPR, backend: CodeBackend) async -> Bool {
+    /// `Crow-Session: <uuid>` trailer matching a known session. Throws when
+    /// they can't be read, which says nothing about who wrote them.
+    func prHasCrowAuthoredCommit(pr: ViewerPR, backend: CodeBackend) async throws -> Bool {
         let commits: [CommitInfo]
         do {
             commits = try await backend.fetchCrowAuthoredCommits(
@@ -209,7 +236,7 @@ extension AutoMergeController {
             )
         } catch {
             CrowLog.info("[Crow] fetchCrowAuthoredCommits failed for \(pr.url): \(error.localizedDescription)")
-            return false
+            throw error
         }
         owner.attribution.recordPRAttribution(pr: pr, commits: commits)
         let knownIDs = Set(appState.sessions.map(\.id))

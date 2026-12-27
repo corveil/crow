@@ -58,8 +58,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// footers (`… via Claude Code · claude-opus-5-5`). Defaults to true; set
     /// false to keep the harness-only footer (CROW-1533).
     public var attributionModel: Bool
-    /// When true, the IssueTracker watches for PRs labeled `crow:merge`
-    /// and enables GitHub native auto-merge (squash) — but only on PRs
+    /// When true, the IssueTracker merges PRs set to Ship (squash) once the
+    /// merge gate passes (crow#1977) — but only PRs
     /// authored by Crow (Crow-Session trailer matching a known session).
     /// Opt-in: defaults to false (CROW-299).
     public var autoMergeWatcherEnabled: Bool

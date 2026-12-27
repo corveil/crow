@@ -755,10 +755,12 @@ struct SessionAutonomyEngineTests {
         #expect(h.calls(with: "--match-head-commit").count == AutoMergeController.maxMergeFailures)
     }
 
-    @Test func aShipMergeRecoversFromABlip() async throws {
+    /// In the merge, or in the read of the PR's commits before it.
+    @Test(arguments: ["--match-head-commit", "/pulls/42/commits"])
+    func aShipMergeRecoversFromABlip(failing: String) async throws {
         let h = Self.harness(
             setting: .ship,
-            shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: "error connecting to api.github.com"))
+            shell: ScriptedGitHub(failing: [failing], failureOutput: "error connecting to api.github.com"))
         h.shell.crowSession = h.session.id
         let approved = Self.pr(latestReviewStates: ["APPROVED"])
         _ = h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])

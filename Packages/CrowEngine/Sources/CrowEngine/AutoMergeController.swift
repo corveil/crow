@@ -54,9 +54,6 @@ final class AutoMergeController {
     /// poll retries). Left set on permanent outcomes (a merge that failed
     /// `maxMergeFailures` times, missing Crow authorship) so
     /// we don't re-log every poll.
-    /// Note: a transient error while *fetching* commits for the authorship
-    /// check also leaves the marker set today (pre-existing); that path
-    /// returns "not Crow-authored" rather than distinguishing fetch failure.
     /// Effectively frozen on success once `Session.autoMergeEnabledAt` is
     /// persisted, which the gating guard checks first.
     ///
@@ -159,8 +156,8 @@ final class AutoMergeController {
     /// second retry of the same PR is refused while the first one runs.
     var retriesRunning: Set<String> = []
 
-    /// Sessions whose PR's `crow:merge` crowd is writing right now (crow#1977).
-    var labelWriting: Set<UUID> = []
+    /// PR URLs whose `crow:merge` crowd is writing right now (crow#1977).
+    var labelWriting: Set<String> = []
     /// When crowd last wrote `crow:merge` on or off a PR. Until
     /// ``labelWriteSettleTime`` has passed, a poll that disagrees isn't read as
     /// a person's change. In memory: a restart reads the label as it is.
@@ -301,7 +298,7 @@ final class AutoMergeController {
         // Only a Ship PR merges (crow#1977). Checked before everything else,
         // latches included. A PR this poll is the first to see isn't stored
         // yet when a targeted evaluation finds it: its label decides.
-        let mode = session.mergeSetting == nil && byURL[prLink.url].map(Self.hasAutoMergeLabel) == true
+        let mode = owner.knownMergeSetting(for: session) == nil && byURL[prLink.url].map(Self.hasAutoMergeLabel) == true
             ? .ship : owner.autonomy(for: session)?.mode ?? .ask
         guard mode == .ship else {
             if !publishSettingNotApplied(session: session, prURL: prLink.url) {

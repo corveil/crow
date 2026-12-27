@@ -17,6 +17,7 @@ Each PR a session owns has one stored setting: **Ship** (Crow merges it when the
 - `crow:merge` mirrors the setting, both ways. crowd stores the label it last saw on the PR: a poll that sees something else saw a person change it, and a poll that sees the same while the setting says otherwise has a label to write.
 - Crow never arms GitHub auto-merge. It merges the head the gate checked, with `--match-head-commit`.
 - An agent may tighten its own session's setting and can't loosen it.
+- The setting is stored on the session, but it is the PR's: sessions that link one PR hold the same one. A choice beats a default, and otherwise the stricter one applies.
 - The older modes move over once: full-send to Ship, a chosen full-stop to Hold, a default full-stop to Ask me. The older field is still written, with Ask me as full-stop, so an older build reading the store merges nothing it shouldn't.
 
 ## Consequences

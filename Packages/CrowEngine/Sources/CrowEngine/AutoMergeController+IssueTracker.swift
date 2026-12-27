@@ -40,7 +40,7 @@ extension IssueTracker {
     // Shared merge helpers (also used by the rebase / re-review watchers).
     func codeBackend(for session: Session) -> CodeBackend? { autoMerge.codeBackend(for: session) }
     func prHasCrowAuthoredCommit(pr: ViewerPR, backend: CodeBackend) async -> Bool {
-        await autoMerge.prHasCrowAuthoredCommit(pr: pr, backend: backend)
+        (try? await autoMerge.prHasCrowAuthoredCommit(pr: pr, backend: backend)) ?? false
     }
 
     // Instance entry points exercised directly by tests / addMergeLabel.
