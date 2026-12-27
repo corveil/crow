@@ -98,8 +98,10 @@ extension AutoMergeController {
         guard sync.write != nil || armed,
               (labelWriteFailures[link.url] ?? 0) < Self.maxLabelWriteFailures else { return }
         let url = link.url
-        owner.mergeIO.spawn { [weak self] in
-            guard let self else { return }
+        owner.mergeIO.spawn { [weak self, weak tracker = owner] in
+            guard let self, let tracker else { return }
+            // `owner` is unowned, and this can outlast the caller.
+            defer { withExtendedLifetime(tracker) {} }
             var failures: [String] = []
             if let present = sync.write {
                 do {

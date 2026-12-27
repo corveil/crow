@@ -12,7 +12,7 @@
     taskComplete: 'Task Complete', agentWaiting: 'Agent Waiting',
     reviewRequested: 'Review Requested', changesRequested: 'Changes Requested',
     checksFailing: 'CI Failing',
-    autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'Auto-Merge Enabled',
+    autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'PR Merged by Crow',
     autoMergeBlocked: 'Auto-Merge Blocked',
     autoRebasePushed: 'Branch Rebased', autoRebaseConflicts: 'Rebase Conflicts',
     autoRebaseStuck: 'Rebase Stuck',
