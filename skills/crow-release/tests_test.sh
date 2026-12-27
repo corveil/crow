@@ -229,6 +229,11 @@ check "with what it does and its effect" 'Creates one TEST key and deletes it. [
 check "nothing is approved, so nothing may run" '[] 6 on' "$(jq -r '"\(.may_run) \(.waits | length) \(.approvals)"' <<<"$out")"
 n=$(notes); card >/dev/null
 check "a second run sends nothing: the words an approval covers stay as they are" "$n" "$(notes)"
+# Crow trims a name and its words, a zero-width space too.
+jq '.[0] |= (.title = "\u200b" + .title | .does = "\u200b" + .does + " \u200b\n")' "$C/cases/a-gateway.json" > "$C/x" && cp "$C/cases/a-gateway.json" "$C/x2" && mv "$C/x" "$C/cases/a-gateway.json"
+approve "$KEY"; n=$(notes); out=$(card)
+check "nor when a title or its words have space at the ends, and the approval counts" "$n [\"retry-after\"]" "$(notes) $(jq -c '.may_run' <<<"$out")"
+mv "$C/x2" "$C/cases/a-gateway.json"; jq '.approved = {}' "$FAKE_CROW_DB" > "$C/x" && mv "$C/x" "$FAKE_CROW_DB"
 approve "$KEY"
 check "an approved test may run" '["retry-after"] ["retry-after"]' "$(card | jq -c '.may_run') $(jq -c '.may_run' "$C/card.json")"
 result retry-after pass
@@ -346,6 +351,9 @@ errs=$(rt check-cases --dir "$C" | jq -r '.errors | join(" | ")')
 contains "a bad check of the smoke test fails" "$errs" "release.json smoke 1 (smoke-version): check 1: expect must be"
 contains "nor can it wait for a day" "$errs" "belongs in a case"
 fresh_card; jq '.[0].does = ("x" * 1901)' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"
+jq '.[0].does = " \u200b\n"' "$C/cases/a-gateway.json" > "$C/x" && cp "$C/cases/a-gateway.json" "$C/x2" && mv "$C/x" "$C/cases/a-gateway.json"
+contains "words that are blank are an error: Crow refuses them" "$(rt check-cases --dir "$C" | jq -r '.errors | join(" | ")')" "does is blank"
+mv "$C/x2" "$C/cases/a-gateway.json"
 contains "words too long to show whole are an error" "$(rt check-cases --dir "$C" | jq -r '.errors | join(" | ")')" "does is longer than 1900 characters"
 
 # Cases that only read share a line. Its approval covers the cases in its words,
@@ -756,7 +764,19 @@ cp "$G/cases/carry-over.json" "$TMP/carry-before.json"
 out=$(rt gaps --dir "$G" --from "$P" --report); rc=$?
 check "--report reads this run's results: the fail is fixed and verified" "0 fixed and verified false" "$rc $(jq -r '.fails[0].result' <<<"$out") $(jq -r '.written' <<<"$out")"
 check "--report leaves the carried cases alone" "" "$(diff "$TMP/carry-before.json" "$G/cases/carry-over.json")"
-out=$(rt gaps --dir "$G" --from "$P" --have local,ops,member); rc=$?
+out=$(rt gaps --dir "$G" --from "$P" --have local); rc=$?
+check "a rerun with nothing edited is fine" "0 " "$rc $(diff "$TMP/carry-before.json" "$G/cases/carry-over.json")"
+jq '.[0].does = "Creates one key." | . + [{id: "by-hand", title: "Mine", checks: []}, {id: "v2.3.0:old", title: "Older", carried: {from: "v2.3.0"}}]' "$TMP/carry-before.json" > "$G/cases/carry-over.json"
+cp "$G/cases/carry-over.json" "$TMP/carry-edited.json"
+out=$(rt gaps --dir "$G" --from "$P" --have local); rc=$?
+check "a rerun never writes over an edited case" "2 true " "$rc $(jq -r '[.. | strings | select(contains("--refresh"))] | length > 0' <<<"$out") $(diff "$TMP/carry-edited.json" "$G/cases/carry-over.json")"
+out=$(rt gaps --dir "$G" --from "$P" --have local --refresh); rc=$?
+check "--refresh writes them again, and keeps the cases that are not of that release" '0 null ["by-hand","v2.3.0:old"] 6' "$rc $(jq -r '[.[] | select(.id == "v2.4.0:staff-sessions")][0].does' "$G/cases/carry-over.json") $(jq -c '[.[] | .id | select(. == "by-hand" or . == "v2.3.0:old")]' "$G/cases/carry-over.json") $(jq 'length' "$G/cases/carry-over.json")"
+echo '[{' > "$G/cases/carry-over.json"
+out=$(rt gaps --dir "$G" --from "$P" --have local --refresh); rc=$?
+check "a broken file is not written over either" "2 [{" "$rc $(cat "$G/cases/carry-over.json")"
+cp "$TMP/carry-before.json" "$G/cases/carry-over.json"
+out=$(rt gaps --dir "$G" --from "$P" --have local,ops,member --refresh); rc=$?
 check "a rerun writes again" "0 true" "$rc $(jq -r '.written' <<<"$out")"
 check "nothing still blocked with local, ops and member" '[]' "$(jq -c '.still_blocked' <<<"$out")"
 out=$(rt tally --dir "$G"); rc=$?

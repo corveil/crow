@@ -21,6 +21,18 @@ while [[ $# -gt 0 ]]; do
     *) echo "Error: unknown option $1" >&2; exit 64 ;;
   esac
 done
+# The daemon trims every text, and refuses one that is blank. One it was not
+# given can't be told from an empty one here, so only a blank one is refused.
+trim() { # trim <variable>
+  local LC_ALL=C v="${!1}"
+  [[ -z "$v" || "$v" =~ ^[!-~](.*[!-~])?$ ]] && return
+  v=$(jq -rn --arg v "$v" '$v | explode
+    | def space: IN(9, 10, 11, 12, 13, 32, 133, 160, 5760, range(8192; 8204), 8232, 8233, 8239, 8287, 12288);
+      until(length == 0 or (.[0] | space | not); .[1:]) | until(length == 0 or (.[-1] | space | not); .[:-1]) | implode')
+  [[ -n "$v" ]] || { echo "Error: $1 is empty" >&2; exit 1; }
+  printf -v "$1" '%s' "$v"
+}
+for text in name note does reason question; do trim "$text"; done
 now="${FAKE_CROW_NOW:-2026-12-27T12:00:00Z}"
 case "$verb" in
   show)

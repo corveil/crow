@@ -14,11 +14,13 @@
 #                       turn regressions.json into cases/fixes.json: one case
 #                       per fixed finding, id "fix:{owner}:{repo}:{N}". Refuses to
 #                       overwrite an existing fixes.json without --refresh
-#   gaps        --dir RUN --from PREV_RUN [--have local,ops,member] [--report]
+#   gaps        --dir RUN --from PREV_RUN [--have local,ops,member] [--refresh | --report]
 #                       carry-over: an earlier release's open, blocked and failed
 #                       cases as RUN/cases/carry-over.json (ids "{version}:{id}",
 #                       test-org/staging checks rerouted to local when --have
-#                       local). --report writes nothing: it says how each old
+#                       local). Cases carried from another release stay, and
+#                       edited ones of this PREV_RUN are only written again with
+#                       --refresh. --report writes nothing: it says how each old
 #                       fail stands in this release
 #   check-cases --dir RUN
 #                       validate cases/*.json: schema, ids, checks routing
@@ -138,7 +140,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,100p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,102p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -237,7 +239,12 @@ def bad_id: (type != "string") or (test("^[A-Za-z0-9_.~:@+-]{1,200}$") | not) or
 def id_msg: "id \(tojson) may use only letters, digits and _ - . ~ : @ + (1-200 characters): it is the case'"'"'s doc id in the page db";
 def strlist: type == "array" and (map(type == "string") | all);
 def numlist: type == "array" and (map(type == "number" and . >= 1 and . == floor) | all);
-def trim: sub("^\\s+"; "") | sub("\\s+$"; "");
+# Text as Crow stores it: it cuts exactly these characters from both ends (Swift
+# whitespacesAndNewlines), and jq says less with \s. The shell drops a NUL. A text
+# that is compared with the record goes through this first.
+def crow_space: . == 32 or (. >= 9 and . <= 13) or . == 133 or . == 160 or . == 5760 or (. >= 8192 and . <= 8203) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288;
+def trim: explode | map(select(. != 0)) | map(crow_space | not) as $text | ($text | index([true])) as $from
+  | if $from == null then "" else .[$from:(length - ($text | reverse | index([true])))] | implode end;
 def arr: if type == "array" then . else [] end;
 def obj: if type == "object" then . else {} end;
 # Cases written by `fixes` re-verify an earlier pass'"'"'s fixed findings. They
@@ -374,6 +381,7 @@ def ops_warnings($bl; $deploy):
 def does_errors:
   if (.does // null) == null then empty
   elif (.does | type) != "string" then "does must be a string"
+  elif (.does | length > 0 and trim == "") then "does is blank"
   elif (.does | length) > 1900 then "does is longer than 1900 characters: the operator approves all of it, so make it one or two sentences"
   else empty end;
 
@@ -1822,7 +1830,19 @@ cmd_gaps() {
   ' "$WORK/prev-valid.json" > "$WORK/gaps.json" 2>&1 || die "gaps" "could not assemble the carry-over: $(cat "$WORK/gaps.json")"
 
   if [[ $REPORT -eq 0 ]]; then
-    jq '.cases' "$WORK/gaps.json" | write_atomic "$RUN_DIR/cases/carry-over.json" || die "gaps" "could not write cases/carry-over.json"
+    local out="$RUN_DIR/cases/carry-over.json"
+    [[ -f "$out" ]] && cp "$out" "$WORK/carried.json" || echo '[]' > "$WORK/carried.json"
+    jq -e 'type == "array" and all(.[]; type == "object")' "$WORK/carried.json" >/dev/null 2>&1 || die "gaps" "cases/carry-over.json is not a list of cases: fix it first"
+    # The cases of another release stay. This one's are written over only when
+    # asked: they may hold what was edited since, such as does.
+    # shellcheck disable=SC2016
+    jq --slurpfile old "$WORK/carried.json" '.from_tag as $t | [$old[0][] | select((.carried | type) != "object" or .carried.from != $t)] as $others
+        | {cases: ($others + .cases), edited: (($old[0] - $others) as $mine | $mine != [] and $mine != .cases)}' "$WORK/gaps.json" > "$WORK/carry-new.json" \
+      || die "gaps" "could not read cases/carry-over.json"
+    if [[ $REFRESH -eq 0 && "$(jq '.edited' "$WORK/carry-new.json")" == "true" ]]; then
+      die "gaps" "cases/carry-over.json holds other cases of $(jq -r '.from_tag' "$WORK/gaps.json") than this would write, and may hold your edits; pass --refresh to write them again"
+    fi
+    jq '.cases' "$WORK/carry-new.json" | write_atomic "$out" || die "gaps" "could not write cases/carry-over.json"
   fi
   jq -c --arg out "$RUN_DIR/cases/carry-over.json" --argjson written "$([[ $REPORT -eq 0 ]] && echo true || echo false)" \
     '{status, from, from_tag, tag, out: $out, written: $written} + .summary' "$WORK/gaps.json"

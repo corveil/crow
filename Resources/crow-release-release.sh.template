@@ -36,7 +36,14 @@
 #                     take over a dossier the crow-release-review skill left:
 #                     its write-ups, its test steps as cases, and its decisions
 #   state     pull --root ROOT --state-dir S | push --dir RUN --state-dir S
-#                     a shared job's saved copy of the run
+#                     a shared job's saved copy of the run. pull merges it
+#                     into the run folder: what changed here since the last
+#                     sync stays, and the rest follows the copy. updated names
+#                     what it took, kept what is newer here, and conflicts what
+#                     changed in both: the text here stays, and both are in
+#                     RUN/state/job/conflicts.json, until the entry is taken
+#                     out (push lists it as unsettled). push refuses to replace a
+#                     copy that this machine has not pulled
 #
 # RUN is {devRoot}/.claude/release/{name}-{version}: one release, one record in
 # Crow, one page. Nothing here pushes a tag, approves anything or starts a
@@ -68,7 +75,7 @@ REPO_ID=""
 SHIPPED=""
 ROOT_DIR=""
 STATE_DIR=""
-STATE_FILES="slug items.json release.json cases.json artifact-url"
+STATE_FILES="slug items.json release.json cases.json artifact-url sync.json"
 STATE_MAX_BYTES=1048576
 
 die() { # die <step> <message>
@@ -77,7 +84,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,48p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,55p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -302,6 +309,12 @@ cmd_news() {
 COMMON='
 def RISKS: ["high","medium","low"];
 def nonempty: type == "string" and length > 0;
+# Text as Crow stores it: it cuts exactly these characters from both ends (Swift
+# whitespacesAndNewlines), and jq says less with \s. The shell drops a NUL. A text
+# that is compared with the record goes through this first.
+def crow_space: . == 32 or (. >= 9 and . <= 13) or . == 133 or . == 160 or . == 5760 or (. >= 8192 and . <= 8203) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288;
+def trim: explode | map(select(. != 0)) | map(crow_space | not) as $text | ($text | index([true])) as $from
+  | if $from == null then "" else .[$from:(length - ($text | reverse | index([true])))] | implode end;
 def member($xs): . as $v | $xs | map(. == $v) | any;
 def is_url: type == "string" and test("^https?://[^[:space:]]+$");
 def bad_id: (type != "string") or (test("^[A-Za-z0-9_.~:@+-]{1,200}$") | not) or . == "." or . == "..";
@@ -607,7 +620,7 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
     | { id, title, change: $change, lead: $lead, risk_level,
         exists: ($d != null), version: ($d.version // null),
         ok: ($d == null or (($d.b | type) == "object" and ($b.status == null or $b.status == "ship" or $b.status == "question" or $b.status == "hold"))),
-        said: (($b.status | str) != "" or ($b.marked_at | str) != ""), status: ($b.status | str), note: ($b.note | str), by: ($b.by // null), at: ($b.at | str),
+        said: (($b.status | str) != "" or ($b.marked_at | str) != ""), status: ($b.status | str), note: ($b.note | str | trim), by: ($b.by // null), at: ($b.at | str),
         result: ($b.result // null), ticket: ($b.ticket // null),
         seen: ($seen[$it.id].b.at? // null), seen_exists: ($seen[$it.id] != null), seen_version: ($seen[$it.id].version // null) } ] as $rows
 | [ $rows[] | select(.ok) | . as $i
@@ -836,6 +849,162 @@ cmd_adopt() {
 # the first prompt and saves it once, when the run ends. It keeps what can't be
 # worked out again: the write-ups, the cases, the run's config and the page's
 # URL. Who is signed in where stays on this machine.
+#
+# The run's own session works in the same folder, and only a job's run can push.
+# So the copy can be older than the folder. It can also be older than the last
+# push: Crow drops a save when another run saved first. sync.json says which
+# copies one descends from ({rev, history}), and RUN/state/job holds the copy
+# that this folder was last level with, the base of a three-way merge.
+
+# What is about this machine alone, or is private to it: never in the copy, and
+# a pull leaves it as it is.
+# shellcheck disable=SC2016  # jq's, not the shell's
+MACHINE='
+def machine: ["identities", "access", "chrome_session", "clone", "env"];
+def shared: with_entries(select(.key as $k | machine | index([$k]) == null)) | if (.ops | type) == "object" then del(.ops.job) else . end;
+def with_machine($old): . + ($old | with_entries(select(.key as $k | machine | index([$k]) != null)))
+  | if ($old.ops | type) == "object" and ($old.ops | has("job")) then .ops = ((.ops | if type == "object" then . else {} end) + {job: $old.ops.job}) else . end;
+'
+# $b, $l and $s are the base, this folder and the saved copy, each [value], or
+# [] when it has none. A list whose entries all have an id is merged entry by
+# entry, an object key by key, and anything else is taken or kept whole.
+# shellcheck disable=SC2016
+MERGE3='
+def keyed: type == "array" and all(.[]; type == "object" and (.id | type) == "string") and ((map(.id) | unique | length) == length);
+def byid: map({key: .id, value: .}) | from_entries;
+def at($o; $k): if ($o | length) == 1 and ($o[0] | type) == "object" and ($o[0] | has($k)) then [$o[0][$k]] else [] end;
+def three($p; $b; $l; $s):
+  def out($v; $up; $kept; $bad): {v: $v, updated: $up, kept: $kept, conflicts: $bad};
+  def fields($p; $b; $l; $s; $keys):
+    reduce $keys[] as $k ({v: {}, updated: [], kept: [], conflicts: []};
+      . as $acc | (if $p == "" then $k else "\($p)/\($k)" end | three(.; at($b; $k); at($l; $k); at($s; $k))) as $r
+      | {v: ($acc.v + (if ($r.v | length) == 1 then {($k): $r.v[0]} else {} end)), updated: ($acc.updated + $r.updated),
+         kept: ($acc.kept + $r.kept), conflicts: ($acc.conflicts + $r.conflicts)});
+  if $l == $s then out($l; []; []; [])
+  # Said file by file, however much of the folder one side changed.
+  elif ($p == "" or $p == "cases.json") and ($l | length) == 1 and ($s | length) == 1 then
+    ($l[0] | keys_unsorted) as $mine | fields($p; $b; $l; $s; $mine + (($s[0] | keys_unsorted) - $mine)) | .v = [.v]
+  elif $s == $b then out($l; []; [$p]; [])
+  elif $l == $b then out($s; [$p]; []; [])
+  elif ($l | length) == 1 and ($s | length) == 1 and ($l[0] | type) == "object" and ($s[0] | type) == "object" then
+    ($l[0] | keys_unsorted) as $mine | fields($p; $b; $l; $s; $mine + (($s[0] | keys_unsorted) - $mine)) | .v = [.v]
+  elif ($l | length) == 1 and ($s | length) == 1 and ($l[0] | keyed) and ($s[0] | keyed) then
+    ($l[0] | map(.id)) as $mine | ($mine + (($s[0] | map(.id)) - $mine)) as $ids
+    | fields($p; (if ($b | length) == 1 and ($b[0] | keyed) then [$b[0] | byid] else [] end); [$l[0] | byid]; [$s[0] | byid]; $ids)
+    | .v as $m | .v = [[$ids[] | select(. as $i | $m | has($i)) | $m[.]]]
+  else out($l; []; []; [{at: $p, here: $l[0], saved: $s[0]}]) end;
+'
+
+# One copy as one object, {file: content}, from a folder with its files.
+state_doc() { # state_doc <folder>
+  local f
+  for f in items.json release.json cases.json artifact-url; do
+    [[ -f "$1/$f" ]] || continue
+    if [[ "$f" == artifact-url ]]; then jq -Rn --arg f "$f" '{($f): (input | gsub("\\s"; ""))}' "$1/$f"
+    elif [[ "$f" == release.json ]]; then jq --arg f "$f" "$MACHINE"'{($f): shared}' "$1/$f"
+    else jq --arg f "$f" '{($f): .}' "$1/$f"; fi || return 1
+  done | jq -s 'add // {}'
+}
+
+# Puts what push saves of $RUN_DIR into <stage>. Adds to the caller's errors.
+state_stage() { # state_stage <stage>
+  local f
+  for f in items.json artifact-url; do
+    if [[ -L "$RUN_DIR/$f" ]]; then errors+=("$f is a symlink: the job state keeps plain files only")
+    elif [[ -f "$RUN_DIR/$f" ]]; then cp "$RUN_DIR/$f" "$1/$f" || die "state" "cannot copy $f"; fi
+  done
+  if [[ -f "$RUN_DIR/release.json" ]]; then
+    jq "$MACHINE"'if type == "object" then shared else error("no object") end' "$RUN_DIR/release.json" > "$1/release.json" 2>/dev/null || errors+=("release.json is not a JSON object")
+  fi
+  if [[ -d "$RUN_DIR/cases" ]]; then
+    find "$RUN_DIR/cases" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort | while IFS= read -r f; do
+      jq -c --arg n "$(basename "$f")" '{key: $n, value: .}' "$f" 2>/dev/null || exit 1
+    done | jq -s 'from_entries' > "$1/cases.json" || errors+=("a case file is not valid JSON: run tests.sh check-cases")
+  fi
+}
+
+# The copy this folder is level with now, for the next pull and push.
+state_level() { # state_level <run folder> <folder with the copy>
+  local f
+  mkdir -p "$1/state/job" || die "state" "cannot create $1/state/job"
+  for f in $STATE_FILES; do
+    if [[ -f "$2/$f" ]]; then write_atomic "$1/state/job/$f" < "$2/$f" || die "state" "cannot write $1/state/job/$f"
+    else rm -f "$1/state/job/$f"; fi
+  done
+}
+
+state_rev() { jq -r '(.rev // "") | if type == "string" then . else "" end' "$1" 2>/dev/null; } # state_rev <sync.json>
+state_descends() { # state_descends <sync.json> <rev>: is this copy that one, or made from it?
+  jq -e --arg r "$2" '$r != "" and (.rev == $r or ((.history // []) | if type == "array" then index([$r]) != null else false end))' "$1" >/dev/null 2>&1
+}
+
+# Merges the saved copy into the folder. Prints {updated, kept, conflicts}.
+state_merge() { # state_merge <saved> <run folder>
+  local saved="$1" dir="$2" base="$2/state/job" here="$WORK/here" name
+  mkdir -p "$here" || die "state" "cannot create a temp directory"
+  RUN_DIR="$dir"; state_stage "$here"
+  if [[ ${#errors[@]} -gt 0 ]]; then
+    jq -cn '{status: "error", action: "pull", errors: ["the run folder can'"'"'t be compared with the saved copy, so nothing was pulled: fix it first", $ARGS.positional[]]}' --args "${errors[@]}"
+    exit 1
+  fi
+  [[ ! -f "$here/items.json" ]] || jq -e 'type == "object"' "$here/items.json" >/dev/null 2>&1 \
+    || { jq -cn '{status: "error", action: "pull", errors: ["items.json in the run folder is not a JSON object, so nothing was pulled: fix it first"]}'; exit 1; }
+  { state_doc "$here" > "$WORK/l.json" && state_doc "$saved" > "$WORK/s.json"; } || die "state" "cannot read the two copies"
+  # A copy that this folder is already past changes nothing here: it is its own
+  # base. One made from what this folder was level with has that as its base.
+  # With neither, nothing says which side is newer, so a difference is a conflict.
+  echo '{}' > "$WORK/b.json"
+  if [[ -f "$saved/sync.json" && -f "$base/sync.json" ]]; then
+    if state_descends "$base/sync.json" "$(state_rev "$saved/sync.json")"; then cp "$WORK/s.json" "$WORK/b.json"
+    elif state_descends "$saved/sync.json" "$(state_rev "$base/sync.json")"; then state_doc "$base" > "$WORK/b.json" || die "state" "cannot read $base"; fi
+  fi
+  # A whole file that one side doesn't have was never written there, not deleted.
+  # shellcheck disable=SC2016
+  jq -n --slurpfile b "$WORK/b.json" --slurpfile l "$WORK/l.json" --slurpfile s "$WORK/s.json" "$MERGE3"'
+    ($s[0] + ($l[0] | with_entries(select(.key as $k | $s[0] | has($k) | not)))) as $saved
+    | ($b[0] | with_entries(select(.key as $k | $l[0] | has($k)))) as $base
+    | three(""; [$base]; [$l[0]]; [$saved]) | .v |= .[0]' > "$WORK/merged.json" 2>"$WORK/merge.err" \
+    || die "state" "cannot merge the saved copy: $(head -c 300 "$WORK/merge.err")"
+
+  # What changed is written, file by file. The rest isn't touched.
+  same() { jq -e -n --slurpfile l "$WORK/l.json" --slurpfile m "$WORK/merged.json" "\$l[0]$1 == \$m[0].v$1" >/dev/null; }
+  if ! same '["items.json"]'; then jq '.v["items.json"]' "$WORK/merged.json" | write_atomic "$dir/items.json" || die "state" "cannot write $dir/items.json"; fi
+  if ! same '["artifact-url"]'; then jq -r '.v["artifact-url"]' "$WORK/merged.json" | write_atomic "$dir/artifact-url" || die "state" "cannot write $dir/artifact-url"; fi
+  if ! same '["release.json"]'; then
+    if [[ -f "$dir/release.json" ]]; then cp "$dir/release.json" "$WORK/old-release.json"; else echo '{}' > "$WORK/old-release.json"; fi
+    # shellcheck disable=SC2016
+    jq --slurpfile old "$WORK/old-release.json" "$MACHINE"'.v["release.json"] | with_machine($old[0])' "$WORK/merged.json" \
+      | write_atomic "$dir/release.json" || die "state" "cannot write $dir/release.json"
+  fi
+  while IFS= read -r name; do
+    if jq -e --arg k "$name" '.v["cases.json"] | has($k)' "$WORK/merged.json" >/dev/null; then
+      jq --arg k "$name" '.v["cases.json"][$k]' "$WORK/merged.json" | write_atomic "$dir/cases/$name" || die "state" "cannot write $dir/cases/$name"
+    else rm -f "$dir/cases/$name"; fi
+  done < <(jq -r -n --slurpfile l "$WORK/l.json" --slurpfile m "$WORK/merged.json" '
+    ($l[0]["cases.json"] // {}) as $l | ($m[0].v["cases.json"] // {}) as $m
+    | ($l + $m) | keys[] | select(. as $k | ($l | has($k)) != ($m | has($k)) or $l[$k] != $m[$k])')
+
+  # Level with this copy now, and past every copy the folder was level with.
+  if [[ -f "$saved/sync.json" ]]; then
+    local prev="$WORK/null.json"; echo 'null' > "$prev"
+    [[ -f "$base/sync.json" ]] && prev="$base/sync.json"
+    mkdir -p "$WORK/level" || die "state" "cannot create a temp directory"
+    for name in $STATE_FILES; do [[ ! -f "$saved/$name" ]] || cp "$saved/$name" "$WORK/level/$name" || die "state" "cannot copy $name"; done
+    # shellcheck disable=SC2016
+    jq -c --slurpfile p "$prev" '.rev as $r | {rev: $r, history: (((.history // []) + ($p[0] | if . == null then [] else (.history // []) + [.rev] end)) | unique - [$r])}' \
+      "$saved/sync.json" > "$WORK/level/sync.json" || die "state" "cannot read the saved copy: sync.json"
+    state_level "$dir" "$WORK/level"
+  fi
+  if [[ "$(jq '.conflicts | length' "$WORK/merged.json")" != "0" ]]; then
+    local old="$WORK/no-conflicts.json"; echo '[]' > "$old"
+    jq -e 'type == "array"' "$base/conflicts.json" >/dev/null 2>&1 && old="$base/conflicts.json"
+    # shellcheck disable=SC2016
+    jq --slurpfile old "$old" --arg now "$NOW" '[.conflicts[] | . + {pulled: $now}] as $new | [$old[0][] | select(.at as $a | $new | map(.at == $a) | any | not)] + $new' "$WORK/merged.json" \
+      | write_atomic "$base/conflicts.json" || die "state" "cannot write $base/conflicts.json"
+  fi
+  jq -c '{updated, kept, conflicts: [.conflicts[].at]}' "$WORK/merged.json"
+}
+
 cmd_state() {
   local action="$1"
   [[ "$action" == pull || "$action" == push ]] || die "parse_args" "state needs pull or push"
@@ -863,17 +1032,23 @@ cmd_state() {
     [[ -d "$RUN_DIR" ]] || die "parse_args" "no such folder: $RUN_DIR"
     from="$stage"
     basename "$(cd "$RUN_DIR" && pwd)" > "$stage/slug"
-    for f in items.json artifact-url; do
-      if [[ -L "$RUN_DIR/$f" ]]; then errors+=("$f is a symlink: the job state keeps plain files only")
-      elif [[ -f "$RUN_DIR/$f" ]]; then cp "$RUN_DIR/$f" "$stage/$f" || die "state" "cannot copy $f"; fi
-    done
-    if [[ -f "$RUN_DIR/release.json" ]]; then
-      jq 'del(.identities, .access, .chrome_session)' "$RUN_DIR/release.json" > "$stage/release.json" 2>/dev/null || errors+=("release.json is not a JSON object")
+    state_stage "$stage"
+    # A copy that no pull on this machine has read may hold the other machine's
+    # work, and push would replace it. The copy can be of an earlier release.
+    local level="$RUN_DIR/state/job" read_here
+    if [[ -f "$sd/sync.json" ]]; then
+      read_here="$(dirname "$(cd "$RUN_DIR" && pwd)")/$(basename "$(head -n 1 "$sd/slug" 2>/dev/null)")/state/job/sync.json"
+      state_descends "$read_here" "$(state_rev "$sd/sync.json")" \
+        || errors+=("the saved copy has work that was never pulled here, and push would replace it: run state pull first")
     fi
-    if [[ -d "$RUN_DIR/cases" ]]; then
-      find "$RUN_DIR/cases" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort | while IFS= read -r f; do
-        jq -c --arg n "$(basename "$f")" '{key: $n, value: .}' "$f" || exit 1
-      done | jq -s 'from_entries' > "$stage/cases.json" || errors+=("a case file is not valid JSON: run tests.sh check-cases")
+    # The same content is the same copy, so a quiet day saves nothing new.
+    if [[ -f "$level/sync.json" ]] && state_descends "$level/sync.json" "$(state_rev "$sd/sync.json")" \
+       && [[ "$(state_rev "$level/sync.json")" == "$(state_rev "$sd/sync.json")" ]] \
+       && [[ "$(state_doc "$stage" 2>/dev/null | jq -cS .)" == "$(state_doc "$level" 2>/dev/null | jq -cS .)" ]]; then
+      cp "$level/sync.json" "$stage/sync.json" || die "state" "cannot copy sync.json"
+    else
+      jq -c -n --arg rev "$(uuidgen 2>/dev/null || printf '%s-%s-%s%s' "$(date +%s)" "$$" "$RANDOM" "$RANDOM")" --slurpfile p <(cat "$level/sync.json" 2>/dev/null) \
+        '{rev: $rev, history: ($p[0] | if type == "object" then ((.history // []) + [.rev]) | unique else [] end)}' > "$stage/sync.json" || die "state" "cannot write sync.json"
     fi
   else
     [[ -n "$ROOT_DIR" ]] || die "parse_args" "--root is required: {devRoot}/.claude/release, where the run's folder goes"
@@ -905,17 +1080,7 @@ cmd_state() {
   if [[ "$action" == pull ]]; then
     dir="$ROOT_DIR/$(cat "$from/slug")"
     mkdir -p "$dir" || die "state" "cannot create $dir"
-    for f in "${files[@]}"; do
-      case "$f" in
-        slug) ;;
-        cases.json)
-          mkdir -p "$dir/cases" || die "state" "cannot create $dir/cases"
-          while IFS= read -r name; do
-            jq --arg k "$name" '.[$k]' "$from/$f" | write_atomic "$dir/cases/$name" || die "state" "cannot write $dir/cases/$name"
-          done < <(jq -r 'keys[]' "$from/$f") ;;
-        *) cp -f "$from/$f" "$dir/$f" || die "state" "cannot write $dir/$f" ;;
-      esac
-    done
+    ( state_merge "$from" "$dir" ) > "$WORK/pull.json" || { local rc=$?; cat "$WORK/pull.json"; exit "$rc"; }
   else
     local tmp
     mkdir -p "$parent" || die "state" "cannot create $parent"
@@ -924,8 +1089,12 @@ cmd_state() {
       cp "$stage/$f" "$tmp/$f" || { rm -rf "$tmp"; die "state" "cannot copy $f"; }
     done
     { rm -rf "$sd" && mv "$tmp" "$sd"; } || { rm -rf "$tmp"; die "state" "cannot replace $sd"; }
+    state_level "$dir" "$sd"
+    jq -c '{unsettled: map(.at)}' "$level/conflicts.json" > "$WORK/pull.json" 2>/dev/null || echo '{}' > "$WORK/pull.json"
   fi
-  jq -cn --arg action "$action" --arg dir "$dir" '{status: "ok", action: $action, dir: $dir, files: $ARGS.positional}' --args "${files[@]}"
+  # shellcheck disable=SC2016
+  jq -c --arg action "$action" --arg dir "$dir" '{status: "ok", action: $action, dir: $dir, files: $ARGS.positional} + .
+    + (if ((.conflicts // []) | length) > 0 then {conflicts_file: "\($dir)/state/job/conflicts.json"} else {} end)' "$WORK/pull.json" --args "${files[@]}"
 }
 
 sub="${1:-}"

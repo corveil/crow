@@ -4,7 +4,7 @@
 
 ## One check
 
-1. **In a shared job** (`echo "${CROW_JOB_STATE_DIR:-}"` prints a path), pull the saved copy first (**Shared job state**).
+1. **In a shared job** (`echo "${CROW_JOB_STATE_DIR:-}"` prints a path), pull the saved copy first, and settle what it lists as `conflicts` (**Shared job state**).
 2. `R current --repo {owner/name}`.
    - **Nothing planned:** this is a new release's first day. Steps 1 to 5 of `SKILL.md` with the guessed version, and stop. After a release ships, the next check lands here by itself: a new version, a new folder and a new page. The old page stays as that release's record.
    - **One planned:** go on with its folder.
@@ -51,9 +51,13 @@ R state pull --root .claude/release --state-dir "$CROW_JOB_STATE_DIR/release/{re
 R state push --dir D --state-dir "$CROW_JOB_STATE_DIR/release/{repo name}"
 ```
 
-- **It keeps** the write-ups, the cases, the run's config without who is signed in where, and the page's URL. `pull` prints the run folder as `dir`.
+- **It keeps** the write-ups, the cases, the run's config and the page's URL. What belongs to one machine is left out, and a pull leaves it alone there: the sign-ins, `chrome_session`, `clone`, `env` and the checks' job (`ops.job`). `pull` prints the run folder as `dir`.
+- **`pull` merges; it never writes over newer work.** The release's own session works in the same folder, and only a job's run can push, so the copy is often the older one. `kept` names what is newer here, and `updated` what came from the copy. Give the operator the cases in `updated` again on the card (`T card --dir D`).
+- **`conflicts`** names what changed both here and in the copy. This machine's text stays, and `D/state/job/conflicts.json` has both (`here`, `saved`). Before you push, read each one, write the right text into the run's file, and take its entry out of that file. `push` lists the ones left as `unsettled`. If you can't tell which is right, leave the entry and say so in the report.
 - **Crow's record and its approvals stay on the machine they were made on.** On the other machine, `R current` finds no plan. Plan the same version there at the same commit (`crow release plan --release {V} --commit {sha} --page {url}`), and say in the report that the approvals are given on the card of the machine that ships it. The page and its decisions are the same on both.
 - **Push before every turn ends**, also on a quiet day.
-- **`pull` or `push` exits 1:** the saved copy is damaged, or this run has ended. Stop, and say so. Never start a new page instead.
+- **`push` says the copy was never pulled here:** pull, settle, and push again.
+- **`pull` says the run folder can't be compared:** a file there is broken, and nothing was changed. Fix that file, and pull again.
+- **`pull` or `push` exits 1 for another reason:** the saved copy is damaged, or this run has ended. Stop, and say so. Never start a new page instead.
 - **This account can't open or publish to the page in `artifact-url`:** stop, and never publish a second page. Push, then give the operator the URL and say that its owner must share it with this account, with edit rights.
 - Nothing is tagged from a job, and nothing runs against production without an approval on that machine's card.

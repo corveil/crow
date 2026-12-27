@@ -1023,7 +1023,7 @@ require "$rel_dir/page.html" \
 require "$rel_dir/release.sh" \
     'def RISKS: ["high","medium","low"];' \
     'contract: "decision-page/1", surface: "crow-release"' \
-    'STATE_FILES="slug items.json release.json cases.json artifact-url"' \
+    'STATE_FILES="slug items.json release.json cases.json artifact-url sync.json"' \
     '--state-dir must be {job state}/release/{repo name}'
 # shellcheck disable=SC2016
 require "$rel_dir/chrome-brief.md" \

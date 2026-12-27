@@ -221,6 +221,28 @@ db '.release.holds += [{id: "h9", change: "#52", reason: "Set by the session", c
 dec pr-52 "" "" 2026-12-27T11:30:00Z
 r read-back --dir "$D" --apply >/dev/null
 check "taking the mark off ends the page's hold and no other" '["h9"]' "$(jq -c '[.release.holds[] | select(.cleared == null) | .id]' "$FAKE_CROW_DB")"
+# Crow trims what it stores, and the page saves what was typed, 900 ms after the
+# last key. The page is the same on every read, so the record is too.
+on_52() { jq -r --arg f "$1" '[.release[$f][] | select(.change == "#52" and .cleared == null and (.reason // .question | startswith("On the page:")))] | length' "$FAKE_CROW_DB"; }
+said=0
+for pad in "trailing space|Drain first " $'trailing newline|Drain first\n' $'both ends|\n\t Drain first \r\n' $'no-break and zero-width space|\xc2\xa0Drain first\xe2\x80\x8b' "only spaces|   " "nothing|"; do
+  for mark in hold:holds question:questions; do
+    said=$((said + 4))
+    dec pr-52 "${mark%%:*}" "${pad#*|}" "$(printf '2026-12-27T11:30:%02dZ' "$said")"
+    r read-back --dir "$D" --apply >/dev/null; n=$(grep -vc '|show|' "$FAKE_CROW_DB.log")
+    out=$(r read-back --dir "$D" --apply)
+    check "${mark%%:*}, ${pad%%|*}: a second read changes nothing" "1 [] 0" "$(on_52 "${mark#*:}") $(jq -c '.record' <<<"$out") $(($(grep -vc '|show|' "$FAKE_CROW_DB.log") - n))"
+    db --arg f "${mark#*:}" --arg at "$(printf '2026-12-27T11:30:%02dZ' $((said + 2)))" '.release[$f] |= map(if .cleared == null and .change == "#52" and (.reason // .question | startswith("On the page:")) then .cleared = {at: $at, note: "Ended on the card"} else . end)'
+    r read-back --dir "$D" --apply >/dev/null
+    check "${mark%%:*}, ${pad%%|*}: ended on the card, it stays ended" "0" "$(on_52 "${mark#*:}")"
+  done
+done
+db '.release.holds |= map(if .id == "h9" then . else .cleared = (.cleared // {at: "2026-12-27T11:30:59Z", note: "x"}) end)'
+dec pr-52 hold " " 2026-12-27T11:31:00.500Z; r read-back --dir "$D" --apply >/dev/null
+dec pr-52 ship " " 2026-12-27T11:31:00.600Z; r read-back --dir "$D" --apply >/dev/null
+check "OK to ship ends a hold whose note is blank" "0" "$(on_52 holds)"
+check "a blank note alone asks nothing" "false" "$(noted pr-52 $' \n' 2026-12-27T11:31:00.700Z; r read-back --dir "$D" | jq '[.to_act[].id] | index("pr-52") != null')"
+dec pr-52 "" "" 2026-12-27T11:31:00.800Z
 dec infra-51 hold "Not yet" 2026-12-27T11:40:00Z
 r read-back --dir "$D" --apply >/dev/null
 check "a hold on another repo's change names the item, not a change" "null On the page, infra-51: Not yet" "$(jq -r '.release.holds[-1] | "\(.change) \(.reason)"' "$FAKE_CROW_DB")"
@@ -330,7 +352,7 @@ jq '.identities = {admin: {email: "a@example.com"}}' "$D/release.json" > "$D/x" 
 out=$(CROW_JOB_STATE_DIR="$TMP/job" r state pull --root "$TMP/other" --state-dir "$S"); rc=$?
 check "nothing saved yet is fine" "0 null" "$rc $(jq -r '.dir' <<<"$out")"
 out=$(CROW_JOB_STATE_DIR="$TMP/job" r state push --dir "$D" --state-dir "$S"); rc=$?
-check "push saves the run" '0 ["slug","items.json","release.json","cases.json","artifact-url"]' "$rc $(jq -c '.files' <<<"$out")"
+check "push saves the run" '0 ["slug","items.json","release.json","cases.json","artifact-url","sync.json"]' "$rc $(jq -c '.files' <<<"$out")"
 lacks "never who is signed in" "$(cat "$S/release.json")" "example.com"
 out=$(CROW_JOB_STATE_DIR="$TMP/job" r state pull --root "$TMP/other" --state-dir "$S")
 check "pull puts it back in the same folder" "$TMP/other/api-v2.4.0" "$(jq -r '.dir' <<<"$out")"
@@ -339,6 +361,80 @@ out=$(CROW_JOB_STATE_DIR="$TMP/job" r state push --dir "$D" --state-dir "$TMP/jo
 check "push refuses the job state itself" "2" "$rc"
 out=$(CROW_JOB_STATE_DIR="$TMP/gone" r state push --dir "$D" --state-dir "$TMP/gone/release/api"); rc=$?
 check "a run that has ended says so" "1" "$rc"
+# A pull into a folder that has work of its own. This machine is $M1 and the
+# other operator's $M2, with one job state between them.
+JOB="$TMP/job2"; J="$JOB/release/api"; M1="$TMP/m1/api-v2.4.0"; M2="$TMP/m2/api-v2.4.0"; mkdir -p "$JOB" "$M1/cases"
+st() { CROW_JOB_STATE_DIR="$JOB" r state "$@"; }
+pull1() { st pull --root "$TMP/m1" --state-dir "$J"; }
+pull2() { st pull --root "$TMP/m2" --state-dir "$J"; }
+push1() { st push --dir "$M1" --state-dir "$J"; }
+push2() { st push --dir "$M2" --state-dir "$J"; }
+ed() { jq "$2" "$1" > "$TMP/ed" && mv "$TMP/ed" "$1"; } # ed <file> <jq program>
+echo '{"verdict": {"headline": "Ship"}, "items": [{"id": "pr-1", "after": "one"}, {"id": "pr-2", "after": "two"}]}' > "$M1/items.json"
+echo '{"version": "v2.4.0", "cases": {"a": 1}, "ops": {"region": "r1", "job": {"id": "job-1"}}, "clone": "/m1/api", "env": ["no org"], "identities": {"admin": {"email": "a@example.com"}}}' > "$M1/release.json"
+echo '[{"id": "k", "does": "Creates one key."}]' > "$M1/cases/a.json"
+echo 'https://claude.ai/artifact/one' > "$M1/artifact-url"
+check "a first push" "ok" "$(push1 | jq -r '.status')"
+lacks "nothing of this machine alone is in the copy" "$(cat "$J/release.json")" 'job-1\|/m1/api\|no org\|a@example.com'
+rev=$(jq -r '.rev' "$J/sync.json"); push1 >/dev/null
+check "a quiet push saves the same copy" "$rev" "$(jq -r '.rev' "$J/sync.json")"
+# The release's own session goes on: only a job's run can push.
+ed "$M1/cases/a.json" '.[0].does = "Creates one key and deletes it." | . + [{id: "n", does: "Sends one mail."}]'
+ed "$M1/release.json" '.deploy_at = "2026-12-27T09:00:00Z"'
+ed "$M1/items.json" '.items[0].after = "one, reworded"'
+cp -R "$M1" "$TMP/m1-before"
+out=$(pull1); rc=$?
+check "a pull of the copy this folder came from changes nothing" "0 []" "$rc $(jq -c '.updated + .conflicts' <<<"$out")"
+check "it names what is newer here" '["artifact-url","cases.json","items.json","release.json"]' "$(jq -c '(.kept + ["artifact-url"]) | map(split("/")[0]) | unique' <<<"$out")"
+check "the cases, the write-ups, the settings and the sign-ins are as they were" "" "$(diff -r -x state "$TMP/m1-before" "$M1")"
+push1 >/dev/null
+out=$(pull2)
+check "the other machine gets it all" "Creates one key and deletes it. 2 one, reworded 2026-12-27T09:00:00Z" "$(jq -r '"\(.[0].does) \(length)"' "$M2/cases/a.json") $(jq -r '.items[0].after' "$M2/items.json") $(jq -r '.deploy_at' "$M2/release.json")"
+# Both go on, in different places.
+ed "$M2/items.json" '.items[1].after = "two, from the other machine" | .items += [{id: "pr-3", after: "three"}]'
+ed "$M2/release.json" '.order = ["infra first"] | .clone = "/m2/api"'
+echo '[{"id": "z", "does": "Reads."}]' > "$M2/cases/b.json"
+push2 >/dev/null
+ed "$M1/items.json" '.items[0].after = "one, again" | .items += [{id: "pr-4", after: "four"}]'
+ed "$M1/cases/a.json" '.[1].does = "Sends one mail to us."'
+out=$(pull1); rc=$?
+check "work in two places is merged" '0 [] ["pr-1","pr-2","pr-3","pr-4"]' "$rc $(jq -c '.conflicts' <<<"$out") $(jq -c '[.items[].id] | sort' "$M1/items.json")"
+check "each side's words are there" "one, again|two, from the other machine|Sends one mail to us.|Reads." "$(jq -r '"\(.items[0].after)|\(.items[1].after)"' "$M1/items.json")|$(jq -r '.[1].does' "$M1/cases/a.json")|$(jq -r '.[0].does' "$M1/cases/b.json")"
+check "what the pull took is named" "true true" "$(jq -r '(.updated | index("items.json/items/pr-2") != null), (.updated | index("cases.json/b.json") != null)' <<<"$out" | xargs)"
+check "settings of this machine alone survive the write" '["/m1/api",["no org"],"a@example.com","job-1","r1",["infra first"]]' "$(jq -c '[.clone, .env, .identities.admin.email, .ops.job.id, .ops.region, .order]' "$M1/release.json")"
+# Both change the same words.
+push1 >/dev/null; pull2 >/dev/null
+check "the other machine's own settings stay too" "/m2/api" "$(jq -r '.clone' "$M2/release.json")"
+ed "$M2/cases/a.json" '.[0].does = "Creates two keys."'; rm "$M2/cases/b.json"; push2 >/dev/null
+ed "$M1/cases/a.json" '.[0].does = "Creates one TEST key."'
+out=$(push1); rc=$?
+check "push never replaces a copy that was not pulled" "1 true Creates two keys." "$rc $(jq -r '.errors[0] | contains("run state pull first")' <<<"$out") $(jq -r '.["a.json"][0].does' "$J/cases.json")"
+out=$(pull1)
+check "the same words changed on both: this machine's stay" "Creates one TEST key." "$(jq -r '.[0].does' "$M1/cases/a.json")"
+check "and the pull says so" '["cases.json/a.json/k/does"]' "$(jq -c '.conflicts' <<<"$out")"
+check "with both texts in its file" '["Creates one TEST key.","Creates two keys."]' "$(jq -c '.[0] | [.here, .saved]' "$(jq -r '.conflicts_file' <<<"$out")")"
+check "a case file deleted on the other machine is deleted here" "gone" "$([[ -e "$M1/cases/b.json" ]] || echo gone)"
+pull1 >/dev/null
+check "a second pull keeps the conflict listed" "1" "$(jq 'length' "$M1/state/job/conflicts.json")"
+check "and push names it" '["cases.json/a.json/k/does"]' "$(push1 | jq -c '.unsettled')"
+echo '[]' > "$M1/state/job/conflicts.json"
+check "until it is settled" '[]' "$(push1 | jq -c '.unsettled')"
+# Crow drops a save when another run saved first: the copy is then an old one.
+cp -R "$J" "$TMP/old-copy"
+ed "$M1/items.json" '.verdict.headline = "Wait"'; push1 >/dev/null
+rm -rf "$J"; cp -R "$TMP/old-copy" "$J"
+out=$(pull1)
+check "a copy older than the last push changes nothing" 'Wait [] []' "$(jq -r '.verdict.headline' "$M1/items.json") $(jq -c '.updated' <<<"$out") $(jq -c '.conflicts' <<<"$out")"
+check "and the next push is allowed" "ok Wait" "$(push1 | jq -r '.status') $(jq -r '.verdict.headline' "$J/items.json")"
+# A folder that never saw the copy: nothing says which side is newer.
+mkdir -p "$TMP/m3/api-v2.4.0"; echo '{"verdict": {"headline": "Mine"}, "own": 1}' > "$TMP/m3/api-v2.4.0/items.json"
+out=$(st pull --root "$TMP/m3" --state-dir "$J")
+check "with no common copy, a difference is a conflict and the rest is joined" 'Mine 1 4 ["items.json/verdict/headline"]' "$(jq -r '"\(.verdict.headline) \(.own) \(.items | length)"' "$TMP/m3/api-v2.4.0/items.json") $(jq -c '.conflicts' <<<"$out")"
+echo '[{' > "$M1/cases/a.json"; cp "$M1/items.json" "$TMP/items-before"
+ed "$M2/items.json" '.verdict.headline = "Other"'; pull2 >/dev/null; push2 >/dev/null
+out=$(pull1); rc=$?
+check "a broken file here stops the pull before it writes" "1 [{ " "$rc $(cat "$M1/cases/a.json") $(diff "$TMP/items-before" "$M1/items.json")"
+
 echo '../../evil' > "$S/slug"
 out=$(CROW_JOB_STATE_DIR="$TMP/job" r state pull --root "$TMP/other" --state-dir "$S"); rc=$?
 check "a saved folder name can't leave the root" "1" "$rc"
