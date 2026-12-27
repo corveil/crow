@@ -959,7 +959,7 @@ require "$rel_dir/references/testing.md" \
     '**Never ask the operator to say that they signed in.**' \
     '**Secrets are never printed**' \
     '**Signing in is the operator'"'"'s.**' \
-    '**Look twice before you record a failure:**' \
+    '**Look at a failure twice:**' \
     '**Before you record one,**' \
     '**never add `crow:auto`**' \
     'T sign-out --dir D' \

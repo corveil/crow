@@ -218,7 +218,7 @@ Once it is live, and never before. Confirm with `R facts`, which also sets `depl
 1. `T card --dir D` says what `may_run`. Nothing else may. A case that waits is on the card already: say so once, and carry on with the rest.
 2. The smoke test first. If it fails, stop, and go to step 7's five lines.
 3. Then tier by tier, each run into its own `D/auto/{source}.json`. `T merge` folds them into the page's results, and `T card` tells Crow.
-4. **A failure is looked at twice before it is recorded.** A case that changes something was approved for one run: `T card --dir D --reopen {case id}`, and wait for the card.
+4. **Look at a failure twice before you believe it.** Run a case that only reads once more before you record it. One that changes something was approved for one run, so record its failure as it is, then look again without running it: logs, a screenshot, what it left behind. To run it again: `T card --dir D --reopen {case id}`, and wait for the card.
 5. Clean up what the tests made, and list it again to prove it.
 
 ## 9. Close it

@@ -53,7 +53,8 @@ It tells Crow which tests there are, sends results as they come in, and prints w
 
 - **`may_run` is the list of cases you may run now.** Run nothing else. Run `T card` again right before each tier: an approval can end.
 - **Changed words need a new approval.** Get `does` right before the operator looks.
-- **One approval, one run**, for a case that changes something. `T card --dir D --reopen {case id}` asks again.
+- **One approval, one run**, for a case that changes something. It has run once a source in `D/auto` covers what changes something, or the page has its result, so write the source as soon as it ran. Do everything in the case that changes something in that one run. What is left and only reads is in `may_finish`: finish that, and change nothing more.
+- **To run it again:** record what the first run found, list `results` once more, then `T card --dir D --reopen {case id}`. That uses up the old approval, even when no result was recorded, and puts the case on the card with the words it has now. The first run's results move from `D/auto` to `D/card.json`. The page keeps the old status until the new run is merged, and `reopened` lists what still has to run again. Never reopen a case that hasn't run: its approval is gone too.
 - Ops reads are `how: ops`, so they are read-only checks too. Name the log groups in the case.
 
 **What the card doesn't cover** is asked once, in one AskUserQuestion before the first test, and only when a case needs it: signing in to a browser for signed-in pages, a second Manager with Chrome, third-party test credentials the operator puts in place, and the results mirror. Write the answers to `D/approvals.md`, one line each. Send them, with `may_run`, at the top of every subagent's prompt, so that a permission check there sees what was approved.
@@ -158,7 +159,7 @@ if (!s.ok) { /* s.waiting goes on each case of this identity: the sign-in expire
 
 On the page, `results/{case id}` is `{id, status, note, at, status_by, waiting_on, next}`. `status_by` is `agent` for yours, and a user id or `viewer` for a click. `T merge` never changes a status in `operator_set`. If your evidence disagrees, say so in chat.
 
-**Look twice before you record a failure:** a screenshot, a raw request, one more run when it only reads. An expectation can be out of date (an instance renamed since): record what you saw, and judge the case on what it was checking. A problem the release didn't cause is a finding, not a failure.
+**Look at a failure twice:** a screenshot, a raw request, one more run when it only reads. One that changes something is recorded first, and run again only with a new approval (**The card**). An expectation can be out of date (an instance renamed since): record what you saw, and judge the case on what it was checking. A problem the release didn't cause is a finding, not a failure.
 
 **In every report,** each open case says who it waits on: "8 open: 3 waiting on you, 2 on access, 2 on Claude, 1 on time". Asked "what do you need from me?", answer from `T tally`, quickest first, with the exact steps.
 

@@ -204,8 +204,14 @@ fresh_card() { # one release with no test yet, the trial on, and its run folder 
   rm -f "$FAKE_CROW_DB.log"
   jq -n '{approved: {}, changes: {}, list: [], release: {id: "acme/api@v2.4.0", tests: [], holds: [], questions: [], stopped: null, card: {approvals: {offers: [], given: [], stopped: null}}}}' > "$FAKE_CROW_DB"
   C=$(mutate a-gateway.json '.[0].checks[1].needs = "prod-write" | .[0].does = "Creates one TEST key and deletes it."')
-  rm -rf "$C/dbdump"; echo '{"planned": true, "id": "acme/api@v2.4.0"}' > "$C/record.json"
+  rm -rf "$C/dbdump" "$C/auto"; record 51 52 53 54 55
 }
+record() { jq -cn '{planned: true, id: "acme/api@v2.4.0", changes: [$ARGS.positional[] | tonumber | {id: "#\(.)", pr: .}]}' --args "$@" > "$C/record.json"; }
+ran() { # ran <source> <case> <verdict> <covered>: what a run writes to auto/
+  mkdir -p "$C/auto"; [[ -f "$C/auto/$1.json" ]] || echo '{"prefix": "Runs (2026-12-27, API/CLI):", "date": "2026-12-27", "results": {}}' > "$C/auto/$1.json"
+  jq --arg c "$2" --arg v "$3" --argjson n "$4" '.results[$c] = {verdict: $v, covered: $n, evidence: ["\($v)"], waiting_on: "agent", next: "x"}' "$C/auto/$1.json" > "$C/x" && mv "$C/x" "$C/auto/$1.json"
+}
+test_of() { jq -r --arg k "$KEY" '.release.tests[] | select(.title == $k) | '"$1" "$FAKE_CROW_DB"; }
 card() { rt card --dir "$C" "$@"; }
 approve() { jq --arg t "$1" '.approved[$t] = ([.release.tests[] | select(.title == $t) | .does][0])' "$FAKE_CROW_DB" > "$FAKE_CROW_DB.t" && mv "$FAKE_CROW_DB.t" "$FAKE_CROW_DB"; }
 notes() { if [[ -f "$FAKE_CROW_DB.log" ]]; then grep -c '^release|note|' "$FAKE_CROW_DB.log" || true; else echo 0; fi; }
@@ -247,9 +253,56 @@ jq '.release.card.approvals.stopped = {at: "t"}' "$FAKE_CROW_DB" > "$TMP/x" && m
 check "a stopped release runs nothing" 'true []' "$(card | jq -r '"\(.stopped) \(.may_run)"')"
 fresh_card; jq 'del(.release.card.approvals)' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
 check "with the trial off it says so, and nothing may run" 'off []' "$(card | jq -r '"\(.approvals) \(.may_run)"')"
-fresh_card; echo '52 53 54 55 51 56' > "$C/prs/list.txt"
+
+# One approval is one run. The approval must not outlive a run Crow never heard of.
+fresh_card; card >/dev/null; approve "$KEY"; card >/dev/null
+out=$(card --reopen retry-after)
+check "a run nobody recorded still uses up its approval when the case is reopened" '[] ["'"$KEY"'"] ["retry-after"]' \
+  "$(jq -c --arg k "$KEY" '.may_run, [.waits[].name | select(. == $k)], .reopened' <<<"$out" | paste -sd' ' -)"
+approve "$KEY"
+check "and a new approval frees one more run" '["retry-after"]' "$(card | jq -c '.may_run')"
+fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after fail '[0, 1]'
+out=$(card)
+check "a run counts before it is on the page" '[] failed' "$(jq -c '.may_run' <<<"$out") $(test_of .result)"
+fresh_card; card >/dev/null; approve "$KEY"; ran tier3 retry-after open '[0]'
+check "a source that covers only what reads is not the run" '["retry-after"] []' "$(card | jq -c '.may_run, .may_finish' | paste -sd' ' -)"
+ran tier4 retry-after open '[1]'; jq '.[0].expected += ["later"] | .[0].checks += [{expect: 2, how: "api", needs: "auth-read"}]' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"
+check "the change has run, so only what reads may be finished" '[] ["retry-after"] null' "$(card | jq -c '.may_run, .may_finish' | paste -sd' ' -) $(test_of .result)"
+jq '.[0].does = "Creates two TEST keys."' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"; card >/dev/null
+check "words changed after a run are not sent: it ran under the old ones" "Creates one TEST key and deletes it." "$(test_of .does)"
+echo 'half {' > "$C/auto/chrome.json"; out=$(card); rc=$?
+contains "a source that can't be read stops it: it could hold a run" "$rc $out" "2 "
+contains "and is named" "$out" "auto/chrome.json"
+
+# Reopening a case whose failure is recorded, on the page and in its source.
+fresh_card; card >/dev/null; approve "$KEY"; ran tier4 retry-after fail '[0, 1]'; ran tier4 docs-page pass '[0]'; result retry-after fail; card >/dev/null
+jq '.[0].does = "Creates two TEST keys."' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"
+n=$(notes); out=$(card --reopen retry-after --dry-run)
+check "a dry run reopens nothing" "$n [] fail" "$(notes) $(jq -c '.may_run' <<<"$out") $(jq -r '.results["retry-after"].verdict' "$C/auto/tier4.json")"
+card --reopen retry-after >/dev/null
+check "--reopen puts the words of now on the card" "Creates two TEST keys. null" "$(test_of '"\(.does) \(.result)"')"
+check "the old run is set aside, and kept" 'null pass fail' \
+  "$(jq -r '"\(.results["retry-after"]) \(.results["docs-page"].verdict)"' "$C/auto/tier4.json") $(jq -r '.reopened["retry-after"].runs[0].result.verdict' "$C/card.json")"
+card >/dev/null; approve "$KEY"
+check "approved again, it may run, though the page still says fail" '["retry-after"] null' "$(card | jq -c '.may_run') $(test_of .result)"
+check "and it stays so until it has run" '["retry-after"] ["retry-after"]' "$(card | jq -c '.may_run, .reopened' | paste -sd' ' -)"
+ran tier4b retry-after fail '[0, 1]'
+check "a second failure is a run too" '[] failed []' "$(card | jq -c '.may_run' ) $(test_of .result) $(card | jq -c '.reopened')"
+card --reopen retry-after >/dev/null; approve "$KEY"; ran tier4c retry-after pass '[0, 1]'
+check "and so is a pass, before the page has it" '[] passed' "$(card | jq -c '.may_run') $(test_of .result)"
+check "merge no longer counts the runs that were set aside" "pass []" "$(rt merge --dir "$C" | jq -r '"\(.results[] | select(.id == "retry-after") | .status) \(.warnings)"')"
+result retry-after pass; card >/dev/null; result retry-after fail; card >/dev/null
+check "once the new result is on the page, the page counts again" "failed" "$(test_of .result)"
+
+# What is in the release is what Crow's record says, not a list from last week.
+fresh_card; record 51 52 53 54 55 56
 out=$(card); rc=$?
 check "a PR with neither a case nor a reason stops it" "1 coverage [56] 0" "$rc $(jq -r '"\(.step) \(.missing)"' <<<"$out") $(notes)"
+rm -f "$C/prs/list.txt"
+check "with no list of PRs too" "1 [56]" "$(card >"$C/out"; echo "$? $(jq -c '.missing' "$C/out")")"
+check "and on the page" "[56]" "$(rt page-data --dir "$C" | jq -c '.missing')"
+echo '{"planned": true, "id": "acme/api@v2.4.0"}' > "$C/record.json"
+check "a record that doesn't say what is in the release is an error" "2 coverage" "$(card >"$C/out"; echo "$? $(jq -r '.step' "$C/out")")"
 fresh_card; echo '{"planned": false}' > "$C/record.json"
 out=$(card); rc=$?
 contains "a release Crow doesn't know has no card" "$rc $out" "2 "

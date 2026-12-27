@@ -27,8 +27,10 @@
 #                       their results, and print what Crow says is approved
 #                       (may_run) and what still waits for the operator. Fails
 #                       while a PR has neither a case nor a no_test reason.
-#                       --reopen: run a case again, which needs a new approval
-#                       when it changes something
+#                       may_finish: a case whose change has run: only what is
+#                       left of it and reads. --reopen: run a case again. It
+#                       uses up the approval the case ran under, so one that
+#                       changes something needs a new one
 #   merge       --dir RUN [--data DIR]
 #                       fold every agent result source (RUN/auto/*.json) and the
 #                       last db dump into one result per case, and print the
@@ -130,7 +132,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,92p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,94p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -524,11 +526,16 @@ cmd_check_cases() {
 
 # Coverage: every PR of the release needs a case, or a reason in items.json
 # (`no_test`) why nobody has to test it. Writes $WORK/coverage.json:
-# {release: [PR numbers], excused: [PR numbers]}. A carry-over run from before
-# the two release skills were one (release.json mode "gaps") has no PR list.
+# {release: [PR numbers], excused: [PR numbers]}. What is in the release is what
+# Crow's record says, as `release.sh facts` last saved it. Only a folder from
+# before the two release skills were one has no record: it has prs/list.txt, or,
+# for a carry-over run (release.json mode "gaps"), no list at all.
 coverage() {
-  local list="$RUN_DIR/prs/list.txt"
-  if jq -e '(. // {}).mode == "gaps"' "$WORK/release.json" >/dev/null 2>&1 || [[ ! -f "$list" ]]; then
+  local list="$RUN_DIR/prs/list.txt" rec="$RUN_DIR/record.json"
+  if [[ -f "$rec" ]]; then
+    jq -ce 'if (.changes | type) == "array" then [.changes[] | .pr | select(type == "number")] | unique else error("no changes") end' "$rec" > "$WORK/list.json" 2>/dev/null \
+      || die "coverage" "record.json doesn't say what is in the release: run release.sh facts again"
+  elif jq -e '(. // {}).mode == "gaps"' "$WORK/release.json" >/dev/null 2>&1 || [[ ! -f "$list" ]]; then
     echo '[]' > "$WORK/list.json"
   else
     tr -s '[:space:],' '\n' < "$list" | { grep -E '^[0-9]+$' || true; } | jq -sc 'map(tonumber) | unique' > "$WORK/list.json"
@@ -588,6 +595,15 @@ cmd_page_data() {
 # when it is new or they changed, and with only a result when that is what
 # changed. RUN/card.json remembers which tests this run put there, so a test the
 # operator or another session noted is never touched.
+#
+# One approval is one run of a case that changes something. Crow uses an
+# approval up when a result arrives, so a run Crow hasn't heard of has to count
+# here: a case has run once a source (RUN/auto) covers what changes something,
+# or the page has its result, whichever comes first. --reopen is the only way to
+# run it again. It uses up an approval that is still unused, opens the test with
+# the words it has now, and moves the old run's results out of RUN/auto into
+# RUN/card.json (reopened), so neither they nor the page's old status count as
+# the new run.
 
 # shellcheck disable=SC2016
 CARD="$COMMON$SECTIONS"'
@@ -603,6 +619,38 @@ def words: (if (.does | nonempty) then .does
             else ([.checks | arr | .[] | select(type == "object") | select((by_person or on_local) | not)
                    | select((.needs | [effect]) | length > 0) | .note | select(nonempty)] | join("; "))
               | if length > 0 then . else null end end);
+# The expected results that running a case again is about: those of its checks
+# that change something, or all of them when it only reads.
+def at_stake:
+  ([.checks | arr | .[] | select(type == "object") | select((by_person or on_local) | not)
+    | select((.needs | [effect]) | length > 0) | .expect] | unique) as $x
+  | if ($x | length) > 0 then $x else [range(0; .expected | arr | length)] end;
+# Input: one result of a source. Did it run what is at stake?
+def is_run($stake):
+  (.covered | arr) as $c
+  | if ($c | length) == 0 then .verdict == "pass" or .verdict == "fail" else any($c[]; . as $i | $stake | index($i) != null) end;
+# Input: the cases. → {id: {status, ran, page, auto, old}}. `old` are the results
+# to set aside when this case is the one that is opened again.
+def states($page; $srcs; $was; $reopen):
+  [ .cases[] | . as $c | at_stake as $stake | ((effects | length) > 0) as $changes
+    | ($page[$c.id] // "open") as $p
+    | ($was[$c.id] // null) as $w
+    | ($w != null and $w.done != true) as $again
+    | ($again and ($w.was | arr | index([$p]) != null)) as $stale
+    | [ $srcs[] | .source as $s | .data as $d | ($d.results | obj | .[$c.id]) | select(type == "object")
+        | {source: $s, prefix: ($d.prefix // null), date: ($d.date // null), result: .} ] as $all
+    | [ $all[] | select(.result | is_run($stake)) ] as $runs
+    | ([range(0; $c.expected | arr | length)] - [$all[].result.covered | arr | .[]]) as $left
+    # As merge judges it: pass and fail only when every expected result is covered.
+    | (if ($left | length) > 0 then "open"
+       elif any($all[]; .result.verdict == "fail") then "fail"
+       elif any($runs[]; .result.verdict == "pass") then "pass" else "open" end) as $auto
+    | {key: $c.id, value: (
+        {page: $p, auto: $auto, old: [$all[] | select((.result | is_run($stake)) or .result.verdict == "fail")]}
+        + if $c.id == $reopen then {status: "open", ran: false}
+          else {status: (if $stale or ($changes and $p == "open") then $auto else $p end),
+                ran: ($changes and (($runs | length) > 0 or (($stale | not) and ($p == "pass" or $p == "fail"))))} end
+        + {pending: ($c.id == $reopen or ($again and ($runs | length) == 0 and ($stale or $p == "open")))} )} ] | from_entries;
 # → [{name, does, effects, cases}], in page order.
 def tests($rel):
   sections($rel) as $s
@@ -668,28 +716,47 @@ cmd_card() {
   fi
   local known="$RUN_DIR/card.json"
   [[ -f "$known" ]] && jq -e '(.tests | type) == "array"' "$known" >/dev/null 2>&1 && cp "$known" "$WORK/known.json" || echo '{"tests": []}' > "$WORK/known.json"
+  # A source that can't be read could hold a run, so nothing is said to be free
+  # to run until it can.
+  load_sources
+  local bad
+  bad=$(jq -rs '[.[] | select(.unreadable or (.data | type) != "object" or (.data.results | type) != "object") | "auto/\(.source).json"] | join(", ")' "$WORK/sources.jsonl")
+  [[ -z "$bad" ]] || die "card" "can't read $bad, so it isn't known what already ran: fix it first"
 
-  # What to tell Crow. Changed words are sent only while a test has no result:
+  # What to tell Crow. Changed words are sent only while a test has not run:
   # what already ran, ran under the words it had. A result that went back to
   # open is only sent with --reopen, because opening a test ends the approval
-  # it ran under.
+  # it ran under. Crow keeps an approval that no result used up, so --reopen
+  # sends a result first (use), under the words that were approved.
   # shellcheck disable=SC2016
   jq -c --slurpfile rel "$WORK/release.json" --slurpfile show "$WORK/show.json" --slurpfile st "$WORK/statuses.json" \
-    --slurpfile known "$WORK/known.json" --arg reopen "$REOPEN" "$CARD"'
+    --slurpfile known "$WORK/known.json" --slurpfile srcs "$WORK/sources.jsonl" --arg reopen "$REOPEN" --arg now "$NOW" "$CARD"'
     ($show[0].release.tests | arr) as $there
-    | ($st[0]) as $st
+    | ($known[0].reopened | obj) as $was
+    | states($st[0]; $srcs; $was; $reopen) as $state
+    | ($state | map_values(.status)) as $st
     | (reduce $there[] as $t ({}; .[$t.title] = $t)) as $by
-    | tests($rel[0] | obj) as $tests
+    | [tests($rel[0] | obj)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
     | { tests: $tests,
+        pending: [$state | to_entries[] | select(.value.pending) | .key],
+        old: (if $reopen == "" then [] else $state[$reopen].old end),
+        reopened: (($was | with_entries(.key as $k | ($state[$k] // null) as $s
+            | if $s != null and $s.page != "open" and (.value.was | arr | index([$s.page]) == null) then .value.done = true else . end))
+          + (if $reopen == "" then {} else {($reopen): {at: $now, done: false,
+               was: ([$state[$reopen] | .page, .auto | select(. != "open")] | unique),
+               runs: (($was[$reopen].runs | arr) + $state[$reopen].old)}} end)),
         undescribed: [$tests[] | select(.described | not) | .cases[0]],
         moves: (
           [ $tests[] | . as $t | ($by[$t.name] // null) as $c
             | ($t | result_of($st)) as $r | ($t | say($st)) as $say
             | (($c.effects // [] | sort) != ($t.effects | sort) or ($c.does // "") != $t.does) as $words
             | ($c.result // "open") as $was
-            | if $c == null or ($words and $r == "open") then {do: "register", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say},
+            | if $c == null or ($words and $r == "open" and ($t.ran | not) and ($reopen == "" or ($t.cases | index($reopen)) == null)) then {do: "register", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say},
                                             (if $r != "open" then {do: "result", name: $t.name, result: $r, note: $say} else empty end)
-              elif $reopen != "" and ($t.cases | index($reopen)) != null then {do: "reopen", name: $t.name, result: "open", note: $say}
+              elif $reopen != "" and ($t.cases | index($reopen)) != null then
+                (if ($t.effects | length) > 0 and ($c.approval // null) != null and $was != "passed" and $was != "failed"
+                 then {do: "use", name: $t.name, result: (if ($state[$reopen] | .page == "pass" or .auto == "pass") then "passed" else "failed" end), note: "Ran once, and is opened to run again"} else empty end),
+                {do: "reopen", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say}
               elif $r != "open" and ($r != $was or ($say // "") != ($c.note // "")) then {do: "result", name: $t.name, result: $r, note: $say}
               else empty end ]
           + [ $known[0].tests[] | . as $n | select($by[$n] != null and ($tests | map(.name == $n) | any | not))
@@ -699,13 +766,13 @@ cmd_card() {
   local move args effect out n=0
   if [[ $DRY_RUN -eq 0 ]]; then
     # Known first: a run that stops halfway must still know its own tests.
-    jq -c --slurpfile k "$WORK/known.json" '{tests: ([$k[0].tests[], .tests[].name] | unique)}' "$WORK/card.json" | write_atomic "$known" || die "card" "could not write $known"
+    jq -c --slurpfile k "$WORK/known.json" '{tests: ([$k[0].tests[], .tests[].name] | unique), reopened: ($k[0].reopened // {})}' "$WORK/card.json" | write_atomic "$known" || die "card" "could not write $known"
     while IFS= read -r move; do
       [[ -n "$move" ]] || continue
       args=(release note --release "$id" --kind test --name "$(jq -r '.name' <<<"$move")")
       case "$(jq -r '.do' <<<"$move")" in
         remove) args+=(--remove) ;;
-        register)
+        register|reopen)
           args+=(--result open --does "$(jq -r '.does' <<<"$move")")
           if [[ "$(jq '.effects | length' <<<"$move")" == "0" ]]; then args+=(--effect none)
           else while IFS= read -r effect; do args+=(--effect "$effect"); done < <(jq -r '.effects[]' <<<"$move"); fi ;;
@@ -718,31 +785,49 @@ cmd_card() {
     if [[ $n -gt 0 ]]; then
       "$CROW_BIN" release show --release "$id" > "$WORK/show.json" 2>/dev/null || die "card" "crow release show failed for $id"
     fi
+    # Only now that Crow has it: if that failed, the old run still counts.
+    if [[ -n "$REOPEN" ]]; then set_aside "$REOPEN"; fi
   fi
 
   # Crow says what is approved. A test that changed something and has run is
-  # used up: it is not in may_run until it is opened and approved again.
+  # used up: it is not in may_run until it is opened and approved again. What is
+  # left of such a case and only reads may still be finished (may_finish).
   # shellcheck disable=SC2016
-  jq -c --slurpfile show "$WORK/show.json" --argjson dry "$([[ $DRY_RUN -eq 1 ]] && echo true || echo false)" '
+  jq -c --slurpfile show "$WORK/show.json" --arg reopen "$REOPEN" --argjson dry "$([[ $DRY_RUN -eq 1 ]] && echo true || echo false)" '
     ($show[0].release) as $r
     | (($r.card.approvals // null) != null) as $on
     | (($r.card.approvals.stopped // $r.stopped // null) != null) as $stopped
     | (reduce ($r.tests // [])[] as $t ({}; .[$t.title] = $t)) as $by
     | [ .tests[] | . as $t | ($by[$t.name] // {}) as $c
-        | . + {approval: ($c.approval // null), result: ($c.result // "open"),
-               used: (($t.effects | length) > 0 and ($c.result == "passed" or $c.result == "failed"))} ] as $rows
+        | ($c.result == "passed" or $c.result == "failed") as $over
+        | . + {approval: (if $dry and ($t.cases | index([$reopen])) != null then null else $c.approval // null end), result: ($c.result // "open"),
+               used: (($t.effects | length) > 0 and ($over or $t.ran)), finish: ($t.ran and ($over | not))} ] as $rows
     | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), stopped: $stopped,
        tests: ($rows | length),
        changed: (if $dry then [] else [.moves[] | {do, name}] end), would_change: (if $dry then .moves else [] end),
        may_run: (if $on and ($stopped | not) then [$rows[] | select(.approval != null and (.used | not)) | .cases[]] else [] end),
-       waits: [$rows[] | select(.approval == null and .result == "open") | {name, effects, cases}],
+       may_finish: (if $on and ($stopped | not) then [$rows[] | select(.approval != null and .finish) | .cases[]] else [] end),
+       reopened: .pending,
+       waits: [$rows[] | select(.approval == null and .result == "open" and (.ran | not)) | {name, effects, cases}],
        ran_without_approval: [($r.tests // [])[] | select(.unapproved == true) | .title],
        undescribed}' "$WORK/card.json" > "$WORK/card-out.json" || die "card" "could not read what is approved"
   if [[ $DRY_RUN -eq 0 ]]; then
-    jq -c --slurpfile o "$WORK/card-out.json" --arg now "$NOW" '{tests: [.tests[].name], may_run: $o[0].may_run, at: $now}' "$WORK/card.json" \
+    jq -c --slurpfile o "$WORK/card-out.json" --arg now "$NOW" '{tests: [.tests[].name], may_run: $o[0].may_run, reopened, at: $now}' "$WORK/card.json" \
       | write_atomic "$known" || die "card" "could not write $known"
   fi
   cat "$WORK/card-out.json"
+}
+
+# Takes the results in $WORK/card.json (old) out of RUN/auto: card.json keeps
+# them. The file stays, and says why it may be empty.
+set_aside() { # set_aside <case id>
+  local src f
+  while IFS= read -r src; do
+    [[ -n "$src" ]] || continue
+    f="$RUN_DIR/auto/$src.json"
+    jq --arg c "$1" 'del(.results[$c]) | .reopened = (((.reopened // []) + [$c]) | unique)' "$f" > "$WORK/aside.json" \
+      && write_atomic "$f" < "$WORK/aside.json" || die "card" "could not take the old result of $1 out of $f"
+  done < <(jq -r '[.old[].source] | unique | .[]' "$WORK/card.json")
 }
 
 # ---------------------------------------------------------------------------
@@ -950,14 +1035,14 @@ def merge($docs; $srcs; $rel; $now):
                           else [$r | entry_errors($c) | "\($file) \($id): \(.)"] end)} ] as $es
           | {source, file: $file, prefix: $d.prefix, date: $d.date, errors: ($ferr + [$es[].errors[]]),
              entries: (if ($ferr | length) > 0 then [] else [$es[] | select((.errors | length) == 0) | del(.errors)] end),
-             total: ($es | length)}
+             total: ($es | length), emptied: (($es | length) == 0 and ($d.reopened | arr | length) > 0)}
         end ] as $per
   | [ $per[].errors[] ] as $errors
   | [ $per[].entries[] ] as $entries
   | { sources: [ $per[] | {source, file, prefix: (.prefix // null), date: (.date // null), results: (.total // 0), merged: (.entries | length)} ],
       merged: ([ $per[] | {key: .source, value: (.entries | length)} ] | from_entries),
       errors: ($errors + (if ($srcs | length) == 0 then ["no agent result sources: write auto/{source}.json first (references/testing.md, Results)"] else [] end)),
-      warnings: [ $per[] | select((.errors | length) == 0 and (.entries | length) == 0) | "\(.file) contributed 0 results" ] }
+      warnings: [ $per[] | select((.errors | length) == 0 and (.entries | length) == 0 and .emptied != true) | "\(.file) contributed 0 results" ] }
   | if (.errors | length) > 0 then . else
     . as $head
     | [ $entries | group_by(.id)[] | sort_by(.date, .order) as $es
@@ -1031,12 +1116,8 @@ def merge($docs; $srcs; $rel; $now):
     end;
 '
 
-cmd_merge() {
-  [[ -n "$DATA_DIR" ]] || DATA_DIR="$RUN_DIR/dbdump/results"
-  [[ -e "$DATA_DIR" ]] || die "parse_args" "no db dump at $DATA_DIR: run ArtifactData list on results with out_dir $RUN_DIR/dbdump first (an empty folder for a page with no results yet)"
-  load_input
-  validate_cases > "$WORK/verrors.json" || die "merge" "the cases fail validation: run check-cases and fix them first"
-  ( load_docs "$DATA_DIR" ) > "$WORK/docs.json" || { cat "$WORK/docs.json"; exit 2; }
+# Every agent result source, in name order → $WORK/sources.jsonl.
+load_sources() {
   local f b
   : > "$WORK/sources.jsonl"
   if [[ -d "$RUN_DIR/auto" ]]; then
@@ -1048,6 +1129,15 @@ cmd_merge() {
         || jq -cn --arg s "$b" '{source: $s, unreadable: true}' >> "$WORK/sources.jsonl"
     done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
   fi
+}
+
+cmd_merge() {
+  [[ -n "$DATA_DIR" ]] || DATA_DIR="$RUN_DIR/dbdump/results"
+  [[ -e "$DATA_DIR" ]] || die "parse_args" "no db dump at $DATA_DIR: run ArtifactData list on results with out_dir $RUN_DIR/dbdump first (an empty folder for a page with no results yet)"
+  load_input
+  validate_cases > "$WORK/verrors.json" || die "merge" "the cases fail validation: run check-cases and fix them first"
+  ( load_docs "$DATA_DIR" ) > "$WORK/docs.json" || { cat "$WORK/docs.json"; exit 2; }
+  load_sources
   jq -c --slurpfile docs "$WORK/docs.json" --slurpfile srcs "$WORK/sources.jsonl" --slurpfile rel "$WORK/release.json" --arg now "$NOW" \
     "$MERGE"' merge($docs[0]; $srcs; $rel[0]; $now | fromdateiso8601)' \
     "$WORK/valid.json" > "$WORK/merge.json" 2>&1 || die "merge" "merge filter failed: $(head -c 400 "$WORK/merge.json")"

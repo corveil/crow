@@ -12,7 +12,7 @@
 3. **Read the page back** (step 6 of `SKILL.md`, 1 and 2). A question left yesterday is answered today, also when nothing merged.
 4. `R news --dir D`.
    - **`count: 0`:** set `check_note` in `items.json` to "nothing new since {day}".
-   - **New changes, and `can_move`:** `crow release plan --release {V} --move`, then `R facts --dir D`. Study only `to_study`. Go over the synthesis for what changed. Note each check again, because the commit moved. Write cases for the new changes, and `T card --dir D`. `R add` dates what it adds, so the page marks it **new**.
+   - **New changes, and `can_move`:** `crow release plan --release {V} --move`, then `R facts --dir D`. Study only `to_study`. Go over the synthesis for what changed. Note each check again, because the commit moved. `T sources --dir D --path {clone}` for their text, write their cases, and `T card --dir D`. `R add` dates what it adds, so the page marks it **new**.
    - **New changes, and not `can_move`:** don't move it. Say in one line that N changes merged since the operator approved, and that moving the plan ends those approvals. Set the same as `check_note`.
    - **`left` isn't empty:** changes that are no longer on the branch (a force-push). Tell the operator.
 5. `R build --dir D`, and publish to the same URL. In a shared job, push the state.
