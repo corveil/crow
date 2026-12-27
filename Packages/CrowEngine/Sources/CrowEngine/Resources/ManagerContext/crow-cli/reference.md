@@ -529,7 +529,7 @@ crow page remove --url URL                       → {"removed":true,"url":"…"
 
 ## Release Commands
 
-One record per release and one recipe per repo (crow#2015, docs/releases.md). They plan and record, and `crowd` follows a planned release by itself, from its tag to what is live. **No verb tags, approves or deploys**: the operator does that.
+One record per release and one recipe per repo (crow#2015, docs/releases.md). They plan and record, and `crowd` follows a planned release by itself, from its tag to what is live. **No verb tags, approves or deploys**: the operator does that. With the trial `release.approvals` on (`crow flag list`), they approve on the release's card and `crowd` pushes the tag: never push one yourself then.
 
 ```
 crow release plan --release owner/name@v1.2.0 [--commit SHA|tag|branch] [--since SHA|tag|branch] [--move] [--session UUID] [--page URL] [--read "a read-only check it needs"]…
@@ -541,7 +541,7 @@ crow release clear --release R --id h1|q1 [--note "..."]         → {"release":
 crow release order --release R --after OTHER [--remove]          → {"release":{…}}   R waits until OTHER is live
 crow release watch --release R                   → {"release":{…,watch:{state,reason,detail,tag,red_jobs,problem,history,…},run,live,watching},"warnings":[…]}   looks at GitHub now; only reads
 crow release add-read --release R --check "..."  → {"release":{…,reads:[{id,check,from_recipe,added_after_plan,…}]}}   lists it, runs nothing
-crow release note --release R --kind risk|check|baseline|test --name "..." [--result ...] [--note "..."] [--remove]  → {"release":{…,notes,tests,card}}   for the release's card; runs nothing
+crow release note --release R --kind risk|check|baseline|test|finding --name "..." [--result ...] [--note "..."] [--does "..."] [--effect none|writes|spends|reaches_people]… [--remove]  → {"release":{…,notes,tests,findings,card}}   for the release's card; runs nothing
 crow release urls [--repo owner/name]            → {"urls":[{repo,url,in_recipe,allowed,allowed_at}],"unreadable":[…]}
 crow release list [--repo owner/name]            → {"releases":[{id,state,commit,since,change_count,blockers,recipe_version,live_at,session,page,…}],"unreadable":[{what,name,reason}]}
 crow release show --release R                    → {"release":{…}}
@@ -552,7 +552,8 @@ crow release recipe show --repo owner/name [--recipe-version N]  → the same, w
 - `plan` needs a local clone in a workspace folder. It fetches `origin` and pins its default branch. Planning again lists the changes again and keeps the pin, holds and order; another `--commit` needs `--move`. Branches mean `origin`'s.
 - A release is blocked while `blockers` isn't empty: an open hold, an open question, or a release it waits for that isn't live. A hold blocks the whole release, even with `--change`.
 - **Read `watch.state` instead of the run's color**: `planned`, `tagged_elsewhere`, `tagged`, `running`, `failed_before_deploy`, `deploy_failed`, `live`, `live_with_failed_check`, `published`, `published_with_failed_check`, `publish_failed`, `nothing_to_deploy`, or `cant_tell` with a `reason`. `cant_tell` is not a failure. With `no_live_check` you have to look what is live yourself.
-- `note` results: a `check` is passed or failed, a `baseline` taken or missing, a `test` open, passed, failed or skipped. A `risk` has none: `--name` is a change and `--note` says why. The same kind and name replaces it. A plan reads "Ready to tag" only with a passed check at its commit; note each check again after moving the plan to another commit. `card` in `show` is what the operator sees: `headline`, `steps`, `production`, `waits_on_you`.
+- `note` results: a `check` is passed or failed, a `baseline` taken or missing, a `test` open, passed, failed or skipped, a `finding` open or filed. A `risk` has none: `--name` is a change and `--note` says why. The same kind and name replaces it. A plan reads "Ready to tag" only with a passed check at its commit; note each check again after moving the plan to another commit. `card` in `show` is what the operator sees: `headline`, `steps`, `production`, `waits_on_you`.
+- `card.approvals` is there only while `release.approvals` is on: `offers` (with `locks`), `push`, `given`, `stopped`. List each test with `--effect` (and `--does`), end the turn, and wait for the card's message. Run only the reads, tests and findings whose `approval` in `show` isn't null. Changed words, or another commit, need a new approval.
 - `url_not_allowed`: only the operator can allow a version URL, in the web UI under Settings → Integrations → Releases. Ask them to.
 - **A recipe is JSON with six fields** (`tag_starts`, `deploy`, `live`, `known_red`, `publish`, `lane`) and three kinds of check: `github_job` {workflow, job}, `version_url` {url, field, reports} and `release_files` {files}. A command or an unknown field is refused with a reason. A change is a new version and a draft again.
 - A damaged file is moved to `….json.corrupt` and stays in `unreadable`; tell the operator, and don't delete it yourself.

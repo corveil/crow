@@ -199,11 +199,40 @@ These came from the operator or from mistakes in the reference run. Keep them ev
 - **Filing is on the operator's go only**, assigned to the operator, labelled `triaged`, and **never `crow:auto`**. (If they name someone else, assign that person. The rule is `/crow-diagnose`'s **Labels and assignee**.)
 - Customer-facing messages are drafts for the operator to send.
 
+## Approvals on the release's card
+
+Crow can take the operator's approvals on the release's card. It is a trial, off by default. Look once, in Phase 0 (`crow` needs `dangerouslyDisableSandbox: true`), with `V` = `{owner/repo}@{tag}`:
+
+```bash
+crow flag list | jq -r '.flags[] | select(.key == "release.approvals") | .enabled'
+crow release show --release {V}
+```
+
+**Not `true`, or Crow has no record of this release: skip this section**, and follow the phases as they are written. A release that is tagged already can't be planned any more. If the trial is on and there is no record, say so, and ask with the approval list as usual.
+
+**Both there: a check or a test runs only under an approval that names it.**
+
+1. **Prod runs the tag** (Phase 0 step 3) when `release.watch.state` is `live`, `live_with_failed_check`, `published` or `published_with_failed_check`. `release.live.at` is `deploy_at`. In any other state, `crow release add-read --release {V} --check "{the profile's check}"`, and run it once it is approved.
+2. **List every case** once `R check-cases` is clean (end of Phase 2), a person's cases too. `--does` names the objects, the limit and the cleanup:
+
+   ```bash
+   crow release note --release {V} --kind test --name "{case id} {title}" --result open --does "{what it does}" --effect writes
+   ```
+
+   One `--effect` for each thing its `needs` do: `prod-write` and `org-wide` are `writes`, `cost` is `spends`, `external` is `reaches_people`. A case with none of them is `--effect none`: it only reads. An ops case says in `--does` that it counts before and after the deploy.
+3. **Ask with the approval list** (Phase 0 step 7) only for what the card doesn't cover: signed-in UI, the Chrome Manager, the local stack, third-party credentials and the results mirror. Leave out prod writes, deletion, spend, external, ops reads and filing.
+4. **Say what waits on the card, and end the turn.** Crow sends one message to the release's session (`release.session`) when the operator approves or stops. If that isn't this session, name it, and ask the operator to tell you here once they have approved.
+5. **Read `crow release show` before you act on a message.** Each entry of `release.tests` has its `approval`, or `null`: run only those that have one. Add them to `D/approvals.md`, one line each, with the approval's id, who and when, so subagents and permission classifiers see them. Other words for a case, or a new case, need a new approval.
+6. **Note each result** as you record it: the same `--kind test --name`, with `--result passed`, `failed` or `skipped`, and no `--does` or `--effect`.
+7. **Filing** (Phase 9): note each ticket you drafted with `--kind finding --name "{title}" --note "{where it goes}" --result open`, end the turn, and file only those with an `approval`. Then note each as `filed`.
+
+**A stopped release** (`release.card.approvals.stopped`): run nothing more. Never approve for the operator, through Crow's API, a browser or its files. A yes in chat doesn't replace the card.
+
 ## Phase 0: Preflight and access survey
 
 Missing environments were found on day 2 last time. Find them in the first ten minutes.
 
-1. **Which release:** `gh release list -R {owner/repo} --limit 5`; the tag defaults to the newest, the previous tag to the one before. Name the slug and `D`. If `D` exists, this is a **resume** (**Resuming**).
+1. **Which release:** `gh release list -R {owner/repo} --limit 5`; the tag defaults to the newest, the previous tag to the one before. Name the slug and `D`. If `D` exists, this is a **resume** (**Resuming**). Look whether approvals on the card are on (**Approvals on the release's card**).
 2. **The profile:** find it (**Product profiles**), copy it to `D/profile.md`, and start `D/release.json` from `S/release.example.json` plus the profile's release config seed.
 3. **Prod runs the tag:** the profile's "Release facts" check (a version endpoint, a status page). Compare with `git -C {clone} rev-parse {tag}^{commit}`. Record when prod started serving it as `deploy_at` in `release.json`, in UTC (`2026-12-16T14:00:00Z`), from the release run or the deploy log the profile names; the release's publish time only if nothing says better. Ops baselines end there, and every `when` counts from it.
 4. **Probe the tools** the profile and the cases will need, and record what's missing in `release.json` under `env`:
@@ -227,7 +256,7 @@ Missing environments were found on day 2 last time. Find them in the first ten m
    - **Chrome windows only for `needs: chrome`.** When cases need a real Chrome (step 7 names them) and this session has `mcp__claude-in-chrome__*` tools, map its windows too: in a new tab in each connected browser (`tabs_context_mcp`), open the identity URL and add `browser` and `window` (the profile name) to that identity in `identities`, after checking its email is the one `R sign-in` recorded; check that no window is fullscreen and no password-manager overlay is attached, and put what the operator must fix in the same sign-in block. With no Chrome tools here (a gateway workspace), write `not mapped yet`: the Chrome Manager maps its windows as its first job (`chrome-brief.md`).
    - Staff, SSO or third-party sign-ins that only a real browser profile holds are `needs: chrome` or `human`; put them in the same block.
 6. **One AskUserQuestion survey** (at most 4 questions, real arrays) about what only the operator knows and the probes couldn't answer: a test org (skip it when the profile has a local stack); a customer label to split out; which workspace has Chrome; the third-party staging credentials the profile's local cases need, put in place by the operator. Record the answers in `release.json` under `access`. Anything missing turns the cases that depend on it into `blocked` with a reason, not a surprise later.
-7. **One approval list.** Once `R check-cases` has printed the `needs` counts (end of Phase 2), ask for every class the cases need in one AskUserQuestion call (two if more than 4), each option naming the objects, the limit and the cleanup:
+7. **One approval list.** With approvals on the card on, only for what the card doesn't cover (**Approvals on the release's card**). Once `R check-cases` has printed the `needs` counts (end of Phase 2), ask for every class the cases need in one AskUserQuestion call (two if more than 4), each option naming the objects, the limit and the cleanup:
    - **prod writes** (tier 4): the profile's test-object kinds, including the `TEST` custom role and moving the standing test member onto it;
    - **deletion** of those `TEST` objects once each result is recorded;
    - **spend** (tier 5): a model and a cap, plus a **chat-turn budget** for in-app assistant cases (for example "up to 12 Ask Corveil turns; 3-run cases allowed; proposals always cancelled"). Ask only for cases that need real model output: where the profile has a claimed-run recipe for background work, that is the default and spends nothing;
@@ -487,7 +516,7 @@ For "what do you need from me?" (or "what's open?"), answer from `R tally`'s `wa
    ```
 
 2. Group the findings into tickets, one PR's worth each. Leave out case-text fixes, by-design behaviour, and items still pending a check. Split the groups by area across 3–5 background agents with `S/ticket-brief.md`. They draft read-only, cite `origin/main`, search open and closed issues for duplicates, and flag anything already fixed.
-3. Review the drafts, then show the operator the list (titles, labels, duplicates, already fixed) and wait for their go, unless the filing line of `D/approvals.md` already says to file without asking again.
+3. Review the drafts, then show the operator the list (titles, labels, duplicates, already fixed) and wait for their go, unless the filing line of `D/approvals.md` already says to file without asking again. With approvals on the card on, the go is the card's (**Approvals on the release's card**, step 7).
 4. File the epic first: title `{tag} test pass findings`, a task list `- [ ] T1 — #N title`, labels `epic` and `triaged`. Then each sub-ticket with `#EPIC` replaced:
    - `gh issue create -R {owner/repo} --title … --body-file … --label …` (needs `dangerouslyDisableSandbox: true`);
    - end each body with `[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)`;

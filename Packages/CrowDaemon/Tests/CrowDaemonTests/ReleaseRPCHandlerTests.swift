@@ -15,7 +15,7 @@ struct ReleaseRPCHandlerTests {
     static let sha = String(repeating: "a", count: 40)
     static let tagged = String(repeating: "b", count: 40)
 
-    func handlers() -> [String: CommandRouter.Handler] {
+    func handlers(approving: Bool = false) -> [String: CommandRouter.Handler] {
         let planner = ReleasePlanner(io: .init(
             clone: { _ in "/clone" },
             git: { _, args in
@@ -34,7 +34,8 @@ struct ReleaseRPCHandlerTests {
                 }
             },
             gh: { _ in #"{"data":{"repository":{"nameWithOwner":"acme/api","c0":{"associatedPullRequests":{"nodes":[]}}}}}"# }))
-        return makeReleaseHandlers(releases: ReleaseRPC(store: ReleaseStore(directory: folder), planner: planner))
+        return makeReleaseHandlers(releases: ReleaseRPC(
+            store: ReleaseStore(directory: folder), planner: planner, approving: { approving }))
     }
 
     @Test func aPlanIsRecordedAndFoundAgain() async throws {
@@ -123,11 +124,60 @@ struct ReleaseRPCHandlerTests {
         #expect(await rows(nil) == [])
     }
 
-    /// Nothing an agent can call approves a release (ADR 0046).
-    @Test func noMethodTagsApprovesOrDeploys() {
-        let words = ["tag", "approve", "deploy", "push", "rollback"]
-        for method in makeReleaseHandlers(releases: nil).keys {
-            #expect(!words.contains { method.contains($0) }, "\(method)")
+    // MARK: Approving (crow#2018)
+
+    static let cardOnly = ["release-approve", "release-tag-cancel", "release-stop"]
+
+    /// Nothing an agent can call approves a release (ADR 0046): what does
+    /// answers only the web UI, and has neither a verb nor an MCP tool.
+    @Test func whatApprovesHasNoVerbAndNoTool() throws {
+        let words = ["tag", "approve", "deploy", "push", "rollback", "stop"]
+        let found = makeReleaseHandlers(releases: nil).keys.filter { method in words.contains { method.contains($0) } }
+        #expect(Set(found) == Set(Self.cardOnly))
+        for method in Self.cardOnly {
+            let row = try #require(ParityLedger.rpcMethods.first { $0.method == method })
+            #expect(row.coverage.exemptionReason?.contains("operator's yes") == true && row.mcp == .none, "\(method)")
+            // A signed-in phone may.
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: JSONRPCRequest(id: 1, method: method), devRoot: folder.path) == nil)
+            #expect(RPCLanePolicy.lane(for: JSONRPCRequest(id: 1, method: method, params: ["release": .string("acme/api@v1")])) != nil)
         }
+    }
+
+    /// `POST /rpc`, the Unix socket and MCP: the CLI and an agent.
+    @Test func onlyTheWebUIApproves() async throws {
+        let id: JSONValue = .string("acme/api@v0.6.0")
+        let handlers = handlers(approving: true)
+        _ = try await handlers["release-recipe-set"]!(["repo": .string("acme/api"), "recipe": .object(["tag_starts": .array([])])])
+        let planned = try await handlers["release-plan"]!(["release": id])
+        let offer = try #require(planned["release"]?.objectValue?["card"]?.objectValue?["approvals"]?.objectValue?["offers"]?
+            .arrayValue?.first?.objectValue)
+        #expect(offer["id"] == .string("recipe-1"))
+        let params: [String: JSONValue] = ["release": id, "id": offer["id"]!, "shown": offer["shown"]!, "stopped": .bool(true)]
+        for method in Self.cardOnly {
+            let error = await #expect(throws: DaemonRPCError.self) { _ = try await handlers[method]!(params) }
+            #expect(error?.localizedDescription.contains("release's card") == true, "\(method)")
+        }
+        let after = try await handlers["release-get"]!(["release": id])["release"]?.objectValue
+        #expect(after?["approvals"] == .array([]) && after?["stopped"] == .null)
+
+        let answer = try await RPCCaller.$isWebUI.withValue(true) { try await handlers["release-approve"]!(params) }
+        #expect(answer["approved"] == .bool(true))
+        #expect(try await handlers["release-recipe-get"]!(["repo": .string("acme/api")])["status"] == .string("approved"))
+    }
+
+    /// A hold from the card tells the session; the CLI's comes from the session.
+    @Test func aHoldFromTheCardTellsTheSession() async throws {
+        let id: JSONValue = .string("acme/api@v0.6.0")
+        let handlers = handlers(approving: true)
+        _ = try await handlers["release-plan"]!(["release": id, "session": .string(UUID().uuidString)])
+        func messages() throws -> Int {
+            try ReleaseStore(directory: folder).transaction { try $0.record(ReleaseID("acme/api@v0.6.0"))?.messages?.count ?? 0 }
+        }
+        _ = try await handlers["release-hold"]!(["release": id, "reason": .string("Wait")])
+        #expect(try messages() == 0)
+        _ = try await RPCCaller.$isWebUI.withValue(true) {
+            try await handlers["release-hold"]!(["release": id, "reason": .string("Wait for legal")])
+        }
+        #expect(try messages() == 1)
     }
 }

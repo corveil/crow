@@ -150,6 +150,37 @@ public struct ReleasePlanner: Sendable {
             warnings: warnings)
     }
 
+    // MARK: - Before a push (crow#2018)
+
+    /// The clone to push from, once `origin` lacks the tag and has `commit` on
+    /// a branch.
+    struct Tagging: Equatable, Sendable {
+        var clone: String
+        /// Where `origin` has the tag; nil when it doesn't.
+        var tag: String?
+        /// Not looked at when the tag is there.
+        var onABranch: Bool
+    }
+
+    func tagging(_ id: ReleaseID, commit: String) async throws -> Tagging {
+        let (clone, origin) = try await tags(id, "refs/heads/*")
+        if let tag = origin.tags[id.version] { return Tagging(clone: clone, tag: tag, onABranch: false) }
+        // The branch may have gone on since the plan.
+        try await fetch(clone)
+        return Tagging(clone: clone, tag: nil, onABranch: try await isOnABranch(commit, in: clone, origin: origin))
+    }
+
+    /// The commit `origin` has the tag at; nil when it has no such tag.
+    func tagOnOrigin(_ id: ReleaseID) async throws -> String? { try await tags(id).origin.tags[id.version] }
+
+    private func tags(_ id: ReleaseID, _ more: String...) async throws -> (clone: String, origin: Origin) {
+        guard let clone = await io.clone(id.repo) else {
+            throw ReleaseError("no clone of \(id.repo) in any workspace folder")
+        }
+        let ref = "refs/tags/\(id.version)"
+        return (clone, try Origin(try await io.git(clone, ["ls-remote", "origin", ref, ref + "^{}"] + more)))
+    }
+
     // MARK: - git
 
     /// In the queue `crowd`'s other fetches of this clone wait in: two that
@@ -414,6 +445,11 @@ extension ReleasePlanner.IO {
                 try await run(["git", "-C", clone] + args, cwd: nil, limited: args.first != "fetch")
             },
             gh: { args in try await run(["gh"] + args, cwd: NSTemporaryDirectory()) })
+    }
+
+    /// Whether `remote` is `owner/name` on GitHub.
+    static func isGitHubRepo(_ remote: StartWorkRemote?, _ repo: String) -> Bool {
+        remote.map { $0.slug == repo && isGitHub($0.host) } ?? false
     }
 
     /// `github.com`, or an SSH alias of it (`github-work`, `github.com-work`).

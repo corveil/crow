@@ -6,19 +6,31 @@ import Foundation
 
 let releaseURLWebOnlyMessage =
     "Only the operator does this, in Crow's web UI: Settings → Integrations → Releases."
+let releaseCardWebOnlyMessage = "Only the operator does this, on the release's card in Crow's web UI."
 
 /// `crow release` (crow#2015, ADR 0046): plan a release, hold it, ask about
 /// it, order it after another, follow it (crow#2016), note what its card shows
 /// (crow#2017), and keep the repo's recipe. ``ReleaseRPC`` does the work.
 ///
-/// Nothing here tags, approves or deploys, and there is no RPC for it to
-/// call. `release-changes` is a read: it fetches `origin` into the clone, and
+/// `release-changes` is a read: it fetches `origin` into the clone, and
 /// changes nothing Crow keeps.
 ///
-/// `release-version-url-allow {repo, url, allowed}` is the operator's, from
-/// Settings → Integrations → Releases. It has no `crow` verb and answers only
-/// the web UI (``RPCCaller/isWebUI``), a signed-in phone included. That stops a
-/// mistake, not a determined agent running as the operator.
+/// Four are the operator's alone:
+///
+/// - `release-version-url-allow {repo, url, allowed}`, from Settings →
+///   Integrations → Releases.
+/// - `release-approve {release, id, shown}`, `release-tag-cancel {release, id}`
+///   and `release-stop {release, stopped}`, from the release's card
+///   (crow#2018), while the trial `release.approvals` is on. Approving a tag
+///   makes ``ReleaseTagger`` push it.
+///
+/// They have no `crow` verb and no MCP tool, and answer only the web UI
+/// (``RPCCaller/isWebUI``), a signed-in phone included. That stops a mistake,
+/// not a determined agent running as the operator, which could open the
+/// WebSocket itself or push a tag with git.
+///
+/// `release-hold` and `release-clear` are the CLI's and the card's. From the
+/// card, the release's session is told.
 ///
 /// Nil `releases`, a test router's: every one answers with an error, so a test
 /// never touches the operator's records.
@@ -27,12 +39,25 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
         guard let releases else { throw DaemonRPCError.applicationError("this crowd keeps no release records") }
         return releases
     }
+    /// The service, for a request from the web UI.
+    @Sendable func fromCard() throws -> ReleaseRPC {
+        let releases = try service()
+        guard RPCCaller.isWebUI else { throw DaemonRPCError.applicationError(releaseCardWebOnlyMessage) }
+        return releases
+    }
     let handlers: [String: CommandRouter.Handler] = [
         "release-plan": { params in try await mapRPCError { try await service().plan(params) } },
         "release-changes": { params in try await mapRPCError { try await service().changes(params) } },
-        "release-hold": { params in try await mapRPCError { try service().hold(params) } },
+        "release-hold": { params in
+            try await mapRPCError { try RPCCaller.isWebUI ? service().holdFromCard(params) : service().hold(params) }
+        },
         "release-ask": { params in try await mapRPCError { try service().ask(params) } },
-        "release-clear": { params in try await mapRPCError { try service().clear(params) } },
+        "release-clear": { params in
+            try await mapRPCError { try RPCCaller.isWebUI ? service().clearFromCard(params) : service().clear(params) }
+        },
+        "release-approve": { params in try await mapRPCError { try await fromCard().approve(params) } },
+        "release-tag-cancel": { params in try await mapRPCError { try await fromCard().cancelTag(params) } },
+        "release-stop": { params in try await mapRPCError { try await fromCard().stop(params) } },
         "release-order": { params in try await mapRPCError { try service().order(params) } },
         "release-list": { params in try await mapRPCError { try service().list(params) } },
         "release-get": { params in try await mapRPCError { try service().get(params) } },
@@ -53,16 +78,22 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
 
 extension ReleaseRPC {
     /// The operator's records, planned from the clones in the workspaces'
-    /// folders under `devRoot`. Its watcher isn't started.
+    /// folders under `devRoot`. Its watcher and its tagger aren't started.
     /// `changed` is called when a record or a recipe was written.
     static func live(devRoot: String, changed: @escaping @Sendable () -> Void = {}) -> ReleaseRPC {
-        // One store for both: its lock holds within one instance.
+        // One store for all: its lock holds within one instance.
         let store = ReleaseStore(changed: changed)
+        let planner = ReleasePlanner(io: .live(workspaceFolders: {
+            (ConfigStore.loadConfig(devRoot: devRoot)?.workspaces ?? []).map { "\(devRoot)/\($0.name)" }
+        }))
+        let watcher = ReleaseWatcher(store: store, io: .live())
+        // A config that can't be read approves nothing.
+        let isOn: @Sendable () -> Bool = {
+            ConfigStore.loadConfig(devRoot: devRoot).map { ExperimentFlags.isOn(.releaseApprovals, in: $0) } ?? false
+        }
         return ReleaseRPC(
-            store: store,
-            planner: ReleasePlanner(io: .live(workspaceFolders: {
-                (ConfigStore.loadConfig(devRoot: devRoot)?.workspaces ?? []).map { "\(devRoot)/\($0.name)" }
-            })),
-            watcher: ReleaseWatcher(store: store, io: .live()))
+            store: store, planner: planner, watcher: watcher,
+            tagger: ReleaseTagger(store: store, planner: planner, watcher: watcher, io: .live(), isOn: isOn),
+            approving: isOn)
     }
 }

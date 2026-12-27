@@ -136,6 +136,8 @@ public final class ReleaseStore: @unchecked Sendable {
         public func save(_ record: ReleaseRecord) throws {
             let id = try ReleaseID(repo: record.repo, version: record.version)
             _ = try self.record(id)
+            var record = record
+            record.schema = record.neededSchema
             try store.write(record, to: store.recordURL(id))
         }
 

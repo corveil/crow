@@ -825,6 +825,11 @@ agent wrote drawn as text; redrawing in place; what it says when its data is old
 or can't be read; several releases in one session; and the release's one Inbox
 entry and its session's row.
 
+With the trial `release.approvals` on (crow#2018, `release-approve.js`): what each
+button's dialog lists and sends back; the tag dialog opening on Cancel; a refusal
+with its difference; a second click; the countdown, its Cancel, and closing the
+page; Hold and Stop; and no button at all with the trial off.
+
 ## `inbox.test.js` — the Inbox of open questions and approvals (crow#1714)
 
 Drives the real client against `index.html`'s body with a stubbed rpc that

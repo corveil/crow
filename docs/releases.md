@@ -1,6 +1,6 @@
 # Releases
 
-Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged, and shows it as [one card](#the-release-card) in its session. It never tags, approves or deploys: you still do that by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
+Crow keeps one **record** per release and one **recipe** per repo ([ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md), part of [#2013](https://github.com/corveil/crow/issues/2013)). Crow follows a planned release once it is tagged, and shows it as [one card](#the-release-card) in its session. It never deploys, and it tags only what you approve on that card, while the trial `release.approvals` is on ([Approving on the card](#approving-on-the-card)). With the trial off, which is the default, you tag by hand. The verbs are in the [CLI guide](cli-reference.md#release-commands).
 
 ## The record
 
@@ -82,7 +82,7 @@ It is a plain `GET` over `https`, with no cookies or credentials, made after the
 
 ### Checks added after the plan
 
-`reads` lists the read-only checks a release needs: those in the recipe, and those named with `crow release plan --read "…"`. One added later, to the recipe or with `crow release add-read --check "…"`, has `added_after_plan: true`. Crow only lists them. This shows whether one approval of reads per release will be enough ([#2018](https://github.com/corveil/crow/issues/2018)).
+`reads` lists the read-only checks a release needs: those in the recipe, and those named with `crow release plan --read "…"`. One added later, to the recipe or with `crow release add-read --check "…"`, has `added_after_plan: true`. Crow only lists them. With [approvals](#approving-on-the-card) on, `approval` names the approval that covers each, and one added after you approved the others needs its own yes. So this shows whether one approval of reads per release is enough.
 
 ## The release card
 
@@ -90,7 +90,7 @@ A session that works on a release has a card at its top, above the conversation 
 
 The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a repo with no deploy) and **Test**. Each has a sign, a few words, and the time once it is done. Below them, before the tag: how many changes ship, the risky ones, what is held or unanswered, the last checks and the baselines. After it: what production serves, what happened, what failed and how the tests stand. It links to the release's page, its run and its tag. **Less** and **Details** fold it, and on a phone it starts folded.
 
-**It only shows.** You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
+**It only shows**, unless [approvals](#approving-on-the-card) are on. You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
 
 **In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
 
@@ -117,7 +117,81 @@ crow release note --release acme/api@v0.6.0 --kind baseline --name "Error rate" 
 crow release note --release acme/api@v0.6.0 --kind test --name "The sign-in page loads" --result open
 ```
 
-The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, every check noted at another commit has been noted again (or taken off with `--remove`), no baseline is missing, and nothing blocks it. With nothing noted, the card says *no checks yet*. The release skills don't note these yet; that comes with [#2020](https://github.com/corveil/crow/issues/2020).
+The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, every check noted at another commit has been noted again (or taken off with `--remove`), no baseline is missing, and nothing blocks it. With nothing noted, the card says *no checks yet*. The release skills note these while approvals are on. With the trial off they work as before, and note nothing.
+
+What the tests turned up is noted with `--kind finding`, `open` until it is `filed`.
+
+## Approving on the card
+
+A trial, off by default ([trial flags](trial-flags.md), [#2018](https://github.com/corveil/crow/issues/2018)):
+
+```bash
+crow flag on release.approvals
+```
+
+> **Until [#2019](https://github.com/corveil/crow/issues/2019), use it only for repos whose tag doesn't deploy to a production that other repos share.** Crow doesn't yet hold a deploy back while another one runs in the same lane. The card says which repos share it. Running a deploy again, cancelling a run and rolling back are still by hand too.
+
+With it on, the card has buttons. You can approve five things, each on its own:
+
+| Approval | What it covers |
+|---|---|
+| **The recipe** | One version of how the repo releases. It counts for the repo's other releases too, until the recipe changes |
+| **Checks that only read** | The listed checks, and the tests noted with `--effect none` |
+| **Tag and deploy** | Pushing one tag at one commit, and what that starts |
+| **Tests** | The listed tests that write, spend money or reach people. A test nobody described is listed as *nobody said what it changes* |
+| **Filing** | The listed findings, filed as issues |
+
+- **An approval names exactly what it covers**, and each opens a dialog that lists it. The record keeps who approved, when and what the card showed. The name is the clone's git name, or your Mac account's: it says whose Crow it was, and proves no one's identity.
+- **It works once.** A second click, or a click on another device, shows what became of the first.
+- **A card that is out of date can't approve.** When the commit, the changes, the risks, the checks or the recipe are no longer what the card showed, nothing is approved and the card lists what changed.
+- **It ends with the commit.** A plan moved to another commit needs its approvals again. Only the recipe's stays.
+
+### The tag
+
+**Tag and deploy** is locked, with the reasons beside it, while
+
+- the recipe isn't approved, or the repo has none;
+- a change is on hold, a question is open, or the release waits for another one;
+- a check failed, has to be done again at this commit, or none is noted yet;
+- a baseline is missing;
+- the release is stopped.
+
+A change nobody decided about doesn't lock it: approving the tag ships everything that isn't on hold.
+
+The button opens a dialog with the repo, the version, the full commit and what the tag starts. Once you confirm, `crowd` waits 10 seconds, and **Cancel** shows on every device that has the card open. Closing the page neither cancels nor hurries it. Then `crowd`
+
+1. asks GitHub whether the tag exists and the commit is still on a branch, and checks that the clone pushes to that repo and no other;
+2. compares everything with what you approved again;
+3. writes in the record that it is about to push;
+4. pushes that one tag at that one commit, with a push that fails if the tag exists.
+
+A hold, a question, a failed check or a new plan ends the approval at once, also during the countdown. Whatever stops it, the card says that nothing was tagged, and why. Crow never moves, forces or deletes a tag. It pushes a lightweight tag, and it skips the clone's git hooks. So a repo that needs signed or annotated tags still has to be tagged by hand.
+
+| What happened | What Crow does |
+|---|---|
+| Crow stopped during the countdown | Nothing was pushed. It asks you again |
+| Crow stopped during the push, or the push gave no answer | It looks for the tag on GitHub until it can tell. At the approved commit: it carries on. Missing: it asks you again. At another commit: it stops and says so |
+| Someone else pushed the tag first, at the planned commit | The card follows that tag and says *Tagged outside this card* |
+| The tag is on GitHub at another commit | It stops and says so |
+| The Mac slept through the countdown | The approval has ended, and it asks you again |
+| The trial was turned off during the countdown | Nothing is pushed |
+
+**Hold** puts one change, or the release, on hold. **Stop**, until the tag is pushed, ends the release's approvals; the recipe's stays. You can take a stop back, and approve again.
+
+### The session waits for the card
+
+Crow tells the release's session what you approved, held or stopped and how the tag ended, one message each, once it isn't busy. With the trial on, `crow-release-review` plans the release, notes what it found and waits for that message. It never pushes a tag. `crow-release-test` runs only the checks and tests that an approval names, and files only the findings that one names. `crow release show` has the approval beside each check, test and finding, or `null`. A test that ran without one says *Ran without your approval* on the card.
+
+### What this doesn't stop
+
+There is no `crow` verb and no MCP tool that approves, and a button an agent shows you can't approve either. **That prevents mistakes. It doesn't stop an agent that means to get around it.** An agent runs as you: it can call Crow's local API as the web page does, change the files below, or push a tag with git.
+
+For a hard limit, use GitHub:
+
+- a **tag ruleset** that says who may create `v*` tags. It only helps when agents don't use an account that may;
+- **required reviewers** on the deploy job's environment, so a person says yes on GitHub before the deploy runs.
+
+A signed-in phone can approve: whoever holds your unlocked phone, signed in to Crow, can too.
 
 ## The recipe
 
@@ -177,13 +251,13 @@ This repo has no deploy. Its recipe:
 }
 ```
 
-Save one with `crow release recipe set --repo acme/api --file recipe.json`. It is a **draft** until the operator approves it, which [#2018](https://github.com/corveil/crow/issues/2018) adds. Each change is a new version and a draft again. A record keeps the version it was planned with, and shows the newest one beside it.
+Save one with `crow release recipe set --repo acme/api --file recipe.json`. It is a **draft** until the operator approves it on [a release's card](#approving-on-the-card). Each change is a new version and a draft again. A record keeps the version it was planned with, and shows the newest one beside it.
 
 ## The files
 
 | Path | What |
 |---|---|
-| `~/Library/Application Support/crow/releases/records/<owner>/<name>/<version>.json` | One release |
+| `~/Library/Application Support/crow/releases/records/<owner>/<name>/<version>.json` | One release, with its approvals and what Crow did |
 | `~/Library/Application Support/crow/releases/recipes/<owner>/<name>.json` | One repo's recipe, every version |
 | `~/Library/Application Support/crow/releases/urls/<owner>/<name>.json` | The version URLs you allowed for one repo |
 

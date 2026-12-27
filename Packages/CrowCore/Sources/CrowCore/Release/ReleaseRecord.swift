@@ -4,14 +4,14 @@ import Foundation
 ///
 /// `crowd` keeps it in Application Support (`ReleaseStore`). `crow release`
 /// writes the plan, the holds, the questions and the order. `ReleaseWatcher`
-/// writes `watch`, `run` and `live` (crow#2016). The approvals and actions
-/// have their place here, and stay empty until the ticket that fills them
-/// (#2018).
+/// writes `watch`, `run` and `live` (crow#2016). The operator's approvals come
+/// from its card, and `ReleaseTagger` writes the actions (crow#2018).
 ///
 /// A field added later must be optional, or raise ``currentSchema``: an older
-/// `crowd` refuses a newer schema and leaves the file alone.
+/// `crowd` refuses a newer schema and leaves the file alone. One an older
+/// `crowd` mustn't lose when it saves belongs in ``neededSchema`` too.
 public struct ReleaseRecord: Codable, Equatable, Sendable {
-    public static let currentSchema = 1
+    public static let currentSchema = 2
 
     public var schema: Int
     /// `owner/name`, lowercased.
@@ -56,6 +56,12 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     /// them (crow#2017); nil in a record from before they were kept.
     public var notes: [ReleaseNote]?
     public var tests: [ReleaseTest]
+    /// What the tests turned up, to be filed as issues (crow#2018).
+    public var findings: [ReleaseFinding]?
+    /// Set while the operator has stopped this release from its card (crow#2018).
+    public var stopped: ReleaseStop?
+    /// What the session still has to be told about it (crow#2018).
+    public var messages: [ReleaseMessage]?
 
     /// The Crow session that works on it.
     public var session: String?
@@ -66,7 +72,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
         id: ReleaseID, commit: String, createdAt: Date, since: String, sinceCommit: String, sinceChosen: Bool = false,
         changes: [ReleaseChange], recipeVersion: Int? = nil, session: String? = nil, page: String? = nil
     ) {
-        schema = Self.currentSchema
+        schema = 1
         repo = id.repo
         version = id.version
         self.commit = commit
@@ -88,6 +94,16 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     }
 
     public var id: String { "\(repo)@\(version)" }
+
+    /// The oldest schema that keeps all of this record: 1, unless it holds
+    /// what the operator approved or stopped. A `crowd` from before crow#2018
+    /// would drop that when it saved the record, and forget a push.
+    public var neededSchema: Int {
+        let plain = approvals.isEmpty && actions.isEmpty && findings == nil && stopped == nil && messages == nil
+            && !tests.contains { $0.effects != nil || $0.does != nil || $0.approval != nil || $0.unapproved != nil }
+        return plain ? 1 : 2
+    }
+
     public var openHolds: [ReleaseHold] { holds.filter { $0.cleared == nil } }
     public var openQuestions: [ReleaseQuestion] { questions.filter { $0.cleared == nil } }
 
@@ -105,7 +121,8 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schema, repo, version, commit, createdAt = "created_at", plannedAt = "planned_at"
         case since, sinceCommit = "since_commit", sinceChosen = "since_chosen", changes, holds, questions, after
-        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, notes, tests, session, page
+        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, notes, tests, findings
+        case stopped, messages, session, page
     }
 }
 
@@ -195,42 +212,149 @@ public struct ReleaseQuestion: Codable, Equatable, Sendable {
     }
 }
 
-/// One approval by the operator: who, when, and for exactly what (#2018).
+/// One approval by the operator: who, when, and for exactly what (crow#2018).
+/// It is given once, on the release's card, and never edited: a new one gets a
+/// new id.
 public struct ReleaseApproval: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        /// The repo's recipe, at one version. It holds for its later releases.
+        case recipe
+        /// The read-only checks and tests in `items`.
+        case reads
+        /// Pushing this tag at this commit, once.
+        case tag
+        /// The tests in `items` that write, spend or reach people.
+        case tests
+        /// Filing the findings in `items`.
+        case filing
+    }
+
+    /// `reads-1`, `tag-2`, …; `recipe-3` for version 3 of the recipe.
     public var id: String
-    /// What it allows: `reads`, `tag`, …
     public var kind: String
     public var by: String
     public var at: Date
     /// What was on the card when they approved. An approval covers this commit
-    /// and recipe only: one that names another commit covers nothing here.
+    /// only: one that names another commit covers nothing here.
     public var commit: String
     public var recipeVersion: Int?
-    /// The checks or commands it covers, word for word.
+    /// The checks or tests it covers, word for word.
     public var items: [String]
+    /// Everything the card showed then.
+    public var shown: ReleaseShown?
+    /// Set when it stopped counting before it was used up: the operator
+    /// cancelled or stopped, or something it was given for changed.
+    public var ended: ReleaseEnded?
 
     public init(
-        id: String, kind: String, by: String, at: Date, commit: String, recipeVersion: Int?, items: [String] = []
+        id: String, kind: Kind, by: String, at: Date, commit: String, recipeVersion: Int?, items: [String] = [],
+        shown: ReleaseShown? = nil
     ) {
         self.id = id
-        self.kind = kind
+        self.kind = kind.rawValue
         self.by = by
         self.at = at
         self.commit = commit
         self.recipeVersion = recipeVersion
         self.items = items
+        self.shown = shown
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, by, at, commit, recipeVersion = "recipe_version", items
+        case id, kind, by, at, commit, recipeVersion = "recipe_version", items, shown, ended
+    }
+}
+
+/// What a card showed when the operator pressed a button on it (crow#2018).
+/// The page sends it back with the approval, and `crowd` refuses one that is
+/// no longer how things are.
+public struct ReleaseShown: Codable, Equatable, Sendable {
+    public var commit: String
+    /// `#12 Title`, in the order they merged.
+    public var changes: [String]
+    public var risks: [String]
+    /// The checks and baselines, with how each went.
+    public var checks: [String]
+    /// The repo's newest recipe; nil when it has none.
+    public var recipeVersion: Int?
+    /// What this one approval covers.
+    public var items: [String]
+
+    public init(
+        commit: String, changes: [String], risks: [String], checks: [String], recipeVersion: Int?, items: [String]
+    ) {
+        self.commit = commit
+        self.changes = changes
+        self.risks = risks
+        self.checks = checks
+        self.recipeVersion = recipeVersion
+        self.items = items
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case commit, changes, risks, checks, recipeVersion = "recipe_version", items
+    }
+}
+
+/// When and why an approval stopped counting.
+public struct ReleaseEnded: Codable, Equatable, Sendable {
+    public var at: Date
+    /// The operator who ended it; nil when Crow did.
+    public var by: String?
+    public var why: String
+
+    public init(at: Date, by: String?, why: String) {
+        self.at = at
+        self.by = by
+        self.why = why
+    }
+}
+
+/// The operator stopped a release before its tag.
+public struct ReleaseStop: Codable, Equatable, Sendable {
+    public var at: Date
+    public var by: String
+
+    public init(at: Date, by: String) {
+        self.at = at
+        self.by = by
+    }
+}
+
+/// A line for the release's session. It is kept until the session took it, so
+/// a restart loses none.
+public struct ReleaseMessage: Codable, Equatable, Sendable {
+    /// The id it goes under, so a runner that took it once applies it once.
+    public var id: UUID
+    public var text: String
+    public var at: Date
+
+    public init(id: UUID = UUID(), text: String, at: Date) {
+        self.id = id
+        self.text = text
+        self.at = at
     }
 }
 
 /// One thing Crow did for the release, written before it starts and again
-/// when it ends (#2018), so a restart never does it twice.
+/// when it ends (crow#2018), so a restart never does it twice.
 public struct ReleaseAction: Codable, Equatable, Sendable {
+    /// How pushing the tag ended.
+    public enum TagOutcome: String, Sendable, CaseIterable {
+        /// The tag is on GitHub at the approved commit, and this push put it there.
+        case pushed
+        /// It was there at the approved commit already: someone else tagged it.
+        case outside
+        /// It is on GitHub at another commit.
+        case elsewhere
+        /// It isn't on GitHub. The operator can approve again.
+        case notPushed = "not_pushed"
+    }
+
+    public static let tag = "tag"
+
     public var id: String
-    /// `tag`, `rerun`, `cancel`, …
+    /// `tag`; more kinds come with #2019.
     public var kind: String
     /// The ``ReleaseApproval/id`` that allowed it.
     public var approval: String?
@@ -350,15 +474,60 @@ public struct ReleaseNote: Codable, Equatable, Sendable {
 
 /// One test of the released version, as `crow release note --kind test` keeps it.
 public struct ReleaseTest: Codable, Equatable, Sendable {
+    /// What a test does besides reading. A new case must raise
+    /// ``ReleaseRecord/currentSchema``.
+    public enum Effect: String, Codable, Sendable, CaseIterable {
+        case writes, spends
+        case reachesPeople = "reaches_people"
+    }
+
     public var id: String
     public var title: String
     /// `passed`, `failed` or `skipped`; nil until it ran.
     public var result: String?
     public var at: Date?
     public var note: String?
+    /// Empty: it only reads. Nil: nobody said (crow#2018).
+    public var effects: [Effect]?
+    /// What it does, in words: what the operator approves.
+    public var does: String?
+    /// The approval it ran under.
+    public var approval: String?
+    /// True when it ran while approvals were on and none named it.
+    public var unapproved: Bool?
 
     public init(id: String, title: String) {
         self.id = id
         self.title = title
+    }
+}
+
+/// Something the tests turned up, filed as an issue only once the operator
+/// approved it (crow#2018).
+public struct ReleaseFinding: Codable, Equatable, Sendable {
+    /// `f1`, `f2`, … in this release.
+    public var id: String
+    public var title: String
+    /// What was seen, and where it would be filed.
+    public var note: String?
+    public var at: Date
+    public var session: String?
+    /// When it was filed; nil until then.
+    public var filedAt: Date?
+    /// The approval it was filed under.
+    public var approval: String?
+    /// True when it was filed while approvals were on and none named it.
+    public var unapproved: Bool?
+
+    public init(id: String, title: String, note: String?, at: Date, session: String?) {
+        self.id = id
+        self.title = title
+        self.note = note
+        self.at = at
+        self.session = session
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, note, at, session, filedAt = "filed_at", approval, unapproved
     }
 }

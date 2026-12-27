@@ -18,6 +18,10 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - what it says when its data is old, unreadable or no longer followed;
 //   - several releases in one session;
 //   - one Inbox entry per waiting release, and the row that asks.
+//   - with the trial release.approvals on (crow#2018, release-approve.js): what
+//     each dialog lists, that Enter doesn't tag, what is sent back, a refusal
+//     and a second click, the countdown and its Cancel, the locks, holding and
+//     stopping, and nothing of it with the trial off.
 // layout.test.js has it laid out, in an SDK and in a terminal session.
 const FIXTURES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'release-cards.json'), 'utf8'));
 
@@ -31,7 +35,9 @@ const epilogue = `
   releaseOnSession: () => releaseOnSession(),
   releaseReads,
   expire() { sessionDead = true; clearPageDataOnExpiry(); },
-  releaseMemory: () => ({ rows: releaseRows.length, reads: releaseReads.size, sessions: releaseSessionOf.size, picks: releasePicks.size }),
+  releaseMemory: () => ({ rows: releaseRows.length, reads: releaseReads.size, sessions: releaseSessionOf.size, picks: releasePicks.size,
+    acts: releaseActs.size }),
+  releaseTick: () => releaseTick(),
   inboxCount: () => inboxCount(),
   inboxHasItems: () => inboxHasItems(),
   groupMemberPill: (s) => groupMemberPill(s),
@@ -176,7 +182,8 @@ const EXPECTED = {
 
 async function run() {
   console.log('Every state: four steps, each with a sign, words and its time');
-  eq('the fixtures and this test know the same states', Object.keys(FIXTURES).sort(), Object.keys(EXPECTED).sort());
+  eq('the fixtures and this test know the same states', Object.keys(FIXTURES).filter((k) => !k.startsWith('approve_')).sort(),
+    Object.keys(EXPECTED).sort());
   for (const [name, want] of Object.entries(EXPECTED)) {
     const T = load();
     await T.land(state(name));
@@ -469,7 +476,7 @@ async function run() {
     await settle();
     T.expire();
     const gone = () => [T.root().outerHTML, T.releaseMemory()];
-    const empty = ['<div id="detail-release" class=""></div>', { rows: 0, reads: 0, sessions: 0, picks: 0 }];
+    const empty = ['<div id="detail-release" class=""></div>', { rows: 0, reads: 0, sessions: 0, picks: 0, acts: 0 }];
     eq('nothing of the release stays, on the page or in memory', gone(), empty);
     answer({ release: state('asked').release });
     await settle();
@@ -555,12 +562,195 @@ async function run() {
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nApproving (crow#2018)');
+  const ID = 'acme/api@v0.6.0';
+  const labels = (T) => T.$$('#detail-release .release-approvals button').map((b) => b.textContent + (b.disabled ? ' (off)' : ''));
+  const dialog = (T) => T.$('.modal-dialog-backdrop');
+  const listed = (T) => [...dialog(T).querySelectorAll('.release-dialog-items li')].map((li) => li.textContent);
+  const press = async (T, sel) => { const b = T.$(sel); b.focus(); b.click(); await settle(); };
+  const answerDialog = async (T, ok) => { dialog(T).querySelector('.text-prompt-btn' + (ok ? '.primary' : ':not(.primary)')).click(); await settle(); };
+  const key = (T, name) => T.doc.activeElement.dispatchEvent(new T.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+  {
+    const want = {
+      approve_start: [['Approve the recipe…', 'Approve 2 checks…', 'Tag and deploy… (off)', 'Hold…', 'Stop…'], 'Waiting for your approval'],
+      approve_locked: [['End hold', 'Tag and deploy… (off)', 'Hold…', 'Stop…'], 'On hold'],
+      approve_tag: [['Tag and deploy…', 'Hold…', 'Stop…'], 'Ready to tag'],
+      approve_counting: [['Cancel', 'Hold…', 'Stop…'], 'Approved. Tagging in a few seconds'],
+      approve_stopped: [['Take back the stop'], 'Stopped'],
+      approve_tests: [['Approve 2 tests…', 'File 1 finding…'], 'Live'],
+      approve_outside: [['Approve the recipe…', 'Approve 1 check…'], 'Tagged. Nothing has started yet'],
+    };
+    eq('every state with approvals is checked', Object.keys(FIXTURES).filter((k) => k.startsWith('approve_')).sort(), Object.keys(want).sort());
+    for (const [name, [buttons, headline]] of Object.entries(want)) {
+      const T = load({ phone: true });
+      await T.land(state(name));
+      eq(name + ': its buttons, on a folded card', [labels(T), T.$('#release-body').hidden], [buttons, true]);
+      eq(name + ': its headline', T.text('.release-headline'), headline);
+    }
+  }
+  {
+    const T = load();
+    await T.land(state('approve_start'));
+    eq('why the tag is locked', T.$$('#release-locks li').map((l) => l.textContent), ['The recipe isn\'t approved', 'No checks yet']);
+    eq('…is read with its button', T.$('[data-offer="tag-1"]').getAttribute('aria-describedby'), 'release-locks');
+    await press(T, '[data-offer="reads-1"]');
+    eq('its dialog lists every check', listed(T), ['Read https://api.example.com/version', 'The new version answers: Reads /version']);
+    eq('nothing is sent yet', T.called('release-approve').length, 0);
+    await answerDialog(T, false);
+    eq('Cancel sends nothing, and the focus is back', [T.called('release-approve').length, T.doc.activeElement.dataset.offer], [0, 'reads-1']);
+
+    let answer = null;
+    T.server['release-approve'] = () => new Promise((resolve) => { answer = resolve; });
+    await press(T, '[data-offer="reads-1"]');
+    const offer = T.server.records[ID].card.approvals.offers.find((o) => o.id === 'reads-1');
+    // The list changes while the dialog is open: what it showed is what goes.
+    const showed = copy(offer.shown);
+    const next = state('approve_start');
+    next.release.card.approvals.offers.find((o) => o.id === 'reads-1').shown.items.push('Read the logs');
+    await T.land(next);
+    await answerDialog(T, true);
+    eq('it sends what the dialog showed', T.called('release-approve').pop().params, { release: ID, id: 'reads-1', shown: showed });
+    check('no button works while it is under way', T.$$('#detail-release .release-approvals button').every((b) => b.disabled)
+      && !!T.doc.activeElement.closest('.release-approvals'));
+    answer({ approved: false, already: false, refused: 'Something changed since the card showed it, so nothing was approved',
+      difference: ['New step: Read the logs'], approval: null, release: next.release });
+    await settle();
+    eq('a refusal shows the difference', [T.$('.release-refused').getAttribute('role'), T.text('.release-refused > div'),
+      T.$$('.release-refused li').map((l) => l.textContent)],
+    ['alert', 'Something changed since the card showed it, so nothing was approved.', ['New step: Read the logs']]);
+    check('…and the card as it is now', !T.$('[data-offer="reads-1"]').disabled);
+
+    T.server['release-approve'] = () => ({ approved: false, already: true, refused: null, difference: [],
+      approval: { id: 'reads-1', by: 'Sam Doe', at: new Date().toISOString(), state: 'In force', items: [] }, release: next.release });
+    await press(T, '[data-offer="reads-1"]');
+    await answerDialog(T, true);
+    check('a second click shows the first one\'s state', /^This was approved already, by Sam Doe at .*\. In force\.$/.test(T.text('.release-refused')));
+
+    T.server['release-approve'] = () => { throw new Error('the connection is closed'); };
+    const reads = T.called('release-get').length;
+    await press(T, '[data-offer="reads-1"]');
+    await answerDialog(T, true);
+    check('a lost reply says so, and the card is read again', /connection is closed/.test(T.text('.release-refused'))
+      && T.called('release-get').length > reads);
+  }
+  {
+    const T = load();
+    await T.land(state('approve_tag'));
+    await press(T, '[data-offer="tag-1"]');
+    const facts = Object.fromEntries([...dialog(T).querySelectorAll('.release-fact')].map((f) => [f.querySelector('dt').textContent, f.querySelector('dd').textContent]));
+    eq('the tag\'s dialog: the repo, the version and the whole commit', [facts.Repo, facts.Version, facts.Commit],
+      ['acme/api', 'v0.6.0', 'a'.repeat(40)]);
+    check('…and what the tag starts', listed(T).some((l) => /^The tag starts deploy\.yml: /.test(l)) && /10 seconds/.test(dialog(T).textContent));
+    eq('it is a named dialog that opens on Cancel', [dialog(T).querySelector('[role="dialog"]').getAttribute('aria-label'), T.doc.activeElement.textContent],
+      ['Tag acme/api v0.6.0?', 'Cancel']);
+    key(T, 'Enter');
+    await settle();
+    check('Enter alone tags nothing', !!dialog(T) && T.called('release-approve').length === 0);
+    key(T, 'Escape');
+    await settle();
+    check('Escape closes it', !dialog(T) && T.called('release-approve').length === 0);
+    T.server['release-approve'] = () => ({ approved: true, already: false, refused: null, difference: [], release: state('approve_counting').release });
+    T.server.records[ID] = state('approve_counting', {}, 0).release;
+    await press(T, '[data-offer="tag-1"]');
+    await answerDialog(T, true);
+    eq('it sends one approval', T.called('release-approve').map((c) => c.params.id), ['tag-1']);
+    check('and the countdown shows at once', /^Crow tags v0\.6\.0 in \d+ seconds\.$/.test(T.text('.release-countdown-text')));
+  }
+  {
+    const T = load();
+    await T.land(state('approve_counting'));
+    eq('the seconds are crowd\'s', T.text('.release-countdown-text'), 'Crow tags v0.6.0 in 7 seconds.');
+    const cancel = T.$('.release-cancel');
+    cancel.focus();
+    T.releaseReads.get(ID).at -= 5000;
+    T.releaseTick();
+    eq('they go down here', T.text('.release-countdown-text'), 'Crow tags v0.6.0 in 2 seconds.');
+    check('…without moving the focus', T.doc.activeElement === cancel && T.$('.release-countdown-text').getAttribute('role') === 'timer');
+    await T.land();
+    check('a new look keeps the focus on Cancel', T.doc.activeElement.classList.contains('release-cancel'));
+    T.releaseReads.get(ID).at -= 9000;
+    const reads = T.called('release-get').length;
+    T.releaseTick();
+    await settle();
+    check('at the end it asks how it went', T.called('release-get').length > reads);
+    T.server['release-tag-cancel'] = () => ({ cancelled: true, refused: null, release: state('approve_tag').release });
+    T.server.records[ID] = state('approve_tag').release;
+    await press(T, '.release-cancel');
+    eq('Cancel names the approval', T.called('release-tag-cancel').pop().params, { release: ID, id: 'tag-1' });
+    check('and nothing counts any more', !T.$('.release-countdown') && !T.$('.release-refused'));
+    T.server['release-tag-cancel'] = () => ({ cancelled: false, refused: 'Too late to cancel: the push had started', release: state('approve_counting').release });
+    await T.land(state('approve_counting'));
+    await press(T, '.release-cancel');
+    eq('too late says so', T.text('.release-refused'), 'Too late to cancel: the push had started.');
+    check('leaving the page calls nothing', T.called('release-tag-cancel').length === 2 && T.called('release-stop').length === 0);
+  }
+  {
+    const T = load();
+    await T.land(state('approve_locked'));
+    eq('a failed check and a hold lock the tag', T.$$('#release-locks li').map((l) => l.textContent),
+      ['A check failed: Nothing deploys to acme-prod', 'On hold (#12): The migration isn\'t tried on a copyEnd hold']);
+    await press(T, '.release-end-hold');
+    eq('a hold can be ended here', T.called('release-clear').pop().params, { release: ID, id: 'h1' });
+
+    await press(T, '.release-hold-btn');
+    const change = T.$('#release-hold-change'), reason = T.$('#release-hold-reason');
+    eq('a hold names a change or the whole release', [change.options.length, change.options[0].textContent, T.doc.activeElement.id],
+      [10, 'The whole release', 'release-hold-reason']);
+    await answerDialog(T, true);
+    check('without a reason nothing is held', T.called('release-hold').length === 0 && /say why/.test(T.text('.release-refused')));
+    await press(T, '.release-hold-btn');
+    T.$('#release-hold-change').value = '#13';
+    T.$('#release-hold-reason').value = ' Wait for legal ';
+    await answerDialog(T, true);
+    eq('the hold goes as typed', T.called('release-hold').pop().params, { release: ID, reason: 'Wait for legal', change: '#13' });
+
+    await press(T, '.release-stop-btn');
+    key(T, 'Enter');
+    await settle();
+    eq('Enter alone doesn\'t stop it', T.called('release-stop').length, 0);
+    await answerDialog(T, true);
+    eq('Stop asks first', T.called('release-stop').pop().params, { release: ID, stopped: true });
+    await T.land(state('approve_stopped'));
+    check('who stopped it', /^Stopped by Sam Doe, /.test(T.text('.release-note')));
+    await press(T, '.release-unstop');
+    eq('and it can be taken back', T.called('release-stop').pop().params, { release: ID, stopped: false });
+  }
+  {
+    const T = load();
+    await T.land(state('approve_tests'));
+    await press(T, '[data-offer="tests-1"]');
+    eq('a test says what it changes', listed(T), ['Buy a plan: Buys the cheapest plan with the test card [writes data, spends money]',
+      'Invite someone: Mails an invitation to the test inbox [writes data, reaches people]']);
+    await answerDialog(T, false);
+    const facts = T.facts();
+    eq('what was approved, by whom and when', facts.Approved.map((a) => a.replace(/, [^,]*\d\d:\d\d.*?\. /, '. ')),
+      ['The recipe: Sam Doe. In force', 'Checks that only read (1): Sam Doe. In force', 'The tag: Sam Doe. Used: the tag was pushed']);
+    eq('what was found', facts.Found, ['○ Not filed: The total is off by a cent (File it in acme/web)']);
+    eq('what ran without an approval', facts['Not approved'], ['Ran without your approval: The new version answers']);
+    await T.land(state('approve_outside'));
+    eq('a tag from elsewhere', T.text('.release-note'), 'Tagged outside this card');
+  }
+  {
+    // Nothing an agent wrote becomes a control, and with the trial off there is none.
+    const T = load();
+    const s = state('approve_start');
+    s.release.card.approvals.offers[1].shown.items[0] = '<button class="release-offer">Approve</button>';
+    await T.land(s);
+    await press(T, '[data-offer="reads-1"]');
+    check('an agent\'s words are text in the dialog too', !dialog(T).querySelector('.release-dialog button') && listed(T)[0].startsWith('<button'));
+    await answerDialog(T, false);
+    await T.land(state('ready'));
+    eq('with the trial off the card only shows', [T.$$('#detail-release .release-approvals').length, 'Approved' in T.facts(),
+      T.$$('#detail-release button').map((b) => b.className)], [0, false, ['release-toggle']]);
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nLoading');
   {
     const at = (s) => html.indexOf(s);
     check('index.html loads release-card.js after inbox.js, before app.js', at('/inbox.js') < at('/release-card.js') && at('/release-card.js') < at('/app.js"'));
     const swift = fs.readFileSync(path.join(WEB, '../../StaticAssets.swift'), 'utf8');
-    check('crowd serves it', swift.includes('"release-card.js"'));
+    check('crowd serves it', swift.includes('"release-card.js"') && swift.includes('"release-approve.js"') && at('/release-approve.js') > 0);
     check('the card sits between the header and what scrolls', at('id="detail-header"') < at('id="detail-release"') && at('id="detail-release"') < at('id="terminal-wrap"'));
   }
 

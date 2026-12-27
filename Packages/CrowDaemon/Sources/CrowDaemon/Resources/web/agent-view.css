@@ -793,6 +793,27 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .release-age { font-size: 12px; color: var(--text-secondary); white-space: pre-line; overflow-wrap: anywhere; }
 .release-age.release-warn { color: var(--text-primary); border-left: 3px solid var(--orange); padding-left: 8px; }
 .release-aws, .release-aws-profile { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* What the operator does on it (crow#2018, release-approve.js). */
+.release-approvals { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.release-actions { flex-wrap: wrap; justify-content: flex-start; align-items: stretch; }
+.release-note { overflow-wrap: anywhere; }
+.release-countdown {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 10px;
+  border: 1px solid var(--border-strong); border-left: 3px solid var(--orange); border-radius: 6px;
+}
+.release-countdown-text { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.release-countdown-by { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
+.release-countdown .release-cancel { margin-left: auto; }
+.release-refused { border-left: 3px solid var(--red); padding-left: 8px; overflow-wrap: anywhere; }
+.release-refused ul { margin: 4px 0 0; padding-left: 18px; }
+.release-locks { border-left: 3px solid var(--orange); padding-left: 8px; overflow-wrap: anywhere; }
+.release-locks-title { font-weight: 600; }
+.release-hold { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.release-hold .agent-request-btn { padding: 3px 10px; font-size: 12px; }
+.release-dialog { display: flex; flex-direction: column; gap: 8px; max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere; }
+.release-dialog-lead { font-weight: 600; }
+.release-dialog-items { margin: 0; padding-left: 18px; }
+.release-dialog .release-fact { grid-template-columns: 80px minmax(0, 1fr); }
 #detail-release > .release-body { flex: 0 1 auto; min-height: 96px; overflow-y: auto; }
 #detail-release > .release-body[hidden] { display: none; }
 .release-facts { margin: 0; display: flex; flex-direction: column; gap: 4px; }
