@@ -5,7 +5,9 @@ import Testing
 @testable import CrowEngine
 
 /// Approving on a release's card (crow#2018, ADR 0046).
-@Suite struct ReleaseApprovalTests {
+/// One at a time: each test runs git many times, and dozens at once starve the
+/// tests that measure time.
+@Suite(.serialized) struct ReleaseApprovalTests {
     private typealias Fixture = ApprovalFixture
 
     // MARK: The flag
@@ -93,6 +95,31 @@ import Testing
         let bought = try #require(tests.first { $0.title == "Buy a plan" })
         #expect(bought.approval == nil && bought.unapproved == true)
         #expect(bought.does == "Buys and mails a receipt", "a result alone leaves what it does")
+    }
+
+    @Test func aTestThatChangesSomethingNeedsAnotherApprovalToRunAgain() async throws {
+        let fixture = try await Fixture()
+        try fixture.note("test", "Buy a plan", "open", effects: ["spends"], does: "Buys the cheapest plan")
+        try fixture.note("test", "The page loads", "open", effects: ["none"])
+        try await fixture.approve("tests")
+        try await fixture.approve("reads")
+        func tests() -> [JSONValue?] { fixture.shown.list("tests").map { $0["approval"] } }
+        func given() -> JSONValue? { fixture.approvals.list("given").first { $0["id"] == "tests-1" }?["state"] }
+        #expect(tests() == ["tests-1", "reads-1"] && given() == "In force")
+        // Not run, so not used.
+        try fixture.note("test", "Buy a plan", "skipped")
+        try fixture.note("test", "Buy a plan", "failed")
+        #expect(given() == "Used")
+        // The same run, with its result put right.
+        try fixture.note("test", "Buy a plan", "passed")
+        #expect(fixture.record.tests[0].approval == "tests-1" && fixture.record.tests[0].unapproved == nil)
+        for name in ["Buy a plan", "The page loads"] { try fixture.note("test", name, "open") }
+        #expect(tests() == [.null, "reads-1"], "a check that only reads may run again")
+        #expect(fixture.offer("tests")?["id"] == "tests-2")
+        // Taking it off the list and putting it back doesn't help either.
+        _ = try fixture.service.note(["release": Fixture.release, "kind": "test", "name": "Buy a plan", "remove": true])
+        try fixture.note("test", "Buy a plan", "passed", effects: ["spends"], does: "Buys the cheapest plan")
+        #expect(fixture.record.tests.last?.unapproved == true)
     }
 
     @Test func aFindingIsFiledUnderAnApprovalOfItsWords() async throws {

@@ -237,9 +237,23 @@ extension ReleaseRecord {
     var failedChecks: [ReleaseNote] { currentChecks.filter { $0.result == "failed" } }
     var missingBaselines: [ReleaseNote] { (notes ?? []).filter { $0.kind == .baseline && $0.result == "missing" } }
 
-    /// The approval of this commit that names `item`, word for word.
+    /// The approval of this commit that names `item`, word for word, and
+    /// wasn't used for it yet.
     func approval(_ kind: ReleaseApproval.Kind, covering item: String) -> ReleaseApproval? {
-        approvals.last { $0.kind == kind.rawValue && $0.ended == nil && $0.commit == commit && $0.items.contains(item) }
+        approvals.last {
+            $0.kind == kind.rawValue && $0.ended == nil && $0.commit == commit && $0.items.contains(item)
+                && $0.used?.contains(item) != true
+        }
+    }
+
+    /// `item` ran, or was filed, under `approval`. A test that changes
+    /// something needs another to run again, and a finding to be filed again. A
+    /// check that only reads may run as often as it takes.
+    mutating func use(_ approval: ReleaseApproval?, for item: String) {
+        guard let approval, approval.kind != ReleaseApproval.Kind.reads.rawValue,
+              let index = approvals.firstIndex(where: { $0.id == approval.id })
+        else { return }
+        approvals[index].used = (approvals[index].used ?? []) + [item]
     }
 
     /// The last push of its tag.
@@ -409,6 +423,7 @@ extension ReleaseApprovals {
             }
         }
         if approval.commit != record.commit { return "Ended. It was for the commit \(approval.commit.prefix(7))" }
+        if let used = approval.used, approval.items.allSatisfy(used.contains) { return "Used" }
         return approval.kind == Kind.tag.rawValue ? "Counting down" : "In force"
     }
 }

@@ -347,18 +347,27 @@ public struct ReleaseRPC: Sendable {
                 if index == nil { try requireRoom(record.tests.count) }
                 let number = record.tests.compactMap { Int($0.id.dropFirst()) }.max() ?? 0
                 var test = index.map { record.tests[$0] } ?? ReleaseTest(id: "t\(number + 1)", title: name)
+                let ran = ["passed", "failed"]
+                let ranBefore = test.result.map(ran.contains) ?? false
                 test.result = result == "open" ? nil : result
                 test.at = result == "open" ? nil : now()
                 test.note = words
                 if let effects = try effects(params) { test.effects = effects }
                 if let does = try text(params, "does") { test.does = does }
                 // What it ran under, once it ran. The words it was approved by
-                // are the ones it has now.
-                let approval = result == "open" ? nil
-                    : record.approval(test.onlyReads ? .reads : .tests, covering: test.words)
-                test.approval = approval?.id
-                let ran = result == "passed" || result == "failed"
-                test.unapproved = ran && approval == nil && approving() ? true : nil
+                // are the ones it has now. A result put right is the same run:
+                // to run it again, it is opened first.
+                if result == "open" {
+                    test.approval = nil
+                    test.unapproved = nil
+                } else if !ranBefore {
+                    let approval = record.approval(test.onlyReads ? .reads : .tests, covering: test.words)
+                    test.approval = approval?.id
+                    if ran.contains(result) {
+                        test.unapproved = approval == nil && approving() ? true : nil
+                        record.use(approval, for: test.words)
+                    }
+                }
                 if let index { record.tests[index] = test } else { record.tests.append(test) }
                 return
             }
@@ -381,10 +390,17 @@ public struct ReleaseRPC: Sendable {
                 // Its words are what the operator approved, so noting that it
                 // was filed leaves them.
                 if !filed { finding.note = words }
-                let approval = filed ? record.approval(.filing, covering: finding.words) : nil
-                finding.filedAt = filed ? now() : nil
-                finding.approval = approval?.id
-                finding.unapproved = filed && approval == nil && approving() ? true : nil
+                if !filed {
+                    finding.filedAt = nil
+                    finding.approval = nil
+                    finding.unapproved = nil
+                } else if finding.filedAt == nil {
+                    let approval = record.approval(.filing, covering: finding.words)
+                    finding.filedAt = now()
+                    finding.approval = approval?.id
+                    finding.unapproved = approval == nil && approving() ? true : nil
+                    record.use(approval, for: finding.words)
+                }
                 if let index { findings[index] = finding } else { findings.append(finding) }
                 record.findings = findings
                 return

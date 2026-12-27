@@ -70,7 +70,8 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - **`crowd` counts the 10 seconds, not the page.** A hold, a question, a failed check or a new plan ends the approval in that time.
 - **The entry comes before the push**, in one step with the last check. So a cancel comes either before it or too late, and a restart knows that a push may have gone out.
 - **The push creates or fails:** `--force-with-lease=refs/tags/<version>:` says the ref must not exist, for one full ref at one full commit. Nothing in `crowd` moves or deletes a tag.
-- **A restart never pushes.** An approval that wasn't used is ended. A push whose end isn't known is settled by asking `origin`, never by pushing again.
+- **A restart never pushes.** An approval that wasn't used is ended. A push whose end isn't known is settled by asking `origin`, never by pushing again. Only git's or GitHub's plain rejection of the tag is a refusal: a connection that drops makes git fail too, and the tag may be there.
+- **It covers one run.** A test that changes something, or a finding, needs another approval to run or be filed again. A check that only reads doesn't.
 - **The session is told**, one message each, kept in the record until it is delivered. `crow release show` is what the skill goes by; the message only wakes it.
 - A record that uses any of this is `schema` 2. One that doesn't stays at 1, so an older Crow can still read it.
 

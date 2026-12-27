@@ -3303,7 +3303,7 @@ crow release note --release acme/api@v0.6.0 --kind test --name "Create an order"
 crow release note --release acme/api@v0.6.0 --kind finding --name "The total is off by a cent" --note "File it in acme/web" --result open
 ```
 
-`--effect` is `writes`, `spends` or `reaches_people`, repeatable, or `none` alone for a test that only reads. With `release.approvals` on, the operator approves those words: other words need a new approval, and a test with no `--effect` is listed as one nobody described. A result leaves `--does` and `--effect` as they are. `crow release show` has the `approval` that covers each check, test and finding, or null, and the card's `approvals`:
+`--effect` is `writes`, `spends` or `reaches_people`, repeatable, or `none` alone for a test that only reads. With `release.approvals` on, the operator approves those words: other words need a new approval, and a test with no `--effect` is listed as one nobody described. An approval covers one run of a test that changes something: note it `open` again before you run it again, and it needs another. A result leaves `--does` and `--effect` as they are. `crow release show` has the `approval` that covers each check, test and finding, or null, and the card's `approvals`:
 
 ```bash
 crow release show --release acme/api@v0.6.0 | jq '.release | {reads, tests, findings, approvals: .card.approvals}'

@@ -242,6 +242,9 @@ public struct ReleaseApproval: Codable, Equatable, Sendable {
     public var items: [String]
     /// Everything the card showed then.
     public var shown: ReleaseShown?
+    /// The tests that ran and the findings that were filed under it, of
+    /// `items`. It covers each of them once.
+    public var used: [String]?
     /// Set when it stopped counting before it was used up: the operator
     /// cancelled or stopped, or something it was given for changed.
     public var ended: ReleaseEnded?
@@ -261,7 +264,7 @@ public struct ReleaseApproval: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, by, at, commit, recipeVersion = "recipe_version", items, shown, ended
+        case id, kind, by, at, commit, recipeVersion = "recipe_version", items, shown, used, ended
     }
 }
 

@@ -142,7 +142,7 @@ With it on, the card has buttons. You can approve five things, each on its own:
 | **Filing** | The listed findings, filed as issues |
 
 - **An approval names exactly what it covers**, and each opens a dialog that lists it. The record keeps who approved, when and what the card showed. The name is the clone's git name, or your Mac account's: it says whose Crow it was, and proves no one's identity.
-- **It works once.** A second click, or a click on another device, shows what became of the first.
+- **It works once.** A second click, or a click on another device, shows what became of the first. A test that changes something is covered for one run: to run it again, the session opens it again and you approve it again. A check that only reads may run as often as it takes.
 - **A card that is out of date can't approve.** When the commit, the changes, the risks, the checks or the recipe are no longer what the card showed, nothing is approved and the card lists what changed.
 - **It ends with the commit.** A plan moved to another commit needs its approvals again. Only the recipe's stays.
 
@@ -170,7 +170,7 @@ A hold, a question, a failed check or a new plan ends the approval at once, also
 | What happened | What Crow does |
 |---|---|
 | Crow stopped during the countdown | Nothing was pushed. It asks you again |
-| Crow stopped during the push, or the push gave no answer | It looks for the tag on GitHub until it can tell. At the approved commit: it carries on. Missing: it asks you again. At another commit: it stops and says so |
+| Crow stopped during the push, or the push gave no clear answer, as when the connection drops | It looks for the tag on GitHub until it can tell. At the approved commit: it carries on. Missing: it asks you again. At another commit: it stops and says so |
 | Someone else pushed the tag first, at the planned commit | The card follows that tag and says *Tagged outside this card* |
 | The tag is on GitHub at another commit | It stops and says so |
 | The Mac slept through the countdown | The approval has ended, and it asks you again |

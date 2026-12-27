@@ -64,6 +64,9 @@ public actor ReleaseTagger {
     /// Later than this after the approval, this Mac slept: what the operator
     /// saw is too old to push on.
     static let tooLate: TimeInterval = ReleaseApprovals.countdown + 20
+    /// How long the look at GitHub before the push may take. A fetch of a
+    /// slow clone, or one that waits for another, needs more than ``tooLate``.
+    static let lookFor: TimeInterval = 300
     static let retry: TimeInterval = 30
 
     private let store: ReleaseStore
@@ -144,6 +147,10 @@ public actor ReleaseTagger {
               let approval = record.countingTag, approval.id == approvalID
         else { return } // Cancelled, or ended by a change.
         guard isOn() else { return end(id, approvalID, "The trial was turned off") }
+        let looked = now()
+        guard (-5...Self.tooLate).contains(looked.timeIntervalSince(approval.at)) else {
+            return end(id, approvalID, "The approval was too old by the time Crow could push, as after sleep. Approve it again")
+        }
 
         let found: ReleasePlanner.Tagging
         do {
@@ -160,12 +167,12 @@ public actor ReleaseTagger {
         guard found.onABranch else {
             return end(id, approvalID, "\(record.commit.prefix(12)) isn't on any branch of GitHub any more")
         }
-        guard !stopped, let action = write(id, approvalID) else { return }
+        guard !stopped, let action = write(id, approvalID, looked: looked) else { return }
 
         // `--force-with-lease=<ref>:` with nothing after the colon says the ref
         // must not exist. Without a leading `+` git doesn't move a tag anyway.
         let ref = "refs/tags/\(id.version)"
-        var refused: String?
+        var refused: String?, said: String?
         do {
             let push = try await io.push(found.clone, [
                 "push", "--porcelain", "--no-verify", "--no-follow-tags", "--recurse-submodules=no",
@@ -178,18 +185,23 @@ public actor ReleaseTagger {
                     return
                 }
             case "=": refused = "The tag was there already"
-            case "!": refused = Self.refusal(push)
-            default: if push.status != 0 { refused = Self.refusal(push) }
+            case "!" where Self.isRejection(push.stdout, ref): refused = Self.words(push)
+            default:
+                // Failing without a word about the tag is no refusal: when the
+                // connection drops, GitHub may have taken it. So may it have
+                // when git printed `*` and then failed.
+                if push.status != 0 { said = Self.words(push) }
             }
         } catch {
-            log("[release] the push of \(id) gave no answer: \(error.localizedDescription)")
+            said = error.localizedDescription
         }
-        await settle(id, action, mayArrive: refused == nil, refused: refused)
+        if refused == nil { log("[release] the push of \(id) gave no clear answer: \(said ?? "git said nothing about the tag")") }
+        await settle(id, action, mayArrive: refused == nil, refused: refused, said: said)
     }
 
     /// The last look at what was approved, and the entry, in one step: a
     /// cancel, a hold or a stop comes before it or finds the push under way.
-    private func write(_ id: ReleaseID, _ approvalID: String) -> String? {
+    private func write(_ id: ReleaseID, _ approvalID: String, looked: Date) -> String? {
         do {
             return try store.transaction { store -> String? in
                 guard var record = try store.record(id), let approval = record.countingTag, approval.id == approvalID
@@ -197,8 +209,8 @@ public actor ReleaseTagger {
                 let time = now()
                 var why = ReleaseRPC.changed(approval, record, in: store, now: time)
                 if why == nil, !isOn() { why = "The trial was turned off" }
-                if why == nil, !(-5...Self.tooLate).contains(time.timeIntervalSince(approval.at)) {
-                    why = "The approval was too old by the time Crow could push, as after sleep. Approve it again"
+                if why == nil, !(-5...Self.lookFor).contains(time.timeIntervalSince(looked)) {
+                    why = "Looking at GitHub before the push took too long. Approve it again"
                 }
                 if let why {
                     record.endApprovals(why, by: nil, at: time) { $0.id == approvalID }
@@ -228,16 +240,24 @@ public actor ReleaseTagger {
         }
     }
 
-    /// The first character of the line git printed for `ref`: `*` new, `=`
-    /// there already, `!` refused. Nil when it printed none.
-    static func flag(_ porcelain: String, _ ref: String) -> Character? {
-        porcelain.split(separator: "\n").first { line in
-            let parts = line.split(separator: "\t")
-            return parts.count >= 2 && parts[1].hasSuffix(":\(ref)")
-        }?.first
+    /// The line git printed for `ref`: its flag, the refs, and what it says.
+    private static func line(_ porcelain: String, _ ref: String) -> [Substring]? {
+        porcelain.split(separator: "\n").map { $0.split(separator: "\t") }
+            .first { $0.count >= 2 && $0[1].hasSuffix(":\(ref)") }
     }
 
-    private static func refusal(_ push: Push) -> String {
+    /// Its first character: `*` new, `=` there already, `!` not pushed. Nil
+    /// when it printed none.
+    static func flag(_ porcelain: String, _ ref: String) -> Character? { line(porcelain, ref)?.first?.first }
+
+    /// Whether git, or GitHub, said no to `ref`. `!` alone doesn't: with
+    /// `[remote failure]` GitHub never said what it did.
+    static func isRejection(_ porcelain: String, _ ref: String) -> Bool {
+        guard let line = line(porcelain, ref), line[0] == "!", line.count >= 3 else { return false }
+        return ["[rejected]", "[remote rejected]", "[no match]"].contains { line[2].hasPrefix($0) }
+    }
+
+    private static func words(_ push: Push) -> String {
         let line = push.stdout.split(separator: "\n").first { $0.hasPrefix("!") }
         let status = line?.split(separator: "\t").last.map { $0.trimmingCharacters(in: .whitespaces) }
         let said = StartWorkRepoCloner.safeError(push.stderr)
@@ -249,8 +269,12 @@ public actor ReleaseTagger {
     /// Asks `origin` where the tag is, until it answers, and writes that down.
     /// - Parameters:
     ///   - mayArrive: the push gave no answer, so it may still get there.
-    ///   - refused: why git refused it.
-    private func settle(_ id: ReleaseID, _ actionID: String, mayArrive: Bool, refused: String? = nil) async {
+    ///   - refused: why git or GitHub refused it. A tag that is there all the
+    ///     same is someone else's.
+    ///   - said: what git said when it gave no clear answer.
+    private func settle(
+        _ id: ReleaseID, _ actionID: String, mayArrive: Bool, refused: String? = nil, said: String? = nil
+    ) async {
         while !stopped {
             guard let record = try? store.transaction({ try $0.record(id) }),
                   let action = record.actions.first(where: { $0.id == actionID }), action.outcome == nil
@@ -266,11 +290,11 @@ public actor ReleaseTagger {
                 case record.commit?:
                     ended = finish(
                         id, actionID, refused == nil ? .pushed : .outside,
-                        refused ?? "The push gave no answer, and the tag is on GitHub at \(record.commit.prefix(12))")
+                        refused ?? "The push gave no clear answer, and the tag is on GitHub at \(record.commit.prefix(12))")
                 case let tag?:
                     ended = finish(id, actionID, .elsewhere, Self.elsewhere(record, tag))
                 case nil:
-                    ended = finish(id, actionID, .notPushed, refused ?? "The push didn't get to GitHub")
+                    ended = finish(id, actionID, .notPushed, refused ?? "The push didn't get to GitHub" + (said.map { ". \($0)" } ?? ""))
                 }
             } catch {
                 log("[release] whether \(id) was tagged isn't known yet: \(error.localizedDescription)")

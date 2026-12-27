@@ -6,7 +6,9 @@ import Testing
 
 /// `crowd` pushing an approved tag (crow#2018, ADR 0046): real git, to a bare
 /// repo in a temp folder.
-@Suite struct ReleaseTagTests {
+/// One at a time: each test runs git many times, and dozens at once starve the
+/// tests that measure time.
+@Suite(.serialized) struct ReleaseTagTests {
     private typealias Fixture = ApprovalFixture
 
     /// Approved, with the countdown waiting.
@@ -164,6 +166,16 @@ import Testing
         #expect(ended.why.contains(expected) && ended.by == nil, "\(ended.why)")
     }
 
+    @Test(arguments: [60, 600])
+    func aSlowFetchHasItsOwnLimit(_ seconds: TimeInterval) async throws {
+        let fixture = try await counting()
+        fixture.repo.beforeGit = { if $0.first == "fetch" { fixture.repo.now += seconds } }
+        await finished(fixture)
+        #expect((try await fixture.tag() != nil) == (seconds == 60))
+        let why = fixture.record.approvals.last?.ended?.why
+        #expect(why == (seconds == 60 ? nil : "Looking at GitHub before the push took too long. Approve it again"))
+    }
+
     @Test func mainMovingOnDoesntStopTheTag() async throws {
         let fixture = try await counting()
         try await fixture.repo.commit("Merged meanwhile (#14)")
@@ -234,7 +246,57 @@ import Testing
         }
         await finished(fixture)
         #expect(fixture.record.actions.map(\.outcome) == ["pushed"] && fixture.pushes.count == 1)
-        #expect(fixture.record.actions[0].detail?.contains("gave no answer") == true)
+        #expect(fixture.record.actions[0].detail?.contains("gave no clear answer") == true)
+    }
+
+    /// The connection drops once GitHub has the tag. Git then exits with a
+    /// status, and doesn't throw. The hook kills the server's process.
+    @Test(arguments: ["after", "before"])
+    func aPushWhoseConnectionDroppedIsLookedForAndIsntSomeoneElses(_ when: String) async throws {
+        let fixture = try await counting()
+        let hook = fixture.repo.origin + "/hooks/" + (when == "after" ? "post-receive" : "pre-receive")
+        try Data("#!/bin/sh\nkill -9 $PPID\n".utf8).write(to: URL(fileURLWithPath: hook))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook)
+        fixture.onPush = { real in
+            let push = try await real()
+            #expect(push.status != 0 && !ReleaseTagger.isRejection(push.stdout, "refs/tags/v0.6.0"))
+            return push
+        }
+        await finished(fixture)
+        #expect(fixture.pushes.count == 1)
+        if when == "after" {
+            #expect(try await fixture.tag() == fixture.record.commit)
+            #expect(fixture.record.actions.map(\.outcome) == ["pushed"] && fixture.note == nil)
+            #expect(fixture.record.messages?.last?.text.contains("Crow pushed the tag on T's approval") == true)
+        } else {
+            #expect(fixture.record.actions.map(\.outcome) == ["not_pushed"])
+            #expect(fixture.sleeps.dropFirst().reduce(0, +) >= 90, "it may still have been on its way")
+            #expect(fixture.note?.contains("git push said: ") == true, "\(fixture.note ?? "")")
+        }
+    }
+
+    @Test(arguments: ["", "!\tabc:refs/tags/v0.6.0\t[remote failure] (remote failed to report status)\n"])
+    func aTagThatLandsAMomentAfterTheConnectionDroppedIsCrowsOwn(_ stdout: String) async throws {
+        let fixture = try await counting()
+        let commit = fixture.record.commit
+        fixture.onPush = { _ in
+            let looks = Looks()
+            fixture.repo.beforeGit = { args in
+                guard args.first == "ls-remote", looks.next() == 3 else { return }
+                #expect(fixture.pushState == "pushing" && fixture.offer("tag") == nil)
+                #expect(await refusal { _ = try await fixture.service.plan(["release": Fixture.release]) }.contains("past planning"))
+                try await self.tagElsewhere(fixture, at: commit)
+            }
+            return .init(status: 128, stdout: stdout, stderr: "fatal: the remote end hung up unexpectedly")
+        }
+        await finished(fixture)
+        #expect(fixture.record.actions.map(\.outcome) == ["pushed"] && fixture.pushes.count == 1)
+    }
+
+    private final class Looks: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
     }
 
     @Test func aPushThatNeverArrivedAsksTheOperatorAgain() async throws {
@@ -332,6 +394,16 @@ import Testing
         #expect(ReleaseTagger.flag("To x\n!\tabc:refs/tags/v1\t[rejected] (already exists)\n", ref) == "!")
         #expect(ReleaseTagger.flag("To x\n*\tabc:refs/tags/v12\t[new tag]\n", ref) == nil)
         #expect(ReleaseTagger.flag("", ref) == nil)
+    }
+
+    @Test func onlyAPlainNoIsARefusal() {
+        for (said, no) in [
+            ("[rejected] (stale info)", true), ("[remote rejected] (pre-receive hook declined)", true),
+            ("[remote failure] (remote failed to report status)", false), ("[something new]", false),
+        ] {
+            #expect(ReleaseTagger.isRejection("To x\n!\tabc:refs/tags/v1\t\(said)\nDone\n", "refs/tags/v1") == no, "\(said)")
+        }
+        #expect(!ReleaseTagger.isRejection("*\tabc:refs/tags/v1\t[new tag]\n", "refs/tags/v1"))
     }
 
     @Test func onlyThisRepoOnGitHubIsPushedTo() {
