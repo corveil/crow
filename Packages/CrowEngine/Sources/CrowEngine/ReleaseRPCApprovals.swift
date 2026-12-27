@@ -22,7 +22,7 @@ extension ReleaseRPC {
             let shown = try ReleaseShown(json: params["shown"])
             let by = await operatorName(id.repo)
 
-            var tag: String?
+            var tag: String?, asked: String?
             let result = try store.transaction { store -> [String: JSONValue] in
                 var record = try Self.existing(id, in: store)
                 let records = store.records().records
@@ -51,6 +51,9 @@ extension ReleaseRPC {
                 }
                 guard offer.locks.isEmpty else { return try answer("It is locked, so nothing was approved", offer.locks) }
                 guard offer.kind != .tag || tagger != nil else { throw ReleaseError("this crowd can't push a tag") }
+                guard ![.rerun, .cancelRun].contains(offer.kind) || runner != nil else {
+                    throw ReleaseError("this crowd can't run or cancel anything on GitHub")
+                }
 
                 let time = now()
                 record.approvals.append(ReleaseApproval(
@@ -76,12 +79,25 @@ extension ReleaseRPC {
                 case .tag:
                     // The session hears how the push ended.
                     tag = offer.id
+                case .rerun, .cancelRun:
+                    // Written with the approval, so a second release of the
+                    // lane that is approved now finds this one under way.
+                    asked = try Self.addAction(offer, to: &record, now: time)
+                case .rollback:
+                    record.rollback?.run = record.run?.id
+                    record.rollback?.attempt = record.run?.attempt ?? 1
+                    record.tell(
+                        "\(by) approved rolling back \(id) (approval \(offer.id)). Run exactly these commands, in this order, once, "
+                            + "and nothing else:\n" + offer.shown.items.map { "- \($0)" }.joined(separator: "\n")
+                            + "\nIf one fails, stop. Then say how it went: "
+                            + "`crow release rollback --release \(id) --result done` or `--result failed`, with --note.", at: time)
                 }
                 try store.save(record)
                 CrowLog.info("[release] \(id): \(by) approved \(offer.id)")
                 return try answer(approved: true)
             }
             if let tag { await tagger?.begin(id, tag) }
+            if let asked { await runner?.begin(id, asked) }
             return result
         }
     }
@@ -134,14 +150,17 @@ extension ReleaseRPC {
                     record.stopped = ReleaseStop(at: time, by: by)
                     // A recipe is the repo's, and other releases use it.
                     record.endApprovals("\(by) stopped the release", by: by, at: time) { $0.kind != ReleaseApproval.Kind.recipe.rawValue }
-                    record.tell("\(by) stopped \(id). Its approvals have ended: run nothing more for it, and don't tag it.", at: time)
+                    record.tell(
+                        "\(by) stopped \(id). Its approvals have ended: run nothing more for it, and don't tag it. "
+                            + "Its changes and open holds move to the next plan.", at: time)
                 } else {
-                    record.stopped = nil
+                    record.takeBackStop(by: by, at: time)
                     record.tell("\(by) took back the stop of \(id). What it needs has to be approved again on its card.", at: time)
                 }
                 try store.save(record)
+                if stopped { try ReleaseHandOn.run(id, in: store, now: time) }
                 CrowLog.info("[release] \(id): \(by) \(stopped ? "stopped it" : "took back the stop")")
-                return try reply(record, in: store)
+                return try reply(try Self.existing(id, in: store), in: store)
             }
         }
     }
@@ -179,14 +198,14 @@ extension ReleaseRPC {
         return result
     }
 
-    private func requireOn() throws {
+    func requireOn() throws {
         guard approving() else {
             throw ReleaseError("approving a release on its card is a trial that is off: crow flag on \(ExperimentSpec.releaseApprovals.key)")
         }
     }
 
     /// Whoever set up this Mac: the clone's git name, else the account's.
-    private func operatorName(_ repo: String) async -> String {
+    func operatorName(_ repo: String) async -> String {
         if let clone = await planner.io.clone(repo), let name = try? await planner.io.git(clone, ["config", "user.name"]) {
             let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty { return name }
@@ -199,13 +218,12 @@ extension ReleaseRPC {
 
     static func approvals(
         _ record: ReleaseRecord, in store: ReleaseStore.Transaction, among records: [ReleaseRecord],
-        recipe: ReleaseRecipeHistory?, now: Date
+        recipe: ReleaseRecipeHistory?, lane: ReleaseLane? = nil, now: Date
     ) -> ReleaseApprovals {
-        let lane = recipe?.current?.recipe.lane
+        let lane = lane ?? ReleaseLane(store, now: now)
         return ReleaseApprovals(
             record, recipe: recipe, waitsFor: waitsFor(record, in: store).map(\.why),
-            sharing: lane == nil ? [] : store.recipes().recipes
-                .filter { $0.repo != record.repo && $0.current?.recipe.lane == lane }.map(\.repo),
+            sharing: lane.sharing(with: record.repo), lane: lane.locks(for: record),
             others: records.filter { $0.repo == record.repo && $0.id != record.id }, now: now)
     }
 
@@ -241,6 +259,11 @@ extension ReleaseRPC {
         name("tests", record.tests.map { test in
             test.result != nil ? test.approval : record.approval(test.onlyReads ? .reads : .tests, covering: test.words)?.id
         })
+        if case .object(var rollback)? = release["rollback"] {
+            // The commands may run only while this names an approval.
+            rollback["approval"] = record.openRollback.map { .string($0.id) } ?? .null
+            release["rollback"] = .object(rollback)
+        }
         name("findings", (record.findings ?? []).map { finding in
             finding.filedAt != nil ? finding.approval : record.approval(.filing, covering: finding.words)?.id
         })
@@ -248,11 +271,27 @@ extension ReleaseRPC {
 
     // MARK: - Telling the session
 
+    public struct PendingMessage: Sendable {
+        /// Nil for a release that never had one.
+        public var session: UUID?
+        public var release: String
+        public var message: ReleaseMessage
+        /// Others wait for the release, so what the operator chose has to be
+        /// done, also when its session is gone.
+        public var holdsLane: Bool
+    }
+
     /// What the sessions still have to be told, oldest first, one per release.
-    public func pendingMessages() -> [(session: UUID, release: String, message: ReleaseMessage)] {
-        store.transaction { $0.records().records }.compactMap { record in
-            guard let message = record.messages?.first, let session = record.session.flatMap(UUID.init) else { return nil }
-            return (session, record.id, message)
+    public func pendingMessages() -> [PendingMessage] {
+        store.transaction { store in
+            let read = store.records()
+            let waiting = read.records.filter { $0.messages?.isEmpty == false }
+            guard !waiting.isEmpty else { return [] }
+            let lane = ReleaseLane(store, read: read, now: now())
+            return waiting.map {
+                PendingMessage(
+                    session: $0.session.flatMap(UUID.init), release: $0.id, message: $0.messages![0], holdsLane: lane.isHeld(by: $0.id))
+            }
         }
     }
 

@@ -250,7 +250,27 @@ card >/dev/null
 check "a case taken out goes from the card, another's test stays" "0 1" "$(jq -r --arg k "$KEY" '"\([.release.tests[] | select(.title == $k)] | length) \([.release.tests[] | select(.title == "Someone else'"'"'s")] | length)"' "$FAKE_CROW_DB")"
 fresh_card; card >/dev/null; approve "$KEY"
 jq '.release.card.approvals.stopped = {at: "t"}' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
-check "a stopped release runs nothing" 'true []' "$(card | jq -r '"\(.stopped) \(.may_run)"')"
+check "a stopped release runs nothing" 'stopped [] []' "$(card | jq -r '"\(.over) \(.may_run) \(.waits)"')"
+over_with() { fresh_card; card >/dev/null; approve "$KEY"; jq "$1" "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"; }
+over_with '.release.closed = {at: "t", by: "x", reason: "r"}'
+check "nor does a closed one" 'closed []' "$(card | jq -r '"\(.over) \(.may_run)"')"
+over_with '.release.actions = [{kind: "tag", outcome: "pushed"}, {kind: "rollback", outcome: "done", attempt: 1}] | .release.run = {id: 1, attempt: 1}'
+check "nor one that was rolled back" 'rolled_back []' "$(card | jq -r '"\(.over) \(.may_run)"')"
+with() { jq "$1" "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"; card | jq -r '"\(.over) \(.may_run)"'; }
+check "nor one whose roll-back failed, so what is live is not known" 'half_rolled_back []' "$(with '.release.actions[1] |= (.outcome = "failed" | .finished_at = "2026-12-28T10:00:00Z")')"
+check "until the operator says it is still live" 'null ["retry-after"]' "$(with '.release.choices = [{kind: "test", at: "2026-12-28T10:05:00Z"}]')"
+check "nor one being rolled back" 'being_rolled_back []' "$(with '.release.rollback = {commands: ["x"], approval: "rollback-1"}')"
+with 'del(.release.rollback, .release.choices) | .release.actions[1].outcome = "done"' >/dev/null
+jq '.release.run.attempt = 2' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
+check "until it is deployed again" 'null ["retry-after"]' "$(card | jq -r '"\(.over) \(.may_run)"')"
+# Replaced: Crow moved its open tests, and refuses a note on one of those.
+over_with '.release.replaced = {by: "acme/api@v2.5.0", at: "t"} | (.release.tests[] | select(.title | test("Docs") | not)).moved_to = "acme/api@v2.5.0"'
+ran tier3 docs-page pass '[0]'; result docs-page pass; ran tier4 retry-after pass '[0, 1]'; n=$(notes); out=$(card); rc=$?
+check "a replaced release takes the result of a test it still has, and says where the others went" '0 replaced [] 4 1' "$rc $(jq -r '"\(.over) \(.may_run) \(.moved | length)"' <<<"$out") $(($(notes) - n))"
+out=$(card --reopen retry-after); rc=$?
+contains "nothing is opened again on it" "$rc $out" "acme/api@v2.4.0 is replaced: nothing more is run for it"
+fresh_card; jq '.release.tests = [{title: "Invite a member (invite)", does: "d", effects: ["writes"], from: "acme/api@v2.3.0"}]' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
+check "a test Crow moved here with no case is named" '[{"name":"Invite a member (invite)","from":"acme/api@v2.3.0"}]' "$(card | jq -c '.from_earlier')"
 fresh_card; jq 'del(.release.card.approvals)' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
 check "with the trial off it says so, and nothing may run" 'off []' "$(card | jq -r '"\(.approvals) \(.may_run)"')"
 

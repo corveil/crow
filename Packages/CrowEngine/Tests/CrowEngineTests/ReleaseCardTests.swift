@@ -9,6 +9,7 @@ private let passed = (status: "completed", conclusion: "success" as String?, ran
 private let failed = (status: "completed", conclusion: "failure" as String?, ran: true)
 private let skipped = (status: "completed", conclusion: "skipped" as String?, ran: false)
 private let going = (status: "in_progress", conclusion: nil as String?, ran: true)
+private let waiting = (status: "waiting", conclusion: nil as String?, ran: false)
 private let release: JSONValue = .string("acme/api@v0.6.0")
 /// The session of the web tests' invented session row.
 private let session = "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21"
@@ -152,7 +153,9 @@ private final class Scene: @unchecked Sendable {
 
     func shown() throws -> [String: JSONValue] { try service.get(["release": release]).release }
     func card() throws -> [String: JSONValue] { try shown()["card"]?.objectValue ?? [:] }
-    func row() throws -> [String: JSONValue] { try #require(service.sessionsJSON().arrayValue?.first?.objectValue) }
+    func row() throws -> [String: JSONValue] {
+        try #require(service.sessionsJSON().arrayValue?.compactMap(\.objectValue).first { $0["id"] == .string(github.id.description) })
+    }
 
     /// "done live", one per step.
     func steps() throws -> [String] {
@@ -316,7 +319,84 @@ private let approvalScenes: [(name: String, make: @Sendable () async throws -> S
         try await scene.tagged()
         return scene
     }),
+    // Going on after a failure, and closing (crow#2019).
+    ("approve_waiting", {
+        let scene = try await approved()
+        _ = try scene.github.anotherRelease("v0.5.10", state: .running)
+        return scene
+    }),
+    ("approve_quiet", {
+        let scene = try await approved()
+        scene.github.wait(minutes: 8 * 24 * 60)
+        return scene
+    }),
+    ("approve_deploying", {
+        let scene = try await approved()
+        try await scene.tagged { [$0.deployRun(waiting, done: false)] }
+        return scene
+    }),
+    ("approve_failed_before_deploy", {
+        let scene = try await approved()
+        try await scene.tagged { [$0.deployRun(skipped, build: "failure", conclusion: "failure")] }
+        return scene
+    }),
+    ("approve_deploy_failed", {
+        let scene = try await approved()
+        try await scene.tagged { [$0.deployRun(failed, conclusion: "failure")] }
+        return scene
+    }),
+    ("approve_rollback", {
+        let scene = try await approved()
+        try await scene.tagged { [$0.deployRun(failed, conclusion: "failure")] }
+        _ = try await scene.service.rollback([
+            "release": release, "note": "Deploys v0.5.9 again",
+            "commands": .array(["gh workflow run rollback.yml -f to=v0.5.9", "./scripts/check-version  v0.5.9"])])
+        return scene
+    }),
+    ("approve_failed_check", {
+        let scene = try await approved()
+        scene.github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+        try await scene.tagged { github in
+            var run = github.deployRun(passed, conclusion: "failure")
+            run.jobs.append(.init(name: "Upload the source maps", conclusion: "failure"))
+            return [run]
+        }
+        return scene
+    }),
+    ("approve_cant_tell", {
+        let scene = try await approved()
+        try await scene.tagged { [$0.deployRun(passed)] }
+        scene.github.wait(minutes: 20)
+        return scene
+    }),
+    ("approve_in_test", {
+        let scene = try await approved()
+        try await scene.live()
+        try scene.note("test", tests[0], "open", effects: ["none"])
+        try scene.note("object", "Test customer 42", "left", "Delete it in the admin page")
+        return scene
+    }),
+    ("approve_closed", {
+        let scene = try await approved()
+        try await scene.live()
+        try scene.note("test", tests[0], "open", effects: ["none"])
+        try scene.note("object", "Test customer 42", "left", "Delete it in the admin page")
+        try scene.change { record in
+            record.closed = ReleaseClosed(at: scene.github.now, by: "Sam Doe", reason: "The next one is due today")
+            record.tests[0].movedTo = "acme/api@v0.6.1"
+        }
+        return scene
+    }),
 ]
+
+/// Ready to tag, with its recipe and its checks approved.
+private func approved() async throws -> Scene {
+    let scene = try Scene(approving: true)
+    try scene.ready()
+    try await scene.approve("recipe")
+    try await scene.approve("reads")
+    return scene
+}
 
 private func scene(_ name: String) async throws -> Scene {
     try await (scenes + approvalScenes).first { $0.name == name }!.make()
@@ -347,6 +427,16 @@ struct ReleaseCardTests {
         ("approve_stopped", ["held stopped", "later not yet", "later not yet", "later not yet"]),
         ("approve_tests", ["done 9 changes", "done pushed", "done live", "now 2 of 3 to go"]),
         ("approve_outside", ["done 9 changes", "done pushed", "now waiting for it to start", "later not yet"]),
+        ("approve_waiting", ["held behind acme/api@v0.5.10", "later not yet", "later not yet", "later not yet"]),
+        ("approve_quiet", ["done 9 changes", "waits your go", "later not yet", "later not yet"]),
+        ("approve_deploying", ["done 9 changes", "done pushed", "now running", "later not yet"]),
+        ("approve_failed_before_deploy", ["done 9 changes", "done pushed", "problem never started", "later not yet"]),
+        ("approve_deploy_failed", ["done 9 changes", "done pushed", "problem failed", "later not yet"]),
+        ("approve_rollback", ["done 9 changes", "done pushed", "problem failed", "later not yet"]),
+        ("approve_failed_check", ["done 9 changes", "done pushed", "flawed live, a check failed", "later none listed"]),
+        ("approve_cant_tell", ["done 9 changes", "done pushed", "unknown can't tell yet", "later not yet"]),
+        ("approve_in_test", ["done 9 changes", "done pushed", "done live", "now 1 of 1 to go"]),
+        ("approve_closed", ["done 9 changes", "done pushed", "done live", "held 1 test moved to v0.6.1"]),
     ])
     func theFourSteps(_ name: String, _ steps: [String]) async throws {
         let scene = try await scene(name)
@@ -673,12 +763,16 @@ struct ReleaseCardTests {
         #expect(try scene.waits() == "Approve 1 test")
     }
 
-    @Test func aFailedReleaseSomeoneWentOnFromAsksForNothing() async throws {
+    /// With the trial on, planning the next version isn't an answer to a
+    /// failure: it stays locked until the operator says so (crow#2019).
+    @Test func aFailedReleaseAsksUntilSomeoneChoseOrTaggedALaterOne() async throws {
         let scene = try Scene(approving: true)
         try await scene.tagged { [$0.deployRun(failed)] }
         #expect(try scene.waits()?.contains("Decide how to go on") == true)
         scene.github.wait(minutes: 1)
         try scene.planNext()
+        #expect(try scene.waits()?.contains("Decide how to go on") == true)
+        try scene.tagNext()
         #expect(try scene.waits() == nil && scene.finished())
     }
 

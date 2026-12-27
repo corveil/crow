@@ -813,6 +813,9 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .release-dialog { display: flex; flex-direction: column; gap: 8px; max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere; }
 .release-dialog-lead { font-weight: 600; }
 .release-dialog-items { margin: 0; padding-left: 18px; }
+/* A command is shown to the letter: its spaces and its whole length. */
+.release-commands code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; }
+.release-open-run { text-decoration: none; }
 .release-dialog .release-fact { grid-template-columns: 80px minmax(0, 1fr); }
 #detail-release > .release-body { flex: 0 1 auto; min-height: 96px; overflow-y: auto; }
 #detail-release > .release-body[hidden] { display: none; }

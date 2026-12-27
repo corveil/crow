@@ -3259,9 +3259,10 @@ crow release plan --release acme/api@v0.6.0
 crow release plan --release acme/api@v0.6.0 --commit main --move       # pin it to the new tip of main
 crow release plan --release acme/api@web-v1.0 --since 4f2c91a          # no earlier web-v tag
 crow release plan --release acme/api@v0.6.0 --read "aws ecs describe-services --cluster acme"   # a check it needs
+crow release plan --release acme/api@v0.6.0 --no-tag "22:00-06:00" --no-tag "sat,sun 00:00-24:00"   # not in these hours
 ```
 
-`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. A tag wins over a branch of the same name, with a warning: `origin/<name>` is the branch. Planning again lists the changes again and keeps the pin, holds, questions and order, and a start you chose with `--since` (`since_chosen`). A start Crow found can move to a newer tag, which is a warning. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on a branch `origin` has now, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`. `--read` (repeatable) lists a read-only check the release needs that isn't in the recipe. Crow doesn't run it.
+`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. A tag wins over a branch of the same name, with a warning: `origin/<name>` is the branch. Planning again lists the changes again and keeps the pin, holds, questions and order, and a start you chose with `--since` (`since_chosen`). A start Crow found can move to a newer tag, which is a warning. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on a branch `origin` has now, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`. `--read` (repeatable) lists a read-only check the release needs that isn't in the recipe. Crow doesn't run it. `--no-tag` (repeatable) names hours in which the card won't let it be tagged, in this Mac's time; they stay until you pass others, or `--no-tag none`.
 
 ### `crow release watch`
 
@@ -3291,6 +3292,7 @@ Note what the session found out, for the [release's card](releases.md#the-releas
 | `baseline` | What was measured before the deploy | `taken` or `missing` |
 | `test` | What to test after it. `--does` says what it does, `--effect` what it changes | `open`, `passed`, `failed` or `skipped` |
 | `finding` | What the tests turned up | `open` or `filed` |
+| `object` | What a test made in production. `--note` says how to clean it up | `left` or `cleaned` |
 
 The same kind and name again replaces the note, and `--remove` takes it off. A check counts only for the commit that was pinned when you noted it.
 
@@ -3301,6 +3303,7 @@ crow release note --release acme/api@v0.6.0 --kind test --name "Read the service
 crow release note --release acme/api@v0.6.0 --kind test --name "Create an order" --result open \
   --does "Places one TEST order in the test org and deletes it" --effect writes --effect spends
 crow release note --release acme/api@v0.6.0 --kind finding --name "The total is off by a cent" --note "File it in acme/web" --result open
+crow release note --release acme/api@v0.6.0 --kind object --name "Order 1042" --note "Delete it on the orders page" --result left
 ```
 
 `--effect` is `writes`, `spends` or `reaches_people`, repeatable, or `none` alone for a test that only reads. With `release.approvals` on, the operator approves those words: other words need a new approval, and a test with no `--effect` is listed as one nobody described. An approval covers one run of a test that changes something: note it `open` again before you run it again, and it needs another. A result leaves `--does` and `--effect` as they are. `crow release show` has the `approval` that covers each check, test and finding, or null, and the card's `approvals`:
@@ -3310,6 +3313,21 @@ crow release show --release acme/api@v0.6.0 | jq '.release | {reads, tests, find
 ```
 
 Give a test that needs AWS the same name in `crow aws wait --step`, so the card can tell it from the tests that can run without it.
+
+### `crow release rollback`
+
+Write down the exact commands that roll a release back, or how running them went. It runs nothing, and needs the trial `release.approvals`. The operator approves those words on the card ([When a release fails](releases.md#when-a-release-fails)). Run them only while `rollback.approval` isn't null: those commands, in that order, once.
+
+```bash
+crow release rollback --release acme/api@v0.6.0 --note "Back to the task definition of v0.5.9" \
+  --command "aws ecs update-service --cluster acme --service api --task-definition api:41" \
+  --command "aws ecs wait services-stable --cluster acme --services api"
+crow release show --release acme/api@v0.6.0 | jq .release.rollback.approval
+# "rollback-1"
+crow release rollback --release acme/api@v0.6.0 --result done --note "api:41 is stable"
+```
+
+`--command` is one plain line and repeatable, in order. Other commands than before end the approval, and need a new one. `--result` is `done` or `failed`. Until it is reported, no other release of the repo or its lane can be tagged. `--remove` takes the commands away.
 
 ### `crow release urls`
 
@@ -3350,7 +3368,7 @@ crow release order --release acme/app@v3.1.0 --after acme/infra@v0.9.0 --remove
 
 ### `crow release list` and `show`
 
-`list` has one row per release, newest first, with its `state` (null before Crow's first look) and its `blockers` (`{kind, id, change, text}`, `kind` one of `hold`, `question`, `after`). `unreadable` names each record or recipe whose file is damaged, and where it is. `show` prints one whole record.
+`list` has one row per release, newest first, with its `state` (null before Crow's first look) and its `blockers` (`{kind, id, change, text}`, `kind` one of `hold`, `question`, `after`). `unreadable` names each record or recipe whose file is damaged, and where it is. `show` prints one whole record. `closed`, `replaced` and `stopped` say how one ended; a hold, question or test that went to another release has `moved_to`, and its copy there `from`. With the trial `release.approvals` on, `card.approvals` has what waits on the operator: `offers` with their `locks`, and `choices` after a failure.
 
 ```bash
 crow release list --repo acme/api | jq '.releases[] | {id, state, change_count, blockers}'

@@ -140,7 +140,7 @@ import Testing
         let fixture = try await Fixture()
         try await fixture.approve("reads")
         let first = try #require(fixture.service.pendingMessages().first)
-        #expect(first.session.uuidString == Fixture.session && first.release == "acme/api@v0.6.0")
+        #expect(first.session?.uuidString == Fixture.session && first.release == "acme/api@v0.6.0")
         #expect(first.message.text.contains("- Read https://api.example.test/version"))
         #expect(first.message.text.contains("crow release show --release acme/api@v0.6.0"))
         #expect(fixture.shown["messages"] == nil)

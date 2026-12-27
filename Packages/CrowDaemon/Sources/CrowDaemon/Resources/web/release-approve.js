@@ -1,6 +1,7 @@
 'use strict';
 // Crow web UI — what the operator does on a release's card (crow#2018): approve,
-// tag, cancel, hold, stop. Only while the trial `release.approvals` is on: then
+// tag, cancel, hold, stop, and go on after a failure (crow#2019): run again,
+// cancel the run, roll back, or say what comes next. Only while the trial `release.approvals` is on: then
 // crowd puts `approvals` on the card (CrowEngine's ReleaseApprovals), and
 // without it nothing here draws anything.
 //
@@ -17,7 +18,8 @@ const releaseActs = new Map();
 const RELEASE_ERROR_MS = 120000;
 let releaseTimer = null;
 
-const RELEASE_APPROVED = { recipe: 'The recipe', reads: 'Checks that only read', tag: 'The tag', tests: 'Tests', filing: 'Filing what was found' };
+const RELEASE_APPROVED = { recipe: 'The recipe', reads: 'Checks that only read', tag: 'The tag', tests: 'Tests', filing: 'Filing what was found',
+  rerun: 'Running the failed jobs again', cancel_run: 'Cancelling the run', rollback: 'Rolling back' };
 
 function releaseAct(id) {
   const act = releaseActs.get(id);
@@ -107,9 +109,21 @@ function releaseOfferBody(r, offer) {
       reads: 'The session may run these. They change nothing.',
       tests: 'The session may run these. Each says what it changes.',
       filing: 'The session may file these as issues.',
+      rerun: 'GitHub runs these again, once. A tag that was pushed isn’t pushed again.',
+      cancel_run: 'GitHub can be too late: the card says what came of it. The tag stays.',
+      rollback: 'The session’s agent runs exactly these, in this order, once. Crow runs none of them. If they change, you are asked again.',
     }[offer.kind];
     if (lead) body.appendChild(el('div', null, lead));
-    body.appendChild(releaseList(items));
+    if (offer.kind === 'rollback') {
+      // To the letter: a line break or a space the operator can't see would be
+      // a command they didn't approve.
+      const list = el('ol', 'release-dialog-items release-commands');
+      for (const item of items) list.appendChild(el('li')).appendChild(el('code', null, item));
+      body.appendChild(list);
+      if (r.rollback && r.rollback.note) body.appendChild(el('div', null, 'The session says: ' + r.rollback.note));
+    } else {
+      body.appendChild(releaseList(items));
+    }
   }
   if (offer.warnings.length) {
     body.appendChild(el('div', 'release-dialog-lead', 'Before you go on'));
@@ -119,9 +133,11 @@ function releaseOfferBody(r, offer) {
 }
 
 async function approveRelease(r, offer) {
+  const okLabel = { tag: 'Tag ' + r.version, rerun: 'Run again', cancel_run: 'Cancel the run', rollback: 'Approve these commands' }[offer.kind];
   const ok = await modalDialog({
     title: offer.kind === 'tag' ? 'Tag ' + releaseName(r) + '?' : offer.title + ': ' + releaseName(r),
-    body: releaseOfferBody(r, offer), okLabel: offer.kind === 'tag' ? 'Tag ' + r.version : 'Approve', careful: true,
+    body: releaseOfferBody(r, offer), okLabel: okLabel || 'Approve', careful: true,
+    cancelLabel: offer.kind === 'cancel_run' ? 'Let it run' : 'Cancel', danger: offer.kind === 'rollback',
   });
   if (!ok) return focusReleaseControl('[data-offer="' + offer.id + '"]');
   await releaseCall(r.id, 'release-approve', { id: offer.id, shown: offer.shown });
@@ -133,11 +149,54 @@ async function stopRelease(r, stopped) {
   if (stopped) {
     const ok = await modalDialog({
       title: 'Stop ' + releaseName(r) + '?', okLabel: 'Stop it', danger: true, careful: true,
-      body: 'It isn’t tagged, and its approvals end. The session is told to stop. You can take this back here, and approve again.',
+      body: 'It isn’t tagged, and its approvals end. The session is told to stop, and its changes and open holds move to the next plan. You can take this back here, and approve again.',
     });
     if (!ok) return focusReleaseControl('.release-stop-btn');
   }
   await releaseCall(r.id, 'release-stop', { stopped });
+}
+
+// Says how to go on. Two of them have more behind them than their name says.
+async function chooseRelease(r, choice) {
+  const body = {
+    next_version: 'This version stays as it is' + (releaseAgent(r) ? ', and the session is told to fix it in the next one' : '')
+      + '. The next release may then be tagged.',
+    rollback: 'The session works out the exact commands and shows them here. It runs none of them until you approve them.',
+  }[choice.kind];
+  if (body) {
+    const ok = await modalDialog({
+      title: choice.title + ': ' + releaseName(r), body, careful: true,
+      okLabel: choice.kind === 'rollback' ? 'Ask for the commands' : 'Go on',
+    });
+    if (!ok) return focusReleaseControl('[data-offer="' + choice.id + '"]');
+  }
+  await releaseCall(r.id, 'release-choose', { id: choice.id });
+}
+
+async function closeRelease(r) {
+  const body = el('div', 'release-dialog');
+  const open = r.tests.filter((t) => !t.result && !t.moved_to).length;
+  const left = r.objects.filter((o) => !o.cleaned_at).map((o) => o.name);
+  body.appendChild(el('div', null, (open ? releaseCount(open, 'open test') + ' will move to the next release. ' : '')
+    + 'Its approvals end. This can’t be taken back.'));
+  if (left.length) {
+    body.appendChild(el('div', 'release-dialog-lead', 'Still in production, and listed until it is cleaned up'));
+    body.appendChild(releaseList(left));
+  }
+  const label = el('label', null, 'Why it isn’t tested');
+  const reason = el('input', 'text-prompt-input');
+  label.htmlFor = reason.id = 'release-close-reason';
+  reason.maxLength = 500;
+  body.append(label, reason);
+  const asked = modalDialog({ title: 'Close ' + releaseName(r) + ' without testing it?', body, okLabel: 'Close it', careful: true });
+  reason.focus();
+  if (!await asked) return focusReleaseControl('.release-close-btn');
+  if (!reason.value.trim()) {
+    setReleaseAct(r.id, { error: 'It wasn’t closed: say why.' });
+    renderReleaseCard();
+    return focusReleaseControl('.release-close-btn');
+  }
+  await releaseCall(r.id, 'release-close', { reason: reason.value.trim() });
 }
 
 async function holdRelease(r) {
@@ -212,6 +271,7 @@ function releaseApprovalBlock(r, read) {
     block.appendChild(line);
   }
   if (approvals.note) block.appendChild(el('div', 'release-note', approvals.note));
+  if (approvals.report) block.appendChild(el('div', 'release-note release-report', approvals.report));
 
   if (act.error) {
     const problem = el('div', 'release-refused');
@@ -241,15 +301,41 @@ function releaseApprovalBlock(r, read) {
     block.appendChild(why);
   }
 
-  const actions = el('div', 'agent-request-actions release-actions');
   for (const offer of approvals.offers) {
+    if (offer === tag || !offer.locks.length) continue;
+    const why = el('div', 'release-locks');
+    why.id = 'release-locks-' + offer.id;
+    why.appendChild(el('div', 'release-locks-title', '“' + offer.title + '” is locked'));
+    why.appendChild(releaseList(offer.locks, 'release-items'));
+    block.appendChild(why);
+  }
+
+  const actions = el('div', 'agent-request-actions release-actions');
+  // How to go on comes before what else could be approved.
+  const goesOn = (offer) => ['rerun', 'cancel_run', 'rollback'].includes(offer.kind);
+  const addOffer = (offer) => {
     const locked = offer.locks.length > 0;
-    const b = button(actions, releaseOfferLabel(offer) + '…', (locked ? 'secondary' : 'primary') + ' release-offer', () => approveRelease(r, offer));
+    const b = button(actions, releaseOfferLabel(offer) + '…', (locked || offer.kind === 'cancel_run' ? 'secondary' : 'primary') + ' release-offer',
+      () => approveRelease(r, offer));
     b.dataset.offer = offer.id;
     if (locked) {
       b.disabled = true;
-      b.setAttribute('aria-describedby', 'release-locks');
+      b.setAttribute('aria-describedby', offer === tag ? 'release-locks' : 'release-locks-' + offer.id);
     }
+  };
+  approvals.offers.filter(goesOn).forEach(addOffer);
+  for (const choice of approvals.choices) {
+    const asks = ['next_version', 'rollback'].includes(choice.kind);
+    button(actions, choice.title + (asks ? '…' : ''), 'secondary release-choice', () => chooseRelease(r, choice)).dataset.offer = choice.id;
+  }
+  if (approvals.run_url) actions.appendChild(releaseLink('Open the run', approvals.run_url, 'agent-request-btn secondary release-open-run'));
+  approvals.offers.filter((offer) => !goesOn(offer)).forEach(addOffer);
+  if (approvals.can_close) button(actions, 'Close without testing…', 'secondary release-close-btn', () => closeRelease(r));
+  else if (approvals.close_lock) {
+    const b = button(actions, 'Close without testing…', 'secondary release-close-btn', () => closeRelease(r));
+    b.disabled = true;
+    b.setAttribute('aria-describedby', 'release-close-lock');
+    block.appendChild(el('div', 'release-note', approvals.close_lock)).id = 'release-close-lock';
   }
   if (approvals.stopped) {
     block.appendChild(el('div', 'release-note', 'Stopped by ' + approvals.stopped.by + ', ' + releaseWhen(approvals.stopped.at)
@@ -262,7 +348,7 @@ function releaseApprovalBlock(r, read) {
   if (actions.childNodes.length) block.appendChild(actions);
   if (!block.childNodes.length) return null;
   const stamp = Object.assign({}, approvals, { push: push && [push.state, push.approval] });
-  return domMorphMark(block, 'replace', JSON.stringify([r.id, stamp, r.holds, r.changes, act]));
+  return domMorphMark(block, 'replace', JSON.stringify([r.id, stamp, r.holds, r.changes, r.rollback, r.objects, r.tests, act]));
 }
 
 // Rows of the details: what was approved, what was found, and what ran without
@@ -277,7 +363,7 @@ function releaseApprovalFacts(facts, r) {
     releaseFact(facts, 'Found', r.findings.map((f) => (f.filed_at ? '✓ Filed: ' : '○ Not filed: ') + f.title + (f.note ? ' (' + f.note + ')' : '')));
   }
   releaseFact(facts, 'Approved', approvals.given.length ? approvals.given.map((g) => (RELEASE_APPROVED[g.kind] || g.kind)
-    + (g.kind === 'recipe' || g.kind === 'tag' ? '' : ' (' + g.items.length + ')') + ': ' + g.by + ', ' + releaseWhen(g.at) + '. ' + g.state) : 'Nothing yet');
+    + (['reads', 'tests', 'filing'].includes(g.kind) ? ' (' + g.items.length + ')' : '') + ': ' + g.by + ', ' + releaseWhen(g.at) + '. ' + g.state) : 'Nothing yet');
 }
 
 // While a tag counts down or is pushed: the seconds, and then crowd's word.

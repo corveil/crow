@@ -635,6 +635,11 @@ public enum ParityLedger {
         .write("release-approve", noCLI: releaseApprovalNoCLI),
         .write("release-tag-cancel", noCLI: releaseApprovalNoCLI),
         .write("release-stop", noCLI: releaseApprovalNoCLI),
+        // Going on after a failure, and closing without tests (crow#2019). The
+        // session only writes down a roll-back, and how it went.
+        .write("release-choose", noCLI: releaseApprovalNoCLI),
+        .write("release-close", noCLI: releaseApprovalNoCLI),
+        .write("release-rollback", cli: "release rollback"),
         .read(
             "get-config",
             noCLI: """

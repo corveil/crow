@@ -238,6 +238,16 @@ dec pr-52 hold "Too late" 2026-12-27T13:00:00Z
 out=$(r read-back --dir "$D" --apply)
 check "once the tag is out nothing is put on hold" "$n" "$(calls hold)"
 contains "and it says so" "$(jq -r '.not_recorded' <<<"$out")" "the tag is out"
+db '.release.watch.state = "planned" | .release.stopped = {at: "t", by: "x", moved_to: "acme/api@v2.5.0"} | .release.holds[-1].moved_to = "acme/api@v2.5.0"'; n=$(calls hold)
+out=$(r read-back --dir "$D" --apply)
+contains "nor on a release the operator stopped: it is on the next plan" "$(calls hold) $(jq -r '.not_recorded' <<<"$out")" "$n the operator stopped this release"
+open_holds=$(jq '[.release.holds[] | select(.cleared == null and .moved_to == null)] | length' "$FAKE_CROW_DB")
+db '.release.tests = [{title: "a", result: null, moved_to: "acme/api@v2.5.0"}, {title: "b", result: null}] | .release.replaced = {by: "acme/api@v2.5.0", at: "t"}
+    | .release.objects = [{name: "Key 1", note: "Delete it", cleaned_at: null}, {name: "Key 2", cleaned_at: "t"}]
+    | .release.rollback = {commands: ["x"], note: "n", approval: "rollback-1"} | .release.actions = [{kind: "tag", outcome: "pushed"}, {kind: "rerun", outcome: "started"}]'
+out=$(r facts --dir "$D")
+check "facts leaves out what moved to the next release" "$open_holds 1 acme/api@v2.5.0" "$(jq -r '"\(.holds | length) \(.tests.open) \(.replaced_by)"' <<<"$out")"
+check "and says what is left in production, and whether a roll-back may run" '["Key 1"] true rerun started' "$(jq -r '"\([.left_in_production[].name]) \(.rollback.approved) \(.last_action.kind) \(.last_action.outcome)"' <<<"$out")"
 lacks "no call tags or approves" "$(cut -d'|' -f2 "$FAKE_CROW_DB.log" | sort -u | tr '\n' ' ')" "tag"
 
 echo "== adopt (an old dossier) =="

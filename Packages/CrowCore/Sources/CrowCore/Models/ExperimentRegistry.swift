@@ -86,12 +86,15 @@ extension ExperimentSpec {
     /// Approve a release on its card, and let crowd push the tag (crow#2018,
     /// ADR 0046). Read by crowd whenever it draws a card, takes an approval or
     /// is about to push. Off, the card only shows, nothing is approved and
-    /// nothing is pushed, a push already counting down included. Global: a
+    /// nothing is pushed, a push already counting down included. The same holds
+    /// for running a failed release again, cancelling it, rolling it back, the
+    /// lanes, and what a release hands to the next one (crow#2019). Global: a
     /// release has one card on every device.
     public static let releaseApprovals = ExperimentSpec(
         key: "release.approvals",
         summary: "Approve a release on its card (the recipe, its checks, the tag, its tests, filing what they find), "
-            + "and let crowd push the tag after a 10-second countdown.",
+            + "let crowd push the tag after a 10-second countdown, one release of a repo or lane at a time, and say there how to go "
+            + "on when one fails.",
         owner: "dhilgaertner",
         metric: "Of the releases tagged during the trial, the share tagged from the card (target: all), and tags at "
             + "a commit nobody approved (target: none), from crow release show.",

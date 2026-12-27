@@ -200,16 +200,20 @@ def text: if type == "string" and length > 0 then . else null end;
     approvals: (if .planned == false then "no_card" elif .card.approvals == null then "off" else "on" end),
     headline: (.card.headline // null), state: (.watch.state // null), detail: (.watch.detail // null), reason: (.watch.reason // null),
     red_jobs: (.watch.red_jobs // []), live_at: (.live.at // null), stopped: (.stopped != null),
+    closed: (.closed.reason // null), replaced_by: (.replaced.by // null),
+    rollback: (.rollback // null | if . == null then null else {commands, note, approved: ((.approval // null) != null)} end),
+    last_action: ([(.actions // [])[] | {kind, outcome}] | last),
+    left_in_production: [(.objects // [])[] | select((.cleaned_at // null) == null) | {name, note}],
     commit, since, changes: ($changes | length), to_study: $to_study, gone: $gone,
-    holds: [(.holds // [])[] | select(.cleared == null) | {id, change, reason}],
-    questions: [(.questions // [])[] | select(.cleared == null) | {id, change, question}],
+    holds: [(.holds // [])[] | select(.cleared == null and (.moved_to // null) == null) | {id, change, reason}],
+    questions: [(.questions // [])[] | select(.cleared == null and (.moved_to // null) == null) | {id, change, question}],
     after: (.after // []),
     recipe: (.recipe // null | if . == null then null else {version, status} end),
     checks: [(.notes // [])[] | select(.kind == "check") | {name, result, stale: (.commit != null and .commit != $commit)}],
     baselines: [(.notes // [])[] | select(.kind == "baseline") | {name, result}],
     risks: [(.notes // [])[] | select(.kind == "risk") | .name],
     reads: [(.reads // [])[] | {check, approved: (.approval != null)}],
-    tests: ((.tests // []) | {total: length, open: ([.[] | select((.result // "open") == "open")] | length), failed: [.[] | select(.result == "failed") | .title]}),
+    tests: ((.tests // []) | {total: length, open: ([.[] | select((.result // "open") == "open" and (.moved_to // null) == null)] | length), failed: [.[] | select(.result == "failed") | .title]}),
     offers: [(.card.approvals.offers // [])[] | {kind, title, locks}],
     session: (.session // null), page: (.page // null) }
 '
@@ -482,8 +486,8 @@ page_json() {
         items: $i.items,
         record: (if $r == {} then null else {
           state: ($r.watch.state // null), detail: ($r.watch.detail // null), live_at: ($r.live.at // null), after: ($r.after // []),
-          holds: [($r.holds // [])[] | select(.cleared == null) | {id, change, text: .reason}],
-          questions: [($r.questions // [])[] | select(.cleared == null) | {id, change, text: .question}],
+          holds: [($r.holds // [])[] | select(.cleared == null and (.moved_to // null) == null) | {id, change, text: .reason}],
+          questions: [($r.questions // [])[] | select(.cleared == null and (.moved_to // null) == null) | {id, change, text: .question}],
           checks: [($r.notes // [])[] | select(.kind == "check" or .kind == "baseline") | {kind, name, result, note, stale: (.kind == "check" and .commit != null and .commit != $commit)}],
           reads: [($r.reads // [])[] | .check],
           starts: [($r.recipe.recipe.tag_starts // $r.recipe.tag_starts // [])[] | select(type == "object") | .does] } end),
@@ -589,7 +593,7 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
 ($record // {}) as $r
 | ([($r.changes // [])[] | .id]) as $changes
 | ($r != {} and $r.planned != false) as $has_card
-| (($r.watch.state // "planned") as $s | $s == "planned" or $s == "tagged_elsewhere") as $before_tag
+| (($r.watch.state // "planned") as $s | ($s == "planned" or $s == "tagged_elsewhere") and ($r.stopped // null) == null) as $before_tag
 | [ .items[] | . as $it | ($dec[$it.id] // null) as $d
     | ($d.b | if type == "object" then . else {} end) as $b
     | (own_change($r.repo // "") as $c | if $c != null and ($changes | index([$c])) != null then $c else null end) as $change
@@ -630,6 +634,7 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
     record: (if $has_card and $before_tag then [$moves[] | select(.do != "leave")] else [] end),
     ended_in_crow: [$moves[] | select(.do == "leave") | {id, change, text}],
     not_recorded: (if $has_card and $before_tag then null elif ([$moves[] | select(.do == "hold" or .do == "ask")] | length) == 0 then null
+                   elif $has_card and ($r.stopped // null) != null then "the operator stopped this release, and what was open is on the next plan: act on it from to_act"
                    elif $has_card then "the tag is out, so a hold or a question no longer stops this release: act on it from to_act"
                    else "Crow has no record of this release: act on it from to_act" end),
     pins_needed: ([$to_act[] | select(.version == null) | {collection: "decisions", id}] + [$to_act[] | select(.seen_write == "update" and .seen_version == null) | {collection: "seen", id}]),

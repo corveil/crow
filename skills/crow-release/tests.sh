@@ -651,6 +651,21 @@ def states($page; $srcs; $was; $reopen):
           else {status: (if $stale or ($changes and $p == "open") then $auto else $p end),
                 ran: ($changes and (($runs | length) > 0 or (($stale | not) and ($p == "pass" or $p == "fail"))))} end
         + {pending: ($c.id == $reopen or ($again and ($runs | length) == 0 and ($stale or $p == "open")))} )} ] | from_entries;
+# Input: the release, as Crow shows it. Why nothing more is run for it, or null.
+def over:
+  .run as $run
+  | ([.actions | arr | .[] | select(.kind == "rollback" or (.kind == "rerun" and .outcome != "not_done"))] | last) as $back
+  | if (.card.approvals.stopped // .stopped // null) != null then "stopped"
+    elif (.closed // null) != null then "closed"
+    elif (.replaced // null) != null then "replaced"
+    elif (.rollback | obj | .approval // null) != null then "being_rolled_back"
+    elif $back == null or $back.kind != "rollback" or $back.during_deploy == true
+         or (($run | obj | .attempt // 1) > ($back.attempt // 1)) then null
+    elif $back.outcome == "done" then "rolled_back"
+    # It failed or was never reported, so what is live is not known until the
+    # operator says on the card that this version still is.
+    elif any(.choices | arr | .[]; .kind == "test" and (.at // "") >= ($back.finished_at // "")) then null
+    else "half_rolled_back" end;
 # → [{name, does, effects, cases}], in page order.
 def tests($rel):
   sections($rel) as $s
@@ -723,6 +738,8 @@ cmd_card() {
   bad=$(jq -rs '[.[] | select(.unreadable or (.data | type) != "object" or (.data.results | type) != "object") | "auto/\(.source).json"] | join(", ")' "$WORK/sources.jsonl")
   [[ -z "$bad" ]] || die "card" "can't read $bad, so it isn't known what already ran: fix it first"
 
+  # A release that is over runs nothing more, and gets no new test. Its open
+  # tests are on the next release then, and Crow takes no note of them here.
   # What to tell Crow. Changed words are sent only while a test has not run:
   # what already ran, ran under the words it had. A result that went back to
   # open is only sent with --reopen, because opening a test ends the approval
@@ -737,7 +754,8 @@ cmd_card() {
     | ($state | map_values(.status)) as $st
     | (reduce $there[] as $t ({}; .[$t.title] = $t)) as $by
     | [tests($rel[0] | obj)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
-    | { tests: $tests,
+    | ($show[0].release | over) as $over
+    | { tests: $tests, over: $over,
         pending: [$state | to_entries[] | select(.value.pending) | .key],
         old: (if $reopen == "" then [] else $state[$reopen].old end),
         reopened: (($was | with_entries(.key as $k | ($state[$k] // null) as $s
@@ -751,7 +769,8 @@ cmd_card() {
             | ($t | result_of($st)) as $r | ($t | say($st)) as $say
             | (($c.effects // [] | sort) != ($t.effects | sort) or ($c.does // "") != $t.does) as $words
             | ($c.result // "open") as $was
-            | if $c == null or ($words and $r == "open" and ($t.ran | not) and ($reopen == "" or ($t.cases | index($reopen)) == null)) then {do: "register", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say},
+            | if ($c.moved_to // null) != null or ($c == null and $over != null) then empty
+              elif $c == null or ($over == null and $words and $r == "open" and ($t.ran | not) and ($reopen == "" or ($t.cases | index($reopen)) == null)) then {do: "register", name: $t.name, does: $t.does, effects: $t.effects, result: "open", note: $say},
                                             (if $r != "open" then {do: "result", name: $t.name, result: $r, note: $say} else empty end)
               elif $reopen != "" and ($t.cases | index($reopen)) != null then
                 (if ($t.effects | length) > 0 and ($c.approval // null) != null and $was != "passed" and $was != "failed"
@@ -760,9 +779,12 @@ cmd_card() {
               elif $r != "open" and ($r != $was or ($say // "") != ($c.note // "")) then {do: "result", name: $t.name, result: $r, note: $say}
               else empty end ]
           + [ $known[0].tests[] | . as $n | select($by[$n] != null and ($tests | map(.name == $n) | any | not))
-              | {do: "remove", name: $n} ]) }' "$WORK/valid.json" > "$WORK/card.json" 2>"$WORK/card.err" \
+              | select($over == null and ($by[$n].moved_to // null) == null) | {do: "remove", name: $n} ]) }' "$WORK/valid.json" > "$WORK/card.json" 2>"$WORK/card.err" \
     || die "card" "could not work out the card: $(head -c 400 "$WORK/card.err")"
 
+  if [[ -n "$REOPEN" ]] && jq -e '.over != null' "$WORK/card.json" >/dev/null; then
+    die "card" "$id is $(jq -r '.over | gsub("_"; " ")' "$WORK/card.json"): nothing more is run for it"
+  fi
   local move args effect out n=0
   if [[ $DRY_RUN -eq 0 ]]; then
     # Known first: a run that stops halfway must still know its own tests.
@@ -796,19 +818,22 @@ cmd_card() {
   jq -c --slurpfile show "$WORK/show.json" --arg reopen "$REOPEN" --argjson dry "$([[ $DRY_RUN -eq 1 ]] && echo true || echo false)" '
     ($show[0].release) as $r
     | (($r.card.approvals // null) != null) as $on
-    | (($r.card.approvals.stopped // $r.stopped // null) != null) as $stopped
+    | .over as $over
     | (reduce ($r.tests // [])[] as $t ({}; .[$t.title] = $t)) as $by
     | [ .tests[] | . as $t | ($by[$t.name] // {}) as $c
         | ($c.result == "passed" or $c.result == "failed") as $over
-        | . + {approval: (if $dry and ($t.cases | index([$reopen])) != null then null else $c.approval // null end), result: ($c.result // "open"),
+        | . + {approval: (if $dry and ($t.cases | index([$reopen])) != null then null else $c.approval // null end), result: ($c.result // "open"), moved_to: ($c.moved_to // null),
                used: (($t.effects | length) > 0 and ($over or $t.ran)), finish: ($t.ran and ($over | not))} ] as $rows
-    | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), stopped: $stopped,
+    | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), over: $over,
        tests: ($rows | length),
        changed: (if $dry then [] else [.moves[] | {do, name}] end), would_change: (if $dry then .moves else [] end),
-       may_run: (if $on and ($stopped | not) then [$rows[] | select(.approval != null and (.used | not)) | .cases[]] else [] end),
-       may_finish: (if $on and ($stopped | not) then [$rows[] | select(.approval != null and .finish) | .cases[]] else [] end),
+       may_run: (if $on and $over == null then [$rows[] | select(.approval != null and (.used | not)) | .cases[]] else [] end),
+       may_finish: (if $on and $over == null then [$rows[] | select(.approval != null and .finish) | .cases[]] else [] end),
        reopened: .pending,
-       waits: [$rows[] | select(.approval == null and .result == "open" and (.ran | not)) | {name, effects, cases}],
+       moved: [$rows[] | select(.moved_to != null) | {name, to: .moved_to}],
+       from_earlier: [.tests as $mine | ($r.tests // [])[] | select((.from // null) != null and (.moved_to // null) == null and (.result // null) == null)
+                      | . as $t | select(any($mine[]; .name == $t.title) | not) | {name: .title, from}],
+       waits: [$rows[] | select($over == null and .moved_to == null and .approval == null and .result == "open" and (.ran | not)) | {name, effects, cases}],
        ran_without_approval: [($r.tests // [])[] | select(.unapproved == true) | .title],
        undescribed}' "$WORK/card.json" > "$WORK/card-out.json" || die "card" "could not read what is approved"
   if [[ $DRY_RUN -eq 0 ]]; then

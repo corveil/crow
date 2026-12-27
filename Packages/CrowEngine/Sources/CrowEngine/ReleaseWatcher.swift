@@ -50,18 +50,32 @@ public actor ReleaseWatcher {
         public func next(_ record: ReleaseRecord, after looked: Date) -> Date? {
             guard let watch = record.watch else { return looked.addingTimeInterval(minute) }
             guard !watch.ended else { return nil }
+            // The operator asked GitHub for something, and the answer is in the
+            // run (crow#2019).
+            if record.isRerunning(at: looked) || record.openCancel.map({ looked.timeIntervalSince($0.startedAt) < 3 * 3600 }) == true {
+                return looked.addingTimeInterval(busy)
+            }
+            // It may be deploying, so this doesn't end by itself.
+            if record.closed == nil, record.stage(at: looked) == .unread { return looked.addingTimeInterval(slow) }
+            if ![.tagged, .running].contains(watch.state), record.isWatchedAfterRollback(at: looked) {
+                return looked.addingTimeInterval(slow)
+            }
             let start = max(watch.since, watch.resumedAt ?? .distantPast)
             func every(_ interval: TimeInterval, upTo limit: TimeInterval, from: Date) -> Date? {
                 looked.timeIntervalSince(from) < limit ? looked.addingTimeInterval(interval) : nil
+            }
+            /// It may deploy, so it holds its lane, and this doesn't end by itself.
+            var onHold: Date? {
+                !record.isClosed && record.stage(at: looked) == .deploying ? looked.addingTimeInterval(idle) : nil
             }
             switch watch.state {
             case .planned, .taggedElsewhere:
                 let start = max(start, record.plannedAt)
                 return every(minute, upTo: day, from: start) ?? every(idle, upTo: 30 * day, from: start)
             case .tagged, .running:
-                return every(busy, upTo: 3 * 3600, from: start) ?? every(slow, upTo: 7 * day, from: start)
+                return every(busy, upTo: 3 * 3600, from: start) ?? every(slow, upTo: 7 * day, from: start) ?? onHold
             case .cantTell:
-                return every(minute, upTo: 2 * 3600, from: start) ?? every(idle, upTo: 7 * day, from: start)
+                return every(minute, upTo: 2 * 3600, from: start) ?? every(idle, upTo: 7 * day, from: start) ?? onHold
             case .live, .published:
                 // Live, with jobs after the deploy still going.
                 return every(minute, upTo: day, from: start)
@@ -80,6 +94,8 @@ public actor ReleaseWatcher {
 
     private let store: ReleaseStore
     private let io: IO
+    /// Whether what a release leaves open is handed to the next one (crow#2019).
+    private let handsOn: @Sendable () -> Bool
     private let now: @Sendable () -> Date
     private let timing: Timing
     private let log: @Sendable (String) -> Void
@@ -99,13 +115,14 @@ public actor ReleaseWatcher {
     private var timer: Task<Void, Never>?
 
     public init(
-        store: ReleaseStore, io: IO, timing: Timing = Timing(),
+        store: ReleaseStore, io: IO, timing: Timing = Timing(), handsOn: @escaping @Sendable () -> Bool = { false },
         now: @escaping @Sendable () -> Date = ReleaseRPC.wholeSeconds,
         log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
     ) {
         self.store = store
         self.io = io
         self.timing = timing
+        self.handsOn = handsOn
         self.now = now
         self.log = log
     }
@@ -295,6 +312,8 @@ public actor ReleaseWatcher {
         var recipe: ReleaseRecipeHistory.Version?
         var plannedRecipe: ReleaseRecipe?
         var allowed: Set<String>
+        /// When the look began.
+        var at: Date
     }
 
     private func lookOnce(_ id: ReleaseID) async -> String? {
@@ -325,7 +344,7 @@ public actor ReleaseWatcher {
                 return Start(
                     record: record, liveStands: liveStands, recipe: recipes?.current,
                     plannedRecipe: record.recipeVersion.flatMap { recipes?.version($0)?.recipe },
-                    allowed: Set(allowed?.urls.map(\.url) ?? []))
+                    allowed: Set(allowed?.urls.map(\.url) ?? []), at: now())
             }
             guard let found else {
                 due[id] = nil
@@ -382,6 +401,13 @@ public actor ReleaseWatcher {
             if timing.next(record, after: now()) == nil { record.watch?.ended = true }
             if record != before { try store.save(record) }
             cameToNothing = Self.mayRun(before) && !Self.mayRun(record)
+            if handsOn(), record.isTagged, record != before {
+                do {
+                    try ReleaseHandOn.run(id, in: store, now: now())
+                } catch {
+                    log("[release] what is open for the release after \(id) isn't handed on: \(error.localizedDescription)")
+                }
+            }
             if let state = record.watch?.state, state != before.watch?.state {
                 log("[release] \(id): \(state.rawValue)")
             }
@@ -426,7 +452,7 @@ public actor ReleaseWatcher {
             facts.published = try await reader.published(id.version, repo: id.repo)
         }
         // Not before the version may have changed, and not once it was seen live.
-        if record.live == nil, ReleaseWatchJudge.mayHaveChanged(recipe, facts) {
+        if record.live == nil || Self.deploysAnew(record, recipe, facts), ReleaseWatchJudge.mayHaveChanged(recipe, facts) {
             for case .versionURL(let url, _, _) in recipe.live {
                 guard start.allowed.contains(url) else {
                     facts.readings[url] = .notAllowed
@@ -441,13 +467,22 @@ public actor ReleaseWatcher {
         return (facts, note)
     }
 
+    /// The run was started again after a roll-back, or went on during it: that
+    /// it was live before says nothing about now.
+    private static func deploysAnew(_ record: ReleaseRecord, _ recipe: ReleaseRecipe?, _ facts: ReleaseFacts) -> Bool {
+        guard let live = record.live, let workflow = recipe.flatMap(ReleaseWatchJudge.mainWorkflow), let run = facts.runs[workflow],
+              let back = record.actions.last(where: { $0.kind == ReleaseAction.rollback }) else { return false }
+        return live.at <= back.finishedAt ?? back.startedAt
+            && (back.duringDeploy == true || back.isBefore(run: run.id, attempt: run.attempt, startedAt: run.startedAt))
+    }
+
     // MARK: - Recording
 
     private static func apply(
         _ facts: ReleaseFacts, note: String?, to record: inout ReleaseRecord, start: Start, now: Date
     ) {
         noteReads(&record, start: start, now: now)
-        if !start.liveStands { record.live = nil }
+        if !start.liveStands || Self.deploysAnew(record, start.recipe?.recipe, facts) { record.live = nil }
         var tag = record.watch?.tag
         if facts.tag != tag?.commit { tag = facts.tag.map { ReleaseWatch.Tag(commit: $0, seenAt: now) } }
         let judge = ReleaseWatchJudge(
@@ -459,7 +494,6 @@ public actor ReleaseWatcher {
         record.watch?.serving = verdict.evidence == nil ? judge.serving : nil
         record.watch?.recipeVersion = tag == nil ? nil : start.recipe?.version
         record.watch?.problem = note
-        record.watch?.ended = verdict.ended
         if var run = judge.run {
             // The same as before but for the time: nothing to write.
             if let before = record.run {
@@ -472,20 +506,26 @@ public actor ReleaseWatcher {
         if record.live == nil, let evidence = verdict.evidence {
             record.live = ReleaseLive(at: now, evidence: evidence, recipeVersion: start.recipe?.version)
         }
+        record.noteUnseen(readRun: judge.run != nil, began: start.at, at: now)
+        // After the run: a new attempt ends what followed the roll-back.
+        record.noteRollbackDuringDeploy(at: now)
+        let goesOn = record.isWatchedAfterRollback(at: now)
+        record.watch?.ended = verdict.ended && !goesOn
+        record.settleCancel(publishes: start.recipe?.recipe.deploy == nil, at: now)
     }
 
     /// GitHub didn't answer. What was already known stays known; only a release
-    /// that is being tagged or deployed becomes "can't tell yet".
+    /// that is being tagged or deployed becomes "can't tell yet", also one whose
+    /// run was overdue: from here a day without GitHub counts.
     private static func applyUnreachable(_ problem: String, to record: inout ReleaseRecord, now: Date) {
-        switch record.watch?.state {
-        case .tagged?, .running?:
-            move(
-                &record, to: .cantTell, reason: .githubUnreachable,
-                detail: "GitHub can't be reached, so Crow can't tell how it goes on", now: now)
-        case nil:
+        if let watch = record.watch {
+            if [.tagged, .running].contains(watch.state) || watch.reason == .runOverdue {
+                move(
+                    &record, to: .cantTell, reason: .githubUnreachable,
+                    detail: "GitHub can't be reached, so Crow can't tell how it goes on", now: now)
+            }
+        } else {
             move(&record, to: .planned, reason: nil, detail: "Waiting for the tag \(record.version) on GitHub", now: now)
-        default:
-            break
         }
         record.watch?.problem = problem
     }

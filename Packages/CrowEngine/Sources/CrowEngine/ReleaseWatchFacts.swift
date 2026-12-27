@@ -123,6 +123,15 @@ struct ReleaseWatchReader: Sendable {
         return run
     }
 
+    /// One run by its number, as it is now (crow#2019).
+    func run(_ number: Int, repo: String, withJobs: Bool = true) async throws -> ReleaseFacts.Run {
+        guard let json = try await get("repos/\(repo)/actions/runs/\(number)") as? [String: Any], var run = Self.run(json) else {
+            throw ReleaseError("GitHub's answer about the run \(number) can't be read")
+        }
+        if withJobs { run.jobs = try await jobs(of: number, repo: repo) }
+        return run
+    }
+
     /// The jobs of the run's latest attempt, with those it didn't run again.
     func jobs(of run: Int, repo: String) async throws -> [ReleaseFacts.Job] {
         var jobs: [ReleaseFacts.Job] = []

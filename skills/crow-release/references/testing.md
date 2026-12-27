@@ -55,6 +55,8 @@ It tells Crow which tests there are, sends results as they come in, and prints w
 - **Changed words need a new approval.** Get `does` right before the operator looks.
 - **One approval, one run**, for a case that changes something. It has run once a source in `D/auto` covers what changes something, or the page has its result, so write the source as soon as it ran. Do everything in the case that changes something in that one run. What is left and only reads is in `may_finish`: finish that, and change nothing more.
 - **To run it again:** record what the first run found, list `results` once more, then `T card --dir D --reopen {case id}`. That uses up the old approval, even when no result was recorded, and puts the case on the card with the words it has now. The first run's results move from `D/auto` to `D/card.json`. The page keeps the old status until the new run is merged, and `reopened` lists what still has to run again. Never reopen a case that hasn't run: its approval is gone too.
+- **`over`** says that nothing more is run for this release: it was `stopped`, `closed`, `replaced` or `rolled_back`, or its roll-back is under way or failed. `moved` lists its tests that went to the next one.
+- **`from_earlier`** lists tests that Crow moved here from an earlier release and that have no case. Make the cases with `T gaps` from that release's folder, then take the old line off: `crow release note --release {V} --kind test --name "{name}" --remove`.
 - Ops reads are `how: ops`, so they are read-only checks too. Name the log groups in the case.
 
 **What the card doesn't cover** is asked once, in one AskUserQuestion before the first test, and only when a case needs it: signing in to a browser for signed-in pages, a second Manager with Chrome, third-party test credentials the operator puts in place, and the results mirror. Write the answers to `D/approvals.md`, one line each. Send them, with `may_run`, at the top of every subagent's prompt, so that a permission check there sees what was approved.
@@ -62,7 +64,7 @@ It tells Crow which tests there are, sends results as they come in, and prints w
 ## What never changes
 
 - **The real org's settings.** Whatever the profile lists under "Never change" stays. Those cases run on the local build, or are `blocked` with the reason.
-- **Test objects** are named `TEST … (delete me)`, as narrow as the product allows, with a budget and an expiry where it can. Their ids go to `D/state/` the moment they exist.
+- **Test objects** are named `TEST … (delete me)`, as narrow as the product allows, with a budget and an expiry where it can. Their ids go to `D/state/` the moment they exist, and onto the card: `crow release note --release {V} --kind object --name "{what, with its id}" --note "{how to remove it}" --result left`.
 - **Objects the operator owns** are left alone unless they name the exact one.
 - **Secrets are never printed**, and never go on a command line. `D/state/auth/*.json` are live sign-ins: never read, paste or copy them.
 - **Signing in is the operator's.** A `login` or `connect` under test runs from a throwaway config folder in `D/`, and is approved in a browser signed in to a **test org**. Read the profile's identity URL in that browser first. If it is the real org, stop and say so: approving there can replace the operator's own credentials.
@@ -186,6 +188,7 @@ A count in the logs, before and after the deploy. The format is in `S/case-brief
 Only after the result is written down.
 
 - Delete what the tests made, in a `finally`, then **list it again** and show what is left: `TEST objects left: none`. Do it yourself after every subagent and the Chrome Manager.
+- Note each as `cleaned` on the card (`--kind object`, the same name). `left_in_production` in `R facts` must end up empty. This is also done for a release that is over.
 - Put back each real object you changed, and check it.
 - A member goes back to the old role before the `TEST` role is archived.
 - `T sign-out --dir D` deletes the saved sign-ins. Stop the local build.
