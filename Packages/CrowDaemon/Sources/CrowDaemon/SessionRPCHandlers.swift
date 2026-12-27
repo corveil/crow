@@ -66,7 +66,8 @@ func makeSessionHandlers(
     autoRespond: AutoRespondCoordinator?,
     agentRuntime: (any AgentRuntimeControl)? = nil,
     sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
-    sharedJobs: SharedJobsService? = nil
+    sharedJobs: SharedJobsService? = nil,
+    mergeNumbers: MergeNumbersService? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -397,6 +398,9 @@ func makeSessionHandlers(
             return [
                 "sessions": .array(items), "flags": globalFlagsJSON(config),
                 "failing_jobs": JobRPC.failingJobsJSON(local + shared),
+                // Repos whose merges cost well above their normal, or whose
+                // held PR got an unasked suite (crow#1982), for the Inbox too.
+                "merge_alerts": await MainActor.run { mergeNumbers?.alertsJSON() } ?? .array([]),
             ]
         },
 

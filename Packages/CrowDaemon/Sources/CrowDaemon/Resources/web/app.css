@@ -2252,6 +2252,41 @@ select.text-prompt-input { cursor: pointer; }
   background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green);
 }
 
+/* Pipeline and Evals (crow#1982): what each merge costs, per repo, and the
+   last run of each eval suite. Everything wraps or shrinks: no sideways
+   scroll at phone width. */
+.merge-repo + .merge-repo { border-top: 1px solid var(--border-subtle); margin-top: 14px; padding-top: 14px; }
+.merge-repo-name { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.merge-recent, .eval-facts { margin-top: 2px; overflow-wrap: anywhere; }
+.merge-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.merge-number { min-width: 0; }
+.merge-number .score-chip-label { text-transform: none; letter-spacing: 0; font-size: 11px; }
+.merge-number .score-chip-value { font-size: 20px; }
+.merge-number-target { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.merge-number.over .score-chip-value, .merge-table td.over, .eval-passed.over, .eval-case-note.over { color: var(--orange); }
+.merge-alert { font-size: 12px; line-height: 1.45; margin-top: 8px; color: var(--orange); overflow-wrap: anywhere; }
+.merge-details { margin-top: 10px; font-size: 12px; }
+.merge-details > summary { cursor: pointer; color: var(--text-secondary); padding: 4px 0; }
+.merge-table { width: 100%; border-collapse: collapse; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.merge-table th, .merge-table td { padding: 4px 3px; text-align: right; vertical-align: top; }
+.merge-table th:first-child, .merge-table td:first-child { text-align: left; padding-left: 0; white-space: nowrap; }
+.merge-table th { font-weight: 500; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
+.merge-table tbody tr + tr td { border-top: 1px solid var(--border-subtle); }
+.merge-th-target { display: block; font-size: 10px; font-weight: 400; color: var(--text-muted); white-space: nowrap; }
+.eval-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 6px; }
+.eval-passed { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.eval-change { font-size: 12px; color: var(--text-secondary); }
+.eval-command {
+  display: block; margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle); overflow-wrap: anywhere; user-select: all;
+}
+.eval-case { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 4px 0; }
+.eval-case + .eval-case { border-top: 1px solid var(--border-subtle); }
+.eval-case-name { overflow-wrap: anywhere; min-width: 0; }
+.eval-case-tail { display: flex; gap: 10px; margin-left: auto; }
+.eval-case-note { color: var(--text-muted); }
+.eval-case-count { font-weight: 600; font-variant-numeric: tabular-nums; }
+
 .score-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
   gap: 10px; text-align: center;

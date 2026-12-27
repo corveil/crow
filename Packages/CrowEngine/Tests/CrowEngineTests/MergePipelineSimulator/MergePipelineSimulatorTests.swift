@@ -66,11 +66,17 @@ struct MergePipelineSimulatorTests {
 
     @Test func theScenariosStayWithinTheirLimits() async throws {
         var rows: [(name: String, metrics: PipelineMetrics, limits: PipelineMetrics)] = []
+        var kept: [[String: Any]] = []
         for scenario in Self.scenarios {
             let metrics = try await MergePipelineSimulation(scenario).run()
             rows.append((scenario.name, metrics, scenario.limits))
             let over = metrics.violations(of: scenario.limits)
+            kept.append(["name": scenario.name, "passed": over.isEmpty])
             #expect(over.isEmpty, "\(scenario.name) is past its limit: \(over.joined(separator: "; "))")
+        }
+        // For the Scorecard (crow#1982), only when evals/run-simulator.sh asks.
+        if let path = ProcessInfo.processInfo.environment["CROW_SIMULATOR_RESULT"], !path.isEmpty {
+            try JSONSerialization.data(withJSONObject: ["cases": kept]).write(to: URL(fileURLWithPath: path))
         }
         print("Merge pipeline simulator, each number with its limit:\n" + PipelineMetrics.table(rows))
     }

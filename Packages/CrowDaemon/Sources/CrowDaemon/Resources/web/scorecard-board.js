@@ -124,7 +124,10 @@ function renderScorecard(root) {
     root.appendChild(scorecardEmpty(data));
     // The Attention card needs no telemetry (crow#1812): it is built from PR
     // attributions and the sessions' attention records, so it shows here too.
-    if (data.attention) root.appendChild(attentionCardEl(data.attention, data));
+    const rest = el('div', 'score-wrap');
+    if (data.attention) rest.appendChild(attentionCardEl(data.attention, data));
+    appendMergeCards(rest); // nor do these (crow#1982)
+    root.appendChild(rest);
     return;
   }
 
@@ -137,6 +140,7 @@ function renderScorecard(root) {
   wrap.appendChild(baselineCardEl(data));
   // Tolerates a daemon predating crow#1812, whose `get-scorecard` has no such block.
   if (data.attention) wrap.appendChild(attentionCardEl(data.attention, data));
+  appendMergeCards(wrap); // scorecard-merges.js
   wrap.appendChild(displayedStatsEl(data.currentWeek));
   if (manager.length) wrap.appendChild(managerUsageEl(manager));
   if (data.priorWeeks.length) wrap.appendChild(priorWeeksEl(data.priorWeeks));

@@ -91,6 +91,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow gateway set`](#crow-gateway-set) | Set a gateway's base URL and headers |
 | [`crow generate-docs`](#crow-generate-docs) | Regenerate the generated CLI reference from ArgumentParser metadata |
 | [`crow get-agent-options`](#crow-get-agent-options) | Show the model, effort and permission mode an SDK session runs with |
+| [`crow get-merge-numbers`](#crow-get-merge-numbers) | Print what each merge costs, and the last eval results, as JSON |
 | [`crow get-scorecard`](#crow-get-scorecard) | Print the efficiency scorecard as JSON |
 | [`crow get-session`](#crow-get-session) | Get session details |
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
@@ -1701,6 +1702,22 @@ Also lists what it can change to: "models" (each with its effort levels and whet
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow get-merge-numbers`
+
+Print what each merge costs, and the last eval results, as JSON.
+
+```
+crow get-merge-numbers [--repo <repo>]
+```
+
+pipeline: per repo and UTC day for 30 days, full suites and branch updates per merged PR, unasked suites on held PRs, and minutes from approval to merge, with targets and each repo's own normal. evals: per suite, its last run on this machine, or a null last and the command that runs it. A number that can't be given is null. Reading never starts an eval.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Only this repo, as owner/name |
 
 ---
 

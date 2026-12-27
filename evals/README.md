@@ -6,6 +6,7 @@
 - `routing/<skill>/`: does a plain request reach the skill
 - `canary/`: proves the no-plugin arm can't see Crow
 - `_fakes/`: the fake `crow` and `gh`, the `acme/widgets` fixture and `fakes_test.sh` (not a case)
+- `run-skills.sh`: runs these cases and keeps the result for the Scorecard ([`docs/merge-numbers.md`](../docs/merge-numbers.md)); `run-simulator.sh` does the same for the merge pipeline simulator, and `keep.sh` is what they share
 - `snapshot.sh`: the snapshot of HEAD a run loads as the plugin
 - `field/`: a separate suite with its own runner, which replays failures from real sessions: [`docs/field-evals.md`](../docs/field-evals.md)
 - `results/`: written by each run, ignored by git

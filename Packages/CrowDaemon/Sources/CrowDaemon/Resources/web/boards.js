@@ -43,6 +43,8 @@ async function refreshBoard(key) {
     : key === 'scratch' ? 'todo-list'
     : key === 'dispatch-log' ? 'list-dispatch-log'
     : 'get-scorecard';
+  // The Pipeline and Evals cards read their own numbers (crow#1982).
+  if (key === 'scorecard') refreshMergeNumbers();
   let data;
   try { data = await rpc(method); } catch (_) {
     // A failed read leaves us with no fresh word on the daemon's in-flight

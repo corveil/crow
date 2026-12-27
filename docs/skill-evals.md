@@ -25,7 +25,11 @@ The fixture repo is a small invented Flask service, `acme/widgets`: a CSV export
 
 You need Claude Code 2.1.341 or later (the version this suite was written on), git 2.31 or later and jq. On Linux, the sandbox needs `bubblewrap` and `socat`.
 
-Run it from a snapshot of the commit, which [`evals/snapshot.sh`](../evals/snapshot.sh) makes in a new temp folder:
+```bash
+bash evals/run-skills.sh
+```
+
+That runs the suite on HEAD and keeps the result in `~/.cache/crow-skill-evals/<time>/` (`CROW_SKILL_EVALS_DIR` moves it), where the Scorecard's [Evals card](merge-numbers.md#evals) reads it. More flags for `claude plugin eval` go at the end. By hand, it is a run from a snapshot of the commit, which [`evals/snapshot.sh`](../evals/snapshot.sh) makes in a new temp folder:
 
 ```bash
 snap="$(bash evals/snapshot.sh)"

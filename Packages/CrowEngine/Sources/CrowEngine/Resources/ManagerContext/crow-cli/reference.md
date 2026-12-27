@@ -369,6 +369,7 @@ crow open-terminal --session <uuid>             → open a macOS Terminal.app wi
 crow list-artifacts --session <uuid>  → {"files":[{name,kind,size,mtime,url,path}],"images":[…images only…],"pages":[{kind:"page",url,title,surface,waiting,…}],"dir":"..."} — images and videos (mp4/webm/mov; kind image|video) agents dropped in $CROW_ARTIFACTS_DIR (use path/dir, not url), plus the decision pages the session registered (`crow page list --session` fields)
 crow get-scorecard                    → the efficiency scorecard itself (grade, weekly rollups, baseline, per-session rows); timestamps are epoch ms
 crow get-scorecard | jq '.attention.weeks[-1]'   → this week's operator-attention row (crow#1812): merged, merged_untouched, touches per merged PR, needs-you waits
+crow get-merge-numbers [--repo owner/name]  → {pipeline:{targets,repos:[{repo,recent,normal,alerts,days:[…30 UTC days, newest first],error,…}],not_read},evals:[{suite,command,last|null}]}: CI suites, branch updates and approval wait per merged PR, and each eval suite's last run on this machine. null = can't be given; never starts an eval
 crow rebuild-scorecard                → backfill analytics snapshots; {"rebuilt":true}; errors when telemetry is off
 crow get-state                        → the daemon's ENTIRE state snapshot; large, capped at 1 MB — prefer list-sessions / get-session / list-links
 ```

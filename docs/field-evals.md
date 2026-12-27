@@ -26,7 +26,7 @@ evals/field/run.py report RUN
 | `--trials`, `-j` | Trials per case and arm (3), and how many run at once (8) |
 | `--model`, `--effort` | Passed to `claude` (`opus`, `high`) |
 | `--padding K` | Puts K thousand tokens of earlier work into the session first |
-| `--name` | The run's name. Runs are kept in `~/.cache/crow-field/<name>/`; set `CROW_FIELD_EVALS_DIR` to move them. |
+| `--name` | The run's name. Runs are kept in `~/.cache/crow-field/<name>/`; set `CROW_FIELD_EVALS_DIR` to move them. The Scorecard's [Evals card](merge-numbers.md#evals) shows the last one. |
 
 **Before you change a merge or review prompt, run the merge-rule cases**, on the old text and the new:
 

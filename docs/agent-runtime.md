@@ -315,6 +315,7 @@ The **Inbox** lists every open question and approval across this machine's SDK s
 - **Fresh.** The Inbox follows the session list, which `crowd` pushes as requests open and close, and reads a session again only when its requests change. **Refresh** reads every waiting session again.
 
 - **Jobs that keep failing.** A scheduled job that failed at least twice in a row shows as a **Job failed** card with its last error, since when, and **Open job** (Settings → Jobs), until a run succeeds or the job is turned off ([crow#1980](https://github.com/corveil/crow/issues/1980)). A run that was skipped, or is still running, counts as neither. These cards show whether or not the SDK runtime is on.
+- **Repos whose merges cost more than usual.** One **Pipeline** card per repo when a number on the Scorecard is well above that repo's normal, or a held PR got a CI suite nobody asked for, until it recovers ([crow#1982](merge-numbers.md#when-a-number-jumps)). These show without the SDK runtime too.
 
 ## Drive it from the CLI
 

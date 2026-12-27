@@ -124,7 +124,7 @@ Each row also carries `inbox_at` (crow#1819): when the session last came back to
 
 While the `threads.children` trial flag is on (crow#1830), a parent's row carries `children`, oldest first: one entry per session whose `parent_session_id` is that row's `id` (the primary Manager excepted), with its `id`, `name`, `status`, `pill` and `pr`. `pill` is the kind of status pill the child's own row draws, in the web's order: `approval`, `question`, `working`, `exited`, `usage_limit`, `failed`, `waiting_children` (Waiting on N: its own run ended while children of its own are live), `completed`, or null. An active child can draw any of them; an In review or Paused SDK child draws only `waiting_children`. `pr` is null with no PR link, else its `label` and `url` and, once Crow has read the PR, the state its badge draws: `state` (`open`, `merged` or `closed`), `checks`, `review`, `merge`, `ready_to_merge`, `has_blockers` and `failed_checks` (`state` is null until then). A session with no children has no `children` key, and with the flag off no row does. See [Child sessions](automation.md#child-sessions).
 
-The web sidebar [nests](automation.md#nested-sessions) a session under its `parent_session_id`. Beside `sessions`, `failing_jobs` lists the [jobs that keep failing](#job-commands) for the web Inbox.
+The web sidebar [nests](automation.md#nested-sessions) a session under its `parent_session_id`. Beside `sessions`, `failing_jobs` lists the [jobs that keep failing](#job-commands), and `merge_alerts` the repos [whose merges cost more than usual](merge-numbers.md#when-a-number-jumps), for the web Inbox.
 
 ```bash
 crow list-sessions
@@ -2879,6 +2879,23 @@ crow get-scorecard | jq '.attention.weeks[-1]'
 | `baseline` | The median of each rate over the prior four weeks that had merges, with `weeks_available` (0 to 4) |
 | `coverage` | What is measured: SDK sessions only |
 
+
+### `crow get-merge-numbers`
+
+Print what each merge costs, per repo and day, and the last run of each eval suite on this machine: the data behind the Scorecard's Pipeline and Evals cards.
+
+```bash
+crow get-merge-numbers --repo acme/api | jq '.pipeline.repos[0].recent'
+# → {"from": "2026-03-19", "to": "2026-03-20", "merged": 12, "suites_per_merged_pr": 1.4, "unasked_suites": null,
+#    "branch_updates_per_merge": 0.8, "approval_to_merge_minutes": 22.5}
+crow get-merge-numbers | jq '.evals[] | {suite, command, at: .last.at, passed: .last.passed, total: .last.total}'
+```
+
+| Flag | Required | Description |
+| ---- | -------- | ----------- |
+| `--repo` | no | Only this repo, as `owner/name` |
+
+`pipeline` has the `targets`, and per repo its `recent` numbers, its own `normal`, the standing `alerts`, and up to 30 `days`, newest first, in UTC. `null` means a number can't be given, such as a rate on a day with no merges. In `evals`, a suite that never ran here has a `null` `last`, and `command` says how to run it. The verb only reads what crowd last counted: it calls no GitHub and starts no eval. How each number is counted, and why it can differ from `gh run list`: [What each merge costs](merge-numbers.md).
 
 ### `crow rebuild-scorecard`
 

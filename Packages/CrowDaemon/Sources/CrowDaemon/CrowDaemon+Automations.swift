@@ -259,6 +259,22 @@ extension CrowDaemon {
         return controller
     }
 
+    /// Start counting what each merge costs (crow#1982). A changed alert is
+    /// broadcast, so an open Inbox shows it without a reload.
+    @MainActor
+    static func startMergeNumbers(
+        appState: AppState, storeURL: URL, devRoot: String, eventHub: EventHub
+    ) -> MergeNumbersService {
+        let service = MergeNumbersService(
+            appState: appState,
+            url: storeURL.deletingLastPathComponent().appendingPathComponent("merge-numbers.json"),
+            io: .live(),
+            configProvider: { ConfigStore.loadConfig(devRoot: devRoot) })
+        service.onAlertsChanged = { Task { await eventHub.broadcast() } }
+        service.start()
+        return service
+    }
+
     /// Wire the automation hooks that need somewhere to act: the daemon's Manager
     /// terminal, the session's managed terminal, or `SessionService`. Only called
     /// when the tmux cockpit came up (CROW-581). Notifications for these paths go
