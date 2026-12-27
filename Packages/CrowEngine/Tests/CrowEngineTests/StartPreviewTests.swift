@@ -76,6 +76,7 @@ struct StartPreviewTests {
 
     @Test func anIssueLinkToAPullRequestSaysSo() async {
         let answer = await preview(Self.issue, item: .success(.init(title: "x", isPullRequest: true)))
+        #expect(answer.kind == .unsupported)
         #expect(answer.problem?.contains("is a pull request") == true)
     }
 

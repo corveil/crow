@@ -61,7 +61,7 @@ const quickSpawnDraft = {
   seed: null,
   // The link in the box, as crowd sees it: { url, state, answer, error }.
   preview: null,
-  prAction: null,         // 'review' or 'work', when you picked one
+  prAction: null,         // { pull, action: 'review' | 'work' }, when you picked one
   options: null,          // the start-options answer
   optionsError: '',
   choices: null,          // the remembered agent, model, effort and mode
@@ -191,6 +191,8 @@ function openQuickSpawnDraft(restore) {
     d.repo = restore.repo;
     d.manager = !!restore.manager;
     d.seed = restore.seed || null;
+    d.prAction = null;
+    newBoxRestorePRAction(d, restore.mode);
     d.error = restore.error || '';
     d.errorManager = null;
   }
@@ -400,7 +402,7 @@ function quickSpawnCard(hostOn) {
     const b = el('button', 'text-prompt-btn nb-pr-action', label);
     b.type = 'button';
     b.dataset.action = value;
-    b.onclick = () => { d.prAction = value; quickSpawnRerender(); quickSpawnFocus(); };
+    b.onclick = () => { newBoxPickPRAction(d, value); quickSpawnRerender(); quickSpawnFocus(); };
     actionsFor.appendChild(b);
   }
   card.appendChild(actionsFor);
@@ -1038,6 +1040,7 @@ function quickSpawnRefused(pending, message, manager) {
     d.seed = pending.seed;
     // Who has the link may be what refused it: ask again.
     d.preview = null;
+    newBoxRestorePRAction(d, pending.mode);
     d.error = message;
     d.errorManager = manager || null;
   }
@@ -1287,7 +1290,7 @@ async function quickSpawnReopen(p) {
     // A link carries no workspace or repo of its own, and a Manager no repo:
     // the box keeps the ones it has.
     prompt: p.prompt, workspace: pickers ? p.workspace : d.workspace, repo: p.mode === 'task' ? p.repo : d.repo,
-    manager: p.mode === 'manager', seed: p.seed, error: unknown ? '' : p.error,
+    manager: p.mode === 'manager', mode: p.mode, seed: p.seed, error: unknown ? '' : p.error,
   });
 }
 

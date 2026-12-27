@@ -203,7 +203,9 @@ public struct StartPreview: Sendable {
         case .success(let read):
             read.fill(&answer)
             if read.isPullRequest {
-                // GitHub redirects /issues/N to the pull request N is.
+                // GitHub redirects /issues/N to the pull request N is, and
+                // `start-work` refuses it.
+                answer.kind = .unsupported
                 answer.problem = "This link is a pull request. Paste its /pull/ link."
             }
         }

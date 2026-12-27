@@ -504,6 +504,60 @@ function load({ storage, options, sessions } = {}) {
     check(what + ': from ⌘Enter too', h.q('.qs-prompt').value === text && h.q('.qs-error').textContent === 'crowd said no');
   }
 
+  console.log('\nA refused pull request start keeps Review or Work on it');
+  for (const [what, answer, action, method] of [
+    ['yours, Review picked', () => prAnswer({ mine: true, self_review: true }), 'review', 'start-review'],
+    ['nobody\'s known, Work on it picked', () => prAnswer({ mine: null }), 'work', 'spawn-child'],
+  ]) {
+    const h = load();
+    await h.open();
+    h.server['start-preview'] = answer;
+    h.server[method] = () => { throw Object.assign(new Error('the clone failed'), { code: -32000 }); };
+    const pressed = () => h.q('.nb-pr-action[aria-pressed="true"]').dataset.action;
+    const settle = async () => { h.runTimers(); await drain(); };
+    await h.paste(PR);
+    check(what + ': it isn\'t the default', pressed() !== action);
+    h.q('.nb-pr-action[data-action="' + action + '"]').click();
+    h.key();
+    await drain();
+    await settle();
+    check(what + ': still picked after the refusal', pressed() === action && h.q('.qs-error').textContent === 'the clone failed');
+    h.key({ metaKey: true });
+    await drain();
+    await settle();
+    check(what + ': and after one in the background', pressed() === action && h.q('.qs-prompt').value === PR);
+    // Something else typed meanwhile: its row brings the action back.
+    const slow = deferred();
+    h.server[method] = () => slow.promise;
+    h.key({ metaKey: true });
+    await drain();
+    h.type('Something else');
+    slow.reject(Object.assign(new Error('the clone failed'), { code: -32000 }));
+    await drain();
+    h.type('');
+    h.doc.querySelector('.quick-spawn-row.qs-failed').click();
+    await drain();
+    await settle();
+    check(what + ': and from its Couldn\'t start row', h.q('.qs-prompt').value === PR && pressed() === action);
+    h.key();
+    await drain();
+    check(what + ': every start was the one picked', h.starts().length === 4 && h.starts().every((c) => c.method === method));
+    await h.paste('https://github.com/acme/widgets/pull/8');
+    check(what + ': another pull request starts from its default', pressed() !== action);
+  }
+
+  console.log('\nAn issue link that is a pull request');
+  {
+    const h = load();
+    await h.open();
+    h.server['start-preview'] = () => issueAnswer({ kind: 'unsupported', problem: 'This link is a pull request. Paste its /pull/ link.' });
+    await h.paste(ISSUE);
+    h.key();
+    await drain();
+    check('Start is off, and says what to paste', h.q('.qs-send').disabled && h.starts().length === 0
+      && h.plan() === 'This link is a pull request. Paste its /pull/ link.');
+  }
+
   console.log('\nBy keyboard, and on a phone');
   {
     const h = load();

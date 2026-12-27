@@ -62,8 +62,24 @@ function newBoxMode(d) {
   const answer = (newBoxPreview(d) || {}).answer || {};
   // Yours is worked on, someone else's is reviewed. Which of the two an
   // unknown author's is, you say.
-  if (d.prAction && newBoxPRActions(d).includes(d.prAction)) return 'pr-' + d.prAction;
+  const picked = d.prAction && d.prAction.pull === link.pull ? d.prAction.action : null;
+  if (picked && newBoxPRActions(d).includes(picked)) return 'pr-' + picked;
   return answer.mine === true ? 'pr-work' : 'pr-review';
+}
+
+// Review or Work on it, picked for the pull request in the draft. It is that
+// pull request's, not its preview's: reading the link again keeps it.
+function newBoxPickPRAction(d, action) {
+  const link = newBoxLink(d.text);
+  d.prAction = link && link.pull ? { pull: link.pull, action } : null;
+}
+
+// A start that didn't happen (`mode`) is back in the draft: what it was going
+// to do with the pull request comes back too, unless you have picked since.
+function newBoxRestorePRAction(d, mode) {
+  const link = newBoxLink(d.text);
+  if (!/^pr-/.test(mode) || !link || (d.prAction && d.prAction.pull === link.pull)) return;
+  newBoxPickPRAction(d, mode.slice(3));
 }
 
 // What a pull request link offers: Review, or Work on it when it is yours
@@ -190,7 +206,7 @@ function newBoxCheckLink(d, changed) {
   if (d.preview && d.preview.url === link.url) return;
   const preview = { url: link.url, state: 'loading', answer: null, error: '' };
   d.preview = preview;
-  d.prAction = null;
+  if (d.prAction && d.prAction.pull !== link.pull) d.prAction = null;
   clearTimeout(newBoxPreviewTimer);
   // A pasted link is whole at once; one being typed settles first.
   newBoxPreviewTimer = setTimeout(async () => {
