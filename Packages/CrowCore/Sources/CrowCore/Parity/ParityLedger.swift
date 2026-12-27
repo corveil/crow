@@ -217,6 +217,16 @@ public enum ParityLedger {
         Releases is the only way in, and `crow release urls` reads the result.
         """
 
+    /// Why nothing on a release's card that approves has a `crow` verb or an
+    /// MCP tool (crow#2018).
+    static let releaseApprovalNoCLI = """
+        An approval is the operator's yes to exactly what the release's card \
+        shows, and for a tag it makes crowd push. An agent plans the release and \
+        drives the CLI and MCP, so a verb or a tool would let it give that yes \
+        itself. The card in the web UI is the only way in, `crow release show` \
+        reads the result, and `crow release hold` stops a tag from the CLI.
+        """
+
     /// Why the live agent-event stream has no `crow` verb (crow#1620).
     static let agentEventsStreamNoCLI = """
         Binds a push stream to one WebSocket connection: the browser's `/rpc` \
@@ -601,9 +611,10 @@ public enum ParityLedger {
         .read("page-get", cli: "page get", mcp: .read(scope: .sessionsRead)),
         .write("page-remove", cli: "page remove"),
         // Release records and recipes (crow#2015, ADR 0046), kept in
-        // Application Support. They record and read: no method here tags,
-        // approves or deploys. An approval will have no verb at all, with the
-        // reason written on its row (#2018). Not exported over MCP.
+        // Application Support. Those with a verb record and read: none tags,
+        // approves or deploys. What the operator approves on the card has no
+        // verb at all, with the reason on its rows (crow#2018). Not exported
+        // over MCP.
         .write("release-plan", cli: "release plan"),
         .read("release-changes", cli: "release changes"),
         .write("release-hold", cli: "release hold"),
@@ -621,6 +632,9 @@ public enum ParityLedger {
         .write("release-note", cli: "release note"),
         .read("release-urls", cli: "release urls"),
         .write("release-version-url-allow", noCLI: releaseURLNoCLI),
+        .write("release-approve", noCLI: releaseApprovalNoCLI),
+        .write("release-tag-cancel", noCLI: releaseApprovalNoCLI),
+        .write("release-stop", noCLI: releaseApprovalNoCLI),
         .read(
             "get-config",
             noCLI: """

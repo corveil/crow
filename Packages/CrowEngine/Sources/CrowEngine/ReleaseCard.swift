@@ -53,6 +53,7 @@ struct ReleaseCard: Equatable {
     var waits: Waits?
     /// Nothing more is expected to happen to it.
     var finished: Bool
+    let approvals: ReleaseApprovals?
 
     // MARK: - Working it out
 
@@ -63,10 +64,15 @@ struct ReleaseCard: Equatable {
     ///   - waitsFor: the releases it waits for that aren't live.
     ///   - freedAt: when the last release it waited for was live.
     ///   - others: the repo's other releases.
+    ///   - approvals: what can be approved on it (crow#2018); nil while the
+    ///     trial is off.
     init(
-        _ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], freedAt: Date?, others: [ReleaseRecord], now: Date
+        _ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], freedAt: Date?, others: [ReleaseRecord],
+        approvals: ReleaseApprovals? = nil, now: Date
     ) {
-        let facts = Facts(record, recipe: recipe, waitsFor: waitsFor, freedAt: freedAt, others: others, now: now)
+        let facts = Facts(
+            record, recipe: recipe, waitsFor: waitsFor, freedAt: freedAt, others: others, approvals: approvals, now: now)
+        self.approvals = approvals
         steps = [facts.plan, facts.tag, facts.deploy, facts.test]
         headline = facts.headline
         production = facts.production
@@ -80,6 +86,7 @@ struct ReleaseCard: Equatable {
         let waitsFor: [String]
         let freedAt: Date?
         let others: [ReleaseRecord]
+        let approvals: ReleaseApprovals?
         let now: Date
 
         let state: ReleaseWatch.State
@@ -92,21 +99,22 @@ struct ReleaseCard: Equatable {
         let missingBaselines: [ReleaseNote]
 
         init(
-            _ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], freedAt: Date?, others: [ReleaseRecord], now: Date
+            _ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], freedAt: Date?, others: [ReleaseRecord],
+            approvals: ReleaseApprovals?, now: Date
         ) {
             self.record = record
             self.recipe = recipe
             self.waitsFor = waitsFor
             self.freedAt = freedAt
             self.others = others
+            self.approvals = approvals
             self.now = now
             state = record.watch?.state ?? .planned
             tagged = record.watch?.tag.flatMap { $0.commit == record.commit ? $0 : nil }
-            let notes = record.notes ?? []
-            checks = notes.filter { $0.kind == .check && $0.commit == record.commit }
-            staleChecks = notes.filter { $0.kind == .check && $0.commit != record.commit }
-            failedChecks = checks.filter { $0.result == "failed" }
-            missingBaselines = notes.filter { $0.kind == .baseline && $0.result == "missing" }
+            checks = record.currentChecks
+            staleChecks = record.staleChecks
+            failedChecks = record.failedChecks
+            missingBaselines = record.missingBaselines
         }
 
         // MARK: Plan and tag
@@ -117,16 +125,17 @@ struct ReleaseCard: Equatable {
         var clear: Bool {
             record.openQuestions.isEmpty && record.openHolds.isEmpty && waitsFor.isEmpty
                 && failedChecks.isEmpty && missingBaselines.isEmpty && staleChecks.isEmpty && !checks.isEmpty
+                && record.stopped == nil && approvals?.tagLocks.isEmpty != false
         }
 
         /// It is, and nobody tagged it.
-        var ready: Bool { state == .planned && clear }
+        var ready: Bool { state == .planned && clear && approvals?.push == nil }
 
         /// When the last thing the plan needed was in.
         var plannedAt: Date {
             let cleared = record.holds.compactMap(\.cleared?.at) + record.questions.compactMap(\.cleared?.at)
             let noted = (record.notes ?? []).filter { $0.kind != .check || $0.commit == record.commit }.map(\.at)
-            let last = (cleared + noted + [freedAt].compactMap { $0 }).reduce(record.plannedAt, max)
+            let last = (cleared + noted + [freedAt, approvals?.recipeApproval?.at].compactMap { $0 }).reduce(record.plannedAt, max)
             return tagged.map { min(last, $0.seenAt) } ?? last
         }
 
@@ -135,6 +144,7 @@ struct ReleaseCard: Equatable {
                 Step(key: "plan", label: "Plan", mark: mark, text: text, at: at)
             }
             if tagged != nil || clear { return step(.done, count(record.changes.count, "change"), at: plannedAt) }
+            if record.stopped != nil { return step(.held, "stopped") }
             let questions = record.openQuestions.count
             if questions > 0 { return step(.waits, count(questions, "open question")) }
             if !record.openHolds.isEmpty { return step(.held, "on hold") }
@@ -142,7 +152,8 @@ struct ReleaseCard: Equatable {
             if !waitsFor.isEmpty { return step(.held, "behind \(waitsFor[0])") }
             if !missingBaselines.isEmpty { return step(.now, "\(count(missingBaselines.count, "baseline")) to take") }
             if !staleChecks.isEmpty { return step(.now, "\(count(staleChecks.count, "check")) to repeat") }
-            return step(.now, "no checks yet")
+            if checks.isEmpty { return step(.now, "no checks yet") }
+            return recipe == nil ? step(.now, "no recipe yet") : step(.waits, "recipe to approve")
         }
 
         var tag: Step {
@@ -151,6 +162,12 @@ struct ReleaseCard: Equatable {
             }
             if let tagged { return step(.done, "pushed", at: tagged.seenAt) }
             if state == .taggedElsewhere { return step(.problem, "at another commit", at: record.watch?.tag?.seenAt) }
+            switch approvals?.push?.state {
+            case .counting?: return step(.now, "in a few seconds")
+            case .pushing?: return step(.now, "being pushed")
+            case .pushed?: return step(.done, "pushed", at: record.tagAction?.finishedAt)
+            case nil: break
+            }
             return ready ? step(.waits, "your go") : step(.later, "not yet")
         }
 
@@ -228,11 +245,19 @@ struct ReleaseCard: Equatable {
         var headline: String {
             guard tagged != nil else {
                 if state == .taggedElsewhere { return "\(record.version) was tagged at another commit" }
+                if record.stopped != nil { return "Stopped" }
+                switch approvals?.push?.state {
+                case .counting?: return "Approved. Tagging in a few seconds"
+                case .pushing?: return "Pushing the tag"
+                case .pushed?: return "Tagged. Nothing has started yet"
+                case nil: break
+                }
                 if ready { return "Ready to tag" }
                 if !record.openQuestions.isEmpty { return "Waiting for an answer" }
                 if !record.openHolds.isEmpty { return "On hold" }
                 if !failedChecks.isEmpty { return "A check failed" }
                 if !waitsFor.isEmpty { return "Waiting for another release" }
+                if approvals?.asks != nil { return "Waiting for your approval" }
                 return "Being planned"
             }
             switch state {
@@ -297,16 +322,24 @@ struct ReleaseCard: Equatable {
         }
 
         var waits: Waits? {
+            if let waits = decision { return waits }
+            guard let approvals, let asks = approvals.asks, !overtaken else { return nil }
+            if ready, approvals.waiting.map(\.kind) == [.tag] { return Waits(text: asks, since: plannedAt) }
+            return Waits(text: asks, since: approvals.waiting.map(\.since).min() ?? record.plannedAt)
+        }
+
+        /// What waits on the operator besides an approval.
+        private var decision: Waits? {
             let since = record.watch?.since ?? record.plannedAt
             guard tagged != nil || state == .taggedElsewhere else {
-                guard !overtaken else { return nil }
+                guard !overtaken, record.stopped == nil else { return nil }
                 if let first = record.openQuestions.map(\.at).min() {
                     return Waits(
                         text: record.openQuestions.count == 1
                             ? "Answer: \(record.openQuestions[0].question)"
                             : "Answer \(record.openQuestions.count) questions", since: first)
                 }
-                return ready ? Waits(text: "Ready to tag. Tag it, or say what holds it", since: plannedAt) : nil
+                return ready && approvals == nil ? Waits(text: "Ready to tag. Tag it, or say what holds it", since: plannedAt) : nil
             }
             switch state {
             case .taggedElsewhere:
@@ -341,7 +374,7 @@ struct ReleaseCard: Equatable {
         var finished: Bool {
             if waits != nil { return false }
             switch state {
-            case .planned: return overtaken
+            case .planned: return overtaken || record.stopped != nil
             case .taggedElsewhere, .failedBeforeDeploy, .deployFailed, .publishFailed: return true // answered
             // Its deploy still goes on, whatever came after.
             case .tagged, .running: return false
@@ -366,7 +399,7 @@ extension ReleaseCard {
     /// `card` on the wire. `look` says how old what it knows of GitHub is.
     func json(look: JSONValue) -> JSONValue {
         func date(_ date: Date?) -> JSONValue { date.map { .string(SharedISO8601.plain.string(from: $0)) } ?? .null }
-        return .object([
+        var card: [String: JSONValue] = [
             "headline": .string(headline),
             "steps": .array(steps.map { step in
                 .object([
@@ -378,6 +411,8 @@ extension ReleaseCard {
             "waits_on_you": waitsJSON,
             "finished": .bool(finished),
             "look": look,
-        ])
+        ]
+        if let approvals { card["approvals"] = approvals.json }
+        return .object(card)
     }
 }

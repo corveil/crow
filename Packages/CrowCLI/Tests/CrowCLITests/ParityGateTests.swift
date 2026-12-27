@@ -442,6 +442,7 @@ struct ParityGateTests {
         // crow#2016: the operator's yes to reading a release's version URL. An
         // agent writes the recipe the address is in, so it gets no verb.
         "release-version-url-allow",
+        "release-approve", "release-tag-cancel", "release-stop",
         "run-job",
         "run-setup",
         "set-config",

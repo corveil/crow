@@ -91,6 +91,7 @@ struct AWSSignInServiceTests {
         private var _sent: [Sent] = []
         private var _turn = "idle"
         private var _failure: AgentRuntimeError?
+        private var _refusing = false
         private var _attempts: [UUID] = []
 
         var sent: [Sent] { lock.withLock { _sent } }
@@ -98,6 +99,11 @@ struct AWSSignInServiceTests {
         var turn: String {
             get { lock.withLock { _turn } }
             set { lock.withLock { _turn = newValue } }
+        }
+        /// While true, every send is refused, as by a runner that shuts down.
+        var refusing: Bool {
+            get { lock.withLock { _refusing } }
+            set { lock.withLock { _refusing = newValue } }
         }
         /// The next send fails with this.
         func failNext(_ error: AgentRuntimeError) { lock.withLock { _failure = error } }
@@ -113,6 +119,7 @@ struct AWSSignInServiceTests {
             }.joined()
             let failure = lock.withLock { () -> AgentRuntimeError? in
                 _attempts.append(commandID)
+                if _refusing { return .runnerFailed("it is shutting down") }
                 defer { _failure = nil }
                 if _failure == nil {
                     _sent.append(Sent(session: session, text: text, mode: mode, commandID: commandID))

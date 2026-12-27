@@ -1,6 +1,6 @@
 # 0046 — One record per release, and a recipe for how each repo releases
 
-- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card)
+- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -63,7 +63,19 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Risks, checks, baselines and tests are in the record as notes the session's agent makes (`crow release note`). Crow shows them and runs none. A check counts only for the commit it was made at.
 - A plan with no check noted isn't ready to tag. Nobody has looked at it yet, and "ready" would say someone had.
 
-**No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. When approvals arrive (#2018) their RPC gets a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)).
+**Approving, and the tag (amended 2026-12-27, [#2018](https://github.com/corveil/crow/issues/2018)).** Behind the trial flag `release.approvals`, off by default, the operator approves on the card and `crowd` pushes the tag.
+
+- **An approval is for what the card showed.** The page sends back what it showed, and `crowd` refuses it when that differs from what is true now. It holds who, when and exactly what, and it ends with the commit. A recipe's approval is for one version, and belongs to the repo.
+- **It has an id that is known before the click** (`tag-1`, `recipe-3`), so a second click, or another device, finds the first one instead of making another.
+- **`crowd` counts the 10 seconds, not the page.** A hold, a question, a failed check or a new plan ends the approval in that time.
+- **The entry comes before the push**, in one step with the last check. So a cancel comes either before it or too late, and a restart knows that a push may have gone out.
+- **The push creates or fails:** `--force-with-lease=refs/tags/<version>:` says the ref must not exist, for one full ref at one full commit. Nothing in `crowd` moves or deletes a tag.
+- **A restart never pushes.** An approval that wasn't used is ended. A push whose end isn't known is settled by asking `origin`, never by pushing again. Only git's or GitHub's plain rejection of the tag is a refusal: a connection that drops makes git fail too, and the tag may be there.
+- **It covers one run.** A test that changes something, or a finding, needs another approval to run or be filed again. A check that only reads doesn't.
+- **The session is told**, one message each, kept in the record until it is delivered. `crow release show` is what the skill goes by; the message only wakes it.
+- A record that uses any of this is `schema` 2. One that doesn't stays at 1, so an older Crow can still read it.
+
+**No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. The approvals' RPCs are taken from the web UI only, and have a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)). There is no MCP tool either.
 
 ## Consequences
 
@@ -86,6 +98,8 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - **The development root, beside the page registry.** A sandboxed agent can write there.
 - **Let a recipe name a command.** It would cover every repo, and run whatever the last merge put there.
 - **Ignore keys a recipe doesn't know.** A misspelled `known_red` would then turn a good release into a failed one without a word.
+- **Count down in the page.** Closing it would cancel the tag, or two pages would each push one.
+- **Push again after a lost reply, since the push can't move a tag.** It would be safe, and it would still act on an approval whose ten seconds and last check are long past.
 - **Keep it in the skill.** A skill can't watch a run while no session is open, or make sure a tag is pushed once.
 - **Start over when a record can't be read, as the dispatch ledger does.** There the worst case is a budget that resets. Here it is a second deploy.
 
@@ -94,4 +108,4 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Issue: https://github.com/corveil/crow/issues/2015
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
 - Guide: [`docs/releases.md`](../releases.md)
-- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`
+- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `ReleaseApprovals.swift`, `ReleaseRPCApprovals.swift`, `ReleaseTagger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `ReleaseMessenger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`, `release-approve.js`

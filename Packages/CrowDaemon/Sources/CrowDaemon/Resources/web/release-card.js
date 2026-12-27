@@ -1,7 +1,7 @@
 'use strict';
 // Crow web UI — the release card (crow#2017): where a release stands, at the
-// top of the session that works on it. It only shows. Approving and tagging
-// are crow#2018's.
+// top of the session that works on it. What the operator does on it, such as
+// approving the tag, is in release-approve.js (crow#2018).
 //
 // Where it reads:
 //   - `list-sessions` lists every release a session works on (`releases`):
@@ -11,7 +11,7 @@
 //     its steps and words (`card`, CrowEngine's ReleaseCard); this file draws
 //     them. It is read again with every `list-sessions`.
 //   - `aws_waits` (inbox.js) says whether the session waits on an AWS sign-in.
-//     The sign-in buttons are the Inbox's own, and the only ones that act.
+//     The sign-in buttons are the Inbox's own.
 //
 // It is Crow's card and not one an agent draws (agent-components.js): nothing
 // an agent shows can look like it, stand in for it or change it. What an agent
@@ -116,6 +116,7 @@ function clearReleaseData() {
   releaseReads.clear();
   releaseSessionOf.clear();
   releasePicks.clear();
+  releaseActs.clear();
   renderReleaseCard();
 }
 
@@ -410,6 +411,8 @@ function buildReleaseCard(root, rows, row, read, waits) {
   if (age.warn || !r) root.appendChild(el('div', 'release-age' + (age.warn ? ' release-warn' : ''), (age.warn ? '⚠\uFE0E ' : '') + age.text));
   if (waits.length) root.appendChild(releaseAwsBlock(waits, r));
   if (!r) return;
+  const approvals = releaseApprovalBlock(r, read);
+  if (approvals) root.appendChild(approvals);
 
   const body = el('div', 'release-body');
   body.id = 'release-body';
@@ -421,6 +424,7 @@ function buildReleaseCard(root, rows, row, read, waits) {
   const facts = el('dl', 'release-facts');
   const tagged = !!(r.watch && r.watch.tag);
   if (tagged) releaseAfterTag(facts, r); else releaseBeforeTag(facts, r);
+  releaseApprovalFacts(facts, r);
   body.appendChild(facts);
   const links = el('div', 'release-links');
   if (r.page) links.appendChild(releaseLink('Release page', r.page));
@@ -462,16 +466,20 @@ function renderReleaseCard() {
     root.append(...fresh.childNodes);
   } else {
     const active = document.activeElement;
-    const inAws = !!active && !!active.closest && !!active.closest('#detail-release .release-aws');
+    const swapped = active && active.closest && active.closest('#detail-release .release-aws, #detail-release .release-approvals');
+    const block = swapped && '.' + swapped.classList[0];
     domMorphChildren(root, fresh);
     const pick = root.querySelector('#release-pick');
     if (pick && pick.value !== row.id) pick.value = row.id;
-    // The sign-in's controls were swapped under the focus.
-    if (inAws && !root.contains(active)) {
-      const controls = [...root.querySelectorAll('.release-aws button:not([disabled]), .release-aws a[href]')];
-      const next = controls.find((c) => c.className === active.className) || controls[0] || root.querySelector('.release-aws');
+    // The controls were swapped under the focus. Among the approvals it goes
+    // to the same one or to the block itself, never to another button.
+    if (block && !root.contains(active)) {
+      const controls = [...root.querySelectorAll(block + ' button:not([disabled]), ' + block + ' a[href]')];
+      const next = controls.find((c) => c.className === active.className && c.dataset.offer === active.dataset.offer)
+        || (block === '.release-aws' && controls[0]) || root.querySelector(block);
       if (next) next.focus();
     }
   }
   releaseDrawn = key;
+  releaseFollowPush();
 }

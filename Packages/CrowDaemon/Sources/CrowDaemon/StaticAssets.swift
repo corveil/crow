@@ -30,7 +30,7 @@ enum StaticAssets {
         "tickets-board.js", "reviews-board.js", "scratch-board.js", "dispatch-log.js", "ci-queue-view.js",
         "merge-train.js", "new-box.js", "quick-spawn.js",
         "terminal.js", "message-copy.js", "composer-viewport.js", "chat.js", "agent-stream.js", "agent-timeline.js", "agent-view.js", "agent-history.js", "agent-requests.js", "agent-subagents.js", "agent-tools.js", "agent-background.js", "agent-composer.js", "agent-slash.js", "agent-suggestion.js",
-        "agent-components.js", "composer-focus.js", "inbox.js", "release-card.js",
+        "agent-components.js", "composer-focus.js", "inbox.js", "release-card.js", "release-approve.js",
         "tui-record.js", "setup.js",
         "router.js", "app.js",
         "settings-general.js", "settings-automation.js", "settings-notifications.js",

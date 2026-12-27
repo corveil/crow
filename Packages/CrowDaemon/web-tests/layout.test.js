@@ -536,6 +536,20 @@ function releaseState(name) {
     ? new Date(Date.parse(v) + shift).toISOString() : v));
 }
 
+// The dialog that tags (crow#2018): on the screen, readable, open on Cancel.
+function releaseDialogProblems() {
+  const card = document.querySelector('.modal-dialog-backdrop .text-prompt-card');
+  const box = card.getBoundingClientRect();
+  const bad = [];
+  if (box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight) bad.push('it leaves the screen');
+  if (card.scrollWidth > card.clientWidth) bad.push('it scrolls sideways');
+  const buttons = [...card.querySelectorAll('button')];
+  if (document.activeElement !== buttons[0] || buttons[0].textContent !== 'Cancel') bad.push('it doesn’t open on Cancel');
+  if (buttons.some((b) => b.getBoundingClientRect().bottom > box.bottom)) bad.push('a button is cut off');
+  if (!card.textContent.includes('a'.repeat(40))) bad.push('the commit isn’t whole');
+  return bad.join('; ');
+}
+
 // What is wrong with how the card is drawn: "" when nothing is.
 function releaseCardProblems(terminal) {
   const card = document.getElementById('detail-release');
@@ -606,7 +620,17 @@ async function releaseCards(chrome, where, size) {
         if (open === (where === 'desktop')) await shot(page, where + '-release-' + name + '-' + theme);
       }
     }
+    await show('approve_tag');
+    await page.run(() => document.querySelector('#detail-release [data-offer="tag-1"]').click());
+    await page.frames();
+    const bad = await page.run(releaseDialogProblems);
+    check(where + ' ' + theme + ': the dialog that tags fits, and opens on Cancel', !bad, bad);
+    await shot(page, where + '-release-dialog-' + theme);
+    await page.run(() => document.querySelector('.modal-dialog-backdrop .text-prompt-btn').click());
   }
+  // Open, or on a desktop the short conversation fits and has nothing to scroll.
+  await page.run(() => { if (!releaseIsOpen()) toggleReleaseCard(); });
+  await page.frames();
   const scrolled = await page.run(() => {
     const card = document.getElementById('detail-release');
     const log = document.getElementById('agent-log');

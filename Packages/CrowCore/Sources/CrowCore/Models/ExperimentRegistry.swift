@@ -82,6 +82,21 @@ extension ExperimentSpec {
             + "would refuse (target: none), from crow merge-train compare.",
         scope: .global,
         issue: 1978)
+
+    /// Approve a release on its card, and let crowd push the tag (crow#2018,
+    /// ADR 0046). Read by crowd whenever it draws a card, takes an approval or
+    /// is about to push. Off, the card only shows, nothing is approved and
+    /// nothing is pushed, a push already counting down included. Global: a
+    /// release has one card on every device.
+    public static let releaseApprovals = ExperimentSpec(
+        key: "release.approvals",
+        summary: "Approve a release on its card (the recipe, its checks, the tag, its tests, filing what they find), "
+            + "and let crowd push the tag after a 10-second countdown.",
+        owner: "dhilgaertner",
+        metric: "Of the releases tagged during the trial, the share tagged from the card (target: all), and tags at "
+            + "a commit nobody approved (target: none), from crow release show.",
+        scope: .global,
+        issue: 2018)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -94,7 +109,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
-        .mergeTrainShadow,
+        .mergeTrainShadow, .releaseApprovals,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

@@ -361,7 +361,7 @@ public struct ReleaseRecipeHistory: Codable, Equatable, Sendable {
         public var savedAt: Date
         /// The session that wrote it; nil outside one.
         public var session: String?
-        /// Set by the operator's approval (#2018). Nothing sets it yet.
+        /// Set when the operator approves it on a release's card (#2018).
         public var approved: Approval?
 
         public var isDraft: Bool { approved == nil }

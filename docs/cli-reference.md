@@ -3243,7 +3243,7 @@ crow page remove --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ
 
 ## Release Commands
 
-One record per release, and a recipe for how each repo releases (crow#2015, [ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md)). `crowd` keeps both in Application Support. It follows a planned release from its tag to what is live (crow#2016). [Releases](releases.md) explains all of it, with the recipe format. **No verb tags, approves or deploys.**
+One record per release, and a recipe for how each repo releases (crow#2015, [ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md)). `crowd` keeps both in Application Support. It follows a planned release from its tag to what is live (crow#2016). [Releases](releases.md) explains all of it, with the recipe format. **No verb tags, approves or deploys.** The operator approves on the release's card in the web UI, while the trial `release.approvals` is on, and `crowd` then pushes the tag ([Approving on the card](releases.md#approving-on-the-card)).
 
 `--release` is `owner/name@version`, with the version spelled as the tag will be. A write records the session it ran in (`$CROW_SESSION_ID`). Every verb about one release prints `{"release": {…}}`, the whole record.
 
@@ -3289,14 +3289,24 @@ Note what the session found out, for the [release's card](releases.md#the-releas
 | `risk` | A change in the list: `#612`, `612` or a SHA. `--note` says why it is risky | none |
 | `check` | What was checked | `passed` or `failed` |
 | `baseline` | What was measured before the deploy | `taken` or `missing` |
-| `test` | What to test after it | `open`, `passed`, `failed` or `skipped` |
+| `test` | What to test after it. `--does` says what it does, `--effect` what it changes | `open`, `passed`, `failed` or `skipped` |
+| `finding` | What the tests turned up | `open` or `filed` |
 
 The same kind and name again replaces the note, and `--remove` takes it off. A check counts only for the commit that was pinned when you noted it.
 
 ```bash
 crow release note --release acme/api@v0.6.0 --kind risk --name 612 --note "The migration locks the table"
 crow release note --release acme/api@v0.6.0 --kind check --name "CI on the commit" --result passed
-crow release note --release acme/api@v0.6.0 --kind test --name "Read the service log" --result open
+crow release note --release acme/api@v0.6.0 --kind test --name "Read the service log" --result open --effect none
+crow release note --release acme/api@v0.6.0 --kind test --name "Create an order" --result open \
+  --does "Places one TEST order in the test org and deletes it" --effect writes --effect spends
+crow release note --release acme/api@v0.6.0 --kind finding --name "The total is off by a cent" --note "File it in acme/web" --result open
+```
+
+`--effect` is `writes`, `spends` or `reaches_people`, repeatable, or `none` alone for a test that only reads. With `release.approvals` on, the operator approves those words: other words need a new approval, and a test with no `--effect` is listed as one nobody described. An approval covers one run of a test that changes something: note it `open` again before you run it again, and it needs another. A result leaves `--does` and `--effect` as they are. `crow release show` has the `approval` that covers each check, test and finding, or null, and the card's `approvals`:
+
+```bash
+crow release show --release acme/api@v0.6.0 | jq '.release | {reads, tests, findings, approvals: .card.approvals}'
 ```
 
 Give a test that needs AWS the same name in `crow aws wait --step`, so the card can tell it from the tests that can run without it.

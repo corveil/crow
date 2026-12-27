@@ -529,16 +529,28 @@ struct ReleaseRecordStoreTests {
         full.after = ["acme/infra@v2"]
         full.recipeVersion = 3
         full.approvals = [ReleaseApproval(
-            id: "p1", kind: "tag", by: "sam", at: full.createdAt, commit: full.commit, recipeVersion: 3, items: ["x"])]
+            id: "p1", kind: .tag, by: "sam", at: full.createdAt, commit: full.commit, recipeVersion: 3, items: ["x"])]
         full.actions = [ReleaseAction(id: "a1", kind: "tag", approval: "p1", startedAt: full.createdAt)]
         full.actions[0].outcome = "pushed"
         full.run = ReleaseRun(id: 7, url: "u", status: "completed", readAt: full.createdAt)
         full.run?.deployConclusion = "success"
         full.live = ReleaseLive(at: full.createdAt, evidence: "e")
+        full.approvals[0].shown = ReleaseShown(
+            commit: full.commit, changes: ["#1 x"], risks: ["#1 (r)"], checks: ["CI: passed"], recipeVersion: 3, items: ["x"])
+        full.approvals[0].ended = ReleaseEnded(at: full.createdAt, by: "sam", why: "w")
         full.tests = [ReleaseTest(id: "t1", title: "t")]
+        full.tests[0].effects = [.writes, .reachesPeople]
+        full.tests[0].does = "d"
+        full.tests[0].approval = "tests-1"
+        full.findings = [ReleaseFinding(id: "f1", title: "f", note: "n", at: full.createdAt, session: "s")]
+        full.findings?[0].filedAt = full.createdAt
+        full.findings?[0].unapproved = true
+        full.stopped = ReleaseStop(at: full.createdAt, by: "sam")
+        full.messages = [ReleaseMessage(text: "m", at: full.createdAt)]
         full.session = "s"
         full.page = "p"
         try store().transaction { try $0.save(full) }
+        full.schema = 2
         #expect(try store().transaction { try $0.record(ReleaseID("acme/api@v1.0")) } == full)
         #expect(try store().transaction { try $0.record(ReleaseID("acme/api@v1.1")) } == nil)
     }

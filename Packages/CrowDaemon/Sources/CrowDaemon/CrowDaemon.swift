@@ -886,13 +886,26 @@ public enum CrowDaemon {
         }
 
         // Release records, and following each planned release from its tag to
-        // what is live (crow#2016). Asks GitHub only while one is under way,
-        // and never writes to it.
+        // what is live (crow#2016). Asks GitHub only while one is under way.
+        // Its one write is the tag the operator approved on the release's
+        // card, with the trial `release.approvals` on (crow#2018).
+        let releaseMessages = ReleaseMessengerBox()
         let releases = ReleaseRPC.live(devRoot: options.devRoot, changed: {
             // Open pages draw a release's card again (crow#2017).
             Task { await eventHub.broadcast() }
+            Task { @MainActor in releaseMessages.messenger?.kick() }
         })
+        await MainActor.run {
+            releaseMessages.messenger = ReleaseMessenger(
+                releases: releases,
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention),
+                readiness: { childNotices.readiness(parentID: $0) })
+            releaseMessages.messenger?.kick()
+        }
         await releases.watcher?.start()
+        await releases.tagger?.start()
 
         // One durable startup line so "were automations even armed?" is
         // answerable from the log alone, without a rebuild (CROW-782).
@@ -1266,6 +1279,7 @@ public enum CrowDaemon {
         // A sign-in still running stops with crowd (its whole process group).
         await claudeAuth.shutdown()
         await awsSignIn.shutdown()
+        await releases.tagger?.stop()
         await releases.watcher?.stop()
         #if canImport(Network)
         // Close the OTLP listener and the SQLite handle before we exit or re-exec —

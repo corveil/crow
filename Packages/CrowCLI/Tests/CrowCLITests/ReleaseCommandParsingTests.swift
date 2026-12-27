@@ -17,6 +17,11 @@ struct ReleaseCommandParsingTests {
         #expect(try Release.parseAsRoot(["clear"] + Self.release + ["--id", "h1"]) is ReleaseClear)
         #expect(try Release.parseAsRoot(["order"] + Self.release + ["--after", "acme/infra@v2.0"]) is ReleaseOrder)
         #expect(try Release.parseAsRoot(["add-read"] + Self.release + ["--check", "aws ecs list-services"]) is ReleaseAddRead)
+        #expect(try Release.parseAsRoot(["note"] + Self.release + [
+            "--kind", "test", "--name", "Buy", "--result", "open", "--effect", "writes", "--effect", "spends", "--does", "Buys a plan",
+        ]) is ReleaseNoteCommand)
+        #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "finding", "--name", "F", "--result", "filed"])
+            is ReleaseNoteCommand)
         #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "check", "--name", "CI", "--result", "passed"])
             is ReleaseNoteCommand)
         #expect(try Release.parseAsRoot(["watch"] + Self.release) is ReleaseWatchCommand)
@@ -71,6 +76,11 @@ struct ReleaseCommandParsingTests {
         ["note", "--release", "acme/api@v1", "--kind", "check"], ["note", "--release", "acme/api@v1", "--name", "CI"],
         ["note", "--release", "acme/api@v1", "--kind", "approval", "--name", "Tag"],
         ["note", "--release", "acme/api@v1", "--kind", "check", "--name", " "],
+        ["note", "--release", "acme/api@v1", "--kind", "check", "--name", "CI", "--result", "passed", "--effect", "none"],
+        ["note", "--release", "acme/api@v1", "--kind", "test", "--name", "T", "--result", "open", "--effect", "reads"],
+        ["note", "--release", "acme/api@v1", "--kind", "test", "--name", "T", "--result", "open", "--effect", "none", "--effect", "writes"],
+        ["note", "--release", "acme/api@v1", "--kind", "finding", "--name", "F", "--result", "passed"],
+        ["approve", "--release", "acme/api@v1", "--id", "tag-1"], ["tag", "--release", "acme/api@v1"], ["stop", "--release", "acme/api@v1"],
         ["plan", "--release", "acme/api@v1", "--read", ""], ["watch"], ["urls", "--repo", "api"],
         ["recipe", "show"], ["tag", "--release", "acme/api@v1"],
     ])

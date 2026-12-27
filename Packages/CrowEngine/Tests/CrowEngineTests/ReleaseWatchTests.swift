@@ -68,11 +68,11 @@ final class ReleaseWatchFixture: @unchecked Sendable {
             now: { [self] in now }, log: { _ in })
     }
 
-    func service(_ watcher: ReleaseWatcher) -> ReleaseRPC {
+    func service(_ watcher: ReleaseWatcher, approving: Bool = false) -> ReleaseRPC {
         ReleaseRPC(
             store: store,
             planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" })),
-            watcher: watcher, now: { [self] in now })
+            watcher: watcher, approving: { approving }, now: { [self] in now })
     }
 
     func plan(_ recipe: String?, allow: Bool = true) throws {

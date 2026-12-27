@@ -27,10 +27,10 @@ private final class Scene: @unchecked Sendable {
     let watcher: ReleaseWatcher
     let service: ReleaseRPC
 
-    init(recipe: String? = Fixture.deployRecipe, allow: Bool = true) throws {
+    init(recipe: String? = Fixture.deployRecipe, allow: Bool = true, approving: Bool = false) throws {
         try github.plan(recipe, allow: allow)
         watcher = github.watcher()
-        service = github.service(watcher)
+        service = github.service(watcher, approving: approving)
         try change { record in
             record.session = session
             record.page = "https://claude.ai/artifact/example"
@@ -54,8 +54,44 @@ private final class Scene: @unchecked Sendable {
         }
     }
 
-    func note(_ kind: String, _ name: String, _ result: String? = nil, _ words: String? = nil) throws {
+    /// Presses the button of a kind of offer, as the page does.
+    func approve(_ kind: String) async throws {
+        let approvals = try card()["approvals"]?.objectValue ?? [:]
+        let offer = try #require(approvals.list("offers").first { $0["kind"] == .string(kind) })
+        let answer = try await service.approve([
+            "release": release, "id": try #require(offer["id"]), "shown": try #require(offer["shown"])])
+        #expect(answer["approved"] == true)
+        // The account's name isn't for a file in a public repo.
+        try change { record in
+            for index in record.approvals.indices { record.approvals[index].by = "Sam Doe" }
+        }
+        try github.store.transaction { store in
+            guard var recipe = try store.recipe("acme/api") else { return }
+            for index in recipe.versions.indices where recipe.versions[index].approved != nil {
+                recipe.versions[index].approved?.by = "Sam Doe"
+            }
+            try store.save(recipe)
+        }
+    }
+
+    /// The tag is approved, and counts down.
+    func approveTag() throws {
+        let approvals = try card()["approvals"]?.objectValue ?? [:]
+        let offer = try #require(approvals.list("offers").first { $0["kind"] == "tag" })
+        let shown = try ReleaseShown(json: offer["shown"])
+        try change { record in
+            record.approvals.append(ReleaseApproval(
+                id: "tag-1", kind: .tag, by: "Sam Doe", at: github.now, commit: record.commit,
+                recipeVersion: shown.recipeVersion, items: shown.items, shown: shown))
+        }
+    }
+
+    func note(
+        _ kind: String, _ name: String, _ result: String? = nil, _ words: String? = nil, effects: [String] = [], does: String? = nil
+    ) throws {
         var params: [String: JSONValue] = ["release": release, "kind": .string(kind), "name": .string(name)]
+        if !effects.isEmpty { params["effects"] = .array(effects.map(JSONValue.string)) }
+        params["does"] = does.map(JSONValue.string)
         params["result"] = result.map(JSONValue.string)
         params["note"] = words.map(JSONValue.string)
         _ = try service.note(params)
@@ -122,6 +158,7 @@ private final class Scene: @unchecked Sendable {
     func steps() throws -> [String] {
         try card().list("steps").map { "\($0["state"]?.stringValue ?? "") \($0["text"]?.stringValue ?? "")" }
     }
+    func finished() throws -> Bool { try card()["finished"] == .bool(true) }
     func waits() throws -> String? { try card()["waits_on_you"]?.objectValue?["text"]?.stringValue }
 }
 
@@ -216,7 +253,74 @@ private let scenes: [(name: String, make: @Sendable () async throws -> Scene)] =
     }),
 ]
 
-private func scene(_ name: String) async throws -> Scene { try await scenes.first { $0.name == name }!.make() }
+/// The same with the trial `release.approvals` on (crow#2018).
+private let approvalScenes: [(name: String, make: @Sendable () async throws -> Scene)] = [
+    ("approve_start", {
+        let scene = try Scene(approving: true)
+        try scene.note("test", tests[0], "open", effects: ["none"], does: "Reads /version")
+        return scene
+    }),
+    ("approve_locked", {
+        let scene = try Scene(approving: true)
+        try scene.ready()
+        try await scene.approve("recipe")
+        try await scene.approve("reads")
+        _ = try scene.service.hold(["release": release, "reason": .string("The migration isn't tried on a copy"), "change": .string("12")])
+        try scene.note("check", "Nothing deploys to acme-prod", "failed", "acme/web v2.1 is deploying")
+        return scene
+    }),
+    ("approve_tag", {
+        let scene = try Scene(approving: true)
+        try scene.ready()
+        try await scene.approve("recipe")
+        try await scene.approve("reads")
+        return scene
+    }),
+    ("approve_counting", {
+        let scene = try Scene(approving: true)
+        try scene.ready()
+        try await scene.approve("recipe")
+        try await scene.approve("reads")
+        try scene.approveTag()
+        scene.github.wait(minutes: 3.0 / 60)
+        return scene
+    }),
+    ("approve_stopped", {
+        let scene = try Scene(approving: true)
+        try scene.ready()
+        try await scene.approve("recipe")
+        try scene.change { $0.stopped = ReleaseStop(at: scene.github.now, by: "Sam Doe") }
+        return scene
+    }),
+    ("approve_tests", {
+        let scene = try Scene(approving: true)
+        try scene.ready()
+        try await scene.approve("recipe")
+        try await scene.approve("reads")
+        try scene.approveTag()
+        try scene.change { record in
+            var action = ReleaseAction(id: "a1", kind: "tag", approval: "tag-1", startedAt: scene.github.now)
+            action.finishedAt = scene.github.now
+            action.outcome = "pushed"
+            record.actions = [action]
+        }
+        try await scene.live()
+        try scene.note("test", tests[0], "passed", effects: ["none"], does: "Reads /version")
+        try scene.note("test", "Buy a plan", "open", effects: ["writes", "spends"], does: "Buys the cheapest plan with the test card")
+        try scene.note("test", "Invite someone", "open", effects: ["writes", "reaches_people"], does: "Mails an invitation to the test inbox")
+        try scene.note("finding", "The total is off by a cent", "open", "File it in acme/web")
+        return scene
+    }),
+    ("approve_outside", {
+        let scene = try Scene(approving: true)
+        try await scene.tagged()
+        return scene
+    }),
+]
+
+private func scene(_ name: String) async throws -> Scene {
+    try await (scenes + approvalScenes).first { $0.name == name }!.make()
+}
 
 @Suite("ReleaseCard (crow#2017)")
 struct ReleaseCardTests {
@@ -236,6 +340,13 @@ struct ReleaseCardTests {
         ("tested", ["done 9 changes", "done pushed", "done live", "done 3 passed, 1 skipped"]),
         ("published", ["done 9 changes", "done pushed", "done published", "later none listed"]),
         ("nothing_to_deploy", ["done 9 changes", "done pushed", "done nothing to deploy", "later none listed"]),
+        ("approve_start", ["now no checks yet", "later not yet", "later not yet", "later not yet"]),
+        ("approve_locked", ["held on hold", "later not yet", "later not yet", "later not yet"]),
+        ("approve_tag", ["done 9 changes", "waits your go", "later not yet", "later not yet"]),
+        ("approve_counting", ["done 9 changes", "now in a few seconds", "later not yet", "later not yet"]),
+        ("approve_stopped", ["held stopped", "later not yet", "later not yet", "later not yet"]),
+        ("approve_tests", ["done 9 changes", "done pushed", "done live", "now 2 of 3 to go"]),
+        ("approve_outside", ["done 9 changes", "done pushed", "now waiting for it to start", "later not yet"]),
     ])
     func theFourSteps(_ name: String, _ steps: [String]) async throws {
         let scene = try await scene(name)
@@ -528,6 +639,66 @@ struct ReleaseCardTests {
         #expect(scene.github.record.notes == nil && scene.github.record.tests.isEmpty)
     }
 
+    // MARK: Approvals (crow#2018)
+
+    @Test(arguments: [
+        ("approve_start", "Approve the recipe and 2 checks"), ("approve_locked", nil), ("approve_tag", "Ready to tag. Tag it, or say what holds it"),
+        ("approve_counting", nil), ("approve_stopped", nil), ("approve_tests", "Approve 2 tests and filing 1 finding"),
+    ] as [(String, String?)])
+    func aReleaseWaitsOnYouForWhatCanBeApproved(_ name: String, _ words: String?) async throws {
+        let scene = try await scene(name)
+        #expect(try scene.waits() == words)
+        #expect(try scene.row()["waits_on_you"] == scene.card()["waits_on_you"])
+    }
+
+    /// Tagged by hand, with nothing approved: as every release from before the
+    /// trial was turned on.
+    @Test func aFinishedReleaseAsksForNothingItNoLongerNeeds() async throws {
+        let scene = try Scene(approving: true)
+        #expect(try scene.waits() == "Approve the recipe and 1 check")
+        try await scene.live()
+        try scene.note("test", tests[0], "passed", effects: ["none"])
+        #expect(try scene.card()["headline"] == "Live and tested")
+        #expect(try scene.waits() == nil && scene.finished())
+        let offers = try scene.card()["approvals"]?.objectValue?.list("offers") ?? []
+        #expect(offers.map { $0["kind"] } == ["recipe", "reads"], "they can still be approved")
+
+        // What the session asks for now is needed.
+        scene.github.wait(minutes: 1)
+        _ = try scene.service.addRead(["release": release, "check": "Read the slow query log"])
+        #expect(try scene.waits() == "Approve 2 checks" && !scene.finished())
+        try await scene.approve("reads")
+        #expect(try scene.waits() == nil && scene.finished())
+        try scene.note("test", "Buy a plan", "open", effects: ["spends"])
+        #expect(try scene.waits() == "Approve 1 test")
+    }
+
+    @Test func aFailedReleaseSomeoneWentOnFromAsksForNothing() async throws {
+        let scene = try Scene(approving: true)
+        try await scene.tagged { [$0.deployRun(failed)] }
+        #expect(try scene.waits()?.contains("Decide how to go on") == true)
+        scene.github.wait(minutes: 1)
+        try scene.planNext()
+        #expect(try scene.waits() == nil && scene.finished())
+    }
+
+    @Test func theRecipesWordsNameAllOfIt() throws {
+        func words(_ live: String, _ rest: String = "") throws -> [String] {
+            let json = "{\"tag_starts\": []\(rest), \"live\": [\(live)]}"
+            return try ReleaseRecipe(json: try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).words
+        }
+        let url = #""kind": "version_url", "url": "https://api.example.com/version""#
+        #expect(try words("{\(url), \"field\": \"build.sha\", \"reports\": \"commit\"}", #", "lane": "acme-prod""#) == [
+            "The tag starts nothing", "It shares the production system acme-prod with every repo that names it",
+            "To tell what is live: Read https://api.example.com/version, where the field 'build.sha' is the commit",
+        ])
+        #expect(try words("{\(url)}").last == "To tell what is live: Read https://api.example.com/version, which has the version in its text")
+    }
+
+    @Test func withTheTrialOffTheCardHasNothingToApprove() async throws {
+        for (name, make) in scenes { #expect(try await make().card()["approvals"] == nil, "\(name)") }
+    }
+
     // MARK: The web tests' fixtures
 
     /// What `release-get` and `list-sessions` say in each state, which
@@ -536,7 +707,7 @@ struct ReleaseCardTests {
     /// CrowEngine --filter ReleaseCard`.
     @Test func theWebTestsDrawWhatCrowdSends() async throws {
         var made: [String: JSONValue] = [:]
-        for (name, make) in scenes {
+        for (name, make) in scenes + approvalScenes {
             let scene = try await make()
             made[name] = .object([
                 "now": .string(SharedISO8601.plain.string(from: scene.github.now)),

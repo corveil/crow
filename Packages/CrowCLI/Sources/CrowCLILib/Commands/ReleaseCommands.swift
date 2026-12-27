@@ -5,7 +5,8 @@ import Foundation
 
 /// The `crow release` verb family (crow#2015, ADR 0046): one record per
 /// release, and a recipe for how each repo releases. `crowd` keeps both in
-/// Application Support. No verb tags, approves or deploys.
+/// Application Support. No verb tags, approves or deploys: the operator does
+/// that on the release's card (crow#2018).
 public struct Release: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "release",
@@ -258,12 +259,13 @@ public struct ReleaseNoteCommand: ParsableCommand {
     /// Each kind, and the results it takes. `crowd` checks them again.
     static let results: [String: [String]] = [
         "risk": [], "check": ["passed", "failed"], "baseline": ["taken", "missing"],
-        "test": ["open", "passed", "failed", "skipped"],
+        "test": ["open", "passed", "failed", "skipped"], "finding": ["open", "filed"],
     ]
+    static let effects = ["none", "writes", "spends", "reaches_people"]
 
     public static let configuration = CommandConfiguration(
         commandName: "note",
-        abstract: "Note a risky change, a check, a baseline or a test, for the release's card",
+        abstract: "Note a risky change, a check, a baseline, a test or a finding, for the release's card",
         discussion: """
         The card in the release's session shows them. Crow runs none of them. \
         The same kind and name again replaces the note. A check counts only for \
@@ -275,6 +277,12 @@ public struct ReleaseNoteCommand: ParsableCommand {
         check     --result passed or failed
         baseline  --result taken or missing
         test      --result open, passed, failed or skipped
+        finding   --result open or filed: what the tests turned up
+
+        While the trial release.approvals is on, say what a test does when you \
+        list it, with --does and one --effect for each thing it does. \
+        `--effect none` is for a test that only reads. The operator approves \
+        those words, and changed words need a new approval. A result leaves both as they are.
 
         Give a test that needs AWS the same name in `crow aws wait --step`, so \
         the card can tell it from the tests that can run without it.
@@ -282,25 +290,34 @@ public struct ReleaseNoteCommand: ParsableCommand {
     )
 
     @OptionGroup var target: ReleaseOption
-    @Option(name: .long, help: "What it is: risk, check, baseline or test")
+    @Option(name: .long, help: "What it is: risk, check, baseline, test or finding")
     var kind: String
-    @Option(name: .long, help: "The change, or what was checked, measured or tested")
+    @Option(name: .long, help: "The change, or what was checked, measured, tested or found")
     var name: String
     @Option(name: .long, help: "How it went. What it can be depends on the kind")
     var result: String?
     @Option(name: .long, help: "Why the change is risky, or a few words more")
     var note: String?
+    @Option(name: .long, help: "What a test does besides reading: writes, spends or reaches_people, or none. Repeatable")
+    var effect: [String] = []
+    @Option(name: .long, help: "What a test does, in words, for the operator to approve")
+    var does: String?
     @Flag(name: .long, help: "Take the note away")
     var remove = false
 
     public init() {}
 
     public func validate() throws {
-        guard let results = Self.results[kind] else { throw ValidationError("--kind must be risk, check, baseline or test") }
+        guard let results = Self.results[kind] else { throw ValidationError("--kind must be risk, check, baseline, test or finding") }
         try validateReleaseText(name, flag: "--name")
         if let note { try validateReleaseText(note, flag: "--note") }
+        if let does { try validateReleaseText(does, flag: "--does") }
+        guard kind == "test" || (effect.isEmpty && does == nil) else { throw ValidationError("--effect and --does go with --kind test only") }
+        guard effect.allSatisfy(Self.effects.contains), !effect.contains("none") || effect.count == 1 else {
+            throw ValidationError("--effect must be writes, spends or reaches_people, or none alone")
+        }
         if remove {
-            guard result == nil, note == nil else { throw ValidationError("--remove goes with --kind and --name only") }
+            guard result == nil, note == nil, effect.isEmpty, does == nil else { throw ValidationError("--remove goes with --kind and --name only") }
             return
         }
         if results.isEmpty {
@@ -315,8 +332,9 @@ public struct ReleaseNoteCommand: ParsableCommand {
 
     public func run() throws {
         var params = releaseParams(
-            ["release": target.release, "kind": kind, "name": name, "result": result, "note": note],
+            ["release": target.release, "kind": kind, "name": name, "result": result, "note": note, "does": does],
             environment: ProcessInfo.processInfo.environment)
+        if !effect.isEmpty { params["effects"] = .array(effect.map(JSONValue.string)) }
         if remove { params["remove"] = .bool(true) }
         printJSON(try rpc("release-note", params: params))
     }
