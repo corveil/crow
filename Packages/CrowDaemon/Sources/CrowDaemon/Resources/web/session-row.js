@@ -98,7 +98,7 @@ function usesSdkPill(s) {
 // crowd already holds `working` for 2 s after a run ends, and publishes a
 // pending request, an exited agent or a usage limit at once. The pill adds no
 // hold of its own to that one, which would make the total 4 s; it follows the
-// Working section's (sidebar.js trackWorkingShelf), which starts where crowd
+// Working section's (sidebar.js trackWorkingHolds), which starts where crowd
 // has none.
 //
 // `since` is the run's start for the Working timer: the elapsed text is not

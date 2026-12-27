@@ -25,8 +25,13 @@ struct TerminalJobDeliveryTests {
         private(set) var sent: [String] = []
         /// Called as a prompt is sent, before the scheduler looks at the next.
         var onSend: () -> Void = {}
-        /// What the agent's pane runs.
-        var pane = "claude"
+        /// What the agent's pane runs. Nil: tmux doesn't say.
+        var pane: String? = "claude"
+        /// Whether the next launch comes up. One that doesn't stays pending.
+        var launchWorks = true
+        /// tmux refuses this many pastes.
+        var refusals = 0
+        struct Refused: Error {}
 
         init() {
             terminal = SessionTerminal(sessionID: id, name: "Agent", cwd: "/tmp", isManaged: true)
@@ -49,10 +54,14 @@ struct TerminalJobDeliveryTests {
             scheduler.finishSettleDelay = 0
             scheduler.sendPrompt = { [unowned self] terminal, text in
                 #expect(terminal.id == self.terminal.id)
+                if self.refusals > 0 {
+                    self.refusals -= 1
+                    throw Refused()
+                }
                 self.sent.append(text)
                 self.onSend()
             }
-            scheduler.paneCommands = { [unowned self] in [self.terminal.id: self.pane] }
+            scheduler.paneCommands = { [unowned self] in self.pane.map { [self.terminal.id: $0] } ?? [:] }
         }
 
         /// Run a job with these prompts. The first launches the agent.
@@ -66,9 +75,27 @@ struct TerminalJobDeliveryTests {
                 if held { session.snoozedUntil = SessionSnooze.indefiniteUntil }
                 self.appState.sessions.append(session)
                 self.service.store.mutate { $0.sessions.append(session) }
+                self.launch()
                 return JobLaunch(sessionID: self.id, terminalID: self.terminal.id, runtime: .terminal)
             }
             _ = try await scheduler.runNowReporting(job.id)
+        }
+
+        /// The launch typed into the pane, as every real one is marked. The
+        /// agent's first hook says it is up.
+        func launch() {
+            appState.noteAgentLaunch(sessionID: id)
+            if launchWorks { announce() } else { launched(ago: -3600) }
+        }
+
+        /// When the pending launch was typed. In the future it stays inside
+        /// `AgentReadiness.hooklessLaunchGrace`, however slow the machine is.
+        func launched(ago: TimeInterval) {
+            appState.hookState(for: id).agentLaunchedAt = Date().addingTimeInterval(-ago)
+        }
+
+        func announce() {
+            appState.hookState(for: id).noteHookEventForReadiness("SessionStart", at: Date().addingTimeInterval(-60))
         }
 
         var session: Session { appState.sessions.first { $0.id == id }! }
@@ -204,6 +231,69 @@ struct TerminalJobDeliveryTests {
         #expect(crow.session.status == .active)
         crow.pane = "claude"
         #expect(await crow.tick { crow.session.status == .completed })
+        #expect(crow.sent == ["two\n", "three\n"])
+    }
+
+    /// A reboot, or a lost tmux server: Crow relaunches the agent, and its
+    /// last turn is restored as done.
+    @Test("Prompts wait while a relaunch is pending: at a shell, and until the agent is up", arguments: [true, false])
+    func waitsForAPendingLaunch(hasHooks: Bool) async throws {
+        let crow = Crow()
+        try await crow.run(held: true)
+        crow.letGo()
+        crow.boot()
+        crow.agentFinished()
+        crow.pane = "zsh"
+        crow.launchWorks = false
+        crow.launch()
+        await crow.wait()
+        // However long the shell has been there.
+        crow.launched(ago: 3600)
+        await crow.wait()
+        #expect(crow.sent.isEmpty)
+        #expect(crow.session.jobPromptsToSend == ["two", "three"])
+        #expect(crow.session.status == .active)
+        // It has the pane, and hasn't drawn its prompt yet.
+        crow.launched(ago: -3600)
+        crow.pane = "claude"
+        await crow.wait()
+        #expect(crow.sent.isEmpty)
+        // Its first hook, or the grace for an agent that sends none.
+        if hasHooks { crow.announce() } else { crow.launched(ago: 3600) }
+        #expect(await crow.tick { crow.session.status == .completed })
+        #expect(crow.sent == ["two\n", "three\n"])
+    }
+
+    @Test("Prompts wait at an approval, at a usage limit, and while tmux can't name the pane")
+    func waitsWhileTheAgentCantTakeOne() async throws {
+        let crow = Crow()
+        crow.pane = nil
+        try await crow.run()
+        crow.agentFinished()
+        await crow.wait()
+        #expect(crow.sent.isEmpty)
+        crow.appState.hookState(for: crow.id).activityState = .waiting
+        crow.pane = "claude"
+        await crow.wait()
+        #expect(crow.sent.isEmpty)
+        crow.agentFinished()
+        crow.appState.hookState(for: crow.id).usageLimit = AgentUsageLimit(detectedAt: Date(), source: .transcript)
+        await crow.wait()
+        #expect(crow.sent.isEmpty)
+        #expect(crow.session.jobPromptsToSend == ["two", "three"])
+        crow.appState.hookState(for: crow.id).usageLimit = nil
+        #expect(await crow.tick { crow.session.status == .completed })
+        #expect(crow.sent == ["two\n", "three\n"])
+    }
+
+    @Test("A prompt tmux refused is kept and sent again")
+    func refusedPasteIsKept() async throws {
+        let crow = Crow()
+        crow.refusals = 2
+        try await crow.run()
+        crow.agentFinished()
+        #expect(await crow.tick { crow.session.status == .completed })
+        #expect(crow.refusals == 0)
         #expect(crow.sent == ["two\n", "three\n"])
     }
 

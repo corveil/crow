@@ -73,9 +73,10 @@ public final class JobScheduler {
     /// Terminal runs whose next prompt goes out after `promptGap`. What is left
     /// to send is on the session (`Session.jobPromptsToSend`).
     private var delivering: Set<UUID> = []
-    /// Types a prompt into a run's terminal. Tests swap in a recorder.
-    var sendPrompt: (SessionTerminal, String) -> Void = { TerminalRouter.send($0, text: $1) }
-    /// What runs in each pane now, to see an agent that exited.
+    /// Types a prompt into a run's terminal, or throws when tmux can't. Tests
+    /// swap in a recorder.
+    var sendPrompt: (SessionTerminal, String) throws -> Void = { try TerminalRouter.deliver($0, text: $1) }
+    /// What runs in each pane now, to tell the agent from a shell.
     var paneCommands: () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() }
 
     /// Reads the current job list (from AppDelegate's `appConfig`).
@@ -701,7 +702,12 @@ public final class JobScheduler {
             guard let self else { return }
             self.delivering.remove(sessionID)
             guard let next = self.nextPrompt(sessionID: sessionID) else { return }
-            self.sendPrompt(next.terminal, next.prompts[0] + "\n")
+            do {
+                try self.sendPrompt(next.terminal, next.prompts[0] + "\n")
+            } catch {
+                CrowLog.info("[JobScheduler] job session \(sessionID): a prompt didn't go in (\(error)); trying again")
+                return
+            }
             self.setPromptsToSend(Array(next.prompts.dropFirst()), sessionID: sessionID)
             if next.prompts.count == 1 {
                 // Every prompt has been sent: the run is now eligible to finish.
@@ -715,7 +721,7 @@ public final class JobScheduler {
     /// The prompts `sessionID`'s terminal run has left and the terminal they go
     /// to, or nil while none may be sent: the session is finished, set aside
     /// with no end time (crow#1987), or on the SDK runtime now, the run is out
-    /// of time, or its agent isn't there to read it.
+    /// of time, or its agent isn't there to take it.
     private func nextPrompt(sessionID: UUID) -> (prompts: [String], terminal: SessionTerminal)? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               let prompts = session.jobPromptsToSend, !prompts.isEmpty,
@@ -725,11 +731,23 @@ public final class JobScheduler {
               Date().timeIntervalSince(max(session.createdAt, session.snoozeHoldEndedAt ?? .distantPast)) < maxWatchDuration,
               let terminal = appState.terminals[sessionID]?.first(where: \.isManaged),
               appState.terminalReadiness[terminal.id] == .agentLaunched,
-              // A shell would run the prompt as a command.
-              SessionNeeds.agentState(
-                for: session, appState: appState, paneCommands: paneCommands(), now: Date()) != .exited
+              agentTakesPrompts(session, terminal: terminal)
         else { return nil }
         return (prompts, terminal)
+    }
+
+    /// Whether a prompt typed into `terminal` now reaches the agent as one.
+    /// What waits is kept, so anything short of a clear yes waits. A shell, or
+    /// a pane tmux can't name, would run the prompt as a command, also while a
+    /// launch is still pending there, which reads `starting` and not `exited`.
+    /// An approval would take it as its answer, and at a usage limit it is lost.
+    private func agentTakesPrompts(_ session: Session, terminal: SessionTerminal) -> Bool {
+        guard let panes = paneCommands(), let command = panes[terminal.id],
+              !AgentReadiness.paneIsShell(command) else { return false }
+        switch SessionNeeds.agentState(for: session, appState: appState, paneCommands: panes, now: Date()) {
+        case .idle?, .working?: return true
+        case .starting?, .waitingPermission?, .usageLimited?, .exited?, nil: return false
+        }
     }
 
     /// Keep what a terminal run still has to send on its session, in the store

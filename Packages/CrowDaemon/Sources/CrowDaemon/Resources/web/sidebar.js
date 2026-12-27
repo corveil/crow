@@ -990,17 +990,6 @@ function applyExtraManagerOrder(list, orderIds) {
   return next;
 }
 
-function managersInSidebarOrder(list) {
-  const primary = [];
-  const extras = [];
-  for (const m of list) {
-    if (m.kind !== 'manager') continue;
-    if (isPrimaryManager(m)) primary.push(m);
-    else extras.push(m);
-  }
-  return primary.concat(extras);
-}
-
 function attachExtraManagerDrag(row, session) {
   row.dataset.extraManager = '1';
   row.dataset.sessionId = session.id;
