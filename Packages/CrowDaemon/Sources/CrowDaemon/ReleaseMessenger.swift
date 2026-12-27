@@ -19,10 +19,14 @@ final class ReleaseMessenger {
     private let router: AgentInputRouter
     private let readiness: Readiness
     private let sleep: @Sendable (TimeInterval) async -> Void
+    private let now: @MainActor () -> Date
     private let log: @MainActor (String) -> Void
     /// Sent, also when the record couldn't be written after it.
     private var sent: Set<UUID> = []
-    private var failures: [UUID: Int] = [:]
+    /// Each release whose message failed, and when it may be tried again.
+    /// Whatever writes a record starts a pass, a refusal included, so the timer
+    /// alone holds nothing back.
+    private var failures: [String: (count: Int, retryAt: Date)] = [:]
     private var held: [UUID: String] = [:]
     private var pass: Task<Void, Never>?
     private var again = false
@@ -31,12 +35,14 @@ final class ReleaseMessenger {
     init(
         releases: ReleaseRPC, router: AgentInputRouter, readiness: @escaping Readiness,
         sleep: @escaping @Sendable (TimeInterval) async -> Void = { try? await Task.sleep(for: .seconds($0)) },
+        now: @escaping @MainActor () -> Date = { Date() },
         log: @escaping @MainActor (String) -> Void = { CrowLog.info($0) }
     ) {
         self.releases = releases
         self.router = router
         self.readiness = readiness
         self.sleep = sleep
+        self.now = now
         self.log = log
     }
 
@@ -65,9 +71,15 @@ final class ReleaseMessenger {
                 releases.messageDone(release, message.id)
                 continue
             }
+            if let retry = failures[release]?.retryAt, now() < retry {
+                let left = max(0.1, retry.timeIntervalSince(now()))
+                wait = min(wait ?? left, left)
+                continue
+            }
             switch readiness(session) {
             case .drop(let why):
                 log("[release] session \(session.uuidString) isn't told about \(release): \(why)")
+                failures[release] = nil
                 releases.messageDone(release, message.id)
             case .hold(let why):
                 note(message.id, session, release, why)
@@ -93,13 +105,14 @@ final class ReleaseMessenger {
         } catch AgentInputError.requestPending, AgentInputError.runnerDetached {
             return Self.retry // Came up since the check; it clears on its own.
         } catch {
+            let count = (failures[release]?.count ?? 0) + 1
+            let delay = min(Self.retry * Double(count), Self.maxRetry)
+            failures[release] = (count, now().addingTimeInterval(delay))
             if case AgentInputError.runtimeRefused = error { releases.renewMessage(release, message.id) }
-            let count = (failures[session] ?? 0) + 1
-            failures[session] = count
             log("[release] session \(session.uuidString) wasn't told about \(release) (attempt \(count)): \(error.localizedDescription)")
-            return min(Self.retry * Double(count), Self.maxRetry)
+            return delay
         }
-        failures[session] = nil
+        failures[release] = nil
         held[message.id] = nil
         // First in memory: a record that can't be written doesn't send it twice.
         sent.insert(message.id)

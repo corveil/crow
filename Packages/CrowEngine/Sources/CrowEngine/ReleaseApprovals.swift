@@ -27,6 +27,9 @@ struct ReleaseApprovals: Equatable {
         var warnings: [String]
         var shown: ReleaseShown
         var since: Date
+        /// The release waits for it. One that it no longer needs stays on
+        /// offer, and nobody is asked for it.
+        var isNeeded: Bool
     }
 
     /// A tag that was approved and isn't settled yet, or was just pushed.
@@ -94,25 +97,32 @@ struct ReleaseApprovals: Equatable {
         var offers: [Offer] = []
         func offer(
             _ kind: Kind, id: String? = nil, _ title: String, items: [String], locks: [String] = [], warnings: [String] = [],
-            since: Date
+            since: Date, isNeeded: Bool = true
         ) {
             offers.append(Offer(
                 id: id ?? "\(kind.rawValue)-\(record.approvals.count { $0.kind == kind.rawValue } + 1)", kind: kind,
                 title: title, locks: locks, warnings: warnings,
-                shown: Self.shown(record, recipeVersion: current?.version, items: items), since: since))
+                shown: Self.shown(record, recipeVersion: current?.version, items: items), since: since, isNeeded: isNeeded))
         }
 
         if let current, current.isDraft {
             offer(
                 .recipe, id: "recipe-\(current.version)", "How \(record.repo) releases (version \(current.version))",
-                items: current.recipe.words, since: max(current.savedAt, record.plannedAt))
+                items: current.recipe.words, since: max(current.savedAt, record.plannedAt),
+                // It is for the tag. The next plan asks for it again.
+                isNeeded: !tagged)
         }
         let reads = (record.reads ?? []).filter { record.approval(.reads, covering: $0.check) == nil }
         let quiet = record.tests.filter { $0.result == nil && $0.onlyReads && record.approval(.reads, covering: $0.words) == nil }
         if !reads.isEmpty || !quiet.isEmpty {
+            // Once it is out, what the plan listed is no longer waited for:
+            // only a test that hasn't run, or a check the session asked for since.
+            let out = tagged ? record.outcomeAt : nil
+            let wanted = reads.filter { read in out.map { !read.fromRecipe && read.at > $0 } ?? true }
             offer(
                 .reads, "The checks that only read", items: reads.map(\.check) + quiet.map(\.words),
-                since: reads.map(\.at).min() ?? record.live?.at ?? record.plannedAt)
+                since: wanted.map(\.at).min() ?? record.live?.at ?? record.plannedAt,
+                isNeeded: !wanted.isEmpty || !quiet.isEmpty)
         }
         if !onGitHub, push == nil {
             var warnings: [String] = []
@@ -145,11 +155,14 @@ struct ReleaseApprovals: Equatable {
     /// Those the operator can press now.
     var open: [Offer] { offers.filter { $0.locks.isEmpty } }
 
+    /// Those it waits on the operator for.
+    var waiting: [Offer] { open.filter(\.isNeeded) }
+
     /// What waits on the operator, in words; nil when nothing does.
     var asks: String? {
-        guard !open.isEmpty else { return nil }
-        if open.map(\.kind) == [.tag] { return "Ready to tag. Tag it, or say what holds it" }
-        let names = open.map { offer in
+        guard !waiting.isEmpty else { return nil }
+        if waiting.map(\.kind) == [.tag] { return "Ready to tag. Tag it, or say what holds it" }
+        let names = waiting.map { offer in
             let count = offer.shown.items.count
             return switch offer.kind {
             case .recipe: "the recipe"
@@ -256,6 +269,18 @@ extension ReleaseRecord {
         approvals[index].used = (approvals[index].used ?? []) + [item]
     }
 
+    /// When it was known how the release went: it is out, or it failed. Nil
+    /// while that isn't settled.
+    var outcomeAt: Date? {
+        guard let watch else { return nil }
+        switch watch.state {
+        case .live, .liveWithFailedCheck, .published, .publishedWithFailedCheck, .nothingToDeploy: return live?.at ?? watch.since
+        case .failedBeforeDeploy, .deployFailed, .publishFailed: return watch.since
+        case .cantTell: return watch.reason == .noLiveCheck ? watch.since : nil
+        case .planned, .taggedElsewhere, .tagged, .running: return nil
+        }
+    }
+
     /// The last push of its tag.
     var tagAction: ReleaseAction? { actions.last { $0.kind == ReleaseAction.tag } }
     /// A push started, and how it ended isn't known.
@@ -321,9 +346,22 @@ extension ReleaseRecipe {
 
     /// All of it, for the operator to approve.
     var words: [String] {
-        startWords + reads.map { "To tell what is \(deploy == nil && publish != nil ? "published" : "live"): \($0)" }
+        startWords
+            + (deploy == nil ? lane.map { ["It shares the production system \($0) with every repo that names it"] } ?? [] : [])
+            + zip(live + [publish].compactMap { $0 }, reads).map { check, read in
+                "To tell what is \(deploy == nil && publish != nil ? "published" : "live"): \(read)\(check.answer)"
+            }
             + (deploy != nil && live.isEmpty ? ["Crow can't tell what is live: the session's agent has to look"] : [])
             + knownRed.map { "'\($0.job)' of \($0.workflow) may be red: \($0.why)" }
+    }
+}
+
+extension ReleaseCheck {
+    /// What Crow looks for in the answer of a version URL.
+    fileprivate var answer: String {
+        guard case .versionURL(_, let field, let reports) = self else { return "" }
+        let what = reports == .commit ? "the commit" : "the version"
+        return field.map { ", where the field '\($0)' is \(what)" } ?? ", which has \(what) in its text"
     }
 }
 

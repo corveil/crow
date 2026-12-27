@@ -324,8 +324,8 @@ struct ReleaseCard: Equatable {
         var waits: Waits? {
             if let waits = decision { return waits }
             guard let approvals, let asks = approvals.asks, !overtaken else { return nil }
-            if ready, approvals.open.map(\.kind) == [.tag] { return Waits(text: asks, since: plannedAt) }
-            return Waits(text: asks, since: approvals.open.map(\.since).min() ?? record.plannedAt)
+            if ready, approvals.waiting.map(\.kind) == [.tag] { return Waits(text: asks, since: plannedAt) }
+            return Waits(text: asks, since: approvals.waiting.map(\.since).min() ?? record.plannedAt)
         }
 
         /// What waits on the operator besides an approval.

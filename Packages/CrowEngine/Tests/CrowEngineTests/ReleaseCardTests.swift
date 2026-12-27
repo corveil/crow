@@ -158,6 +158,7 @@ private final class Scene: @unchecked Sendable {
     func steps() throws -> [String] {
         try card().list("steps").map { "\($0["state"]?.stringValue ?? "") \($0["text"]?.stringValue ?? "")" }
     }
+    func finished() throws -> Bool { try card()["finished"] == .bool(true) }
     func waits() throws -> String? { try card()["waits_on_you"]?.objectValue?["text"]?.stringValue }
 }
 
@@ -648,6 +649,50 @@ struct ReleaseCardTests {
         let scene = try await scene(name)
         #expect(try scene.waits() == words)
         #expect(try scene.row()["waits_on_you"] == scene.card()["waits_on_you"])
+    }
+
+    /// Tagged by hand, with nothing approved: as every release from before the
+    /// trial was turned on.
+    @Test func aFinishedReleaseAsksForNothingItNoLongerNeeds() async throws {
+        let scene = try Scene(approving: true)
+        #expect(try scene.waits() == "Approve the recipe and 1 check")
+        try await scene.live()
+        try scene.note("test", tests[0], "passed", effects: ["none"])
+        #expect(try scene.card()["headline"] == "Live and tested")
+        #expect(try scene.waits() == nil && scene.finished())
+        let offers = try scene.card()["approvals"]?.objectValue?.list("offers") ?? []
+        #expect(offers.map { $0["kind"] } == ["recipe", "reads"], "they can still be approved")
+
+        // What the session asks for now is needed.
+        scene.github.wait(minutes: 1)
+        _ = try scene.service.addRead(["release": release, "check": "Read the slow query log"])
+        #expect(try scene.waits() == "Approve 2 checks" && !scene.finished())
+        try await scene.approve("reads")
+        #expect(try scene.waits() == nil && scene.finished())
+        try scene.note("test", "Buy a plan", "open", effects: ["spends"])
+        #expect(try scene.waits() == "Approve 1 test")
+    }
+
+    @Test func aFailedReleaseSomeoneWentOnFromAsksForNothing() async throws {
+        let scene = try Scene(approving: true)
+        try await scene.tagged { [$0.deployRun(failed)] }
+        #expect(try scene.waits()?.contains("Decide how to go on") == true)
+        scene.github.wait(minutes: 1)
+        try scene.planNext()
+        #expect(try scene.waits() == nil && scene.finished())
+    }
+
+    @Test func theRecipesWordsNameAllOfIt() throws {
+        func words(_ live: String, _ rest: String = "") throws -> [String] {
+            let json = "{\"tag_starts\": []\(rest), \"live\": [\(live)]}"
+            return try ReleaseRecipe(json: try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))).words
+        }
+        let url = #""kind": "version_url", "url": "https://api.example.com/version""#
+        #expect(try words("{\(url), \"field\": \"build.sha\", \"reports\": \"commit\"}", #", "lane": "acme-prod""#) == [
+            "The tag starts nothing", "It shares the production system acme-prod with every repo that names it",
+            "To tell what is live: Read https://api.example.com/version, where the field 'build.sha' is the commit",
+        ])
+        #expect(try words("{\(url)}").last == "To tell what is live: Read https://api.example.com/version, which has the version in its text")
     }
 
     @Test func withTheTrialOffTheCardHasNothingToApprove() async throws {

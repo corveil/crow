@@ -24,13 +24,16 @@ struct ReleaseMessengerTests {
             planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" })), approving: { true })
     }
 
-    func messenger() -> ReleaseMessenger {
+    @MainActor final class Clock { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+    let clock = Clock()
+
+    func messenger(_ releases: ReleaseRPC? = nil) -> ReleaseMessenger {
         let router = AgentInputRouter(appState: appState, runtime: runner)
         let notices = ChildNoticeController(appState: appState, router: router)
         // It looks again when it is kicked, never by itself here.
         return ReleaseMessenger(
-            releases: releases, router: router, readiness: { notices.readiness(parentID: $0) },
-            sleep: { _ in try? await Task.sleep(for: .seconds(3600)) }, log: { _ in })
+            releases: releases ?? self.releases, router: router, readiness: { notices.readiness(parentID: $0) },
+            sleep: { _ in try? await Task.sleep(for: .seconds(3600)) }, now: { [clock] in clock.now }, log: { _ in })
     }
 
     func write(_ texts: [String]) throws {
@@ -79,8 +82,42 @@ struct ReleaseMessengerTests {
         let messenger = messenger()
         await pass(messenger)
         #expect(runner.sent.isEmpty)
+        clock.now += ReleaseMessenger.retry
         await pass(messenger)
         #expect(runner.sent.count == 1 && runner.sent[0].commandID != id)
+    }
+
+    /// As `crowd` wires it: every write of a record starts a pass, and a
+    /// refusal writes one.
+    @Test func aRefusedMessageWaitsOutItsDelayWhateverElseIsWritten() async throws {
+        let box = ReleaseMessengerBox()
+        let store = ReleaseStore(directory: folder, changed: { Task { @MainActor in box.messenger?.kick() } })
+        let messenger = messenger(ReleaseRPC(
+            store: store, planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" })),
+            approving: { true }))
+        box.messenger = messenger
+        try write(["approved"])
+        runner.refusing = true
+        defer { runner.refusing = false } // Or a loop would never end.
+        // Not `idle()`: with a loop it never comes.
+        func settle() async throws {
+            for _ in 0..<10 {
+                messenger.kick()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await settle()
+        #expect(runner.attempts.count == 1)
+        clock.now += ReleaseMessenger.retry
+        try await settle()
+        #expect(runner.attempts.count == 2, "the second wait is longer")
+        clock.now += ReleaseMessenger.retry
+        try await settle()
+        #expect(runner.attempts.count == 2)
+        runner.refusing = false
+        clock.now += ReleaseMessenger.retry
+        try await settle()
+        #expect(runner.sent.map(\.text) == ["approved"] && Set(runner.attempts).count == 3)
     }
 
     @Test func aSessionThatIsGoneIsNotWaitedFor() async throws {
