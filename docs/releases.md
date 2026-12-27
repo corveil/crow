@@ -90,7 +90,7 @@ A session that works on a release has a card at its top, above the conversation 
 
 The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a repo with no deploy) and **Test**. Each has a sign, a few words, and the time once it is done. Below them, before the tag: how many changes ship, the risky ones, what is held or unanswered, the last checks and the baselines. After it: what production serves, what happened, what failed and how the tests stand. It links to the release's page, its run and its tag. **Less** and **Details** fold it, and on a phone it starts folded.
 
-**It only shows.** You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. An agent can't draw this card or change how it looks.
+**It only shows.** You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
 
 **In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. If the session waits for an AWS sign-in too, that card is the one entry, and it names the release. A release waits on you when:
 

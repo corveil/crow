@@ -33,6 +33,7 @@ const epilogue = `
   expire() { sessionDead = true; clearPageDataOnExpiry(); },
   releaseMemory: () => ({ rows: releaseRows.length, reads: releaseReads.size, sessions: releaseSessionOf.size, picks: releasePicks.size }),
   inboxCount: () => inboxCount(),
+  inboxHasItems: () => inboxHasItems(),
   groupMemberPill: (s) => groupMemberPill(s),
   stub(opened) {
     refreshLive = async function () {};
@@ -326,8 +327,33 @@ async function run() {
     T.server.aws_waits = [aws(['Take the baselines'])];
     await T.land(state('planned'));
     eq('a plan can wait on AWS too', [T.steps()[0].dataset.state, T.steps()[3].dataset.state], ['waits', 'later']);
+
+    // No skill lists tests yet (crow#2020), so each live release looks like this,
+    // and crowd counts it as finished.
+    for (const [name, out] of [['published', 'Published'], ['nothing_to_deploy', 'Tagged, with nothing to deploy'], ['untested', 'Live']]) {
+      const s = state(name === 'untested' ? 'live_failed_check' : name);
+      if (name === 'untested') {
+        s.release.card.steps[2].state = 'done';
+        s.release.card.headline = s.row.headline = 'Live';
+        s.release.card.waits_on_you = s.row.waits_on_you = null;
+        s.release.card.finished = s.row.finished = true;
+      }
+      eq(name + ': finished as crowd sees it, with no test listed', [s.row.finished, s.release.tests.length, s.row.headline], [true, 0, out]);
+      T.server.aws_waits = [aws(['Take the ops baselines'])];
+      await T.land(s);
+      eq('…and its card shows the sign-in', [T.text('.release-headline'), T.steps()[3].querySelector('.release-step-text').textContent, buttons(),
+        T.facts('.release-aws')], ['Sign in to AWS to go on', 'needs AWS', ['Sign in on this Mac', 'Sign in from my phone'],
+        { 'Waiting on it': ['Take the ops baselines'], 'Can run without it': 'No other test is listed' }]);
+      T.selectBoard('inbox');
+      await settle();
+      eq('…and the Inbox names it', T.$$('#board .inbox-card').map((c) => c.querySelector('.inbox-aws-release').textContent),
+        ['Release acme/api v0.6.0: ' + out]);
+      T.renderSidebar();
+      eq('…and so does its row', T.$('.release-waits-badge').title, 'Sign in to AWS to go on');
+      T.selectedId = SESSION;
+    }
     await T.land(state('tested'));
-    eq('a finished release doesn\'t', [T.$$('.release-aws').length, T.text('.release-headline')], [0, 'Live and tested']);
+    eq('nor does a tested one hide what its session waits for', [T.steps()[3].dataset.state, buttons().length], ['done', 2]);
   }
 
   // -------------------------------------------------------------------------
@@ -519,7 +545,7 @@ async function run() {
     T.server.aws_waits = [];
     T.server.sessions = [PRIMARY, Object.assign({}, T.session, { status: 'completed' })];
     await show(state('deploy_failed'));
-    eq('a completed session\'s release asks nobody', [T.inboxCount(), cards().length], [0, 0]);
+    eq('a completed session\'s release asks nobody', [T.inboxCount(), cards().length, T.inboxHasItems()], [0, 0, false]);
     T.server.releases = [{ id: 'acme/api@v0.6.0', unreadable: 'its file is damaged' }];
     await show();
     eq('a damaged record shows, with why', [cards().length, cards()[0].querySelector('.inbox-offer-text').textContent], [1, 'its file is damaged']);

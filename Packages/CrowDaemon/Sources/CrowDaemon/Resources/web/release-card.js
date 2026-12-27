@@ -81,7 +81,7 @@ function releaseAwsWaits(sessionId) {
 function releaseAsks(s) {
   if (!s || s.status === 'completed' || s.status === 'archived') return null;
   const rows = releaseRowsOf(s.id);
-  if (rows.some((r) => !r.finished) && releaseAwsWaits(s.id).length) return RELEASE_SIGN_IN;
+  if (rows.length && releaseAwsWaits(s.id).length) return RELEASE_SIGN_IN;
   const row = rows.find((r) => r.waits_on_you);
   return row ? releaseName(row) + ': ' + row.waits_on_you.text : null;
 }
@@ -449,7 +449,9 @@ function renderReleaseCard() {
   }
   const rows = releaseRowsOf(selectedId);
   const read = releaseReads.get(row.id) || null;
-  const waits = row.finished ? [] : releaseAwsWaits(selectedId);
+  // The session waits, so its card says so, whatever crowd makes of the release:
+  // it can't know of a test nobody listed.
+  const waits = releaseAwsWaits(selectedId);
   const fresh = el('div');
   buildReleaseCard(fresh, rows, row, read, waits);
   const key = selectedId + '\n' + row.id;

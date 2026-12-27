@@ -295,6 +295,32 @@ struct ReleaseCardTests {
         #expect(try scene.card()["headline"] == .string("Ready to tag"))
     }
 
+    /// It waits on the operator since the release before it went live, not since
+    /// its last note.
+    @Test func aPlanFreedByAnotherReleaseWaitsSinceThen() async throws {
+        let scene = try await scene("ready")
+        let other = try scene.github.anotherRelease("v0.5.10", state: .running)
+        // Planned first: a later version that was tagged would end this plan.
+        let earlier = scene.github.record.createdAt.addingTimeInterval(-60)
+        try scene.github.store.transaction { store in
+            var record = try store.record(other)!
+            record.createdAt = earlier
+            try store.save(record)
+        }
+        try scene.change { $0.after = [other.description] }
+        #expect(try scene.steps()[0] == "held behind \(other)")
+        #expect(try scene.waits() == nil)
+        scene.github.wait(minutes: 90)
+        try scene.github.store.transaction { store in
+            var record = try store.record(other)!
+            record.live = ReleaseLive(at: scene.github.now, evidence: "", recipeVersion: 1)
+            try store.save(record)
+        }
+        let freed = SharedISO8601.plain.string(from: scene.github.now)
+        #expect(try scene.card()["waits_on_you"]?.objectValue?["since"] == .string(freed))
+        #expect(try scene.card().list("steps")[0]["at"] == .string(freed))
+    }
+
     // MARK: A recipe that can't tell what is live
 
     @Test(arguments: [

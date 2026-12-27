@@ -61,9 +61,12 @@ struct ReleaseCard: Equatable {
 
     /// - Parameters:
     ///   - waitsFor: the releases it waits for that aren't live.
+    ///   - freedAt: when the last release it waited for was live.
     ///   - others: the repo's other releases.
-    init(_ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], others: [ReleaseRecord], now: Date) {
-        let facts = Facts(record, recipe: recipe, waitsFor: waitsFor, others: others, now: now)
+    init(
+        _ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], freedAt: Date?, others: [ReleaseRecord], now: Date
+    ) {
+        let facts = Facts(record, recipe: recipe, waitsFor: waitsFor, freedAt: freedAt, others: others, now: now)
         steps = [facts.plan, facts.tag, facts.deploy, facts.test]
         headline = facts.headline
         production = facts.production
@@ -75,6 +78,7 @@ struct ReleaseCard: Equatable {
         let record: ReleaseRecord
         let recipe: ReleaseRecipe?
         let waitsFor: [String]
+        let freedAt: Date?
         let others: [ReleaseRecord]
         let now: Date
 
@@ -87,10 +91,13 @@ struct ReleaseCard: Equatable {
         let staleChecks: [ReleaseNote]
         let missingBaselines: [ReleaseNote]
 
-        init(_ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], others: [ReleaseRecord], now: Date) {
+        init(
+            _ record: ReleaseRecord, recipe: ReleaseRecipe?, waitsFor: [String], freedAt: Date?, others: [ReleaseRecord], now: Date
+        ) {
             self.record = record
             self.recipe = recipe
             self.waitsFor = waitsFor
+            self.freedAt = freedAt
             self.others = others
             self.now = now
             state = record.watch?.state ?? .planned
@@ -119,7 +126,7 @@ struct ReleaseCard: Equatable {
         var plannedAt: Date {
             let cleared = record.holds.compactMap(\.cleared?.at) + record.questions.compactMap(\.cleared?.at)
             let noted = (record.notes ?? []).filter { $0.kind != .check || $0.commit == record.commit }.map(\.at)
-            let last = (cleared + noted).reduce(record.plannedAt, max)
+            let last = (cleared + noted + [freedAt].compactMap { $0 }).reduce(record.plannedAt, max)
             return tagged.map { min(last, $0.seenAt) } ?? last
         }
 

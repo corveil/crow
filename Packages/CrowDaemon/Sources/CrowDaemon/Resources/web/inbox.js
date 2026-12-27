@@ -372,14 +372,22 @@ function inboxEntries() {
   for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
   for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
   for (const aws of inboxAwsWaits) list.push({ aws, created_at: aws.since || '' });
+  list.push(...inboxReleaseEntries());
+  return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
+}
+
+// The releases that wait on the operator, and the records that can't be read. A
+// session that is over waits on nobody, and an AWS sign-in's card names its own.
+function inboxReleaseEntries() {
+  const list = [];
   for (const release of releaseRows) {
     if (release.unreadable) { list.push({ release, created_at: '' }); continue; }
     const s = release.waits_on_you && inboxListedSession(release.session_id);
     if (!s || s.status === 'completed' || s.status === 'archived' || releaseAwsWaits(s.id).length) continue;
     list.push({ release, session: s, created_at: release.waits_on_you.since || '' });
   }
-  return list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
-    || inboxEntryKey(a).localeCompare(inboxEntryKey(b)));
+  return list;
 }
 
 // A card's key: its request, its dispatch run, its offer, its job, its repo,
@@ -413,7 +421,7 @@ function inboxChanged() {
 // The entries that are no question or approval of an agent's.
 function inboxHasItems() {
   return inboxJobs.length > 0 || inboxMergeAlerts.length > 0 || inboxAwsWaits.length > 0
-    || releaseRows.some((r) => r.unreadable || r.waits_on_you);
+    || inboxReleaseEntries().length > 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1214,9 +1222,13 @@ function inboxAwsLink(value) {
   return u.protocol === 'https:' && !u.username && !u.password && AWS_SIGNIN_HOST.test(u.hostname) ? value : null;
 }
 
-// The releases a waiting session works on, in words.
+// The releases a waiting session works on, in words: those that go on, or else
+// its newest. One that is live with no test listed counts as finished, and its
+// session can still wait to test it.
 function inboxAwsReleases(wait) {
-  return releaseRowsOf(wait.session_id).filter((r) => !r.unreadable && !r.finished)
+  const rows = releaseRowsOf(wait.session_id).filter((r) => !r.unreadable);
+  const open = rows.filter((r) => !r.finished);
+  return (open.length ? open : rows.slice(0, 1))
     .map((r) => releaseName(r) + ': ' + (r.waits_on_you ? r.waits_on_you.text : r.headline));
 }
 

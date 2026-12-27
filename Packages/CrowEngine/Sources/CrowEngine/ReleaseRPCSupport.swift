@@ -607,6 +607,7 @@ public struct ReleaseRPC: Sendable {
     ) -> ReleaseCard {
         ReleaseCard(
             record, recipe: recipe?.current?.recipe, waitsFor: waitsFor(record, in: store).map(\.id),
+            freedAt: record.after.compactMap { id in try? store.record(ReleaseID(id))?.live?.at }.max(),
             others: records.filter { $0.repo == record.repo && $0.id != record.id }, now: now)
     }
 
