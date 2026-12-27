@@ -53,15 +53,15 @@ function releaseRowsOf(sessionId) {
   return releaseRows.filter((r) => sameReleaseSession(r.session_id || releaseSessionOf.get(r.id), sessionId));
 }
 
-// The release the card shows: the operator's pick, else the one it showed
-// while that isn't finished, else one that waits on the operator, one under
-// way, or the newest (crowd lists the newest first).
+// The release the card shows: the operator's pick, else one that waits on the
+// operator (the one it showed first), else the one it showed while that isn't
+// finished, one under way, or the newest (crowd lists the newest first).
 function releaseShown(sessionId) {
   const rows = releaseRowsOf(sessionId);
   const pick = releasePicks.get(sessionId);
   const held = pick && rows.find((r) => r.id === pick.id);
-  if (held && (pick.chosen || !held.finished)) return held;
-  const row = rows.find((r) => r.waits_on_you) || rows.find((r) => !r.finished) || rows[0] || null;
+  if (held && (pick.chosen || held.waits_on_you)) return held;
+  const row = rows.find((r) => r.waits_on_you) || (held && !held.finished && held) || rows.find((r) => !r.finished) || rows[0] || null;
   if (row) releasePicks.set(sessionId, { id: row.id, chosen: false });
   return row;
 }
@@ -179,15 +179,21 @@ function releaseAge(read) {
 }
 
 // The card's steps and headline, with the AWS sign-in the session waits on.
+// What went wrong, or waits on the operator besides, stays in both: the sign-in
+// is one more thing, and a folded card shows nothing else.
 function releaseView(card, waits) {
   let steps = card.steps || [];
   if (!waits.length) return { steps, headline: card.headline };
   const [plan, tag, deploy] = steps;
   const at = !deploy || ['done', 'flawed'].includes(deploy.state) ? 'test'
     : plan && tag && tag.state !== 'done' && plan.state !== 'done' ? 'plan' : null;
-  steps = steps.map((s) => (s.key === at && s.state !== 'done'
-    ? Object.assign({}, s, { state: 'waits', text: 'needs AWS', at: null }) : s));
-  return { steps, headline: RELEASE_SIGN_IN };
+  const goingWell = (s) => ['done', 'now', 'later'].includes(s.state);
+  const well = !card.waits_on_you && steps.every(goingWell);
+  steps = steps.map((s) => {
+    if (s.key !== at || s.state === 'done') return s;
+    return Object.assign({}, s, goingWell(s) ? { state: 'waits', text: 'needs AWS', at: null } : { text: s.text + ', needs AWS' });
+  });
+  return { steps, headline: well ? RELEASE_SIGN_IN : card.headline + '. ' + RELEASE_SIGN_IN };
 }
 
 // ---------------------------------------------------------------------------

@@ -1399,6 +1399,10 @@ function inboxReleaseCard(s, release) {
   }
   card.appendChild(body);
   if (s) card.appendChild(inboxOpenActions(s.id));
+  // The session may work on more than one: open it at this release.
+  card.addEventListener('click', (e) => {
+    if (s && e.target.closest('button')) releasePicks.set(s.id, { id: release.id, chosen: false });
+  }, true);
   return card;
 }
 

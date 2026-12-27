@@ -255,8 +255,17 @@ struct ReleaseCard: Equatable {
 
         // MARK: Waiting on the operator
 
-        /// A later version was planned, so what is left here is that one's.
-        var superseded: Bool { others.contains { $0.createdAt > record.createdAt } }
+        /// Someone went on after what happened here: a later version was
+        /// planned, tagged or seen live since. One that was planned already
+        /// says nothing about it.
+        var answered: Bool {
+            let since = record.watch?.since ?? record.plannedAt
+            return others.contains { other in
+                guard other.createdAt > record.createdAt else { return false }
+                let tag = other.watch?.tag.flatMap { $0.commit == other.commit ? $0.seenAt : nil }
+                return [other.createdAt, tag, other.live?.at].contains { $0.map { $0 > since } == true }
+            }
+        }
         /// A later version was tagged.
         var overtaken: Bool {
             others.contains { $0.createdAt > record.createdAt && $0.watch?.tag?.commit == $0.commit }
@@ -274,17 +283,19 @@ struct ReleaseCard: Equatable {
                 }
                 return ready ? Waits(text: "Ready to tag. Tag it, or say what holds it", since: plannedAt) : nil
             }
-            guard !superseded else { return nil }
             switch state {
             case .taggedElsewhere:
+                guard !answered else { return nil }
                 return Waits(text: "The tag is at another commit than the plan. Plan the next version, or look into it", since: since)
             case .failedBeforeDeploy, .deployFailed, .publishFailed:
+                guard !answered else { return nil }
                 return Waits(text: "\(headline). Decide how to go on", since: since)
             case .liveWithFailedCheck, .publishedWithFailedCheck:
                 // A test that ran means someone went on.
-                guard !record.tests.contains(where: { $0.result != nil }) else { return nil }
+                guard !overtaken, !record.tests.contains(where: { $0.result != nil }) else { return nil }
                 return Waits(text: "\(headline). Look into it, or go on to test", since: since)
             case .cantTell:
+                guard !overtaken else { return nil }
                 switch record.watch?.reason {
                 case .urlNotAllowed:
                     return Waits(text: "Allow the version URL in Settings → Integrations → Releases", since: since)
@@ -304,8 +315,15 @@ struct ReleaseCard: Equatable {
 
         var finished: Bool {
             if waits != nil { return false }
-            if tagged == nil { return overtaken }
-            return superseded || (shipped && openTests == 0)
+            switch state {
+            case .planned: return overtaken
+            case .taggedElsewhere, .failedBeforeDeploy, .deployFailed, .publishFailed: return true // answered
+            // Its deploy still goes on, whatever came after.
+            case .tagged, .running: return false
+            case .cantTell: return overtaken
+            case .live, .liveWithFailedCheck, .published, .publishedWithFailedCheck, .nothingToDeploy:
+                return overtaken || openTests == 0
+            }
         }
 
         private func count(_ number: Int, _ what: String) -> String { "\(number) \(what)\(number == 1 ? "" : "s")" }
@@ -313,6 +331,13 @@ struct ReleaseCard: Equatable {
 }
 
 extension ReleaseCard {
+    /// `waits_on_you`, the same wherever it is sent.
+    var waitsJSON: JSONValue {
+        waits.map {
+            .object(["text": .string($0.text), "since": .string(SharedISO8601.plain.string(from: $0.since))])
+        } ?? .null
+    }
+
     /// `card` on the wire. `look` says how old what it knows of GitHub is.
     func json(look: JSONValue) -> JSONValue {
         func date(_ date: Date?) -> JSONValue { date.map { .string(SharedISO8601.plain.string(from: $0)) } ?? .null }
@@ -325,7 +350,7 @@ extension ReleaseCard {
                 ])
             }),
             "production": production.map(JSONValue.string) ?? .null,
-            "waits_on_you": waits.map { .object(["text": .string($0.text), "since": date($0.since)]) } ?? .null,
+            "waits_on_you": waitsJSON,
             "finished": .bool(finished),
             "look": look,
         ])

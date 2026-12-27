@@ -96,9 +96,11 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 
 - the plan has an open question, or is ready to tag;
 - the tag is at another commit than the plan;
-- the deploy or the publishing failed, or something before the deploy did. This ends when a later version is planned;
+- the deploy or the publishing failed, or something before the deploy did. This ends when you go on with a later version: plan it after the failure, or tag it. One you had planned already doesn't end it;
 - it is live or published with a failed check, and no test has a result yet;
 - Crow can't tell how it went for a reason you can look into: the version URL needs your yes, the run hasn't started or takes too long, the GitHub release isn't complete, or production still doesn't show the version 15 minutes later.
+
+The last two end when a later version is tagged. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
 
 **It says how old it is.** The card follows the record by itself. When GitHub or the record can't be read, or Crow has stopped following the release, it says so with the time of what it shows.
 

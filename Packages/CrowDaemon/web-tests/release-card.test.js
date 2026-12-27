@@ -298,6 +298,24 @@ async function run() {
     await T.land();
     eq('signed in: the step goes on', [T.steps()[3].dataset.state, T.text('.release-headline'), T.$$('.release-aws').length], ['now', 'Live', 0]);
 
+    // The sign-in is one more thing: what went wrong stays on a folded card.
+    T.server.aws_waits = [aws(['Read the service log'])];
+    const bad = state('testing');
+    bad.release.card.steps[3] = Object.assign(bad.release.card.steps[3], { state: 'problem', text: '1 of 4 failed, 3 to go' });
+    bad.release.card.headline = 'Live. 1 test failed';
+    await T.land(bad);
+    eq('a failed test stays, with the sign-in', [T.steps()[3].dataset.state, T.steps()[3].querySelector('.release-step-text').textContent,
+      T.text('.release-headline'), T.$('#release-body').hidden],
+    ['problem', '1 of 4 failed, 3 to go, needs AWS', 'Live. 1 test failed. Sign in to AWS to go on', true]);
+    await T.land(state('deploy_failed'));
+    eq('so does a failed deploy', [T.steps()[2].dataset.state, T.text('.release-headline')],
+      ['problem', 'The deploy failed. Sign in to AWS to go on']);
+    await T.land(state('live_failed_check'));
+    eq('…and a failed check', T.text('.release-headline'), 'Live, with a failed check. Sign in to AWS to go on');
+    await T.land(state('asked'));
+    eq('…and an open question', [T.steps()[0].querySelector('.release-step-text').textContent, T.text('.release-headline')],
+      ['1 open question, needs AWS', 'Waiting for an answer. Sign in to AWS to go on']);
+
     T.server.aws_waits = [aws(['Take the baselines'])];
     await T.land(state('planned'));
     eq('a plan can wait on AWS too', [T.steps()[0].dataset.state, T.steps()[3].dataset.state], ['waits', 'later']);
@@ -425,6 +443,23 @@ async function run() {
     eq('picking one shows it', [T.text('.release-name'), T.text('.release-headline')], ['acme/api v0.6.0', 'Live and tested']);
     await T.land();
     eq('…and it stays', [T.text('.release-name'), T.$('#release-pick').value], ['acme/api v0.6.0', 'acme/api@v0.6.0']);
+    T.selectBoard('inbox');
+    await settle();
+    T.$$('#board .inbox-card-release button').pop().click();
+    T.selectedId = SESSION;
+    T.releaseOnSession();
+    await settle();
+    eq('Open session in the Inbox shows the one that waits', [T.opened.pop(), T.text('.release-name')], [SESSION, 'acme/infra v2.0']);
+  }
+  {
+    // The next version was planned before this one failed.
+    const T = load();
+    const next = state('planned', { row: { id: 'acme/api@v0.6.1', version: 'v0.6.1' }, release: { id: 'acme/api@v0.6.1', version: 'v0.6.1' } });
+    await T.land(next);
+    await T.land(next, state('deploying'));
+    eq('the card stays on the one it showed', T.text('.release-name'), 'acme/api v0.6.1');
+    await T.land(next, state('deploy_failed'));
+    eq('…until another one waits on you', [T.text('.release-name'), T.text('.release-headline')], ['acme/api v0.6.0', 'The deploy failed']);
   }
 
   // -------------------------------------------------------------------------

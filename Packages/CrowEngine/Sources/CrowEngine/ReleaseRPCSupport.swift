@@ -420,7 +420,7 @@ public struct ReleaseRPC: Sendable {
                             "state": Self.string(record.watch?.state.rawValue),
                             "state_since": record.watch.map { Self.date($0.since) } ?? .null,
                             "watching": .bool(watching(record)),
-                            "headline": .string(card.headline), "waits_on_you": Self.string(card.waits?.text),
+                            "headline": .string(card.headline), "waits_on_you": card.waitsJSON,
                             "session": Self.string(record.session), "page": Self.string(record.page),
                         ])
                     }),
@@ -462,9 +462,7 @@ public struct ReleaseRPC: Sendable {
                     return .object([
                         "id": .string(record.id), "repo": .string(record.repo), "version": .string(record.version),
                         "session_id": Self.string(record.session), "headline": .string(card.headline),
-                        "waits_on_you": card.waits.map {
-                            .object(["text": .string($0.text), "since": Self.date($0.since)])
-                        } ?? .null,
+                        "waits_on_you": card.waitsJSON,
                         "finished": .bool(card.finished), "created_at": Self.date(record.createdAt),
                     ])
                 }

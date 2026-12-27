@@ -64,6 +64,26 @@ private final class Scene: @unchecked Sendable {
         github.wait(minutes: 3)
     }
 
+    /// Plans v0.6.1, in the same session.
+    func planNext(at date: Date? = nil, after: String? = nil) throws {
+        try github.store.transaction { store in
+            var next = ReleaseRecord(
+                id: try ReleaseID("acme/api@v0.6.1"), commit: Fixture.other, createdAt: date ?? github.now, since: "v0.6.0",
+                sinceCommit: Fixture.planned, changes: [], session: session)
+            next.after = [after].compactMap { $0 }
+            try store.save(next)
+        }
+    }
+
+    func tagNext() throws {
+        try github.store.transaction { store in
+            var next = try store.record(try ReleaseID("acme/api@v0.6.1"))!
+            next.watch = ReleaseWatch(at: github.now, state: .tagged, detail: "")
+            next.watch?.tag = .init(commit: Fixture.other, seenAt: github.now)
+            try store.save(next)
+        }
+    }
+
     func look() async { await watcher.look(github.id) }
 
     func tagged() async throws {
@@ -249,16 +269,59 @@ struct ReleaseCardTests {
         #expect(try scene.waits() == nil)
     }
 
-    @Test func aFailureStopsWaitingOnceTheNextVersionIsPlanned() async throws {
-        let scene = try await scene("deploy_failed")
-        #expect(try scene.waits()?.contains("The deploy failed") == true)
+    @Test(arguments: ["deploy_failed", "failed_before_deploy", "tagged_elsewhere"])
+    func aFailureStopsWaitingOnceTheNextVersionIsPlanned(_ name: String) async throws {
+        let scene = try await scene(name)
+        #expect(try scene.waits() != nil)
         scene.github.wait(minutes: 5)
-        try scene.github.store.transaction { store in
-            try store.save(ReleaseRecord(
-                id: try ReleaseID("acme/api@v0.6.1"), commit: Fixture.other, createdAt: scene.github.now, since: "v0.6.0",
-                sinceCommit: Fixture.planned, changes: []))
-        }
+        try scene.planNext()
         #expect(try scene.waits() == nil)
+        #expect(try scene.card()["finished"] == .bool(true))
+    }
+
+    /// v0.6.1 was planned while v0.6.0 was still a plan: that isn't an answer to
+    /// what then happens to v0.6.0.
+    @Test func aVersionPlannedBeforeAFailureDoesntAnswerIt() async throws {
+        let scene = try Scene()
+        scene.github.wait(minutes: 1)
+        try scene.planNext(after: scene.github.id.description)
+        try await scene.tagged { [$0.deployRun(going, done: false)] }
+        #expect(try scene.waits() == nil)
+        #expect(try scene.card()["finished"] == .bool(false))
+
+        scene.github.runs = [scene.github.deployRun(failed, conclusion: "failure")]
+        scene.github.wait(minutes: 5)
+        await scene.look()
+        #expect(try scene.waits() == "The deploy failed. Decide how to go on")
+        #expect(try scene.card()["finished"] == .bool(false))
+        // One entry: the next version waits for this one, not for the operator.
+        let rows = scene.service.sessionsJSON().arrayValue?.compactMap(\.objectValue) ?? []
+        #expect(rows.count == 2)
+        #expect(rows.filter { $0["waits_on_you"] != .null }.map { $0["id"] } == [release])
+
+        // Tagging it all the same is one.
+        scene.github.wait(minutes: 5)
+        try scene.tagNext()
+        #expect(try scene.waits() == nil)
+        #expect(try scene.card()["finished"] == .bool(true))
+    }
+
+    @Test(arguments: ["tagged_elsewhere", "failed_before_deploy", "cant_tell", "live_failed_check"])
+    func norDoesItHideAnyOtherTrouble(_ name: String) async throws {
+        let scene = try await scene(name)
+        let before = try scene.waits()
+        try scene.planNext(at: scene.github.record.createdAt.addingTimeInterval(1))
+        #expect(try scene.waits() == before && before != nil)
+        #expect(try scene.card()["finished"] == .bool(false))
+    }
+
+    /// Its tests go on until the next version is tagged, not only planned.
+    @Test func aReleaseInTestIsntFinishedByAPlan() async throws {
+        let scene = try await scene("testing")
+        scene.github.wait(minutes: 5)
+        try scene.planNext()
+        #expect(try scene.card()["finished"] == .bool(false))
+        try scene.tagNext()
         #expect(try scene.card()["finished"] == .bool(true))
     }
 
@@ -314,6 +377,13 @@ struct ReleaseCardTests {
     }
 
     // MARK: The Inbox's rows
+
+    @Test func waitsOnYouHasOneShape() async throws {
+        let scene = try await scene("deploy_failed")
+        let listed = try scene.service.list([:]).list("releases")[0]["waits_on_you"]
+        #expect(listed?.objectValue?["text"]?.stringValue?.isEmpty == false)
+        #expect(try listed == scene.card()["waits_on_you"] && listed == scene.row()["waits_on_you"])
+    }
 
     @Test func aReleaseWithoutASessionHasNoRowAndABrokenRecordHasOne() throws {
         let scene = try Scene()
