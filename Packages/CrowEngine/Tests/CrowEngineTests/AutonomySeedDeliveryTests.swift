@@ -24,14 +24,14 @@ struct AutonomySeedDeliveryTests {
 
         var tracker: IssueTracker { h.tracker }
         var session: Session { h.session }
-        @MainActor var seeded: SessionAutonomy? { h.state.sessions.first { $0.id == h.session.id }?.autonomySeeded }
+        @MainActor var seeded: SessionAutonomy? { h.state.sessions.first { $0.id == h.session.id }?.mergeSettingSeeded }
         @MainActor var storedSeeded: SessionAutonomy? {
-            h.tracker.store.data.sessions.first { $0.id == h.session.id }?.autonomySeeded
+            h.tracker.store.data.sessions.first { $0.id == h.session.id }?.mergeSettingSeeded
         }
 
         @MainActor func setMode(_ mode: SessionAutonomy?) {
             guard let idx = h.state.sessions.firstIndex(where: { $0.id == h.session.id }) else { return }
-            h.state.sessions[idx].autonomy = mode
+            h.state.sessions[idx].mergeSetting = mode.map { .chosen($0) }
         }
 
         @MainActor func addTerminal() {
@@ -45,10 +45,10 @@ struct AutonomySeedDeliveryTests {
     /// agent terminal. The tracker's seed hook goes to the coordinator, and a
     /// held seed that reaches the agent is marked given, as crowd wires them.
     func fixture(
-        flagOn: Bool = true, autonomy: SessionAutonomy? = nil, ticket: Bool = false, kind: SessionKind = .work,
+        setting: SessionAutonomy? = nil, ticket: Bool = false, kind: SessionKind = .work,
         withTerminal: Bool = true
     ) -> Fixture {
-        let h = SessionAutonomyEngineTests.harness(flagOn: flagOn, autonomy: autonomy, ticket: ticket)
+        let h = SessionAutonomyEngineTests.harness(setting: setting, ticket: ticket)
         if kind != .work, let idx = h.state.sessions.firstIndex(where: { $0.id == h.session.id }) {
             h.state.sessions[idx].kind = kind
         }
@@ -73,42 +73,40 @@ struct AutonomySeedDeliveryTests {
         return f
     }
 
-    /// The reviewer's case: the flag on, a ticketless session that resolves
-    /// to full-stop by default, and nobody passing anything on.
-    @Test func aDefaultFullStopSessionHearsAboutMarkWIPOnce() {
+    /// The reviewer's case: a ticketless session, which starts as Ask me, and nobody passing anything on.
+    @Test func aDefaultAskMeSessionHearsAboutMarkWIPOnce() {
         let f = fixture()
         f.tracker.deliverAutonomySeeds()
         #expect(f.pane.delivered.count == 1)
         let message = f.pane.delivered.first ?? ""
-        #expect(message.contains("**full-stop**"))
+        #expect(message.contains("**Ask me**"))
         #expect(message.contains("crow mark-wip"))
         #expect(message.hasSuffix("\n"), "submitted, not left in the prompt box")
-        #expect(f.seeded == .stop)
-        #expect(f.storedSeeded == .stop, "a restart doesn't send it again")
+        #expect(f.seeded == .ask)
+        #expect(f.storedSeeded == .ask, "a restart doesn't send it again")
 
         f.tracker.deliverAutonomySeeds()
         #expect(f.pane.delivered.count == 1)
     }
 
-    /// The web menu and `crow set-autonomy` change the stored mode; the next
+    /// The web and `crow set-autonomy` change the stored setting; the next
     /// pass (or the handler's own call) gives the agent the new contract.
-    @Test func aChangedModeIsDeliveredAgain() {
+    @Test func aChangedSettingIsDeliveredAgain() {
         let f = fixture()
         f.tracker.deliverAutonomySeeds()
-        f.setMode(.send)
+        f.setMode(.ship)
         #expect(f.tracker.deliverAutonomySeed(sessionID: f.session.id) == .sent)
         #expect(f.pane.delivered.count == 2)
-        #expect(f.pane.delivered.last?.contains("**full-send**") == true)
-        #expect(f.seeded == .send)
-        // Back to full-stop: that contract again.
-        f.setMode(.stop)
+        #expect(f.pane.delivered.last?.contains("**Ship**") == true)
+        #expect(f.seeded == .ship)
+        f.setMode(.hold)
         f.tracker.deliverAutonomySeeds()
         #expect(f.pane.delivered.count == 3)
-        #expect(f.pane.delivered.last?.contains("**full-stop**") == true)
+        #expect(f.pane.delivered.last?.contains("**Hold**") == true)
     }
 
-    @Test func noModeNoSeed() {
-        for f in [fixture(flagOn: false), fixture(ticket: true), fixture(kind: .review)] {
+    @Test func aTicketedSessionNobodyChoseForGetsNoSeed() {
+        for f in [fixture(ticket: true), fixture(kind: .review)] {
             f.tracker.deliverAutonomySeeds()
             #expect(f.pane.delivered.isEmpty)
             #expect(f.seeded == nil)
@@ -125,7 +123,7 @@ struct AutonomySeedDeliveryTests {
         f.addTerminal()
         f.tracker.deliverAutonomySeeds()
         #expect(f.pane.delivered.count == 1)
-        #expect(f.seeded == .stop)
+        #expect(f.seeded == .ask)
     }
 
     /// An agent that exited to a shell: the seed waits, isn't held twice,
@@ -136,19 +134,19 @@ struct AutonomySeedDeliveryTests {
         f.tracker.deliverAutonomySeeds()
         f.tracker.deliverAutonomySeeds()
         #expect(f.pane.delivered.isEmpty)
-        #expect(f.coordinator.held[f.session.id]?.map(\.key) == ["autonomy-seed|stop"])
+        #expect(f.coordinator.held[f.session.id]?.map(\.key) == ["autonomy-seed|ask"])
         #expect(f.seeded == nil)
 
         f.pane.command = "claude"
         #expect(f.coordinator.releaseNextHeld(sessionID: f.session.id))
         #expect(f.pane.delivered.count == 1)
-        #expect(f.seeded == .stop)
-        #expect(f.storedSeeded == .stop)
+        #expect(f.seeded == .ask)
+        #expect(f.storedSeeded == .ask)
     }
 
     @Test func managersAndReviewSessionsAreRefused() {
         let f = fixture(kind: .review)
-        #expect(f.coordinator.dispatchAutonomySeed(sessionID: f.session.id, mode: .stop) == .forbiddenOnReviewSession)
+        #expect(f.coordinator.dispatchAutonomySeed(sessionID: f.session.id, mode: .ask) == .forbiddenOnReviewSession)
         #expect(f.pane.delivered.isEmpty)
     }
 }

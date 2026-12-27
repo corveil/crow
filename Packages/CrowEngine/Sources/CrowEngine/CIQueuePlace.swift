@@ -40,7 +40,11 @@ extension CIQueueController {
                 ? "updating it from its base" : "waiting for its head's own run to start"])
         }
         if let item = state.manualMerge.first(where: { $0.number == number }) {
-            return CIQueuePlace(phase: .waiting, reasons: item.reasons)
+            // On Hold it isn't waiting for anything: the queue leaves it alone.
+            if item.session.mergeSetting == .hold { return nil }
+            return CIQueuePlace(phase: .waiting, reasons: item.reasons.map {
+                item.session.mergeSetting == .ask && $0 == CIQueuePolicy.noMergeLabelReason ? "set to Ask me" : $0
+            })
         }
         guard let item = state.queue.first(where: { $0.number == number }) else { return nil }
 

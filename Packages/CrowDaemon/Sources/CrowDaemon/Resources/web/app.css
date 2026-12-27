@@ -303,6 +303,42 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 .agent-exited-badge, .review-failed-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* Crow stopped prompting about a review, so it waits on the operator (crow#1919). */
 .review-stopped-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+/* Who merges the session's PR (crow#1977, merge-setting.js): one word on the
+   row and in the header, a button that opens the three choices. Drawn as an
+   outline, so it reads as a control beside the filled badges. */
+.merge-setting {
+  display: inline-flex; align-items: center; flex-shrink: 0;
+  padding: 1px 8px; border-radius: 10px;
+  background: transparent; color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  font: inherit; font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.merge-setting:hover { border-color: currentColor; }
+.merge-setting.is-ship, .merge-setting-item-word.is-ship { color: var(--green); }
+.merge-setting.is-hold, .merge-setting-item-word.is-hold { color: var(--text-muted); }
+.merge-setting.busy { opacity: 0.6; cursor: progress; }
+.merge-ask { display: inline-flex; align-items: center; gap: 6px; }
+.merge-ask-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.merge-ask-btn {
+  padding: 1px 10px; border-radius: 10px; border: 1px solid var(--border-strong);
+  background: transparent; color: var(--text-primary);
+  font: inherit; font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.merge-ask-btn:hover { background: var(--accent-soft); }
+.merge-ask-btn.merge-ask-ship { color: var(--green); border-color: var(--green); }
+.header-row .merge-setting, .header-row .merge-ask-btn, .header-row .merge-ask-badge { font-size: 12px; padding: 3px 10px; }
+.merge-setting-menu { min-width: 240px; }
+button.ctx-item.merge-setting-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%;
+  background: transparent; border: 0; text-align: left; font-family: inherit;
+}
+button.ctx-item.merge-setting-item:hover, button.ctx-item.merge-setting-item:focus-visible { background: var(--accent-soft); }
+.merge-setting-item-word { font-weight: 600; }
+.merge-setting-item-help { font-size: 11px; color: var(--text-secondary); }
+@media (max-width: 720px), (pointer: coarse) {
+  /* Finger-sized targets on phones. */
+  .merge-setting, .merge-ask-btn { min-height: 32px; padding: 4px 12px; border-radius: 16px; font-size: 12px; }
+}
 /* Snooze (crow#1828): a snoozed row's wake time, and the Woke pill a woken
    session carries until it is opened. */
 .snooze-badge { color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }

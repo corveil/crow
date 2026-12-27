@@ -242,24 +242,14 @@ public struct AppConfig: Codable, Sendable, Equatable {
             repoSlug: repoSlug, patterns: workspaces.flatMap(\.selfReviewRepos))
     }
 
-    /// Whether Crow holds a `crow:merge` PR whose **base** repo is `repoSlug`
-    /// on the merge gate itself, whatever GitHub's `autoMergeAllowed` says
-    /// (crow#1896): a workspace with ``WorkspaceInfo/holdMergeForSelfReview``
-    /// on lists the repo in its own ``WorkspaceInfo/selfReviewRepos``.
-    public func holdsMergeForSelfReview(repoSlug: String) -> Bool {
-        ReviewBodyPost.selfReviewOptedIn(
-            repoSlug: repoSlug,
-            patterns: workspaces.filter(\.holdMergeForSelfReview).flatMap(\.selfReviewRepos))
-    }
-
-    /// Whether a ticketless session working in one of these repos defaults to
-    /// full-send (crow#1817).
+    /// Whether a ticketless session working in one of these repos starts as
+    /// Ship (crow#1817, crow#1977).
     ///
     /// The session's own workspace decides. `workspaceNames` are the folders
     /// its worktrees sit in (`{devRoot}/{workspace}/{dir}`); when one names a
     /// configured workspace, only that workspace's ``WorkspaceInfo/fullSendRepos``
     /// count, so one workspace's list never makes another workspace's session
-    /// full-send. `repoSlugs` (the session's PR repos) match with
+    /// Ship. `repoSlugs` (the session's PR repos) match with
     /// ``repoMatchesPatterns``. `repoNames` (bare worktree repo names, for a
     /// session with no PR yet) match a pattern whose repo half is that name
     /// exactly (`acme/tools` matches `tools`); globs never match a bare name.
@@ -268,7 +258,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// workspace's folder) matches its PR slugs against every workspace's
     /// list, as the merge-without-review and self-review lists do, and never
     /// a bare name: nothing then says whose `tools` it is.
-    public func defaultsToFullSend(
+    public func defaultsToShip(
         repoSlugs: [String], repoNames: [String] = [], workspaceNames: [String] = []
     ) -> Bool {
         let wanted = Set(workspaceNames.map { $0.lowercased() })
@@ -284,6 +274,18 @@ public struct AppConfig: Codable, Sendable, Equatable {
             guard !pattern.contains("*"), let name = pattern.split(separator: "/").last else { return false }
             return names.contains(name.lowercased())
         }
+    }
+
+    /// The merge setting the workspace gives its sessions to start with
+    /// (crow#1977): ``WorkspaceInfo/defaultMergeSetting`` of the workspace whose
+    /// folder the session's worktree sits in. Nil when it sets none, or the
+    /// workspace isn't known. With worktrees in two workspaces that disagree,
+    /// the tighter setting.
+    public func defaultMergeSetting(workspaceNames: [String]) -> SessionAutonomy? {
+        let wanted = Set(workspaceNames.map { $0.lowercased() })
+        return workspaces.filter { wanted.contains($0.name.lowercased()) }
+            .compactMap(\.defaultMergeSetting)
+            .min { $1.isLooser(than: $0) }
     }
 
     /// The PR update strategy for a session in the workspace named `name`

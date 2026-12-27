@@ -66,7 +66,7 @@ final class ManualMergeBackendTests: XCTestCase {
     }
 
     /// crow#1817 review round 4: the commit each approval was given on, so a
-    /// full-send merge counts only an approval of the head. Other states and
+    /// Ship merge counts only an approval of the head. Other states and
     /// nodes without a commit add nothing.
     func testParseMergeSnapshotReadsTheCommitEachApprovalWasGivenOn() throws {
         let json = """

@@ -156,6 +156,7 @@ struct ParityGateTests {
                     mergeWithoutReviewRepos: ["owner/repo"],
                     selfReviewRepos: ["owner/repo"],
                     fullSendRepos: ["owner/repo"],
+                    defaultMergeSetting: .hold,
                     crossModelReview: true,
                     holdMergeForSelfReview: true,
                     customInstructions: "probe",

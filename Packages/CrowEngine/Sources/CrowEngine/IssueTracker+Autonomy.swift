@@ -3,19 +3,16 @@ import CrowCore
 import CrowIPC
 import CrowProvider
 
-// MARK: - Session merge modes (crow#1817)
+// MARK: - The merge setting: Ship, Ask me or Hold (crow#1817, crow#1977)
 //
-// Full-send / full-stop, behind the `session.autonomy` trial flag. crowd does
-// the mechanics and the enforcement: `add-merge-label` refuses a full-stop
-// session (`IssueTracker.addMergeLabel`), the watcher skips it and holds a
-// full-send session's merge on the merge gate (`AutoMergeController`), and the
-// verbs below report the gate and turn a PR into a draft on pushback. The
-// agent only judges what counts as pushback.
+// crowd does the mechanics and the enforcement: it stores the setting, mirrors
+// it in `crow:merge` (`AutoMergeController+MergeSetting`), merges only a Ship
+// PR (`AutoMergeController`), and the verbs below report the gate and turn a
+// PR into a draft on pushback. The agent only judges what counts as pushback.
 
 extension IssueTracker {
-    /// The merge mode in force for `session`, or nil when the `crow:merge`
-    /// label decides (the flag is off for it, or it has a ticket and no mode
-    /// of its own). See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
+    /// The merge setting in force for `session`, or nil for a Manager or a
+    /// review session. See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
     public func autonomy(for session: Session) -> SessionAutonomy.Resolution? {
         SessionAutonomy.resolve(
             session: session,
@@ -24,11 +21,153 @@ extension IssueTracker {
             config: mergeWithoutReviewConfigProvider())
     }
 
-    /// Whether the `session.autonomy` flag is on for `session` (or, with no
-    /// session, globally).
-    public func autonomyFlagOn(for session: Session?) -> Bool {
-        guard let config = mergeWithoutReviewConfigProvider() else { return false }
-        return ExperimentFlags.isOn(.sessionAutonomy, session: session, in: config)
+    /// The setting `session` starts with, before anyone chose one.
+    func startingMergeSetting(for session: Session) -> SessionAutonomy.Resolution {
+        SessionAutonomy.startingSetting(
+            session: session,
+            links: appState.links(for: session.id),
+            worktrees: appState.worktrees(for: session.id),
+            config: mergeWithoutReviewConfigProvider())
+    }
+
+    /// Store a session's setting, if it changed. Doesn't touch `updatedAt`:
+    /// recording what a PR's label says isn't activity.
+    func storeMergeSetting(sessionID: UUID, _ setting: StoredMergeSetting?) {
+        guard let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }),
+              appState.sessions[idx].mergeSetting != setting else { return }
+        appState.sessions[idx].mergeSetting = setting
+        store.mutate { data in
+            if let i = data.sessions.firstIndex(where: { $0.id == sessionID }) {
+                data.sessions[i].mergeSetting = setting
+            }
+        }
+    }
+
+    /// Set a work session's merge setting, or nil for the one it would start
+    /// with, and bring its PR into line at once: `crow:merge` goes on for Ship
+    /// and off otherwise, GitHub auto-merge an earlier Crow armed is turned
+    /// off, and a PR put on Hold loses `ci:full`, so its next push starts no
+    /// suite. Returns a warning for each part that failed; the setting holds
+    /// either way, and the watcher tries the label again.
+    ///
+    /// `caller` is the session the request came from. A session may only
+    /// tighten its own setting (``SessionAutonomy/refusesSelfChange(caller:target:from:to:)``).
+    public func setMergeSetting(
+        sessionID: UUID, to mode: SessionAutonomy?, caller: UUID? = nil, verb: String = "set-autonomy"
+    ) async throws -> [String] {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
+            throw SessionActionError.sessionNotFound
+        }
+        guard !session.isManager else { throw SessionActionError.managerSession(verb) }
+        guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
+        let before = autonomy(for: session)?.mode
+        if SessionAutonomy.refusesSelfChange(caller: caller, target: sessionID, from: before, to: mode) {
+            throw SessionActionError.loosensOwnSetting(verb: verb, current: before ?? .ask)
+        }
+        let label = session.mergeSetting?.label
+        if let mode {
+            storeMergeSetting(sessionID: sessionID, .init(mode: mode, source: .set, label: label))
+        } else if label != nil {
+            // The PR has been seen, so store the default: left unset, the next
+            // poll would read the `crow:merge` this setting put there as a
+            // person's.
+            let start = startingMergeSetting(for: session)
+            storeMergeSetting(sessionID: sessionID, .init(mode: start.mode, source: start.source, label: label))
+        } else {
+            storeMergeSetting(sessionID: sessionID, nil)
+        }
+        touch(sessionID: sessionID)
+        let after = appState.sessions.first(where: { $0.id == sessionID }).flatMap { autonomy(for: $0) }?.mode ?? .ask
+        CrowLog.automation(
+            "merge-setting: \(verb) set session \(sessionID.uuidString) to \(after.displayName)"
+            + (before.map { " (was \($0.displayName))" } ?? ""))
+        if after != .ask { appState.mergeAsks[sessionID] = nil }
+        return await applyMergeSettingToPR(sessionID: sessionID, mode: after, changed: before != after)
+    }
+
+    /// The operator touched the session: its retention clock starts again.
+    private func touch(sessionID: UUID) {
+        let now = mergeIO.now()
+        if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
+            appState.sessions[idx].updatedAt = now
+        }
+        store.mutate { data in
+            if let idx = data.sessions.firstIndex(where: { $0.id == sessionID }) {
+                data.sessions[idx].updatedAt = now
+            }
+        }
+    }
+
+    /// The PR half of ``setMergeSetting(sessionID:to:caller:verb:)``.
+    private func applyMergeSettingToPR(sessionID: UUID, mode: SessionAutonomy, changed: Bool) async -> [String] {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else { return [] }
+        autoMerge.labelWriteFailures[prLink.url] = nil
+        // A merged or closed PR has nothing left to bring into line.
+        if let status = appState.prStatus[sessionID], !status.isOpen { return [] }
+        guard let backend = codeBackend(for: session), AutoMergeController.canMirrorLabel(backend) else {
+            return mode == .ship
+                ? ["Crow can't merge \(prLink.url): this session's provider has no crow:merge label for it to set."]
+                : []
+        }
+        var warnings: [String] = []
+        let ship = mode == .ship
+        if session.mergeSetting?.labelSeen(onPR: prLink.url) != ship {
+            appState.isAddingMergeLabel[sessionID] = true
+            defer { appState.isAddingMergeLabel[sessionID] = false }
+            do {
+                try await autoMerge.writeMergeLabel(
+                    sessionID: sessionID, prURL: prLink.url, present: ship, backend: backend)
+            } catch {
+                warnings.append("Couldn't \(ship ? "add crow:merge to" : "take crow:merge off") \(prLink.url): "
+                    + String(error.localizedDescription.prefix(200)))
+            }
+        }
+        if !ship, let failure = await autoMerge.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: prLink.url) {
+            warnings.append(failure.prefix(1).uppercased() + failure.dropFirst())
+        }
+        if mode == .hold, changed {
+            do {
+                try await backend.removeLabel(prURL: prLink.url, name: CIGateConvention.fullSuiteLabel)
+            } catch {
+                warnings.append("Couldn't take ci:full off \(prLink.url), so a push may still start its full suite: "
+                    + String(error.localizedDescription.prefix(200)))
+            }
+        }
+        if ship, warnings.isEmpty {
+            // Judge the PR now, on a fresh read, not on the next poll.
+            await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            if let warning = autoMergeWarning(sessionID: sessionID) { warnings.append(warning) }
+        }
+        return warnings
+    }
+
+    /// Move crow#1817's modes to the merge setting, once per store
+    /// (``MergeSettingMigration``). crowd calls it at start, before the first
+    /// poll looks at a PR's label.
+    public func migrateMergeSettings(config: AppConfig?) {
+        guard store.data.mergeSettingsMigratedAt == nil else { return }
+        var migrated: [UUID: Session] = [:]
+        for var session in appState.sessions where MergeSettingMigration.migrate(
+            &session, links: appState.links(for: session.id), worktrees: appState.worktrees(for: session.id),
+            config: config) {
+            migrated[session.id] = session
+        }
+        for idx in appState.sessions.indices {
+            guard let session = migrated[appState.sessions[idx].id] else { continue }
+            appState.sessions[idx].mergeSetting = session.mergeSetting
+            appState.sessions[idx].mergeSettingSeeded = session.mergeSettingSeeded
+        }
+        let now = mergeIO.now()
+        store.mutate { data in
+            for idx in data.sessions.indices {
+                guard let session = migrated[data.sessions[idx].id] else { continue }
+                data.sessions[idx].mergeSetting = session.mergeSetting
+                data.sessions[idx].mergeSettingSeeded = session.mergeSettingSeeded
+            }
+            data.mergeSettingsMigratedAt = now
+        }
+        CrowLog.automation("merge-setting: migrated \(migrated.count) session(s) with a default merge mode")
     }
 
     /// The merge gate's review rules for a PR of `sessionID` in `repoSlug`:
@@ -53,13 +192,12 @@ extension IssueTracker {
 
     // MARK: Seed delivery
 
-    /// Give each session's agent the contract of its merge mode, the mode's
-    /// seed, when the mode first applies or no longer matches the one its
-    /// agent last heard (``Session/autonomySeeded``). Runs on every poll, so
-    /// the seed reaches the agent however the mode came about: a ticketless
-    /// session's full-stop default, `set-autonomy`, the web menu. A session
-    /// whose agent can't take it yet (no terminal, still launching) is asked
-    /// again on the next poll.
+    /// Give each session's agent the contract of its merge setting, its seed,
+    /// when the setting first applies or no longer matches the one its agent
+    /// last heard (``Session/mergeSettingSeeded``). Runs on every poll, so the
+    /// seed reaches the agent however the setting came about. A session whose
+    /// agent can't take it yet (no terminal, still launching) is asked again
+    /// on the next poll.
     public func deliverAutonomySeeds() {
         guard onAutonomySeed != nil else { return }
         for session in appState.sessions where session.status != .completed && session.status != .archived {
@@ -67,18 +205,23 @@ extension IssueTracker {
         }
     }
 
-    /// The seed for one session, when its agent hasn't had its mode's
-    /// contract: what became of it, or nil when none was due (no mode, the
-    /// flag off, a Manager or review session, the contract already given).
-    /// `set-autonomy` calls it at once, so a mode changed from the menu
-    /// reaches the agent without waiting for a poll.
+    /// The seed for one session, when its agent hasn't had its setting's
+    /// contract: what became of it, or nil when none was due. `set-autonomy`
+    /// calls it at once, so a setting changed in the UI reaches the agent
+    /// without waiting for a poll.
+    ///
+    /// A ticketed session nobody chose a setting for gets none: its own prompt
+    /// covers its PR, and a turn in every session to say "Ask me" isn't worth
+    /// what it costs.
     @discardableResult
     public func deliverAutonomySeed(sessionID: UUID) -> QuickActionDispatchResult? {
         guard let onAutonomySeed,
               let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let mode = autonomy(for: session)?.mode, session.autonomySeeded != mode else { return nil }
-        let result = onAutonomySeed(sessionID, mode)
-        if result.isSent { markAutonomySeeded(sessionID: sessionID, mode: mode) }
+              let resolution = autonomy(for: session), session.mergeSettingSeeded != resolution.mode,
+              session.mergeSettingSeeded != nil || resolution.source == .set
+                || session.effectiveTicketURL(from: appState.links(for: sessionID)) == nil else { return nil }
+        let result = onAutonomySeed(sessionID, resolution.mode)
+        if result.isSent { markAutonomySeeded(sessionID: sessionID, mode: resolution.mode) }
         return result
     }
 
@@ -86,14 +229,55 @@ extension IssueTracker {
     /// was sent, or, for a held seed, once it reached the agent.
     public func markAutonomySeeded(sessionID: UUID, mode: SessionAutonomy) {
         guard let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }),
-              appState.sessions[idx].autonomySeeded != mode else { return }
-        appState.sessions[idx].autonomySeeded = mode
+              appState.sessions[idx].mergeSettingSeeded != mode else { return }
+        appState.sessions[idx].mergeSettingSeeded = mode
         store.mutate { data in
             if let i = data.sessions.firstIndex(where: { $0.id == sessionID }) {
-                data.sessions[i].autonomySeeded = mode
+                data.sessions[i].mergeSettingSeeded = mode
             }
         }
-        CrowLog.automation("autonomy: session \(sessionID.uuidString)'s agent has the full-\(mode.rawValue) contract")
+        CrowLog.automation(
+            "merge-setting: session \(sessionID.uuidString)'s agent has the \(mode.displayName) contract")
+    }
+
+    // MARK: Asking the operator
+
+    /// Pure: whether an Ask me PR waits on the operator, and what it says. It
+    /// does once it is approved, whatever its checks say: they are what Ship
+    /// waits for. In a repo that merges without review nobody approves it, so
+    /// there it waits once its checks pass and nothing in the review holds it.
+    nonisolated static func mergeAsk(for facts: MergeGateFacts, rules: MergeGateRules) -> String? {
+        guard facts.state == "OPEN", !facts.isDraft else { return nil }
+        let approved = PRStatus.ReviewStatus.from(
+            reviewDecision: facts.reviewDecision, latestReviewStates: facts.latestReviewStates) == .approved
+        guard approved || (facts.checksState == "SUCCESS" && MergeGate.reviewPasses(facts, rules: rules)) else {
+            return nil
+        }
+        let why = approved ? "is approved" : "is green, and its repo merges without a review"
+        return "PR #\(facts.number) \(why). Ship lets Crow merge it once its checks pass. Hold leaves it alone."
+    }
+
+    /// Show each Ask me session whose PR is approved as waiting on the
+    /// operator, or take that back. Runs after a poll has settled the setting.
+    func applyMergeAsks(byURL: [String: PRRecord]) {
+        for session in appState.sessions {
+            let link = appState.links(for: session.id).first { $0.linkType == .pr }
+            guard autonomy(for: session)?.mode == .ask, let link else {
+                if appState.mergeAsks[session.id] != nil { appState.mergeAsks[session.id] = nil }
+                continue
+            }
+            guard let pr = byURL[link.url] else { continue }
+            let message = Self.mergeAsk(
+                for: MergeGateFacts(pr),
+                rules: mergeGateRules(sessionID: session.id, repoSlug: pr.repoNameWithOwner, approval: .board))
+            guard let message else {
+                if appState.mergeAsks[session.id] != nil { appState.mergeAsks[session.id] = nil }
+                continue
+            }
+            let since = appState.mergeAsks[session.id].flatMap { $0.prURL == link.url ? $0.since : nil }
+            let ask = MergeAsk(message: message, prURL: link.url, prNumber: pr.number, since: since ?? mergeIO.now())
+            if appState.mergeAsks[session.id] != ask { appState.mergeAsks[session.id] = ask }
+        }
     }
 
     // MARK: crow merge-gate
@@ -101,13 +285,12 @@ extension IssueTracker {
     /// `crow merge-gate --pr <url>`: whether Crow's automation may merge the
     /// PR now, and why not. Reads the PR fresh and writes nothing.
     ///
-    /// The review rule always reads the repo's merge-without-review and
-    /// self-review lists, whatever `session.autonomy` and GitHub's auto-merge
-    /// setting say: the CI queue reads them on every repo (crow#1909), and
-    /// `queue.sh` asks this verb, so both queues give one answer. The
-    /// `crow:merge` label is required, and a full-stop session's PR never passes. A
-    /// full-send session's PR counts an approving latest review as the
-    /// watcher's hold does (``MergeGateApproval/forMode(_:otherwise:)``).
+    /// The review rule reads the repo's merge-without-review and self-review
+    /// lists, as the CI queue does (crow#1909), and `queue.sh` asks this verb,
+    /// so both queues give one answer. The `crow:merge` label is required. A
+    /// session's Ask me or Hold PR never passes, and its Ship PR counts an
+    /// approving latest review as the watcher does
+    /// (``MergeGateApproval/forMode(_:otherwise:)``).
     public func mergeGate(prURL: String) async throws -> MergeGateReport {
         let url = prURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let repo = SessionAutonomy.prRepoSlug(fromURL: url) else {
@@ -126,39 +309,36 @@ extension IssueTracker {
             throw SessionActionError.providerFailed(String(error.localizedDescription.prefix(200)))
         }
         let config = mergeWithoutReviewConfigProvider()
-        let flagOn = config.map { ExperimentFlags.isOn(.sessionAutonomy, session: session, in: $0) } ?? false
         // Named apart from `autonomy(for:)`: a local `autonomy` would shadow
         // the method inside its own initializer, which some compilers reject.
         let resolution: SessionAutonomy.Resolution? = session.flatMap { self.autonomy(for: $0) }
         let slug = snapshot.repoNameWithOwner.isEmpty ? repo : snapshot.repoNameWithOwner
-        // A full-send session's merge is held on the unattended approval
-        // rule, so the verb that session is told to read uses it too.
+        // A Ship PR is held on the unattended approval rule, so the verb its
+        // agent is told to read uses it too.
         let approval = MergeGateApproval.forMode(resolution?.mode, otherwise: .decision)
         let rules = MergeGateRules.forRepo(slug, config: config, approval: approval)
         let facts = MergeGateFacts(snapshot)
         let verdict = MergeGate.evaluate(
-            facts, rules: rules, requireMergeLabel: true, fullStop: resolution?.mode == .stop)
+            facts, rules: rules, requireMergeLabel: true, setting: resolution?.mode)
         return MergeGateReport(
             prURL: snapshot.url.isEmpty ? url : snapshot.url, number: snapshot.number, repo: slug,
             facts: facts, rules: rules, verdict: verdict, sessionID: session?.id, sessionName: session?.name,
-            autonomy: resolution, flagOn: flagOn, watcherEnabled: autoMergeWatcherEnabledProvider(),
+            autonomy: resolution, watcherEnabled: autoMergeWatcherEnabledProvider(),
             repoAutoMergeAllowed: snapshot.repoAutoMergeAllowed)
     }
 
     // MARK: crow mark-wip
 
-    /// `crow mark-wip --session <uuid>`: full-stop's pushback mechanics. The
+    /// `crow mark-wip --session <uuid>`: what an agent does on pushback. The
     /// session's PR becomes a draft, and its title gets `WIP: ` in front,
     /// once. A PR already a draft, or already titled `WIP:`, is left as it is,
-    /// so a second run changes nothing. Needs `session.autonomy` on for the
-    /// session.
+    /// so a second run changes nothing.
     public func markWIP(sessionID: UUID) async throws -> MarkWIPResult {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
         guard !session.isManager else { throw SessionActionError.managerSession("mark-wip") }
         guard session.kind != .review else { throw SessionActionError.reviewSession("mark-wip") }
-        guard autonomyFlagOn(for: session) else { throw SessionActionError.autonomyOff("mark-wip") }
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
             throw SessionActionError.noPRLink("mark-wip")
         }
@@ -207,92 +387,21 @@ extension IssueTracker {
         "WIP: " + title.trimmingCharacters(in: .whitespaces)
     }
 
-    // MARK: Turning full-stop
-
-    /// Take a session's PR off every path to an automated merge, once it
-    /// turns full-stop: remove `crow:merge`, and turn off the GitHub
-    /// auto-merge Crow armed (else GitHub would still merge it). Returns a
-    /// warning for each step that failed, and one when the session's provider
-    /// can't do either; the mode is set either way.
-    ///
-    /// Two callers: `set-autonomy` when it sets full-stop, and the watcher
-    /// (`applyFullStopDisarms`) for a session that reached full-stop any other
-    /// way, or whose earlier disarm failed partway. `trigger` names the caller
-    /// in the log.
-    public func disarmForFullStop(sessionID: UUID, trigger: String = "set-autonomy") async -> [String] {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else { return [] }
-        // Nothing to do is not the same as nothing done: say so.
-        guard let backend = codeBackend(for: session), backend.capabilities.contains(.prModeMechanics) else {
-            let warning = "couldn't take crow:merge off \(prLink.url) or turn off its auto-merge: this session's "
-                + "provider doesn't let Crow change either, so check the PR by hand"
-            CrowLog.automation("\(trigger): session \(sessionID.uuidString) is full-stop — \(warning)")
-            return [warning]
-        }
-        // The label comes off, so a later switch back to full-send labels the
-        // PR again instead of remembering this ready phase as done.
-        autoMerge.fullSendLabeled.remove(prLink.url)
-        autoMerge.fullSendLabelFailures[prLink.url] = nil
-        var warnings: [String] = []
-        do {
-            try await backend.removeLabel(prURL: prLink.url, name: AutoMergeController.autoMergeLabel)
-            pendingMergeLabelSessions.remove(sessionID)
-            appState.prStatus[sessionID]?.hasMergeLabel = false
-        } catch {
-            warnings.append("couldn't remove crow:merge from \(prLink.url): "
-                + String(error.localizedDescription.prefix(200)))
-        }
-        if session.autoMergeEnabledAt != nil {
-            do {
-                try await backend.disableAutoMerge(prURL: prLink.url)
-                let now = mergeIO.now()
-                if let idx = appState.sessions.firstIndex(where: { $0.id == sessionID }) {
-                    appState.sessions[idx].autoMergeEnabledAt = nil
-                    appState.sessions[idx].updatedAt = now
-                }
-                store.mutate { data in
-                    if let idx = data.sessions.firstIndex(where: { $0.id == sessionID }) {
-                        data.sessions[idx].autoMergeEnabledAt = nil
-                        data.sessions[idx].updatedAt = now
-                    }
-                }
-            } catch {
-                warnings.append("couldn't turn off GitHub auto-merge on \(prLink.url), so GitHub may still "
-                    + "merge it: " + String(error.localizedDescription.prefix(200)))
-            }
-        }
-        CrowLog.automation(
-            "\(trigger): session \(sessionID.uuidString) is full-stop — disarmed \(prLink.url)"
-            + (warnings.isEmpty ? "" : " with warnings: \(warnings.joined(separator: "; "))"))
-        return warnings
-    }
 }
 
 extension MergeGateRules {
-    /// The review rules for a PR of `sessionID` in `repoSlug` (crow#1817).
-    /// Merge PR passes `.board`, the CI queue `.decision`.
+    /// The review rules for a PR of `sessionID` in `repoSlug` (crow#1817): the
+    /// repo's merge-without-review and self-review lists, and what counts as
+    /// an approval. Merge PR passes `.board`, the CI queue `.decision`.
     ///
-    /// The CI queue always follows the repo's merge-without-review and
-    /// self-review lists (crow#1909): GitHub leaves the review decision empty
-    /// on a self-reviewed PR, so without them the queue could never run one.
-    /// Merge PR follows them only with `session.autonomy` on for the session
-    /// (globally, when there is none); with it off it keeps `.board` alone.
-    ///
-    /// A full-send session's PR gets `.unattended`
-    /// instead of `.decision`, the rule its merge is held on, while Merge PR
-    /// keeps `.board`, since a person presses it
+    /// A Ship PR gets `.unattended` instead of `.decision`, the rule its merge
+    /// is held on, while Merge PR keeps `.board`, since a person presses it
     /// (``MergeGateApproval/forMode(_:otherwise:)``).
     @MainActor
     public static func forSession(
         _ sessionID: UUID?, repoSlug: String, approval: MergeGateApproval, appState: AppState, config: AppConfig?
     ) -> MergeGateRules {
-        let session = sessionID.flatMap { id in appState.sessions.first { $0.id == id } }
-        guard let config,
-              approval != .board || ExperimentFlags.isOn(.sessionAutonomy, session: session, in: config) else {
-            return MergeGateRules(approval: approval)
-        }
-        // Nil with the flag off, so no merge mode applies then.
-        let mode: SessionAutonomy? = session.flatMap { found in
+        let mode = sessionID.flatMap { id in appState.sessions.first { $0.id == id } }.flatMap { found in
             SessionAutonomy.resolve(
                 session: found, links: appState.links(for: found.id),
                 worktrees: appState.worktrees(for: found.id), config: config)?.mode
@@ -312,7 +421,6 @@ public struct MergeGateReport: Sendable {
     public var sessionID: UUID?
     public var sessionName: String?
     public var autonomy: SessionAutonomy.Resolution?
-    public var flagOn: Bool
     public var watcherEnabled: Bool
     public var repoAutoMergeAllowed: Bool?
 
@@ -348,7 +456,6 @@ public struct MergeGateReport: Sendable {
             "session_name": sessionName.map { .string($0) } ?? .null,
             "autonomy": autonomy.map { .string($0.mode.rawValue) } ?? .null,
             "autonomy_source": autonomy.map { .string($0.source.rawValue) } ?? .null,
-            "autonomy_enabled": .bool(flagOn),
             "auto_merge_watcher": .bool(watcherEnabled),
             "repo_auto_merge_allowed": repoAutoMergeAllowed.map { .bool($0) } ?? .null,
         ]

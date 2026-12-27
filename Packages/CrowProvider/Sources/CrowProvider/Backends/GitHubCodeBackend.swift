@@ -11,7 +11,6 @@ import CrowCore
 /// Capabilities:
 /// - `.autoMergeLabel` — supports `gh label create crow:merge`.
 /// - `.batchedPRStates` — batches multiple PR states in one GraphQL call.
-/// - `.autoMerge` — supports `gh pr merge --auto --squash --delete-branch`.
 /// - `.updateBranch` — supports `gh pr update-branch`.
 /// - `.directMerge` — supports `gh pr merge --squash --delete-branch` (no `--auto`).
 /// - `.requestReviewers` — supports `gh pr edit --add-reviewer`.
@@ -27,7 +26,6 @@ public struct GitHubCodeBackend: CodeBackend {
     public static let declaredCapabilities: Set<CodeCapability> = [
         .autoMergeLabel,
         .batchedPRStates,
-        .autoMerge,
         .updateBranch,
         .directMerge,
         .requestReviewers,
@@ -421,7 +419,7 @@ public struct GitHubCodeBackend: CodeBackend {
         return out
     }
 
-    // MARK: - enableAutoMerge / updateBranch
+    // MARK: - addMergeLabel / updateBranch
 
     public func addMergeLabel(prURL: String) async throws {
         // Direct argv (not `sh -c`) eliminates shell interpolation around
@@ -492,30 +490,6 @@ public struct GitHubCodeBackend: CodeBackend {
         return try Self.parseOpenReviewingLabels(output)
     }
 
-    public func enableAutoMerge(prURL: String) async throws {
-        // Run inside $TMPDIR so gh doesn't pick up the cwd's git config when
-        // detecting the repo. Direct argv (not `sh -c`) eliminates any shell
-        // interpolation surface around `prURL`.
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "merge", prURL, "--auto", "--squash", "--delete-branch"],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
-    }
-
-    /// Same invocation as `enableAutoMerge` minus `--auto`, which is the whole
-    /// difference: `--auto` queues the merge behind GitHub's required checks
-    /// and reviews, while this merges immediately. GitHub still refuses if the
-    /// PR is genuinely unmergeable, but it will NOT wait for pending checks —
-    /// so callers must have verified greenness themselves (#888).
-    public func mergeNow(prURL: String) async throws {
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "merge", prURL, "--squash", "--delete-branch"],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
-    }
-
     /// One GraphQL read of everything the manual merge gates need, plus the
     /// repository's allowed merge methods (CROW-1598). Runs from `$TMPDIR`
     /// like the merge itself, and goes by owner/repo/number rather than URL.
@@ -540,7 +514,7 @@ public struct GitHubCodeBackend: CodeBackend {
     /// `gh pr merge` with the repo's method, `--delete-branch`, and
     /// `--match-head-commit`, so GitHub itself refuses if the head moved
     /// after the caller's snapshot (CROW-1598). No `--admin`, no `--auto`.
-    /// Direct argv from `$TMPDIR`, like `mergeNow`.
+    /// Direct argv from `$TMPDIR`, so gh doesn't infer the repo from the cwd.
     public func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws {
         guard Self.isSafeCommitSha(matchHeadCommit) else {
             throw ProviderError.commandFailed("merge: refusing malformed head SHA \(matchHeadCommit)")
@@ -720,7 +694,7 @@ public struct GitHubCodeBackend: CodeBackend {
         return changed
     }
 
-    // MARK: - Session merge modes (crow#1817)
+    // MARK: - Merge settings (crow#1817)
 
     /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like
     /// `addMergeLabel`.

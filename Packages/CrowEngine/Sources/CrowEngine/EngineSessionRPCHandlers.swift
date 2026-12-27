@@ -218,7 +218,7 @@ func makeEngineSessionHandlers(
                 if let recording {
                     result["recording"] = recording.row(for: s, appState: capturedAppState)
                 }
-                // The session's merge mode (crow#1817), as on `list-sessions`.
+                // The session's merge setting (crow#1977), as on `list-sessions`.
                 result.merge(
                     SessionAutonomyJSON.fields(for: s, appState: capturedAppState, config: recConfig),
                     uniquingKeysWith: { _, new in new })

@@ -243,7 +243,7 @@ r() { jq -r ".repos[0] | $1" <<< "$st"; }
 pr() { jq -r --argjson n "$1" ".repos[0] | [.holder // empty, .queue[]] | map(select(.number == \$n)) | .[0] | $2" <<< "$st"; }
 check "active, inReview, and list-links PRs are queued; completed and review sessions are not" \
   "11 12 15 16 17" "$(r '[.holder.number, .queue[].number] | sort | map(tostring) | join(" ")')"
-check "an approved PR without crow:merge merges by hand: outside the queue" "14" "$(r '[.manual_merge[].number] | map(tostring) | join(" ")')"
+check "an approved PR without crow:merge is outside the queue" "14" "$(r '[.manual_merge[].number] | map(tostring) | join(" ")')"
 contains "a repo without the convention is ignored" "$(jq -c .ignored <<< "$st")" "o/plain does not follow the CI Gate convention"
 contains "a non-GitHub link is ignored" "$(jq -c .ignored <<< "$st")" "not a github.com pull request URL"
 check "a mixed-case URL lands in the lowercase repo" "S12" "$(pr 12 .session.id)"
@@ -259,52 +259,53 @@ lacks "an approved PR never asks the merge gate" "$(cat "$FIX/merge-gate.log" 2>
 mkpr 16 '{"created": "2026-10-23T09:00:00Z", "review": ""}'
 st=$(q status)
 check "no gate answer: an unreviewed PR waits, as before" "review decision is " "$(pr 16 '.reasons | join(",")')"
-echo '{"autonomy_enabled": false, "review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
+echo '{"review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
 st=$(q status)
-check "session.autonomy off, a merge-without-review repo: ready without an approval (crow#1909)" "true" "$(pr 16 .ready)"
-echo '{"autonomy_enabled": false, "review": {"pass": false, "rule": "merge-without-review+self-review",
+check "a merge-without-review repo: ready without an approval (crow#1909)" "true" "$(pr 16 .ready)"
+echo '{"review": {"pass": false, "rule": "merge-without-review+self-review",
        "reasons": ["the self-review (crow/review) of its head is still running"]}}' > "$FIX/merge-gate-16.json"
 st=$(q status)
-check "session.autonomy off: the gate says what holds it" "the self-review (crow/review) of its head is still running" "$(pr 16 '.reasons | join(",")')"
-echo '{"autonomy_enabled": true, "review": {"pass": true, "rule": "merge-without-review", "reasons": []}}' > "$FIX/merge-gate-16.json"
-st=$(q status)
-check "session.autonomy on, a merge-without-review repo: ready without an approval" "true" "$(pr 16 .ready)"
-echo '{"autonomy_enabled": true, "review": {"pass": false, "rule": "merge-without-review+self-review",
+check "the gate says what holds it" "the self-review (crow/review) of its head is still running" "$(pr 16 '.reasons | join(",")')"
+echo '{"review": {"pass": false, "rule": "merge-without-review+self-review",
        "reasons": ["no self-review (crow/review) has reported on its head"]}}' > "$FIX/merge-gate-16.json"
 st=$(q status)
-check "and the gate says what holds it" "no self-review (crow/review) has reported on its head" "$(pr 16 '.reasons | join(",")')"
-echo '{"autonomy_enabled": true, "review": {"pass": false, "rule": "approved", "reasons": ["it is not approved (review decision none)"]}}' > "$FIX/merge-gate-16.json"
+check "or that no self-review has reported" "no self-review (crow/review) has reported on its head" "$(pr 16 '.reasons | join(",")')"
+echo '{"review": {"pass": false, "rule": "approved", "reasons": ["it is not approved (review decision none)"]}}' > "$FIX/merge-gate-16.json"
 st=$(q status)
 check "a repo off the lists keeps the queue's words" "review decision is " "$(pr 16 '.reasons | join(",")')"
 mkpr 16 '{"created": "2026-10-23T09:00:00Z"}'
 rm -f "$FIX/merge-gate-16.json" "$FIX/merge-gate.log"
 st=$(q status)
 
-echo "status: a full-send session's PR asks the merge gate even when approved (crow#1817)"
-full_send_12() { # full_send_12 <autonomy_enabled>
+echo "status: a PR set to Ship asks the merge gate even when approved (crow#1817)"
+set_merge() { # set_merge <session id> <ship|ask|hold>; restore with: mv "$TMP/sessions.bak" "$FIX/sessions.json"
   cp "$FIX/sessions.json" "$TMP/sessions.bak"
-  jq --argjson on "$1" '(.sessions[] | select(.id == "S12")) += {autonomy: "send", autonomy_enabled: $on}' \
+  jq --arg id "$1" --arg m "$2" '(.sessions[] | select(.id == $id)).autonomy = $m' \
     "$TMP/sessions.bak" > "$FIX/sessions.json"
 }
-STALE_12='{"autonomy_enabled": true, "review": {"pass": false, "rule": "approved", "approval": "unattended",
+STALE_12='{"review": {"pass": false, "rule": "approved", "approval": "unattended",
   "reasons": ["it was approved on an earlier commit, not its head (h12b): an unattended merge needs an approval of the head"]}}'
-HEAD_12='{"autonomy_enabled": true, "review": {"pass": true, "rule": "approved", "approval": "unattended", "reasons": []}}'
-full_send_12 true
+HEAD_12='{"review": {"pass": true, "rule": "approved", "approval": "unattended", "reasons": []}}'
+set_merge S12 ship
 echo "$STALE_12" > "$FIX/merge-gate-12.json"
 st=$(q status)
-contains "an approved full-send PR asks the merge gate" "$(cat "$FIX/merge-gate.log" 2>/dev/null)" "pull/12"
+contains "an approved PR set to Ship asks the merge gate" "$(cat "$FIX/merge-gate.log" 2>/dev/null)" "pull/12"
 check "an approval of an earlier commit holds it, as crowd's queue does" "false" "$(pr 12 .ready)"
 contains "in the gate's words" "$(pr 12 '.reasons | join(",")')" "approved on an earlier commit"
 echo "$HEAD_12" > "$FIX/merge-gate-12.json"
 st=$(q status)
 check "an approval of its head: ready" "true" "$(pr 12 .ready)"
 mv "$TMP/sessions.bak" "$FIX/sessions.json"
-full_send_12 false
-rm -f "$FIX/merge-gate.log"
-echo "$STALE_12" > "$FIX/merge-gate-12.json"
+set_merge S12 hold
+rm -f "$FIX/merge-gate-12.json"
 st=$(q status)
-lacks "session.autonomy off for the session: the approved PR isn't asked" "$(cat "$FIX/merge-gate.log" 2>/dev/null)" "pull/12"
-check "and is ready on its decision, as before" "true" "$(pr 12 .ready)"
+check "a PR on Hold isn't queued, even while it still carries crow:merge (crow#1977)" "null" "$(pr 12 .number)"
+check "it is in manual_merge with its setting" "12 hold" \
+  "$(r '.manual_merge[] | select(.number == 12) | "\(.number) \(.merge_setting)"')"
+check "and is never next" "16" "$(r .next)"
+out=$(q advance --repo o/r --pr 12); rc=$?
+check "advance --pr on it exits 2" "2" "$rc"
+contains "and says it is on Hold" "$out" "#12 is set to Hold"
 mv "$TMP/sessions.bak" "$FIX/sessions.json"
 rm -f "$FIX/merge-gate-12.json" "$FIX/merge-gate.log"
 st=$(q status)
@@ -351,7 +352,7 @@ check "it is in manual_merge, marked added" "40 true" "$(r '.manual_merge[] | se
 check "and is never stripped" "[]" "$(r '.to_strip | map(select(. == 40)) | tostring')"
 out=$(q advance --repo o/r --pr 40); rc=$?
 check "advance --pr on it exits 2" "2" "$rc"
-contains "and says it needs crow:merge" "$out" "#40 has no crow:merge"
+contains "and says it needs Ship" "$out" "#40 isn't set to Ship"
 echo '{"repo": "o/r", "hold": ["twelve"]}' > "$TMP/queues/o-r.json"
 out=$(q status); rc=$?
 check "a malformed queue file exits 2" "2" "$rc"
@@ -477,7 +478,7 @@ check "it is reported under manual_merge with its suite" "14 running true" \
 check "and is never the holder" "11" "$(jq -r .holder.number <<< "$out")"
 out=$(q advance --repo o/r --pr 14); rc=$?
 check "advance --pr on it exits 2" "2" "$rc"
-contains "and says why" "$out" "#14 has no crow:merge, so it merges by hand"
+contains "and says why" "$out" "#14 isn't set to Ship (it has no crow:merge)"
 mkpr 14 '{"labels": []}'
 
 
@@ -543,15 +544,15 @@ mkpr 12 "{\"head\": \"h12b\", \"review\": \"REVIEW_REQUIRED\"}" "$FIX/pr-12.afte
 out=$(q advance --repo o/r --pr 12)
 check "lost approval after the update → not labeled" "approval_lost" "$(jq -r '.attempts[0].outcome' <<< "$out")"
 lacks "and no label" "$(glog)" "--add-label"
-# A full-send PR: GitHub keeps the approval, but it was of the old head.
-full_send_12 true
+# A PR set to Ship: GitHub keeps the approval, but it was of the old head.
+set_merge S12 ship
 mkpr 12 '{"created": "2026-10-23T08:00:00Z"}'
 mkpr 12 '{"head": "h12b"}' "$FIX/pr-12.after-update.json"
 echo "$HEAD_12" > "$FIX/merge-gate-12.json"
 echo "$STALE_12" > "$FIX/merge-gate-12.after-update.json"
 : > "$FIX/gh.log"
 out=$(q advance --repo o/r --pr 12)
-check "a full-send PR's approval doesn't carry over the update → not labeled" "approval_lost" "$(jq -r '.attempts[0].outcome' <<< "$out")"
+check "a Ship PR's approval doesn't carry over the update → not labeled" "approval_lost" "$(jq -r '.attempts[0].outcome' <<< "$out")"
 contains "and says why" "$(jq -r '.attempts[0].reason' <<< "$out")" "after the update: it was approved on an earlier commit"
 lacks "and no label" "$(glog)" "--add-label"
 mv "$TMP/sessions.bak" "$FIX/sessions.json"
@@ -611,7 +612,13 @@ contains "names it, not the foreign one" "$out" "others=16"
 labeled 12 14! 99
 out=$(wh); rc=$?
 check "a labeled PR without crow:merge is not contention" "10" "$rc"
-contains "it is reported as merged by hand" "$out" "#14 (no crow:merge, merged by hand)"
+contains "it is reported as not set to Ship" "$out" "#14 (no crow:merge, not set to Ship)"
+set_merge S16 hold
+labeled 12 16 99
+out=$(wh); rc=$?
+check "a labeled PR on Hold is not contention" "10" "$rc"
+contains "it is reported as on Hold" "$out" "#16 (set to Hold)"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
 jq '(.sessions[] | select(.id == "S16") | .branch) = "b-other"' "$FIX/sessions.json" > "$TMP/s.json" && cp "$FIX/sessions.json" "$TMP/sessions.bak" && mv "$TMP/s.json" "$FIX/sessions.json"
 labeled 12 16 99
 out=$(wh); rc=$?
@@ -692,7 +699,7 @@ mkpr 14 "{\"labels\": [\"ci:full\"], \"timeline\": [$(on 2026-10-23T10:58:00Z)]}
 out=$(wi); rc=$?
 check "nothing ready → heartbeat" "10" "$rc"
 contains "lists why" "$out" "#12 (not approved yet)"
-contains "a labeled manual-merge PR is listed, not LABELED" "$out" "merged by hand, not queued: #14"
+contains "a labeled PR not set to Ship is listed, not LABELED" "$out" "not set to Ship, not queued: #14"
 mkpr 16 '{"created": "2026-10-23T09:00:00Z"}'
 out=$(wi); rc=$?
 check "a queued PR became ready → READY" "0" "$rc"
@@ -712,7 +719,7 @@ echo "watch: idle on a drained queue"
 for n in 12 15 16 17; do mkpr "$n" '{"state": "MERGED"}'; done
 out=$(wi); rc=$?
 check "a drained queue → heartbeat, not an event" "10" "$rc"
-contains "reads as nothing queued" "$out" "idle · nothing queued · merged by hand, not queued: #14"
+contains "reads as nothing queued" "$out" "idle · nothing queued · not set to Ship, not queued: #14"
 lacks "no 0-queued line" "$out" "0 queued"
 out=$(q watch --repo o/empty --interval 0 --timeout 0); rc=$?
 check "a repo with nothing tracked → heartbeat" "10" "$rc"

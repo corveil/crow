@@ -233,7 +233,7 @@ struct MergeNumbersTests {
         let alert = try #require(MergeNumbers.alerts(days, standing: [], now: Self.at(90)).first)
         #expect(alert.metric == .unasked)
         #expect(alert.since == Self.at(60))
-        #expect(alert.sentence == "2 full suites nobody asked for in the last day, on full-stop PR #7. "
+        #expect(alert.sentence == "2 full suites nobody asked for in the last day, on held PR #7. "
             + "Started by a branch update and the docs label.")
         #expect(MergeNumbers.alerts(days, standing: [alert], now: Self.at(60 * 26)).isEmpty)
     }

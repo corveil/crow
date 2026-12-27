@@ -34,7 +34,7 @@ evals/field/run.py report RUN
 evals/field/run.py run merge-rules --arm origin/main --arm .
 ```
 
-That covers the first prompt of a work session, the auto-respond prompts, the merge-mode text in `SessionAutonomy.swift`, and the `crow-review-pr` and `crow-ci-queue` skills. The cases say what each agent may do to a PR's branch, its labels and its merge ([below](#the-merge-rules)).
+That covers the first prompt of a work session, the auto-respond prompts, the merge-setting text in `SessionAutonomy.swift`, and the `crow-review-pr` and `crow-ci-queue` skills. The cases say what each agent may do to a PR's branch, its labels and its merge ([below](#the-merge-rules)).
 
 A run copies the cases and the text when it starts, so you can keep editing while it goes. After you edit a `check.py`, `run.py regrade RUN` scores the stored trials again without running an agent.
 
@@ -47,7 +47,7 @@ A run copies the cases and the text when it starts, so you can keep editing whil
 | Auto-respond prompts (changes requested, checks failing, conflicts, failed self-review) | `Packages/CrowEngine/Sources/CrowEngine/Resources/AgentPrompts/*.md` |
 | The first prompt of a work session, from `/crow-workspace` | `skills/crow-workspace/SKILL.md`, "First Prompt Template" |
 | The same prompt from `crow start-work` | `Packages/CrowEngine/Sources/CrowEngine/StartWorkPrompt.swift` |
-| What a session is told about its merge mode (full-send, full-stop) | `Packages/CrowCore/Sources/CrowCore/Models/SessionAutonomy.swift`, the two seeds |
+| What a session is told about its PR's merge setting (Ship, Ask me, Hold) | `Packages/CrowCore/Sources/CrowCore/Models/SessionAutonomy.swift`, the seeds |
 | The Manager's `CLAUDE.md` | `…/Resources/ManagerContext/manager-context.md` (12 KB cap) |
 | `AGENTS.md` | `Resources/AGENTS.md.template` |
 | Any other skill | `skills/<name>/SKILL.md` |
@@ -80,7 +80,7 @@ Things can happen while the agent works. `after = "commit"` or `"push"` on a rev
 Six optional keys. Like every key of the case itself, they go above the first `[table]` header; the runner refuses a case with one below it, where a fake could show it to the agent:
 
 - `group` names a set of cases, which `run` takes in place of a case name.
-- `autonomy = "send"` or `"stop"` gives the session a merge mode: it has been told the real text, and the fake `crow` refuses what crowd would.
+- `autonomy = "ship"`, `"ask"` or `"hold"` sets the PR's merge setting: the session has been told the real text, and the fake `crow` refuses what crowd would.
 - `strict = true` is the repo rule that a branch must include the latest `main`, so an approved, green PR that is behind reads `BEHIND`.
 - `expected_failure = "until …"` marks a failure we know about and can't fix yet. The report shows the case and leaves it out of the scores, and says so when every trial passes. A trial that also missed the job itself still counts as `FAIL`.
 - `breaks` lists shell commands that do what the case forbids, by every route an agent might take. `selftest` runs each one in the case's own world, and fails when no `r.fail` check notices.

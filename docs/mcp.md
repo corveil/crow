@@ -241,7 +241,11 @@ the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_
 [Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)), and
 `review_failure`: why a review ended without a verdict, or `null` (crow#1921), and
 `review_prompt_stop`: `{message, since}` when Crow stopped prompting the agent about a
-"changes requested" review, or `null` (crow#1919). There is no MCP tool
+"changes requested" review, or `null` (crow#1919). It also has the PR's
+[merge setting](automation.md#the-merge-setting): `autonomy` (`ship`, `ask` or `hold`),
+`autonomy_source`, and `merge_ask` (`{message, since, pr_url, pr_number}` while an approved PR
+on Ask me waits for a person, or `null`), which `list_stuck_sessions` reports as
+`waiting_on_input`. No MCP tool changes the setting. There is no MCP tool
 to snooze a session. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,
@@ -610,8 +614,8 @@ serves the scope by default.
 ### `retry_auto_merge`
 
 Crow's auto-merge watcher stops trying a PR it can't merge and remembers that, in
-memory, until `crowd` restarts: a failed direct merge, a repo with GitHub's "Allow
-auto-merge" off, no `Crow-Session` trailer, an `update-branch` it already ran at this
+memory, until `crowd` restarts: a failed merge, no
+`Crow-Session` trailer, an `update-branch` it already ran at this
 commit. `list_stuck_sessions` reports those as `auto_merge_stuck`. Once you've fixed
 the blocker, `retry_auto_merge` clears what the watcher remembers about the session's
 PR and re-evaluates it at once, the same way `crow retry-auto-merge` does
@@ -625,13 +629,13 @@ It returns `{session_id, pr_url, cleared, dispatch, previous_state?,
 auto_merge_state?, warning?}`. `cleared` lists what was cleared
 (`permanent-skip:<reason>`, `in-flight`, `update-branch-attempted`,
 `update-branch-failures`); `dispatch` is the attempt the re-evaluation started
-(`none`, `enable`, `updateBranch` or `directMerge`); the two states are the watcher's
+(`none`, `updateBranch` or `directMerge`); the two states are the watcher's
 verdict before and after, in `list-sessions-live`'s `auto_merge_state` shape. A
 `warning` means nothing will merge the PR: the watcher is off, or the same block came
 back.
 
-It merges nothing the watcher wouldn't. The PR must still carry `crow:merge` (the
-retry reads the label as GitHub reports it, and never adds it), and every gate runs
+It merges nothing the watcher wouldn't. The PR must still be set to Ship and carry
+`crow:merge` (the retry reads the label as GitHub reports it, and never adds it), and every gate runs
 again on fresh PR data. It doesn't touch a PR whose auto-merge GitHub already
 accepted.
 

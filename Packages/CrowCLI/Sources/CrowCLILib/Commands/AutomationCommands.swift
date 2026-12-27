@@ -206,7 +206,7 @@ struct AutomationRespondArgs: ParsableArguments {
 
     @Option(
         name: .customLong("auto-re-request-review"),
-        help: "Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a full-send PR (true or false)")
+        help: "Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a PR set to Ship (true or false)")
     var autoReRequestReview: Bool?
 
     @Option(

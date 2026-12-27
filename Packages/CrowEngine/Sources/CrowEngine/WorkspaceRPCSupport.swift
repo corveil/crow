@@ -44,10 +44,10 @@ public enum WorkspaceRPC {
         "jira_site", "jira_project_key", "jira_jql", "jira_status_map",
         "custom_instructions", "review_instructions", "session_env",
         "always_include", "auto_review_repos", "exclude_review_repos", "merge_without_review_repos",
-        "self_review_repos", "full_send_repos", "cross_model_review", "hold_merge_for_self_review",
+        "self_review_repos", "full_send_repos", "default_merge", "cross_model_review", "hold_merge_for_self_review",
         "review_blocking_severities", "upload_session_logs", "pr_update_strategy",
         "clear_always_include", "clear_auto_review_repos", "clear_exclude_review_repos",
-        "clear_merge_without_review_repos", "clear_self_review_repos", "clear_full_send_repos", "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
+        "clear_merge_without_review_repos", "clear_self_review_repos", "clear_full_send_repos", "clear_default_merge", "clear_jira_status_map", "clear_session_env", "clear_review_blocking_severities",
         "clear_pr_update_strategy",
     ]
 
@@ -395,9 +395,17 @@ public enum WorkspaceRPC {
         // comment review plus a `crow/review` status instead of a verdict.
         if try flag(params, "clear_self_review_repos") { workspace.selfReviewRepos = [] }
         if let repos = try patchStringList(params, "self_review_repos") { workspace.selfReviewRepos = repos }
-        // crow#1817: repos whose ticketless sessions default to full-send.
+        // crow#1817: repos whose ticketless sessions start on Ship.
         if try flag(params, "clear_full_send_repos") { workspace.fullSendRepos = [] }
         if let repos = try patchStringList(params, "full_send_repos") { workspace.fullSendRepos = repos }
+        // crow#1977: the merge setting this workspace's new sessions start with.
+        if try flag(params, "clear_default_merge") { workspace.defaultMergeSetting = nil }
+        if let raw = params["default_merge"], raw != .null {
+            guard let setting = raw.stringValue.flatMap(SessionAutonomy.init(argument:)) else {
+                throw RPCError.invalidParams("default_merge must be ship, ask or hold")
+            }
+            workspace.defaultMergeSetting = setting
+        }
 
         // The status map patches per key — each `--jira-status-*` flag sets one
         // entry and leaves the other four alone — so a blank value clears just
@@ -543,6 +551,7 @@ public enum WorkspaceRPC {
             "merge_without_review_repos": .array(workspace.mergeWithoutReviewRepos.map { .string($0) }),
             "self_review_repos": .array(workspace.selfReviewRepos.map { .string($0) }),
             "full_send_repos": .array(workspace.fullSendRepos.map { .string($0) }),
+            "default_merge": workspace.defaultMergeSetting.map { .string($0.rawValue) } ?? .null,
             "gateway_set": .bool(!(workspace.gateway?.isEmpty ?? true)),
         ]
         // `task_provider_explicit` distinguishes "follow the code provider" from a

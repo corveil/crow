@@ -1022,8 +1022,6 @@ struct MachinePickerDaemonTests {
     }
 
     @Test(arguments: [
-        ("autonomy", ["url": "https://github.com/acme/widgets/issues/9", "autonomy": "full-send"],
-         "the session.autonomy trial is off on this machine"),
         ("ticketless", ["prompt": "Fix the flaky test", "repo": "acme/widgets"], "threads.children trial"),
         ("untracked repo", ["url": "https://github.com/other/thing/issues/1"], "isn't tracked by workspace \"Acme\""),
         ("not cloned here", ["url": "https://github.com/acme/widgets/issues/9"], "wouldn't open in workspace \"Acme\""),

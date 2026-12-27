@@ -7,11 +7,11 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //   - Settings → Experimental has the "Serialize the ci:full suite" toggle,
 //     and it round-trips ciQueue.enabled through set-config;
 //   - the queue view renders each repo from get-ci-queue: the holder, the
-//     queue in order with why a PR isn't ready, let-run and merged-by-hand
+//     queue in order with why a PR isn't ready, let-run, Ask me and Hold
 //     PRs, and the open decisions;
 //   - every row button calls ci-queue-control with the repo, action and PR,
-//     the RPC behind `crow ci-queue <action>`; "Queue it" calls
-//     add-merge-label with the session;
+//     the RPC behind `crow ci-queue <action>`; an Ask me PR's Ship and Hold
+//     call set-autonomy with its session, and a PR on Hold is offered neither;
 //   - a notify frame's `actions` reach the notification history, only the
 //     allowed RPCs and http(s) links survive, and a button calls its RPC.
 
@@ -64,7 +64,10 @@ const STATUS = {
       { number: 17, title: 'Held', url: 'https://github.com/o/r/pull/17', ready: false, reasons: ['held by the operator'], held: true, full_label: false, run: null, session: { id: 'S17' } },
     ],
     let_run: [{ number: 18, title: 'Early', url: 'https://github.com/o/r/pull/18', full_label: true, run: { state: 'running' }, session: { id: 'S18' } }],
-    manual_merge: [{ number: 14, title: 'By hand', url: 'https://github.com/o/r/pull/14', full_label: false, run: null, session: { id: 'S14', name: 'r-14' } }],
+    manual_merge: [
+      { number: 14, title: 'Asks', url: 'https://github.com/o/r/pull/14', full_label: false, run: null, session: { id: 'S14', name: 'r-14' }, merge_setting: 'ask' },
+      { number: 19, title: 'Parked', url: 'https://github.com/o/r/pull/19', full_label: false, run: null, session: { id: 'S19', name: 'r-19' }, merge_setting: 'hold' },
+    ],
     foreign_labeled: [{ number: 99, author: 'app/dependabot' }],
     decisions: [{
       id: 'no-fix:11:h11', kind: 'no_fix', repo: 'o/r', pr: 11, url: 'https://github.com/o/r/pull/11',
@@ -110,7 +113,7 @@ function load() {
     if (method === 'set-config') { state.saved.push(JSON.parse(params.config)); return Promise.resolve({ config: params.config }); }
     if (method === 'get-ci-queue') return Promise.resolve(state.status);
     if (method === 'ci-queue-control') return Promise.resolve({ ok: true, summary: 'held #' + params.pr });
-    if (method === 'add-merge-label') return Promise.resolve({ ok: true });
+    if (method === 'set-autonomy') return Promise.resolve({ ok: true });
     return Promise.reject(new Error('not stubbed: ' + method));
   });
   return { T, window, doc: window.document, state, opened };
@@ -160,8 +163,10 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
       !button(rowFor(doc, 12), 'Move first') && !!button(rowFor(doc, 16), 'Move first') && !button(rowFor(doc, 15), 'Move first'));
     check('a held PR offers Release', !!button(rowFor(doc, 17), 'Release') && !button(rowFor(doc, 17), 'Hold'));
     check('a let-run PR offers Release', !!button(rowFor(doc, 18), 'Release'));
-    check('a merged-by-hand PR offers Queue it and Leave by hand',
-      !!button(rowFor(doc, 14), 'Queue it (add crow:merge)') && !!button(rowFor(doc, 14), 'Leave by hand'));
+    check('an Ask me PR says so and offers Ship and Hold', /Ask me/.test(rowFor(doc, 14).textContent)
+      && !!button(rowFor(doc, 14), 'Ship') && !!button(rowFor(doc, 14), 'Hold'));
+    check('a PR on Hold says so and is never offered', /on Hold/.test(rowFor(doc, 19).textContent)
+      && !rowFor(doc, 19).querySelector('button'));
     check('foreign ci:full PRs are reported', /#99 \(app\/dependabot\)/.test(body(doc).textContent));
     const decision = doc.querySelector('.st-ciq-decision');
     check('the open decision shows with its buttons', !!decision && !!button(decision, 'Keep waiting'));
@@ -181,10 +186,14 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.st-ciq-row'))
     check('Move first is the order action', state.calls.some(([m, p]) => m === 'ci-queue-control' && p.action === 'order' && p.pr === 16));
 
     state.calls.length = 0;
-    button(rowFor(doc, 14), 'Queue it (add crow:merge)').click();
+    button(rowFor(doc, 14), 'Ship').click();
     await settle();
-    check('Queue it calls add-merge-label with the session',
-      state.calls.some(([m, p]) => m === 'add-merge-label' && p.session_id === 'S14'));
+    check('Ship calls set-autonomy with the session',
+      state.calls.some(([m, p]) => m === 'set-autonomy' && p.session_id === 'S14' && p.autonomy === 'ship'));
+    button(rowFor(doc, 14), 'Hold').click();
+    await settle();
+    check('Hold calls set-autonomy too',
+      state.calls.some(([m, p]) => m === 'set-autonomy' && p.session_id === 'S14' && p.autonomy === 'hold'));
 
     state.calls.length = 0;
     button(doc.querySelector('.st-ciq-repo-head'), 'Stop for this repo').click();

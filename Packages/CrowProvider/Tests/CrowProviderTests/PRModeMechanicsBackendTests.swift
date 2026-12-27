@@ -4,7 +4,7 @@ import CrowCore
 
 /// crow#1817: what session merge modes need from GitHub. The merge snapshot
 /// reads the merge gate's merge-without-review facts, and four small writes
-/// do full-stop's mechanics: take `crow:merge` off, turn off armed
+/// do what leaving Ship needs: take `crow:merge` off, turn off armed
 /// auto-merge, turn the PR back into a draft, and retitle it.
 final class PRModeMechanicsBackendTests: XCTestCase {
     static let snapshotJSON = """

@@ -47,6 +47,12 @@ struct MCPStuckSessionTests {
         #expect(reasons(row: ["activity": .string("done"), "review_prompt_stop": stop]) == ["waiting_on_input"])
         #expect(reasons(row: ["attention": .string("question"), "review_prompt_stop": stop]) == ["waiting_on_input"])
         #expect(reasons(row: ["activity": .string("done"), "review_prompt_stop": .null]).isEmpty)
+        // An approved PR set to Ask me waits for the operator (crow#1977).
+        let ask: JSONValue = .object([
+            "message": .string("PR #7 is approved. Ship it?"), "since": .string("2026-12-20T10:00:00Z"),
+        ])
+        #expect(reasons(row: ["activity": .string("done"), "merge_ask": ask]) == ["waiting_on_input"])
+        #expect(reasons(row: ["activity": .string("done"), "merge_ask": .null]).isEmpty)
     }
 
     @Test("An empty attention string does not count")

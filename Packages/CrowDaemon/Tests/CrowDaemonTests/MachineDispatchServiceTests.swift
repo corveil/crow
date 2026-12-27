@@ -189,8 +189,7 @@ struct MachineDispatchServiceTests {
                     if let result = self.results.value[method] { return result }
                     // set-autonomy answers with the mode in force, as the real one does.
                     if method == "set-autonomy" {
-                        return ["ok": .bool(true), "autonomy_enabled": .bool(true),
-                                "autonomy": params["autonomy"] ?? .null]
+                        return ["ok": .bool(true), "autonomy": params["autonomy"] ?? .null]
                     }
                     return ["ok": .bool(true)]
                 },
@@ -300,7 +299,7 @@ struct MachineDispatchServiceTests {
     }
 
     func fixture(
-        dispatchFlag: Bool = true, identityFlag: Bool = true, autonomyFlag: Bool = true,
+        dispatchFlag: Bool = true, identityFlag: Bool = true,
         settings: MachineDispatchSettings? = MachineDispatchSettings(
             enabled: true, workspaces: ["Acme"], kinds: [.work, .explore, .review, .manager]),
         ledgerKeep: Int = DispatchLedger.keep
@@ -314,7 +313,6 @@ struct MachineDispatchServiceTests {
         config.workspaces = Self.workspaces()
         if dispatchFlag { try ExperimentFlags.startTrial(.machinesDispatch, now: Self.t0, in: &config) }
         if identityFlag { try ExperimentFlags.startTrial(.machinesIdentity, now: Self.t0, in: &config) }
-        if autonomyFlag { try ExperimentFlags.startTrial(.sessionAutonomy, now: Self.t0, in: &config) }
         let box = Box(config)
         let clock = Box(Self.t0)
         let logs = Box<[String]>([])
@@ -485,7 +483,7 @@ struct MachineDispatchServiceTests {
         let origin = try #require(try MCPWriteOrigin.from(params: params))
         #expect(origin.caller.kind == .dispatch)
         #expect(origin.caller.credentialID == UUID(uuidString: id))
-        #expect(f.recorder.params("set-autonomy")?["autonomy"] == .string("stop"))
+        #expect(f.recorder.params("set-autonomy")?["autonomy"] == .string("hold"))
         #expect(f.recorder.params("set-autonomy")?["session_id"] == .string(session.uuidString))
         #expect(f.recorder.marked.value[session] == id)
 
@@ -2113,7 +2111,7 @@ struct MachineDispatchServiceTests {
         let origin = try #require(try MCPWriteOrigin.from(params: params))
         #expect(origin.caller.kind == .dispatch)
         #expect(origin.caller.sessionID == nil)
-        #expect(f.recorder.params("set-autonomy")?["autonomy"] == .string("send"))
+        #expect(f.recorder.params("set-autonomy")?["autonomy"] == .string("ship"))
         // Its id comes back from the RPC: nothing is looked for.
         #expect(f.recorder.findCalls.value == 0)
         let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
@@ -2226,15 +2224,15 @@ struct MachineDispatchServiceTests {
         let done = try #require(f.corveil.completions[id])
         let output = try #require(done["output"] as? [String: String])
         #expect(output["session_id"] == session.uuidString)
-        #expect(output["autonomy_error"] == "couldn't set full-stop on the session; `crow machine dispatch show` on "
+        #expect(output["autonomy_error"] == "couldn't set Hold on the session; `crow machine dispatch show` on "
             + "that machine has the reason")
         let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
         #expect(entry.state == .completed)
         #expect(entry.autonomyError == output["autonomy_error"])
         // The RPC's own error stays here.
-        #expect(entry.autonomyDetail == "couldn't set full-stop on the session: the session is gone")
+        #expect(entry.autonomyDetail == "couldn't set Hold on the session: the session is gone")
         // Kept from the claim, so a restart could set it again.
-        #expect(entry.autonomy == "full-stop")
+        #expect(entry.autonomy == "hold")
     }
 
     /// What a crowd that stopped mid-run left: a full-stop work run whose
@@ -2268,7 +2266,7 @@ struct MachineDispatchServiceTests {
         #expect(f.recorder.methods() == ["set-autonomy"])
         let params = try #require(f.recorder.params("set-autonomy"))
         #expect(params["session_id"] == .string(session.uuidString))
-        #expect(params["autonomy"] == .string("stop"))
+        #expect(params["autonomy"] == .string("hold"))
         let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
         #expect(output["session_id"] == session.uuidString)
         #expect(output["autonomy_error"] == nil)
@@ -2282,7 +2280,7 @@ struct MachineDispatchServiceTests {
         f.recorder.failures.value["set-autonomy"] = "the session is gone"
         await pass(f)
         let output = try #require(f.corveil.completions[id]?["output"] as? [String: String])
-        #expect(output["autonomy_error"]?.hasPrefix("couldn't set full-stop on the session;") == true)
+        #expect(output["autonomy_error"]?.hasPrefix("couldn't set Hold on the session;") == true)
         let entry = try #require(DispatchLedger(url: f.ledgerURL).entry(id))
         #expect(entry.state == .completed)
         #expect(entry.autonomyError == output["autonomy_error"])
@@ -2292,20 +2290,15 @@ struct MachineDispatchServiceTests {
     /// What set-autonomy can answer with `ok` while the mode isn't fully in
     /// force, and what the sender is told.
     static let inertAutonomy: [(result: [String: JSONValue], sender: String, detail: String)] = [
-        // session.autonomy off: stored, does nothing.
-        (["ok": .bool(true), "autonomy_enabled": .bool(false), "autonomy": .null, "autonomy_set": .string("stop"),
-          "warning": .string("session.autonomy is off for this session, so the mode is stored but does nothing yet")],
-         "full-stop is stored on the session but isn't in force there",
-         "session.autonomy is off for this session"),
-        // In force, but full-stop's disarm failed on the session's PR.
-        (["ok": .bool(true), "autonomy_enabled": .bool(true), "autonomy": .string("stop"),
+        // In force, but a part of Hold failed on the session's PR.
+        (["ok": .bool(true), "autonomy": .string("hold"),
           "warning": .string("couldn't remove crow:merge from https://github.com/acme/widgets/pull/9: HTTP 502")],
-         "full-stop is set, but crowd couldn't take the session's pull request off every automated-merge path",
+         "Hold is set, but crowd couldn't bring the session's pull request into line with it",
          "couldn't remove crow:merge"),
-        // Another mode in force than the one set.
-        (["ok": .bool(true), "autonomy_enabled": .bool(true), "autonomy": .string("send")],
-         "full-stop is stored on the session but isn't in force there",
-         "mode send in force"),
+        // Another setting in force than the one set.
+        (["ok": .bool(true), "autonomy": .string("ship")],
+         "Hold isn't in force on the session",
+         "set-autonomy answered with ship in force"),
     ]
 
     @Test(arguments: 0..<inertAutonomy.count)
@@ -2323,28 +2316,6 @@ struct MachineDispatchServiceTests {
         #expect(entry.state == .completed)
         #expect(entry.autonomyDetail?.contains(detail) == true, "\(entry.autonomyDetail ?? "nil")")
         #expect(f.logs.value.contains { $0.contains(detail) })
-    }
-
-    @Test func aMergeModeThisMachineCantEnforceIsRefusedBeforeTheClaim() async throws {
-        let f = try fixture(autonomyFlag: false)
-        let pinned = queue(f, Self.run(autonomy: "full-stop"))
-        let routed = queue(f, Self.run(routed: true, ticketURL: "https://github.com/acme/widgets/issues/8",
-                                       autonomy: "full-send"))
-        await pass(f)
-        #expect(f.recorder.calls.value.isEmpty)
-        let error = try #require(f.corveil.completions[pinned]?["error"] as? String)
-        #expect(error == "refused by this machine (autonomy): it asks for full-stop, but the session.autonomy trial "
-            + "is off on this machine, so the mode would do nothing (crow flag on session.autonomy)")
-        // Routed: left for a machine that can enforce it.
-        #expect(!f.corveil.claimed.contains(routed))
-
-        // A run that asks for no mode still starts.
-        f.recorder.workSession.value = (UUID(), "acme-9")
-        let plain = queue(f, Self.run(ticketURL: "https://github.com/acme/widgets/issues/9"))
-        f.advance(15)
-        await pass(f)
-        #expect(f.recorder.methods() == ["work-on-issue"])
-        #expect(f.corveil.completions[plain]?["error"] == nil)
     }
 
     // MARK: - Completing

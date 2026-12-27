@@ -208,7 +208,7 @@ enum MachineDispatchPolicy {
             if mode == .manager { plan.agent = agent }
         }
 
-        // The merge mode is set on a work session once it exists. One this
+        // The merge setting is set on a work session once it exists. One this
         // machine can't read or set is refused, never dropped: the sender
         // asked for it and would get a session without it.
         if run.autonomyJSON != nil {
@@ -218,16 +218,7 @@ enum MachineDispatchPolicy {
             guard let word = run.autonomyMode, let autonomy = SessionAutonomy(argument: word) else {
                 return .refuse(check: "autonomy", reason:
                     "it asks for an autonomy this machine doesn't know (\(clip(run.autonomyMode ?? run.autonomyJSON ?? ""))): "
-                        + "full-send or full-stop")
-            }
-            // With session.autonomy off, set-autonomy stores the mode but it
-            // does nothing: the session would follow the ordinary merge
-            // rules. A new session has no per-session override, so the
-            // machine's flag decides.
-            guard ExperimentFlags.isOn(.sessionAutonomy, in: context.config) else {
-                return .refuse(check: "autonomy", reason:
-                    "it asks for \(autonomy.displayName), but the session.autonomy trial is off on this machine, "
-                        + "so the mode would do nothing (crow flag on session.autonomy)")
+                        + "ship, ask or hold")
             }
             plan.autonomy = autonomy
         }

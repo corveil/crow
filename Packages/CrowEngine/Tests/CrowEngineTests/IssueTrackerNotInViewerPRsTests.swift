@@ -101,9 +101,9 @@ struct IssueTrackerNotInViewerPRsTests {
 
     @Test func anAlreadyArmedSessionReportsItEvenWithoutPriorLabelState() {
         // No prior fetch at all — `prStatus` is empty — but Crow has already
-        // enabled auto-merge on this session, which is its own proof the PR
-        // asked for it.
+        // armed this Ship PR, which is its own proof it is meant to merge.
         let (tracker, sessionID, state) = makeTracker(autoMergeEnabledAt: Date())
+        state.sessions[0].mergeSetting = .chosen(.ship)
         #expect(state.prStatus[sessionID] == nil)
 
         tracker.applyPRStatuses(viewerPRs: [someoneElsesPR()])

@@ -308,7 +308,7 @@
     S.cfg.ciQueue = (S.cfg.ciQueue && typeof S.cfg.ciQueue === 'object') ? S.cfg.ciQueue : { enabled: false };
     const toggle = S.toggleField('Serialize the ci:full suite across session PRs', S.cfg.ciQueue, 'enabled',
       'Off by default. In repos that follow the CI Gate convention, Crow keeps ci:full on one session PR '
-      + 'with crow:merge at a time, strips it from the rest, and labels the next ready PR (updated from '
+      + 'set to Ship at a time, strips it from the rest, and labels the next ready PR (updated from '
       + 'its base first) when the holder merges, with no agent in the loop. Decisions only you can make '
       + 'arrive as notifications with buttons. Turning it off stops every queue write and leaves each PR '
       + 'as it is. Needs the auto-merge watcher (Automation). /crow-ci-queue refuses to run while this is on. '
@@ -337,6 +337,12 @@
       });
     }
 
+    function setMerge(session, setting) {
+      return rpc('set-autonomy', { session_id: session, autonomy: setting }).then(load, (e) => {
+        state.textContent = 'Failed: ' + ((e && e.message) || e);
+      });
+    }
+
     function btn(label, onclick, title) {
       const b = el('button', 'notif-action', label);
       b.type = 'button';
@@ -361,7 +367,7 @@
       text.appendChild(link);
       let status;
       if (kind === 'holder') status = runText(pr) + (pr.reason ? ' — ' + pr.reason : '');
-      else if (kind === 'manual') status = 'no crow:merge: merged by hand' + (pr.full_label ? ' · ' + runText(pr) : '');
+      else if (kind === 'manual') status = (pr.merge_setting === 'hold' ? 'on Hold' : 'Ask me') + (pr.full_label ? ' · ' + runText(pr) : '');
       else if (kind === 'letrun') status = 'let run outside the queue' + (pr.full_label ? ' · ' + runText(pr) : '');
       else status = pr.ready ? (isNext ? 'next' : 'ready') : 'not ready: ' + (pr.reasons || []).join(', ');
       text.appendChild(document.createTextNode(' ' + (pr.title || '') + ' · ' + status));
@@ -377,10 +383,10 @@
         acts.appendChild(btn('Skip (hold it)', () => control(repo, 'hold', pr.number)));
       } else if (kind === 'letrun') {
         acts.appendChild(btn('Release', () => control(repo, 'release', pr.number)));
-      } else if (kind === 'manual' && pr.session && pr.session.id) {
-        acts.appendChild(btn('Queue it (add crow:merge)',
-          () => rpc('add-merge-label', { session_id: pr.session.id }).then(load)));
-        acts.appendChild(btn('Leave by hand', () => control(repo, 'leave', pr.number)));
+      } else if (kind === 'manual' && pr.merge_setting !== 'hold' && pr.session && pr.session.id) {
+        // A PR on Hold is never offered: its session is where to change it.
+        acts.appendChild(btn('Ship', () => setMerge(pr.session.id, 'ship'), 'Queue it, and merge it once it is green'));
+        acts.appendChild(btn('Hold', () => setMerge(pr.session.id, 'hold'), 'Leave it alone'));
       }
       if (acts.childNodes.length) r.appendChild(acts);
       return r;
@@ -428,7 +434,7 @@
         if (!s || !s.enabled) {
           state.textContent = 'The CI queue is off.';
         } else if (!repos.length) {
-          state.textContent = 'On. No session PR with crow:merge is in a repo that follows the CI Gate convention.';
+          state.textContent = 'On. No session PR set to Ship is in a repo that follows the CI Gate convention.';
         } else {
           state.textContent = s.auto_merge_watcher_enabled ? ''
             : "The auto-merge watcher is off (Automation), so holders won't merge.";

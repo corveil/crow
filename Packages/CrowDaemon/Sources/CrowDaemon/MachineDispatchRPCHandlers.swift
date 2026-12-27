@@ -262,11 +262,12 @@ func makeMachineDispatchHandlers(
                 if mode == nil {
                     mode = url.map { $0.contains("/pull/") ? "review" : "work" } ?? (repo != nil ? "work" : "manager")
                 }
-                let autonomy = params["autonomy"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-                if let autonomy {
-                    guard SessionAutonomy(argument: autonomy) != nil else {
-                        throw RPCError.invalidParams("autonomy must be full-send or full-stop")
+                var autonomy: String?
+                if let word = params["autonomy"]?.stringValue, !word.isEmpty {
+                    guard let setting = SessionAutonomy(argument: word) else {
+                        throw RPCError.invalidParams("autonomy must be ship, ask or hold")
                     }
+                    autonomy = setting.dispatchWord
                     guard mode == "work" || mode == "explore" else {
                         throw RPCError.invalidParams("autonomy applies to work sessions only")
                     }

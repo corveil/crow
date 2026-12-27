@@ -4,20 +4,18 @@ import CrowCore
 import CrowProvider
 @testable import CrowEngine
 
-/// #888 — a `crow:merge` label used to be able to land on a PR that would never
+/// #888: a `crow:merge` label used to be able to land on a PR that would never
 /// merge, with the reason visible only in `crowd-automation.log`. Two halves of
-/// the fix are pure and therefore pinned here: the direct-merge fallback's
-/// eligibility gates (the predicate standing between a labeled PR and an
-/// irreversible merge), and the skip-reason taxonomy that carries a verdict to
+/// the fix are pure and pinned here: what stands between a Ship PR and an
+/// irreversible merge, and the skip-reason taxonomy that carries a verdict to
 /// the UI.
-@Suite("IssueTracker direct-merge fallback + skip-reason taxonomy (#888)")
+@Suite("What Crow merges, and the skip-reason taxonomy (#888)")
 struct IssueTrackerDirectMergeTests {
 
     private static let crowMergeLabel = LabelInfo(name: "crow:merge", color: "0E8A16")
 
-    /// A PR in the exact shape the ticket's smoking gun describes: corveil#1866,
-    /// CLEAN + APPROVED + MERGEABLE + green checks, in a repo with GitHub's
-    /// "Allow auto-merge" turned off.
+    /// corveil#1866's shape: CLEAN, MERGEABLE, green checks, and approved on
+    /// its head.
     private func makePR(
         state: String = "OPEN",
         mergeable: String = "MERGEABLE",
@@ -44,7 +42,9 @@ struct IssueTrackerDirectMergeTests {
             linkedIssueReferences: [],
             checksState: checksState,
             failedCheckNames: [],
-            latestReviewStates: ["APPROVED"],
+            latestReviewStates: reviewDecision == "APPROVED" ? ["APPROVED"] : [],
+            approvedCommitOids: reviewDecision == "APPROVED" ? ["abc1234"] : [],
+            reviewsFetched: true,
             repoAutoMergeAllowed: repoAutoMergeAllowed
         )
     }
@@ -53,34 +53,19 @@ struct IssueTrackerDirectMergeTests {
         Session(id: UUID(), name: "session", autoMergeEnabledAt: autoMergeEnabledAt)
     }
 
-    // MARK: - The one case the fallback exists for
+    // MARK: - The green PR
 
-    @Test func mergesAFullyGreenPRWhenTheRepoForbidsAutoMerge() {
-        #expect(IssueTracker.shouldDirectMerge(pr: makePR(), session: makeSession()))
+    /// Whatever the repo says about GitHub's own auto-merge (crow#1977).
+    @Test(arguments: [true, false, nil] as [Bool?])
+    func mergesAFullyGreenPR(repoAutoMergeAllowed: Bool?) {
+        #expect(shipMerges(pr: makePR(repoAutoMergeAllowed: repoAutoMergeAllowed), session: makeSession()))
     }
 
-    // MARK: - repoAutoMergeAllowed gating
-
-    @Test func neverMergesWhenTheRepoPolicyIsUnknown() {
-        // `nil` is "we didn't fetch the field" — GitLab, a partial SAML
-        // recovery, a record cached before #888. Treating unknown as forbidden
-        // would turn every such PR into a direct merge.
-        #expect(!IssueTracker.shouldDirectMerge(
-            pr: makePR(repoAutoMergeAllowed: nil), session: makeSession()))
-    }
-
-    @Test func neverMergesWhenTheRepoAllowsAutoMerge() {
-        // The normal path: let GitHub queue it, so GitHub keeps enforcing its
-        // own required checks and reviews.
-        #expect(!IssueTracker.shouldDirectMerge(
-            pr: makePR(repoAutoMergeAllowed: true), session: makeSession()))
-    }
-
-    // MARK: - Green-state gates (stricter than the auto-merge path on purpose)
+    // MARK: - Green-state gates
 
     @Test func refusesWhenChecksAreNotGreen() {
         for checks in ["PENDING", "FAILURE", "ERROR", "EXPECTED", ""] {
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: makePR(checksState: checks), session: makeSession()),
                 "checksState \(checks) must not merge")
         }
@@ -90,52 +75,39 @@ struct IssueTrackerDirectMergeTests {
         // BLOCKED/UNSTABLE/BEHIND/HAS_HOOKS/DIRTY all mean GitHub itself would
         // not have shown a green merge button.
         for status in ["BLOCKED", "UNSTABLE", "BEHIND", "HAS_HOOKS", "DIRTY", "UNKNOWN"] {
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: makePR(mergeStateStatus: status), session: makeSession()),
                 "mergeStateStatus \(status) must not merge")
         }
     }
 
     @Test func refusesWithoutAnApproval() {
-        // Includes the empty string — a repo with no required reviewers. The
-        // fallback stays out of its way rather than merging something no human
-        // approved.
+        // Includes the empty string — a repo with no required reviewers and
+        // nobody's approval.
         for decision in ["", "REVIEW_REQUIRED", "CHANGES_REQUESTED"] {
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: makePR(reviewDecision: decision), session: makeSession()),
                 "reviewDecision '\(decision)' must not merge")
         }
     }
 
     @Test func refusesWhenNotMergeable() {
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: makePR(mergeable: "UNKNOWN"), session: makeSession()))
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: makePR(mergeable: "CONFLICTING", mergeStateStatus: "DIRTY"), session: makeSession()))
     }
 
     @Test func refusesDraftsClosedPRsAndUnlabeledPRs() {
-        #expect(!IssueTracker.shouldDirectMerge(pr: makePR(isDraft: true), session: makeSession()))
-        #expect(!IssueTracker.shouldDirectMerge(pr: makePR(state: "CLOSED"), session: makeSession()))
-        #expect(!IssueTracker.shouldDirectMerge(pr: makePR(labels: []), session: makeSession()))
+        #expect(!shipMerges(pr: makePR(isDraft: true), session: makeSession()))
+        #expect(!shipMerges(pr: makePR(state: "CLOSED"), session: makeSession()))
+        #expect(!shipMerges(pr: makePR(labels: []), session: makeSession()))
     }
 
     @Test func refusesWhenTheOneShotGuardIsAlreadyBurnt() {
         // `autoMergeEnabledAt` set means Crow already acted on this session —
         // the guard that stops a second merge attempt.
-        #expect(!IssueTracker.shouldDirectMerge(pr: makePR(), session: makeSession(autoMergeEnabledAt: Date())))
-    }
-
-    // MARK: - The gates alone, for the enableAutoMerge catch path
-
-    @Test func gatesIgnoreRepoPolicyBecauseTheCallerHasAlreadyProvenIt() {
-        // `attemptEnableAutoMerge`'s catch path has just watched the mutation
-        // fail with "Auto merge is not allowed for this repository", so it
-        // reuses only the green-state half of the predicate.
-        #expect(IssueTracker.directMergeGatesPass(
-            pr: makePR(repoAutoMergeAllowed: nil), session: makeSession()))
-        #expect(!IssueTracker.directMergeGatesPass(
-            pr: makePR(checksState: "PENDING", repoAutoMergeAllowed: nil), session: makeSession()))
+        #expect(!shipMerges(pr: makePR(), session: makeSession(autoMergeEnabledAt: Date())))
     }
 
     // MARK: - Log-string stability
@@ -148,31 +120,26 @@ struct IssueTrackerDirectMergeTests {
             "already-enabled", "not-open", "draft", "no-crow-merge-label", "conflicting",
             "changes-requested", "in-flight", "not-in-viewer-prs",
             "update-branch-already-attempted-for-head", "no-crow-session-trailer",
-            "backend-lacks-auto-merge-capability", "repo-disallows-auto-merge",
-            "repo-disallows-auto-merge-not-yet-mergeable",
-            "watcher-off", "direct-merge-failed",
+            "backend-lacks-auto-merge-capability", "watcher-off", "direct-merge-failed", "merge-gate-hold",
         ]
         let actual = Set([
             IssueTracker.AutoMergeSkipReason.alreadyEnabled, .notOpen, .draft, .noMergeLabel,
             .conflicting, .changesRequested, .inFlight, .notInViewerPRs,
             .updateBranchAlreadyAttempted, .noCrowSessionTrailer, .backendLacksAutoMerge,
-            .repoDisallowsAutoMerge, .repoDisallowsAutoMergePending, .watcherOff, .directMergeFailed,
+            .watcherOff, .directMergeFailed, .mergeGateHold,
         ].map(\.rawValue))
         #expect(actual == expected)
     }
 
-    /// The regression this case exists to prevent: `crow:merge` is normally
-    /// applied while CI is still running, so a repo that forbids auto-merge
-    /// must NOT latch a permanent verdict on the first poll — the PR would be
-    /// frozen before it could ever qualify for the direct-merge fallback, which
-    /// is the headline acceptance criterion of #888.
-    @Test func aNotYetGreenPRInADisallowingRepoIsTransientNotPermanent() {
-        let reason = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending
+    /// A PR is normally set to Ship while CI is still running, so the hold must
+    /// not latch: the PR would be frozen before it could ever pass.
+    @Test func theGatesHoldIsTransientNotPermanent() {
+        let reason = IssueTracker.AutoMergeSkipReason.mergeGateHold
         #expect(!reason.isPermanent)
-        let state = reason.state(repo: "corveil/corveil")
+        let state = reason.state(repo: "corveil/corveil", gateReasons: "its checks aren't all passing")
         #expect(state?.phase == .stalled)
-        // Must promise the fallback, not read as a dead end.
-        #expect(state?.message.contains("once checks pass") == true)
+        #expect(state?.message == "Ship: Crow merges this PR once the merge gate passes. "
+            + "Waiting on: its checks aren't all passing.")
     }
 
     // MARK: - Which reasons reach the UI
@@ -196,10 +163,9 @@ struct IssueTrackerDirectMergeTests {
             .inFlight: .stalled,
             .notInViewerPRs: .stalled,
             .updateBranchAlreadyAttempted: .stalled,
-            .repoDisallowsAutoMergePending: .stalled,
+            .mergeGateHold: .stalled,
             .noCrowSessionTrailer: .blocked,
             .backendLacksAutoMerge: .blocked,
-            .repoDisallowsAutoMerge: .blocked,
             .directMergeFailed: .blocked,
         ]
         for (reason, phase) in published {
@@ -216,25 +182,12 @@ struct IssueTrackerDirectMergeTests {
         // The notification fires on permanence, so a stalled reason marked
         // permanent would chime for something that fixes itself.
         for reason: IssueTracker.AutoMergeSkipReason in
-            [.inFlight, .notInViewerPRs, .watcherOff, .repoDisallowsAutoMergePending] {
+            [.inFlight, .notInViewerPRs, .watcherOff, .mergeGateHold] {
             #expect(!reason.isPermanent)
         }
         for reason: IssueTracker.AutoMergeSkipReason in
-            [.noCrowSessionTrailer, .backendLacksAutoMerge, .repoDisallowsAutoMerge, .directMergeFailed] {
+            [.noCrowSessionTrailer, .backendLacksAutoMerge, .directMergeFailed] {
             #expect(reason.isPermanent)
         }
-    }
-
-    @Test func theRepoPolicyMessageNamesTheRepoAndTheSetting() {
-        // The whole point of the verdict: an actionable sentence, not a token.
-        let state = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMerge
-            .state(repo: "corveil/corveil")
-        #expect(state?.message.contains("corveil/corveil") == true)
-        #expect(state?.message.contains("Allow auto-merge") == true)
-    }
-
-    @Test func theRepoPolicyMessageDegradesWithoutARepoSlug() {
-        let state = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMerge.state(repo: "")
-        #expect(state?.message.hasPrefix("This repository") == true)
     }
 }

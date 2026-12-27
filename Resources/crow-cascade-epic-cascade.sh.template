@@ -285,8 +285,9 @@ def classify($issue; $prs; $error):
   elif ($prs | length) > 0 then "pr_closed"
   else "no_pr" end;
 
-# $autonomy is the merge mode of the ticket session (`crow list-sessions`, crow#1817),
-# null when the session.autonomy flag is off or the label decides.
+# $autonomy is the merge setting of the ticket session (`crow list-sessions`,
+# crow#1977): ship, ask or hold ("stop" is Hold from an older crowd), or null
+# when the ticket has no session.
 def drift($gate; $reviewer; $prs; $autonomy):
   [$prs[] | select(.state == "OPEN")] as $open
   | [$prs[] | select(.merged)] as $merged
@@ -308,9 +309,8 @@ def drift($gate; $reviewer; $prs; $autonomy):
         | (if ($p.approved_by | any(. == $p.author)) then "PR #\($p.number) is approved by its own author" else empty end),
           (if ([$p.requested[], $p.reviewed_by[]] | any(. == $reviewer)) then empty
            else "PR #\($p.number) has no review request for @\($reviewer)" end),
-          # On a full-stop session the label merges nothing: crowd skips the
-          # session and refuses add-merge-label, so there is nothing to undo.
-          (if $gate == "human" and $autonomy != "stop" and ($p.labels | any(. == "crow:merge"))
+          # On Hold the label merges nothing, and crowd takes it off.
+          (if $gate == "human" and $autonomy != "hold" and $autonomy != "stop" and ($p.labels | any(. == "crow:merge"))
                 and ([$p.approved_by[] | select(. != $p.author)] | length) == 0
              then "PR #\($p.number) carries crow:merge before any human approval (human gate)"
            else empty end),

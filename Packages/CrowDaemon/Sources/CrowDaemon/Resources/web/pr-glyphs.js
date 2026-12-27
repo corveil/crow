@@ -28,9 +28,9 @@ function prBadgeView(pr, am, autoMergeEnabled, ar, ci) {
 // `icon` names an entry in ICONS: those glyphs render as monochrome SVGs that
 // inherit `currentColor`, so the checkmarks tint with their label instead of
 // staying black (Apple emoji ✔/✕/⚠ ignore CSS `color` — CROW-802). The
-// in-progress states (checks running / needs review) and the crow:merge tag
-// carry an `icon:` too, so they render as crisp SVGs at the same size as the
-// check/X instead of the thin unicode ◷ / an emoji 🏷 (CROW-863). Only the
+// in-progress states (checks running / needs review) carry an `icon:` too, so
+// they render as crisp SVGs at the same size as the check/X instead of the
+// thin unicode ◷ (CROW-863). Only the
 // "none/unknown" geometric glyphs (○/?) stay text — they're already
 // color-faithful and read fine faint.
 // `label` is the chip text in the detail header AND the sidebar pill's
@@ -51,18 +51,13 @@ const PR_REVIEW_GLYPH = {
 };
 const PR_MERGED_GLYPH = { glyph: '✔', icon: 'check', color: 'var(--purple)', label: 'Merged' };
 const PR_CONFLICT_GLYPH = { glyph: '⚠', icon: 'warning', color: 'var(--red)', label: 'Conflicts' };
-// Chip text drops the redundant "label" (the tag glyph shows it beside the
-// text); the aria path keeps it via `a11yLabel` — there the glyph is never
-// announced, so the noun is the only signal it's a label (CROW-846).
-const PR_MERGE_LABEL_GLYPH = { glyph: '🏷', icon: 'tag', color: 'var(--accent)', label: 'crow:merge', a11yLabel: 'crow:merge label' };
 // Auto-merge lifecycle — one FAMILY (the ⛙ merge mark), five COLORS for the
 // five outcomes. Before #888 the row drew the same untinted ⛙ whether Crow was
 // about to merge the PR or had permanently given up on it, so "armed" and
 // "dead" were indistinguishable. Here the mark says "this is about auto-merge"
 // and the color says which way it went.
 // `detail` is the daemon's full sentence: too long for the chip, so it rides
-// the tooltip/aria channel only — the same chip-vs-a11y split as
-// PR_MERGE_LABEL_GLYPH (CROW-846).
+// the tooltip/aria channel only (CROW-846).
 const PR_AUTOMERGE_GLYPH = {
   enabled: { glyph: '⛙', icon: 'merge', color: 'var(--green)', label: 'Auto-merge on', a11yLabel: 'Auto-merge enabled' },
   merged: { glyph: '⛙', icon: 'merge', color: 'var(--purple)', label: 'Merged by Crow', a11yLabel: 'Merged by Crow' },
@@ -91,7 +86,7 @@ function prAutoMergeGlyph(am, enabled) {
 // but crowd-automation.log.
 //
 // No `enabled`/`off` phase on purpose — no PR opts into auto-rebase the way
-// `crow:merge` opts into auto-merge, so silence is the default and a chip only
+// Ship opts into auto-merge, so silence is the default and a chip only
 // ever means "Crow tried and couldn't".
 const PR_AUTOREBASE_GLYPH = {
   stalled: { glyph: '⟲', icon: 'uturn', color: 'var(--orange)', label: 'Rebase waiting', a11yLabel: 'Auto-rebase waiting to retry' },
@@ -195,8 +190,7 @@ function reviewingBadge(login) {
 
 // The ordered glyphs for a session-row PR pill, mirroring native `PRBadge`:
 // merged collapses to a single check, otherwise checks + review, plus the
-// conflict and crow:merge-label markers the native pill folded into its tint,
-// then what Crow's watchers did about it. The two watcher parts go LAST so the
+// conflict marker the native pill folded into its tint, then what Crow's watchers did about it. The two watcher parts go LAST so the
 // pill reads left-to-right as "state of the PR, then what Crow did about it",
 // with auto-rebase before auto-merge because that is the order the work
 // happens in — a branch gets current, then it merges. A merged PR
@@ -206,7 +200,6 @@ function prBadgeParts(pr, am, autoMergeEnabled, ar, ci) {
   if (pr.is_merged) return [PR_MERGED_GLYPH];
   const parts = [...prChecksParts(pr, ci), prReviewGlyph(pr)];
   if (pr.merge === 'conflicting') parts.push(PR_CONFLICT_GLYPH);
-  if (pr.has_merge_label) parts.push(PR_MERGE_LABEL_GLYPH);
   const rebase = prAutoRebaseGlyph(ar);
   if (rebase) parts.push(rebase);
   const auto = prAutoMergeGlyph(am, autoMergeEnabled);

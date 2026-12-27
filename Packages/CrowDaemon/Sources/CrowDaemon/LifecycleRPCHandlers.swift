@@ -285,8 +285,9 @@ func makeLifecycleHandlers(
                 }
             }
         },
-        // Add the `crow:merge` label to the session's PR, on the daemon's own
-        // IssueTracker — a pure provider CLI call, fully headless (CROW-581, M-E).
+        // Set the session's PR to Ship by adding `crow:merge` to it (crow#1977),
+        // on the daemon's own IssueTracker, fully headless (CROW-581, M-E). The
+        // session's own agent can't: `from_session` is `$CROW_SESSION_ID`.
         "add-merge-label": { params in
             guard let tracker else {
                 throw DaemonRPCError.applicationError("Adding the merge label requires a provider-configured daemon")
@@ -296,7 +297,8 @@ func makeLifecycleHandlers(
                 // The label really did land (a failure throws above), so `ok`
                 // stays true — but a label the watcher will never act on is
                 // exactly #888's silent failure, hence the additive warning.
-                let warning = try await tracker.addMergeLabel(sessionID: id)
+                let warning = try await tracker.addMergeLabel(
+                    sessionID: id, caller: SessionLineage.callerID(params["from_session"]?.stringValue))
                 return SessionLifecycleRPC.okResult(id: id, warning: warning)
             }
         },

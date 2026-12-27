@@ -10,6 +10,11 @@ function activityIndicator(s) {
   if (s.review_failure) return { color: 'var(--red)' };
   // Its review waits on the operator (crow#1919), in review as in Active.
   if (reviewPromptStopped(s)) return { color: 'var(--orange)', pulse: true };
+  // Its approved PR waits on the operator (crow#1977). What the agent itself
+  // asks or does comes first: both can be true at once.
+  if (mergeAsked(s) && !s.attention && !s.pending_request && !readsWorking(s, Date.now())) {
+    return { color: 'var(--orange)', pulse: true };
+  }
   if (s.status !== 'active') {
     return { color: STATUS_COLOR[s.status] || 'var(--text-muted)' };
   }
@@ -647,8 +652,11 @@ function sessionRowPill(s) {
   const termPill = !sdk && usesTerminalPill(s) ? terminalStatusPill(s) : null;
   const pill = sdk ? sdkStatusPill(s) : (termPill || waitingOnChildrenPillOf(s));
   // A review that waits on the operator (crow#1919) colors the dot of every
-  // row, an active SDK row's included, whatever its pill says.
-  const ind = reviewPromptStopped(s) ? activityIndicator(s)
+  // row, an active SDK row's included, whatever its pill says. So does an
+  // approved PR that waits for Ship or Hold (crow#1977), unless the agent
+  // works or asks something itself.
+  const asks = mergeAsked(s) && !(pill && ['working', 'approval', 'question', 'plan'].includes(pill.kind));
+  const ind = reviewPromptStopped(s) || asks ? activityIndicator(s)
     : sdk ? (pill || { color: 'var(--green)' }) : (termPill || activityIndicator(s));
   return { sdk, termPill, pill, ind };
 }
@@ -693,6 +701,8 @@ function sessionRowSignature(s) {
     !!s.is_explore, s.org_goal || null,
     prLink ? [prLink.label || 'PR',
       prBadgeView(live.pr, live.auto_merge_state, s.auto_merge, live.auto_rebase_state, live.ci_full)] : null,
+    // The merge setting's word, and the question it asks (crow#1977).
+    mergeSettingRowView(s), s.merge_ask ? s.merge_ask.message : null,
     // The children's chips (crow#1830).
     childChipsView(s),
     background.length
@@ -765,7 +775,7 @@ function sessionRow(s) {
     : (s.usage_limit ? 'var(--red)' : (done ? 'var(--green)' : 'var(--border-subtle)'));
   let wash = s.attention ? 'var(--attention-wash)' : (done ? 'var(--bg-done)' : '');
   if (sdk) ({ accent, wash } = sdkRowTone(pill));
-  if (reviewPromptStopped(s)) { accent = 'var(--orange)'; wash = 'var(--attention-wash)'; }
+  if (reviewPromptStopped(s) || mergeAsked(s)) { accent = 'var(--orange)'; wash = 'var(--attention-wash)'; }
   row.style.borderLeftColor = accent;
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
@@ -932,6 +942,12 @@ function sessionRow(s) {
     badges.appendChild(prb);
     const reviewing = pr && reviewingBadge(pr.reviewing_by);
     if (reviewing) badges.appendChild(reviewing);
+  }
+  // Who merges it (crow#1977), and the question an approved Ask me PR asks.
+  const merge = mergeSettingRowView(s);
+  if (merge) {
+    badges.appendChild(mergeSettingControl(s, merge));
+    if (merge.asked) badges.appendChild(mergeAskControl(s));
   }
   // Its children's chips, after its own PR badge (crow#1830).
   const kids = childChips(s);

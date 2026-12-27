@@ -43,9 +43,8 @@ struct IssueTrackerTargetedAutoMergeTests {
         return (tracker, session, state)
     }
 
-    /// Labeled, open, and a real auto-merge candidate — but the repo has
-    /// GitHub's "Allow auto-merge" off and checks are still running, so it lands
-    /// on `.repoDisallowsAutoMergePending`. That branch *publishes a verdict and
+    /// Labeled, open, and a real candidate, but its checks are still running, so
+    /// it lands on `.mergeGateHold`. That branch *publishes a verdict and
     /// dispatches nothing*, which is what these tests need: a real published
     /// verdict, no `Task` spawned, and `autoMergeInFlight` left clear so a second
     /// evaluation reaches the same branch rather than the in-flight one.
@@ -162,7 +161,9 @@ struct IssueTrackerTargetedAutoMergeTests {
         // — but it is `.stalled`, and `autoMergeWarning` only speaks for
         // `.blocked`. `addMergeLabel` therefore returns nil: an honest success
         // for a label that really did land, not a false alarm about a fetch.
-        let (tracker, session, state) = makeTracker(autoMergeEnabledAt: Date())
+        let (tracker, _, state) = makeTracker(autoMergeEnabledAt: Date())
+        state.sessions[0].mergeSetting = .chosen(.ship)
+        let session = state.sessions[0]
 
         let outcome = tracker.evaluateAutoMerge(session: session, byURL: [:])
 

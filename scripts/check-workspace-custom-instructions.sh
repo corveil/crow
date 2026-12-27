@@ -510,7 +510,7 @@ for f in skills/crow-cascade-epic/SKILL.md Resources/crow-cascade-epic-SKILL.md.
     require "$f" \
         '${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh' \
         '**Do NOT add the `crow:merge` label.**' \
-        'crow add-merge-label --session "$CROW_SESSION_ID"' \
+        'crow set-autonomy --session {session_id} ask' \
         'gh pr edit <number> --add-reviewer {reviewer}' \
         'default **`dgershman`**' \
         'Never approve, merge, or admin-merge your own PR' \
@@ -608,7 +608,8 @@ for f in skills/crow-ci-queue/SKILL.md Resources/crow-ci-queue-SKILL.md.template
         '**Update before label.**' \
         '**A failed holder keeps its label**' \
         '**Only Crow session PRs are touched,** and only a session' \
-        '**PRs without `crow:merge` stay outside the queue.**' \
+        '**PRs that aren'"'"'t set to Ship stay outside the queue.**' \
+        '**Never ask about a PR on Hold**' \
         'An `add` PR must carry `crow:merge`, like every queued PR' \
         '**The queue never merges.**' \
         '**Decision (CROW-1365): strip it again and report it.**' \

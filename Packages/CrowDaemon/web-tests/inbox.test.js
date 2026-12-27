@@ -33,6 +33,9 @@ const { WEB, loadClientSource } = require('./load-client');
 //     its reason, an answered card staying gone until crowd drops the offer,
 //     and spawn-child's `warning` (a worktree taken over, an agent not
 //     started) shown in a dialog, saying whether the parent's agent was told;
+//   - approved PRs set to Ask me (crow#1977): one card per `merge_ask`, shown
+//     with no SDK session, Ship and Hold through `set-autonomy`, and the card
+//     gone at once and for good after an answer;
 //   - failing jobs (crow#1980): one card per `failing_jobs` entry, shown with
 //     no SDK session, the error drawn as text, Open job and Open session, and
 //     the card gone once crowd stops listing it;
@@ -836,7 +839,7 @@ async function run() {
     check('…as text: no markup from it is drawn', !prompt.querySelector('img') && !T.window.__pwned);
     eq('the work run shows its URL', cards[1].querySelector('.inbox-dispatch-target').textContent,
       'https://github.com/acme/widgets/issues/7');
-    check('…and its merge mode', /full-stop/.test(cards[1].querySelector('.inbox-dispatch-facts').textContent));
+    check('…and its merge setting', /Hold/.test(cards[1].querySelector('.inbox-dispatch-facts').textContent));
     eq('each has Decline and Approve',
       [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent), ['Decline', 'Approve']);
 
@@ -1028,6 +1031,53 @@ async function run() {
       alerts[3].body.startsWith(TAKEOVER) && /queued the notice/.test(alerts[3].body)
       && /gets it as soon as it can/.test(alerts[3].body) && !/tell it before/.test(alerts[3].body));
     eq('all four cards leave', T.$$('#board .inbox-card-offer').length, 0);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nApproved PRs set to Ask me: merge_ask on list-sessions rows (crow#1977)');
+  {
+    const T = load();
+    const PR = 'https://github.com/acme/app/pull/7';
+    const WORK = sdk('W', 'app-work', { agent_runtime: 'terminal', pending_request: null, autonomy: 'ask' });
+    const asks = () => Object.assign({}, WORK, { merge_ask: {
+      message: 'PR #7 is approved. <b>Ship</b> it?', since: ago(12), pr_url: PR, pr_number: 7,
+    } });
+    T.sessionsLoaded = true;
+    await T.land([PRIMARY, WORK]);
+    eq('an Ask me PR nobody approved asks nothing', T.inboxCount(), 0);
+
+    await T.land([PRIMARY, asks()]);
+    eq('an approved one waits', T.inboxCount(), 1);
+    T.renderSidebar();
+    check('the Inbox pill shows with no SDK session', !!T.pillBadge());
+    check('…without calling it a question', /1 item waits in the Inbox/.test(T.pillBadge().title));
+    T.selectBoard('inbox');
+    await settle();
+    const card = T.$('#board .inbox-card-ask');
+    eq('the card says Approved PR', card.querySelector('.inbox-kind').textContent, 'Approved PR');
+    eq('…names the session', card.querySelector('.inbox-session').textContent, 'app-work');
+    eq('…asks, as text', card.querySelector('.inbox-offer-text').textContent, 'PR #7 is approved. <b>Ship</b> it?');
+    eq('…links the PR', card.querySelector('.inbox-offer-link').getAttribute('href'), PR);
+    eq('it has Open session, Hold and Ship',
+      [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent),
+      ['Open session', 'Hold', 'Ship']);
+
+    let release;
+    T.server['set-autonomy'] = () => new Promise((resolve) => { release = () => resolve({ ok: true, autonomy: 'ship' }); });
+    T.click(T.button(card, 'Ship'));
+    await settle();
+    eq('Ship calls set-autonomy', T.called('set-autonomy').map((c) => c.params), [{ session_id: 'W', autonomy: 'ship' }]);
+    check('it leaves at once', !T.$('#board .inbox-card-ask'));
+    await T.land([PRIMARY, asks()]);
+    check('…and a poll before crowd answered keeps it gone', !T.$('#board .inbox-card-ask'));
+    release();
+    await settle();
+
+    T.server['set-autonomy'] = () => { throw new Error('not signed in'); };
+    await T.land([PRIMARY, asks()]);
+    T.click(T.button(T.$('#board .inbox-card-ask'), 'Hold'));
+    await settle();
+    check('a failed answer brings the card back', !!T.$('#board .inbox-card-ask'));
   }
 
   // -------------------------------------------------------------------------

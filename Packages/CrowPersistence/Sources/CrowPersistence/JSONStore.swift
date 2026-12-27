@@ -59,6 +59,12 @@ public struct StoreData: Codable, Sendable {
     /// `hookStates`. Entries deliberately outlive session deletion and, unlike
     /// `reviewRounds`, are never pruned.
     public var prRoundHistory: [String: PRRoundHistory]?
+    /// When crow#1817's merge modes were moved to the merge setting
+    /// (crow#1977, `MergeSettingMigration`), so it happens once. Optional for
+    /// the same backward-compat reason as `hookStates`. An older build that
+    /// writes this store drops it, and the next start migrates again, which
+    /// touches only sessions with no setting.
+    public var mergeSettingsMigratedAt: Date?
 
     public init(
         sessions: [Session] = [],
@@ -72,7 +78,8 @@ public struct StoreData: Codable, Sendable {
         attentionSnapshots: [String: SessionAttentionSnapshot]? = nil,
         todos: [TodoItem]? = nil,
         reviewRounds: [String: ReviewRoundLedger]? = nil,
-        prRoundHistory: [String: PRRoundHistory]? = nil
+        prRoundHistory: [String: PRRoundHistory]? = nil,
+        mergeSettingsMigratedAt: Date? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -86,6 +93,7 @@ public struct StoreData: Codable, Sendable {
         self.todos = todos
         self.reviewRounds = reviewRounds
         self.prRoundHistory = prRoundHistory
+        self.mergeSettingsMigratedAt = mergeSettingsMigratedAt
     }
 }
 

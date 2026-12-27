@@ -63,7 +63,7 @@ const LIST = {
       state: 'needs_verdict', enabled: true, started_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-17T09:00:00Z',
       days_left: 0, waiting: true,
       overrides: [{ session_id: 'S1', session_name: 'crow-1819', on: false }] }),
-    flag({ key: 'session.autonomy', state: 'on', enabled: true, started_at: '2026-12-14T09:00:00Z',
+    flag({ key: 'threads.snooze', state: 'on', enabled: true, started_at: '2026-12-14T09:00:00Z',
       expires_at: '2026-12-21T09:00:00Z', days_left: 1, expiring_soon: true, waiting: true }),
     flag({ key: 'threads.lineage', state: 'killed', enabled: false, started_at: '2026-12-01T09:00:00Z',
       expires_at: '2026-12-08T09:00:00Z', verdict: 'kill', verdict_at: '2026-12-09T10:00:00Z',
@@ -148,7 +148,7 @@ const facts = (box) => {
     check('flag-list was read', state.calls.some(([m]) => m === 'flag-list'));
     check('every flag is listed, in order',
       Array.from(doc.querySelectorAll('.st-trial')).map((b) => b.dataset.key).join(' ')
-        === 'threads.idlePark threads.inbox session.autonomy threads.lineage');
+        === 'threads.idlePark threads.inbox threads.snooze threads.lineage');
     check('the help names the CLI', /crow flag verdict <key> keep\|kill/.test(body(doc).textContent));
 
     const off = trial(doc, 'threads.idlePark');
@@ -174,7 +174,7 @@ const facts = (box) => {
     check('…and Keep / Kill', !!button(due, 'Keep') && !!button(due, 'Kill'));
     check('the state line counts it', /1 trial needs a verdict/.test(doc.querySelector('.st-trials-state').textContent));
 
-    const soon = trial(doc, 'session.autonomy');
+    const soon = trial(doc, 'threads.snooze');
     check('within 2 days: "Expires soon"', !!soon.querySelector('.st-trial-badge-soon'));
     check('…with days left', /^1 /.test(facts(soon)['Days left']));
 
@@ -272,7 +272,7 @@ const facts = (box) => {
     check('…then re-reads flag-list', state.calls.some(([m]) => m === 'flag-list'));
 
     state.calls.length = 0;
-    button(trial(doc, 'session.autonomy'), 'Kill').click();
+    button(trial(doc, 'threads.snooze'), 'Kill').click();
     await settle();
     const k = state.calls.find(([m]) => m === 'flag-verdict');
     check('Kill with no note sends none', !!k && k[1].verdict === 'kill' && !('note' in k[1]));

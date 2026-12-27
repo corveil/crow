@@ -101,10 +101,16 @@ struct MergeGateTests {
         #expect(verdict.pass == c.reasons.isEmpty)
     }
 
-    @Test func fullStopComesFirstAndNeverPasses() {
-        let verdict = MergeGate.evaluate(Self.green(reviewDecision: "APPROVED"), rules: .approvedOnly, fullStop: true)
-        #expect(verdict.reasons == [.fullStop])
-        #expect(!verdict.pass)
+    @Test func holdAndAskMeComeFirstAndNeverPass() {
+        for (setting, reason) in [(SessionAutonomy.hold, MergeGateReason.onHold), (.ask, .askMe)] {
+            let verdict = MergeGate.evaluate(
+                Self.green(reviewDecision: "APPROVED"), rules: .approvedOnly, setting: setting)
+            #expect(verdict.reasons == [reason])
+        }
+        for setting: SessionAutonomy? in [.ship, nil] {
+            #expect(MergeGate.evaluate(
+                Self.green(reviewDecision: "APPROVED"), rules: .approvedOnly, setting: setting).pass)
+        }
     }
 
     @Test func theLabelCanBeLeftOut() {
@@ -201,13 +207,14 @@ struct MergeGateTests {
             mergeStateStatus: mergeStateStatus, reviewDecision: reviewDecision, isDraft: isDraft,
             headRefName: "feature/x", headRefOid: "abc1234", baseRefName: "main", repoNameWithOwner: "acme/tools",
             labels: [LabelInfo(name: "crow:merge", color: "0E8A16")], checksState: checksState,
-            latestReviewStates: latestReviewStates, reviewsFetched: reviewsFetched, repoAutoMergeAllowed: false,
+            latestReviewStates: latestReviewStates,
+            approvedCommitOids: reviewDecision == "APPROVED" ? ["abc1234"] : [], reviewsFetched: reviewsFetched,
             selfReviewState: selfReviewState)
     }
 
-    /// `directMergeGatesPass` and the gate give the same answer on every
-    /// combination the watcher sees: the refactor changed no verdict.
-    @Test func theWatchersDirectMergeBarIsTheGate() {
+    /// Whatever the gate passes is also a candidate the watcher looks at, on
+    /// every combination it sees: no skip reason holds a PR the gate wouldn't.
+    @Test func theWatcherMergesWhateverTheGatePasses() {
         let session = Session(id: UUID(), name: "s")
         var checked = 0
         for decision in ["APPROVED", "", "CHANGES_REQUESTED", "REVIEW_REQUIRED"] {
@@ -225,12 +232,12 @@ struct MergeGateTests {
                                                     reviewDecision: decision, isDraft: draft,
                                                     checksState: checks, latestReviewStates: latest,
                                                     reviewsFetched: fetched, selfReviewState: selfReview)
-                                                let watcher = IssueTracker.directMergeGatesPass(
+                                                let watcher = shipMerges(
                                                     pr: pr, session: session, mergeWithoutReview: mwr, selfReview: sr)
                                                 let gate = MergeGate.evaluate(
                                                     MergeGateFacts(pr),
                                                     rules: MergeGateRules(
-                                                        approval: .decision, mergeWithoutReview: mwr, selfReview: sr))
+                                                        approval: .unattended, mergeWithoutReview: mwr, selfReview: sr))
                                                 #expect(watcher == gate.pass, "\(decision) \(checks) \(mergeState) \(mergeable) draft=\(draft) \(latest) fetched=\(fetched) \(selfReview) mwr=\(mwr) sr=\(sr)")
                                                 checked += 1
                                             }

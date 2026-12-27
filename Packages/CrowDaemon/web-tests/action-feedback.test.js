@@ -9,7 +9,6 @@ const { loadClientSource } = require('./load-client');
 //     agent is mid-turn); one held, refused or failed opens a dialog with the
 //     reason; none of them writes to the terminal;
 //   - a failed rename opens a dialog with the reason;
-//   - "Add label crow:merge to PR" isn't offered once the PR has the label.
 // layout.test.js checks in a real Chrome that these can be seen.
 const epilogue = `
 ;globalThis.__t = {
@@ -117,17 +116,6 @@ const fix = () => T.quickAction(ID, 'fixChecks', 'Fix Checks');
   });
   check('a failed rename opens a dialog with the reason', !!s.dialog && s.dialog.includes('Rename failed: name is too long'));
   check('…and writes nothing to the terminal', !written.length);
-
-  console.log('Add label crow:merge to PR:');
-  const offered = (session, pr) => {
-    T.live = pr ? { [ID]: { pr } } : {};
-    return T.menuItems(session).some((i) => i.label === 'Add label crow:merge to PR');
-  };
-  for (const kind of ['work', 'review']) {
-    check(kind + ': offered on a PR without it', offered(row({ kind }), { has_pr: true, has_merge_label: false }));
-    check(kind + ': offered before Crow has read the PR', offered(row({ kind }), null));
-    check(kind + ': not offered once the PR has it', !offered(row({ kind }), { has_pr: true, has_merge_label: true }));
-  }
 
   console.log(failed ? `\n${failed} FAILED` : '\nAll passed');
   process.exit(failed ? 1 : 0);

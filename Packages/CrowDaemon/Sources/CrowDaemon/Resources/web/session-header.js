@@ -199,6 +199,12 @@ function buildHeader(root, s) {
     const reviewing = reviewingBadge(pr.reviewing_by);
     if (reviewing) headerRow.appendChild(reviewing);
   }
+  // Who merges it (crow#1977), and the question an approved Ask me PR asks.
+  const merge = typeof mergeSettingHeaderView === 'function' ? mergeSettingHeaderView(s) : null;
+  if (merge) {
+    headerRow.appendChild(mergeSettingControl(s, merge));
+    if (merge.asked) headerRow.appendChild(mergeAskControl(s));
+  }
   // Its children's chips, after its own PR (crow#1830): the same chips as its
   // sidebar row, each opening its child.
   const kids = childChips(s);
@@ -412,9 +418,6 @@ function prStatusInline(pr, am, autoMergeEnabled, ar, ci) {
   }
   if (pr.merge === 'conflicting') {
     wrap.appendChild(prStatusPart(PR_CONFLICT_GLYPH));
-  }
-  if (pr.has_merge_label) {
-    wrap.appendChild(prStatusPart(PR_MERGE_LABEL_GLYPH));
   }
   // Rebase before merge — same ordering rationale as `prBadgeParts`.
   const rebase = prAutoRebaseGlyph(ar);

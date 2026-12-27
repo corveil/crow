@@ -27,8 +27,8 @@ public struct AutoMergeRetryResult: Sendable, Equatable {
     public let current: AutoMergeState?
     /// Which latches were cleared, as stable tokens.
     public let cleared: [String]
-    /// The attempt the re-evaluation started: `none`, `enable`,
-    /// `updateBranch` or `directMerge`.
+    /// The attempt the re-evaluation started: `none`, `updateBranch` or
+    /// `directMerge`.
     public let dispatch: String
     /// Set when the retry ran but nothing will merge the PR: the watcher is
     /// off, or the re-evaluation hit the same permanent block.
@@ -151,15 +151,21 @@ extension AutoMergeController {
         return .success(AutoMergeRetryResult(
             sessionID: session.id, prURL: prURL, previous: previous, current: state,
             cleared: cleared, dispatch: outcome.dispatch.rawValue,
-            warning: retryWarning(current: state)))
+            warning: retryWarning(sessionID: session.id, current: state)))
     }
 
-    /// The receipt's `warning`: the watcher is off, or the re-evaluation
-    /// landed on a permanent block again.
-    func retryWarning(current: AutoMergeState?) -> String? {
+    /// The receipt's `warning`: the watcher is off, the PR isn't set to Ship,
+    /// or the re-evaluation landed on a permanent block again.
+    func retryWarning(sessionID: UUID, current: AutoMergeState?) -> String? {
         guard owner.autoMergeWatcherEnabledProvider() else {
             return "Crow's auto-merge watcher is off, so nothing will merge this PR. Turn it on in "
                 + "Settings → Automation, or run `crow automation set --auto-merge-watcher-enabled true`."
+        }
+        // A Ship PR the fetch found always leaves a verdict here, and one
+        // crowd hasn't polled yet has no setting to name.
+        if current == nil, let session = appState.sessions.first(where: { $0.id == sessionID }),
+           session.mergeSetting != nil, let mode = owner.autonomy(for: session)?.mode, mode != .ship {
+            return "This PR is set to \(mode.displayName), so Crow won't merge it. Set it to Ship first."
         }
         guard let current, current.phase == .blocked else { return nil }
         return "Retried, and auto-merge is blocked again: \(current.message)"

@@ -5,19 +5,18 @@ import CrowPersistence
 import CrowProvider
 @testable import CrowEngine
 
-/// CROW-1763: a repo with GitHub's "Allow auto-merge" off takes the #888
-/// direct-merge fallback, which requires `reviewDecision == "APPROVED"`. A repo
-/// nobody reviews reports `""`, so its `crow:merge` PRs waited forever. A
-/// workspace can now list such a repo in `mergeWithoutReviewRepos`; for it, and
-/// only for it, the fallback also accepts an empty review decision. Every other
-/// gate stays, and a repo not on any list behaves exactly as before.
-@Suite("Direct merge without review for opted-in repos (CROW-1763)")
+/// CROW-1763: Crow merges a Ship PR once it is approved. A repo nobody reviews
+/// never approves one, so its PRs waited forever. A workspace can list such a
+/// repo in `mergeWithoutReviewRepos`; for it, and only for it, the merge gate
+/// also accepts an empty review decision. Every other gate stays, and a repo
+/// not on any list needs an approval.
+@Suite("Merge without review for opted-in repos (CROW-1763)")
 struct AutoMergeWithoutReviewPolicyTests {
 
     private static let crowMergeLabel = LabelInfo(name: "crow:merge", color: "0E8A16")
 
     /// dgershman/pndr#365's shape: labeled, CLEAN, MERGEABLE, green checks, no
-    /// review decision at all, in a repo that forbids GitHub auto-merge.
+    /// review decision at all. An approval is one of its head.
     static func makePR(
         state: String = "OPEN",
         mergeable: String = "MERGEABLE",
@@ -51,6 +50,7 @@ struct AutoMergeWithoutReviewPolicyTests {
             checksState: checksState,
             failedCheckNames: [],
             latestReviewStates: latestReviewStates,
+            approvedCommitOids: latestReviewStates.contains("APPROVED") ? ["abc1234"] : [],
             changesRequestedReviewerLogins: changesRequestedReviewerLogins,
             pendingReviewerLogins: pendingReviewerLogins,
             hasPendingReviewRequest: hasPendingReviewRequest,
@@ -66,14 +66,14 @@ struct AutoMergeWithoutReviewPolicyTests {
     // MARK: - The case the opt-in exists for
 
     @Test func anOptedInRepoMergesAGreenUnreviewedPR() {
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: Self.makePR(), session: makeSession(), mergeWithoutReview: true))
-        #expect(IssueTracker.directMergeGatesPass(
+        #expect(shipMerges(
             pr: Self.makePR(), session: makeSession(), mergeWithoutReview: true))
     }
 
     @Test func anOptedInRepoStillMergesAnApprovedPR() {
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: Self.makePR(reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"]),
             session: makeSession(), mergeWithoutReview: true))
     }
@@ -81,24 +81,22 @@ struct AutoMergeWithoutReviewPolicyTests {
     // MARK: - No behavior change by default
 
     @Test func withoutTheOptInAnUnreviewedPRStillWaits() {
-        #expect(!IssueTracker.shouldDirectMerge(pr: Self.makePR(), session: makeSession()))
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(pr: Self.makePR(), session: makeSession()))
+        #expect(!shipMerges(
             pr: Self.makePR(), session: makeSession(), mergeWithoutReview: false))
-        #expect(!IssueTracker.directMergeGatesPass(pr: Self.makePR(), session: makeSession()))
+        #expect(!shipMerges(pr: Self.makePR(), session: makeSession()))
     }
 
     @Test func withoutTheOptInTheApprovedPathIsUnchanged() {
-        // The APPROVED path takes neither new gate: no checks-ran requirement
-        // beyond the existing SUCCESS, and no latest-review scan.
         let approved = Self.makePR(reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"])
-        #expect(IssueTracker.shouldDirectMerge(pr: approved, session: makeSession()))
+        #expect(shipMerges(pr: approved, session: makeSession()))
     }
 
     // MARK: - The review gate is the only one relaxed
 
     @Test func anOptedInRepoStillRefusesChangesRequestedAndReviewRequired() {
         for decision in ["CHANGES_REQUESTED", "REVIEW_REQUIRED"] {
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: Self.makePR(reviewDecision: decision), session: makeSession(),
                 mergeWithoutReview: true),
                 "reviewDecision \(decision) must not merge even when opted in")
@@ -108,7 +106,7 @@ struct AutoMergeWithoutReviewPolicyTests {
     @Test func anOptedInRepoRefusesALatestReviewThatRequestsChanges() {
         // Without required reviews GitHub can leave reviewDecision empty after
         // someone requested changes, so the per-reviewer states count too.
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(latestReviewStates: ["APPROVED", "CHANGES_REQUESTED"]),
             session: makeSession(), mergeWithoutReview: true))
     }
@@ -117,11 +115,11 @@ struct AutoMergeWithoutReviewPolicyTests {
         // The stale-PR query (`reevaluateAutoMergeAfterLabel`) selects neither
         // `latestReviews` nor `reviewRequests`, so its empty lists mean "not
         // read", not "nobody objected" (review of #1764).
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(reviewsFetched: false), session: makeSession(),
             mergeWithoutReview: true))
-        // The APPROVED path never read these fields and still doesn't.
-        #expect(IssueTracker.shouldDirectMerge(
+        // Nor can an approval be matched to the head without them.
+        #expect(!shipMerges(
             pr: Self.makePR(reviewDecision: "APPROVED", reviewsFetched: false),
             session: makeSession()))
     }
@@ -129,15 +127,15 @@ struct AutoMergeWithoutReviewPolicyTests {
     @Test func anOptedInRepoRefusesAChangeRequestHiddenByARerequest() {
         // GitHub drops a CHANGES_REQUESTED review from `latestReviews` once its
         // author is re-requested: no visible blocker, one pending request.
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(pendingReviewerLogins: ["alice"], hasPendingReviewRequest: true),
             session: makeSession(), mergeWithoutReview: true))
         // A Team request carries no login; totalCount is the only evidence.
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(hasPendingReviewRequest: true),
             session: makeSession(), mergeWithoutReview: true))
         // A blocker who is visible and re-requested.
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(
                 latestReviewStates: ["CHANGES_REQUESTED"], changesRequestedReviewerLogins: ["alice"],
                 pendingReviewerLogins: ["alice"], hasPendingReviewRequest: true),
@@ -149,8 +147,7 @@ struct AutoMergeWithoutReviewPolicyTests {
         // statusCheckRollup is null). Nothing says which checks matter in a
         // repo without branch protection, so no checks is not green.
         let noChecks = Self.makePR(checksState: "")
-        #expect(!AutoMergeController.atLeastOneCheckRan(pr: noChecks))
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: noChecks, session: makeSession(), mergeWithoutReview: true))
     }
 
@@ -168,35 +165,35 @@ struct AutoMergeWithoutReviewPolicyTests {
             ("unlabeled", Self.makePR(labels: [])),
         ]
         for (name, pr) in failing {
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: pr, session: makeSession(), mergeWithoutReview: true),
                 "\(name) must not merge even when opted in")
         }
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(), session: makeSession(autoMergeEnabledAt: Date()),
             mergeWithoutReview: true),
             "the one-shot guard still holds")
     }
 
-    @Test func theOptInDoesNotRouteARepoThatAllowsOrHidesItsAutoMergePolicy() {
-        // Repos that allow GitHub auto-merge keep the `--auto` path, and an
-        // unknown policy is never treated as "forbidden".
-        for allowed: Bool? in [true, nil] {
-            #expect(!IssueTracker.shouldDirectMerge(
-                pr: Self.makePR(repoAutoMergeAllowed: allowed), session: makeSession(),
-                mergeWithoutReview: true))
+    /// Crow merges every Ship PR itself (crow#1977), so the repo's "Allow
+    /// auto-merge" setting, which decided the path before, changes nothing.
+    @Test func theReposAutoMergeSettingChangesNothing() {
+        for allowed: Bool? in [true, false, nil] {
+            #expect(shipMerges(
+                pr: Self.makePR(repoAutoMergeAllowed: allowed), session: makeSession(), mergeWithoutReview: true))
+            #expect(!shipMerges(pr: Self.makePR(repoAutoMergeAllowed: allowed), session: makeSession()))
         }
     }
 
     // MARK: - The opt-in hint
 
     @Test func greenButUnreviewedIsOnlyTheMissingReview() {
-        let session = makeSession()
+        let unlisted = MergeGateRules(approval: .unattended)
         #expect(AutoMergeController.isGreenButUnreviewed(
-            pr: Self.makePR(), session: session, mergeWithoutReview: false))
+            pr: Self.makePR(), rules: unlisted))
         // Already opted in: nothing to suggest.
         #expect(!AutoMergeController.isGreenButUnreviewed(
-            pr: Self.makePR(), session: session, mergeWithoutReview: true))
+            pr: Self.makePR(), rules: MergeGateRules(approval: .unattended, mergeWithoutReview: true)))
         // Still waiting on CI, or on a reviewer who asked for changes, or the
         // repo requires a review: the opt-in wouldn't merge it, so don't offer it.
         for pr in [
@@ -208,8 +205,7 @@ struct AutoMergeWithoutReviewPolicyTests {
             Self.makePR(hasPendingReviewRequest: true),
             Self.makePR(reviewsFetched: false),
         ] {
-            #expect(!AutoMergeController.isGreenButUnreviewed(
-                pr: pr, session: session, mergeWithoutReview: false))
+            #expect(!AutoMergeController.isGreenButUnreviewed(pr: pr, rules: unlisted))
         }
     }
 
@@ -231,34 +227,17 @@ struct AutoMergeWithoutReviewPolicyTests {
             == "crow workspace edit --workspace \"My Org\" --merge-without-review-repo acme/tools")
     }
 
-    @Test func thePendingMessageOffersTheOptInOnOneLine() {
-        let reason = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending
+    @Test func theHoldOffersTheOptInOnOneLine() {
+        let reason = IssueTracker.AutoMergeSkipReason.mergeGateHold
         let command = "crow workspace edit --workspace Acme --merge-without-review-repo acme/tools"
-        let state = reason.state(repo: "acme/tools", optInCommand: command)
+        let state = reason.state(repo: "acme/tools", optInCommand: command, gateReasons: "it isn't approved")
         #expect(state?.phase == .stalled)
         #expect(state?.permanent == false)
-        #expect(state?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(state?.reason == "merge-gate-hold")
         #expect(state?.message.hasSuffix(command) == true)
-        #expect(state?.message.contains("unreviewed") == true)
-        // One reason, not two: the approval clause is dropped when the opt-in
-        // is offered (review of #1764).
-        #expect(state?.message.contains("approved") == false)
-        #expect(state?.message.contains("\n") == false)
-    }
-
-    @Test func thePendingMessageForAnOptedInRepoDropsTheApproval() {
-        let state = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending
-            .state(repo: "acme/tools", mergesWithoutReview: true)
-        #expect(state?.message.contains("once checks pass") == true)
-        #expect(state?.message.contains("approved") == false)
         #expect(state?.message.contains("without a review") == true)
-        #expect(state?.message.contains("pending review request") == true)
-    }
-
-    @Test func thePendingMessageIsUnchangedByDefault() {
-        let state = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending.state(repo: "acme/tools")
-        #expect(state?.message == "acme/tools has GitHub's \"Allow auto-merge\" setting turned off, "
-            + "so Crow will merge this PR itself once checks pass and it's approved.")
+        #expect(state?.message.contains("\n") == false)
+        #expect(reason.state(repo: "acme/tools", gateReasons: "x")?.message.contains("crow workspace") == false)
     }
 }
 
@@ -287,7 +266,7 @@ struct AppConfigMergesWithoutReviewTests {
 
 // MARK: - The watcher reads the opt-in
 
-/// Drives `evaluateAutoMerge` for PRs that land on the pending verdict, so no
+/// Drives `evaluateAutoMerge` for PRs the merge gate holds, so no
 /// attempt `Task` is spawned and no backend is reached.
 @Suite("Auto-merge watcher reads mergeWithoutReviewRepos (CROW-1763)")
 @MainActor
@@ -322,7 +301,7 @@ struct AutoMergeWithoutReviewWatcherTests {
         let outcome = tracker.evaluateAutoMerge(session: session, byURL: [pr.url: pr])
 
         #expect(outcome.dispatch == .none)
-        #expect(outcome.skip == "#365:repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(outcome.skip == "#365:merge-gate-hold(not-approved)")
         let message = state.autoMergeState[session.id]?.message ?? ""
         #expect(message.hasSuffix(
             "crow workspace edit --workspace Acme --merge-without-review-repo acme/tools"))
@@ -349,7 +328,7 @@ struct AutoMergeWithoutReviewWatcherTests {
 
         #expect(outcome.dispatch == .none)
         let message = state.autoMergeState[session.id]?.message ?? ""
-        #expect(message.contains("without a review"))
+        #expect(message.contains("checks aren't all passing"))
         #expect(!message.contains("crow workspace edit"))
     }
 

@@ -33,7 +33,7 @@ public enum MCPOAuthConsentPage {
             return "Move work sessions between active, paused and in review. Moving one to in review "
                 + "can also move its ticket to In Review on GitHub, GitLab or Jira. It cannot complete, "
                 + "archive or delete a session, or change a Manager. It can also have Crow retry "
-                + "auto-merge on a PR already labeled crow:merge, with the same merge checks. "
+                + "auto-merge on a PR already set to Ship, with the same merge checks. "
                 + "Crow logs each change"
         case .sessionsSpawn:
             return "Start new agents: a Manager with the app's own instructions, work on an issue, "

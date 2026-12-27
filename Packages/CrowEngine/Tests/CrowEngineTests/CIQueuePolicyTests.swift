@@ -200,7 +200,7 @@ struct CIQueuePolicyTests {
     }
 
     /// crow#1817 review round 4: the commit each approval was given on, so
-    /// a full-send PR's unattended rule reads the same answer here as in the
+    /// a Ship PR's unattended rule reads the same answer here as in the
     /// watcher.
     @Test func readsTheCommitEachApprovalWasGivenOn() throws {
         let reviews: [[String: Any]] = [

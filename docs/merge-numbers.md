@@ -48,7 +48,7 @@ crowd reads each repo's workflow runs and PR timelines from GitHub about every 1
 
 It reads the ten repos with the most session PRs in the last 30 days and names the others under `not_read`. It waits while fewer than 1,000 points of GitHub's GraphQL limit are left. When a read fails, the repo keeps its days and shows the `error`.
 
-GitHub can't say later which PRs were held, so crowd notes that itself, every minute: the open PRs of live [full-stop](automation.md#merge-modes) sessions on this machine. A PR stops being held when it merges or closes, or when its session completes or is archived.
+GitHub can't say later which PRs were held, so crowd notes that itself, every minute: the open PRs set to [Hold](automation.md#the-merge-setting) that live sessions on this machine own. A PR stops being held when it merges or closes, or when its session completes or is archived.
 
 Two limits:
 

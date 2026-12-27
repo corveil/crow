@@ -31,7 +31,7 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
     /// have been addressed and nobody has been asked to look again (CROW-921).
     /// Runs `gh pr edit --add-reviewer` from the daemon rather than asking the
     /// agent to do it, so it works no matter which path fixed the PR. Also
-    /// asks the approvers again when the merge gate holds a full-send
+    /// asks the approvers again when the merge gate holds a Ship
     /// session's PR only on `approval-stale` (crow#1973).
     ///
     /// Defaults to **true**, alongside `respondToChangesRequested`: the

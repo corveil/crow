@@ -4,7 +4,7 @@ const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
 
 // Sidebar session-row regression tests (CROW-773) — PR-pill status glyphs,
-// the crow:merge indicator, and ticket-label pills. Same loader shape as
+// the merge setting's word (crow#1977), and ticket-label pills. Same loader shape as
 // board.test.js: run the REAL app.js in a jsdom VM and drive `sessionRow`
 // directly, with an epilogue exposing the module-scope state it reads.
 const epilogue = `
@@ -123,10 +123,10 @@ const autoIco = (row) => {
   const icons = pillIcons(row);
   return icons.length ? icons[icons.length - 1] : null;
 };
-// checks ✔ + review ✔ + 🏷 = three icons before any auto-merge chip.
+// checks ✔ + review ✔ = two icons before any auto-merge chip.
 const GREEN_PR = { has_pr: true, checks: 'passing', review: 'approved', merge: 'mergeable',
   is_merged: false, has_blockers: false, ready_to_merge: true, failed_checks: [], has_merge_label: true };
-const GREEN_PR_ICONS = 3;
+const GREEN_PR_ICONS = 2;
 const hasAutoChip = (row) => pillIcons(row).length === GREEN_PR_ICONS + 1;
 // The auto-rebase chip is inserted BEFORE the auto-merge one (#944), so when
 // both are present it is the second-to-last icon and `autoIco` keeps meaning
@@ -177,26 +177,16 @@ r = render({ has_pr: true, checks: 'passing', review: 'approved', merge: 'confli
 check('three glyphs (checks, review, conflict)', pillIcons(r.row).length === 3);
 check('third glyph is warning SVG', pillKinds(r.row)[2] === 'warning');
 
-console.log('\ncrow:merge label vs auto-merge enabled (two independent signals):');
+console.log('\nThe crow:merge label is the merge setting, said as a word (crow#1977):');
 r = render(GREEN_PR);
-check('tag present when has_merge_label', pillKinds(r.row).includes('tag'));
+check('no label glyph in the pill', !pillKinds(r.row).includes('tag')
+  && !/crow:merge/.test(badge(r.row).getAttribute('aria-label')));
+check('nor in the header', ![...T.prStatusInline(GREEN_PR).querySelectorAll('.pr-stat-label')]
+  .some((n) => /crow:merge/.test(n.textContent)));
 check('no ⛙ when auto_merge is false and no verdict', !hasAutoChip(r.row));
-r = render({ has_pr: true, checks: 'passing', review: 'approved', merge: 'mergeable',
-  is_merged: false, has_blockers: false, ready_to_merge: true, failed_checks: [] });
-check('no 🏷 when has_merge_label absent', !pillKinds(r.row).includes('tag'));
-r = render(GREEN_PR, { auto_merge: true });
-check('🏷 and ⛙ can both show',
-  hasAutoChip(r.row) && /crow:merge label/.test(badge(r.row).getAttribute('aria-label')));
-// CROW-846: the visible chip dropped the redundant trailing "label", but the
-// sidebar pill is glyph-only — its aria-label/title is the sole screen-reader
-// channel, so the noun must survive there via PR_MERGE_LABEL_GLYPH.a11yLabel.
-// Pin BOTH halves of that split so a later `p.a11yLabel || p.label` → `p.label`
-// (or reverting `label` to `'crow:merge label'`) can't silently unwind either.
-check('sidebar aria keeps the unambiguous "crow:merge label" noun',
-  /crow:merge label/.test(badge(r.row).getAttribute('aria-label')));
-const mergeChips = [...T.prStatusInline(GREEN_PR).querySelectorAll('.pr-stat-label')].map((n) => n.textContent);
-check('detail chip reads the concise "crow:merge"', mergeChips.includes('crow:merge'));
-check('detail chip drops the redundant "crow:merge label"', !mergeChips.includes('crow:merge label'));
+check('no word from a crowd that sends no setting', !r.row.querySelector('.merge-setting'));
+r = render(GREEN_PR, { autonomy: 'ship' });
+check('the setting shows as a word', r.row.querySelector('.merge-setting').textContent === 'Ship');
 
 // #888 — the whole point: a labeled PR that will never merge must not look like
 // a healthy pending one. The ⛙ mark is shared; the TINT carries the verdict.

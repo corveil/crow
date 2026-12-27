@@ -46,17 +46,4 @@ extension AutoMergeController {
         // Reached only on success — see `ensuredMergeLabelRepos`.
         ensuredMergeLabelRepos.insert(key)
     }
-
-    /// Best-effort: ensure the `crow:merge` label exists in the repo so
-    /// repo owners don't need to pre-create it. The backend swallows the
-    /// "already exists" failure; this swallows the rest, because the auto-merge
-    /// watcher's next step (`enableAutoMerge`) reports its own failures and a
-    /// missing label is not on its own a reason to abandon the attempt.
-    func ensureMergeLabel(repo: String, backend: CodeBackend) async {
-        do {
-            try await ensureMergeLabelOnce(repo: repo, backend: backend)
-        } catch {
-            // Best-effort — swallow.
-        }
-    }
 }

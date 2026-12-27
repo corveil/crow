@@ -70,7 +70,7 @@ and an opt-in on each machine. Both are off by default.
 5. **Completed.** Once the session exists, crowd writes its id into the run
    ledger and onto the session, then completes the run with `{session_id,
    machine_uid, session_name}`, plus `autonomy_error` when the run's merge
-   mode isn't in force and `start_warning` when the session's agent didn't
+   setting isn't in force and `start_warning` when the session's agent didn't
    start or a Manager opened without its prompt. A session that hasn't
    appeared 15 minutes after the claim fails the run. With deterministic
    dispatch on, a `start-work` that failed and was handed to no Manager (the
@@ -131,7 +131,7 @@ read as they are at that moment:
 | `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. Two workspaces of one org can each carry their own key on the same Corveil: Corveil lists a run under every key of the org, so a key that doesn't serve the run's workspace leaves it for the key that does (same base URL, same `org_id` by `whoami`) and doesn't fail it. While the other key's org isn't known (its `whoami` hasn't answered, its `op://` key hasn't been read yet, or Corveil sends no `org_id`) the run stays queued; it is never started through a key that doesn't serve its workspace. |
 | `mode` | The mode is unknown or not allowlisted. |
 | `agent` | It names an agent that isn't installed or allowlisted, names one for a review run (`start-review` picks the review's agent itself, and with cross-model review it can take the other model family from the pull request's work session), or names one other than this machine's for a work run (a ticketless one starts Claude Code). Only a manager run chooses its agent. |
-| `autonomy` | It carries an `autonomy` that isn't `full-send` or `full-stop`, carries one for a review or manager run, or carries one while the `session.autonomy` trial is off on this machine (the mode would be stored but do nothing). A merge mode is never dropped: the sender would get a session without it. |
+| `autonomy` | It carries an `autonomy` this machine doesn't know (`ship`, `ask` and `hold`, or the older `full-send` for Ship and `full-stop` for Hold), or carries one for a review or manager run. A merge setting is never dropped: the sender would get a session without it. |
 | `request` | The request doesn't fit the mode: work needs a `ticket_url`, or a `prompt` with a `repo` (`owner/repo`) for ticketless work; explore a `ticket_url`; review a `pr_url`; manager a `prompt`. |
 | `ticketless` | A ticketless work run, on a machine without the `threads.children` trial on, or with the SDK runtime off for work sessions: `spawn-child` needs both. |
 | `repo` | A ticketless work run's repo isn't tracked by the run's workspace, or that workspace's folder holds no clone of it. |
@@ -210,15 +210,17 @@ never goes back to the run's org; the run fails at the timeout instead. If you
 open the same issue yourself in that workspace in those minutes, your session
 can be the one marked with the run.
 
-`autonomy` (crow#1817) is passed through: once a work session exists, crowd
-sets its merge mode with `set-autonomy` and reads back what is in force.
-If the call fails, or its answer shows the mode isn't in force
-(`autonomy_enabled: false`, another mode in force, or full-stop's `warning`
-that `crow:merge` or GitHub auto-merge couldn't be taken off the session's
-pull request), the run still completes with the session (it exists), and
+`autonomy` ([the merge setting](automation.md#the-merge-setting)) is passed
+through: once a work session exists, crowd sets it with `set-autonomy` and
+reads back what is in force. Ship and Hold travel as `full-send` and
+`full-stop`, the words a machine on an older Crow knows; Ask me travels as
+`ask`, which such a machine refuses.
+If the call fails, or its answer shows another setting in force, or for Ask
+me and Hold a `warning` that `crow:merge` or GitHub auto-merge couldn't be
+taken off the session's pull request, the run still completes with the session (it exists), and
 the completion's output carries `autonomy_error`; `crow dispatch` prints it
 as a `warning`. The sender gets a fixed sentence; the full reason is the
-run's `autonomy_detail` in `crow machine dispatch show`. The merge mode is
+run's `autonomy_detail` in `crow machine dispatch show`. The merge setting is
 kept in the ledger, so a crowd that restarts before the session appears
 sets it on the session it finds, or sends `autonomy_error`. The dispatch
 opt-in's own hourly budget stands in for the MCP spawn rate limit.
@@ -277,7 +279,7 @@ crow dispatch --host auto --workspace Acme --url https://github.com/acme/widgets
 crow dispatch --host 6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F --workspace Acme \
   --prompt "Find out why the nightly build is slow" --agent codex
 crow dispatch --host "Mac mini" --workspace Acme --repo acme/widgets \
-  --prompt "Make the flaky upload test deterministic" --autonomy full-stop   # ticketless work
+  --prompt "Make the flaky upload test deterministic" --autonomy hold   # ticketless work
 crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
 ```
 
@@ -295,7 +297,7 @@ An id or a label is looked up among the machines registered on the
 workspace's gateway, in any case, and the run is addressed to the id as
 Corveil registered it.
 `--mode` defaults from the URL; a `--prompt` with `--repo` is ticketless work,
-and a `--prompt` alone a Manager. `--autonomy` (`full-send` or `full-stop`)
+and a `--prompt` alone a Manager. `--autonomy` (`ship`, `ask` or `hold`)
 is for work and explore runs only. `crow dispatch` is local-only.
 `crow dispatch-status` asks every Corveil destination at once, each reading
 its own key, and the first that knows the run answers: a gateway that
@@ -342,7 +344,7 @@ hasn't turned dispatch off. Before `crow dispatch --host auto` pins a run to
 this machine, it asks this machine's own dispatch policy, the checks the run
 meets when it arrives, about the run as it would be sent: the agent, the
 issue's repo tracked and cloned so it opens in the workspace, a ticketless
-run's trial and clone, `--autonomy`'s trial, and the hourly budget. A run it
+run's trial and clone, and the hourly budget. A run it
 would refuse isn't pinned here (`refused_here`, with the policy's words in
 `refusal`), since a pinned run that fails a check is claimed and failed.
 `crow machines list` is told only the agent, so it checks that alone.

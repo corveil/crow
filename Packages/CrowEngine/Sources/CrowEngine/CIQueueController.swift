@@ -156,6 +156,11 @@ public final class CIQueueController {
     public var enabledProvider: @MainActor () -> Bool
     /// `AppConfig.autoMergeWatcherEnabled`: without it no holder merges.
     public var autoMergeWatcherEnabledProvider: @MainActor () -> Bool = { false }
+    /// The session's merge setting (crow#1977): a PR on Hold is never queued and
+    /// never asked about.
+    public var mergeSettingProvider: @MainActor (_ session: Session) -> SessionAutonomy? = { _ in nil }
+    /// Puts a session's PR on Hold: what `leave` does.
+    public var holdMerge: (@MainActor (_ sessionID: UUID) async throws -> Void)?
     /// The merge gate's review rule for a queued PR, by its session and repo
     /// (crow#1817). `reviewDecision == APPROVED` until crowd wires in the
     /// repo's merge-without-review and self-review lists (crow#1909).
@@ -318,7 +323,8 @@ public final class CIQueueController {
                 let branch = worktrees.first { $0.repoName.lowercased() == name }?.branch
                     ?? appState.primaryWorktree(for: session.id)?.branch
                 let ref = CIQueueSessionRef(
-                    id: session.id, name: session.name, status: session.status.rawValue, branch: branch)
+                    id: session.id, name: session.name, status: session.status.rawValue, branch: branch,
+                    mergeSetting: mergeSettingProvider(session))
                 byRepo[repo, default: []].append(
                     CIQueueTracked(repo: repo, number: number, url: link.url, session: ref))
             }
@@ -554,7 +560,7 @@ public final class CIQueueController {
             let why: String
             if !armed {
                 why = autoMergeWatcherEnabledProvider()
-                    ? "GitHub auto-merge isn't armed on it. Check that it still carries crow:merge."
+                    ? "Crow's merge gate doesn't pass it: crow merge-gate --pr \(pr.url) says why."
                     : "Crow's auto-merge watcher is off, so nothing will merge it "
                         + "(crow automation set --auto-merge-watcher-enabled true)."
             } else {
@@ -709,23 +715,28 @@ public final class CIQueueController {
     private func askManual(_ repo: String, _ rt: inout Runtime, state: CIQueueRepoState) {
         let manualList = Set((try? store.load(repo: repo))?.manual ?? [])
         for item in state.manualMerge
-        where !manualList.contains(item.number) && rt.seenManual.insert(item.number).inserted {
+        where item.session.mergeSetting != .hold
+            && !manualList.contains(item.number) && rt.seenManual.insert(item.number).inserted {
             let pr = item.pr
-            var body = "#\(pr.number) \(pr.title) (session \(item.session.name)) has no crow:merge, "
-                + "so it merges by hand, outside \(repo)'s queue. Queue it?"
+            let sid = item.session.id.uuidString
+            var body = "#\(pr.number) \(pr.title) (session \(item.session.name)) isn't set to Ship, "
+                + "so it's outside \(repo)'s queue and Crow won't merge it. Ship queues it. Hold leaves it alone."
             if pr.fullLabel, let holder = state.holder {
-                body += " Queuing it strips its ci:full until its turn: #\(holder.number) holds the repo."
+                body += " Shipping it strips its ci:full until its turn: #\(holder.number) holds the repo."
             }
             raise(&rt, CIQueueDecision(
                 id: "manual:\(pr.number)", kind: .newManualPR, repo: repo, pr: pr.number, url: pr.url,
-                title: "CI queue: new session PR #\(pr.number) without crow:merge",
+                title: "CI queue: new session PR #\(pr.number) isn't set to Ship",
                 body: body,
                 actions: [
                     CIQueueAction(
-                        label: "Queue it (add crow:merge)", method: "add-merge-label",
-                        params: ["session_id": .string(item.session.id.uuidString)],
-                        cli: "crow add-merge-label --session \(item.session.id.uuidString)"),
-                    .control("Leave by hand", action: "leave", repo: repo, pr: pr.number),
+                        label: "Ship", method: "set-autonomy",
+                        params: ["session_id": .string(sid), "autonomy": .string("ship")],
+                        cli: "crow set-autonomy --session \(sid) ship"),
+                    CIQueueAction(
+                        label: "Hold", method: "set-autonomy",
+                        params: ["session_id": .string(sid), "autonomy": .string("hold")],
+                        cli: "crow set-autonomy --session \(sid) hold"),
                 ]), now: io.now())
         }
     }
@@ -759,7 +770,7 @@ public final class CIQueueController {
                 let sha = id.split(separator: ":").last.map(String.init)
                 keep = state.holder?.number == d.pr && state.holder?.pr.head == sha
             case .newManualPR:
-                keep = state.manualMerge.contains { $0.number == d.pr }
+                keep = state.manualMerge.contains { $0.number == d.pr && $0.session.mergeSetting != .hold }
                     && !(controls?.manual.contains(d.pr) ?? false)
             }
             if !keep { rt.decisions[id] = nil }
@@ -882,11 +893,18 @@ extension CIQueueController {
             rt.decisions = rt.decisions.filter { !($0.value.pr == n && $0.value.kind == .labelRemoved) }
             summary = "re-added ci:full to #\(n)"
         case .leave:
-            try store.update(repo: repo) { c in
-                if !c.manual.contains(n) { c.manual.append(n) }
+            // "Merge this one by hand" is the PR's own setting, Hold, since
+            // crow#1977. The queue file's `manual` list is only read.
+            let items = rt.state.map { $0.queue + $0.manualMerge + $0.letRun + [$0.holder].compactMap { $0 } } ?? []
+            guard let item = items.first(where: { $0.number == n }) else {
+                throw ActionError("#\(n) isn't a session PR the queue has read in \(repo). Put its session on Hold: "
+                    + "crow set-autonomy --session <uuid> hold")
             }
-            rt.decisions = rt.decisions.filter { !($0.value.pr == n && $0.value.kind == .newManualPR) }
-            summary = "#\(n) stays merged by hand"
+            guard let holdMerge else { throw ActionError("this queue can't change a PR's merge setting") }
+            try await holdMerge(item.session.id)
+            rt.decisions = rt.decisions.filter { $0.value.pr != n }
+            if rt.advancing?.pr == n { rt.advancing = nil }
+            summary = "#\(n) is on Hold: never queued, never merged by Crow"
         case .letRun:
             let state = try queueState(repo)
             let candidates = state.queue + state.letRun + [state.holder].compactMap { $0 }

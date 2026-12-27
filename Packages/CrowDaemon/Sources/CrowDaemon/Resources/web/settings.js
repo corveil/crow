@@ -87,7 +87,7 @@
       'Permission modes', 'auto permission mode', 'Enable remote control', 'Manager AI gateway',
       'Attribution', 'Crow-Session trailer', 'Include the model in Crow footers',
       'Auto-launch workspaces', 'crow:auto', 'crow:explore', 'Auto kick-off', 'Auto-merge',
-      'crow:merge', 'Auto-respond', 'changes requested', 'failed CI checks', 'Auto-update behind PRs',
+      'crow:merge', 'Ship', 'Ask me', 'Hold', 'Auto-respond', 'changes requested', 'failed CI checks', 'Auto-update behind PRs',
       'resolve conflicts', 'PR update strategy', 'Re-request review', 'Context compaction',
       'Compact large idle sessions', 'Large context', 'Idle minutes before compacting'],
     workspaces: ['Defaults', 'Default provider', 'Branch prefix', 'Workspaces', 'GitHub', 'GitLab',

@@ -71,7 +71,7 @@ public enum ManualMergeResult: Sendable, Equatable {
 }
 
 /// The gates a manual merge passes before Crow merges a PR itself
-/// (CROW-1598). A manual twin of `AutoMergePolicy.directMergeGatesPass`
+/// (CROW-1598). A manual twin of the watcher's merge gate
 /// without its `crow:merge` label and `Crow-Session` trailer gates, which
 /// exist to keep the watcher off PRs nobody asked it to merge. A person
 /// clicking **Merge PR** is that ask. Every green-state gate stays, and the
@@ -91,10 +91,9 @@ public enum ManualMergePolicy {
     /// read.
     ///
     /// `rules` is the review half's rule (crow#1817, ``MergeGate``). The
-    /// default is the board's approval rule and nothing relaxed, as before.
-    /// With the `session.autonomy` flag on, the caller passes the repo's
-    /// merge-without-review and self-review lists, so Merge PR follows the
-    /// watcher's rule.
+    /// default is the board's approval rule and nothing relaxed. The caller
+    /// passes the repo's merge-without-review and self-review lists, so Merge
+    /// PR follows the watcher's rule.
     public nonisolated static func decide(
         _ pr: PRMergeSnapshot, expectedHeadSha: String?, canUpdateBranch: Bool,
         rules: MergeGateRules = MergeGateRules(approval: .board)

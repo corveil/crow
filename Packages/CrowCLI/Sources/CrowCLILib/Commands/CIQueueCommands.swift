@@ -222,8 +222,8 @@ public struct CIQueueRelabel: ParsableCommand {
 public struct CIQueueLeave: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "leave",
-        abstract: "Leave a session PR without crow:merge to be merged by hand; don't ask again",
-        discussion: "The \"Leave by hand\" answer. To queue it instead, add crow:merge: crow add-merge-label --session <uuid>."
+        abstract: "Put a session's PR on Hold: the queue and the rest of Crow leave it alone",
+        discussion: "The same as crow set-autonomy --session <uuid> hold. To queue the PR instead, set it to ship."
     )
     @OptionGroup var args: CIQueuePRArgs
     public init() {}

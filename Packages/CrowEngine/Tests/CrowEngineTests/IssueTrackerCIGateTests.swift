@@ -11,8 +11,8 @@ import CrowCore
 ///     respond-to-failed-checks dispatch) never fires on a pre-approval or
 ///     in-flight PR (point 4); and
 ///   * the auto-merge watcher must treat `CI Gate` like any required check —
-///     never direct-merging while it's red/pending, and never bailing on the
-///     native path (point 3).
+///     never direct-merging while it's red/pending, and never giving up on
+///     one that is only pending (point 3).
 @Suite("IssueTracker CI Gate awareness (CROW-3716)")
 struct IssueTrackerCIGateTests {
 
@@ -50,6 +50,8 @@ struct IssueTrackerCIGateTests {
             checksState: checksState,
             failedCheckNames: failedCheckNames,
             latestReviewStates: ["APPROVED"],
+            approvedCommitOids: ["abc1234"],
+            reviewsFetched: true,
             repoAutoMergeAllowed: repoAutoMergeAllowed,
             ciGatePresent: ciGatePresent,
             anyCheckPending: anyCheckPending,
@@ -197,7 +199,7 @@ struct IssueTrackerCIGateTests {
             checksState: "PENDING",
             labels: [Self.crowMergeLabel, Self.ciFullLabel],
             anyCheckPending: true)
-        #expect(!IssueTracker.shouldDirectMerge(pr: pr, session: makeSession()))
+        #expect(!shipMerges(pr: pr, session: makeSession()))
     }
 
     @Test func neverDirectMergesWhileCIGateIsRed() {
@@ -206,21 +208,19 @@ struct IssueTrackerCIGateTests {
             checksState: "FAILURE",
             failedCheckNames: ["CI Gate"],
             labels: [Self.crowMergeLabel, Self.ciFullLabel])
-        #expect(!IssueTracker.shouldDirectMerge(pr: pr, session: makeSession()))
+        #expect(!shipMerges(pr: pr, session: makeSession()))
     }
 
     @Test func directMergesOnceCIGateIsGreen() {
-        // SUCCESS + CLEAN + APPROVED on a repo that forbids GitHub auto-merge:
-        // the gate is green on the current tip, so Crow may merge.
+        // SUCCESS + CLEAN + APPROVED on the current tip: the
+        // gate is green there too, so Crow may merge.
         let pr = makePR(labels: [Self.crowMergeLabel, Self.ciFullLabel])
-        #expect(IssueTracker.shouldDirectMerge(pr: pr, session: makeSession()))
+        #expect(shipMerges(pr: pr, session: makeSession()))
     }
 
-    @Test func nativeAutoMergeEnablesWhileCIGatePendingRatherThanBailing() {
-        // The native path hands the PR to GitHub's queue and lets GitHub enforce
-        // `CI Gate` — so Crow stays eligible to enable auto-merge even while the
-        // gate is pending, instead of concluding "no required check / not
-        // passing" and bailing (CROW-3716 point 3a).
+    @Test func aPendingCIGateIsWaitedForNotGivenUpOn() {
+        // Still a candidate while the gate runs, held on the merge gate, not
+        // dropped (CROW-3716 point 3a).
         let pr = makePR(
             mergeStateStatus: "BLOCKED",
             checksState: "PENDING",

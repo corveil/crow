@@ -187,6 +187,7 @@ extension CIQueueController {
                 "id": .string(item.session.id.uuidString),
                 "name": .string(item.session.name),
                 "status": .string(item.session.status),
+                "merge_setting": item.session.mergeSetting.map { .string($0.rawValue) } ?? .null,
             ]),
         ])
     }

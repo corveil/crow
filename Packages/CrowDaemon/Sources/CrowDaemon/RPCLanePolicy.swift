@@ -68,10 +68,10 @@ enum RPCLanePolicy {
         "mark-issue-done": .on("session_id"),
         "add-merge-label": .on("session_id"),
         "retry-auto-merge": .on("session_id"),
-        // crow#1817: the merge mode, then (turning full-stop) provider calls
-        // that take the PR's label and auto-merge off; and full-stop's
-        // draft-and-retitle. A second write to the same session waits, so a
-        // `set-autonomy send` can't land between a `stop` and its disarm.
+        // The merge setting, then the provider calls that bring its PR's labels
+        // into line (crow#1977); and pushback's draft-and-retitle. A second
+        // write to the same session waits, so a Ship can't land between a Hold
+        // and its label coming off.
         "set-autonomy": .on("session_id"),
         "mark-wip": .on("session_id"),
         // crow#1828: one MainActor write of the session's snooze fields each.

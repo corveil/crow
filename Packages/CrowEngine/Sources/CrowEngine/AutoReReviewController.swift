@@ -68,7 +68,7 @@ final class AutoReReviewController {
     }
 
     /// What, if anything, calls for a re-request. `gateReasons` is the merge
-    /// gate's answer for the PR (``MergeGate/evaluate(_:rules:requireMergeLabel:fullStop:)``).
+    /// gate's answer for the PR (``MergeGate/evaluate(_:rules:requireMergeLabel:setting:)``).
     ///
     /// Only a hold on `approval-stale` **alone** counts. While checks run or
     /// the branch conflicts, another push may be coming, and a request asks
@@ -143,7 +143,7 @@ final class AutoReReviewController {
     ///
     /// A stale approval is the same dead-end after an approval: a conflict
     /// rebase or a new commit leaves the approval on an earlier commit, a
-    /// full-send merge doesn't count it, and nobody was told to look again.
+    /// Ship merge doesn't count it, and nobody was told to look again.
     ///
     /// Deterministic rather than prompt-driven, like `applyAutoMerge`: a
     /// one-line API call routed through an agent turn costs a full turn's
@@ -178,7 +178,7 @@ final class AutoReReviewController {
 
             let status = IssueTracker.buildPRStatus(from: pr)
             // The gate as the watcher and `crow merge-gate` ask it: only a
-            // full-send session's PR can read `approval-stale`.
+            // Ship PR can read `approval-stale`.
             let gateReasons = MergeGate.evaluate(
                 MergeGateFacts(pr),
                 rules: owner.mergeGateRules(

@@ -801,6 +801,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 /* A second-PR offer (crow#1833): a PR the session opened that no session
    watches. The line, the PR's URL, then why it counts. */
 .inbox-card-offer .inbox-kind { color: var(--accent); }
+.inbox-card-ask .inbox-kind { color: var(--orange); }
 .inbox-offer-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .inbox-offer-link { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .inbox-offer-why { color: var(--text-muted); }

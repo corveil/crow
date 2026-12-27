@@ -59,7 +59,7 @@ To hand work to a new Manager, do it in one call: `crow create-manager --workspa
 - **Worktree paths go DIRECTLY under the workspace folder**: `{devRoot}/{workspace}/{repo}-{number}-{slug}` — NOT in a subfolder
 - Use `$TMPDIR` (not `/tmp`) for temporary files. Every session shares it, so put `$CROW_SESSION_ID` in each file name
 - The `crow` CLI is safe to run concurrently. To start several sessions yourself, start them one at a time, in order
-- Add `crow:merge` only when the operator, or the prompt that started your session, says to for that PR
+- Set a PR to Ship, or add `crow:merge` (which does the same), only when the operator, or the prompt that started your session, says to for that PR
 
 ## Never print the gateway key
 
