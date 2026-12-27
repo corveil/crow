@@ -314,7 +314,8 @@ def drift($gate; $reviewer; $prs; $autonomy):
                 and ([$p.approved_by[] | select(. != $p.author)] | length) == 0
              then "PR #\($p.number) carries crow:merge before any human approval (human gate)"
            else empty end),
-          (if $gate == "auto" and ($p.draft | not) and ($p.labels | any(. == "crow:merge") | not)
+          # On Ship crowd adds the label itself, except while the PR has ci:full.
+          (if $gate == "auto" and $autonomy != "ship" and ($p.draft | not) and ($p.labels | any(. == "crow:merge") | not)
              then "PR #\($p.number) is missing the crow:merge label (auto gate)"
            else empty end))
     ];

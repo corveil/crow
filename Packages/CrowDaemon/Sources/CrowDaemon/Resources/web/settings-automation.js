@@ -104,7 +104,7 @@
 
     body.appendChild(S.group('Auto-merge'));
     body.appendChild(S.toggleField('Merge PRs set to Ship', S.cfg, 'autoMergeWatcherEnabled',
-      'Crow merges a session\'s PR (squash, then deletes the branch) once it is approved, green and set to Ship. Pick Ship, Ask me or Hold on the session. The crow:merge label on GitHub mirrors it: adding the label sets Ship, removing it sets Ask me. Off by default, and then Crow merges nothing on its own.'));
+      'Crow merges a session\'s PR (squash, then deletes the branch) once it is approved, green and set to Ship. Pick Ship, Ask me or Hold on the session. The crow:merge label on GitHub mirrors it: adding the label sets Ship, removing it sets Ask me. A PR you ship while it has ci:full doesn\'t get the label, which would run its suite again. Off by default, and then Crow merges nothing on its own.'));
 
     body.appendChild(S.group('Auto-respond'));
     body.appendChild(S.toggleField("Respond to 'changes requested' reviews", S.cfg.autoRespond, 'respondToChangesRequested',

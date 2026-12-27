@@ -263,7 +263,8 @@ final class AutoMergeController {
     func publishWatcherOffVerdict(session: Session, byURL: [String: ViewerPR]) {
         let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr })
         if let prLink, publishSettingNotApplied(session: session, prURL: prLink.url) { return }
-        guard let prLink, let pr = byURL[prLink.url], Self.hasAutoMergeLabel(pr: pr) else {
+        guard let prLink, let pr = byURL[prLink.url],
+              Self.hasAutoMergeLabel(pr: pr) || Self.shipsUnlabeled(pr: pr, session: session) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             return
         }
@@ -336,6 +337,7 @@ final class AutoMergeController {
             // of misleading signal #888 exists to remove (review #899).
             let everArmed = appState.prStatus[session.id]?.hasMergeLabel == true
                 || session.autoMergeEnabledAt != nil
+                || session.mergeSetting?.shipsUnlabeled(onPR: prLink.url) == true
             if everArmed {
                 publishAutoMergeVerdict(.notInViewerPRs, session: session, pr: nil)
             } else {
@@ -378,8 +380,9 @@ final class AutoMergeController {
         // An approval counts only if it was given on the head, with no review
         // request pending, unless the repo merges without a review.
         let config = owner.mergeWithoutReviewConfigProvider()
-        let rules = MergeGateRules.forRepo(
+        var rules = MergeGateRules.forRepo(
             pr.repoNameWithOwner, config: config, approval: .forMode(.ship, otherwise: .decision))
+        rules.shipsUnlabeled = session.mergeSetting?.shipsUnlabeled(onPR: prLink.url) == true
         let facts = MergeGateFacts(pr)
         let verdict = MergeGate.evaluate(facts, rules: rules, setting: .ship)
         // Only its reviews are left to know, and this record came without them.
@@ -597,13 +600,13 @@ final class AutoMergeController {
     /// a per-PR symptom underneath it.
     func autoMergeWarning(sessionID: UUID) -> String? {
         guard owner.autoMergeWatcherEnabledProvider() else {
-            return "The label was added, but Crow's auto-merge watcher is off, so nothing will "
+            return "The PR is set to Ship, but Crow's auto-merge watcher is off, so nothing will "
                 + "merge this PR. Turn it on in Settings → Automation, or run "
                 + "`crow automation set --auto-merge-watcher-enabled true`."
         }
         guard let state = appState.autoMergeState[sessionID], state.phase == .blocked else {
             return nil
         }
-        return "The label was added, but auto-merge won't run: \(state.message)"
+        return "The PR is set to Ship, but auto-merge won't run: \(state.message)"
     }
 }

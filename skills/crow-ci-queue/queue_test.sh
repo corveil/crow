@@ -490,6 +490,12 @@ check "and is never the holder" "11" "$(jq -r .holder.number <<< "$out")"
 out=$(q advance --repo o/r --pr 14); rc=$?
 check "advance --pr on it exits 2" "2" "$rc"
 contains "and says why" "$out" "#14 isn't set to Ship (it has no crow:merge)"
+# Ship chosen once it had ci:full: crowd leaves crow:merge off, and it's queued.
+set_merge S14 ship
+st=$(q status)
+check "a Ship PR with ci:full and no crow:merge is queued" "14 true" "$(pr 14 '"\(.number) \(.ready)"')"
+check "and stripped while another holds" "true" "$(r '.to_strip | any(. == 14)')"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
 mkpr 14 '{"labels": []}'
 
 
@@ -603,6 +609,33 @@ out=$(q advance --repo o/r --pr 12 --relabel)
 check "re-runs the holder's suite" "labeled 12 true" "$(jq -r '"\(.result) \(.pr) \(.relabeled)"' <<< "$out")"
 check "by removing then re-adding ci:full" \
   "pr edit 12 -R o/r --remove-label ci:full|pr edit 12 -R o/r --add-label ci:full" "$(glog | paste -sd'|' -)"
+# The same holder, shipped once it had ci:full: crowd left crow:merge off.
+mkpr 12 "{\"labels\": [\"ci:full\"], \"timeline\": [$(on 2026-10-23T10:05:00Z)],
+  \"suites\": [$(suite 2026-10-23T10:05:01Z "$FAIL_CLOSED" COMPLETED CANCELLED)]}"
+out=$(q advance --repo o/r --pr 12 --relabel); rc=$?
+check "on Ask me it isn't queued, so it isn't relabeled" "2" "$rc"
+set_merge S12 ship
+st=$(q status)
+check "a Ship holder without crow:merge is the ready holder" "12 true" "$(r '.holder | "\(.number) \(.ready)"')"
+: > "$FIX/gh.log"
+out=$(q advance --repo o/r --pr 12 --relabel)
+check "advance takes it too" "labeled 12 true" "$(jq -r '"\(.result) \(.pr) \(.relabeled)"' <<< "$out")"
+check "touching only ci:full" \
+  "pr edit 12 -R o/r --remove-label ci:full|pr edit 12 -R o/r --add-label ci:full" "$(glog | paste -sd'|' -)"
+# Behind its base: the re-read after the update applies the same rule.
+compare h12 2
+mkpr 12 "{\"labels\": [], \"created\": \"2026-10-23T08:00:00Z\"}"
+mkpr 12 "{\"labels\": [], \"head\": \"h12b\", \"suites\": [$(suite 2026-10-23T10:59:00Z "$FAIL_CLOSED" COMPLETED FAILURE)]}" \
+  "$FIX/pr-12.after-update.json"
+st=$(q status)
+check "a Ship PR with neither label is next" "12" "$(r .next)"
+out=$(q advance --repo o/r)
+check "and advance updates and labels it" "labeled 12 true h12b" "$(jq -r '"\(.result) \(.pr) \(.updated) \(.sha)"' <<< "$out")"
+mkpr 12 '{"labels": [], "review": "REVIEW_REQUIRED"}'
+out=$(q advance --repo o/r --pr 12)
+check "Ship without an approval is still not labeled" "none_ready not approved yet" "$(jq -r '"\(.result) \(.attempts[0].reason)"' <<< "$out")"
+compare h12 0
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
 
 # ─── watch (holder) ──────────────────────────────────────────────────────────
 echo "watch: holder events"
@@ -624,6 +657,10 @@ labeled 12 14! 99
 out=$(wh); rc=$?
 check "a labeled PR without crow:merge is not contention" "10" "$rc"
 contains "it is reported as not set to Ship" "$out" "#14 (no crow:merge, not set to Ship)"
+set_merge S14 ship
+out=$(wh); rc=$?
+check "set to Ship, it is contention without the label" "0 CONTENTION" "$rc $(grep -o 'EVENT=[A-Z_]*' <<< "$out" | sed 's/EVENT=//')"
+mv "$TMP/sessions.bak" "$FIX/sessions.json"
 set_merge S16 hold
 labeled 12 16 99
 out=$(wh); rc=$?

@@ -165,23 +165,7 @@ extension IssueTracker {
         }
         var warnings: [String] = []
         let ship = mode == .ship
-        // Written even when the last poll saw it as it should be: it may have
-        // changed on GitHub since. gh takes a label that is already so.
-        appState.isAddingMergeLabel[sessionID] = true
-        do {
-            try await autoMerge.writeMergeLabel(
-                sessionID: sessionID, prURL: prLink.url, present: ship, backend: backend, ifStillWanted: true)
-        } catch {
-            warnings.append("Couldn't \(ship ? "add crow:merge to" : "take crow:merge off") \(prLink.url): "
-                + String(error.localizedDescription.prefix(200)))
-        }
-        appState.isAddingMergeLabel[sessionID] = false
-        if !ship, let failure = await autoMerge.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: prLink.url) {
-            warnings.append(failure.prefix(1).uppercased() + failure.dropFirst())
-        }
-        if ship, !autoMerge.autoMergeInFlight.contains(prLink.url) {
-            await autoMerge.noticeGitHubAutoMergeOff(sessionID: sessionID, prURL: prLink.url)
-        }
+        // Before `crow:merge`, or taking that off starts a suite first.
         if mode == .hold, changed {
             do {
                 try await backend.removeLabel(prURL: prLink.url, name: CIGateConvention.fullSuiteLabel)
@@ -190,9 +174,34 @@ extension IssueTracker {
                     + String(error.localizedDescription.prefix(200)))
             }
         }
+        // Unlabeled while it has `ci:full`: the setting alone ships it.
+        let unlabeled = ship ? await autoMerge.readIfLabelWaits(session: session, prURL: prLink.url) : nil
+        // Written even when the last poll saw it as it should be: it may have
+        // changed on GitHub since. gh takes a label that is already so.
+        if unlabeled == nil {
+            appState.isAddingMergeLabel[sessionID] = true
+            do {
+                try await autoMerge.writeMergeLabel(
+                    sessionID: sessionID, prURL: prLink.url, present: ship, backend: backend, ifStillWanted: true)
+            } catch {
+                warnings.append("Couldn't \(ship ? "add crow:merge to" : "take crow:merge off") \(prLink.url): "
+                    + String(error.localizedDescription.prefix(200)))
+            }
+            appState.isAddingMergeLabel[sessionID] = false
+        }
+        if !ship, let failure = await autoMerge.turnOffGitHubAutoMerge(sessionID: sessionID, prURL: prLink.url) {
+            warnings.append(failure.prefix(1).uppercased() + failure.dropFirst())
+        }
+        if ship, !autoMerge.autoMergeInFlight.contains(prLink.url) {
+            await autoMerge.noticeGitHubAutoMergeOff(sessionID: sessionID, prURL: prLink.url)
+        }
         if ship, warnings.isEmpty {
             // Judge the PR now, on a fresh read, not on the next poll.
-            await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            if let unlabeled {
+                autoMerge.evaluateTargeted(session: session, prURL: prLink.url, fetched: unlabeled, trigger: "Ship")
+            } else {
+                await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            }
             if let warning = autoMergeWarning(sessionID: sessionID) { warnings.append(warning) }
         }
         return warnings
@@ -390,7 +399,8 @@ extension IssueTracker {
         // A Ship PR is held on the unattended approval rule, so the verb its
         // agent is told to read uses it too.
         let approval = MergeGateApproval.forMode(resolution?.mode, otherwise: .decision)
-        let rules = MergeGateRules.forRepo(slug, config: config, approval: approval)
+        var rules = MergeGateRules.forRepo(slug, config: config, approval: approval)
+        rules.shipsUnlabeled = session.map { MergeGateRules.shipsUnlabeled($0, appState: appState) } ?? false
         let facts = MergeGateFacts(snapshot)
         let verdict = MergeGate.evaluate(
             facts, rules: rules, requireMergeLabel: true, setting: resolution?.mode)
@@ -475,12 +485,22 @@ extension MergeGateRules {
     public static func forSession(
         _ sessionID: UUID?, repoSlug: String, approval: MergeGateApproval, appState: AppState, config: AppConfig?
     ) -> MergeGateRules {
-        let mode = sessionID.flatMap { id in appState.sessions.first { $0.id == id } }.flatMap { found in
+        let session = sessionID.flatMap { id in appState.sessions.first { $0.id == id } }
+        let mode = session.flatMap { found in
             SessionAutonomy.resolve(
                 session: found, links: appState.links(for: found.id),
                 worktrees: appState.worktrees(for: found.id), config: config)?.mode
         }
-        return .forRepo(repoSlug, config: config, approval: .forMode(mode, otherwise: approval))
+        var rules = MergeGateRules.forRepo(repoSlug, config: config, approval: .forMode(mode, otherwise: approval))
+        rules.shipsUnlabeled = session.map { shipsUnlabeled($0, appState: appState) } ?? false
+        return rules
+    }
+
+    /// ``shipsUnlabeled`` for a session's own PR.
+    @MainActor
+    static func shipsUnlabeled(_ session: Session, appState: AppState) -> Bool {
+        appState.links(for: session.id).first { $0.linkType == .pr }
+            .map { session.mergeSetting?.shipsUnlabeled(onPR: $0.url) == true } ?? false
     }
 }
 

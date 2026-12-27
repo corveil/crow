@@ -105,7 +105,7 @@ public struct MarkIssueDone: ParsableCommand {
 public struct AddMergeLabel: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "add-merge-label",
-        abstract: "Set the session's PR to Ship and add the crow:merge label",
+        abstract: "Set the session's PR to Ship and add crow:merge, unless it has ci:full",
         discussion: """
         The same setting as `crow set-autonomy --session <uuid> ship`, with the \
         label put on the PR right away. Requires a linked PR (attach one with \

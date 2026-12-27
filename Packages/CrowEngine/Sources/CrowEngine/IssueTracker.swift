@@ -1093,8 +1093,8 @@ public final class IssueTracker {
 
     /// Set a session's PR to Ship by putting `crow:merge` on it (crow#1977):
     /// `crow add-merge-label`, which is `set-autonomy ship` for a session whose
-    /// PR is already open. Capability-gated on `.autoMergeLabel` (GitHub only
-    /// today).
+    /// PR is already open. A PR with `ci:full` becomes Ship with no label.
+    /// Capability-gated on `.autoMergeLabel` (GitHub only today).
     ///
     /// Throws `SessionActionError` rather than swallowing failures, so
     /// `crow add-merge-label` can't report success for a label it never added
@@ -1146,11 +1146,14 @@ public final class IssueTracker {
             // `ci:full` is a different action, applied by the approver's
             // `crow-review-pr` skill when `--approve` posts on a PR that
             // already has a `CI Gate` check (CROW-1306).
-            try await autoMerge.writeMergeLabel(
-                sessionID: sessionID, prURL: prLink.url, present: true, backend: backend)
+            let unlabeled = await autoMerge.readIfLabelWaits(session: session, prURL: prLink.url)
+            if unlabeled == nil {
+                try await autoMerge.writeMergeLabel(
+                    sessionID: sessionID, prURL: prLink.url, present: true, backend: backend)
+            }
             for id in sharing {
                 storeMergeSetting(sessionID: id, StoredMergeSetting(
-                    mode: .ship, source: .set, label: .init(prURL: prLink.url, present: true)))
+                    mode: .ship, source: .set, label: .init(prURL: prLink.url, present: unlabeled == nil)))
                 appState.mergeAsks[id] = nil
             }
             autoMerge.labelWriteFailures[prLink.url] = nil
@@ -1158,7 +1161,11 @@ public final class IssueTracker {
             // now, with the label present, instead of on the next scheduled
             // poll — without paying for (or being silently skipped by) a full
             // multi-provider board refresh (#931, #888).
-            await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            if let unlabeled {
+                autoMerge.evaluateTargeted(session: session, prURL: prLink.url, fetched: unlabeled, trigger: verb)
+            } else {
+                await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            }
             // Read the verdict *after* the re-evaluation: that pass is what
             // populates `autoMergeState` (#888).
             return autoMergeWarning(sessionID: sessionID)

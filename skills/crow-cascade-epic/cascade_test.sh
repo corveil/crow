@@ -331,6 +331,13 @@ contains "self-approval is drift" "$d3" "PR #13 is approved by its own author"
 contains "two open PRs is drift" "$d3" "2 open PRs (#13, #23)"
 contains "auto gate: session PR without crow:merge is drift" "$(field o/r#5 '.drift | join("|")')" "missing the crow:merge label"
 
+jq '.sessions |= map(if .id == "S5" then .autonomy = "ship" else . end)' "$FIX/sessions.json" > "$TMP/s.json"
+cp "$FIX/sessions.json" "$TMP/sessions.saved.json" && mv "$TMP/s.json" "$FIX/sessions.json"
+st=$(cascade status --plan-file "$TMP/auto.json")
+check "auto gate: on Ship a missing crow:merge is crowd's to add, not drift" "" \
+  "$(field o/r#5 '.drift | map(select(contains("crow:merge"))) | join("|")')"
+cp "$TMP/sessions.saved.json" "$FIX/sessions.json"
+
 echo "status: start_wave"
 jq '.start_wave = 3' "$PLAN" > "$TMP/start3.json"
 st=$(cascade status --plan-file "$TMP/start3.json")

@@ -164,8 +164,11 @@ public struct CIQueuePR: Sendable, Equatable {
 
     public var fullLabel: Bool { fullLabelName != nil }
 
+    /// Set to Ship as far as the queue can tell: it carries `crow:merge`, or
+    /// crowd left the label off because of `ci:full`.
     public var mergeLabel: Bool {
-        labels.contains { $0.caseInsensitiveCompare(AutoMergeController.autoMergeLabel) == .orderedSame }
+        gate.shipsUnlabeled
+            || labels.contains { $0.caseInsensitiveCompare(AutoMergeController.autoMergeLabel) == .orderedSame }
     }
 
     /// Whether the label read is backed by the PR's own label events: the

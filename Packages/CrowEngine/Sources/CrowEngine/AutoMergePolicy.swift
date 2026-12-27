@@ -163,7 +163,7 @@ extension AutoMergeController {
         guard session.autoMergeEnabledAt == nil else { return .alreadyEnabled }
         guard pr.state == "OPEN" else { return .notOpen }
         guard !pr.isDraft else { return .draft }
-        guard pr.labels.contains(where: { $0.name.caseInsensitiveCompare(autoMergeLabel) == .orderedSame }) else { return .noMergeLabel }
+        guard hasAutoMergeLabel(pr: pr) || shipsUnlabeled(pr: pr, session: session) else { return .noMergeLabel }
         guard pr.mergeable != "CONFLICTING" else { return .conflicting }
         guard pr.reviewDecision != "CHANGES_REQUESTED" else { return .changesRequested }
         return nil
@@ -175,6 +175,12 @@ extension AutoMergeController {
     /// labeled", without re-running the whole guard chain (#888).
     nonisolated static func hasAutoMergeLabel(pr: ViewerPR) -> Bool {
         pr.labels.contains { $0.name.caseInsensitiveCompare(autoMergeLabel) == .orderedSame }
+    }
+
+    /// Whether `pr` is a Ship PR that has no `crow:merge` because it has
+    /// `ci:full` (``StoredMergeSetting/shipsUnlabeled(onPR:)``).
+    nonisolated static func shipsUnlabeled(pr: ViewerPR, session: Session) -> Bool {
+        CIGateConvention.hasFullSuiteLabel(pr.labels) && session.mergeSetting?.shipsUnlabeled(onPR: pr.url) == true
     }
 
     /// How many merges of one head may fail, for a reason Crow doesn't know,

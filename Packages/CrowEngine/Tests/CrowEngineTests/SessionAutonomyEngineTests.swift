@@ -293,8 +293,8 @@ struct SessionAutonomyEngineTests {
             setting: .ship, shell: ScriptedGitHub(labels: ["crow:merge"], failing: ["--remove-label"]))
         let warnings = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .hold)
         #expect(warnings.count == 2)
-        #expect(warnings.first?.contains("crow:merge") == true)
-        #expect(warnings.last?.contains("ci:full") == true)
+        #expect(warnings.first?.contains("ci:full") == true)
+        #expect(warnings.last?.contains("crow:merge") == true)
         #expect(h.setting?.mode == .hold)
     }
 

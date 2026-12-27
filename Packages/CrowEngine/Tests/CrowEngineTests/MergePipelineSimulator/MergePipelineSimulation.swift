@@ -11,6 +11,8 @@ struct SimulatedPR {
     /// The PR's merge setting; nil is a ticketed session whose `crow:merge`
     /// label makes it Ship.
     var setting: SessionAutonomy?
+    /// When the operator chooses Ship, for a PR that starts on another setting.
+    var ships: Int?
     /// When the author pushes new content.
     var pushes: [Int] = []
     /// Content versions whose suite fails; the first is 1.
@@ -128,9 +130,12 @@ final class MergePipelineSimulation {
             schedule(minutes: pr.opens) { [self] in
                 // Only a Ship PR carries the label.
                 github.open(
-                    pr.number, labels: pr.held ? [] : [AutoMergeController.autoMergeLabel],
+                    pr.number, labels: [nil, .ship].contains(pr.setting) ? [AutoMergeController.autoMergeLabel] : [],
                     brokenContent: pr.brokenContent)
                 review(pr.number, after: scenario.reviewStarts)
+            }
+            if let ships = pr.ships {
+                schedule(minutes: ships) { [self] in await crows[pr.crow].choose(.ship, for: pr.number) }
             }
             for push in pr.pushes { schedule(minutes: push) { [self] in pushContent(pr.number) } }
         }
