@@ -155,6 +155,11 @@ const pill = (doc) => Array.from(doc.querySelectorAll('.nav-pill')).find((p) => 
     await settle();
     check('a repo whose last PR merged keeps its merges and its comparison', /No open PR is set to Ship\./.test(text(l.doc))
       && /Merged in the last 24 hours: #9/.test(text(l.doc)) && l.doc.querySelectorAll('.train-table').length === 2);
+    l = load({ 'get-merge-train-comparison': null, 'get-ci-queue': null });
+    l.T.selectBoard('merge-train');
+    await settle();
+    check('a failed read of the queue or the comparison is said', /The CI queue is unavailable: not stubbed/.test(text(l.doc))
+      && /What was planned and what happened is unavailable: not stubbed/.test(text(l.doc)) && !!car(l.doc, 11));
     l = load({ 'get-merge-train': null });
     l.T.selectBoard('merge-train');
     await settle();

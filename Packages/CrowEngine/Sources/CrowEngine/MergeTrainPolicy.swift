@@ -133,8 +133,10 @@ public enum MergeTrainPolicy {
     ///   - gated: its repo runs the suite only with `ci:full`.
     ///   - turn: nil for a car on a strict base that waits behind another.
     ///     Every car on a base that isn't strict has one.
+    ///   - last: the state at the last pass of a car without a turn.
     public static func need(
-        _ pr: CIQueuePR, strict: Bool, gated: Bool, turn: Turn?, now: Date, timing: Timing = Timing()
+        _ pr: CIQueuePR, strict: Bool, gated: Bool, turn: Turn?, last: MergeTrainState? = nil, now: Date,
+        timing: Timing = Timing()
     ) -> MergeTrainNeed {
         if pr.mergeable == "CONFLICTING" {
             return MergeTrainNeed(
@@ -165,7 +167,7 @@ public enum MergeTrainPolicy {
         }
         if isUnknown(pr) {
             return MergeTrainNeed(
-                turn?.last ?? .queued, reasons: ["GitHub hasn't worked out yet whether it can merge"], progress: .stuck)
+                turn?.last ?? waiting(last), reasons: ["GitHub hasn't worked out yet whether it can merge"], progress: .stuck)
         }
 
         guard let turn else {
@@ -208,6 +210,15 @@ public enum MergeTrainPolicy {
         let refused = gateReasons(pr)
         guard refused.isEmpty else { return MergeTrainNeed(.ready, reasons: refused, progress: .stuck) }
         return MergeTrainNeed(.merging, step: .merge)
+    }
+
+    /// The state of a car without a turn, from its last one: what it had with
+    /// the turn went with it.
+    private static func waiting(_ last: MergeTrainState?) -> MergeTrainState {
+        switch last {
+        case .updating, .testing, .merging: return .ready
+        default: return last ?? .queued
+        }
     }
 
     /// The merge gate, whole, as a Ship PR.

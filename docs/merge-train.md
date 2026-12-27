@@ -60,7 +60,7 @@ Per repo it gives the full suites per merged PR, planned and happened, and per P
 | `open`, `closed`, `left` | Not merged. `left`: its setting changed or its session ended |
 
 - `planned.merges_refused` counts merges the gate stopped on the read right before. No planned merge is ever one the gate refused at that moment.
-- A suite that passed before the PR got its turn counts as planned once the train plans the merge, because the train would have had to run it. A run that skipped its jobs isn't a suite.
+- A suite that passed before the PR got its turn counts as planned once the train plans the merge, because the train would have had to run it. So does each one that runs on a new commit while `ci:full` is on because of the train, even if the PR is waiting for another review. A run that skipped its jobs isn't a suite, and each run and each planned commit counts once, also when a PR leaves the train and comes back.
 - `forced_suites` are suites the plan needed only because another PR merged out of turn. They aren't in `planned.suites_per_pr`.
 - What happened is read once a minute, so a suite that started and was replaced within one is missed. [`crow get-merge-numbers`](merge-numbers.md) has the exact counts.
 

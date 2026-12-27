@@ -90,6 +90,8 @@ public final class MergeTrain {
             var unlabeledAt: Date?
             var suiteAt: Date?
             var suiteEnded = false
+            /// The car's state after the last pass.
+            var state: MergeTrainState?
             var title: String
             var url: String
         }
@@ -112,6 +114,10 @@ public final class MergeTrain {
         var conventionAt: Date?
         /// Cars that merged lately, by when.
         var merges: [Int: Date] = [:]
+        /// The cars that have `ci:full` on the train's account: it counted on
+        /// a suite, or updated a labeled branch. While the label stays on,
+        /// each new head runs a suite the train would have paid for.
+        var labelIsOurs: Set<Int> = []
         /// Shadow only: the cars that gave up the turn, by ``standing(_:)``
         /// then. One isn't offered it again until that changes, or two cars
         /// nobody acts on would hand it back and forth.
@@ -318,6 +324,12 @@ public final class MergeTrain {
         if !gated.isEmpty { m.gatedWorkflows = gated.sorted() }
 
         for pr in prs where await isStrict(repo, pr, now: now) { out.strict.insert(pr.number) }
+        // Whatever the car waits for: an update makes an approval stale, and
+        // its suite runs all the same.
+        for pr in prs where out.gated && m.labelIsOurs.contains(pr.number) && pr.labelConfirmed
+            && [.running, .success, .failure].contains(pr.run?.state) {
+            countSuite(repo, &m, pr: pr, now: now)
+        }
         var needs: [Int: MergeTrainNeed] = [:]
         await runStrict(repo, &m, out: out, prs: prs.filter { out.strict.contains($0.number) },
                         ownPRs: Set(tracked.map(\.number)), needs: &needs, now: now)
@@ -325,13 +337,15 @@ public final class MergeTrain {
         // soon as it can.
         for pr in prs where !out.strict.contains(pr.number) {
             let turn = MergeTrainPolicy.Turn(
-                headSince: m.seen[pr.number]?.headSince ?? now, gatedWorkflows: m.gatedWorkflows)
+                headSince: m.seen[pr.number]?.headSince ?? now, gatedWorkflows: m.gatedWorkflows,
+                last: m.seen[pr.number]?.state ?? .queued)
             let need = MergeTrainPolicy.need(
                 pr, strict: false, gated: out.gated, turn: turn, now: now, timing: timing)
             needs[pr.number] = need
             await take(repo, &m, pr: pr, need: need, gated: out.gated, now: now)
         }
 
+        for (number, need) in needs { m.seen[number]?.state = need.state }
         let front = m.turn?.pr
         out.cars = prs.sorted {
             ($0.number == front) != ($1.number == front) ? $0.number == front : MergeTrainPolicy.inOrder($0, $1)
@@ -363,7 +377,8 @@ public final class MergeTrain {
     ) async {
         for pr in prs {
             needs[pr.number] = MergeTrainPolicy.need(
-                pr, strict: true, gated: out.gated, turn: nil, now: now, timing: timing)
+                pr, strict: true, gated: out.gated, turn: nil, last: m.seen[pr.number]?.state, now: now,
+                timing: timing)
         }
         if let turn = m.turn, !prs.contains(where: { $0.number == turn.pr }) {
             // The one that may be running a suite can't be read: no steps.
@@ -491,6 +506,7 @@ public final class MergeTrain {
 
     /// One suite the train counts on, once per head.
     private func countSuite(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
+        m.labelIsOurs.insert(pr.number)
         guard m.logged.insert("suite:\(pr.number):\(pr.head)").inserted else { return }
         // A car that merged out of turn since the last suite put this one
         // behind. The train would not have merged it then.
@@ -531,6 +547,8 @@ public final class MergeTrain {
         if memory == nil {
             record(repo, pr, .planned, .init(step), now, why.isEmpty ? nil : why)
             memory = .init(plannedAt: now)
+            if step == .update, pr.labelConfirmed { m.labelIsOurs.insert(pr.number) }
+            if step == .removeLabel { m.labelIsOurs.remove(pr.number) }
             // The car everything stopped at needs something new, such as an
             // update after a merge outside the train. So may the others.
             if m.turn?.pr == pr.number, m.passedOver[pr.number] != nil { m.passedOver = [:] }
@@ -562,6 +580,10 @@ public final class MergeTrain {
 
     private func observe(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
         guard var seen = m.seen[pr.number] else {
+            // Back on the train. Its rows from before go on counting.
+            if [.left, .closed].contains(log.rows.last(where: {
+                $0.repo == repo && $0.pr == pr.number && $0.side == .happened
+            })?.kind) { record(repo, pr, .happened, .returned, now, nil) }
             m.seen[pr.number] = .init(
                 head: pr.head, headSince: now, labeledAt: pr.labeledAt, unlabeledAt: pr.unlabeledAt,
                 title: pr.title, url: pr.url)
@@ -580,6 +602,7 @@ public final class MergeTrain {
         if let at = pr.unlabeledAt, at != seen.unlabeledAt {
             record(repo, pr, .happened, .labelRemoved, at, pr.unlabeledBy.map { "by \($0)" })
             seen.unlabeledAt = at
+            m.labelIsOurs.remove(pr.number)
         }
         seen.title = pr.title
         m.seen[pr.number] = seen
@@ -624,6 +647,7 @@ public final class MergeTrain {
         m.merges = m.merges.filter { now.timeIntervalSince($0.value) < 86_400 }
         m.seen[number] = nil
         m.passedOver = [:]
+        m.labelIsOurs.remove(number)
         if m.turn?.pr == number { m.turn = nil }
         let mark = ":\(number):"
         m.steps = m.steps.filter { !$0.key.contains(mark) }

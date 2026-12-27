@@ -178,6 +178,9 @@ function renderMergeTrainBoard(root) {
       (e) => { failed.textContent = 'Failed: ' + ((e && e.message) || e); });
     root.appendChild(el('h3', 'train-heading', 'Merge train'));
   }
+  if (queue && queue.failed) {
+    root.appendChild(el('div', 'train-note', 'The CI queue is unavailable: ' + queue.failed));
+  }
   if (train.failed) {
     root.appendChild(el('div', 'train-note', 'The merge train is unavailable: ' + train.failed));
     return;
@@ -196,6 +199,9 @@ function renderMergeTrainBoard(root) {
   if (!repos.length) {
     root.appendChild(el('div', 'board-empty', 'No open PR is set to Ship. The first look at a new one takes up to a minute.'));
     return;
+  }
+  if (compared && compared.failed) {
+    root.appendChild(el('div', 'train-note', 'What was planned and what happened is unavailable: ' + compared.failed));
   }
   const byRepo = new Map(((compared && compared.repos) || []).map((c) => [c.repo, c]));
   for (const repo of repos) root.appendChild(trainRepoCard(repo, byRepo.get(repo.repo)));

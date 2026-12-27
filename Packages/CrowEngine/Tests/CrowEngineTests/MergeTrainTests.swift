@@ -612,8 +612,97 @@ struct MergeTrainTests {
         await tick(train)
         gh.merge(1)
         await tick(train)
-        #expect(compared(train)?.outcome == .outOfTurn)
+        // The push ran a suite on the train's label, so it did test that head.
+        #expect(compared(train)?.outcome == .early && compared(train)?.plannedSuites == 2)
         #expect(compared(train)?.plannedMergeAt == nil)
+    }
+
+    /// The train's own update makes the approval stale, and `ci:full` stays
+    /// on, so its suite runs while the car waits for a review.
+    @Test func aSuiteThatRunsWhileTheApprovalIsStaleIsCountedAsPlanned() async {
+        for acting in [true, false] {
+            let test = MergeTrainTests()
+            let gh = test.gh
+            test.add(1)
+            gh.label(1, .success)
+            gh.behind = [1: 1]
+            let train = test.train(acting: acting)
+            /// The branch is updated, by the train or by somebody else.
+            func update() async {
+                await test.tick(train)
+                #expect(test.planned(train, 1).last == .update)
+                if !acting { gh.behind = [1: 0]; gh.push(1) }
+                gh.prs[1]?.review = "REVIEW_REQUIRED"
+                gh.prs[1]?.latestReviewStates = ["DISMISSED"]
+                await test.tick(train)
+                #expect(test.state(train, 1) == .needsYou)
+                gh.suite(1, .success)
+                await test.tick(train)
+                gh.prs[1]?.review = "APPROVED"
+                gh.prs[1]?.latestReviewStates = ["APPROVED"]
+            }
+            gh.now += 60
+            await update()
+            gh.behind = [1: 1]
+            await update()
+            await test.tick(train)
+            if !acting { gh.merge(1) }
+            await test.tick(train)
+            let one = test.compared(train)
+            #expect(one?.outcome == .asPlanned && one?.plannedSuites == 2, "acting: \(acting)")
+            // The one from before the train is in what happened.
+            #expect(one?.suites == 3, "acting: \(acting)")
+        }
+    }
+
+    /// Somebody else's `ci:full` on a PR the train wouldn't test yet.
+    @Test func aSuiteNobodyPlannedIsNotCounted() async {
+        add(1, review: "REVIEW_REQUIRED")
+        gh.label(1, .running)
+        let train = train(acting: false)
+        await tick(train)
+        gh.push(1)
+        await tick(train)
+        #expect(!planned(train, 1).contains(.suite))
+    }
+
+    @Test func aPRThatLeavesAndComesBackHasEachSuiteCountedOnce() async throws {
+        add(1)
+        gh.label(1, .running)
+        let train = train(acting: false)
+        await tick(train)
+        let id = try #require(box.sessions[1])
+        for _ in 0..<2 {
+            box.settings[id] = .ask
+            await tick(train)
+            #expect(compared(train)?.outcome == .left)
+            box.settings[id] = .ship
+            await tick(train)
+            #expect(compared(train)?.outcome == .open)
+        }
+        gh.suite(1, .success)
+        await tick(train)
+        gh.merge(1)
+        await tick(train)
+        let one = compared(train)
+        #expect(one?.outcome == .asPlanned && one?.plannedSuites == 1 && one?.suites == 1)
+    }
+
+    @Test func unknownKeepsTheStateWithoutATurnToo() async {
+        for strict in [true, false] {
+            let test = MergeTrainTests()
+            test.gh.strict = strict
+            test.add(1)
+            test.add(2)
+            test.gh.label(1, .running)
+            let train = test.train(acting: false)
+            await test.tick(train)
+            let before = [test.state(train, 1), test.state(train, 2)]
+            #expect(before == [.testing, strict ? .ready : .testing])
+            for n in [1, 2] { test.gh.prs[n]?.mergeable = "UNKNOWN" }
+            await test.tick(train)
+            #expect([test.state(train, 1), test.state(train, 2)] == before)
+        }
     }
 
     /// Everything the daemon's train can run, for a PR that is due an update,
@@ -762,6 +851,20 @@ struct MergeTrainComparisonTests {
         steps.enumerated().map {
             .init(at: start + Double($0.offset * 60), repo: repo, pr: pr, side: $0.element.0, kind: $0.element.1)
         }
+    }
+
+    @Test func aPRIsJudgedOnTheCommitThatMerged() {
+        func outcome(_ steps: [(MergeTrainLog.Row.Kind, String)]) -> MergeTrainComparison.Outcome? {
+            let rows = steps.map { kind, head in
+                MergeTrainLog.Row(
+                    at: Self.start, repo: "o/r", pr: 1, side: kind == .merged ? .happened : .planned, kind: kind,
+                    head: head)
+            }
+            return MergeTrainComparison.all(rows, since: Self.start).first?.prs.first?.outcome
+        }
+        #expect(outcome([(.suite, "a"), (.merge, "a"), (.merged, "a")]) == .asPlanned)
+        #expect(outcome([(.suite, "a"), (.merge, "a"), (.suite, "b"), (.merged, "b")]) == .early)
+        #expect(outcome([(.suite, "a"), (.merge, "a"), (.merged, "b")]) == .outOfTurn)
     }
 
     @Test func aPRIsJudgedByWhatWasPlannedBeforeItMerged() throws {

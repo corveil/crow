@@ -40,6 +40,8 @@ public final class MergeTrainLog: @unchecked Sendable {
             case closed
             /// It is no longer a Ship PR of a live session.
             case left
+            /// It is on the train again after `left` or `closed`.
+            case returned
         }
 
         public var at: Date
@@ -217,7 +219,15 @@ public struct MergeTrainComparison: Sendable, Equatable {
     }
 
     private static func pr(_ number: Int, _ rows: [MergeTrainLog.Row]) -> PR {
-        let suites = rows.filter { $0.kind == .suite }
+        // One suite per head and per run, however often a PR that left and
+        // came back, or a train that lost its memory, wrote it down.
+        var heads = Set<String?>()
+        let suites = rows.filter { $0.kind == .suite && heads.insert($0.head).inserted }
+        var runs: [Date] = []
+        for row in rows {
+            if row.kind == .suiteStarted, !runs.contains(row.at) { runs.append(row.at) }
+            if row.kind == .suiteSkipped { _ = runs.popLast() }
+        }
         let merged = rows.last { $0.kind == .merged }
         // A plan for another commit isn't a plan for what merged.
         let merge = rows.last { $0.kind == .merge && (merged == nil || $0.head == merged?.head) }
@@ -234,7 +244,7 @@ public struct MergeTrainComparison: Sendable, Equatable {
         return PR(
             number: number, outcome: outcome,
             plannedSuites: suites.count { $0.forced != true }, forcedSuites: suites.count { $0.forced == true },
-            suites: rows.count { $0.kind == .suiteStarted } - rows.count { $0.kind == .suiteSkipped },
+            suites: runs.count,
             plannedMergeAt: merge?.at, mergedAt: merged?.at, rows: rows)
     }
 

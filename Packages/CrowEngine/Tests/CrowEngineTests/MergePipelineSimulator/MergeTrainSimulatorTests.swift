@@ -35,6 +35,11 @@ struct MergeTrainSimulatorTests {
             #expect(over.isEmpty, "\(scenario.name) is past its limit: \(over.joined(separator: "; "))")
             let held = simulation.github.suites.count(where: \.held)
             #expect(held == 0, "\(scenario.name): \(held) suites on held PRs")
+            // What it says it costs is what it costs, or the comparison in
+            // shadow means nothing.
+            let planned = simulation.crows.flatMap { MergeTrainComparison.all($0.train.log.rows, since: .distantPast) }
+                .flatMap(\.prs).reduce(0) { $0 + $1.plannedSuites + $1.forcedSuites }
+            #expect(planned == simulation.github.suites.count, "\(scenario.name): \(planned) suites planned")
         }
         print("Merge train, each number with its limit:\n" + PipelineMetrics.table(rows))
     }
