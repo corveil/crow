@@ -54,6 +54,75 @@ struct SessionLineageTests {
         #expect(!plain.contains("parentSessionID"))
     }
 
+    // MARK: The family once a session is deleted (crow#2032)
+
+    /// `count` sessions, each started by the one before.
+    private func chain(_ count: Int) -> [Session] {
+        (0..<count).reduce(into: []) { $0.append(Session(name: "s\($1)", parentSessionID: $0.last?.id)) }
+    }
+
+    @Test func aDeletedSessionsChildrenGoOnFromTheNextOneUp() {
+        let chain = chain(3)
+        var sessions = chain
+        SessionLineage.remove(chain[1].id, from: &sessions)
+        #expect(sessions.map(\.id) == [chain[0].id, chain[2].id])
+        #expect(sessions[1].nestingParentID == chain[0].id)
+        #expect(sessions[1].parentSessionID == chain[1].id, "who started it doesn't change")
+        #expect(sessions[1].updatedAt == chain[2].updatedAt, "nor its retention clock")
+        #expect(sessions[0].familyParentID == nil)
+    }
+
+    @Test func severalDeletedInARowKeepTheFamilyInAnyOrder() {
+        for order in [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1], [1, 3, 2], [3, 1, 2]] {
+            let chain = chain(5)
+            var sessions = chain
+            for index in order { SessionLineage.remove(chain[index].id, from: &sessions) }
+            #expect(sessions.last?.nestingParentID == chain[0].id, "\(order)")
+        }
+    }
+
+    @Test func withNothingLeftAboveItASessionNamesNoFamily() {
+        let chain = chain(3)
+        var sessions = chain
+        SessionLineage.remove(chain[1].id, from: &sessions)
+        SessionLineage.remove(chain[0].id, from: &sessions)
+        #expect(sessions.map(\.familyParentID) == [nil])
+        // A parent that was gone before families were kept isn't carried on.
+        let orphan = Session(name: "orphan", parentSessionID: UUID())
+        sessions = [orphan, Session(name: "child", parentSessionID: orphan.id)]
+        SessionLineage.remove(orphan.id, from: &sessions)
+        #expect(sessions.map(\.familyParentID) == [nil])
+    }
+
+    @Test func anUnknownIDOrALoopChangesNothingElse() {
+        var sessions = chain(3)
+        let before = sessions.map(\.familyParentID)
+        SessionLineage.remove(UUID(), from: &sessions)
+        #expect(sessions.count == 3 && sessions.map(\.familyParentID) == before)
+        let (a, b) = (UUID(), UUID())
+        var loop = [Session(id: a, name: "a", parentSessionID: b), Session(id: b, name: "b", parentSessionID: a)]
+        SessionLineage.remove(b, from: &loop)
+        #expect(loop.map(\.familyParentID) == [nil], "never its own parent")
+    }
+
+    /// Child notices, the spawn cap and a parent's hold read the parent alone.
+    @Test func aFamilyLinkDoesNotMakeASpawnedChildOfAnyoneElse() {
+        let moved = Session(name: "c", familyParentID: UUID(), notifyParent: true)
+        #expect(!moved.notifiesParent && !moved.isSpawnedChild)
+    }
+
+    @Test func theFamilyLinkSurvivesTheStoreAndReadsTolerantly() throws {
+        let child = Session(name: "child", parentSessionID: parent.id, familyParentID: other.id)
+        #expect(try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(child)).familyParentID == other.id)
+        let plain = String(decoding: try JSONEncoder().encode(other), as: UTF8.self)
+        #expect(!plain.contains("familyParentID"))
+        for value in ["", #","familyParentID":"nope""#, #","familyParentID":42"#, #","familyParentID":null"#] {
+            let json = #"{"id":"6B1C1F6E-1C2B-4E54-9C61-0D7A0E4F1A11","name":"old","status":"active","createdAt":0,"updatedAt":0"#
+                + value + "}"
+            #expect(try JSONDecoder().decode(Session.self, from: Data(json.utf8)).familyParentID == nil, "\(value)")
+        }
+    }
+
     // MARK: Upload hints
 
     private let transcript = NormalizedTranscript(

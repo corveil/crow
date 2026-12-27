@@ -179,9 +179,10 @@ const AGENT_GLYPH = { 'claude-code': '✦', cursor: '▲', codex: '◆', 'open-c
 // a running agent with no way to select or delete it.
 //
 // Managers: the primary is the nav pill (`isPrimaryManager`), and has a row
-// only while it needs you. The extra ones draw above the headings, in the order
-// they were dragged into, unless one of them or of the sessions it started
-// needs you (Needs you), or it is snoozed (Later): see `managersOnTop`.
+// only while it needs you. One that a session with a row started nests under
+// that row (crow#2032). The other extra ones draw above the headings, in the
+// order they were dragged into, unless one of them or of the sessions it
+// started needs you (Needs you), or it is snoozed (Later): see `managersOnTop`.
 function isTerminal(s) {
   return s.status === 'completed' || s.status === 'archived';
 }
@@ -269,7 +270,8 @@ function familySection(family) {
   return family.some(needsYou) ? NEEDS_TITLE : sessionSection(family[0]);
 }
 
-// The extra Managers above the headings, each with its nested sessions.
+// The extra Managers above the headings, each with its nested sessions. A
+// Manager nested under another session isn't one of them.
 function managersOnTop(list) {
   return sessionFamilies(list).families
     .filter((f) => f[0].kind === 'manager' && !isPrimaryManager(f[0]) && familySection(f) === WORKING_TITLE);
@@ -359,7 +361,7 @@ function trackWorkingHolds(list, now) {
   for (const s of list) {
     seen.add(s.id);
     const sdk = s.agent_runtime === 'sdk';
-    if (isTerminal(s) || s.kind === 'manager') {
+    if (isTerminal(s) || isPrimaryManager(s)) {
       heldWasWorking.delete(s.id);
       workingHoldUntil.delete(s.id);
       continue;
@@ -741,7 +743,8 @@ function sidebarPlan(now) {
   // Extra Managers render as rows, no section header. The primary is the nav
   // pill (`isPrimaryManager`), not "first manager in the array" — a drop must
   // not be able to move the pill onto a different session (CROW-1294).
-  // One that needs you is under Needs you, and a snoozed one under Later.
+  // One that needs you is under Needs you, a snoozed one under Later, and one
+  // that another session started under that session, where it can't be dragged.
   const managers = managersOnTop(sessions);
   const drag = !selectionMode && managers.length > 1;
 
@@ -1257,7 +1260,7 @@ async function bulkDeleteSelected() {
   for (const id of ids) {
     try {
       await rpc('delete-session', { session_id: id });
-      sessions = sessions.filter((x) => x.id !== id);
+      sessions = withoutSession(sessions, id);
       selectedSessionIDs.delete(id);
     } catch (_) { failed++; }
   }

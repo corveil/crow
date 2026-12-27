@@ -284,6 +284,16 @@ public struct Session: Identifiable, Codable, Sendable {
     // exists as none.
     public let parentSessionID: UUID?
 
+    // Where the sidebar goes on from this session once its parent is deleted
+    // (crow#2032): the nearest session above it that still exists.
+    // `SessionLineage.remove` sets it as it takes the parent out, and again when
+    // that one goes. For display only: child notices, the spawn cap and what a
+    // parent waits for read ``parentSessionID``, and must not move to a
+    // grandparent. Nil while the parent exists, when nothing above it does, for
+    // every row written before it existed, and for any read as a wrong type.
+    // Read it through ``nestingParentID``.
+    public var familyParentID: UUID?
+
     // The key `new-session` was called with (crow#1935): one per setup.sh
     // attempt, so a repeat after a lost reply gets this session instead of a
     // second one. Stored, so it also holds when crowd restarted in between.
@@ -355,6 +365,11 @@ public struct Session: Identifiable, Codable, Sendable {
     /// its parent (`start-work`, `new-session`, `create-manager` …), nor a
     /// child spawned before notices existed.
     public var isSpawnedChild: Bool { parentSessionID != nil && notifyParent != nil }
+
+    /// The next session up in the sidebar's nesting (crow#2032): the parent, or
+    /// once that is deleted, the nearest session above it that still exists.
+    /// Names a deleted session when none does.
+    public var nestingParentID: UUID? { familyParentID ?? parentSessionID }
 
     /// Whether this session is a Manager (orchestration) session. Managers run
     /// Claude Code in the devRoot and are excluded from PR/issue tracking.
@@ -664,6 +679,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt: Date? = nil,
         lastSnoozeWakeReason: SnoozeWakeReason? = nil,
         parentSessionID: UUID? = nil,
+        familyParentID: UUID? = nil,
         creationKey: UUID? = nil,
         notifyParent: Bool? = nil,
         dispatchRunID: String? = nil,
@@ -721,6 +737,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.lastSnoozeWakeAt = lastSnoozeWakeAt
         self.lastSnoozeWakeReason = lastSnoozeWakeReason
         self.parentSessionID = parentSessionID
+        self.familyParentID = familyParentID
         self.creationKey = creationKey
         self.notifyParent = notifyParent
         self.dispatchRunID = dispatchRunID
@@ -825,6 +842,8 @@ public struct Session: Identifiable, Codable, Sendable {
         snoozeHoldEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeHoldEndedAt)) ?? nil
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
+        // Tolerant: absent or a wrong type reads as none (crow#2032).
+        familyParentID = (try? container.decodeIfPresent(UUID.self, forKey: .familyParentID)) ?? nil
         // Tolerant: absent or a wrong type reads as no key (crow#1935).
         creationKey = (try? container.decodeIfPresent(UUID.self, forKey: .creationKey)) ?? nil
         // Tolerant: absent or a wrong type reads as no notices (crow#1831).
