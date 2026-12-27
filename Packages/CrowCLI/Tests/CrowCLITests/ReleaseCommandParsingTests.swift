@@ -1,0 +1,72 @@
+import ArgumentParser
+import CrowIPC
+import Foundation
+import Testing
+@testable import CrowCLILib
+
+/// `crow release` (crow#2015): parsing, and what each verb sends.
+@Suite("Release commands (crow#2015)")
+struct ReleaseCommandParsingTests {
+    static let release = ["--release", "acme/api@v0.6.0"]
+
+    @Test func everyVerbRoutes() throws {
+        #expect(try Release.parseAsRoot(["plan"] + Self.release) is ReleasePlan)
+        #expect(try Release.parseAsRoot(["changes", "--repo", "acme/api"]) is ReleaseChanges)
+        #expect(try Release.parseAsRoot(["hold"] + Self.release + ["--reason", "r", "--change", "12"]) is ReleaseHoldCommand)
+        #expect(try Release.parseAsRoot(["ask"] + Self.release + ["--question", "q?"]) is ReleaseAsk)
+        #expect(try Release.parseAsRoot(["clear"] + Self.release + ["--id", "h1"]) is ReleaseClear)
+        #expect(try Release.parseAsRoot(["order"] + Self.release + ["--after", "acme/infra@v2.0"]) is ReleaseOrder)
+        #expect(try Release.parseAsRoot(["list"]) is ReleaseList)
+        #expect(try Release.parseAsRoot(["show"] + Self.release) is ReleaseShow)
+        #expect(try Release.parseAsRoot(["recipe", "set", "--repo", "acme/api", "--file", "-"]) is ReleaseRecipeSet)
+        #expect(try Release.parseAsRoot(["recipe", "show", "--repo", "acme/api", "--recipe-version", "2"]) is ReleaseRecipeShow)
+    }
+
+    /// The operator approves on Crow's card, so an agent finds no verb for it,
+    /// and none that tags or deploys (ADR 0046).
+    @Test func noVerbTagsApprovesOrDeploys() {
+        func names(_ commands: [ParsableCommand.Type]) -> Set<String> {
+            commands.reduce(into: []) { found, command in
+                if let name = command.configuration.commandName { found.insert(name) }
+                found.formUnion(names(command.configuration.subcommands))
+            }
+        }
+        let verbs = names(Release.configuration.subcommands)
+        #expect(verbs == [
+            "plan", "changes", "hold", "ask", "clear", "order", "list", "show", "recipe", "set",
+        ])
+    }
+
+    @Test func aPlanSendsWhatWasPassedAndTheCallersSession() throws {
+        let session = UUID().uuidString
+        let plan = try ReleasePlan.parse(Self.release + ["--commit", "main", "--move"])
+        #expect(plan.params(environment: ["CROW_SESSION_ID": session]) == [
+            "release": .string("acme/api@v0.6.0"), "commit": .string("main"), "move": .bool(true),
+            "from_session": .string(session),
+        ])
+        #expect(try ReleasePlan.parse(Self.release).params(environment: ["CROW_SESSION_ID": "manager"])
+            == ["release": .string("acme/api@v0.6.0")])
+        #expect(try ReleasePlan.parse(Self.release + ["--session", session]).params(environment: [:])["session"]
+            == .string(session))
+    }
+
+    @Test(arguments: [
+        ["plan"], ["plan", "--release", "acme/api"], ["plan", "--release", "acme/api@latest"],
+        ["plan", "--release", "acme/api@v1", "--session", "manager"], ["plan", "--release", "acme/api@v1", "--page", "x"],
+        ["changes", "--repo", "api"], ["list", "--repo", "a/b/c"],
+        ["hold", "--release", "acme/api@v1"], ["hold", "--release", "acme/api@v1", "--reason", " "],
+        ["ask", "--release", "acme/api@v1", "--question", ""],
+        ["clear", "--release", "acme/api@v1", "--id", "12"], ["clear", "--release", "acme/api@v1", "--id", "q1"],
+        ["order", "--release", "acme/api@v1", "--after", "ACME/api@v1"], ["order", "--release", "acme/api@v1", "--after", "x"],
+        ["recipe", "set", "--repo", "acme/api"], ["recipe", "set", "--repo", "acme/api", "--file", "/no/such/recipe.json"],
+        ["recipe", "show"], ["tag", "--release", "acme/api@v1"],
+    ])
+    func badValuesAreRefused(_ args: [String]) {
+        #expect(throws: (any Error).self) { try Release.parseAsRoot(args) }
+    }
+
+    @Test func aRecipeFileIsSentAsJSON() throws {
+        #expect(try ReleaseRecipeSet.recipe(Data(#"{"tag_starts": []}"#.utf8)) == .object(["tag_starts": .array([])]))
+        #expect(throws: ValidationError.self) { try ReleaseRecipeSet.recipe(Data("make deploy".utf8)) }
+    }
+}

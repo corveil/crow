@@ -585,6 +585,20 @@ public enum ParityLedger {
         .read("page-list", cli: "page list", mcp: .read(scope: .sessionsRead)),
         .read("page-get", cli: "page get", mcp: .read(scope: .sessionsRead)),
         .write("page-remove", cli: "page remove"),
+        // Release records and recipes (crow#2015, ADR 0046), kept in
+        // Application Support. They record and read: no method here tags,
+        // approves or deploys. An approval will have no verb at all, with the
+        // reason written on its row (#2018). Not exported over MCP.
+        .write("release-plan", cli: "release plan"),
+        .read("release-changes", cli: "release changes"),
+        .write("release-hold", cli: "release hold"),
+        .write("release-ask", cli: "release ask"),
+        .write("release-clear", cli: "release clear"),
+        .write("release-order", cli: "release order"),
+        .read("release-list", cli: "release list"),
+        .read("release-get", cli: "release show"),
+        .write("release-recipe-set", cli: "release recipe set"),
+        .read("release-recipe-get", cli: "release recipe show"),
         .read(
             "get-config",
             noCLI: """

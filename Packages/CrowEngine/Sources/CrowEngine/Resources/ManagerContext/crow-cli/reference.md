@@ -523,6 +523,29 @@ crow page remove --url URL                       → {"removed":true,"url":"…"
 - `get` shows one page's items in page order: `item` as `items.json` holds it, `decision` the doc from the last read-back (`{status, note, by, at}`, plus `ticket`/`result`/`corveil` once Claude acted) or null, and `waiting` by the same rule as `list`.
 - `register` is local-only (it records host paths the daemon reads). MCP reads `list` and `get` as `list_pages` and `get_page` (`sessions:read`).
 
+## Release Commands
+
+One record per release and one recipe per repo (crow#2015, docs/releases.md). They plan and record. **No verb tags, approves or deploys**: the operator does that.
+
+```
+crow release plan --release owner/name@v1.2.0 [--commit SHA|tag|branch] [--since SHA|tag|branch] [--move] [--session UUID] [--page URL]
+                                                 → {"created":bool,"warnings":[…],"release":{id,commit,since,changes,holds,questions,after,blockers,recipe,…}}
+crow release changes --repo owner/name [--commit …] [--since …]  → {commit,since,changes:[{id,pr,title,url,author,merged_at,commits}],warnings}   records nothing
+crow release hold --release R --reason "..." [--change 123]      → {"release":{…}}
+crow release ask --release R --question "..." [--change 123]     → {"release":{…}}
+crow release clear --release R --id h1|q1 [--note "..."]         → {"release":{…}}   a question needs --note, its answer
+crow release order --release R --after OTHER [--remove]          → {"release":{…}}   R waits until OTHER is live
+crow release list [--repo owner/name]            → {"releases":[{id,commit,since,change_count,blockers,recipe_version,live_at,session,page,…}],"unreadable":[{what,name,reason}]}
+crow release show --release R                    → {"release":{…}}
+crow release recipe set --repo owner/name --file recipe.json|-   → {version,status:"draft",saved,recipe,lane_shared_with,warnings,…}
+crow release recipe show --repo owner/name [--recipe-version N]  → the same, without saved
+```
+
+- `plan` needs a local clone in a workspace folder. It fetches `origin` and pins its default branch. Planning again lists the changes again and keeps the pin, holds and order; another `--commit` needs `--move`. Branches mean `origin`'s.
+- A release is blocked while `blockers` isn't empty: an open hold, an open question, or a release it waits for that isn't live. A hold blocks the whole release, even with `--change`.
+- **A recipe is JSON with six fields** (`tag_starts`, `deploy`, `live`, `known_red`, `publish`, `lane`) and three kinds of check: `github_job` {workflow, job}, `version_url` {url, field, reports} and `release_files` {files}. A command or an unknown field is refused with a reason. A change is a new version and a draft again.
+- A damaged file is moved to `….json.corrupt` and stays in `unreadable`; tell the operator, and don't delete it yourself.
+
 ## Workspace Commands
 
 Manage `AppConfig.workspaces` — the Settings → Workspaces tab as CLI verbs. `--workspace` takes a name (case-insensitive) or a workspace UUID.

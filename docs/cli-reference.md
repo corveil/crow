@@ -3238,6 +3238,77 @@ crow page remove --url https://claude.ai/artifact/CGuQYfkktKUpf7ZGxFDdxZ
 
 ---
 
+## Release Commands
+
+One record per release, and a recipe for how each repo releases (crow#2015, [ADR 0046](adr/0046-one-record-per-release-and-a-recipe-per-repo.md)). `crowd` keeps both in Application Support. [Releases](releases.md) explains them and the recipe format. **No verb tags, approves or deploys.**
+
+`--release` is `owner/name@version`, with the version spelled as the tag will be. A write records the session it ran in (`$CROW_SESSION_ID`). Every verb about one release prints `{"release": {…}}`, the whole record.
+
+### `crow release plan`
+
+Record a release: pin its commit and list the changes since the last tag. It needs a local clone of the repo in a workspace folder, fetches `origin` into it, and asks GitHub which pull request each commit came from. If either can't answer, nothing is recorded.
+
+```bash
+crow release plan --release acme/api@v0.6.0
+# {"created":true,"warnings":[],"release":{"id":"acme/api@v0.6.0","commit":"4f2c91a…","since":"v0.5.9",
+#   "changes":[{"id":"#612","pr":612,"title":"Move the sessions table","author":"sam","commits":["9be1…"],…}],
+#   "holds":[],"questions":[],"after":[],"blockers":[],"recipe":{"version":2,"status":"draft","current_version":2},…}}
+crow release plan --release acme/api@v0.6.0 --commit main --move       # pin it to the new tip of main
+crow release plan --release acme/api@web-v1.0 --since 4f2c91a          # no earlier web-v tag
+```
+
+`--commit` and `--since` take a SHA, or a tag or branch of `origin`; a branch never means your local one. Planning again lists the changes again and keeps the pin, holds, questions and order. Another commit needs `--move`. Refused: a version `origin` already has a tag for, a commit that isn't on `origin`, and a release Crow has already acted on. `--session` and `--page` set the record's session and page; a new plan takes `$CROW_SESSION_ID`.
+
+### `crow release changes`
+
+What a release of the repo would ship, recording nothing. It starts at the last `v*` tag; for other tag names, pass `--since`.
+
+```bash
+crow release changes --repo acme/api | jq -r '.changes[] | "\(.id) \(.title)"'
+```
+
+### `crow release hold`, `ask` and `clear`
+
+A hold says the release must not be tagged. A question blocks it until it is answered. `--change` names a pull request or a commit in the list, but the whole release is blocked either way. `clear` ends one by its id. A question needs `--note`, its answer. Both stay in the record.
+
+```bash
+crow release hold --release acme/api@v0.6.0 --change 612 --reason "The migration locks the table"
+crow release ask --release acme/api@v0.6.0 --question "Is the old worker drained?"
+crow release clear --release acme/api@v0.6.0 --id h1
+crow release clear --release acme/api@v0.6.0 --id q1 --note "Yes, since Tuesday"
+```
+
+### `crow release order`
+
+Make a release wait until another one is live. Both must be planned, and a circle is refused. `--remove` undoes it.
+
+```bash
+crow release order --release acme/app@v3.1.0 --after acme/infra@v0.9.0
+crow release order --release acme/app@v3.1.0 --after acme/infra@v0.9.0 --remove
+```
+
+### `crow release list` and `show`
+
+`list` has one row per release, newest first, with its `blockers` (`{kind, id, change, text}`, `kind` one of `hold`, `question`, `after`). `unreadable` names each record or recipe whose file is damaged, and where it is. `show` prints one whole record.
+
+```bash
+crow release list --repo acme/api | jq '.releases[] | {id, change_count, blockers}'
+crow release show --release acme/api@v0.6.0
+```
+
+### `crow release recipe set` and `show`
+
+Save a repo's recipe as a draft, from a JSON file or stdin (`-`), and read it back. The [format](releases.md#the-recipe) takes three kinds of check: `github_job`, `version_url` and `release_files`. Anything else is refused with a reason, a shell command included. A change is a new version and a draft again; the same recipe changes nothing (`"saved": false`).
+
+```bash
+crow release recipe set --repo acme/api --file recipe.json
+# {"repo":"acme/api","version":3,"status":"draft","saved":true,"lane_shared_with":["acme/infra"],"recipe":{…},"warnings":[]}
+crow release recipe show --repo acme/api
+crow release recipe show --repo acme/api --recipe-version 2
+```
+
+---
+
 ## Workspace Commands
 
 Read and write `AppConfig.workspaces` — the same list the web Settings → Workspaces tab edits. Writes land under the shared config lock, and the daemon's config poll broadcasts a `configReloaded` event, so an open web tab refreshes within a couple of seconds.

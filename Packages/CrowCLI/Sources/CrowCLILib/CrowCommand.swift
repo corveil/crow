@@ -72,6 +72,7 @@ public struct CrowCommand: ParsableCommand {
             Notifications.self,
             Skin.self,
             Page.self,
+            Release.self,
             Defaults.self,
             Agents.self,
             AgentEvents.self,

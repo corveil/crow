@@ -1,0 +1,80 @@
+# 0046 — One record per release, and a recipe for how each repo releases
+
+- **Status:** Accepted
+- **Date:** 2026-12-26
+- **Deciders:** @dhilgaertner
+
+## Context
+
+A release takes about 13 steps, over two skills, two pages, two folders and the chat. Nothing in `crowd` knows that a release exists, so nothing can watch it, show it or guard it, and the operator carries news between the steps. In 20 days they typed about 30 release prompts ([#1996](https://github.com/corveil/crow/issues/1996)). How a repo releases is worked out again for every release, and a red run has to be read by an agent each time, because in some repos the run ends red although its deploy passed.
+
+The operator approved a design for one release flow ([the comment on #1996](https://github.com/corveil/crow/issues/1996#issuecomment-8101342263), epic [#2013](https://github.com/corveil/crow/issues/2013)). This ADR records it. The code that comes with it ([#2015](https://github.com/corveil/crow/issues/2015)) is the part the rest stands on: the record and the recipe. It acts on nothing.
+
+## Decision
+
+**`crowd` keeps one record per release and one recipe per repo. `crowd` does the fixed steps, one skill judges, and the operator approves.**
+
+**Who does what** ([ADR 0040](./0040-judgment-in-skills-mechanics-in-crowd.md) applied to releases):
+
+| | |
+|---|---|
+| `crowd` | Lists the changes, pins the commit, pushes the tag once, follows the run, checks what is live |
+| The skill | Says what each change means, its risk, the blockers and the tests; says why something failed |
+| The operator | Approves whatever touches production |
+
+**The operator's five decisions:**
+
+1. Approvals happen on Crow's card, not in chat.
+2. `crowd` pushes the tag, not an agent.
+3. Approving the tag ships everything that has no hold and no open question.
+4. One approval covers the listed read-only checks for a release.
+5. An approval from a signed-in phone counts.
+
+**The record** is one repo, one version, one commit, named `owner/name@version`.
+
+- It holds the changes, holds and questions, the approvals (who, when, for exactly what), each action and its outcome, the run, what is live, the tests, the session and the page's link.
+- A plan can move to another commit only when asked to, and not at all once Crow has done something for it. An approval names the commit and recipe version it was given for, so it covers nothing else.
+- A hold blocks the release, not one change: a pinned commit can't leave a change out.
+- A record can wait for others: "B waits until A is live". A circle is refused.
+- `origin` decides which tags exist. A version it already has can't be planned.
+
+**The recipe** says what a tag starts, which job is the deploy, how to tell what is live, which jobs are known to be red, what is published when nothing deploys, and the **lane**: the production system the repo shares with others, where only one deploy may run at a time.
+
+- It is data. `crowd` takes three kinds of check: a GitHub job, an `https` version URL, and the files on a GitHub release. Anything else is refused with a reason, a shell command and an unknown key included. A recipe is drafted from what is in the repo, and anyone who can merge there can change that. A check that needs a command is run by the session's agent, under the operator's approval of reads.
+- Each change adds a version, and an approval belongs to one version. So a changed recipe is a draft again, and a record's recipe version always says what it was planned with.
+
+**Where they live:** `releases/` in Crow's Application Support folder, one JSON file each, mode 0600, written through a temp file and a rename. Not in the development root, where a sandboxed agent can write: these files say what was approved and what was already done.
+
+**A file that can't be read** is moved aside to `….json.corrupt`, and that release or recipe then fails with where the file is, until a person repairs or deletes it. Crow never starts it over by itself. Read as empty, it would forget a tag that was already pushed.
+
+**No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. When approvals arrive (#2018) their RPC gets a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)).
+
+## Consequences
+
+**Easier.** Watching (#2016), the card (#2017) and the approvals (#2018) read and write one place, and survive a restart. What a repo's red job means is written down once.
+
+**Harder.** Someone has to write each repo's recipe, and approve it again when it changes. Until the skill drafts it (#2020), that is an agent or a person with a JSON file. A repo whose live version only an AWS command can tell has an empty `live`, and Crow says so.
+
+**Live with.**
+
+- Having no approve verb prevents mistakes, not a determined agent: one that runs as the operator can call Crow's local API, or push a tag itself. For a hard limit, use GitHub's tag rules or required reviewers on the deploy environment.
+- Two people's Crows keep separate records. Only the tag is shared.
+- A plan needs a local clone and GitHub, and it fetches `origin` into the clone. If GitHub can't say which pull request each commit came from, nothing is recorded.
+- Tags with a `/` or `@` in them, and repos that deploy on merge without a tag, aren't covered.
+- A field added to the record later must be optional or raise its `schema`. An older Crow refuses a newer schema and leaves the file alone.
+
+## Alternatives considered
+
+- **One file for all releases, as the dispatch ledger has.** One damaged byte would lose every release's approvals and actions.
+- **The development root, beside the page registry.** A sandboxed agent can write there.
+- **Let a recipe name a command.** It would cover every repo, and run whatever the last merge put there.
+- **Ignore keys a recipe doesn't know.** A misspelled `known_red` would then turn a good release into a failed one without a word.
+- **Keep it in the skill.** A skill can't watch a run while no session is open, or make sure a tag is pushed once.
+- **Start over when a record can't be read, as the dispatch ledger does.** There the worst case is a budget that resets. Here it is a second deploy.
+
+## References
+
+- Issue: https://github.com/corveil/crow/issues/2015
+- Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
+- Guide: [`docs/releases.md`](../releases.md)
+- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`

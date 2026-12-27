@@ -1069,6 +1069,7 @@ public enum CrowDaemon {
             fleetPush: fleetPush,
             machineDispatch: machineDispatch,
             hostSampler: hostSampler,
+            releases: .live(devRoot: options.devRoot),
             fallback: engineFallback)
         dispatchRouter.router = commandRouter
         _ = machineDispatch.start()

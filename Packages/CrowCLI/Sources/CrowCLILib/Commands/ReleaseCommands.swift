@@ -1,0 +1,369 @@
+import ArgumentParser
+import CrowCore
+import CrowIPC
+import Foundation
+
+/// The `crow release` verb family (crow#2015, ADR 0046): one record per
+/// release, and a recipe for how each repo releases. `crowd` keeps both in
+/// Application Support. No verb tags, approves or deploys.
+public struct Release: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "release",
+        abstract: "Plan releases and record how each repo releases. Never tags, approves or deploys",
+        subcommands: [
+            ReleasePlan.self, ReleaseChanges.self, ReleaseHoldCommand.self, ReleaseAsk.self, ReleaseClear.self,
+            ReleaseOrder.self, ReleaseList.self, ReleaseShow.self, ReleaseRecipeCommand.self,
+        ]
+    )
+
+    public init() {}
+}
+
+/// A plan asks `origin` and GitHub, which can each take a minute.
+private let planTimeoutSeconds = 300
+
+/// `--release owner/name@version`, on every verb about one release.
+struct ReleaseOption: ParsableArguments {
+    @Option(name: .long, help: "The release: owner/name@version, e.g. acme/api@v0.6.0")
+    var release: String
+
+    func validate() throws {
+        _ = try id()
+    }
+
+    func id() throws -> ReleaseID {
+        do { return try ReleaseID(release) } catch let error as ReleaseError { throw ValidationError(error.description) }
+    }
+}
+
+public struct ReleasePlan: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "plan",
+        abstract: "Record a release: pin its commit and list the changes since the last tag",
+        discussion: """
+        Nothing is tagged. Run it again to list the changes again: the holds, \
+        questions and order stay, and so does the pinned commit unless \
+        --commit names another one and you pass --move. A version origin \
+        already has a tag for is refused.
+        """
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "What to ship: a SHA, or a tag or branch of origin (default: origin's default branch)")
+    var commit: String?
+    @Option(name: .long, help: "Where the changes start: a SHA, or a tag or branch of origin (default: the last tag)")
+    var since: String?
+    @Flag(name: .long, help: "Pin an existing plan to another commit")
+    var move = false
+    @Option(name: .long, help: "The session that works on it (default for a new plan: $CROW_SESSION_ID)")
+    var session: String?
+    @Option(name: .long, help: "The release's page on claude.ai")
+    var page: String?
+
+    public init() {}
+
+    public func validate() throws {
+        if let session { try validateUUID(session, label: "session") }
+        if let page {
+            do { _ = try PageRegistry.validatedURL(page) } catch let error as PageRegistryError {
+                throw ValidationError(error.errorDescription ?? "invalid URL")
+            }
+        }
+    }
+
+    public func run() throws {
+        let result = try rpc(
+            "release-plan", params: params(environment: ProcessInfo.processInfo.environment),
+            timeoutSeconds: planTimeoutSeconds)
+        warnReleaseWarnings(result)
+        printJSON(result)
+    }
+
+    func params(environment: [String: String]) -> [String: JSONValue] {
+        var params = releaseParams(["release": target.release, "commit": commit, "since": since, "page": page],
+                                   environment: environment)
+        if let session { params["session"] = .string(session) }
+        if move { params["move"] = .bool(true) }
+        return params
+    }
+}
+
+public struct ReleaseChanges: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "changes",
+        abstract: "List what a release of a repo would ship, and record nothing",
+        discussion: "The last tag is the nearest v* tag of origin before the commit. For other tag names, pass --since."
+    )
+
+    @Option(name: .long, help: "The repo: owner/name")
+    var repo: String
+    @Option(name: .long, help: "The end of the range: a SHA, or a tag or branch of origin (default: origin's default branch)")
+    var commit: String?
+    @Option(name: .long, help: "The start of the range: a SHA, or a tag or branch of origin (default: the last tag)")
+    var since: String?
+
+    public init() {}
+
+    public func validate() throws { try validateReleaseRepo(repo) }
+
+    public func run() throws {
+        let result = try rpc(
+            "release-changes", params: releaseParams(["repo": repo, "commit": commit, "since": since]),
+            timeoutSeconds: planTimeoutSeconds)
+        warnReleaseWarnings(result)
+        printJSON(result)
+    }
+}
+
+public struct ReleaseHoldCommand: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "hold",
+        abstract: "Say a release must not be tagged, and why",
+        discussion: """
+        A hold blocks the whole release, also when it names one change: a \
+        pinned commit can't leave a change out. End it with `crow release clear`.
+        """
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "Why it must wait")
+    var reason: String
+    @Option(name: .long, help: "The change it is about: a pull request (123 or #123) or a commit in the list")
+    var change: String?
+
+    public init() {}
+
+    public func validate() throws { try validateReleaseText(reason, flag: "--reason") }
+
+    public func run() throws {
+        printJSON(try rpc("release-hold", params: releaseParams(
+            ["release": target.release, "reason": reason, "change": change],
+            environment: ProcessInfo.processInfo.environment)))
+    }
+}
+
+public struct ReleaseAsk: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "ask",
+        abstract: "Record a question that blocks a release until it is answered",
+        discussion: "Answer it with `crow release clear --id q1 --note \"<answer>\"`."
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "The question")
+    var question: String
+    @Option(name: .long, help: "The change it is about: a pull request (123 or #123) or a commit in the list")
+    var change: String?
+
+    public init() {}
+
+    public func validate() throws { try validateReleaseText(question, flag: "--question") }
+
+    public func run() throws {
+        printJSON(try rpc("release-ask", params: releaseParams(
+            ["release": target.release, "question": question, "change": change],
+            environment: ProcessInfo.processInfo.environment)))
+    }
+}
+
+public struct ReleaseClear: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "clear",
+        abstract: "End a hold, or answer a question",
+        discussion: "It stays in the record, with when it ended and the note."
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "The hold or question, e.g. h1 or q1, as `crow release show` lists them")
+    var id: String
+    @Option(name: .long, help: "Why the hold ended, or the answer. A question needs one")
+    var note: String?
+
+    public init() {}
+
+    public func validate() throws {
+        guard let kind = id.first, "hq".contains(kind), Int(id.dropFirst()) != nil else {
+            throw ValidationError("--id must be a hold or a question, such as h1 or q1, not '\(id)'")
+        }
+        if let note { try validateReleaseText(note, flag: "--note") }
+        if kind == "q", note == nil { throw ValidationError("\(id) is a question: pass its answer with --note") }
+    }
+
+    public func run() throws {
+        printJSON(try rpc("release-clear", params: releaseParams(
+            ["release": target.release, "id": id, "note": note], environment: ProcessInfo.processInfo.environment)))
+    }
+}
+
+public struct ReleaseOrder: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "order",
+        abstract: "Make a release wait until another one is live",
+        discussion: "Both must be planned. A circle is refused."
+    )
+
+    @OptionGroup var target: ReleaseOption
+    @Option(name: .long, help: "The release that must be live first: owner/name@version")
+    var after: String
+    @Flag(name: .long, help: "Stop waiting for it")
+    var remove = false
+
+    public init() {}
+
+    public func validate() throws {
+        let other: ReleaseID
+        do { other = try ReleaseID(after) } catch let error as ReleaseError { throw ValidationError(error.description) }
+        guard try other != target.id() else { throw ValidationError("a release can't wait for itself") }
+    }
+
+    public func run() throws {
+        var params = releaseParams(["release": target.release, "after": after])
+        if remove { params["remove"] = .bool(true) }
+        printJSON(try rpc("release-order", params: params))
+    }
+}
+
+public struct ReleaseList: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "list",
+        abstract: "List the releases, newest first",
+        discussion: """
+        blockers says what stands between each one and its tag. unreadable \
+        lists the records and recipes whose file is damaged, and where it is.
+        """
+    )
+
+    @Option(name: .long, help: "Only this repo: owner/name")
+    var repo: String?
+
+    public init() {}
+
+    public func validate() throws { if let repo { try validateReleaseRepo(repo) } }
+
+    public func run() throws {
+        printJSON(try rpc("release-list", params: releaseParams(["repo": repo])))
+    }
+}
+
+public struct ReleaseShow: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "show",
+        abstract: "Show one release's whole record"
+    )
+
+    @OptionGroup var target: ReleaseOption
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("release-get", params: releaseParams(["release": target.release])))
+    }
+}
+
+// MARK: - Recipes
+
+public struct ReleaseRecipeCommand: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "recipe",
+        abstract: "Read and write how a repo releases",
+        subcommands: [ReleaseRecipeSet.self, ReleaseRecipeShow.self]
+    )
+
+    public init() {}
+}
+
+public struct ReleaseRecipeSet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Save a repo's recipe as a draft",
+        discussion: """
+        The format is in docs/releases.md. A recipe holds three kinds of check: \
+        github_job, version_url and release_files. Anything else is refused \
+        with a reason, a shell command included. A changed recipe is a new \
+        version and a draft until the operator approves it. The same recipe \
+        again changes nothing.
+        """
+    )
+
+    @Option(name: .long, help: "The repo: owner/name")
+    var repo: String
+    @Option(name: .long, help: "The recipe, a JSON file, or - for stdin")
+    var file: String
+
+    public init() {}
+
+    public func validate() throws {
+        try validateReleaseRepo(repo)
+        if file != "-" { _ = try resolvedReadableFilePath(file) }
+    }
+
+    public func run() throws {
+        let data = file == "-"
+            ? FileHandle.standardInput.readDataToEndOfFile()
+            : try Data(contentsOf: URL(fileURLWithPath: try resolvedReadableFilePath(file)))
+        var params = releaseParams(["repo": repo], environment: ProcessInfo.processInfo.environment)
+        params["recipe"] = try Self.recipe(data)
+        let result = try rpc("release-recipe-set", params: params)
+        warnReleaseWarnings(result)
+        printJSON(result)
+    }
+
+    static func recipe(_ data: Data) throws -> JSONValue {
+        do {
+            return try JSONDecoder().decode(JSONValue.self, from: data)
+        } catch {
+            throw ValidationError("the recipe isn't valid JSON")
+        }
+    }
+}
+
+public struct ReleaseRecipeShow: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "show",
+        abstract: "Show a repo's recipe, and whether it is a draft",
+        discussion: "lane_shared_with lists the other repos whose recipe names the same lane."
+    )
+
+    @Option(name: .long, help: "The repo: owner/name")
+    var repo: String
+    @Option(name: .long, help: "An earlier version, by number (default: the newest)")
+    var recipeVersion: Int?
+
+    public init() {}
+
+    public func validate() throws { try validateReleaseRepo(repo) }
+
+    public func run() throws {
+        var params = releaseParams(["repo": repo])
+        if let recipeVersion { params["recipe_version"] = .int(recipeVersion) }
+        printJSON(try rpc("release-recipe-get", params: params))
+    }
+}
+
+// MARK: - Helpers
+
+/// The values that are set, plus the session the command runs in as
+/// `from_session`, for a write that records it.
+func releaseParams(_ values: [String: String?], environment: [String: String] = [:]) -> [String: JSONValue] {
+    var params = values.compactMapValues { $0.map(JSONValue.string) }
+    if let session = environment["CROW_SESSION_ID"], UUID(uuidString: session) != nil {
+        params["from_session"] = .string(session)
+    }
+    return params
+}
+
+private func warnReleaseWarnings(_ result: [String: JSONValue]) {
+    for warning in result["warnings"]?.arrayValue?.compactMap(\.stringValue) ?? [] { warn(warning) }
+}
+
+private func validateReleaseRepo(_ repo: String) throws {
+    do { _ = try ReleaseID.validatedRepo(repo) } catch let error as ReleaseError {
+        throw ValidationError(error.description)
+    }
+}
+
+private func validateReleaseText(_ text: String, flag: String) throws {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        throw ValidationError("\(flag) must not be blank")
+    }
+}

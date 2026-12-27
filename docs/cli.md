@@ -186,6 +186,18 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow recreate-terminal`](#crow-recreate-terminal) | Recreate a terminal to restore full scrollback (CROW-804) |
 | [`crow refresh-tickets`](#crow-refresh-tickets) | Re-poll the ticket provider now |
 | [`crow relaunch-agent`](#crow-relaunch-agent) | Relaunch a session's agent into a new terminal (CROW-1295) |
+| [`crow release`](#crow-release) | Plan releases and record how each repo releases. Never tags, approves or deploys |
+| [`crow release ask`](#crow-release-ask) | Record a question that blocks a release until it is answered |
+| [`crow release changes`](#crow-release-changes) | List what a release of a repo would ship, and record nothing |
+| [`crow release clear`](#crow-release-clear) | End a hold, or answer a question |
+| [`crow release hold`](#crow-release-hold) | Say a release must not be tagged, and why |
+| [`crow release list`](#crow-release-list) | List the releases, newest first |
+| [`crow release order`](#crow-release-order) | Make a release wait until another one is live |
+| [`crow release plan`](#crow-release-plan) | Record a release: pin its commit and list the changes since the last tag |
+| [`crow release recipe`](#crow-release-recipe) | Read and write how a repo releases |
+| [`crow release recipe set`](#crow-release-recipe-set) | Save a repo's recipe as a draft |
+| [`crow release recipe show`](#crow-release-recipe-show) | Show a repo's recipe, and whether it is a draft |
+| [`crow release show`](#crow-release-show) | Show one release's whole record |
 | [`crow reload-tmux-config`](#crow-reload-tmux-config) | Reload the bundled tmux config into the running server |
 | [`crow remove-link`](#crow-remove-link) | Remove a link from a session |
 | [`crow rename-session`](#crow-rename-session) | Rename a session |
@@ -3236,6 +3248,205 @@ crow relaunch-agent --session <session>
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow release`
+
+Plan releases and record how each repo releases. Never tags, approves or deploys.
+
+```
+crow release <plan|changes|hold|ask|clear|order|list|show|recipe>
+```
+
+Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`list`](#crow-release-list), [`show`](#crow-release-show), [`recipe`](#crow-release-recipe).
+
+---
+
+## `crow release ask`
+
+Record a question that blocks a release until it is answered.
+
+```
+crow release ask --release <release> --question <question> [--change <change>]
+```
+
+Answer it with `crow release clear --id q1 --note "<answer>"`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--question` | `<question>` | yes | The question |
+| `--change` | `<change>` | no | The change it is about: a pull request (123 or #123) or a commit in the list |
+
+---
+
+## `crow release changes`
+
+List what a release of a repo would ship, and record nothing.
+
+```
+crow release changes --repo <repo> [--commit <commit>] [--since <since>]
+```
+
+The last tag is the nearest v* tag of origin before the commit. For other tag names, pass --since.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo: owner/name |
+| `--commit` | `<commit>` | no | The end of the range: a SHA, or a tag or branch of origin (default: origin's default branch) |
+| `--since` | `<since>` | no | The start of the range: a SHA, or a tag or branch of origin (default: the last tag) |
+
+---
+
+## `crow release clear`
+
+End a hold, or answer a question.
+
+```
+crow release clear --release <release> --id <id> [--note <note>]
+```
+
+It stays in the record, with when it ended and the note.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--id` | `<id>` | yes | The hold or question, e.g. h1 or q1, as `crow release show` lists them |
+| `--note` | `<note>` | no | Why the hold ended, or the answer. A question needs one |
+
+---
+
+## `crow release hold`
+
+Say a release must not be tagged, and why.
+
+```
+crow release hold --release <release> --reason <reason> [--change <change>]
+```
+
+A hold blocks the whole release, also when it names one change: a pinned commit can't leave a change out. End it with `crow release clear`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--reason` | `<reason>` | yes | Why it must wait |
+| `--change` | `<change>` | no | The change it is about: a pull request (123 or #123) or a commit in the list |
+
+---
+
+## `crow release list`
+
+List the releases, newest first.
+
+```
+crow release list [--repo <repo>]
+```
+
+blockers says what stands between each one and its tag. unreadable lists the records and recipes whose file is damaged, and where it is.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Only this repo: owner/name |
+
+---
+
+## `crow release order`
+
+Make a release wait until another one is live.
+
+```
+crow release order --release <release> --after <after> [--remove]
+```
+
+Both must be planned. A circle is refused.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--after` | `<after>` | yes | The release that must be live first: owner/name@version |
+| `--remove` | — | no | Stop waiting for it |
+
+---
+
+## `crow release plan`
+
+Record a release: pin its commit and list the changes since the last tag.
+
+```
+crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>]
+```
+
+Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A version origin already has a tag for is refused.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--commit` | `<commit>` | no | What to ship: a SHA, or a tag or branch of origin (default: origin's default branch) |
+| `--since` | `<since>` | no | Where the changes start: a SHA, or a tag or branch of origin (default: the last tag) |
+| `--move` | — | no | Pin an existing plan to another commit |
+| `--session` | `<session>` | no | The session that works on it (default for a new plan: $CROW_SESSION_ID) |
+| `--page` | `<page>` | no | The release's page on claude.ai |
+
+---
+
+## `crow release recipe`
+
+Read and write how a repo releases.
+
+```
+crow release recipe <set|show>
+```
+
+Subcommands: [`set`](#crow-release-recipe-set), [`show`](#crow-release-recipe-show).
+
+---
+
+## `crow release recipe set`
+
+Save a repo's recipe as a draft.
+
+```
+crow release recipe set --repo <repo> --file <file>
+```
+
+The format is in docs/releases.md. A recipe holds three kinds of check: github_job, version_url and release_files. Anything else is refused with a reason, a shell command included. A changed recipe is a new version and a draft until the operator approves it. The same recipe again changes nothing.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo: owner/name |
+| `--file` | `<file>` | yes | The recipe, a JSON file, or - for stdin |
+
+---
+
+## `crow release recipe show`
+
+Show a repo's recipe, and whether it is a draft.
+
+```
+crow release recipe show --repo <repo> [--recipe-version <recipe-version>]
+```
+
+lane_shared_with lists the other repos whose recipe names the same lane.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo: owner/name |
+| `--recipe-version` | `<recipe-version>` | no | An earlier version, by number (default: the newest) |
+
+---
+
+## `crow release show`
+
+Show one release's whole record.
+
+```
+crow release show --release <release>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
 
 ---
 

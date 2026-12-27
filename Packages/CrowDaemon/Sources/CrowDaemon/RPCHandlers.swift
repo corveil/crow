@@ -121,6 +121,10 @@ func makeCommandRouter(
     // Nil, the default: the picker scores this machine with no sample, so
     // Automatic passes it over.
     hostSampler: HostResourceSampler? = nil,
+    // The release records and recipes (crow#2015). Nil, the default: every
+    // `release-*` RPC answers with an application error, so a test router
+    // stays off the operator's records. Production passes `.live`.
+    releases: ReleaseRPC? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // The machine picker (crow#1832): `machines-list`, `dispatch-send`, its own
@@ -209,6 +213,7 @@ func makeCommandRouter(
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }
+    handlers.merge(makeReleaseHandlers(releases: releases)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, fleet: fleetPush, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
