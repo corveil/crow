@@ -83,7 +83,7 @@ public struct FlagOn: ParsableCommand {
         """
     )
 
-    @Argument(help: "The flag's key, such as threads.idlePark (crow flag list)")
+    @Argument(help: "The flag's key, such as ci.fullChip (crow flag list)")
     var key: String
 
     @Option(name: .customLong("days"), help: "How long the trial runs, in days (1 to 30, default 7)")

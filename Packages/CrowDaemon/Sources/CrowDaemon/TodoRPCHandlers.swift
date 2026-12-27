@@ -202,16 +202,13 @@ private func openScratchManager(
     // `from_session` from `crow todo explore|ticket`. A Manager this opens
     // records it as its parent; re-pointing a live Manager changes nothing.
     let caller = EngineMCPGuard.lineageCaller(origin: try daemonMCPOrigin(params), params: params)
-    // Read here, off the main actor; the effect below runs on it.
-    let lineageConfig = caller == nil ? AppConfig() : (ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig())
     let effects = sessionService.map { service in
         ScratchManagerOpen.Effects(
             createManager: { name, agentKind, brief, workspaceID in
                 await service.createManagerSessionOnTheDefaultRuntime(
                     name: name, cwd: devRoot, agentKind: agentKind,
                     initialPrompt: brief, workspaceID: workspaceID,
-                    parentSessionID: SessionLineage.parent(
-                        of: caller, sessions: appState.sessions, config: lineageConfig))
+                    parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions))
             },
             managerTerminal: { id in await managerTerminal(sessionID: id, appState: appState) },
             sendLine: { id, line in

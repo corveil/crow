@@ -8,13 +8,12 @@ import CrowPersistence
 import CrowProvider
 @testable import CrowDaemon
 
-/// `set-status <uuid> archived --with-children` (crow#1831, behind the
-/// `threads.children` trial): archiving a parent archives its live children
-/// too; without the flag the answer asks about them in a `warning`. Only
-/// children `spawn-child` started (they store `notifyParent`) count: a session
-/// that only records its parent (`threads.lineage`) is never touched.
-/// Archiving a child never touches its parent. A temp dev root and store, no
-/// agent.
+/// `set-status <uuid> archived --with-children` (crow#1831): archiving a parent
+/// archives its live children too; without `--with-children` the answer asks
+/// about them in a `warning`. Only children `spawn-child` started (they store
+/// `notifyParent`) count: a session that only records its parent is never
+/// touched. Archiving a child never touches its parent. A temp dev root and
+/// store, no agent.
 @Suite("set-status archived --with-children (crow#1831)")
 struct SetStatusWithChildrenTests {
 
@@ -34,13 +33,11 @@ struct SetStatusWithChildrenTests {
     }
 
     @MainActor
-    private func fixture(trial: Bool = true) throws -> Fixture {
+    private func fixture() throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("set-status-children-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: root.appendingPathComponent(".claude"), withIntermediateDirectories: true)
-        var config = AppConfig()
-        if trial { try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config) }
-        try ConfigStore.saveConfig(config, devRoot: root.path)
+        try ConfigStore.saveConfig(AppConfig(), devRoot: root.path)
 
         let parent = Session(name: "parent")
         let live = [
@@ -127,16 +124,5 @@ struct SetStatusWithChildrenTests {
         let malformed = await setStatus(f, f.parent, "archived", withChildren: .string("yes"))
         #expect(malformed.error?.message.contains("with_children must be true or false") == true)
         #expect(status(f, f.parent) == .active)
-
-        let off = try fixture(trial: false)
-        defer { try? FileManager.default.removeItem(at: off.root) }
-        let refused = await setStatus(off, off.parent, "archived", withChildren: .bool(true))
-        #expect(refused.error?.message.contains("crow flag on threads.children") == true)
-        #expect(status(off, off.parent) == .active)
-        // With the trial off, archiving a parent is as it always was: no question.
-        let plain = await setStatus(off, off.parent, "archived")
-        #expect(plain.error == nil)
-        #expect(plain.result?["warning"] == nil)
-        for child in off.live { #expect(status(off, child) != .archived) }
     }
 }

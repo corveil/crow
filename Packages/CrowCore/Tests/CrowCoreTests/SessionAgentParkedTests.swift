@@ -8,15 +8,6 @@ import Testing
 struct SessionAgentParkedTests {
     let at = Date(timeIntervalSince1970: 1_797_000_000)
 
-    @Test func theParkIsRegisteredAsAGlobalTrial() throws {
-        let spec = try #require(ExperimentRegistry.spec("threads.idlePark"))
-        #expect(spec == .threadsIdlePark)
-        #expect(spec.scope == .global)
-        #expect(spec.issue == 1818)
-        #expect(ExperimentRegistry.all.contains(.threadsIdlePark))
-        #expect(!ExperimentFlags.isOn(.threadsIdlePark, session: nil, in: AppConfig()), "off by default")
-    }
-
     @Test func agentParkedAtRoundTripsAndOldStoresReadNil() throws {
         var session = Session(name: "sdk", agentRuntime: .sdk)
         session.agentParkedAt = at

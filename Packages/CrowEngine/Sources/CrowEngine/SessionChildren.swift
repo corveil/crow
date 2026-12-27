@@ -3,28 +3,23 @@ import CrowIPC
 import Foundation
 
 /// A parent session's children on its `list-sessions` row, and what they
-/// hold back (crow#1830, behind the `threads.children` trial flag).
+/// hold back (crow#1830).
 ///
 /// A child is any session whose `parentSessionID` names the parent (crow#1820,
-/// crow#1823): a ticketless child from `crow spawn-child`, or a session the
-/// parent's agent started with lineage on. With the flag on:
+/// crow#1823): a ticketless child from `crow spawn-child`, or any other session
+/// the parent's agent started. For every parent:
 ///
 /// - the parent's `list-sessions` row carries `children` (``attach(to:appState:)``),
 ///   which the web sidebar row and session header draw as chips, and from which
 ///   an SDK parent whose own run ended draws **Waiting on N**;
-/// - auto-complete on a parent's own PR or ticket waits while any child is live (not a review's verdict or a job's run)
+/// - auto-complete on a parent's own PR or ticket waits while any child holds it (``holdsParent(_:)``), except on a review's verdict or a job's run
 ///   (``SessionCompletionController/decideSessionCompletions(candidateSessions:linksBySessionID:openIssueURLs:closedIssueURLs:prsByURL:prDataComplete:childrenByParentID:)``);
 /// - `crow set-status <id> completed` says how many children are still live.
 ///
-/// "Live" is ``ChildSpawn/isLive(_:)``, the same rule the spawn cap counts.
-/// With the flag off nothing here runs, and rows, headers and completion are
-/// as they were.
+/// "Live" is ``ChildSpawn/isLive(_:)``. The hold and Waiting on N leave out
+/// Managers (``holdsParent(_:)``), and the spawn cap counts only the live
+/// children `spawn-child` started.
 public enum SessionChildren {
-    /// Whether the trial is on.
-    public static func isOn(_ config: AppConfig?) -> Bool {
-        ExperimentFlags.isOn(.threadsChildren, in: config ?? AppConfig())
-    }
-
     /// Every parent's children, oldest first, keyed by the parent's id. The
     /// primary Manager is no one's parent here, nor in the sidebar's
     /// nesting (crow#1984): most work starts there, and every session it ever set up
@@ -42,7 +37,16 @@ public enum SessionChildren {
         return out
     }
 
-    /// How many of `parent`'s children are live.
+    /// Whether `child` keeps its parent from completing, and counts in its
+    /// Waiting on N: any live child but a Manager. Nothing completes a Manager
+    /// except the operator, so a session that handed work to one with
+    /// `create-manager` or `todo explore` would stay open for good (crow#1986).
+    public static func holdsParent(_ child: Session) -> Bool {
+        ChildSpawn.isLive(child) && !child.isManager
+    }
+
+    /// How many of `parent`'s children are live, Managers included: what
+    /// `crow set-status <id> completed` says it leaves running.
     public static func liveCount(of parent: UUID, in sessions: [Session]) -> Int {
         guard parent != AppState.managerSessionID else { return 0 }
         return sessions.filter { $0.parentSessionID == parent && $0.id != parent && ChildSpawn.isLive($0) }.count
@@ -56,11 +60,12 @@ public enum SessionChildren {
     /// failed, waiting_children, completed), and its folded heading's order for
     /// a terminal one (`groupMemberPill`: exited, approval or question,
     /// usage_limit, working). A terminal Manager never draws one. A plan
-    /// waiting for approval is `approval`: `plan` is a label the web chooses
-    /// under `threads.inbox`.
+    /// waiting for approval is `approval`: `plan` is a label the web
+    /// chooses.
     ///
     /// `waiting_children` is **Waiting on N**: an SDK session whose own run
-    /// ended while `liveChildren` of its own children are live. An active
+    /// ended while `liveChildren` of its own children hold it
+    /// (``holdsParent(_:)``). An active
     /// session draws any of these; an In review or Paused SDK session draws
     /// Waiting on N alone, since its completion is held the same way.
     public static func pillKind(row: [String: JSONValue], liveChildren: Int = 0) -> String? {
@@ -68,7 +73,7 @@ public enum SessionChildren {
         let active = status == SessionStatus.active.rawValue
         let activity = row["activity"]?.stringValue
         let usageLimited = isPresent(row["usage_limit"])
-        let exited = row["agent_state"]?.stringValue == AgentReadinessState.exited.rawValue && !isPresent(row["parked_at"])
+        let exited = row["agent_state"]?.stringValue == AgentReadinessState.exited.rawValue
         if row["agent_runtime"]?.stringValue == AgentRuntime.sdk.rawValue {
             let kind: String? = {
                 if !exited, let pending = row["pending_request"]?.objectValue {
@@ -108,7 +113,7 @@ public enum SessionChildren {
     static func isWorking(_ row: [String: JSONValue]) -> Bool {
         let state = row["agent_state"]?.stringValue
         guard row["activity"]?.stringValue == "working",
-              state != AgentReadinessState.exited.rawValue || isPresent(row["parked_at"]),
+              state != AgentReadinessState.exited.rawValue,
               !["attention", "pending_request", "usage_limit", "review_prompt_stop"].contains(where: { isPresent(row[$0]) })
         else { return false }
         let turnEnded = state == AgentReadinessState.idle.rawValue || state == AgentReadinessState.usageLimited.rawValue
@@ -148,16 +153,17 @@ public enum SessionChildren {
         return .object(pr)
     }
 
-    /// One `children` entry: `id`, `name`, `status`, `pill`
+    /// One `children` entry: `id`, `name`, `kind`, `status`, `pill`
     /// (``pillKind(row:liveChildren:)``, or null) and `pr`
-    /// (``prJSON(link:status:)``). `liveChildren` counts the child's own live
-    /// children.
+    /// (``prJSON(link:status:)``). `liveChildren` counts the child's own
+    /// children that hold it.
     public static func entry(
         child: Session, row: [String: JSONValue]?, liveChildren: Int = 0, pr: JSONValue
     ) -> JSONValue {
         .object([
             "id": .string(child.id.uuidString),
             "name": .string(child.name),
+            "kind": .string(child.kind.rawValue),
             "status": .string(child.status.rawValue),
             "pill": (row.flatMap { pillKind(row: $0, liveChildren: liveChildren) }).map { .string($0) } ?? .null,
             "pr": pr,
@@ -167,13 +173,12 @@ public enum SessionChildren {
     /// Give each parent's finished `list-sessions` row its `children`, read
     /// from its children's own rows and their own children (so a child's
     /// `pill` is what its own row draws, Waiting on N included) and from the
-    /// PR state its badge draws. A session with no children gets no key. Call
-    /// only while the flag is on.
+    /// PR state its badge draws. A session with no children gets no key.
     @MainActor
     public static func attach(to rows: inout [[String: JSONValue]], appState: AppState) {
         let children = byParent(appState.sessions)
         guard !children.isEmpty else { return }
-        let liveByParent = children.mapValues { $0.filter(ChildSpawn.isLive).count }
+        let liveByParent = children.mapValues { $0.filter(holdsParent).count }
         var rowIndex: [String: Int] = [:]
         for (index, row) in rows.enumerated() {
             if let id = row["id"]?.stringValue { rowIndex[id] = index }

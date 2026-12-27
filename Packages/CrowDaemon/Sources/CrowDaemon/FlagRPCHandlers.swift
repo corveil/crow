@@ -38,14 +38,6 @@ func makeFlagHandlers(
         return flagJSON(ExperimentFlags.status(of: spec, in: config, sessions: sessions, now: now()))
     }
 
-    /// After a global change: second-PR offers (crow#1833) exist only while
-    /// `threads.children` is on, so turning it off takes them away now, not
-    /// at the next poll.
-    @Sendable func dropPROffersUnlessTrialOn() async {
-        let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-        await MainActor.run { SecondPROffers.dropUnlessTrialOn(config, appState: appState) }
-    }
-
     let handlers: [String: CommandRouter.Handler] = [
         "flag-list": { _ in
             let (config, readable) = loadConfigReportingReadability(devRoot: devRoot)
@@ -118,7 +110,6 @@ func makeFlagHandlers(
                         try mutateConfig(devRoot: devRoot) { ExperimentFlags.turnOff(spec, in: &$0) }
                         CrowLog.automation("flag: \(spec.key) off")
                     }
-                    await dropPROffersUnlessTrialOn()
                 }
                 return ["flag": await status(of: spec), "restart_required": .bool(false)]
             }
@@ -142,7 +133,6 @@ func makeFlagHandlers(
                     }
                 }
                 CrowLog.automation("flag: \(spec.key) verdict \(verdict.rawValue)")
-                await dropPROffersUnlessTrialOn()
                 return ["flag": await status(of: spec)]
             }
         },
@@ -228,11 +218,12 @@ func flagJSON(_ status: ExperimentFlags.Status) -> JSONValue {
 }
 
 /// `flags` on `list-sessions` (crow#1819): each registered global-scope trial
-/// flag's key and whether it is on, read through ``ExperimentFlags/isOn(_:session:in:)``.
-/// The web client gates the sidebar's `threads.inbox` behavior on it, so
-/// `crow flag on|off` shows within one poll, with no reload. Per-session flags
-/// aren't listed: their value depends on the session, not the sidebar. An
-/// unreadable config reads every flag as off, as `flag-list` does.
+/// flag's key and whether it is on, read through
+/// ``ExperimentFlags/isOn(_:session:in:)``. The web client gates a global
+/// trial's UI on it (`machines.picker`), so `crow flag on|off` shows within one
+/// poll, with no reload. Per-session flags aren't listed: their value depends
+/// on the session, not the sidebar. An unreadable config reads every flag as
+/// off, as `flag-list` does.
 func globalFlagsJSON(_ config: AppConfig?, specs: [ExperimentSpec] = ExperimentRegistry.all) -> JSONValue {
     let config = config ?? AppConfig()
     var flags: [String: JSONValue] = [:]

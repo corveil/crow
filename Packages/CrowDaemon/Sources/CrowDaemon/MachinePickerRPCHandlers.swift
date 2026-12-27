@@ -882,13 +882,13 @@ func makeCreateManagerHostRoute(
 /// it, with the workspace, the repo as `owner/repo` and the task as its
 /// prompt, which it starts with its own `spawn-child` (`DispatchPlan`).
 ///
-/// The receiving machine refuses such a run unless the `threads.children`
-/// trial and the SDK runtime for work sessions are on there, the repo is
-/// tracked by the workspace there, and its folder there holds a clone of it
-/// (`MachineDispatchPolicy.ticketlessRepo`), and it advertises none of them. So
-/// Automatic keeps a ticketless session on this machine (it asks the gateway
-/// nothing), and a machine picked by hand gets it with a warning saying what
-/// it needs (`MachinePickRequest.ticketless`).
+/// The receiving machine refuses such a run unless the SDK runtime is on for
+/// work sessions there, the repo is tracked by the workspace there, and its
+/// folder there holds a clone of it (`MachineDispatchPolicy.ticketlessRepo`),
+/// and it advertises none of them. So Automatic keeps a ticketless session on
+/// this machine (it asks the gateway nothing), and a machine picked by hand
+/// gets it with a warning saying what it needs
+/// (`MachinePickRequest.ticketless`).
 ///
 /// `host` is refused with a parent (a child lives with its parent's
 /// worktrees), with `pr_url`, and over MCP. A remote browser is refused before
@@ -1052,7 +1052,7 @@ func makeSpawnChildHostRoute(
             out["host"] = MachineHostPicker.hostJSON(chosen, automatic: resolution.automatic)
             // Only by hand gets here, so each is a check it can't see.
             var warnings = [
-                "\(chosen.label) starts it only with the threads.children trial and the SDK runtime for work "
+                "\(chosen.label) starts it only with the SDK runtime for work "
                     + "sessions on there, \(slug) tracked by workspace \(workspace.name), and a clone of it in that "
                     + "workspace's folder there: Crow can't see those from here, so if one is missing the run is "
                     + "refused there",

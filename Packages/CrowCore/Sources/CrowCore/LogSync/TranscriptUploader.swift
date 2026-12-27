@@ -123,8 +123,7 @@ public struct TranscriptUploader: Sendable {
         add("repo", metadata.repo)
         add("org_goal", metadata.orgGoal)
         // Lineage (crow#1820): the Crow session that owns this transcript, and
-        // the session that spawned it. Hints like the rest, omitted when unset;
-        // the collector sets them only while the `threads.lineage` trial is on.
+        // the session that spawned it. Hints like the rest, omitted when unset.
         add("crow_session_id", metadata.crowSessionID)
         add("parent_session_id", metadata.parentSessionID)
         // The machine the session ran on (crow#1821), sent only while

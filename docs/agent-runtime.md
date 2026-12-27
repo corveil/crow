@@ -17,7 +17,7 @@ The SDK runtime is **experimental and off by default**. You turn it on for this 
 - [Scheduled jobs](#scheduled-jobs)
 - [Switch back and forth](#switch-back-and-forth)
 - [Managers](#managers)
-- [Parked sessions (trial)](#parked-sessions-trial)
+- [Parked sessions](#parked-sessions)
 - [crowd restarts and runner crashes](#crowd-restarts-and-runner-crashes)
 - [Where data lives](#where-data-lives)
 - [Troubleshooting](#troubleshooting)
@@ -293,7 +293,7 @@ An SDK session's agent has one Crow tool of its own, `mcp__crow_session_view__sh
 
 ### The sidebar and the header
 
-- **Status pill.** An SDK session's sidebar row shows one pill: **Pending approval**, **Awaiting input**, **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Completed** for a run that finished since you last opened the session. A bot badge counts running subagents. With no turn open and background work running, the row reads "2 running" instead, counting it all. It still says **Working** beside that while a background subagent or workflow runs, but not for a command or Monitor alone, which may never end (#1979). With the `threads.inbox` trial flag on, the labels read **Needs you**, **Plan ready** and **Unread** instead, and running sessions move to a Working section ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order-trial)).
+- **Status pill.** An SDK session's sidebar row shows one pill: **Needs you** for an approval or a question (**Plan ready** for a plan), **Working** with the time since the run started, **Agent exited**, the usage-limit label or **Failed**, then **Unread** for a run that finished since you last opened the session. A bot badge counts running subagents. With no turn open and background work running, the row reads "2 running" instead, counting it all. It still says **Working** beside that while a background subagent or workflow runs, but not for a command or Monitor alone, which may never end (#1979). Running sessions move to the sidebar's Working section ([Working shelf and inbox order](automation.md#working-shelf-and-inbox-order)).
 - **Quick actions.** **Fix Checks**, **Address Review**, **Rebase & Fix Conflicts** and **Re-review** say what came of the click over the view, in a terminal session too. A line at the top says the prompt was sent, and that a busy agent gets it when its current turn ends. A dialog gives the reason when Crow holds it (the agent waits on you, or is at its usage limit), refuses it or fails (#1979).
 - **Runtime pill.** A work session's, review's or Manager's header shows **Terminal** or **SDK**; click it to move the conversation to the other runtime. The session menu has the same as **Switch to SDK runtime** / **Switch to terminal runtime**. The pill shows while the SDK runtime is on, and always on a session already on the SDK, so you can bring it back. It shows for a session `set-runtime` can move, as `crowd` says on each session row (`runtime_switchable`): a Claude Code or Codex work session, review or Manager ([crow#1874](https://github.com/corveil/crow/issues/1874)).
 - **Usage.** An agent that reports no cost per turn (Codex) shows **Tokens** and **Context** in the header, never **Est. cost**, from its first turn on. That goes by the agent, not by what its turns carry: Claude leaves the cost out of a resumed query's first result, and keeps its **Est. cost** all the same. Tokens is the whole session's: `crowd` sums every turn into the snapshot's `usage_total`, so it doesn't change as you page back through a long session.
@@ -446,9 +446,9 @@ Claude can leave work running after its turn ends: a command run in the backgrou
 - **If it crashes mid-turn,** Crow closes what it left open, as for any session, and says "Stopped when the runner exited. Send a message to continue." It doesn't resume the conversation on its own.
 - **An archived session takes no messages.** Crow stops its runner at once, and a message is refused with "Session … is archived". Move it back to active (`crow set-status --session <id> active`) to talk to its agent again.
 
-## Parked sessions (trial)
+## Parked sessions
 
-Each SDK runner and its `claude` process hold about 350 MB for as long as the session is open. With the `threads.idlePark` trial on (`crow flag on threads.idlePark`, see [Trial flags](trial-flags.md)), `crowd` **parks** an open session's runner once it has been idle for 10 minutes: it stops the runner and keeps the conversation, and the next input that must reach the agent starts a new runner that resumes it. The trial is off by default, and while it is off nothing is parked.
+Each SDK runner and its `claude` process hold about 350 MB for as long as the session is open. So `crowd` **parks** an open session's runner once it has been idle for 10 minutes: it stops the runner and keeps the conversation, and the next input that must reach the agent starts a new runner that resumes it. Parking is not a state you see: the session reads as idle.
 
 - **Which sessions.** Every SDK session that isn't completed or archived, whatever its status (active, paused, in review), extra Managers included. The primary Manager is never parked, and terminal sessions aren't touched. A completed session keeps its own rule ([Completed and archived sessions](#completed-and-archived-sessions)), and an archived one's runner stops at once.
 - **When.** After 10 minutes with nothing going on, the same window as a completed session's stop; there is no separate setting. Crow doesn't park a runner while:
@@ -460,12 +460,11 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
   - one of Crow's prompts is on its way to it, or is held for anything but the runner (an open request, the usage limit);
   - its SDK view is open in a browser, for up to 4 hours: after 4 hours idle, an open view no longer keeps it.
 - **What wakes it.** Any input that must reach the agent: your message (the SDK view or `crow send`), Crow's prompts (failing CI, a change request, a failed self-review, quick actions, the merge notice, and prompts held before it parked), Crow's lines to a Manager (work-on-issue, auto-dispatch, Scratch) and MCP `send_prompt`. Crow starts a runner that resumes the conversation by its id, then delivers the input once, under the same command id. Reads never wake it: `crow get-session`, `crow list-sessions`, `crow wait`, the sidebar and opening the SDK view leave it parked.
-- **What it reads as.** `agent_state` reads `idle`, never `exited`, and `parked_at` on `crow get-session` and `list-sessions` (and MCP's `list_sessions` and `get_session`) says when Crow parked it; it is `null` whenever the session isn't parked. `crow wait --until idle` returns at once, and the sidebar row doesn't say "Agent exited".
+- **What it reads as.** `agent_state` reads `idle`, never `exited`, as for any idle session, and no field or label says it is parked. `crow wait --until idle` returns at once. Only `crowd`'s log says when it parks a runner.
 - **What a wake costs.** The new runner starts before the input goes, and `crowd`'s log says how long it took ("the parked SDK runner of session … started in 4.2s"). The first turn after a wake can read the conversation uncached (its usage's `cache_creation_input_tokens`): a 5-minute prompt cache has expired by then, and a 1-hour one may not carry over to the new process.
 - **Not a crash.** A park counts toward no crash window, sends no "Continue where you left off." prompt and posts no "Stopped when the runner exited" notice.
 - **Across restarts.** The park is kept on the session, so it survives a `crowd` restart: the next `crowd` doesn't start a parked Manager's runner, and the first input afterwards does. A runner that starts for any reason clears the park.
-- **Turning the trial off** parks nothing more. A session already parked stays parked until its next input starts it.
-- **A snoozed session.** With the `threads.snooze` trial on, a [snoozed](automation.md#snooze-trial) session's runner parks as soon as nothing in the list above holds it, with no 10-minute wait, whether or not `threads.idlePark` is on. Crow's prompts still start it, and it parks again once their turn ends. Those prompts don't end the snooze; your own message does.
+- **A snoozed session.** A [snoozed](automation.md#snooze) session's runner parks as soon as nothing in the list above holds it, with no 10-minute wait. Crow's prompts still start it, and it parks again once their turn ends. Those prompts don't end the snooze; your own message does.
 
 ## crowd restarts and runner crashes
 

@@ -22,10 +22,7 @@ struct SessionSnoozeControllerTests {
         let controller: SessionSnoozeController
         let sdk: Session
         let term: Session
-        let flag: FlagBox
     }
-
-    final class FlagBox { var on = true }
 
     static func fixture() -> Fixture {
         let appState = AppState()
@@ -35,10 +32,9 @@ struct SessionSnoozeControllerTests {
         let manager = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager)
         appState.sessions = [manager, sdk, term]
         let clock = Clock()
-        let flag = FlagBox()
         let controller = SessionSnoozeController(
-            appState: appState, store: nil, isEnabled: { flag.on }, now: { [clock] in clock.now })
-        return Fixture(appState: appState, clock: clock, controller: controller, sdk: sdk, term: term, flag: flag)
+            appState: appState, store: nil, now: { [clock] in clock.now })
+        return Fixture(appState: appState, clock: clock, controller: controller, sdk: sdk, term: term)
     }
 
     static func stamp(_ date: Date) -> String { SessionSnoozeController.iso(date) }
@@ -61,7 +57,7 @@ struct SessionSnoozeControllerTests {
 
     // MARK: - Snooze and unsnooze
 
-    @Test("Snoozing records until, when and the PR events, and the flag gates both verbs")
+    @Test("Snoozing records until, when and the PR events")
     func snoozeRecordsTheFields() throws {
         let f = Self.fixture()
         let until = f.clock.now.addingTimeInterval(3600)
@@ -70,15 +66,6 @@ struct SessionSnoozeControllerTests {
         #expect(s.snoozedAt == f.clock.now)
         #expect(s.snoozeWakeOn == [.review, .closed])
         #expect(session(f, f.sdk.id).isSnoozed)
-
-        f.flag.on = false
-        #expect(throws: SessionSnoozeController.SnoozeError.off) {
-            try f.controller.snooze(sessionID: f.term.id, until: until, wakeOn: [])
-        }
-        #expect(throws: SessionSnoozeController.SnoozeError.off) {
-            try f.controller.unsnooze(sessionID: f.sdk.id)
-        }
-        #expect(!session(f, f.term.id).isSnoozed)
     }
 
     @Test("The primary Manager, a pending approval and a past time are refused; a pending question is not")
@@ -270,7 +257,7 @@ struct SessionSnoozeControllerTests {
     /// controller's clock is real time, as the queue's is.
     func queueFixture() throws -> (queue: AgentComposerTests.Fixture, controller: SessionSnoozeController) {
         let f = try AgentComposerTests.fixture()
-        let controller = SessionSnoozeController(appState: f.appState, store: nil, isEnabled: { true })
+        let controller = SessionSnoozeController(appState: f.appState, store: nil)
         f.base.router.snooze = controller
         return (f, controller)
     }
@@ -377,7 +364,7 @@ struct SessionSnoozeControllerTests {
         pr.isOpen = false
         f.appState.prStatus[s.id] = pr
         let fresh = SessionSnoozeController(
-            appState: f.appState, store: nil, isEnabled: { true }, now: { [clock = f.clock] in clock.now })
+            appState: f.appState, store: nil, now: { [clock = f.clock] in clock.now })
         fresh.tick()
         #expect(session(f, s.id).isSnoozed, "a failing, closed PR found on the first look wakes nothing")
     }
@@ -398,20 +385,6 @@ struct SessionSnoozeControllerTests {
         #expect(throws: SessionSnoozeController.SnoozeError.self) {
             try f.controller.snooze(sessionID: f.sdk.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
         }
-    }
-
-    @Test("With the trial off, the check ends every snooze left over")
-    func flagOffEndsSnoozes() throws {
-        let f = Self.fixture()
-        try f.controller.snooze(sessionID: f.sdk.id, until: SessionSnooze.indefiniteUntil, wakeOn: [])
-        var changes = 0
-        f.controller.onChange = { changes += 1 }
-        f.flag.on = false
-        f.controller.tick()
-        let s = session(f, f.sdk.id)
-        #expect(!s.isSnoozed)
-        #expect(s.lastSnoozeWakeAt == nil, "not a wake")
-        #expect(changes == 1)
     }
 
     @Test("The session JSON carries the snooze fields")

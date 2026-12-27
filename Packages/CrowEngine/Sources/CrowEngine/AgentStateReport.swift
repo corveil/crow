@@ -76,7 +76,7 @@ public enum AgentStateReport {
     /// `get-session` alike. Terminal sessions never have them.
     public static let runtimeFieldNames = [
         "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
-        "working_since", "latest_run_completed_at", "unseen_completion", "parked_at",
+        "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 
     /// The SDK session's derived status as crowd last published it, or nil
@@ -106,13 +106,13 @@ public enum AgentStateReport {
 
     /// `agent_state` from the runtime, `agent_terminal_id` always null (the
     /// agent runs in a detached runner, not a pane), and the runtime fields.
-    /// `parked_at` is when crowd parked the session's idle runner
-    /// (crow#1818), null unless it is parked now.
+    /// A session whose idle runner crowd parked (crow#1818) reads as idle, and
+    /// nothing here says it is parked: a message reaches it as it does any
+    /// idle session (crow#1986).
     static func runtimeFields(for session: Session, appState: AppState, now: Date) -> [String: JSONValue] {
         let status = runtimeStatus(for: session, appState: appState, now: now)
         let hook = appState.existingHookState(for: session.id)
         let fmt = SharedISO8601.fractional
-        let parkedAt = session.isAgentParked ? session.agentParkedAt : nil
         return [
             "agent_state": .string(status.agentState.rawValue),
             "last_prompt_at": hook?.lastPromptAt.map { .string(fmt.string(from: $0)) } ?? .null,
@@ -126,7 +126,6 @@ public enum AgentStateReport {
             "working_since": status.workingSince.map { .string($0) } ?? .null,
             "latest_run_completed_at": status.latestRunCompletedAt.map { .string($0) } ?? .null,
             "unseen_completion": .bool(status.unseenCompletion(since: session.lastVisitedAt ?? session.createdAt)),
-            "parked_at": parkedAt.map { .string(fmt.string(from: $0)) } ?? .null,
         ]
     }
 

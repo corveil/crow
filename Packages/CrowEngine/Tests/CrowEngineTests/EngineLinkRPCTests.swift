@@ -10,7 +10,7 @@ import CrowIPC
 @Suite("add-link idempotency")
 @MainActor
 struct EngineLinkRPCTests {
-    private func harness(config: AppConfig? = nil) throws -> (CommandRouter, AppState, JSONStore, UUID) {
+    private func harness() throws -> (CommandRouter, AppState, JSONStore, UUID) {
         let tmp = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-add-link-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -27,7 +27,7 @@ struct EngineLinkRPCTests {
             telemetryPort: nil,
             devRoot: tmp.path,
             hostBridge: NoopHostBridge(),
-            loadConfig: { [path = tmp.path] in config.map { (path, $0) } },
+            loadConfig: { nil },
             applyConfig: { _ in nil }
         )
         return (makeEngineRouter(ctx), appState, store, session.id)
@@ -92,24 +92,13 @@ struct EngineLinkRPCTests {
         #expect(second.result?["link_id"]?.stringValue == firstID)
         #expect(appState.links(for: sessionID).count == 1)
         #expect(appState.links(for: sessionID)[0].url == "https://github.com/corveil/crow/pull/1")
-        // With the threads.children trial off (no config here), the skip is
-        // as it was: no reason, no hint, nothing recorded (crow#1833).
-        #expect(second.result?["reason"] == nil)
-        #expect(second.result?["hint"] == nil)
-        #expect(appState.sessions.first?.prLinkSkips == [])
     }
 
     // MARK: - Second PRs (crow#1833)
 
-    private static func childrenOn() -> AppConfig {
-        var config = AppConfig()
-        try! ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
-        return config
-    }
-
-    @Test("with threads.children on, a second PR's skip says why and what to do, and is recorded")
+    @Test("a second PR's skip says why and what to do, and is recorded")
     func secondPRSkipExplains() async throws {
-        let (router, appState, store, sessionID) = try harness(config: Self.childrenOn())
+        let (router, appState, store, sessionID) = try harness()
         // The harness's session is in memory only; store it too, as crowd's are.
         store.mutate { $0.sessions = appState.sessions }
         let own = "https://github.com/corveil/crow/pull/1"
@@ -137,9 +126,9 @@ struct EngineLinkRPCTests {
         #expect(appState.sessions.first?.prLinkSkips == [second])
     }
 
-    @Test("with threads.children on, re-running with the session's own PR is the plain skip")
+    @Test("re-running with the session's own PR is the plain skip")
     func ownPRRerunHasNoHint() async throws {
-        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let (router, appState, _, sessionID) = try harness()
         let own = "https://github.com/corveil/crow/pull/1"
         _ = await add(router, sessionID: sessionID, label: "PR #1", url: own, type: "pr")
         for url in [own, "https://github.com/Corveil/Crow/pull/1/files"] {
@@ -151,9 +140,9 @@ struct EngineLinkRPCTests {
         #expect(appState.sessions.first?.prLinkSkips == [])
     }
 
-    @Test("with threads.children on, a first PR still links, and other link types are untouched")
+    @Test("a first PR still links, and other link types are untouched")
     func firstPRAndCustomLinksUnchanged() async throws {
-        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let (router, appState, _, sessionID) = try harness()
         let first = await add(
             router, sessionID: sessionID, label: "PR #1", url: "https://github.com/corveil/crow/pull/1", type: "pr")
         #expect(first.result?["skipped"] == .bool(false))
@@ -168,9 +157,9 @@ struct EngineLinkRPCTests {
 
     /// `spawn-child` takes only GitHub PRs, so a GitLab merge request is
     /// never sent there: its hint keeps `custom` as the way to record it.
-    @Test("with threads.children on, a second GitLab MR skips with a custom-link hint and isn't recorded")
+    @Test("a second GitLab MR skips with a custom-link hint and isn't recorded")
     func secondGitLabMRIsNotSentToSpawnChild() async throws {
-        let (router, appState, _, sessionID) = try harness(config: Self.childrenOn())
+        let (router, appState, _, sessionID) = try harness()
         let own = "https://gitlab.com/acme/app/-/merge_requests/1"
         let second = "https://gitlab.com/acme/infra/-/merge_requests/2"
         _ = await add(router, sessionID: sessionID, label: "MR !1", url: own, type: "pr")

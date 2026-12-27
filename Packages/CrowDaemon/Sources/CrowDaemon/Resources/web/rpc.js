@@ -483,6 +483,9 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // sessions may run on the Agent SDK. Separate from the Chat view above. null
   // until the config loads, like chatViewEnabled.
   sdkRuntimeEnabled: null,
+  // Whether new work sessions run on it (`--work-runtime sdk`), which the
+  // new-session draft needs (crow#1834). null until the config loads.
+  sdkWorkRuntime: null,
   // Suggested next message in an SDK session's composer (#1734, `crow agents
   // set --sdk-prompt-suggestions`): on unless the config turns it off. null
   // until the config loads.
@@ -503,6 +506,14 @@ async function loadUIConfig() {
     uiConfig.brandmarkColor = (cfg.sidebar && cfg.sidebar.brandmarkColor === 'pink') ? 'pink' : 'gold';
     uiConfig.chatViewEnabled = !!(cfg.chatView && cfg.chatView.enabled);
     uiConfig.sdkRuntimeEnabled = !!(cfg.sdkRuntime && cfg.sdkRuntime.enabled === true);
+    const workRuntime = uiConfig.sdkRuntimeEnabled && !!cfg.sdkRuntime.byKind && cfg.sdkRuntime.byKind.work === 'sdk';
+    if (uiConfig.sdkWorkRuntime !== workRuntime) {
+      uiConfig.sdkWorkRuntime = workRuntime;
+      // An open new-session draft and the Inbox's second-PR cards say when
+      // it is off.
+      if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
+      if (typeof inboxChanged === 'function') inboxChanged();
+    }
     uiConfig.sdkPromptSuggestions = !(cfg.sdkRuntime && cfg.sdkRuntime.promptSuggestions === false);
     // Off hides a suggestion already shown at once; the runner stops asking
     // for new ones when it next starts (#1734).

@@ -331,8 +331,8 @@ public struct StartWorkPrompt: Sendable {
                 + "`crow spawn-child --repo <repo> --task \"<what it should do>\"` before you start it. Never link a "
                 + "second PR as `custom`: nothing watches a `custom` link. If its branch is checked out in your "
                 + "primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take "
-                + "the worktree you work in. If `spawn-child` can't take it at all (the `threads.children` trial is "
-                + "off, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` "
+                + "the worktree you work in. If `spawn-child` can't take it at all (the SDK runtime is off "
+                + "for work sessions, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` "
                 + "and say so in your final summary.",
         ]
     }

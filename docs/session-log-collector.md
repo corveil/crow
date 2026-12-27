@@ -144,8 +144,7 @@ SessionService.deleteSession (CLI, web UI, cleanup reaper)
   `.pr` link; review sessions produce nothing and are excluded), repo, org goal.
   The server derives the *authoring principal* from the API key, never from these
   hints.
-- **Lineage hints** (crow#1820), only while the `threads.lineage` [trial
-  flag](trial-flags.md) is on, for work sessions and Manager conversations alike:
+- **Lineage hints** (crow#1820), for work sessions and Manager conversations alike:
   - `crow_session_id`: the Crow session that owns the transcript. For a work
     session it equals the `{sessionUID}`. A Manager uploads each conversation
     under the conversation's own id, so this is what ties a Manager's

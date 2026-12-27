@@ -95,11 +95,11 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
             telemetryPort: ctx.telemetryPort, devRoot: ctx.devRoot,
             inputRouter: inputRouter)
     ) { existing, _ in existing }
-    handlers.merge(makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store, loadConfig: ctx.loadConfig)
+    handlers.merge(makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store)
     ) { existing, _ in existing }
     // Second-PR offers (crow#1833).
     handlers.merge(
-        makeEnginePROfferHandlers(appState: ctx.appState, store: ctx.store, loadConfig: ctx.loadConfig)
+        makeEnginePROfferHandlers(appState: ctx.appState, store: ctx.store)
     ) { existing, _ in existing }
     handlers.merge(
         makeEngineHookHandlers(
@@ -118,13 +118,8 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
         ctx.sessionService.agentQueue = queue
         return queue
     }()
-    // `interrupt --with-children` is behind the threads.children trial (crow#1831).
-    let childrenEnabled: @Sendable () async -> Bool = { [loadConfig = ctx.loadConfig] in
-        guard let (_, config) = await loadConfig() else { return false }
-        return ExperimentFlags.isOn(.threadsChildren, in: config)
-    }
     handlers.merge(
-        makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue, childrenEnabled: childrenEnabled)
+        makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue)
     ) { existing, _ in existing }
     handlers.merge(
         makeEngineAgentComposerHandlers(

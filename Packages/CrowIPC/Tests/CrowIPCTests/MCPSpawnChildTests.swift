@@ -92,7 +92,7 @@ struct MCPSpawnChildTests {
         let tool = MCPToolCatalog.spawnChild
         #expect(tool.scope == .sessionsSpawn)
         #expect(tool.backingMethods == ["spawn-child"])
-        #expect(tool.description.contains("threads.children"))
+        #expect(!tool.description.contains("trial"))
         #expect(tool.description.contains("shared with every sessions:spawn tool"))
         let properties = tool.inputSchema.objectValue?["properties"]?.objectValue
         #expect(Set(properties.map { Array($0.keys) } ?? []) == [

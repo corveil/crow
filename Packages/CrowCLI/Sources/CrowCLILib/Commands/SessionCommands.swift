@@ -18,11 +18,10 @@ public struct NewSession: ParsableCommand {
         abstract: "Create a new session",
         discussion: """
             Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and \
-            while the threads.lineage trial flag is on the new session records that \
-            session as its parent_session_id (crow get-session). setup.sh runs it \
-            with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow \
-            start-work passes it on), so a work session a Manager sets up records \
-            that Manager. A missing, stale or unknown \
+            the new session records that session as its parent_session_id (crow \
+            get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that \
+            ran /crow-workspace (crow start-work passes it on), so a work session a \
+            Manager sets up records that Manager. A missing, stale or unknown \
             $CROW_SESSION_ID records none and is never an error.
 
             Exits 75 when crowd didn't answer (no connection, a timeout, or a \
@@ -83,7 +82,7 @@ public struct NewSession: ParsableCommand {
 
     /// The `new-session` payload. Run inside a Crow session, it names that
     /// session as `from_session`, which crowd records as the new session's
-    /// parent while the `threads.lineage` trial is on (crow#1820).
+    /// parent (crow#1820).
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["name": .string(name)]
         if let kind { params["kind"] = .string(kind) }
@@ -232,20 +231,16 @@ public struct GetSession: ParsableCommand {
             Prints the session as JSON: its status, agent, ticket and timestamps, and \
             whether its agent takes input (agent_state, last_prompt_at, \
             agent_terminal_id). A session on the SDK runtime also carries its runtime \
-            fields (pending_request, doing_now, background_tasks, ...) and parked_at: \
-            when Crow parked the session's idle runner to free its memory (the \
-            threads.idlePark trial), or null when it isn't parked. A parked session \
-            reads agent_state idle, and the next input that must reach its agent \
-            starts a runner that resumes the conversation. docs/cli-reference.md \
-            describes every field.
+            fields (pending_request, doing_now, background_tasks, ...). \
+            docs/cli-reference.md describes every field.
 
-            parent_session_id is the session that spawned this one, or null. While the \
-            threads.lineage trial flag is on, crowd records it once at creation: the \
-            session whose $CROW_SESSION_ID new-session, create-manager, start-review, \
-            start-work or todo explore|ticket sent as from_session, or the session \
-            crow mcp serve runs in for an MCP spawn, when that session exists. The web \
-            UI, token and OAuth MCP callers, and crowd's own automations record none. \
-            It never changes afterwards, and stays when the parent is deleted.
+            parent_session_id is the session that spawned this one, or null. crowd \
+            records it once at creation: the session whose $CROW_SESSION_ID \
+            new-session, create-manager, start-review, start-work or todo \
+            explore|ticket sent as from_session, or the session crow mcp serve runs in \
+            for an MCP spawn, when that session exists. The web UI, token and OAuth \
+            MCP callers, and crowd's own automations record none. It never changes \
+            afterwards, and stays when the parent is deleted.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
 
@@ -313,11 +308,10 @@ public struct SetStatus: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "set-status", abstract: "Set session status",
         discussion: """
-            With the threads.children trial on, archiving a session that has live \
-            children (sessions crow spawn-child started from it, not completed or \
-            archived) leaves them running and says so in a warning. \
-            --with-children archives them too; it goes with archived only. \
-            Archiving a child never touches its parent.
+            Archiving a session that has live children (sessions crow spawn-child \
+            started from it, not completed or archived) leaves them running and says \
+            so in a warning. --with-children archives them too; it goes with archived \
+            only. Archiving a child never touches its parent.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Argument(help: "Status: active, paused, inReview, completed, archived") var status: String

@@ -9,10 +9,10 @@ import Testing
 
 @Test func flagGroupRoutesToSubcommands() throws {
     #expect(try TrialFlag.parseAsRoot(["list"]) is FlagList)
-    #expect(try TrialFlag.parseAsRoot(["on", "threads.idlePark"]) is FlagOn)
-    #expect(try TrialFlag.parseAsRoot(["off", "threads.idlePark"]) is FlagOff)
-    #expect(try TrialFlag.parseAsRoot(["clear", "threads.idlePark", "--session", UUID().uuidString]) is FlagClear)
-    #expect(try TrialFlag.parseAsRoot(["verdict", "threads.idlePark", "kill"]) is FlagVerdict)
+    #expect(try TrialFlag.parseAsRoot(["on", "machines.picker"]) is FlagOn)
+    #expect(try TrialFlag.parseAsRoot(["off", "machines.picker"]) is FlagOff)
+    #expect(try TrialFlag.parseAsRoot(["clear", "machines.picker", "--session", UUID().uuidString]) is FlagClear)
+    #expect(try TrialFlag.parseAsRoot(["verdict", "machines.picker", "kill"]) is FlagVerdict)
 }
 
 @Test func flagOnSendsTheKeyTheDaysAndTheSession() throws {

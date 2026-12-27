@@ -229,7 +229,7 @@ struct IssueTrackerReconcileSecondPRTests {
     }
 }
 
-/// The pass on a poll: the trial flag, `appState.prOffers`, and auto-adopt.
+/// The pass on a poll, which fills `appState.prOffers`.
 @Suite("IssueTracker second-PR pass (crow#1833)")
 @MainActor
 struct IssueTrackerSecondPRPassTests {
@@ -256,13 +256,6 @@ struct IssueTrackerSecondPRPassTests {
             isCrossRepository: fork)
     }
 
-    private static func config(on: Bool, autoAdopt: Bool = false) -> AppConfig {
-        var config = AppConfig()
-        if on { try! ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config) }
-        config.threads.children.autoAdopt = autoAdopt
-        return config
-    }
-
     /// A parent whose own PR is on its primary worktree's branch, with a
     /// second worktree (another repo) on the infra PR's branch. Worktree
     /// paths aren't git repos, so the slug comes from `repoName`.
@@ -285,96 +278,34 @@ struct IssueTrackerSecondPRPassTests {
         record(IssueTrackerReconcileSecondPRTests.infra, branch: "feature/infra"),
     ]
 
-    @Test func withTheTrialOffNothingIsOffered() {
-        let (tracker, state, _) = Self.harness()
-        var adopted: [[SessionPROffer]] = []
-        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: false, autoAdopt: true))
-        #expect(state.prOffers.isEmpty)
-        #expect(adopted.isEmpty)
-    }
-
-    @Test func withTheTrialOnTheSecondPRIsOfferedOnThePoll() {
+    @Test func theSecondPRIsOfferedOnThePoll() {
         let (tracker, state, s) = Self.harness()
-        var adopted: [[SessionPROffer]] = []
-        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: AppConfig())
         #expect(state.prOffers[s.id]?.map(\.url) == [IssueTrackerReconcileSecondPRTests.infra])
         #expect(state.prOffers[s.id]?.first?.reasons == [.worktree])
-        #expect(adopted.isEmpty, "offered, not adopted, while autoAdopt is off")
-        // Its links are untouched: the offer is not a link.
+        // Offered, and no more: its links are untouched and no session starts.
         #expect(state.links(for: s.id).map(\.url) == [IssueTrackerReconcileSecondPRTests.own])
-    }
-
-    @Test func turningTheTrialOffDropsTheOffers() {
-        let (tracker, state, _) = Self.harness()
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
-        #expect(!state.prOffers.isEmpty)
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: false))
-        #expect(state.prOffers.isEmpty)
-    }
-
-    /// A poll reads its config, then fetches; `crow flag off
-    /// threads.children` lands during the fetch and drops the offers. The
-    /// apply takes the flags as they are then, so it doesn't bring them back.
-    @Test func aTrialTurnedOffDuringTheFetchStaysOff() {
-        let (tracker, state, _) = Self.harness()
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
-        let polled = Self.config(on: true)
-        let now = Self.config(on: false)
-        SecondPROffers.dropUnlessTrialOn(now, appState: state)
-        #expect(state.prOffers.isEmpty)
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: IssueTracker.withCurrentFlags(polled, current: now))
-        #expect(state.prOffers.isEmpty)
-        // An unreadable config keeps the poll's own copy.
-        #expect(IssueTracker.withCurrentFlags(polled, current: nil) == polled)
+        #expect(state.sessions.map(\.id) == [s.id])
     }
 
     @Test func onceAChildHoldsThePRTheOfferGoes() {
         let (tracker, state, _) = Self.harness()
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: AppConfig())
         let child = Session(name: "infra-child", kind: .work)
         state.sessions.append(child)
         state.links[child.id] = [SessionLink(
             sessionID: child.id, label: "PR #42", url: IssueTrackerReconcileSecondPRTests.infra, linkType: .pr)]
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: AppConfig())
         #expect(state.prOffers.isEmpty)
-    }
-
-    @Test func autoAdoptHandsEachOfferOverOnce() {
-        let (tracker, state, s) = Self.harness()
-        var adopted: [[SessionPROffer]] = []
-        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        #expect(adopted.map { $0.map(\.url) } == [[IssueTrackerReconcileSecondPRTests.infra]])
-        #expect(adopted.first?.first?.sessionID == s.id)
-        // Still offered (the spawn hasn't landed): not handed over again.
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        #expect(adopted.count == 1)
-        #expect(state.prOffers[s.id]?.count == 1)
     }
 
     @Test func withdrawDropsAnOfferAtOnce() {
         let (tracker, state, s) = Self.harness()
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
+        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: AppConfig())
         let key = SecondPROffers.key("https://github.com/ACME/infra/pull/42/files")!
         #expect(SecondPROffers.withdraw(key: key, sessionID: UUID(), appState: state) == 0)
         #expect(SecondPROffers.withdraw(key: key, sessionID: s.id, appState: state) == 1)
         #expect(state.prOffers.isEmpty)
-    }
-
-    @Test func anOfferIsStillOfferedUntilDismissedOrWithdrawn() throws {
-        let (tracker, state, s) = Self.harness()
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
-        let offer = try #require(state.prOffers[s.id]?.first)
-        #expect(SecondPROffers.isStillOffered(offer, appState: state))
-        // A dismissal the offer list hasn't caught up with yet still counts.
-        let key = try #require(SecondPROffers.key(offer.url))
-        state.sessions[0].prOfferDismissals = [key]
-        #expect(!SecondPROffers.isStillOffered(offer, appState: state))
-        state.sessions[0].prOfferDismissals = []
-        SecondPROffers.withdraw(key: key, appState: state)
-        #expect(!SecondPROffers.isStillOffered(offer, appState: state))
     }
 
     @Test func theTakeoverNoticeIsOneLineNamingTheWorktreeAndTheChild() {
@@ -388,85 +319,5 @@ struct IssueTrackerSecondPRPassTests {
         #expect(notice.contains("`feature/infra`"))
         #expect(notice.contains("Stop working there"))
         #expect(notice.contains(IssueTrackerReconcileSecondPRTests.infra))
-    }
-
-    /// A session's first PR is never handed to auto-adopt: until the session
-    /// holds a PR of its own, the one it opened may be that PR, waiting on
-    /// its `add-link --type pr`. Once it holds one, the next poll hands over.
-    @Test func autoAdoptSkipsASessionWithNoPRUntilItHasOne() throws {
-        let (tracker, state, s) = Self.harness()
-        let ownLink = try #require(state.links[s.id]?.first)
-        state.links[s.id] = []
-        var adopted: [[SessionPROffer]] = []
-        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
-        // Its first PR comes from the infra worktree, before its own app PR
-        // exists: offered, never handed over.
-        let infraOnly = [Self.record(IssueTrackerReconcileSecondPRTests.infra, branch: "feature/infra")]
-        tracker.applyFetchedBoard(Self.fetch(infraOnly), config: Self.config(on: true, autoAdopt: true))
-        #expect(state.prOffers[s.id]?.map(\.url) == [IssueTrackerReconcileSecondPRTests.infra])
-        #expect(adopted.isEmpty)
-        // It links its own PR: the infra PR is a second PR now.
-        state.links[s.id] = [ownLink]
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        #expect(adopted.map { $0.map(\.url) } == [[IssueTrackerReconcileSecondPRTests.infra]])
-    }
-
-    @Test func retryAutoAdoptHandsAnOfferOverAgain() throws {
-        let (tracker, state, s) = Self.harness()
-        var adopted: [[SessionPROffer]] = []
-        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        let offer = try #require(adopted.first?.first)
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        #expect(adopted.count == 1)
-        tracker.retryAutoAdopt(offer)
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        #expect(adopted.count == 2)
-        #expect(state.prOffers[s.id]?.count == 1)
-    }
-
-    /// autoAdopt is switched off after a poll handed an offer over but before
-    /// its turn: the adopter skips it and hands it back. Polls while the
-    /// setting is off hand nothing over; switched on again, the offer goes.
-    @Test func anOfferSkippedWhileAutoAdoptWasOffIsHandedOverOnceItIsOn() throws {
-        let (tracker, _, _) = Self.harness()
-        var adopted: [[SessionPROffer]] = []
-        tracker.onAutoAdoptSecondPRs = { adopted.append($0) }
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        let offer = try #require(adopted.first?.first)
-        tracker.retryAutoAdopt(offer)
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: false))
-        #expect(adopted.count == 1)
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true, autoAdopt: true))
-        #expect(adopted.map { $0.map(\.url) } == [
-            [IssueTrackerReconcileSecondPRTests.infra], [IssueTrackerReconcileSecondPRTests.infra],
-        ])
-    }
-
-    /// `spawn-child` refuses a branch in the parent's primary worktree, so
-    /// auto-adopt asks git where it is: the branch and the repo must match,
-    /// since a session's worktrees in other repos often share a branch name.
-    @Test(arguments: [
-        ("feature/infra", "git@github.com:acme/infra.git", true),
-        ("feature/infra", "https://github.com/ACME/Infra.git", true),
-        ("feature/infra", "git@github.com:acme/app.git", false),
-        ("feature/app", "git@github.com:acme/infra.git", false),
-    ])
-    func aBranchCheckedOutInThePrimaryWorktreeIsSeenOnlyInItsOwnRepo(
-        head: String, origin: String, expected: Bool
-    ) async throws {
-        let (tracker, state, s) = Self.harness()
-        tracker.applyFetchedBoard(Self.fetch(Self.prs), config: Self.config(on: true))
-        let offer = try #require(state.prOffers[s.id]?.first)
-        let primaryRow = state.worktrees[s.id]?.first { $0.isPrimary }
-        let primary = try #require(primaryRow)
-        let seen = await SecondPROffers.isCheckedOutInPrimary(offer, primary: primary) { args, _ in
-            args.first == "rev-parse" ? .success(head + "\n") : .success(origin + "\n")
-        }
-        #expect(seen == expected)
-        let unreadable = await SecondPROffers.isCheckedOutInPrimary(offer, primary: primary) { _, _ in
-            .failure(StartWorkIOError("not a git repo"))
-        }
-        #expect(!unreadable)
     }
 }

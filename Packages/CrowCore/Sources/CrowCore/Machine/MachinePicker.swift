@@ -271,12 +271,11 @@ public struct MachinePickRequest: Sendable, Equatable {
     /// The first message's size in UTF-8 bytes, when known. Corveil's
     /// dispatch takes up to ``MachinePicker/dispatchPromptMaxBytes``.
     public var promptBytes: Int?
-    /// A ticketless work session (`spawn-child --host`, the new-session
-    /// draft's Host, crow#1941). Another machine starts one only with the
-    /// `threads.children` trial and the SDK runtime for work sessions on, the
-    /// repo tracked by the workspace, and a clone of it in the workspace's
-    /// folder, none of which it advertises. So
-    /// Automatic passes over every machine reached through dispatch
+    /// A ticketless work session (`spawn-child --host`, the new-session draft's
+    /// Host, crow#1941). Another machine starts one only with the SDK runtime
+    /// for work sessions on, the repo tracked by the workspace, and a clone of
+    /// it in the workspace's folder, none of which it advertises. So Automatic
+    /// passes over every machine reached through dispatch
     /// (``MachineSkip/ticketlessUnconfirmed``); by hand you may still pick one.
     public var ticketless: Bool
 

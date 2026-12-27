@@ -116,14 +116,14 @@ struct RepoOriginCacheTests {
 
     /// One board poll's PR-link work, as `IssueTracker.refresh()` runs it.
     @MainActor
-    private static func poll(_ tracker: IssueTracker, prs: [PRRecord] = [], config: AppConfig = AppConfig()) async {
+    private static func poll(_ tracker: IssueTracker, prs: [PRRecord] = []) async {
         let fetch = BoardPoller.BoardPollFetch(
             issues: [], doneCount: 0,
             ghResult: BoardPoller.ConsolidatedGitHubResponse(
                 openIssues: [], closedIssues: [], closedTotalCount: 0,
                 viewerPRs: prs, reviewRequests: [], reviewedPRs: [], viewerLogin: "me", rateLimit: nil),
             githubEvents: [], staleFetch: .init(prs: [], complete: true))
-        await tracker.applyPolledBoard(fetch, polled: config) { nil }
+        await tracker.applyPolledBoard(fetch, config: AppConfig())
         await tracker.reconciler.reconcileMissingPRLinks()
     }
 
@@ -178,20 +178,12 @@ struct RepoOriginCacheTests {
         return (tracker, id, [pr("acme/infra", branch: "feature/infra")])
     }
 
-    private static func trialOn() throws -> AppConfig {
-        var config = AppConfig()
-        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
-        return config
-    }
-
     @Test @MainActor func aCloneOnlyTheSecondPRPassAsksForIsReadOnceToo() async throws {
         let dir = try Self.tempDir()
         let (tracker, id, prs) = try Self.secondPRTracker(in: dir)
         let git = FakeGit()
         tracker.reconciler.originCache = Self.cache(git)
-        await Self.poll(tracker, prs: prs)
-        #expect(git.runs(in: dir + "/infra") == 0, "trial off, and the session has its PR: nothing asks")
-        for _ in 0..<4 { await Self.poll(tracker, prs: prs, config: try Self.trialOn()) }
+        for _ in 0..<4 { await Self.poll(tracker, prs: prs) }
         #expect(git.runs(in: dir + "/infra") == 1)
         #expect(git.runs(in: dir + "/other") == 1)
         #expect(tracker.appState.prOffers[id]?.map(\.repo) == ["acme/infra"])
@@ -201,10 +193,9 @@ struct RepoOriginCacheTests {
     @Test @MainActor func aSlowGitDoesNotWithdrawAnOpenOffer() async throws {
         let dir = try Self.tempDir()
         let (tracker, id, prs) = try Self.secondPRTracker(in: dir)
-        let config = try Self.trialOn()
         let git = FakeGit()
         tracker.reconciler.originCache = Self.cache(git)
-        await Self.poll(tracker, prs: prs, config: config)
+        await Self.poll(tracker, prs: prs)
         let offered = try #require(tracker.appState.prOffers[id])
 
         // A cache with no answer yet, behind a git that doesn't return.
@@ -213,9 +204,9 @@ struct RepoOriginCacheTests {
             await gate.pass()
             return git.run($0)
         }
-        await Self.poll(tracker, prs: prs, config: config)
+        await Self.poll(tracker, prs: prs)
         #expect(tracker.appState.prOffers[id] == offered)
-        await Self.poll(tracker, prs: [], config: config)
+        await Self.poll(tracker, prs: [])
         #expect(tracker.appState.prOffers.isEmpty, "a PR that is no longer open still ends its offer")
         await gate.open()
     }

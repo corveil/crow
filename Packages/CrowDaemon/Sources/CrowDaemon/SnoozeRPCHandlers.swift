@@ -3,7 +3,7 @@ import CrowEngine
 import CrowIPC
 import Foundation
 
-// crow#1828: snoozing a session, behind the `threads.snooze` trial flag.
+// crow#1828: snoozing a session.
 //
 // - `snooze-session`   write: hide the session until a time (`until`, an ISO
 //                      8601 time; `for_seconds`; or `indefinitely`), waking it

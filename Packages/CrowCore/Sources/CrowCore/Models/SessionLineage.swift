@@ -1,7 +1,7 @@
 import Foundation
 
-/// Which session spawned which (crow#1820), behind the `threads.lineage` trial
-/// flag.
+/// Which session spawned which (crow#1820). Every new session records its
+/// parent (crow#1986).
 ///
 /// The parent is the session whose agent made the spawn call. The `crow` verbs
 /// that spawn (`new-session`, `create-manager`, `start-review`, `start-work`,
@@ -19,26 +19,20 @@ public enum SessionLineage {
     }
 
     /// The parent to record for a session `caller` is creating: `caller`, when
-    /// the flag is on and it names a session in `sessions`; nil otherwise. A
-    /// caller that names no session (a variable left over from a session since
-    /// deleted, a crowd started from another machine's shell) records none.
-    public static func parent(of caller: UUID?, sessions: [Session], config: AppConfig) -> UUID? {
-        guard let caller, isOn(config), sessions.contains(where: { $0.id == caller }) else { return nil }
+    /// it names a session in `sessions`; nil otherwise. A caller that names no
+    /// session (a variable left over from a session since deleted, a crowd
+    /// started from another machine's shell) records none.
+    public static func parent(of caller: UUID?, sessions: [Session]) -> UUID? {
+        guard let caller, sessions.contains(where: { $0.id == caller }) else { return nil }
         return caller
     }
 
     /// Whether `caller` is a work, review or job session: an agent acting on
     /// its own task, not the operator (crow#1916). A Manager session acts for
     /// the operator. No caller, or one that names no session in `sessions`,
-    /// reads as the operator's own terminal. Doesn't depend on the trial flag.
+    /// reads as the operator's own terminal.
     public static func isAgentSession(_ caller: UUID?, sessions: [Session]) -> Bool {
         guard let caller, let session = sessions.first(where: { $0.id == caller }) else { return false }
         return !session.isManager
-    }
-
-    /// Whether the trial is on: whether crowd records parents and log sync
-    /// sends the lineage hints.
-    public static func isOn(_ config: AppConfig) -> Bool {
-        ExperimentFlags.isOn(.threadsLineage, in: config)
     }
 }

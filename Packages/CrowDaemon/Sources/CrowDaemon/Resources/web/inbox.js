@@ -37,14 +37,13 @@
 // (`machine-dispatch-decline`) fails it. These cards don't need the SDK
 // runtime, so the Inbox is offered whenever one waits.
 //
-// Second PRs (crow#1833): while the `threads.children` flag is on, crowd
-// offers each open PR a live work session opened that no session watches,
-// on that session's `list-sessions` row (`pr_offers`). Each one shows as an
-// offer card: "PR #N in owner/repo isn't watched. Give it its own session?"
-// Spawn a child (`spawn-child` with the session as parent and the PR's URL)
-// hands the PR to a child session; Not separate work (`pr-offer-dismiss`)
-// records that the PR is never offered to that session again. Like Dispatch
-// cards, these need no SDK session.
+// Second PRs (crow#1833): crowd offers each open PR a live work session opened
+// that no session watches, on that session's `list-sessions` row (`pr_offers`).
+// Each one shows as an offer card: "PR #N in owner/repo isn't watched. Give it
+// its own session?" Spawn a child (`spawn-child` with the session as parent and
+// the PR's URL) hands the PR to a child session; Not separate work
+// (`pr-offer-dismiss`) records that the PR is never offered to that session
+// again. Like Dispatch cards, these need no SDK session.
 //
 // Failing jobs (crow#1980): `list-sessions` lists every scheduled job that
 // failed at least twice in a row and is still on (`failing_jobs`). Each one
@@ -540,7 +539,7 @@ function inboxCardSig(entry) {
   if (entry.offer) {
     const key = inboxEntryKey(entry);
     return JSON.stringify(['offer', entry.session.id, entry.session.name, entry.offer,
-      inboxOfferBusy.get(key) || null, inboxOfferErrors.get(key) || '']);
+      inboxOfferBusy.get(key) || null, inboxOfferErrors.get(key) || '', inboxSpawnOff()]);
   }
   if (entry.dispatch) {
     const id = entry.dispatch.run_id;
@@ -1074,6 +1073,12 @@ const OFFER_REASON_TEXT = {
   add_link_skip: 'add-link --type pr skipped it',
 };
 
+// Whether crowd would refuse every Spawn a child: a child runs on the SDK
+// runtime, which is known to be off for work sessions here.
+function inboxSpawnOff() {
+  return typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkWorkRuntime === false;
+}
+
 // An open PR the session opened that no session watches. Everything it
 // shows is drawn as text.
 function inboxOfferCard(s, offer) {
@@ -1106,6 +1111,10 @@ function inboxOfferCard(s, offer) {
       (offer.branch ? 'Branch ' + offer.branch : 'This session') + (why.length ? ': ' + why.join(', ') + '.' : '.')
       + ' Crow watches one PR per session.'));
   }
+  if (inboxSpawnOff()) {
+    body.appendChild(el('div', 'inbox-note inbox-offer-sdk-off',
+      'A child runs on the SDK runtime, which is off for work sessions. Turn it on in Settings \u2192 Experimental first.'));
+  }
   card.appendChild(body);
 
   const busy = inboxOfferBusy.get(key);
@@ -1118,6 +1127,12 @@ function inboxOfferCard(s, offer) {
 
   const actions = el('div', 'agent-request-actions');
   actions.appendChild(inboxOpenButton(s.id));
+  if (inboxSpawnOff()) {
+    const settings = el('button', 'agent-request-btn secondary inbox-offer-settings', 'Open Settings');
+    settings.type = 'button';
+    settings.onclick = (e) => { e.preventDefault(); if (window.openSettings) window.openSettings('experimental'); };
+    actions.appendChild(settings);
+  }
   const dismiss = el('button', 'agent-request-btn secondary inbox-offer-dismiss', 'Not separate work');
   dismiss.type = 'button';
   dismiss.disabled = !!busy;

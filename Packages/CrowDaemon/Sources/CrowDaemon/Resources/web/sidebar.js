@@ -75,18 +75,6 @@ function restoreSidebarCache() {
     if (!raw) return;
     const data = JSON.parse(raw);
     if (Array.isArray(data.sessions)) sessions = data.sessions;
-    // The Working shelf's flag (crow#1819), so a reload doesn't draw the
-    // old order until the first poll.
-    if (data.inbox === true) threadsInboxOn = true;
-    // And the Snoozed section's (crow#1828), so a snoozed row doesn't flash
-    // back into its old section.
-    if (data.snooze === true) threadsSnoozeOn = true;
-    // And the new-session draft's (crow#1834), so "+" opens the draft, not a
-    // Manager, before the first poll answers.
-    if (typeof data.quickSpawn === 'boolean') {
-      threadsQuickSpawnOn = data.quickSpawn;
-      quickSpawnFlagKnown = true;
-    }
     if (data.tickets) boardData.tickets = data.tickets;
     if (data.reviews) boardData.reviews = data.reviews;
     // `loading` is runtime-only and never survives a reload meaningfully: a
@@ -101,13 +89,6 @@ function persistSidebarCache() {
   try {
     localStorage.setItem(SIDEBAR_CACHE_KEY, JSON.stringify({
       sessions,
-      inbox: threadsInboxOn,
-      snooze: threadsSnoozeOn,
-      // Only once crowd (or an earlier cache) has said: a board refresh can
-      // save the cache before the first list-sessions answer, and the
-      // default `false` saved then would read as a known "off" on the next
-      // load, so "+" would make a Manager without asking.
-      quickSpawn: quickSpawnFlagKnown ? threadsQuickSpawnOn : undefined,
       // Strip the runtime-only in-flight flag — a cache written mid-fetch must
       // not resurrect a spinner on the next boot (CROW-771).
       tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),
@@ -253,10 +234,8 @@ function collapsePRDuplicates(rows) {
 // has ended (crow#1819). Reads the hold, never moves it: trackWorkingShelf
 // does that once per render, so the switcher can call this too.
 function groupSessions(list, now) {
-  const inbox = threadsInboxOn;
   const at = now != null ? now : Date.now();
-  // Snoozed sits right above Completed (crow#1828).
-  const titles = withSnoozedTitle(inbox ? INBOX_GROUP_TITLES : GROUPS.map((g) => g.title));
+  const titles = SECTION_TITLES;
   const unique = [...new Map(list.map((s) => [s.id, s])).values()];
   // Same-PR duplicates fold before families are worked out (crow#1984), so a
   // row that takes a clone's place never lands inside another family.
@@ -278,14 +257,14 @@ function groupSessions(list, now) {
     if (gi < 0) continue;
     let title = GROUPS[gi].title;
     const family = [s].concat(nested.get(s.id) || []);
-    if (inbox && SHELF_FROM.has(title) && familyOnWorkingShelf(family, at)) title = WORKING_TITLE;
+    if (SHELF_FROM.has(title) && familyOnWorkingShelf(family, at)) title = WORKING_TITLE;
     buckets[titles.indexOf(title)].assigned.push(family);
   }
   const out = [];
   for (const b of buckets) {
     if (!b.assigned.length) continue;
     const families = b.title === SNOOZED_TITLE ? bySoonestWake(b.assigned.flat()).map((s) => [s])
-      : (inbox && INBOX_SORTED.has(b.title) ? familiesByInboxNewest(b.assigned) : b.assigned);
+      : (INBOX_SORTED.has(b.title) ? familiesByInboxNewest(b.assigned) : b.assigned);
     const rows = families.flat();
     // `allIds` = rendered survivors + folded-away ids, so a section's "select
     // all" (and thus bulk-delete) still reaches the hidden collapsed rows.
@@ -297,28 +276,25 @@ function groupSessions(list, now) {
 }
 
 // ---------------------------------------------------------------------------
-// Working shelf and inbox order (crow#1819, trial flag `threads.inbox`)
+// Working shelf and inbox order (crow#1819)
 // ---------------------------------------------------------------------------
-// With the flag on, a work or review row whose agent (or its background
-// subagents) is working, and that waits on nothing, leaves Active, In Review or Reviews for a collapsible
-// Working section below Active. So does an SDK parent waiting on its children
-// (crow#1830, `threads.children`). When it finishes, fails or asks, it goes back
-// to its own section, which sorts by `inbox_at` (newest first), so it lands at
-// the top. Jobs keep their section and extra Managers their drag order. With
-// the flag off none of this runs, and the sidebar is as it was.
-//
-// The flag's state comes from `list-sessions` (`flags['threads.inbox']`), so
-// `crow flag on|off` shows within one poll.
-const INBOX_FLAG_KEY = 'threads.inbox';
-let threadsInboxOn = false;
+// A work or review row whose agent (or its background subagents) is working,
+// and that waits on nothing, leaves Active, In Review or Reviews for a
+// collapsible Working section below Active. So does an SDK parent waiting on
+// its children (crow#1830). When it finishes, fails or asks, it goes back to
+// its own section, which sorts by `inbox_at` (newest first), so it lands at the
+// top. Jobs keep their section and extra Managers their drag order.
 const WORKING_TITLE = 'Working';
+const SNOOZED_TITLE = 'Snoozed';
 // The sections a working row leaves for the shelf.
 const SHELF_FROM = new Set(['Active', 'Reviews', 'In Review']);
 // The sections sorted by `inbox_at`, Working included.
 const INBOX_SORTED = new Set(['Active', 'Working', 'Reviews', 'In Review']);
-// GROUPS' order with Working right after Active.
-const INBOX_GROUP_TITLES = GROUPS.map((g) => g.title)
-  .flatMap((title) => (title === 'Active' ? [title, WORKING_TITLE] : [title]));
+// GROUPS' order with Working right after Active, and Snoozed (crow#1828) right
+// above Completed.
+const SECTION_TITLES = GROUPS.map((g) => g.title)
+  .flatMap((title) => (title === 'Active' ? [title, WORKING_TITLE] : [title]))
+  .flatMap((title) => (title === 'Completed' ? [SNOOZED_TITLE, title] : [title]));
 // crowd holds an SDK session at `working` for 2 s after its run ends
 // (`RuntimeSessionStatus.workingExitHold`), so a chained turn doesn't bounce
 // its row. A terminal session's hooks have no hold: the browser holds its row
@@ -348,8 +324,8 @@ function setWorkingCollapsed(collapsed) {
 }
 
 // The other status sections (Jobs, Active, Reviews, In Review, Paused,
-// Completed) fold too, whatever the flags. Each starts open, and this browser
-// remembers the folded ones, by title.
+// Completed) fold too. Each starts open, and this browser remembers the folded
+// ones, by title.
 const SECTIONS_COLLAPSED_KEY = 'crow.sidebar.sectionsCollapsed';
 const sectionsCollapsed = (() => {
   try {
@@ -430,11 +406,6 @@ function shelfSection(s) {
 // So is an SDK row whose background subagents have ended while a command or
 // Monitor runs on; crowd holds every other SDK row itself.
 function trackWorkingShelf(list, now) {
-  if (!threadsInboxOn) {
-    shelfWasWorking.clear();
-    shelfHoldUntil.clear();
-    return;
-  }
   const seen = new Set();
   for (const s of list) {
     seen.add(s.id);
@@ -504,33 +475,14 @@ function familiesByInboxNewest(families) {
 }
 
 // ---------------------------------------------------------------------------
-// Snoozed section (crow#1828, trial flag `threads.snooze`)
+// Snoozed section (crow#1828)
 // ---------------------------------------------------------------------------
-// With the flag on, a snoozed session (`snoozed_until` set) leaves its section,
-// for a Snoozed one above Completed. It is folded to its heading by default,
-// soonest wake first, and each row says when it wakes.
-// When crowd wakes it, it goes back to its own section with a Woke pill until
-// it is opened (session-row.js). The menu items and the snooze dialog are in
-// session-snooze.js. With the flag off none of this runs, and the sidebar is
-// as it was.
-const SNOOZE_FLAG_KEY = 'threads.snooze';
-let threadsSnoozeOn = false;
-// `threads.quickSpawn` (crow#1834): "+" opens the new-session draft
-// (quick-spawn.js) instead of creating a Manager. Here, with the other flags,
-// so it exists before any render reads it.
-const QUICK_SPAWN_FLAG_KEY = 'threads.quickSpawn';
-let threadsQuickSpawnOn = false;
-// Whether crowd (list-sessions) or the sidebar cache has said what the flag
-// is, this page load. Until one has, "+" asks crowd before it acts: guessing
-// off would make a Manager the operator didn't want (sidebar-chrome.js).
-let quickSpawnFlagKnown = false;
-// The `threads.children` trial (crow#1831): with it on, a Stop on a session
-// whose children are working asks whether they stop too (agent-composer.js).
-// It changes nothing in the sidebar.
-const CHILDREN_FLAG_KEY = 'threads.children';
-let threadsChildrenOn = false;
-const SNOOZED_TITLE = 'Snoozed';
-// Folded unless this browser unfolded it.
+// A snoozed session (`snoozed_until` set) leaves its section for a Snoozed one
+// above Completed. It is folded to its heading by default, soonest wake first,
+// and each row says when it wakes. When crowd wakes it, it goes back to its own
+// section with a Woke pill until it is opened (session-row.js). The menu items
+// and the snooze dialog are in session-snooze.js. Folded unless this browser
+// unfolded it.
 const SNOOZED_EXPANDED_KEY = 'crow.sidebar.snoozedExpanded';
 let snoozedExpanded = (() => {
   try { return localStorage.getItem(SNOOZED_EXPANDED_KEY) === '1'; } catch (_) { return false; }
@@ -545,19 +497,10 @@ function setSnoozedExpanded(expanded) {
   renderSidebar();
 }
 
-// Whether the row belongs in the Snoozed section: the flag is on and crowd
-// holds a snooze for it. The primary Manager is never snoozed: it stays the
-// nav pill.
+// Whether the row belongs in the Snoozed section: crowd holds a snooze for
+// it. The primary Manager is never snoozed: it stays the nav pill.
 function snoozedInSidebar(s) {
-  return threadsSnoozeOn && !!(s && s.snoozed_until) && !isPrimaryManager(s);
-}
-
-// The section titles with Snoozed before Completed.
-function withSnoozedTitle(titles) {
-  if (!threadsSnoozeOn) return titles;
-  const at = titles.indexOf('Completed');
-  return at < 0 ? titles.concat([SNOOZED_TITLE])
-    : titles.slice(0, at).concat([SNOOZED_TITLE], titles.slice(at));
+  return !!(s && s.snoozed_until) && !isPrimaryManager(s);
 }
 
 // Soonest wake first; an indefinite snooze (year 9999) last.
@@ -625,16 +568,7 @@ async function refreshSessions() {
     }
     // `idle_seconds` alone moves on every call (crow#1799): it is not a change,
     // so an idle poll doesn't rewrite the sidebar cache.
-    // The `threads.inbox` trial flag rides the same payload (crow#1819).
-    const nextInbox = !!(res.flags && res.flags[INBOX_FLAG_KEY] === true);
-    // And `threads.snooze`'s (crow#1828).
-    const nextSnooze = !!(res.flags && res.flags[SNOOZE_FLAG_KEY] === true);
-    // And `threads.quickSpawn`'s, for "+" and the new-session draft (crow#1834).
-    const nextQuickSpawn = !!(res.flags && res.flags[QUICK_SPAWN_FLAG_KEY] === true);
-    // A cache written before the flag was kept in it is rewritten once.
-    const quickSpawnFlipped = nextQuickSpawn !== threadsQuickSpawnOn || !quickSpawnFlagKnown;
-    const changed = nextInbox !== threadsInboxOn || nextSnooze !== threadsSnoozeOn || quickSpawnFlipped
-      || JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
+    const changed = JSON.stringify(sessionsSignatureView(sessions)) !== JSON.stringify(sessionsSignatureView(next));
     // The open session's Scratch link lives on this payload (CROW-1288).
     // Re-render the header when it appears or disappears so "Mark Scratch
     // Done" tracks Explore / todo-done without waiting on the live poll,
@@ -644,15 +578,8 @@ async function refreshSessions() {
       ? (((sessions.find((s) => s.id === selectedId) || {}).linked_scratch) || null)
       : null;
     sessions = next;
-    threadsInboxOn = nextInbox;
-    threadsSnoozeOn = nextSnooze;
-    threadsQuickSpawnOn = nextQuickSpawn;
-    quickSpawnFlagKnown = true;
     // A draft start whose answer was lost settles when its session arrives.
     if (typeof quickSpawnOnSessions === 'function') quickSpawnOnSessions(next);
-    // An open draft says whether the trial is on (quick-spawn.js).
-    if (quickSpawnFlipped && typeof quickSpawnRerender === 'function') quickSpawnRerender();
-    threadsChildrenOn = !!(res.flags && res.flags[CHILDREN_FLAG_KEY] === true);
     pruneNestedCollapsed(next);
     sessionsLoaded = true;
     if (changed) persistSidebarCache();
@@ -812,8 +739,6 @@ function sidebarSignature() {
     ticketsRefreshing(),
     selectionMode,
     !!uiConfig.debugMode,
-    // "+" says what it starts (crow#1834).
-    threadsQuickSpawnOn,
   ]);
 }
 

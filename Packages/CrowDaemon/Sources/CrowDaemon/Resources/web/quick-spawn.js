@@ -1,13 +1,13 @@
 'use strict';
 // Crow web UI — Starting a coding session from the sidebar with no ticket and
-// no Manager turn (crow#1834, trial flag `threads.quickSpawn`).
+// no Manager turn (crow#1834).
 //
-// With the flag on, a plain click on the sidebar's "+" opens a new-session
-// draft in the main pane: a workspace, a repo cloned in it, and a prompt.
-// Sending it calls `spawn-child` with no parent and the prompt as its task,
-// and nothing else: no Manager, no ticket. crowd names the session
-// `{repo}-{slug}` from the prompt, makes its worktree, and starts Claude Code
-// on the SDK runtime with the prompt and the one-PR rule as its first message.
+// A plain click on the sidebar's "+" opens a new-session draft in the main
+// pane: a workspace, a repo cloned in it, and a prompt. Sending it calls
+// `spawn-child` with no parent and the prompt as its task, and nothing else: no
+// Manager, no ticket. crowd names the session `{repo}-{slug}` from the prompt,
+// makes its worktree, and starts Claude Code on the SDK runtime with the prompt
+// and the one-PR rule as its first message.
 //
 //   - Enter (or Start) starts it and opens it once its runner has the prompt.
 //   - Cmd/Ctrl+Enter (or Cmd/Ctrl-click, or "Start & next") starts it in the
@@ -25,11 +25,12 @@
 // its prompt leaves the draft, so Enter can't start it twice.
 //
 // ⌥-click, right-click and a long press on "+" still open the New Manager
-// dialog, and the draft links to it. With the flag off, "+" is the New
-// Manager it was (sidebar-chrome.js). The flag's state rides `list-sessions`
-// (`threadsQuickSpawnOn`, sidebar.js).
+// dialog, and the draft links to it.
 //
-// With `machines.picker` on too (crow#1941), the draft gets the New Manager
+// crowd starts these sessions on the SDK runtime only, so while that is off for
+// work sessions the draft says so up front, with the way to its setting.
+//
+// With the `machines.picker` trial on (crow#1941), the draft gets the New Manager
 // dialog's Host select (machine-picker.js): Automatic, This machine and each
 // other machine, ⌘⇧H to cycle it. Start sends it as `spawn-child`'s `host`.
 // Another machine gets the session through Corveil dispatch: there is no
@@ -72,13 +73,17 @@ const quickSpawnOwned = new Set();
 let quickSpawnSeq = 0;
 let quickSpawnLoadGen = 0;
 
-function quickSpawnOffered() {
-  return typeof threadsQuickSpawnOn !== 'undefined' && !!threadsQuickSpawnOn;
+// Whether the SDK runtime is known to be off for work sessions here, so crowd
+// would refuse a start on this machine. Not while another machine is picked in
+// the Host select: that one's own setting decides.
+function quickSpawnSdkOff(d) {
+  const elsewhere = quickSpawnHostOffered() && d.host && d.host.value !== 'auto' && d.host.value !== 'this';
+  return !elsewhere && typeof uiConfig !== 'undefined' && !!uiConfig && uiConfig.sdkWorkRuntime === false;
 }
 
-// The Host select (crow#1941): with `machines.picker` on as well.
+// The Host select (crow#1941), while `machines.picker` is on.
 function quickSpawnHostOffered() {
-  return quickSpawnOffered() && typeof machinesPickerOn !== 'undefined' && !!machinesPickerOn
+  return typeof machinesPickerOn !== 'undefined' && !!machinesPickerOn
     && typeof machineHostField === 'function';
 }
 
@@ -146,7 +151,7 @@ function quickSpawnPickRepo(d) {
 // Opening and loading
 // ---------------------------------------------------------------------------
 
-// "+" with the flag on. `restore` puts a refused spawn back in the draft.
+// "+". `restore` puts a refused spawn back in the draft.
 function openQuickSpawnDraft(restore) {
   if (typeof closeContextMenu === 'function') closeContextMenu();
   const d = quickSpawnDraft;
@@ -266,7 +271,7 @@ function quickSpawnRerender() {
 
 // Kept across renders (as the Inbox keeps its cards), so a poll never drops
 // what is being typed. Built again when the pane was cleared, and when the
-// Host select comes or goes with its flags (the text is kept in the draft).
+// Host select comes or goes with its flag (the text is kept in the draft).
 function renderQuickSpawnDraft(root) {
   let card = root.querySelector('.quick-spawn');
   const hostOn = quickSpawnHostOffered();
@@ -327,7 +332,7 @@ function quickSpawnCard(hostOn) {
     }), {
       prompt: ta, noun: 'session', action: 'Start', ticketless: true,
       listParams: { mode: 'work', route: 'local', ticketless: true, agent: 'claude-code' },
-      picked: d.host, onPick: (picked) => { d.host = picked; },
+      picked: d.host, onPick: (picked) => { d.host = picked; quickSpawnUpdate(card); },
     });
     card.__host = host;
     const hostLabel = el('label', 'qs-field qs-host');
@@ -451,9 +456,10 @@ function quickSpawnUpdate(card) {
   // A failed load is tried again once crowd is back, or now from the button.
   const retry = ['Try again', () => quickSpawnRetryLoad()];
   if (d.loadError) { noteText = d.loadError; noteAction = retry; }
-  else if (typeof sessionsLoaded !== 'undefined' && sessionsLoaded && !quickSpawnOffered()) {
-    noteText = 'Starting a session from the sidebar is a trial that is off: turn on threads.quickSpawn '
-      + '(crow flag on threads.quickSpawn, or Settings → Experimental → Trials).';
+  else if (quickSpawnSdkOff(d)) {
+    noteText = 'A session started here runs on the SDK runtime, which is off for work sessions. Turn it on in '
+      + 'Settings → Experimental, or start a Manager instead.';
+    noteAction = ['Open Settings → Experimental', () => { if (window.openSettings) window.openSettings('experimental'); }];
   } else if (d.workspaces && !d.workspaces.length) {
     noteText = 'No workspaces are configured. Add one in Settings → Workspaces, and clone a repo in its folder. '
       + 'It shows up here once it is added.';
