@@ -20,42 +20,59 @@ import Foundation
 private let boardTimeout = 60
 
 /// The help line the four dispatch verbs share (crow#1804).
-private let deterministicDispatchNote = """
-With `crow automation set --deterministic-dispatch true` (experimental), crowd \
-runs `crow start-work` for each URL instead of typing into the Manager, and \
-answers once the dispatch has started: "route":"start-work" and a status of \
-dispatched or already_dispatching. The setup's result goes to \
-crowd-automation.log.
+private let dispatchNote = """
+crowd runs `crow start-work` for each URL, with no LLM and no Manager, and \
+answers once the start is under way: "route":"start-work" and a status of \
+dispatched or already_dispatching. What came of it goes to the dispatch log \
+(`crow dispatch-log`). A setup that fails opens a Manager to finish it.
 """
 
-/// `crow work-on-issue` — types `/crow-workspace <url>` into the primary
-/// Manager terminal and lets that agent do the worktree/session setup. Same
-/// behavior as the board's "Start Working" button.
+/// `crow work-on-issue` — crowd sets up a session for the ticket. Same behavior
+/// as the board's "Start Working" button and an issue link pasted in New.
 public struct WorkOnIssue: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "work-on-issue",
-        abstract: "Start working on a ticket (types /crow-workspace into the Manager)",
-        discussion: deterministicDispatchNote
+        abstract: "Start a session on a ticket",
+        discussion: """
+        \(dispatchNote)
+
+        --wait answers when the setup has finished: status ok with session_id \
+        and session_name, or status error with step, message and the \
+        fallback_manager finishing it (exit 1).
+
+        \(AgentStartOptions.note)
+        """
     )
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
+    @Flag(name: .long, help: "Wait for the setup to finish and print what it did") var wait = false
+    @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
     public func validate() throws {
         try validateIssueURL(url)
+        try agentOptions.check()
+    }
+
+    /// The `work-on-issue` payload, split out so the wire shape is assertable.
+    func sentParams() -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["url": .string(url)]
+        if wait { params["wait"] = .bool(true) }
+        agentOptions.add(to: &params)
+        return params
     }
 
     public func run() throws {
-        let result = try rpc("work-on-issue", params: ["url": .string(url)],
-                             timeoutSeconds: boardTimeout)
+        // With --wait, as long as `start-work`: a fetch, maybe a clone, a
+        // worktree and an agent launch.
+        let result = try rpc("work-on-issue", params: sentParams(), timeoutSeconds: wait ? 600 : boardTimeout)
         printJSON(result)
+        if result["status"]?.stringValue == "error" { throw ExitCode.failure }
     }
 }
 
-/// `crow batch-work-on-issues` — types ONE `/crow-workspace <url…>` line
-/// so the Manager gets the whole batch in one message and starts the sessions
-/// one after another. Same behavior as the board's "Start Working (N)" button.
+/// `crow batch-work-on-issues` — one start per URL, at most three at once. Same behavior as the board's "Start Working (N)" button.
 public struct BatchWorkOnIssues: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "batch-work-on-issues",
@@ -65,7 +82,7 @@ public struct BatchWorkOnIssues: ParsableCommand {
         Malformed URLs are not rejected locally — the daemon drops them into the \
         `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
-        \(deterministicDispatchNote) A batch gets one `results` row per URL; at \
+        \(dispatchNote) A batch gets one `results` row per URL; at \
         most three run at once.
         """
     )
@@ -102,15 +119,14 @@ public struct BatchWorkOnIssues: ParsableCommand {
     }
 }
 
-/// `crow explore-issue` — types `/crow-workspace --explore <url>` into the
-/// primary Manager terminal. Same worktree/session bootstrap as
+/// `crow explore-issue`: crowd sets up an exploration session. Same worktree/session bootstrap as
 /// `work-on-issue`, but seeded with a read/explain-only prompt (CROW-1149).
 /// Same behavior as the board's "Start Exploring" action.
 public struct ExploreIssue: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "explore-issue",
-        abstract: "Start exploring a ticket (types /crow-workspace --explore into the Manager)",
-        discussion: deterministicDispatchNote
+        abstract: "Start exploring a ticket (read-only)",
+        discussion: dispatchNote
     )
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
@@ -130,8 +146,7 @@ public struct ExploreIssue: ParsableCommand {
     }
 }
 
-/// `crow batch-explore-issues` — types ONE `/crow-workspace --explore <url…>`
-/// line so the Manager gets the whole batch in one message, in explore mode.
+/// `crow batch-explore-issues` — one exploration per URL.
 /// Same behavior as the board's "Start Exploring (N)" action.
 public struct BatchExploreIssues: ParsableCommand {
     public static let configuration = CommandConfiguration(
@@ -142,7 +157,7 @@ public struct BatchExploreIssues: ParsableCommand {
         Malformed URLs are not rejected locally — the daemon drops them into the \
         `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
-        \(deterministicDispatchNote) A batch gets one `results` row per URL; at \
+        \(dispatchNote) A batch gets one `results` row per URL; at \
         most three run at once.
         """
     )
@@ -200,6 +215,8 @@ public struct StartReview: ParsableCommand {
         --sdk-runtime true) and Claude Code or Codex as the review agent, Codex \
         only where this host can start it on the SDK; otherwise it is refused \
         and nothing is cloned.
+
+        \(AgentStartOptions.note)
         """
     )
 
@@ -207,6 +224,7 @@ public struct StartReview: ParsableCommand {
 
     @Option(name: .long, help: "How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews.")
     var runtime: String?
+    @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
@@ -226,6 +244,7 @@ public struct StartReview: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        try agentOptions.check()
     }
 
     /// The `start-review` payload. Split out so the wire shape is assertable
@@ -234,6 +253,7 @@ public struct StartReview: ParsableCommand {
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["url": .string(trimmedURL)]
         if let runtime { params["runtime"] = .string(runtime) }
+        agentOptions.add(to: &params)
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
@@ -268,6 +288,8 @@ public struct StartWork: ParsableCommand {
         and branch; or status error with step, message and partial), plus \
         retries, the known errors retried on the way, and cloned_path, the \
         clone it made, if any. Exits 1 on status error.
+
+        \(AgentStartOptions.note)
         """
     )
 
@@ -276,6 +298,7 @@ public struct StartWork: ParsableCommand {
     @Flag(name: .long, help: "Embed only trusted comments, as a label-started session does") var unattended = false
     @Option(name: .long, help: "How the agent runs: terminal or sdk. Defaults to the configured runtime.")
     var runtime: String?
+    @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
@@ -286,6 +309,7 @@ public struct StartWork: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        try agentOptions.check()
     }
 
     /// The `start-work` payload, split out so the wire shape is assertable.
@@ -296,6 +320,7 @@ public struct StartWork: ParsableCommand {
             "url": .string(trimmedURL), "explore": .bool(explore), "unattended": .bool(unattended),
         ]
         if let runtime { params["runtime"] = .string(runtime) }
+        agentOptions.add(to: &params)
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
@@ -358,7 +383,10 @@ public struct CreateManager: ParsableCommand {
         can start it on the SDK); an explicit sdk the Manager can't use is \
         refused, and no Manager is created. An SDK Manager has no \
         terminal: it opens in the session view, its prompt is its first \
-        message, and `seeded` says whether the agent acknowledged it.
+        message, and `seeded` says whether the agent acknowledged it. --model, \
+        --effort and --permission-mode pick how it runs, need the SDK runtime \
+        and go only to a Manager on this machine; `crow start-options` lists \
+        what each agent takes.
 
         --host (the machines.picker trial) picks the machine it runs on: \
         this (here, as without it), another of your machines by id or label, \
@@ -400,6 +428,8 @@ public struct CreateManager: ParsableCommand {
         valueName: "machine|auto"))
     var host: String?
 
+    @OptionGroup var tuning: AgentTuningOptions
+
     public init() {}
 
     public func validate() throws {
@@ -427,6 +457,7 @@ public struct CreateManager: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        try tuning.check()
         if let promptFile, promptFile.isEmpty {
             throw ValidationError("--prompt-file must not be empty — pass a path, or '-' for stdin.")
         }
@@ -454,6 +485,7 @@ public struct CreateManager: ParsableCommand {
         if let runtime { params["runtime"] = .string(runtime) }
         if let text = try resolvedPrompt() { params["prompt"] = .string(text) }
         if let host { params["host"] = .string(host) }
+        tuning.add(to: &params)
         // Context for an omitted --workspace (CROW-1386): run from inside a
         // tagged Manager, the new one inherits its workspace. The daemon
         // ignores any session that isn't a tagged extra Manager.
@@ -580,22 +612,21 @@ public struct ListReviews: ParsableCommand {
 
 // MARK: - crow dispatch-log
 
-/// `crow dispatch-log` (crow#1805): the deterministic dispatch log the locked
-/// primary Manager's view shows.
+/// `crow dispatch-log` (crow#1805): every start from a ticket link, the web UI's
+/// Dispatch log page.
 public struct DispatchLogCommand: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "dispatch-log",
-        abstract: "List recent deterministic dispatches (start-work runs), newest first",
+        abstract: "List recent starts from ticket links, newest first",
         discussion: """
-        Each entry is one URL that the board, crow:auto / crow:explore, Scratch \
-        or MCP sent through start-work while deterministic dispatch was on: url, \
+        Each entry is one URL that New, the board, crow:auto / crow:explore, \
+        Scratch or MCP sent through start-work: url, \
         at, origin, explore, status (ok or error), session_id and session_name \
         when it worked, step and message when it didn't, and \
         fallback_session_id / fallback_session_name (or no_fallback_reason) for \
         the fallback Manager a failure was handed to, and cloned_path, the clone \
         start-work made when the repo had none. crowd keeps the \
-        last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. \
-        locked says whether the flag is on, which locks the primary Manager.
+        last 200 in ~/.local/share/crow/dispatch-log.json, across restarts.
         """
     )
 

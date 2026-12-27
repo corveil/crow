@@ -65,12 +65,7 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     case mergeNotice = "merge_notice"
     /// A scheduled job's prompt, one turn each (crow#1633).
     case scheduledJob = "job"
-    /// `work-on-issue` and `batch-work-on-issues`: a `/crow-workspace` line
-    /// for a Manager (crow#1634).
-    case workOnIssue = "work_on_issue"
-    /// A `crow:auto` / `crow:explore` dispatch to a Manager.
-    case autoDispatch = "auto_dispatch"
-    /// A Scratch item sent to a Manager (`todo work`, `talk`, `explore`).
+    /// A Scratch item sent to a Manager (`todo talk`, `explore`).
     case scratch
     /// A child notice to a parent session (crow#1831): one of its children's
     /// runs ended, its PR merged or closed, or it opened a question or an
@@ -116,8 +111,8 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
         case .operatorSend: .operator
         case .mcp: .mcp
         case .session: .session
-        case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .workOnIssue, .autoDispatch,
-             .scratch, .childNotice, .awsSignIn:
+        case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .scratch,
+             .childNotice, .awsSignIn:
             .automation
         }
     }

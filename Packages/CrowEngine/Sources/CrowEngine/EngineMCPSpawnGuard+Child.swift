@@ -29,6 +29,12 @@ extension EngineMCPGuard {
         do {
             try admitSpawn(origin, limiter: limiter)
             var request: ChildSpawnRequest
+            // An MCP caller doesn't pick how much the agent may do unasked:
+            // the child starts as `crow spawn-child` with no options would
+            // (crow#1988).
+            if let key = AgentStartChoice.paramKeys.first(where: { params[$0].map { $0 != .null } ?? false }) {
+                throw Refusal(message: "spawn_child takes no \(key): the child's agent and its mode are Crow's to pick.")
+            }
             do {
                 request = try ChildSpawn.request(from: params)
             } catch let refusal as ChildSpawnRefusal {

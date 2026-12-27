@@ -367,58 +367,16 @@ extension CrowDaemon {
         // Holds itself through its loop, like the daemon's other polls.
         agentExitMonitor.start()
 
-        // crow:auto — run /crow-workspace for a newly-labeled assigned issue
-        // (the tracker strips the label after, so once-only). Usually on the
-        // primary Manager; when its context is large and its prompt cache has
-        // expired, on an extra `auto-dispatch` Manager instead, so the dispatch
-        // doesn't pay to rebuild the primary's cache (CROW-1501).
-        let autoDispatch = AutoDispatchController(
-            appState: appState,
-            configProvider: { config() },
-            launchCommand: { urls, explore in autoDispatchLaunchCommand(urls: urls, explore: explore) },
-            io: AutoDispatchController.IO(
-                send: { terminal, text in TerminalRouter.send(terminal, text: text) },
-                paneCommands: { TerminalRouter.paneCurrentCommands() },
-                createManager: { name, prompt, workspaceID in
-                    await sessionService.createManagerSessionOnTheDefaultRuntime(
-                        name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID)
-                },
-                // An SDK Manager takes each line as a queued turn, held until
-                // its runner can take it (crow#1634).
-                deliverToRuntime: { sessionID, text, commandID in
-                    try await sessionService.deliverToSDKManager(
-                        sessionID: sessionID, text: text, origin: .autoDispatch, commandID: commandID)
-                }),
-            onRouted: { dispatch in
-                // A dropped dispatch (no Manager terminal) announces nothing, as before.
-                guard let target = dispatch.sessionID else { return }
-                let onPrimary = target == AppState.managerSessionID
-                for request in dispatch.requests {
-                    // No session exists yet — key the notification on the issue URL.
-                    notify(.autoWorkspaceCreated, key: request.url,
-                           title: request.explore
-                            ? "Auto-creating exploration — \(request.repo)"
-                            : "Auto-creating workspace — \(request.repo)",
-                           body: "#\(request.number): \(request.title)"
-                            + (onPrimary ? "" : " (on \(sessionName(target)))"))
-                }
-            })
+        // crow:auto / crow:explore: a newly labeled assigned issue runs
+        // `start-work --unattended` (the tracker strips the label after, so
+        // once only). The dispatcher logs the line and sends the notification
+        // once the session exists.
         tracker.onAutoCreateRequest = { issue, kind in
-            // Deterministic dispatch (crow#1804): with the flag on, the label
-            // runs `start-work --unattended` and CROW-1501's routing above is
-            // bypassed; nothing is typed into any Manager. The dispatcher logs
-            // the line and sends the notification once the session exists.
-            if config()?.deterministicDispatch.enabled == true {
-                let request = DispatchRequest(
-                    url: issue.url, explore: kind == .explore, unattended: true,
-                    origin: kind == .explore ? .explore : .auto,
-                    label: "#\(issue.number): \(issue.title)")
-                Task { await dispatcher.start([request]) }
-                return
-            }
-            autoDispatch.enqueue(.init(
-                url: issue.url, repo: issue.repo, number: issue.number, title: issue.title,
-                explore: kind == .explore))
+            let request = DispatchRequest(
+                url: issue.url, explore: kind == .explore, unattended: true,
+                origin: kind == .explore ? .explore : .auto,
+                label: "#\(issue.number): \(issue.title)")
+            Task { await dispatcher.start([request]) }
         }
 
         // Auto-respond to PR transitions (changes-requested / checks-failing) and

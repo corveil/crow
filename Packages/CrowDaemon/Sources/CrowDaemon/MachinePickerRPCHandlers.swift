@@ -10,8 +10,8 @@ import FoundationNetworking
 // Picking which machine a new session runs on (crow#1832), behind the
 // `machines.picker` trial flag.
 //
-// - `create-manager` with `host` (`crow create-manager --host`, the New
-//   Manager dialog's Host select): this machine, another of yours by id or
+// - `create-manager` with `host` (`crow create-manager --host`,
+//   New's Host select): this machine, another of yours by id or
 //   label, or `auto`. This machine starts it through `create-manager` as
 //   before; another gets it through Corveil dispatch, pinned to it (#1824).
 // - `machines-list` (`crow machines list`): with the flag on, each machine's
@@ -776,6 +776,7 @@ func makeCreateManagerHostRoute(
             // As another machine would get it. This machine gets it as typed.
             let sendable = prompt.map(MachineHostPicker.dispatchPrompt)
             let agent = (params["agent_kind"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
+            try refuseOptionsElsewhere(params, keys: ["model", "effort", "permission_mode"], host: host)
             let request = MachinePickRequest(
                 workspace: tag.workspaceName, agent: agent, mode: .manager, hasPrompt: prompt != nil,
                 promptBytes: sendable?.utf8.count)
@@ -875,7 +876,7 @@ func makeCreateManagerHostRoute(
 }
 
 /// `spawn-child` with `host` (crow#1941): start a ticketless session with no
-/// parent (the new-session draft's Host select, `crow spawn-child --host`) on
+/// parent (New's Host select, `crow spawn-child --host`) on
 /// the machine `host` names, or the one Automatic picks. Without `host`,
 /// `original` as before. This machine starts it through `original`; another
 /// machine gets a ticketless `work` run through Corveil dispatch, pinned to
@@ -940,6 +941,10 @@ func makeSpawnChildHostRoute(
             guard picker.isOn(config) else {
                 throw RPCError.invalidParams(
                     "host needs the machines.picker trial: crow flag on machines.picker (or leave --host out)")
+            }
+            // `auto` never sends a session with no ticket elsewhere.
+            if host.lowercased() != "auto" {
+                try refuseOptionsElsewhere(params, keys: AgentStartChoice.paramKeys, host: host)
             }
             // As `spawn-child` resolves it: an id, or a name in any case.
             let byName = config.workspaces.filter { $0.name.caseInsensitiveCompare(workspaceRef) == .orderedSame }
@@ -1084,4 +1089,15 @@ func spawnChildRepoSlug(devRoot: String, workspace: String, repo: String) -> Str
         return clone.name.lowercased() == folder
     }
     return clone?.remote?.slug
+}
+
+/// Another machine starts a session by its own defaults: a dispatch run carries
+/// no agent options (crow#1988). So they are refused with any `host` but this
+/// machine, rather than dropped. `auto` counts as another where it may pick one.
+func refuseOptionsElsewhere(_ params: [String: JSONValue], keys: [String], host: String) throws {
+    guard !["this", "local"].contains(host.lowercased()),
+          let key = keys.first(where: { params[$0].map { $0 != .null } ?? false }) else { return }
+    throw RPCError.invalidParams(
+        "\(key) can't go with host \(host): another machine starts it with its own agent, model, effort and mode. "
+            + "Leave it out, or start it on this machine.")
 }

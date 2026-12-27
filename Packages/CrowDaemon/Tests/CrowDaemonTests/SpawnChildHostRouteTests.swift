@@ -8,7 +8,7 @@ import Testing
 import FoundationNetworking
 #endif
 
-/// crow#1941: `spawn-child` with `host`, the new-session draft's Host select
+/// crow#1941: `spawn-child` with `host`, New's Host select
 /// and `crow spawn-child --host`. Over the picker suite's fixture (an
 /// in-memory config, a temp `machine.json` and pick log, a scripted transport
 /// and CPU), with a stand-in for the plain `spawn-child` and for reading a
@@ -170,6 +170,31 @@ struct SpawnChildHostRouteTests {
         // By hand, this machine still starts it, however busy.
         _ = try await busy.call(Self.with(["host": .string("this")]))
         #expect(busy.spawned.value.count == 1)
+    }
+
+    /// crow#1988: New's agent and options go with a start on this machine, by
+    /// hand or Automatic. Another machine would drop them, so it is refused.
+    @Test func theAgentOptionsGoOnlyWithThisMachine() async throws {
+        let options: [String: JSONValue] = [
+            "agent_kind": .string("codex"), "model": .string("gpt-x"), "effort": .string("high"),
+            "permission_mode": .string("auto"),
+        ]
+        for host in ["this", "auto"] {
+            let r = try route()
+            _ = try await r.call(Self.with(options.merging(["host": .string(host)]) { a, _ in a }))
+            #expect(r.spawned.value == [Self.with(options)], "\(host)")
+        }
+        for (key, value) in options {
+            let r = try route(answers: [.status(200, P.machines([P.row()])), .status(201, P.queued)])
+            do {
+                _ = try await r.call(Self.with(["host": .string("Mini"), key: value]))
+                Issue.record("\(key) should have been refused")
+            } catch {
+                #expect(error.localizedDescription.contains("\(key) can't go with host Mini"), "\(error.localizedDescription)")
+            }
+            #expect(r.spawned.value.isEmpty)
+            #expect(r.f.transport.requests.isEmpty)
+        }
     }
 
     // MARK: Another machine

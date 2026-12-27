@@ -52,6 +52,11 @@ RUNTIME=""
 SESSION_RUNTIME=""
 SDK_AGENT_KIND=""
 SESSION_AGENT_KIND=""
+# An SDK session's model, effort and permission mode (crow#1988), passed to
+# `crow new-session`, which checks them. Empty: the session's defaults.
+MODEL=""
+EFFORT=""
+PERMISSION_MODE=""
 
 # Runtime state
 TERMINAL_ID=""
@@ -654,6 +659,11 @@ Optional:
                              runtime on and claude-code or codex, and takes no
                              --agent-binary / --claude-binary. Defaults to the
                              configured runtime for work sessions.
+  --model <model>            The SDK session's model.
+  --effort <level>           The SDK session's effort level.
+  --permission-mode <mode>   The SDK session's permission mode: plan | default |
+                             acceptEdits | auto. These three are refused for a
+                             session that runs in a terminal.
   --session-id <uuid>        Existing session ID (for secondary repos)
   --session-env KEY=VALUE    Inject KEY=VALUE into the new session's per-worktree
                              .claude/settings.local.json .env (repeatable).
@@ -702,6 +712,9 @@ parse_args() {
       --agent-binary)      AGENT_BINARY="$2"; shift 2 ;;
       --claude-binary)     CLAUDE_BINARY="$2"; shift 2 ;;
       --runtime)           RUNTIME="$2"; shift 2 ;;
+      --model)             MODEL="$2"; shift 2 ;;
+      --effort)            EFFORT="$2"; shift 2 ;;
+      --permission-mode)   PERMISSION_MODE="$2"; shift 2 ;;
       --session-id)        SESSION_ID="$2"; shift 2 ;;
       --session-env)
         [[ "$2" == *=* ]] || die "parse_args" "--session-env expects KEY=VALUE, got: $2"
@@ -1383,6 +1396,9 @@ create_session() {
       [[ -n "$RUNTIME" ]] && ns_args+=(--runtime "$RUNTIME")
       [[ -n "$AGENT_KIND" ]] && ns_args+=(--agent "$AGENT_KIND")
     fi
+    [[ -n "$MODEL" ]] && ns_args+=(--model "$MODEL")
+    [[ -n "$EFFORT" ]] && ns_args+=(--effort "$EFFORT")
+    [[ -n "$PERMISSION_MODE" ]] && ns_args+=(--permission-mode "$PERMISSION_MODE")
     # crowd may create the session and its reply still get lost (crow#1935).
     # The key is this run's own: sent again, it returns the session the first
     # request created, or creates it if that one never arrived.

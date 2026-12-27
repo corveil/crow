@@ -9,14 +9,16 @@ import Foundation
 ///
 /// Params: `parent_session_id` (optional: without it, a top-level ticketless
 /// session, crow#1834), `workspace` (default: the parent's), exactly one of
-/// `task` (with `repo`) or `pr_url`, and optional `name` and `base_branch`.
+/// `task` (with `repo`) or `pr_url`, and optional `name`, `base_branch`,
+/// `agent_kind` (`claude-code`, the default, or `codex`), `model`, `effort`
+/// and `permission_mode` (crow#1988; ``AgentStartChoice``, local callers only).
 /// ``ChildSpawnRunner`` checks every refusal before anything is created,
 /// makes the worktree (or takes over the parent's), creates the session, and
 /// writes what `/crow-workspace` writes into a worktree. This handler then
 /// starts its agent on the SDK runtime with the first message.
 ///
 /// The answer carries `session_id`, `name`, `worktree_path`, `branch`,
-/// `workspace`, `repo`, `parent_session_id`, `permission_mode`,
+/// `workspace`, `repo`, `parent_session_id`, `agent_kind`, `permission_mode`,
 /// `took_over_worktree`, `prompt_path` (null when the file couldn't be
 /// written), `agent_started` and, with `pr_url`, `pr_url`, `pr_number` and
 /// `pr_link_id`. A refusal is an RPC error whose message says why, and means
@@ -46,7 +48,8 @@ func makeChildSpawnHandlers(
     sessionService: SessionService?,
     io: ChildSpawnIO? = nil,
     launches: AgentLaunchLedger = .shared,
-    notifyAgent: AgentNotifier? = nil
+    notifyAgent: AgentNotifier? = nil,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) -> [String: CommandRouter.Handler] {
     let handlers: [String: CommandRouter.Handler] = [
         "spawn-child": { params in
@@ -58,7 +61,8 @@ func makeChildSpawnHandlers(
                 let spawn: @Sendable (ChildSpawnRequest) async throws -> [String: JSONValue] = { request in
                     try await runSpawnChild(
                         request, config: config, devRoot: devRoot, appState: appState, store: store,
-                        agentRuntime: agentRuntime, sessionService: sessionService, io: io, launches: launches)
+                        agentRuntime: agentRuntime, sessionService: sessionService, io: io, launches: launches,
+                        sdkHost: sdkHost)
                 }
                 @Sendable func tellingTheParent(_ result: [String: JSONValue]) async -> [String: JSONValue] {
                     await MainActor.run {
@@ -99,9 +103,9 @@ func makeChildSpawnHandlers(
 func runSpawnChild(
     _ request: ChildSpawnRequest, config: AppConfig, devRoot: String, appState: AppState, store: JSONStore,
     agentRuntime: (any AgentRuntimeControl)?, sessionService: SessionService?, io: ChildSpawnIO?,
-    launches: AgentLaunchLedger
+    launches: AgentLaunchLedger, sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) async throws -> [String: JSONValue] {
-    let runner = ChildSpawnRunner(devRoot: devRoot, config: config, io: io ?? .live())
+    let runner = ChildSpawnRunner(devRoot: devRoot, config: config, io: io ?? .live(), sdkHost: sdkHost)
     let spawned: (result: [String: JSONValue], sessionID: UUID, prompt: String)
     do {
         spawned = try await runner.run(request, appState: appState, store: store)

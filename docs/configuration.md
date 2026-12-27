@@ -549,12 +549,6 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Runs the queue. Off: no queue reads or writes; every PR is left as it is     |
 
-**`deterministicDispatch`** — experimental [deterministic dispatch](automation.md#deterministic-dispatch-experimental) (crow#1804): `{"enabled": true}` sends ticket URL dispatches (the board, Scratch Work, MCP `start_work`, the `crow:auto` / `crow:explore` watcher) through `crowd`'s `start-work` instead of typing `/crow-workspace` into the primary Manager. Off by default, and a malformed block reads as off. Written with `crow automation set --deterministic-dispatch true|false` or Settings → Experimental. Read fresh on every dispatch; no restart. A dispatch that fails opens a fallback Manager tagged with the ticket's workspace, or `defaults.managerWorkspace` when no workspace claims the repo (crow#1806).
-
-| Key       | Default | Range   | Description                                                                 |
-| --------- | ------- | ------- | --------------------------------------------------------------------------- |
-| `enabled` | `false` | boolean | Runs ticket URL dispatches through `start-work`. Off: they type into the primary Manager, as before |
-
 **`experiments`** — trial flags' state (crow#1810), keyed by flag key. The flags themselves are defined in Crow's code (`ExperimentRegistry`), each with an owner, a metric and a scope; see [Trial flags](trial-flags.md). Read with `crow flag list`, written with `crow flag on|off|verdict` or Settings → Experimental → Trials. A Settings save (`set-config`) keeps the stored block, so an open modal can't roll a trial back. Absent, or malformed, means every flag is off; a malformed entry never fails the config. State for a key this build doesn't register is kept and ignored. A `threads` block an older Crow wrote is ignored too. Per-session overrides live on the session (`crow flag on|off|clear <key> --session <uuid>`), not here.
 
 | Key (per flag) | Default | Range                 | Description                                                                                       |
@@ -667,7 +661,7 @@ Worktrees are created **at the same level as the main repo**, not in a `worktree
 
 | State       | Trigger                                                                    | Sidebar indicator                                             |
 | ----------- | -------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `active`    | Created via `/crow-workspace` or `crow new-session`                        | Green dot (or gray / yellow / blue during terminal init)      |
+| `active`    | Created from New, the board, `/crow-workspace` or `crow new-session`       | Green dot (or gray / yellow / blue during terminal init)      |
 | `inReview`  | PR opened or manually marked in review                                     | Gold eye icon                                                 |
 | `completed` | PR merged and its ticket, if any, not still open, or issue closed (auto-detected), or manual "Mark as Completed" | Gold checkmark                                                |
 | `archived`  | Manual                                                                     | Gray archive icon                                             |

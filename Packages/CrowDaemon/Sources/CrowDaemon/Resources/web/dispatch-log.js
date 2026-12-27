@@ -1,24 +1,15 @@
-// The primary Manager's locked view (crow#1805, epic #1802).
+// The dispatch log (crow#1805, crow#1988): what crowd did with each ticket
+// link, one row per finished start, newest first, from `list-dispatch-log`.
 //
-// While deterministic dispatch is on (`deterministicDispatch.enabled`, `crow
-// automation set --deterministic-dispatch`), new work goes through crowd's
-// `start-work` and never through the primary Manager. Clicking the Manager
-// pill (or opening #/sessions/<primary>) shows this read-only dispatch log
-// instead of its terminal: one row per finished dispatch, newest first, from
-// `list-dispatch-log`. The agent keeps running untouched; turning the flag off
-// opens its terminal again with the conversation intact.
+// Every ticket link (New, the Ticket board, Scratch, MCP, the crow:auto and
+// crow:explore labels) goes through crowd's `start-work`. A row says which
+// session it made, or the step that failed and the Manager finishing it. New
+// and the Ticket board link here.
 //
 // Routed as a board, #/dispatch-log, so it reuses the board pane and polling.
 
-// Whether opening `id` shows the locked view: it is the primary Manager and
-// the flag is on (`uiConfig.deterministicDispatch`, loaded with the config).
-function primaryManagerLocked(id) {
-  return !!(typeof uiConfig !== 'undefined' && uiConfig.deterministicDispatch)
-    && String(id || '').toLowerCase() === PRIMARY_MANAGER_ID;
-}
-
 const DISPATCH_ORIGIN_LABELS = {
-  board: 'Board',
+  board: 'New or board',
   'crow:auto': 'crow:auto',
   'crow:explore': 'crow:explore',
   scratch: 'Scratch',
@@ -92,29 +83,20 @@ function dispatchEntryRow(entry) {
 
 function renderDispatchLogBoard(root) {
   const head = el('div', 'board-head');
-  head.appendChild(el('div', 'board-title', 'Manager (locked)'));
+  head.appendChild(el('div', 'board-title', 'Dispatch log'));
   const refresh = el('button', 'action-btn', 'Refresh');
   refresh.onclick = () => refreshBoard('dispatch-log');
   head.appendChild(refresh);
   root.appendChild(head);
 
   const data = boardData['dispatch-log'];
-  const flag = (data && data.flag) || 'deterministicDispatch.enabled';
-  const turnOff = (data && data.turn_off)
-    || 'crow automation set --deterministic-dispatch false, or Settings → Experimental';
-  const note = el('div', 'score-banner dispatch-lock-note',
-    'Deterministic dispatch is on (' + flag + '), so the primary Manager is locked: new work goes through '
-    + 'start-work, and nothing automated types into the Manager. Its agent keeps running. '
-    + 'To open its terminal again, turn the flag off: ' + turnOff + '.');
-  root.appendChild(note);
-
   if (!data) {
     root.appendChild(el('div', 'board-empty', 'Loading…'));
     return;
   }
   const entries = Array.isArray(data.entries) ? data.entries : [];
   if (!entries.length) {
-    root.appendChild(el('div', 'board-empty', 'No dispatches yet.'));
+    root.appendChild(el('div', 'board-empty', 'Nothing started from a ticket link yet.'));
     return;
   }
   const list = el('div', 'dispatch-log');

@@ -61,10 +61,6 @@ func daemonMCPOrigin(_ params: [String: JSONValue]) throws -> MCPWriteOrigin? {
     }
 }
 
-// `workspaceLaunchCommand(urls:explore:)` lives in CrowEngine
-// (`WorkspaceLaunchCommand.swift`), so MCP `start_work`'s guard types the same
-// line the board does (CROW-1563).
-
 /// The `session.status` transitions behind `mark-in-review` / `complete-session`
 /// / `set-session-active` (and their `crow` verbs, CROW-816).
 ///

@@ -108,8 +108,7 @@ below. They limit how much a holder can do and how invisibly; none of them stops
 first prompt from a valid token. Who gets the scope does.
 
 **Starting an agent is the other one.** `create_manager` starts a new Manager briefed
-with the caller's prompt, `start_work` has the primary Manager set up a work session
-on an issue, `start_review` starts a review of a pull request, `explore_todo` and
+with the caller's prompt, `start_work` sets up a work session on an issue, `start_review` starts a review of a pull request, `explore_todo` and
 `ticket_todo` open a Manager on a Scratch item, and `spawn_child` starts a session's
 child that owns one PR. Each new agent runs
 with your permissions, and each is a session you didn't start. `sessions:spawn` has
@@ -217,7 +216,7 @@ deny-after-call would still teach the model that they do.
 | `set_session_status` | `sessions:status` | Sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket |
 | `retry_auto_merge` | `sessions:status` | Clears the auto-merge watcher's latches on a session's PR and re-evaluates it |
 | `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
-| `start_work` | `sessions:spawn` | Has the primary Manager start a work (or explore) session on an issue |
+| `start_work` | `sessions:spawn` | Starts a work (or explore) session on an issue |
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
 | `explore_todo` | `sessions:spawn` | Opens a Manager that explores a Scratch item, or points the item's running Manager at a new brief |
 | `ticket_todo` | `sessions:spawn` | Opens a Manager that runs `/crow-diagnose` on a Scratch item and links what it files |
@@ -675,14 +674,14 @@ behind `[via MCP: <label> <id>] `.
 | `url` | Required. An issue: `https://github.com/<owner>/<repo>/issues/<n>`, `https://<host>/<group>/<project>/-/issues/<n>` (GitLab) or `https://<site>/browse/<KEY>-<n>` (Jira). |
 | `explore` | Optional. `true` starts a read-only exploration session instead. |
 
-It types `/crow-workspace [--explore] <url>` into the **primary** Manager, as the
-board's Work button does, and returns `{ok, url, explore}`. The new session appears in
-`list_sessions` once the Manager has set it up. The primary doesn't have to be idle:
-like `work-on-issue`, a line typed while its agent is working is queued for the next
-turn. It refuses when you blocked the primary from MCP writes, and when the primary's
-agent isn't in its pane (at a shell, still starting, or waiting on a permission
-prompt or question), the same check `send_prompt` makes, because on a shell the line
-would run as a command.
+`crowd` sets the session up itself with [`crow start-work`](cli-reference.md#crow-start-work),
+as the board's Start Working does: no Manager runs it and nothing is typed anywhere. It
+returns `{ok, url, explore, route: "start-work", status}` once the setup is under way,
+`status` being `dispatched`, or `already_dispatching` when the same issue is already being
+set up. The new session appears in `list_sessions` when the setup has finished. A setup
+that fails opens a Manager to finish it ([Starting from a ticket
+link](automation.md#starting-from-a-ticket-link)). It refuses when you blocked the primary
+Manager from MCP writes.
 
 ### `start_review`
 
@@ -800,11 +799,11 @@ pane.
 | Guard | What it does |
 | --- | --- |
 | Rate limit | 3 starts an hour per grant, across the six tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
-| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256; `spawn_child` logs the new session, the task's length and SHA-256, the rebuilt URL and the parent. Outcomes are `created`, `typed`, `started`, `already_dispatched` or `refused: <why>`. |
+| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256; `spawn_child` logs the new session, the task's length and SHA-256, the rebuilt URL and the parent. Outcomes are `created`, `dispatched`, `already_dispatching`, `started`, `already_dispatched` or `refused: <why>`. |
 | Marker | `create_manager`'s prompt, `spawn_child`'s task, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
 | Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief; on a parent it stops `spawn_child` from starting a child of it. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
-| Lineage | A session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (crow#1820; shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. `spawn_child` records its parent: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
+| Lineage | A session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (crow#1820; shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records none, because crowd's `start-work` makes it; never you. `spawn_child` records its parent: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
 
 ## Local client (stdio)
 
@@ -967,9 +966,7 @@ and each Manager has a different one:
 | An extra Manager | `{devRoot}/.crow/managers/<session-id>` |
 | The primary Manager | `{devRoot}` |
 
-An extra Manager made for this always works. The primary doesn't while [deterministic
-dispatch](automation.md#deterministic-dispatch-experimental) is on at the source, since it
-is locked then. To make an extra one, which prints its `session_id`:
+Either works. To make an extra one, which prints its `session_id`:
 
 ```bash
 crow create-manager --workspace <workspace> --name "send to <target>" \
@@ -1058,12 +1055,8 @@ start work on https://github.com/acme/widgets/issues/42".
 - `workspace` is a workspace on the target. `create_manager` falls back to the target's
   `defaults.managerWorkspace`, and fails if that isn't set either. `spawn_child` needs it
   named here, since a session on another machine can't be the parent.
-- `start_work` goes to the target's **primary** Manager, so that Manager's agent must be
-  running and not waiting on a prompt. If it is only busy, the line waits for its next
-  turn. With [deterministic
-  dispatch](automation.md#deterministic-dispatch-experimental) on there, `crowd` sets
-  the session up itself and the primary isn't involved. Either way the call returns
-  before the session exists.
+- `start_work` is set up by the target's `crowd`, with no Manager. The call returns before
+  the session exists.
 - `start_review` refuses a pull request written by the `gh` account the **target** is
   signed in to, unless a workspace there lists the repo for
   [self-review](automation.md#reviewing-your-own-prs).
@@ -1100,8 +1093,7 @@ web UI, at `https://<target>.<tailnet>.ts.net`.
 
 [Dispatch](dispatch.md) also sends sessions to your other machines, through a queue in
 Corveil. The host picker uses it whenever you pick another machine. The picker is the
-**Host** select in the New Manager dialog and in the sidebar's [new-session
-draft](automation.md#new-sessions-from-the-sidebar), and `--host` on
+**Host** select in [New](automation.md#new-one-box-that-starts-anything), and `--host` on
 `crow create-manager` and `crow spawn-child`. `crow spawn-child --host` is the queued
 counterpart of `spawn_child` above.
 

@@ -216,8 +216,9 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 
 The left rail groups your work:
 
+- **+ (New)** — One box that starts anything: type a request, or paste an issue or pull request link. It says what it will do before you press Start ([docs](docs/automation.md#new-one-box-that-starts-anything)).
 - **Tickets** — Assigned issues grouped by project board status (Backlog, Ready, In Progress, In Review, Done in last 24h). Click a status to filter.
-- **Manager** — A persistent Claude Code terminal for orchestrating work. Use `/crow-workspace` here to create new sessions; for one ticket URL it calls `crow start-work`, which sets the session up in `crowd` with no LLM. With the experimental [deterministic dispatch](docs/automation.md#deterministic-dispatch-experimental) on, the board, Scratch, MCP and `crow:auto` dispatches skip the Manager entirely, and a failed one opens its own workspace-tagged Manager ([ADR 0041](docs/adr/0041-deterministic-dispatch-primary-manager-not-a-target.md)). Launches in `--permission-mode auto` by default so orchestration commands (`crow`, `gh`, `git`) skip per-call approval (recent Claude Code versions can still prompt once for a file read outside your dev root); opt out via Settings → Automation → Manager Terminal.
+- **Manager** — A persistent Claude Code terminal for orchestrating work. Nothing you start from a link lands here: New, the board, Scratch, MCP and `crow:auto` have `crowd` set the session up with no LLM, and a setup that fails opens its own Manager ([ADR 0048](docs/adr/0048-one-new-box-and-one-path-for-ticket-links.md)). `/crow-workspace` in this conversation starts sessions too. Launches in `--permission-mode auto` by default so orchestration commands (`crow`, `gh`, `git`) skip per-call approval (recent Claude Code versions can still prompt once for a file read outside your dev root); opt out via Settings → Automation → Manager Terminal.
 - **Active Sessions** — One per work context. Shows repo, branch, issue/PR badges with pipeline and review status.
 - **Completed Sessions** — Sessions whose PRs have been merged or issues closed.
 
@@ -225,7 +226,9 @@ Right-click a session (or **long-press** / tap the **⋮** button on touch devic
 
 ### Creating a Session
 
-In the Manager tab, tell Claude Code what you want to work on:
+Press **+** and paste an issue link, or type what you want and pick a repo, then **Start**. Pick Claude or Codex, and the model, effort and permission mode, under the box.
+
+Or, in the Manager tab, tell Claude Code what you want to work on:
 
 ```
 /crow-workspace https://github.com/org/repo/issues/123

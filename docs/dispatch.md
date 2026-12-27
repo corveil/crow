@@ -193,13 +193,9 @@ audit line, URL rules, the primary Manager's opt-out and its agent-pane check:
 | `review` | `start-review` with the rebuilt pull request URL |
 | `manager` | `create-manager --prompt` with the prompt behind the marker, in the run's workspace, with its agent |
 
-With deterministic dispatch on (`crow automation set --deterministic-dispatch
-true`), `work-on-issue` runs `start-work` itself and passes it the run's
-workspace: `start-work` sets the issue up there or not at all (step
-`workspace_pin`, which opens no fallback Manager). With it off, the primary
-Manager gets the `/crow-workspace` line, whose `crow start-work` places the
-issue by the same rule the placement check used; only if that fails does the
-Manager's own setup take over, which no check can bind.
+`work-on-issue` runs `start-work` with the run's workspace: `start-work` sets
+the issue up there or not at all (step `workspace_pin`, which opens no
+fallback Manager).
 
 `work-on-issue` returns before the session exists. So crowd waits up to 15
 minutes for it and takes the
@@ -308,8 +304,9 @@ nor holds it up. `crow machines list` also asks every gateway at once.
 
 With the `machines.picker` [trial flag](trial-flags.md) on (crow#1832, off by
 default), you can say which machine a new Manager runs on, or let Crow pick
-the least-loaded one. The New Manager dialog gets a **Host** select (This
-machine, each of your other machines, and Automatic; `⌘⇧H` cycles it), and
+the least-loaded one. With **No repo** picked, [New](automation.md#new-one-box-that-starts-anything)
+gets a **Host** select (This machine, each of your other machines, and
+Automatic; `⌘⇧H` cycles it), and
 `crow create-manager` takes `--host this|<machine>|auto`. This machine starts
 the Manager as before. Another machine gets it through dispatch, pinned to
 it, with your first message as its brief, so it must take dispatch for the
@@ -358,10 +355,10 @@ heartbeat, so a machine whose clock runs ahead isn't passed over for it.
 workspaces and agents, but not its dispatch block, so whether another
 machine takes dispatch is unknown here. A machine that hasn't opted in never
 polls: a run pinned to it would wait, unclaimed, until it expires. So
-Automatic never picks such a machine (`dispatch not confirmed` in the dialog,
+Automatic never picks such a machine (`dispatch not confirmed` in the select,
 `dispatch_unconfirmed` in `crow machines list`); you can still pick it by
 hand, and the reply's warning then names the run that `crow dispatch-status`
-follows. The New Manager dialog says when Automatic kept a Manager here
+follows. New says when Automatic kept a Manager here
 because of it. `crow dispatch --host auto` never pins a run to such a
 machine; when one would rank first, it doesn't pin the run to the next best
 either, which would take that machine away from `auto`. The run goes to
@@ -414,13 +411,12 @@ one and why it was skipped, and nothing is started. A remote browser can
 start a Manager only on this machine: sending one elsewhere spends the
 workspace gateway's Corveil key, so it is local-only, like `crow dispatch`.
 
-**The new-session draft** (crow#1941). The sidebar's
-[new-session draft](automation.md#new-sessions-from-the-sidebar) gets the
-same Host select, and `crow spawn-child` takes `--host` for a session with no
+**A session with no ticket** (crow#1941). New gets the same Host select for
+text with a repo, and `crow spawn-child` takes `--host` for a session with no
 parent. This machine starts the session as before. Another machine gets a ticketless `work` run,
 pinned to it, with the workspace, the repo as `owner/repo` (read from the
 `origin` of its clone here) and the prompt, which it starts with its own
-`spawn-child` (above). There is no session to wait for here, so the draft's
+`spawn-child` (above). There is no session to wait for here, so its
 row goes once crowd answers, and a toast names the machine and the run for
 `crow dispatch-status`. That machine refuses the run unless the
 SDK runtime for work sessions is on there,
@@ -430,13 +426,14 @@ advertises, so a
 pick by hand warns of it, and Automatic keeps a ticketless session on this
 machine (`ticketless sessions not confirmed` on the others,
 `ticketless_unconfirmed` in `machines-list`), without asking the gateway.
-When Corveil doesn't answer the send, the draft treats it as a lost answer:
-the prompt leaves the draft, so Enter can't queue it twice, and its row says
-it may be queued there until you dismiss it. With `machines.picker` off, the
-draft is as it was.
+When Corveil doesn't answer the send, New treats it as a lost answer:
+the prompt leaves the box, so Enter can't queue it twice, and its row says
+it may be queued there until you dismiss it. Another machine starts it with its
+own agent, model, effort and mode, so New greys those out. A link, and a
+Manager opened from the board's Cascade, always start on this machine.
 
-**The pick log.** Every pick, by hand or automatic, through the dialog, the
-new-session draft, `crow create-manager --host`, `crow spawn-child --host` or
+**The pick log.** Every pick, by hand or automatic, through New,
+`crow create-manager --host`, `crow spawn-child --host` or
 `crow dispatch`, goes to
 `{devRoot}/.claude/machine-picks.jsonl`: when, the workspace and kind, the
 machine chosen, each candidate's weight, CPU, free memory, score or skip

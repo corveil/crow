@@ -2,10 +2,10 @@ const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
 
-// crow#1805: while deterministic dispatch is on, the primary Manager is
-// locked. Its pill (and any selectSession of it) opens the read-only dispatch
-// log from `list-dispatch-log`, newest first, never its terminal. With the
-// flag off it opens the terminal as before.
+// crow#1805, crow#1988: the dispatch log is a page of its own, #/dispatch-log,
+// from `list-dispatch-log`, newest first. The Ticket board links to it. The
+// primary Manager is never replaced by it: its pill opens its conversation,
+// whatever a config from before crow#1988 says.
 
 const PRIMARY = '00000000-0000-0000-0000-000000000000';
 
@@ -15,7 +15,8 @@ const epilogue = `
   setSessions(list) { sessions = list; },
   loadUIConfig: () => loadUIConfig(),
   selectSession: (id) => selectSession(id),
-  locked: (id) => primaryManagerLocked(id),
+  selectBoard: (key) => selectBoard(key),
+  boardHead: () => { const root = document.createElement('div'); renderTicketBoard(root); return root; },
   renderSidebar: () => renderSidebar(),
   get selectedBoard() { return selectedBoard; },
   get selectedId() { return selectedId; },
@@ -58,7 +59,7 @@ const ENTRIES = [
   },
 ];
 
-function load(flag) {
+function load() {
   const dom = new JSDOM(MARKUP, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
   const { window } = dom;
   window.WebSocket = function () {
@@ -84,12 +85,11 @@ function load(flag) {
   T.setRpc((method) => {
     calls.push(method);
     if (method === 'get-config') {
-      return Promise.resolve({ config: JSON.stringify({ deterministicDispatch: { enabled: flag } }), dev_root: '/dev' });
+      return Promise.resolve({ config: JSON.stringify({ deterministicDispatch: { enabled: true } }), dev_root: '/dev' });
     }
     if (method === 'list-dispatch-log') {
       return Promise.resolve({
-        entries: ENTRIES, locked: flag, capacity: 200, flag: 'deterministicDispatch.enabled',
-        turn_off: 'crow automation set --deterministic-dispatch false, or Settings → Experimental',
+        entries: ENTRIES, capacity: 200,
       });
     }
     if (method === 'list-terminals') return Promise.resolve({ terminals: [] });
@@ -105,23 +105,17 @@ function load(flag) {
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 
 (async () => {
-  console.log('Flag on: the primary Manager opens the dispatch log');
+  console.log('The dispatch log is a page of its own');
   {
-    const { T, doc, window, calls } = load(true);
+    const { T, doc, window, calls } = load();
     await T.loadUIConfig();
-    check('the primary reads as locked', T.locked(PRIMARY) === true);
-    check('another session does not', T.locked('22222222-2222-2222-2222-222222222222') === false);
-    try { await T.selectSession(PRIMARY); } catch (e) { console.log('[select warn]', e.message); }
+    T.selectBoard('dispatch-log');
     await settle();
-    check('selecting the primary opens the dispatch-log board', T.selectedBoard === 'dispatch-log');
-    check('the primary is not the selected session', T.selectedId !== PRIMARY);
+    check('it opens as a board', T.selectedBoard === 'dispatch-log');
     check('the route is #/dispatch-log', window.location.hash === '#/dispatch-log');
     check('it reads list-dispatch-log', calls.includes('list-dispatch-log'));
-    check('it never lists the primary terminals', !calls.includes('list-terminals'));
     const board = doc.getElementById('board');
-    const text = board.textContent;
-    check('the note says the flag is on and names it', /Deterministic dispatch is on \(deterministicDispatch\.enabled\)/.test(text));
-    check('the note says where to turn it off', /crow automation set --deterministic-dispatch false/.test(text) && /Settings → Experimental/.test(text));
+    check('nothing says a flag or a lock', !/deterministic|locked/i.test(board.textContent));
     const rows = board.querySelectorAll('.dispatch-entry');
     check('one row per entry', rows.length === 2);
     check('newest first, as served', rows[0] && rows[0].dataset.entryId === 'e2');
@@ -131,21 +125,20 @@ const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) =
     check('the failure links its fallback Manager by name', !!fb && fb.getAttribute('href') === '#/sessions/11111111-1111-1111-1111-111111111111' && fb.textContent === 'crow #2 fallback');
     const link = rows[1] && rows[1].querySelector('.dispatch-session-link');
     check('the success links its session', !!link && link.getAttribute('href') === '#/sessions/22222222-2222-2222-2222-222222222222' && link.textContent === 'crow-1-fix');
-    check('the success shows origin and explore', rows[1] && /Board · explore/.test(rows[1].textContent));
+    check('the success shows origin and explore', rows[1] && /New or board · explore/.test(rows[1].textContent));
     check('a clone it made is shown', rows[1] && /Cloned the repo into \/dev\/Corveil\/crow/.test(rows[1].textContent));
     check('no clone line without one', rows[0] && !/Cloned the repo/.test(rows[0].textContent));
     const url = rows[1] && rows[1].querySelector('a.dispatch-url');
     check('the URL is a link', !!url && url.getAttribute('href') === 'https://github.com/corveil/crow/issues/1');
     T.renderSidebar();
     const pill = Array.from(doc.querySelectorAll('.nav-pill')).find((p) => /Manager/.test(p.textContent));
-    check('the Manager pill is active on the dispatch log', !!pill && pill.classList.contains('active'));
+    check('the Manager pill is not active on it', !!pill && !pill.classList.contains('active'));
   }
 
-  console.log('Flag off: the primary Manager opens its terminal');
+  console.log('The primary Manager opens its own conversation');
   {
-    const { T, window, calls } = load(false);
+    const { T, window, calls } = load();
     await T.loadUIConfig();
-    check('the primary is not locked', T.locked(PRIMARY) === false);
     try { await T.selectSession(PRIMARY); } catch (e) { console.log('[select warn]', e.message); }
     await settle();
     check('selecting the primary selects it', T.selectedId === PRIMARY);
@@ -154,15 +147,18 @@ const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) =
     // the session route is what selectSession sets before it.
     check('the route is the primary session', window.location.hash.startsWith('#/sessions/' + PRIMARY));
     check('the dispatch log is not read', !calls.includes('list-dispatch-log'));
-  }
-
-  console.log('The flag turns on while the primary is open');
-  {
-    const { T } = load(true);
-    T.selectedId = PRIMARY;
     await T.loadUIConfig();
     await settle();
-    check('the view moves to the dispatch log', T.selectedBoard === 'dispatch-log');
+    check('a config read later leaves it open', T.selectedId === PRIMARY && T.selectedBoard !== 'dispatch-log');
+  }
+
+  console.log('The Ticket board links to it');
+  {
+    const { T } = load();
+    const log = Array.from(T.boardHead().querySelectorAll('.board-head button')).find((b) => b.textContent === 'Log');
+    check('a Log button', !!log);
+    if (log) log.click();
+    check('it opens the log', T.selectedBoard === 'dispatch-log');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -71,11 +71,18 @@ import Testing
 
     @Test func managerWritesShareOneLane() {
         for method in [
-            "create-manager", "restart-manager", "work-on-issue",
-            "batch-work-on-issues", "restart-tmux-server", "reload-tmux-config",
+            "create-manager", "restart-manager", "restart-tmux-server", "reload-tmux-config",
             "todo-explore", "todo-work", "todo-talk",
         ] {
             #expect(RPCLanePolicy.lane(for: request(method)) == .manager, "\(method)")
+        }
+    }
+
+    /// crow#1988: a start from a ticket link waits for its whole setup, and the
+    /// dispatcher has its own cap, so it holds up no other start.
+    @Test func ticketStartsTakeNoLane() {
+        for method in ["work-on-issue", "batch-work-on-issues", "start-preview", "start-options"] {
+            #expect(RPCLanePolicy.lane(for: request(method)) == nil, "\(method)")
         }
     }
 

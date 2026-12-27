@@ -582,12 +582,6 @@ document.addEventListener('keyup', onSwitcherKeyUp, true);
 // applying the bare entry re-pushed /t/T, truncating the forward entry so Back
 // could never move past it (review).
 async function selectSession(id, opts) {
-  // The locked primary Manager (crow#1805) opens its dispatch log, never its
-  // terminal, from the pill, a deep link, the switcher or a notification.
-  if (typeof primaryManagerLocked === 'function' && primaryManagerLocked(id)) {
-    selectBoard('dispatch-log');
-    return;
-  }
   const fromRoute = !!(opts && opts.fromRoute);
   touchSessionMRU(id);
   // Synchronous, before the first await: applyRoute relies on the hash being

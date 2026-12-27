@@ -275,7 +275,7 @@ public struct MachinesPicks: ParsableCommand {
         abstract: "Sum the machine picks of the last few days: each machine's share",
         discussion: """
         Reads {devRoot}/.claude/machine-picks.jsonl, where crowd logs every \
-        pick (crow create-manager --host, the New Manager dialog's Host, \
+        pick (crow create-manager --host and spawn-child --host, New's Host, \
         crow dispatch with machines.picker on): when, manual or automatic, \
         the machine chosen and every candidate's score or skip reason. \
         Prints {days, since, total, landed, automatic, manual, no_fit, \

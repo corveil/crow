@@ -247,7 +247,7 @@ struct DeterministicDispatcherTests {
         WorkspaceInfo(name: "corveil", alwaysInclude: ["corveil/*"], autoReviewRepos: ["corveil/*"]),
     ])
 
-    /// What `startWorkDispatched` handed the dispatcher.
+    /// What `startWork` handed the dispatcher.
     final class Dispatched: @unchecked Sendable {
         var calls: [(String, Bool)] = []
     }
@@ -258,7 +258,7 @@ struct DeterministicDispatcherTests {
         limiter: MCPRateLimiter = MCPRateLimiter(), ack: DispatchAck = .dispatched, into seen: Dispatched
     ) async throws -> [String: JSONValue] {
         let origin = MCPWriteOrigin(caller: Self.caller, tool: "start_work")
-        return try await EngineMCPGuard.startWorkDispatched(
+        return try await EngineMCPGuard.startWork(
             origin: origin,
             params: ["url": .string(url), "explore": .bool(explore), "mcp_origin": origin.json],
             config: Self.config, appState: appState, limiter: limiter

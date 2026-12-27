@@ -939,11 +939,16 @@ final class ManagerSessionController {
     ///
     /// `parentSessionID` is the session that asked for this Manager, already
     /// resolved by `SessionLineage.parent` (crow#1820); nil records none.
+    ///
+    /// `choice` is an SDK Manager's model, effort and permission mode, already
+    /// checked (``AgentStartChoice/check(agent:runtime:)``, crow#1988). Its
+    /// agent isn't read: `agentKind` is.
     @discardableResult
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
         initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime requested: AgentRuntime? = nil,
-        sessionID: UUID? = nil, parentSessionID: UUID? = nil, sdkHost: AgentRuntimeStatus? = nil
+        sessionID: UUID? = nil, parentSessionID: UUID? = nil, sdkHost: AgentRuntimeStatus? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) -> UUID {
         let agentKind = resolvedManagerAgentKind(override)
         let runtime = newManagerRuntime(agentKind: agentKind, requested: requested, host: sdkHost)
@@ -957,7 +962,10 @@ final class ManagerSessionController {
             id: sessionID ?? UUID(), name: name, status: .active, kind: .manager, agentKind: agentKind,
             agentRuntime: runtime, workspaceID: workspace?.id, parentSessionID: parentSessionID)
         // Every later terminal launch of an SDK Manager resumes by id.
-        if runtime == .sdk { session.resumeByID = true }
+        if runtime == .sdk {
+            session.resumeByID = true
+            choice.apply(to: &session)
+        }
         let prompt = workspace.map {
             ManagerWorkspaceBrief.prompt(workspace: $0, devRoot: devRoot, followUp: initialPrompt)
         } ?? initialPrompt
@@ -1310,12 +1318,13 @@ extension SessionService {
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
         initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime: AgentRuntime? = nil,
-        sessionID: UUID? = nil, parentSessionID: UUID? = nil, sdkHost: AgentRuntimeStatus? = nil
+        sessionID: UUID? = nil, parentSessionID: UUID? = nil, sdkHost: AgentRuntimeStatus? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) -> UUID {
         manager.createManagerSession(
             name: name, cwd: cwd, agentKind: override, initialPrompt: initialPrompt,
             workspaceID: workspaceID, runtime: runtime, sessionID: sessionID, parentSessionID: parentSessionID,
-            sdkHost: sdkHost)
+            sdkHost: sdkHost, choice: choice)
     }
     func resolvedManagerAgentKind(_ explicit: AgentKind?) -> AgentKind {
         manager.resolvedManagerAgentKind(explicit)

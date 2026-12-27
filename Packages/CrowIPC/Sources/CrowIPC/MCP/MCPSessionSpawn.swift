@@ -16,8 +16,7 @@ import Foundation
 ///   caller's prompt (3b);
 /// - 3 calls an hour per grant, shared by every spawn tool, `spawn_child`
 ///   (crow#1823, MCPSpawnChild.swift) included (3c);
-/// - for `start_work`, which types into the primary Manager, the primary's
-///   `mcpWritesBlocked` opt-out (3d) and the agent-pane check (3e);
+/// - for `start_work`, the primary Manager's `mcpWritesBlocked` opt-out (3d);
 /// - for `start_work` and `start_review`, only issue and pull request URLs a
 ///   configured workspace tracks, rebuilt from their validated parts (3g);
 /// - for `explore_todo` and `ticket_todo` (decision 4(b)), the Scratch item's
@@ -122,17 +121,17 @@ extension MCPToolCatalog {
         name: "start_work",
         title: "Start work on an issue",
         description: """
-            Start a Crow work session on an issue: Crow types /crow-workspace <url> \
-            into the primary Manager, which sets up a worktree and a coding agent \
-            for it. With explore, /crow-workspace --explore <url> starts a \
-            read-only exploration instead. Takes a GitHub \
+            Start a Crow work session on an issue: Crow sets up a worktree and a \
+            coding agent for it. With explore, it starts a read-only exploration \
+            instead. Takes a GitHub \
             (https://github.com/<owner>/<repo>/issues/<n>), GitLab \
             (…/<group>/<project>/-/issues/<n>) or Jira (…/browse/<KEY>-<n>) issue \
             URL in a repository or project one of the operator's workspaces \
             tracks; Crow rebuilds the URL from its parts, so a query or fragment is \
-            dropped. Refused when the primary Manager's agent isn't running, waits \
-            on a prompt, or the operator blocked it from MCP writes. The new \
-            session appears in list_sessions once the Manager has set it up. Rate \
+            dropped. Refused when the operator blocked the primary Manager from \
+            MCP writes. Returns once the setup is under way; the new session \
+            appears in list_sessions when it is done, and a setup that fails opens \
+            a Manager to finish it. Rate \
             limited to 3 starts an hour per grant, shared with every \
             sessions:spawn tool.
             """,
@@ -411,9 +410,8 @@ public enum MCPSpawnGuard {
 /// An issue or pull request URL a `sessions:spawn` tool will open (ADR 0019,
 /// CROW-1561 3g), parsed into the parts it was validated from.
 ///
-/// The page at the URL becomes a new agent's brief, and `start_work` types the
-/// URL into the primary Manager's pane. So a caller's string is never
-/// forwarded: ``parse(_:expecting:)`` checks the shape, ``trackingWorkspace(in:)``
+/// The page at the URL becomes a new agent's brief, and the URL an argument of
+/// `setup.sh`. So a caller's string is never forwarded: ``parse(_:expecting:)`` checks the shape, ``trackingWorkspace(in:)``
 /// checks that a configured workspace tracks the repository, and only
 /// ``canonical``, rebuilt from scheme, host, repository and an integer number,
 /// reaches the RPC. Userinfo and ports are refused; a query or fragment is

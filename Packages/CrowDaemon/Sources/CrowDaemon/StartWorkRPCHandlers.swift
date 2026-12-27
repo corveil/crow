@@ -12,9 +12,8 @@ import Foundation
 /// The answer is `setup.sh`'s JSON whether setup worked or not: `status:
 /// "ok"` with `session_id`, `terminal_id`, `runtime`, `worktree_path` and
 /// `branch`, or `status: "error"` with `step`, `message` and `partial`. Only a
-/// malformed request is an RPC error. While `deterministicDispatch.enabled` is
-/// on, the board, Scratch, MCP and label-watcher entry points run the same
-/// steps through ``makeLiveDispatcher(appState:devRoot:eventHub:sessionService:io:log:)`` (crow#1804).
+/// malformed request is an RPC error. New, the board, Scratch, MCP and the
+/// label watchers run the same steps through ``makeLiveDispatcher(appState:devRoot:eventHub:sessionService:io:log:)`` (crow#1804).
 ///
 /// Lane: on `url` (`RPCLanePolicy`), so a double-click can't race two
 /// sessions onto one ticket; the second finds the worktree and is refused.
@@ -51,7 +50,7 @@ func runStartWork(
     return await StartWorkRunner(devRoot: devRoot, config: config, io: liveIO).run(request)
 }
 
-/// The dispatcher deterministic dispatch runs through (crow#1804): live
+/// The dispatcher every ticket link runs through (crow#1804): live
 /// `start-work` with the config read fresh on each run, session names from
 /// `appState`, and outcomes pushed as Auto-Workspace Created notifications,
 /// and every finished dispatch recorded in `log` (crow#1805).
@@ -101,7 +100,6 @@ func makeLiveDispatcher(
             }
         },
         record: { outcome in
-            // crow#1805: the locked primary Manager's view lists it.
             guard let log else { return }
             do {
                 try log.record(DispatchLogEntry(outcome: outcome))
@@ -111,26 +109,18 @@ func makeLiveDispatcher(
         }))
 }
 
-/// Whether URL dispatches go through `start-work` (crow#1804), read fresh
-/// from config.json on each call like every other automation flag.
-func deterministicDispatchEnabled(devRoot: String) -> Bool {
-    ConfigStore.loadConfig(devRoot: devRoot)?.deterministicDispatch.enabled == true
-}
-
-/// The dispatcher, or the error that says why a flag-on dispatch can't run.
-/// A crowd that turned the flag on always has one; the error is for a router
-/// built without it (tests), so it never falls back to typing into the primary.
+/// The dispatcher, or an error for a router built without one (tests).
 func requireDispatcher(_ dispatcher: DeterministicDispatcher?) throws -> DeterministicDispatcher {
     guard let dispatcher else {
         throw DaemonRPCError.applicationError(
-            "Deterministic dispatch is on (crow automation set --deterministic-dispatch), "
-            + "but this crowd has no dispatcher")
+            "This crowd can't start work from a ticket link: it has no dispatcher")
     }
     return dispatcher
 }
 
 /// The `start-work` params: `url` (required), `explore`, `unattended`
-/// (booleans, default false) and `runtime` (`terminal` or `sdk`).
+/// (booleans, default false), `runtime` (`terminal` or `sdk`) and the
+/// ``AgentStartChoice`` (crow#1988).
 func startWorkRequest(_ params: [String: JSONValue]) throws -> StartWorkRequest {
     guard let url = params["url"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
         throw RPCError.invalidParams("url required")
@@ -155,5 +145,14 @@ func startWorkRequest(_ params: [String: JSONValue]) throws -> StartWorkRequest 
     let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
     return StartWorkRequest(
         url: url, explore: try flag("explore"), unattended: try flag("unattended"), runtime: runtime,
-        callerSessionID: caller)
+        callerSessionID: caller, choice: try agentStartChoice(params))
+}
+
+/// The ``AgentStartChoice`` params, a malformed one as an RPC error.
+func agentStartChoice(_ params: [String: JSONValue]) throws -> AgentStartChoice {
+    do {
+        return try AgentStartChoice(params: params)
+    } catch let invalid as AgentStartChoice.Invalid {
+        throw RPCError.invalidParams(invalid.message)
+    }
 }

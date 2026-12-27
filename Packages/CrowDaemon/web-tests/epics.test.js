@@ -365,6 +365,7 @@ window.removeEventListener('click', opener);
   reset();
   const calls = [];
   T.alertModal = (m) => calls.push(['alert', m]);
+  T.selectSession = () => {};
   T.rpc = async (method, params) => {
     calls.push([method, params]);
     switch (method) {
@@ -379,14 +380,14 @@ window.removeEventListener('click', opener);
   render(withEpic);
   q('.epic-cascade-btn')[0].onclick();
   await flush(); await flush();
-  const dialog = doc.querySelector('.new-manager-card');
-  check('Cascade opens the New Manager dialog', !!dialog);
-  check('dialog is titled for the epic', dialog && /Cascade Epic #1600/.test(dialog.querySelector('.text-prompt-title').textContent));
-  check('dialog says what will run', dialog && dialog.textContent.includes('/crow-cascade-epic ' + EPIC_URL));
-  const ok = dialog && [...dialog.querySelectorAll('button')].find((b) => b.textContent === 'Start Cascade');
-  check('primary button reads Start Cascade', !!ok);
+  const box = doc.querySelector('#board .quick-spawn');
+  check('Cascade opens New', !!box);
+  check('for a Manager, with what will run as its text', box && box.querySelector('.qs-repo').value === '/manager'
+    && box.querySelector('.qs-prompt').value === '/crow-cascade-epic ' + EPIC_URL);
+  check('and a note naming the epic', box && /1600/.test(box.querySelector('.qs-note').textContent));
+  const ok = box && box.querySelector('.qs-send');
   check('nothing created before confirming', !calls.some(([m]) => m === 'create-manager'));
-  ok.onclick();
+  ok.click();
   await flush(); await flush();
   const create = calls.find(([m]) => m === 'create-manager');
   check('confirming calls create-manager', !!create);

@@ -599,7 +599,7 @@ async function refreshSessions() {
     if (typeof inboxOnMergeAlerts === 'function') inboxOnMergeAlerts(res.merge_alerts);
     // And the AWS sign-ins sessions wait on (inbox.js, crow#2014).
     if (typeof inboxOnAwsWaits === 'function') inboxOnAwsWaits(res.aws_waits);
-    // The New Manager dialog's Host field, while `machines.picker` is on
+    // New's Host field, while `machines.picker` is on
     // (machine-picker.js, crow#1832).
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);
     // The Merge train pill, while `merge.trainShadow` is on (merge-train.js).
@@ -826,7 +826,7 @@ function sidebarPlan(now) {
     addNested(m, nestedRows.get(m.id) || []);
   }
 
-  // Sessions the new-session draft is starting, until their own rows arrive,
+  // Sessions New is starting, until their own rows arrive,
   // and the ones crowd refused (quick-spawn.js, crow#1834).
   const starting = typeof quickSpawnShown === 'function' ? quickSpawnShown(sessions) : [];
   if (starting.length) {

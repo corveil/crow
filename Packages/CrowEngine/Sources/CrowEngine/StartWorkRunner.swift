@@ -159,10 +159,14 @@ public struct StartWorkRequest: Equatable, Sendable {
     /// dispatch run's, which it was approved for (crow#1824). When step 2
     /// places the ticket anywhere else, nothing is set up (`workspace_pin`).
     public var workspace: String?
+    /// The agent, model, effort and permission mode asked for (crow#1988).
+    /// `setup.sh` passes them to `crow new-session`, which refuses any the
+    /// session can't use.
+    public var choice: AgentStartChoice
 
     public init(
         url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
-        callerSessionID: UUID? = nil, workspace: String? = nil
+        callerSessionID: UUID? = nil, workspace: String? = nil, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.url = url
         self.explore = explore
@@ -170,6 +174,7 @@ public struct StartWorkRequest: Equatable, Sendable {
         self.runtime = runtime
         self.callerSessionID = callerSessionID
         self.workspace = workspace
+        self.choice = choice
     }
 }
 
@@ -527,7 +532,7 @@ public struct StartWorkRunner: Sendable {
             rows.append(StartWorkPrompt.Row(
                 repo: extra.name, path: extra.path, branch: "-", description: description(of: extra.path)))
         }
-        let workKind = config.agentsByKind[SessionKind.work.rawValue] ?? config.defaultAgentKind
+        let workKind = request.choice.agent ?? config.agentsByKind[SessionKind.work.rawValue] ?? config.defaultAgentKind
         let prompt = StartWorkPrompt(
             ticket: ticket, code: code,
             issue: StartWorkPrompt.Item(
@@ -623,6 +628,7 @@ public struct StartWorkRunner: Sendable {
         if placement.code.provider == .gitlab { args += ["--host", placement.code.host] }
         if request.explore { args.append("--explore") }
         if let runtime = request.runtime { args += ["--runtime", runtime] }
+        args += request.choice.setupArguments
         if let pr = plan.pr, !request.explore {
             args += ["--pr-number", String(pr.number), "--pr-url", pr.url, "--pr-branch", pr.headRefName]
         }

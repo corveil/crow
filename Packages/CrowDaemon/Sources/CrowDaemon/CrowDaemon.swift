@@ -983,9 +983,7 @@ public enum CrowDaemon {
                     settingsProvider: {
                         ConfigStore.loadConfig(devRoot: options.devRoot)?.contextCompaction
                             ?? ContextCompactionSettings()
-                    },
-                    // crow#1805: no `/compact` paste into the locked primary.
-                    primaryLocked: { PrimaryManagerLock.isOn(devRoot: options.devRoot) })
+                    })
             }
             startAutoCompactPoll(controller: autoCompact)
         }

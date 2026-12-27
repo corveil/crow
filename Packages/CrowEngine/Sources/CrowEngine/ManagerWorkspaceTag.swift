@@ -6,7 +6,7 @@ import Foundation
 /// CROW-1386).
 ///
 /// Shared by every surface that creates one — `create-manager` (CLI and the
-/// web's New Manager dialog) and Scratch `todo explore` / `todo ticket` — so the rule
+/// web UI's New) and Scratch `todo explore` / `todo ticket` — so the rule
 /// has one implementation. Pure: config in, decision out.
 ///
 /// Every new extra Manager has a workspace (CROW-1386). Crow never guesses

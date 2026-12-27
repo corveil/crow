@@ -7,9 +7,8 @@
 // "Suggest your next message" (was General → Agent), and the Agent SDK host
 // check (was About). Debug mode stays in About: it is a diagnostic switch, not
 // an unfinished feature (operator decision on #1786). The CI queue controller's
-// toggle joined them in crow#1787 (its queue is on the Merge train page), the trial
-// flags (one-week trials with a keep-or-kill verdict) in crow#1810, and the
-// deterministic dispatch toggle (crow#1804, was Automation) in crow#1854.
+// toggle joined them in crow#1787 (its queue is on the Merge train page), and
+// the trial flags (one-week trials with a keep-or-kill verdict) in crow#1810.
 (function () {
   const T = window.CrowSettingsTabs = window.CrowSettingsTabs || {};
   const S = new Proxy({}, {
@@ -38,20 +37,6 @@
 
     body.appendChild(S.group('CI queue'));
     renderCIQueue(body);
-
-    // Deterministic dispatch (crow#1804): the same `deterministicDispatch.enabled`
-    // key `crow automation set --deterministic-dispatch` writes. Moved here from
-    // Automation in crow#1854; the CLI verb stayed put.
-    body.appendChild(S.group('Deterministic dispatch'));
-    S.cfg.deterministicDispatch = S.cfg.deterministicDispatch || { enabled: false };
-    const dd = S.toggleField('Set up sessions without the Manager', S.cfg.deterministicDispatch, 'enabled',
-      'Start Working, Start Exploring (single and batch), Scratch Work, MCP start_work and the crow:auto / crow:explore labels '
-      + 'run crowd\'s start-work instead of typing /crow-workspace into the primary Manager. No LLM sets the session up. '
-      + 'Each dispatch is logged to crowd-automation.log, and a created session sends Auto-Workspace Created. '
-      + 'While it is on, the primary Manager is locked and its tab shows the dispatch log. '
-      + 'CLI: crow automation set --deterministic-dispatch true|false.');
-    dd.querySelector('input').classList.add('st-deterministic-dispatch-toggle');
-    body.appendChild(dd);
 
     body.appendChild(S.group('Trials'));
     renderTrials(body);
@@ -106,7 +91,7 @@
     // Managers (crow#1634).
     const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code, or Codex where the host check says Codex starts. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
+    ], { help: 'Applies to new Managers (New, Scratch, crow:auto) while the toggle above is on, with Claude Code, or Codex where the host check says Codex starts. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
     // The suggested next message (crow#1734). On unless stored as false, so
     // toggleField's own `!!value` is corrected below.
     const suggestions = S.toggleField('Suggest your next message', rt, 'promptSuggestions',

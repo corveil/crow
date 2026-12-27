@@ -12,8 +12,8 @@ public struct SpawnChild: ParsableCommand {
         discussion: """
         One session, one PR: Crow's automation watches one PR per session. When \
         the work needs a second PR, start a child for it instead of opening it \
-        in this session. The child is a work session with no ticket, running \
-        Claude Code on the SDK runtime, with this session as its parent.
+        in this session. The child is a work session with no ticket, on \
+        the SDK runtime, with this session as its parent.
 
         --repo REPO --task TEXT starts new work: a worktree \
         {devRoot}/{workspace}/{repo}-{slug} on feature/{slug} off the default \
@@ -34,8 +34,10 @@ public struct SpawnChild: ParsableCommand {
         Manager or the operator accepting a second-PR offer), crowd tells that \
         session's agent when the child takes over one of its worktrees, and \
         the output's parent_notice says whether it was told (sent, queued or \
-        not_sent). The child inherits the parent's model and effort, and never \
-        starts in auto permission mode unless the parent is in it. A parent \
+        not_sent). The child runs Claude Code, and inherits the parent's model and \
+        effort when the parent runs it too. --agent, --model, --effort and --permission-mode override them \
+        (crow start-options lists what each agent takes). A child's mode never \
+        allows more than its parent's. A parent \
         may have defaults.maxLiveChildren live spawned children (5; crow \
         defaults set --max-live-children). Needs the SDK runtime on for work \
         sessions. Run outside a session with no --parent, it starts a \
@@ -81,6 +83,7 @@ public struct SpawnChild: ParsableCommand {
         name: .long,
         help: "Machine a session with no parent runs on: this, a machine label or id, or auto (machines.picker trial)")
     var host: String?
+    @OptionGroup var agentOptions: AgentStartOptions
     @Flag(
         name: .customLong("no-notify"),
         help: "Don't tell the parent when this child's run ends, its PR merges or closes, or it needs a person")
@@ -107,6 +110,7 @@ public struct SpawnChild: ParsableCommand {
                 throw ValidationError("--base-branch goes with --task; a PR's child checks out the PR's branch.")
             }
         }
+        try agentOptions.check()
         if let parent = trimmed(parent), UUID(uuidString: parent) == nil {
             throw ValidationError("--parent must be a session UUID.")
         }
@@ -150,6 +154,7 @@ public struct SpawnChild: ParsableCommand {
         if let workspace = trimmed(workspace) { params["workspace"] = .string(workspace) }
         if let name = trimmed(name) { params["name"] = .string(name) }
         if let baseBranch = trimmed(baseBranch) { params["base_branch"] = .string(baseBranch) }
+        agentOptions.add(to: &params)
         if noNotify { params["notify"] = .bool(false) }
         return params
     }

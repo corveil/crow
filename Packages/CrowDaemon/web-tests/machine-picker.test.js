@@ -2,27 +2,28 @@ const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource, loadSettingsSource } = require('./load-client');
 
-// crow#1832: picking the machine a new Manager runs on (machine-picker.js, the
-// New Manager dialog in sidebar-chrome.js, Settings → Integrations →
+// crow#1832: picking the machine a new Manager runs on (machine-picker.js, New
+// with "No repo" picked in quick-spawn.js, Settings → Integrations →
 // Machines). Runs the real client + Settings scripts under jsdom against a
 // stubbed rpc, and checks:
-//   - with the machines.picker flag off, the dialog has no Host and never
-//     asks machines-list; a job's dialog has none with the flag on either;
+//   - with the machines.picker flag off, New has no Host and never asks
+//     machines-list; a cascade has none with the flag on either;
 //   - on, the Host select offers Automatic, this machine and each other
 //     machine once, greys out one that can't take it with its reason, and
 //     re-reads the machines when the workspace changes;
 //   - ⌘⇧H cycles the machines that can take it;
 //   - machines-list is asked for the first message as typed (none, its
 //     size), again when it crosses blank or 16 KB, so the note, the greyed
-//     machines and Automatic say what Create will do;
+//     machines and Automatic say what Start will do;
 //   - another machine needs a first message (of up to 16 KB); then
 //     create-manager goes with host and prompt, and a toast names the machine;
 //   - a machine picked by hand that the next answer greys out or leaves out
-//     stays picked: Create waits and asks again, and never sends Automatic;
+//     stays picked: Start waits and asks again, and never sends Automatic;
 //   - a machine whose dispatch opt-in Corveil doesn't report can be picked by
 //     hand, with a warning in the note and the toast;
-//   - a create-manager error (no machine fits) shows its reasons in the
-//     dialog, which stays open with the first message kept;
+//   - a create-manager error (no machine fits) shows its reasons in the box,
+//     which keeps the first message; an answer that never came leaves a row
+//     and empties the box, so Start can't make a second Manager;
 //   - a remote browser gets this machine only;
 //   - Settings → Integrations → Machines sets a weight through
 //     machines-weight-set, only with the flag on;
@@ -34,11 +35,12 @@ const epilogue = `
   set picker(v) { machinesPickerOn = v; },
   get picker() { return machinesPickerOn; },
   set local(v) { uiConfig.isLocal = v; },
-  open(opts) { return openNewManagerDialog(opts); },
+  open(seed) { return openNewBox(Object.assign({ manager: true }, seed)); },
+  get pending() { return quickSpawnPending; },
+  get draft() { return quickSpawnDraft; },
   options(list, local) { return machineHostOptions(list, local); },
   onFlags(flags) { machinePickerOnFlags(flags); },
   toastText(result) { return machinePickToastText(result); },
-  failureText(e, params) { return machineCreateFailureText(e, params); },
   promptBytes(text) { return machinePromptBytes(text); },
   openSettings: (tab) => window.openSettings(tab),
 };
@@ -165,11 +167,17 @@ const settle = async (n = 80) => { for (let i = 0; i < n; i++) await Promise.res
 async function openDialog(h, opts) {
   h.T.open(opts);
   await settle();
-  const card = h.doc.querySelector('.new-manager-card');
-  if (!card) throw new Error('the dialog never opened');
+  const card = h.doc.querySelector('#board .quick-spawn');
+  if (!card) throw new Error('New never opened');
   return card;
 }
 
+const say = (card, text) => {
+  const box = card.querySelector('.qs-prompt');
+  box.value = text;
+  box.dispatchEvent(new (box.ownerDocument.defaultView.Event)('input', { bubbles: true }));
+};
+const errorText = (card) => card.querySelector('.qs-error').textContent;
 const hostSelect = (card) => card.querySelector('.machine-host-select');
 const options = (card) => Array.from(hostSelect(card).options).map((o) => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
 const buttonByText = (root, text) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === text) || null;
@@ -182,8 +190,8 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const h = load({ picker: false, handler: (m) => (m === 'create-manager' ? Promise.resolve({ session_id: 's1' }) : Promise.reject(new Error(m))) });
     const card = await openDialog(h);
     check('no Host select', hostSelect(card) === null);
-    check('no first message', card.querySelector('.machine-host-prompt') === null);
-    buttonByText(card, 'Create').click();
+    check('Start reads Start with no first message', !buttonByText(card, 'Start').disabled);
+    buttonByText(card, 'Start').click();
     await settle();
     const create = h.calls.find((c) => c.method === 'create-manager');
     check('create-manager goes without host', !!create && create.params.host === undefined && create.params.workspace === 'Acme');
@@ -215,29 +223,26 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('the Mini can be picked, saying it needs a first message',
       !mini.disabled && mini.text === 'Mini — needs a first message');
     let note = card.querySelector('.machine-host-note').textContent;
-    check('the note says Automatic keeps it here, as Create would',
+    check('the note says Automatic keeps it here, as Start would',
       note === 'Automatic keeps it on this machine now: another machine needs a first message.');
 
     // A first message: asked again, and now Automatic sends it to the Mini.
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = 'Hello';
-    prompt.oninput();
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, 'Hello');
     check('until it answers, the note claims no pick',
       card.querySelector('.machine-host-note').textContent
-        === 'Automatic picks the least-loaded machine that can take it when you create it.');
+        === 'Automatic picks the least-loaded machine that can take it when you start it.');
     await settle();
     let asks = h.calls.filter((c) => c.method === 'machines-list');
     check('a first message asks again, with its size',
       asks.length === 2 && asks[1].params.has_prompt === true && asks[1].params.prompt_bytes === 5);
     note = card.querySelector('.machine-host-note').textContent;
     check('the note names Automatic\'s pick', note === 'Automatic picks Mini now, through Corveil dispatch.');
-    prompt.value = 'Hello there, é';
-    prompt.oninput();
+    say(card, 'Hello there, é');
     await settle();
     asks = h.calls.filter((c) => c.method === 'machines-list');
     check('more of a first message doesn\'t ask again', asks.length === 2);
-    prompt.value = '   ';
-    prompt.oninput();
+    say(card, '   ');
     await settle();
     asks = h.calls.filter((c) => c.method === 'machines-list');
     check('clearing it asks again', asks.length === 3 && asks[2].params.has_prompt === false);
@@ -265,28 +270,27 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const card = await openDialog(h);
     hostSelect(card).value = MINI;
     hostSelect(card).onchange();
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
     check('without a first message nothing is created', !h.calls.some((c) => c.method === 'create-manager'));
     const note = card.querySelector('.machine-host-note');
     check('the note says why, in red', note.textContent === 'Mini needs a first message: Corveil sends the Manager with one.'
       && note.classList.contains('machine-host-problem'));
-    check('the dialog stays open', h.doc.querySelector('.new-manager-card') === card);
+    check('the box stays', h.doc.querySelector('#board .quick-spawn') === card);
 
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = '  Triage the inbox  ';
-    prompt.oninput();
-    // Enter in the first message is a new line, not Create.
-    prompt.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, '  Triage the inbox  ');
+    // Shift+Enter in the first message is a new line, not Start.
+    card.querySelector('.qs-prompt').dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
     await settle();
-    check('Enter in the first message doesn\'t create', !h.calls.some((c) => c.method === 'create-manager'));
-    buttonByText(card, 'Create').click();
+    check('Shift+Enter in the first message doesn\'t start it', !h.calls.some((c) => c.method === 'create-manager'));
+    buttonByText(card, 'Start').click();
     await settle();
     const creates = h.calls.filter((c) => c.method === 'create-manager');
     check('one create-manager', creates.length === 1);
     const p = creates[0] && creates[0].params;
-    check('with the host, the trimmed first message, the workspace and the agent',
-      !!p && p.host === MINI && p.prompt === 'Triage the inbox' && p.workspace === 'Acme' && p.agent_kind === 'claude-code');
+    check('with the host, the trimmed first message and the workspace, and no agent of its own',
+      !!p && p.host === MINI && p.prompt === 'Triage the inbox' && p.workspace === 'Acme' && !('agent_kind' in p));
     const toast = h.doc.querySelector('.machine-pick-toast');
     check('a toast names the machine', !!toast && toast.textContent === 'Sent to Mini: the Manager is queued there.');
   }
@@ -299,8 +303,8 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
         warning: 'Mini names and runs the Manager by its own defaults: name weren\'t sent' })
       : Promise.reject(new Error(m))) });
     const card = await openDialog(h);
-    card.querySelector('.machine-host-prompt').value = 'Hello';
-    buttonByText(card, 'Create').click();
+    say(card, 'Hello');
+    buttonByText(card, 'Start').click();
     await settle();
     const create = h.calls.find((c) => c.method === 'create-manager');
     check('create-manager with host auto', !!create && create.params.host === 'auto' && create.params.prompt === 'Hello');
@@ -312,80 +316,40 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('no host in the answer, no toast', h.T.toastText({ session_id: 's' }) === null);
   }
 
-  console.log('No machine fits: the dialog stays open, says why and keeps the message:');
+  console.log('No machine fits: New says why and keeps the message:');
   {
     const message = 'No machine can take it: laptop (over 95% CPU), Mini (offline)';
-    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(new Error(message)) : Promise.reject(new Error(m))) });
+    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(Object.assign(new Error(message), { code: -32000 })) : Promise.reject(new Error(m))) });
     const card = await openDialog(h);
-    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
-    buttonByText(card, 'Create').click();
+    say(card, 'Triage the inbox');
+    buttonByText(card, 'Start').click();
     await settle();
-    check('the dialog stays open', h.doc.querySelector('.new-manager-card') === card);
-    const note = card.querySelector('.machine-host-note');
-    check('the note shows each machine and its reason, in red',
-      note.textContent === 'New manager failed: ' + message && note.classList.contains('machine-host-problem'));
-    check('the first message is kept', card.querySelector('.machine-host-prompt').value === 'Triage the inbox');
+    check('the box shows each machine and its reason', errorText(card) === message && !card.querySelector('.qs-error').hidden);
+    check('the first message is kept', card.querySelector('.qs-prompt').value === 'Triage the inbox');
+    check('it is still a Manager', card.querySelector('.qs-repo').value === '/manager');
     check('no alert over it', h.doc.querySelectorAll('.text-prompt-body').length === 0);
-    check('Create can be pressed again', !buttonByText(card, 'Create').disabled);
+    check('Start can be pressed again', !buttonByText(card, 'Start').disabled);
     check('no toast', h.doc.querySelector('.machine-pick-toast') === null);
     const sent = h.calls.find((c) => c.method === 'create-manager');
     check('Automatic waits 90 s: the gateway\'s key and machines come first',
       sent.opts && sent.opts.timeoutMs === 90000);
   }
 
-  console.log('The browser stops waiting: the dialog says the Manager may still start:');
-  {
-    const late = new Error('rpc timeout: create-manager (no response in 90s)');
-    late.rpcTimeout = true;
-    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(late) : Promise.reject(new Error(m))) });
+  console.log('An answer that never came: the Manager may still start, so nothing invites a second one:');
+  for (const [what, error] of [
+    ['the browser stops waiting', Object.assign(new Error('rpc timeout: create-manager (no response in 90s)'), { rpcTimeout: true })],
+    ['the connection closes', Object.assign(new Error('rpc: connection closed'), { rpcClosed: true })],
+    ['Corveil doesn\'t answer the send', Object.assign(new Error('Crow didn\'t hear back, so the Manager may still be queued for Mini'), { code: -32010 })],
+  ]) {
+    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(error) : Promise.reject(new Error(m))) });
     const card = await openDialog(h);
-    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
-    buttonByText(card, 'Create').click();
+    say(card, 'Triage the inbox');
+    buttonByText(card, 'Start').click();
     await settle();
-    check('not "failed", and a second Create is warned off, here and on the other machines',
-      card.querySelector('.machine-host-note').textContent === 'Crow stopped waiting for the new Manager, but it '
-        + 'may still start: check the sidebar here and on your other machines before you create another.');
-    check('this machine by hand: only the sidebar here',
-      h.T.failureText(late, { host: 'this' }) === 'Crow stopped waiting for the new Manager, but it may still start: '
-        + 'check the sidebar before you create another.');
-  }
-
-  console.log('The connection to crowd closes during Create: the dialog says the Manager may still start:');
-  {
-    const closed = new Error('rpc: connection closed');
-    closed.rpcClosed = true;
-    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(closed) : Promise.reject(new Error(m))) });
-    const card = await openDialog(h);
-    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
-    buttonByText(card, 'Create').click();
-    await settle();
-    check('not "failed", and a second Create is warned off, here and on the other machines',
-      card.querySelector('.machine-host-note').textContent === 'The connection to Crow closed before it confirmed '
-        + 'the new Manager, but it may still start: check the sidebar here and on your other machines before you '
-        + 'create another.');
-    check('the dialog stays open with the message kept',
-      h.doc.querySelector('.new-manager-card') === card
-        && card.querySelector('.machine-host-prompt').value === 'Triage the inbox');
-    check('this machine by hand: only the sidebar here',
-      h.T.failureText(closed, { host: 'this' }) === 'The connection to Crow closed before it confirmed the new '
-        + 'Manager, but it may still start: check the sidebar before you create another.');
-  }
-
-  console.log('Corveil doesn\'t answer the send: the dialog says the Manager may still be queued:');
-  {
-    const lost = new Error('Crow didn\'t hear back from https://corveil.example (timed out), so the Manager may '
-      + 'still be queued for Mini: check Mini\'s sidebar before you create another');
-    lost.code = -32010;
-    const h = load({ handler: (m) => (m === 'create-manager' ? Promise.reject(lost) : Promise.reject(new Error(m))) });
-    const card = await openDialog(h);
-    card.querySelector('.machine-host-prompt').value = 'Triage the inbox';
-    buttonByText(card, 'Create').click();
-    await settle();
-    check('not "failed": the note is crowd\'s own words',
-      card.querySelector('.machine-host-note').textContent === lost.message + '.');
-    check('the dialog stays open with the message kept',
-      h.doc.querySelector('.new-manager-card') === card
-        && card.querySelector('.machine-host-prompt').value === 'Triage the inbox');
+    check(what + ': the message leaves the box', card.querySelector('.qs-prompt').value === '');
+    check(what + ': the box says it may have started', /may (still|have)/.test(errorText(card)));
+    check(what + ': its row keeps the message', h.T.pending.length === 1 && h.T.pending[0].state === 'unknown'
+      && h.T.pending[0].prompt === 'Triage the inbox');
   }
 
   console.log('This machine by hand asks the gateway nothing, so keeps the usual wait:');
@@ -396,13 +360,13 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const card = await openDialog(h);
     hostSelect(card).value = 'this';
     hostSelect(card).onchange();
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
     const sent = h.calls.find((c) => c.method === 'create-manager');
     check('the per-method limit applies', sent.params.host === 'this' && sent.opts.timeoutMs === undefined);
   }
 
-  console.log('This machine busy and no first message: the dialog says what Create will do:');
+  console.log('This machine busy and no first message: New says what Start will do:');
   {
     // Automatic has nowhere to go until there is a first message for the Mini.
     const busy = (params) => (params.has_prompt === false
@@ -427,9 +391,8 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('this machine is picked instead', hostSelect(card).value === 'this');
     check('the note says this machine is busy',
       card.querySelector('.machine-host-note').textContent === 'This machine is over 95% CPU now.');
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = 'Hello';
-    prompt.oninput();
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, 'Hello');
     await settle();
     opts = options(card);
     check('with a first message Automatic is back, and picked again', !opts[0].disabled && hostSelect(card).value === 'auto');
@@ -440,9 +403,8 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
   {
     const h = load();
     const card = await openDialog(h);
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = 'x'.repeat(16 * 1024 + 1);
-    prompt.oninput();
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, 'x'.repeat(16 * 1024 + 1));
     await settle();
     const ask = h.calls.filter((c) => c.method === 'machines-list').pop();
     check('asked with its size', ask.params.prompt_bytes === 16 * 1024 + 1);
@@ -450,7 +412,7 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('the Mini says so and can still be chosen', !mini.disabled && mini.text === 'Mini — first message over 16 KB');
     hostSelect(card).value = MINI;
     hostSelect(card).onchange();
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
     check('nothing is created', !h.calls.some((c) => c.method === 'create-manager'));
     check('the note says why', card.querySelector('.machine-host-note').textContent
@@ -486,8 +448,8 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     hostSelect(card).onchange();
     check('the note warns that nothing may start',
       card.querySelector('.machine-host-note').textContent.includes('Corveil doesn’t say whether it takes dispatch: if it’s off there, nothing starts.'));
-    card.querySelector('.machine-host-prompt').value = 'Hello';
-    buttonByText(card, 'Create').click();
+    say(card, 'Hello');
+    buttonByText(card, 'Start').click();
     await settle();
     const toast = h.doc.querySelector('.machine-pick-toast');
     check('the toast carries the warning and the run to check',
@@ -495,7 +457,7 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
       && toast.textContent.includes('crow dispatch-status r3'));
   }
 
-  console.log('A machine picked by hand that can\'t take it on the next ask stays picked, and Create waits:');
+  console.log('A machine picked by hand that can\'t take it on the next ask stays picked, and Start waits:');
   {
     // The gateway answers the first ask (no message yet) and times out on
     // the one the first message's first character makes.
@@ -517,34 +479,33 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     hostSelect(card).value = MINI;
     hostSelect(card).onchange();
     answer = alone;
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = 'Triage the inbox';
-    prompt.oninput();
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, 'Triage the inbox');
     await settle();
     const note = card.querySelector('.machine-host-note');
     const mini = options(card).find((o) => o.value === MINI);
     check('the gateway times out: the Mini stays picked, greyed out',
       hostSelect(card).value === MINI && !!mini && mini.disabled && mini.text === 'Mini — not listed');
-    check('the note says why Create waits, in red',
+    check('the note says why Start waits, in red',
       note.textContent === 'Couldn’t list your other machines: ' + why + '. Mini isn’t available now (not listed). '
-        + 'Pick another host, or press Create to ask again.' && note.classList.contains('machine-host-problem'));
+        + 'Pick another host, or press Start to ask again.' && note.classList.contains('machine-host-problem'));
     const asks = h.calls.filter((c) => c.method === 'machines-list').length;
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
-    check('Create sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
+    check('Start sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
     check('and asks for the machines again', h.calls.filter((c) => c.method === 'machines-list').length === asks + 1);
     check('the message is kept', prompt.value === 'Triage the inbox');
 
-    // The gateway answers again: the Mini is back, still picked, and Create sends it there.
+    // The gateway answers again: the Mini is back, still picked, and Start sends it there.
     answer = null;
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
     check('still the Mini, now available', hostSelect(card).value === MINI
       && !options(card).find((o) => o.value === MINI).disabled);
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
     const creates = h.calls.filter((c) => c.method === 'create-manager');
-    check('Create sends it to the Mini, never Automatic', creates.length === 1 && creates[0].params.host === MINI);
+    check('Start sends it to the Mini, never Automatic', creates.length === 1 && creates[0].params.host === MINI);
   }
   {
     // The Mini goes over 95% CPU between the two asks.
@@ -559,25 +520,24 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     hostSelect(card).value = MINI;
     hostSelect(card).onchange();
     answer = withMini({ cpu: 0.97, score: null, skip: 'busy', skip_text: 'over 95% CPU', pickable: false });
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = 'Triage the inbox';
-    prompt.oninput();
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, 'Triage the inbox');
     await settle();
     const note = card.querySelector('.machine-host-note');
     check('the Mini goes busy: it stays picked, greyed out with its reason',
       hostSelect(card).value === MINI && options(card).find((o) => o.value === MINI).text === 'Mini — over 95% CPU');
     check('the note names the Mini and why, not Automatic',
-      note.textContent === 'Mini isn’t available now (over 95% CPU). Pick another host, or press Create to ask again.');
-    buttonByText(card, 'Create').click();
+      note.textContent === 'Mini isn’t available now (over 95% CPU). Pick another host, or press Start to ask again.');
+    buttonByText(card, 'Start').click();
     await settle();
-    check('Create sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
+    check('Start sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
     // Choosing Automatic is yours to do.
     hostSelect(card).value = 'auto';
     hostSelect(card).onchange();
-    buttonByText(card, 'Create').click();
+    buttonByText(card, 'Start').click();
     await settle();
     const creates = h.calls.filter((c) => c.method === 'create-manager');
-    check('once you pick Automatic, Create sends that', creates.length === 1 && creates[0].params.host === 'auto');
+    check('once you pick Automatic, Start sends that', creates.length === 1 && creates[0].params.host === 'auto');
   }
   {
     // Automatic picked by hand, and no machine fits on the next ask: it
@@ -591,19 +551,18 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     hostSelect(card).value = 'auto';
     hostSelect(card).onchange();
     answer = Object.assign({}, LIST, { auto: null, auto_error: noFit });
-    const prompt = card.querySelector('.machine-host-prompt');
-    prompt.value = 'Triage the inbox';
-    prompt.oninput();
+    const prompt = card.querySelector('.qs-prompt');
+    say(card, 'Triage the inbox');
     await settle();
     check('Automatic picked by hand stays picked when nothing fits', hostSelect(card).value === 'auto');
     check('the note gives crowd\'s reasons',
-      card.querySelector('.machine-host-note').textContent === noFit + '. Pick another host, or press Create to ask again.');
-    buttonByText(card, 'Create').click();
+      card.querySelector('.machine-host-note').textContent === noFit + '. Pick another host, or press Start to ask again.');
+    buttonByText(card, 'Start').click();
     await settle();
-    check('Create sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
+    check('Start sends nothing', !h.calls.some((c) => c.method === 'create-manager'));
   }
 
-  console.log('The workspace\'s gateway can\'t be asked: the dialog says so:');
+  console.log('The workspace\'s gateway can\'t be asked: New says so:');
   {
     const why = 'workspace Acme\'s Corveil gateway didn\'t answer in 15 s';
     const unasked = () => Object.assign({}, LIST, {
@@ -697,11 +656,17 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('this machine is the default', hostSelect(card).value === 'this');
   }
 
-  console.log('A job\'s dialog keeps its own params:');
+  console.log('A cascade starts here, with its own name:');
   {
     const h = load();
-    const card = await openDialog(h, { title: 'Cascade', params: { name: 'cascade', prompt: 'Go' }, onCreated() {} });
-    check('no Host select', hostSelect(card) === null);
+    const card = await openDialog(h, { text: 'Go', name: 'cascade' });
+    check('no Host to pick', card.querySelector('.qs-host').hidden && card.querySelector('.machine-host-note').hidden);
+    check('and no machine is asked', !h.calls.some((c) => c.method === 'machines-list'));
+    buttonByText(card, 'Start').click();
+    await settle();
+    const create = h.calls.find((c) => c.method === 'create-manager');
+    check('create-manager with its name and prompt, and no host',
+      !!create && create.params.name === 'cascade' && create.params.prompt === 'Go' && !('host' in create.params));
   }
 
   console.log('list-sessions flags turn it on and off:');

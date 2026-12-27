@@ -347,4 +347,14 @@ struct WorkspaceSkillFastPathTests {
         #expect(section.contains("a ticket URL takes the\n   **Fast path**"))
         #expect(section.contains("Never send several `crow start-work` or `setup.sh` calls in one\n   message."))
     }
+
+    /// crow#1988: a Manager finishing a setup keeps the agent New picked.
+    @Test func theBriefKeepsTheChosenAgent() {
+        let request = DispatchRequest(
+            url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(agent: .codex, model: "gpt-x"))
+        let result: [String: JSONValue] = ["status": .string("error"), "step": .string("setup"), "message": .string("x")]
+        #expect(DispatchFallback.brief(request: request, result: result).contains("`--agent-kind codex --model gpt-x`"))
+        #expect(!DispatchFallback.brief(request: DispatchRequest(url: "https://github.com/o/r/issues/1", origin: .board), result: result)
+            .contains("--agent-kind"))
+    }
 }

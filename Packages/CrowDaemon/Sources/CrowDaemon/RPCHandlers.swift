@@ -101,11 +101,10 @@ func makeCommandRouter(
     // test router off `~/.local/share/crow`: `web-diag` and `list-web-diag`
     // then answer with an application error. Production passes `.live`.
     webDiag: WebDiagLog? = nil,
-    // Deterministic dispatch (crow#1804). Nil, the default: with the flag on,
-    // the URL entry points answer with an application error instead of
-    // typing into the primary. Production passes `makeLiveDispatcher`'s.
+    // Starts every ticket link (crow#1804). Nil, the default: the URL entry
+    // points answer with an application error. Production passes `makeLiveDispatcher`'s.
     dispatcher: DeterministicDispatcher? = nil,
-    // The dispatch log the primary Manager's locked view reads (crow#1805).
+    // The log the Dispatch log page reads (crow#1805).
     // Nil, the default: `list-dispatch-log` answers with an application error.
     // Production passes `.live`, the one the dispatcher records into.
     dispatchLog: DispatchLog? = nil,
@@ -226,13 +225,20 @@ func makeCommandRouter(
     handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
+    // crow#1988: what New says a link is, and the agents it offers.
+    handlers.merge(
+        makeStartPreviewHandlers(
+            appState: appState, devRoot: devRoot, agentRuntime: agentRuntime,
+            sdkHost: { await agentRuntimeStatus?.status() })
+    ) { existing, _ in existing }
     // crow#1823: a ticketless child session that owns its next PR.
     handlers.merge(
         makeChildSpawnHandlers(
             appState: appState, store: store, devRoot: devRoot, agentRuntime: agentRuntime,
-            sessionService: sessionService, notifyAgent: agentNotifier(autoRespond))
+            sessionService: sessionService, notifyAgent: agentNotifier(autoRespond),
+            sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
-    handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeDispatchLogHandlers(log: dispatchLog)) { existing, _ in existing }
     // crow#1832: `create-manager` with `host` starts the Manager on the
     // machine it names or the picker chooses; without it, as before.
     if let createManager = handlers["create-manager"] {

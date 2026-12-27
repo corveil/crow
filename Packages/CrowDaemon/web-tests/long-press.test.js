@@ -29,6 +29,7 @@ const dom = new JSDOM(
      <div id="app">
        <div id="terminal-wrap"><div id="terminal"></div></div>
      </div>
+     <div id="board"></div>
    </body></html>`,
   { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' }
 );
@@ -236,8 +237,8 @@ console.log('\nDesktop right-click is unchanged:');
   check('positioned at the cursor', menu().style.left === '42px' && menu().style.top === '84px');
 }
 
-// The sidebar's "+" uses the same bridge: a hold opens the New Manager dialog,
-// a tap opens the new-session draft. It had its own attachLongPress, which
+// The sidebar's "+" uses the same bridge: a hold opens New for a Manager,
+// a tap opens it for a session. It had its own attachLongPress, which
 // session-menu.js's (loaded later) silently replaced; a flag only the swallowed
 // click could clear then ate the next tap.
 async function plusButton() {
@@ -252,7 +253,8 @@ async function plusButton() {
   T.rpc = (method) => { rpcCalls.push(method); return Promise.resolve(answers[method] || {}); };
   const drain = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
   const created = () => rpcCalls.filter((m) => m === 'create-manager').length;
-  const dialog = () => window.document.querySelector('.new-manager-card');
+  const box = () => window.document.querySelector('#board .quick-spawn');
+  const repo = () => box().querySelector('.qs-repo').value;
   const send = (plus, type, points) => {
     const e = new window.Event(type, { bubbles: true, cancelable: true });
     e.touches = points.map(([clientX, clientY]) => ({ clientX, clientY }));
@@ -274,16 +276,13 @@ async function plusButton() {
     const end = send(plus, 'touchend', []);
     if (clickAfterHold && !end.defaultPrevented) plus.click();
     await drain();
-    check('the hold opens the New Manager dialog', !!dialog());
+    check('the hold opens New for a Manager', !!box() && repo() === '/manager');
     check('and creates no Manager by itself', created() === 0);
-
-    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    check('Escape closes the dialog', !dialog());
 
     send(plus, 'touchstart', [[20, 20]]);
     if (!send(plus, 'touchend', []).defaultPrevented) plus.click();
     await drain();
-    check('the next tap opens the new-session draft', T.board === 'new-session' && created() === 0);
+    check('the next tap opens New for a session', T.board === 'new-session' && repo() !== '/manager' && created() === 0);
   }
 }
 

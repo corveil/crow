@@ -48,10 +48,13 @@ public struct ChildSpawnRequest: Equatable, Sendable {
     /// `--no-notify` (`notify: false`) turns it off. Means nothing without a
     /// parent.
     public var notifyParent: Bool
+    /// The agent (Claude Code or Codex), model, effort and permission mode
+    /// (crow#1988). Whatever is left out is the parent's or the default's.
+    public var choice: AgentStartChoice
 
     public init(
         parentSessionID: UUID?, workspace: String? = nil, work: Work, name: String? = nil,
-        baseBranch: String? = nil, notifyParent: Bool = true
+        baseBranch: String? = nil, notifyParent: Bool = true, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.parentSessionID = parentSessionID
         self.workspace = workspace
@@ -59,6 +62,7 @@ public struct ChildSpawnRequest: Equatable, Sendable {
         self.name = name
         self.baseBranch = baseBranch
         self.notifyParent = notifyParent
+        self.choice = choice
     }
 }
 
@@ -177,6 +181,24 @@ extension ChildSpawn {
         return parentPermissionMode(parent, config: config) == "auto" ? "auto" : "plan"
     }
 
+    /// ``permissionMode(parent:config:)``, or the mode asked for (crow#1988).
+    /// A child may ask for less than its parent has, never for more.
+    public static func permissionMode(
+        asked: String?, parent: Session?, config: AppConfig
+    ) throws -> String {
+        guard let asked else { return permissionMode(parent: parent, config: config) }
+        if let parent {
+            let own = parentPermissionMode(parent, config: config)
+            guard AgentStartChoice.autonomy(of: asked) <= AgentStartChoice.autonomy(of: own) else {
+                throw ChildSpawnRefusal(
+                    "permission_mode",
+                    "A child can't start with more autonomy than its parent: \(parent.name) is in \(own) mode, so "
+                        + "its child can't start in \(asked).")
+            }
+        }
+        return asked
+    }
+
     /// The parent's permission mode: the one its SDK runtime holds, or for a
     /// session that never started on it (a terminal session), the mode its
     /// launch used for its kind.
@@ -190,11 +212,17 @@ extension ChildSpawn {
     }
 
     /// The model and effort the child inherits: the parent's, when the parent
-    /// runs Claude Code and chose them for it (not for Codex before a
-    /// handoff, crow#1872); nil (the work session default) otherwise.
-    public static func inheritedOptions(parent: Session?) -> (model: String?, effort: String?) {
-        guard let parent, parent.agentKind == .claudeCode else { return (nil, nil) }
-        return (parent.currentAgentModel, parent.currentAgentEffort)
+    /// runs the child's agent and chose them for it (not for another before a
+    /// handoff, crow#1872); nil (the work session default) otherwise. A model
+    /// or effort asked for wins, and a model asked for brings no effort along:
+    /// the parent's may be one that model lacks (crow#1988).
+    public static func inheritedOptions(
+        parent: Session?, agent: AgentKind = .claudeCode, choice: AgentStartChoice = AgentStartChoice()
+    ) -> (model: String?, effort: String?) {
+        guard let parent, parent.agentKind == agent else { return (choice.model, choice.effort) }
+        return (
+            choice.model ?? parent.currentAgentModel,
+            choice.effort ?? (choice.model == nil ? parent.currentAgentEffort : nil))
     }
 }
 
@@ -347,7 +375,8 @@ extension ChildSpawn {
 extension ChildSpawn {
     /// The `spawn-child` params as a request: `parent_session_id` (optional),
     /// `workspace`, exactly one of `task` (with `repo`) or `pr_url`, `name`,
-    /// `base_branch` and `notify` (a boolean, default true). A malformed
+    /// `base_branch`, `notify` (a boolean, default true), and the agent,
+    /// model, effort and permission mode of ``AgentStartChoice``. A malformed
     /// request is a refusal with code `bad_request`.
     public static func request(from params: [String: JSONValue]) throws -> ChildSpawnRequest {
         func text(_ key: String) throws -> String? {
@@ -388,8 +417,12 @@ extension ChildSpawn {
             guard let value = raw.boolValue else { throw ChildSpawnRefusal("bad_request", "notify must be true or false") }
             notify = value
         }
+        let choice: AgentStartChoice
+        do { choice = try AgentStartChoice(params: params) } catch let invalid as AgentStartChoice.Invalid {
+            throw ChildSpawnRefusal("bad_request", invalid.message)
+        }
         return ChildSpawnRequest(
             parentSessionID: parent, workspace: try text("workspace"), work: work, name: try text("name"),
-            baseBranch: try text("base_branch"), notifyParent: notify)
+            baseBranch: try text("base_branch"), notifyParent: notify, choice: choice)
     }
 }

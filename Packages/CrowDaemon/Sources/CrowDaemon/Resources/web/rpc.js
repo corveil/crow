@@ -33,7 +33,8 @@ const RPC_TIMEOUTS_MS = {
   'batch-start-review': 120000, // no CLI twin; at least as slow as start-review
   'job-run': 120000,
   'run-job': 120000,
-  // Board reads and Manager-keystroke writes (the CLI's `boardTimeout`).
+  // Board reads and starts (the CLI's `boardTimeout`). New waits for the
+  // setup itself (`wait`), with its own limit (quick-spawn.js).
   'work-on-issue': 60000,
   'batch-work-on-issues': 60000,
   'create-manager': 60000,
@@ -64,12 +65,16 @@ const RPC_TIMEOUTS_MS = {
   // behind a runner start in flight (crow#1697). CLI: 90s.
   'stop-agent-task': 90000,
   // A git fetch, a worktree add, and the SDK runner's start up to its first
-  // message (crow#1823). The new-session draft (crow#1834) and the Inbox's
+  // message (crow#1823). The New (crow#1834) and the Inbox's
   // Spawn a child (crow#1833) send it. CLI: 180s.
   'spawn-child': 180000,
   // The host check runs `claude --version` and `codex --version` (20 s), then
   // Codex's sign-in probe (15 s, crow#1875). CLI: 60s.
   'agent-runtime-status': 60000,
+  // What New shows before Start (crow#1988): a gh, glab or Jira read, and the
+  // same host check.
+  'start-preview': 60000,
+  'start-options': 60000,
 };
 function rpcTimeoutFor(method) {
   const ms = RPC_TIMEOUTS_MS[method];
@@ -343,7 +348,7 @@ function onServerChanged() {
     refreshLive();
     refreshBoard('tickets');
     refreshBoard('reviews');
-    // crow#1834: an open new-session draft with nothing to offer looks again.
+    // crow#1834: an open New box with nothing to offer looks again.
     if (typeof quickSpawnRetryLoad === 'function') quickSpawnRetryLoad();
     if (selectedId) refreshArtifacts(selectedId);
     refreshVersionUpdateBanner();
@@ -486,7 +491,7 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // until the config loads, like chatViewEnabled.
   sdkRuntimeEnabled: null,
   // Whether new work sessions run on it (`--work-runtime sdk`), which the
-  // new-session draft needs (crow#1834). null until the config loads.
+  // New box needs (crow#1834). null until the config loads.
   sdkWorkRuntime: null,
   // Suggested next message in an SDK session's composer (#1734, `crow agents
   // set --sdk-prompt-suggestions`): on unless the config turns it off. null
@@ -495,10 +500,6 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // Debug mode (Settings → About, `crow ui set --debug-mode`): gates
   // diagnostic features such as the sidebar recording indicator.
   debugMode: false,
-  // Deterministic dispatch (crow#1804, `crow automation set
-  // --deterministic-dispatch`): while on, the primary Manager is locked and
-  // its pill opens the dispatch log, not its terminal (crow#1805).
-  deterministicDispatch: false,
   // The CI queue controller (crow#1787): while on, the sidebar has the Merge
   // train pill, whose page shows its queues.
   ciQueueEnabled: false };
@@ -514,7 +515,7 @@ async function loadUIConfig() {
     const workRuntime = uiConfig.sdkRuntimeEnabled && !!cfg.sdkRuntime.byKind && cfg.sdkRuntime.byKind.work === 'sdk';
     if (uiConfig.sdkWorkRuntime !== workRuntime) {
       uiConfig.sdkWorkRuntime = workRuntime;
-      // An open new-session draft and the Inbox's second-PR cards say when
+      // An open New box and the Inbox's second-PR cards say when
       // it is off.
       if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
       if (typeof inboxChanged === 'function') inboxChanged();
@@ -530,13 +531,6 @@ async function loadUIConfig() {
     }
     uiConfig.ciQueueEnabled = !!(cfg.ciQueue && cfg.ciQueue.enabled === true);
     uiConfig.debugMode = !!(cfg.debugMode && cfg.debugMode.enabled);
-    uiConfig.deterministicDispatch = !!(cfg.deterministicDispatch && cfg.deterministicDispatch.enabled === true);
-    // The flag turned on while the primary's terminal is open: lock it now
-    // (crow#1805). Turned off on the locked view: the next click opens it.
-    if (typeof primaryManagerLocked === 'function' && typeof selectedId !== 'undefined'
-        && primaryManagerLocked(selectedId) && typeof selectBoard === 'function') {
-      selectBoard('dispatch-log');
-    }
     const sw = cfg.switcher || {};
     uiConfig.switcherEnabled = sw.enabled !== false;
     uiConfig.switcherBinding = (sw.binding && String(sw.binding)) || 'cmd+/';
@@ -593,7 +587,7 @@ async function loadUIConfig() {
   if (window.crowBrand) window.crowBrand.setColor(uiConfig.brandmarkColor);
   renderSidebar();
   renderStatusBar();
-  // A new-session draft drawn before `isLocal` was known offers the other
+  // A New box drawn before `isLocal` was known offers the other
   // machines now (crow#1941).
   if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
   // An open SDK session isn't Chat's to re-apply (agent-view.js, crow#1626);

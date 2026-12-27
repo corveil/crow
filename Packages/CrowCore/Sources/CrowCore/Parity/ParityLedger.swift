@@ -395,9 +395,13 @@ public enum ParityLedger {
         .write("work-on-issue", cli: "work-on-issue", mcp: .write(scope: .sessionsSpawn)),
         .write("batch-work-on-issues", cli: "batch-work-on-issues"),
         .write("start-review", cli: "start-review", mcp: .write(scope: .sessionsSpawn)),
-        // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
-        // MCP yet: #1802 routes `start_work` through it behind a flag.
+        // Deterministic `/crow-workspace <url>` in crowd (crow#1803). MCP's
+        // `start_work` reaches it through `work-on-issue`.
         .write("start-work", cli: "start-work"),
+        // What New shows before Start (crow#1988): what a link is, and the
+        // agents, models, efforts and modes it offers.
+        .read("start-preview", cli: "start-preview"),
+        .read("start-options", cli: "start-options"),
         // A ticketless child session that owns its next PR (crow#1823). MCP
         // `spawn_child` under `sessions:spawn`, with the ADR 0019 CROW-1561
         // guards (`mcp_origin`).
@@ -407,8 +411,8 @@ public enum ParityLedger {
         // --pr`.
         .read("pr-offer-list", cli: "pr-offer list"),
         .write("pr-offer-dismiss", cli: "pr-offer dismiss"),
-        // The deterministic dispatch log the locked primary Manager's view
-        // reads (crow#1805).
+        // Every start from a ticket link, which the Dispatch log page reads
+        // (crow#1805).
         .read("list-dispatch-log", cli: "dispatch-log"),
         // `create-manager --runtime terminal|sdk` (crow#1634) is a param of
         // the same verb.
@@ -544,7 +548,7 @@ public enum ParityLedger {
         .read("workspace-list", cli: "workspace list"),
         .read("workspace-get", cli: "workspace get"),
         // crow#1834: the repos cloned in one workspace, for the web
-        // new-session draft's repo picker.
+        // New's repo picker.
         .read("workspace-repos", cli: "workspace repos"),
         .write("workspace-add", cli: "workspace add"),
         .write("workspace-edit", cli: "workspace edit"),
@@ -1334,8 +1338,6 @@ public enum ParityLedger {
         // The backlog brief's auto kick-off (#1608), the same tab and verbs.
         .field("autoKickoff.enabled", read: "automation get", write: "automation set"),
         .field("autoKickoff.dailyLimit", read: "automation get", write: "automation set"),
-        // Deterministic dispatch (crow#1804, experimental), the same tab and verbs.
-        .field("deterministicDispatch.enabled", read: "automation get", write: "automation set"),
 
         // Terminal wheel-scroll tuning (CROW-835), CLI-covered since CROW-1085.
         .field("terminal.wheelScrollLines", read: "terminal get", write: "terminal set"),

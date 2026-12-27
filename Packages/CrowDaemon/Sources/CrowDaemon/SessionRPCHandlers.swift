@@ -118,6 +118,9 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
+            // Model, effort and permission mode (crow#1988): `setup.sh` passes
+            // on what New picked. The agent is read above.
+            let choice = try agentStartChoice(params)
             // The merge setting at creation (crow#1817, crow#1977). Absent:
             // the default, which `SessionAutonomy.resolve` derives.
             let autonomy = try parseAutonomyParam(params["autonomy"])
@@ -155,17 +158,20 @@ func makeSessionHandlers(
                 do {
                     runtime = try sdkRuntime.newSessionRuntime(
                         requested: requestedRuntime, kind: .work, agent: agentKind, host: host)
+                    try choice.check(agent: agentKind, runtime: runtime)
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
                 let parent = SessionLineage.parent(of: caller, sessions: appState.sessions)
-                let session = Session(name: name, kind: .work, agentKind: agentKind,
+                var session = Session(name: name, kind: .work, agentKind: agentKind,
                                       agentRuntime: runtime, isExplore: isExplore,
                                       mergeSetting: autonomy.map { StoredMergeSetting(mode: $0, source: .set) },
                                       parentSessionID: parent, creationKey: requestKey)
-                appState.sessions.append(session)
-                store.mutate { $0.sessions.append(session) }
-                return newSessionReply(session)
+                choice.apply(to: &session)
+                let created = session
+                appState.sessions.append(created)
+                store.mutate { $0.sessions.append(created) }
+                return newSessionReply(created)
             }
         },
 
@@ -426,11 +432,6 @@ func makeSessionHandlers(
             guard let tidStr = params["terminal_id"]?.stringValue, let tid = UUID(uuidString: tidStr) else {
                 throw DaemonRPCError.invalidParams("terminal_id required")
             }
-            // crow#1805: no agent launch into the locked primary's pane.
-            let owner = await MainActor.run {
-                appState.terminals.first { _, terminals in terminals.contains { $0.id == tid } }?.key
-            }
-            try lockRefusal("crow launch-agent on the primary Manager", owner, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Launching an agent requires tmux on the daemon host")
             }
@@ -448,8 +449,6 @@ func makeSessionHandlers(
             return ["ok": .bool(true)]
         },
         "restart-manager": { params in
-            // crow#1805: a restart stops the locked primary's agent.
-            try lockRefusal("crow restart-manager", AppState.managerSessionID, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Restarting the Manager requires tmux on the daemon host")
             }
@@ -466,9 +465,6 @@ func makeSessionHandlers(
             }
             let targetKind = AgentKind(rawValue: kindStr)
             let note = params["note"]?.stringValue
-            // crow#1805: a handoff replaces the locked primary's agent and
-            // types a handoff prompt into the new one.
-            try lockRefusal("crow handoff-agent on the primary Manager", id, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Agent handoff requires tmux on the daemon host")
             }
@@ -1070,12 +1066,4 @@ func makeSessionHandlers(
         },
     ]
     return handlers
-}
-
-/// ``PrimaryManagerLock/refuse(_:sessionID:devRoot:)`` as the daemon's
-/// application error (crow#1805).
-private func lockRefusal(_ action: String, _ sessionID: UUID?, devRoot: String) throws {
-    if PrimaryManagerLock.applies(to: sessionID, devRoot: devRoot) {
-        throw DaemonRPCError.applicationError(PrimaryManagerLock.message(action))
-    }
 }

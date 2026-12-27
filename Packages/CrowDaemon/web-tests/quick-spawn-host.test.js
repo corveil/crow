@@ -2,7 +2,7 @@ const { JSDOM } = require('jsdom');
 const vm = require('vm');
 const { loadClientSource } = require('./load-client');
 
-// crow#1941: which machine a new-session draft starts on (quick-spawn.js, with
+// crow#1941: which machine New starts on (quick-spawn.js, with
 // machine-picker.js's Host field). Runs the real client scripts under jsdom
 // against a stubbed rpc, and checks:
 //   - with machines.picker off, the draft has no Host select and Start sends

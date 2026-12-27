@@ -158,15 +158,16 @@ enum RPCLanePolicy {
         "retry-readiness": .on("terminal_id"),
 
         // MARK: Manager window + the tmux server it lives in
-        // `work-on-issue` types into the Manager terminal; the restart verbs
-        // create or destroy it. Typing into a Manager being restarted is a lost
-        // prompt.
+        // These create or destroy Manager windows, one at a time.
         "create-manager": .fixed(.manager),
         "restart-manager": .fixed(.manager),
         "restart-tmux-server": .fixed(.manager),
         "reload-tmux-config": .fixed(.manager),
-        "work-on-issue": .fixed(.manager),
-        "batch-work-on-issues": .fixed(.manager),
+        // No Manager is involved since crow#1988: `DeterministicDispatcher`
+        // starts each ticket link once and answers `already_dispatching` for a
+        // repeat, and `wait` holds the call for as long as the setup takes.
+        "work-on-issue": .concurrent,
+        "batch-work-on-issues": .concurrent,
 
         // MARK: Host apps
         "open-in-vscode": .on("session_id"),

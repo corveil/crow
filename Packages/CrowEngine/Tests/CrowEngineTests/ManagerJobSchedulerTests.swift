@@ -44,17 +44,11 @@ struct ManagerJobSchedulerTests {
         let root: URL
     }
 
-    /// `primary`: the Manager is the primary (crow#1805). `lockFlag`: write
-    /// a config.json with `deterministicDispatch.enabled` set so.
-    private func fixture(primary: Bool = false, lockFlag: Bool? = nil) throws -> Fixture {
+    /// `primary`: the Manager is the primary.
+    private func fixture(primary: Bool = false) throws -> Fixture {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1606-manager-jobs-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if let lockFlag {
-            var config = AppConfig()
-            config.deterministicDispatch.enabled = lockFlag
-            try ConfigStore.saveConfig(config, devRoot: root.path)
-        }
         let appState = AppState()
         let store = JSONStore(directory: root.appendingPathComponent("store"))
         let service = SessionService(store: store, appState: appState)
@@ -117,48 +111,20 @@ struct ManagerJobSchedulerTests {
         for _ in 0..<200 where !done() { await Task.yield() }
     }
 
-    // MARK: - The locked primary (crow#1805)
+    // MARK: - The primary Manager (crow#1988)
 
-    @Test func aScheduledRunIntoTheLockedPrimaryIsSkippedWithARecord() async throws {
-        let f = try fixture(primary: true, lockFlag: true)
+    /// Nothing locks it: a job may prompt it, whatever a config from before
+    /// crow#1988 says.
+    @Test func aScheduledRunIntoThePrimaryIsTyped() async throws {
+        let f = try fixture(primary: true)
         defer { try? FileManager.default.removeItem(at: f.root) }
-        let job = dueJob(.manager(sessionID: AppState.managerSessionID))
+        try Data(#"{"deterministicDispatch":{"enabled":true}}"#.utf8)
+            .write(to: f.root.appendingPathComponent("config.json"))
 
-        await tickAndWait(f, jobs: [job])
-
-        #expect(f.recorder.sent.isEmpty)
-        let run = try #require(f.recorder.runs.first)
-        #expect(run.record.outcome == .skipped)
-        #expect(run.record.detail?.contains("deterministicDispatch.enabled") == true)
-        #expect(run.record.sessionID == AppState.managerSessionID)
-    }
-
-    @Test func aManualRunIntoTheLockedPrimaryIsRefused() async throws {
-        let f = try fixture(primary: true, lockFlag: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        let job = dueJob(.manager(sessionID: AppState.managerSessionID))
-        f.scheduler.jobsProvider = { [job] }
-
-        await #expect(throws: JobScheduler.RunNowError.primaryManagerLocked) {
-            _ = try await f.scheduler.runNowReporting(job.id)
-        }
-        #expect(f.recorder.sent.isEmpty)
-        #expect(f.recorder.runs.first?.record.outcome == .skipped)
-    }
-
-    @Test func aRunIntoThePrimaryGoesInWithTheFlagOff() async throws {
-        let f = try fixture(primary: true, lockFlag: false)
-        defer { try? FileManager.default.removeItem(at: f.root) }
         await tickAndWait(f, jobs: [dueJob(.manager(sessionID: AppState.managerSessionID))])
+
         #expect(f.recorder.sent.map(\.terminal) == [f.terminal.id])
         #expect(f.recorder.runs.first?.record.outcome == .sent)
-    }
-
-    @Test func theLockLeavesAnExtraManagersJobsAlone() async throws {
-        let f = try fixture(primary: false, lockFlag: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        await tickAndWait(f, jobs: [dueJob(.manager(sessionID: f.manager.id))])
-        #expect(f.recorder.sent.map(\.terminal) == [f.terminal.id])
     }
 
     // MARK: - Firing on schedule
@@ -815,16 +781,6 @@ struct ManagerJobDecisionTests {
         edited.prompts = ["/y"]
         edited.schedule = .interval(seconds: 60)
         #expect(ManagerJobRunner.withdrawal(original: job, current: edited, manual: false) == nil)
-    }
-
-    /// Auto-dispatch and Manager jobs share the run instruction; moving it
-    /// into ``ManagerWorkspaceBrief/runSkillCommand(reason:command:thenWait:)``
-    /// left auto-dispatch's text as it was.
-    @Test func autoDispatchsFreshPromptIsUnchanged() {
-        #expect(AutoDispatchController.freshPrompt(" /crow-workspace https://github.com/o/r/issues/3\n")
-            == "Crow started this Manager for a `crow:auto` dispatch, because the primary Manager's context is large "
-            + "and its prompt cache had expired. Run this skill command now, exactly as if the operator had typed it, "
-            + "then wait:\n\n/crow-workspace https://github.com/o/r/issues/3\n")
     }
 
     @Test func theBusyWaitNeverRunsIntoTheNextRun() {

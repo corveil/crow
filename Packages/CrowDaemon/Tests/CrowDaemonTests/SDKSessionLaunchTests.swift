@@ -107,6 +107,25 @@ struct SDKSessionLaunchTests {
         #expect(terminal.result?["agent_runtime"] == .string("terminal"))
     }
 
+    @Test("the model, effort and mode are kept with an SDK session, and refused for a terminal one (crow#1988)")
+    func startChoice() async throws {
+        let options: [String: JSONValue] = [
+            "model": .string("opus"), "effort": .string("high"), "permission_mode": .string("acceptEdits"),
+        ]
+        let h = try await harness(Self.on)
+        let made = await h.create(options)
+        #expect(made.error == nil, "\(made.error?.message ?? "")")
+        let id = try #require(made.result?["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)))
+        let session = try #require(h.stored.first { $0.id == id })
+        #expect(session.currentAgentModel == "opus")
+        #expect(session.currentAgentEffort == "high")
+        #expect(session.agentPermissionMode == "acceptEdits")
+
+        let refused = await h.create(options.merging(["runtime": .string("terminal")]) { a, _ in a })
+        #expect(refused.error?.message.contains("need the SDK runtime") == true)
+        #expect(h.stored.count == 1)
+    }
+
     @Test("with no runtime, the config default applies to Claude Code and Codex only, and never fails a create")
     func configDefault() async throws {
         let claude = try await harness(Self.on)

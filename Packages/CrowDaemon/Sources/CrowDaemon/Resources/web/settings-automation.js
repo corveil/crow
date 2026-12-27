@@ -87,9 +87,7 @@
 
     body.appendChild(S.group('Auto-launch workspaces'));
     body.appendChild(S.toggleField('Auto-launch workspaces for crow:auto / crow:explore labeled issues', S.cfg, 'autoCreateWatcherEnabled',
-      'The Manager detects assigned issues tagged crow:auto or crow:explore and runs /crow-workspace (or --explore) automatically. Off by default.'));
-
-    // Deterministic dispatch (crow#1804) is in Settings → Experimental (crow#1854).
+      'Crow starts a session (or an exploration) on each issue assigned to you that carries crow:auto or crow:explore, and takes the label off. Off by default.'));
 
     // The backlog brief's auto kick-off (#1608).
     S.cfg.autoKickoff = S.cfg.autoKickoff || {};

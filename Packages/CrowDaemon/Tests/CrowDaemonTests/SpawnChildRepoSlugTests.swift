@@ -5,7 +5,7 @@ import Testing
 
 /// crow#1941: `spawnChildRepoSlug`, the `owner/repo` that `spawn-child
 /// --host` sends another machine when the repo is named by its folder, as
-/// the new-session draft always names it. It reads the `origin` of the clone
+/// New always names it. It reads the `origin` of the clone
 /// `spawn-child` would take here. Real git in a temp folder, no network
 /// (ADR 0012).
 @Suite("spawn-child --host: a repo's owner/repo from its clone (crow#1941)")

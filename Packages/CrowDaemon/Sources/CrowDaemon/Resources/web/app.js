@@ -99,7 +99,7 @@ setInterval(() => {
   }
   // The Inbox follows list-sessions; only its waiting times move here.
   if (selectedBoard === 'inbox') tickInboxWaited();
-  // An open new-session draft with nothing to offer looks again (crow#1834).
+  // An open New box with nothing to offer looks again (crow#1834).
   if (typeof quickSpawnRetryLoad === 'function') quickSpawnRetryLoad();
 }, 20000);
 // Poll the selected session's images — new files aren't store-backed, so no

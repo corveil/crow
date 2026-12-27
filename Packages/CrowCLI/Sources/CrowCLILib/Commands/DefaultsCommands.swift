@@ -91,7 +91,7 @@ public struct DefaultsSet: ParsableCommand {
 
         --manager-workspace is the workspace `crow create-manager` tags a new \
         extra Manager with when it names none, and the one the web's New \
-        Manager dialog starts on. Every extra Manager needs a workspace, so \
+        starts on. Every extra Manager needs a workspace, so \
         with this unset, `create-manager` without --workspace fails. It is \
         stored by name, follows a workspace rename, is cleared when that \
         workspace is removed, and never applies to the primary Manager; pass \
