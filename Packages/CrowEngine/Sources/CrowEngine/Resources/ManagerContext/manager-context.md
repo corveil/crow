@@ -60,7 +60,8 @@ To hand work to a new Manager, do it in one call: `crow create-manager --workspa
 - With the experimental deterministic dispatch on (`crow automation set --deterministic-dispatch true`), board, Scratch, MCP and `crow:auto` URLs run `start-work` and never reach the primary Manager. A failure opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0041)
 - **Worktree paths go DIRECTLY under the workspace folder**: `{devRoot}/{workspace}/{repo}-{number}-{slug}` — NOT in a subfolder
 - Use `$TMPDIR` (not `/tmp`) for temporary files. Every session shares it, so put `$CROW_SESSION_ID` in each file name
-- The `crow` CLI is safe to run concurrently, and parallel `setup.sh` runs share nothing (each gets its own worktree, session and terminal)
+- The `crow` CLI is safe to run concurrently. To start several sessions yourself, start them one at a time, in order (`crow-workspace`, **Several sessions**)
+- Add `crow:merge` only when the operator, or the prompt that started your session, says to for that PR (`crow-workspace`, **Who adds `crow:merge`**)
 
 ## Never print the gateway key
 
@@ -99,7 +100,9 @@ git worktree add /path -b feature/name --no-track origin/main
 
 ## Bundled skills
 
-Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-batch-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-record-decisions`, `crow-diagnose`, `crow-ci-queue`, `crow-modernize`, `crow-catch-up`, `crow-review-pr`, `crow-create-ticket`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-diagnose`, `crow-ci-queue`, `crow-catch-up`, `crow-review-pr`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+
+Old names moved: `crow-batch-workspace` → `crow-workspace`; `crow-create-ticket` → `crow-diagnose` (quick mode); `crow-modernize` → `crow-catch-up` (PR mode); `crow-record-decisions` → `.claude/skills/crow-decision-pages/REFERENCE.md`.
 
 ## Fetching Ticket / PR Data
 

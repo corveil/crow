@@ -49,7 +49,7 @@ PR #228 split every automation toggle out of General into its own tab. Open **Se
 
 `acli` cannot set a Jira assignee (at create or after) and its transitions are unreliable, so every ticket Crow filed landed unassigned. The **agent-side** Jira flow (create-with-assignee, assign/reassign, transition, fetch, comment) now routes through the **`jira` MCP server** (`sooperset/mcp-atlassian`, Docker stdio) using the `jira_*` tools. Crow's in-app issue-board polling and auto-complete still use `acli` (that path works); only the agent flow moved.
 
-The `jira` server is configured **globally** in `~/.claude.json`'s top-level `mcpServers` (Docker stdio with `JIRA_URL` / `JIRA_USERNAME` / `JIRA_API_TOKEN`), so it is auto-loaded and trusted in **every** Claude Code session — worktrees, the Manager, and cron jobs. Crow therefore injects nothing: there is no per-session `.mcp.json` or `enabledMcpjsonServers` entry to write (CROW-528). The launched agent (and the `/crow-create-ticket`, `/crow-workspace`, `/crow-batch-workspace` skills) call the `jira_*` tools — `jira_get_issue`, `jira_create_issue`, `jira_update_issue`, `jira_transition_issue` (+ `jira_get_transitions`), `jira_add_comment`, `jira_get_user_profile` — instead of `acli`. `gh`/`glab` GitHub/GitLab task paths are untouched.
+The `jira` server is configured **globally** in `~/.claude.json`'s top-level `mcpServers` (Docker stdio with `JIRA_URL` / `JIRA_USERNAME` / `JIRA_API_TOKEN`), so it is auto-loaded and trusted in **every** Claude Code session — worktrees, the Manager, and cron jobs. Crow therefore injects nothing: there is no per-session `.mcp.json` or `enabledMcpjsonServers` entry to write (CROW-528). The launched agent (and the `/crow-diagnose` and `/crow-workspace` skills) call the `jira_*` tools — `jira_get_issue`, `jira_create_issue`, `jira_update_issue`, `jira_transition_issue` (+ `jira_get_transitions`), `jira_add_comment`, `jira_get_user_profile` — instead of `acli`. `gh`/`glab` GitHub/GitLab task paths are untouched.
 
 <a id="atlassian-mcp-headless-auth"></a>
 **Headless auth — one-time setup.** The `jira` server authenticates with a **personal API token** via the `JIRA_*` env vars in its `~/.claude.json` entry. Create the token at <https://id.atlassian.com> → Security → API tokens and set `JIRA_URL` (your `https://<site>.atlassian.net`), `JIRA_USERNAME` (account email), and `JIRA_API_TOKEN`. The same global config serves the Manager and cron jobs, so no Crow-side credential is needed for the agent flow.
@@ -59,7 +59,7 @@ The `jira` server is configured **globally** in `~/.claude.json`'s top-level `mc
 <a id="jira-status-transitions"></a>
 **Jira status transitions (app-side).** The MCP above is *agent-side* (it lives in launched Claude sessions). Crow itself also moves a Jira work item through its workflow at three points the app owns — and those run **headless** (Manager, batch, cron), where no agent session is available:
 
-- **Session start → mapped In Progress** — `/crow-workspace` and `/crow-batch-workspace` transition the work item as the worktree is set up (previously a no-op for Jira, so tickets sat in Backlog — #529).
+- **Session start → mapped In Progress** — `/crow-workspace` transitions the work item as the worktree is set up (previously a no-op for Jira, so tickets sat in Backlog — #529).
 - **Mark in review → mapped In Review** and **mark done → mapped Done** — the session-row "Mark in review" / "Mark issue done" actions, and their `crow mark-in-review` / `crow mark-issue-done` verbs. Neither transition is automatic: nothing moves a board to In Review when a PR opens, so a session that never runs one of these leaves its ticket where it was (`crow resync-jira`, below, is the bulk repair).
 
 Each transition resolves the target status name via the per-workspace **`jiraStatusMap`** (#523; default `Ready`→`To Do`, others verbatim — e.g. `In Progress`→`In Development` for SecurityScorecard), then calls the Jira Cloud REST API: it **fetches the issue's available transitions first** and only fires one that reaches the mapped status, so an unmapped or currently-unavailable status is a logged **no-op rather than an error**. It reuses the same **Settings → Automation → Jira (status fetch)** credential (`jiraCredential`, HTTP Basic) as the status-map "Fetch from Jira" button above; with no credential configured it falls back to `acli`. This path does **not** depend on the agent-side MCP.
@@ -190,7 +190,7 @@ What doesn't change:
   is behind. Otherwise the attempt runs, retries and can raise **Rebase Stuck**, as before.
 - **A PR set to merge is updated as before**: a full-send session's, or one with
   `crow:merge`. A full-stop session's PR waits even with the label, which Crow takes off.
-- **An old PR still goes to [`/crow-modernize`](#old-prs-go-to-crow-modernize-crow1811)**,
+- **An old PR still goes to [`/crow-catch-up`](#old-prs-go-to-crow-catch-up-crow1811)**,
   full-stop or not: that check comes first. If the agent's answer still lacks the base's
   commits, the new head is then left alone by the rules above.
 
@@ -286,7 +286,7 @@ cleared, and the count starts again, when:
 `crowd-automation.log` shows `skipped:conflicts-already-handed-off` when a poll would have
 re-sent a known conflict, and the conflict line now carries `prompt N/2 for this head`.
 
-#### Old PRs go to `/crow-modernize` (crow#1811)
+#### Old PRs go to `/crow-catch-up` (crow#1811)
 
 A clean rebase doesn't prove an old PR still belongs. A PR that sat for weeks can rebase
 without a conflict and pass CI onto a base where its problem was already solved, its code
@@ -299,7 +299,8 @@ refs the behind-check just fetched. When that is more than
 `autoRespond.modernizeAfterDays` (default **7**):
 
 - **Crow doesn't update the branch.** It types one prompt into the session asking the agent
-  to run `/crow-modernize <pr-url> --strategy rebase|merge`. The skill reads the PR's goal,
+  to run `/crow-catch-up <pr-url> --strategy rebase|merge`, the skill's PR mode (it was
+  `/crow-modernize` before crow#1985). It reads the PR's goal,
   reviews and diff, and what landed on the base since. Its report leads with:
   - **MODERNIZE**: update the branch the way the session's PR update strategy says.
     With `rebase`, rebase, read `git range-diff`, and push with `--force-with-lease`
@@ -326,7 +327,7 @@ refs the behind-check just fetched. When that is more than
   The record is also cleared when the PR merges or closes, or when you turn the check or
   **Rebase and resolve conflicts** off.
 - **Same-repository PRs only.** A fork PR is updated as before (see the fork section below):
-  `/crow-modernize` records and pushes the branch on `origin`, where a fork's head isn't.
+  `/crow-catch-up` records and pushes the branch on `origin`, where a fork's head isn't.
 
 The age is measured from the first base commit the PR lacks, not from the merge-base's own
 date. A base that sat quiet for weeks would otherwise make a PR branched yesterday look weeks
@@ -411,7 +412,7 @@ Each call answers once its dispatch has started, because `setup.sh` can take lon
 
 The row shows a failed dispatch until the next dispatch of the same URL or a `crowd` restart, and only while no session is linked to the ticket. **Start Working** stays on it, and a fallback Manager gets a **Go to** button. `crow list-tickets` carries the same thing as `dispatch_error` (`step`, `message`, `fallback_manager_id`, `fallback_manager_name`, `no_fallback_reason`, `at`). See [ADR 0041](adr/0041-deterministic-dispatch-primary-manager-not-a-target.md).
 
-`/crow-workspace` with one ticket URL is a thin wrapper over the same code: it runs `crow start-work`, reports the result, and on success makes no `gh` call of its own. It runs its full LLM flow only when `start-work` fails, or when a fallback Manager's brief says it already did. `/crow-batch-workspace` runs one `start-work` per ticket URL. Natural-language and multi-repo asks keep the full flow.
+`/crow-workspace` with one ticket URL is a thin wrapper over the same code: it runs `crow start-work`, reports the result, and on success makes no `gh` call of its own. It runs its full LLM flow only when `start-work` fails, or when a fallback Manager's brief says it already did. With several ticket URLs it runs one `start-work` per URL, one at a time, and reports once at the end. Natural-language and multi-repo asks keep the full flow.
 
 **The primary Manager is locked while it is on** (crow#1805). Its tab in the web UI (the **Manager** pill, or a link to `#/sessions/<primary>`) doesn't open its terminal: it shows a read-only **dispatch log**, newest first, with each URL, when it finished, where it came from (board, `crow:auto`, `crow:explore`, Scratch, MCP), and the session it created (linked) or the step that failed, with the fallback Manager it was handed to (#1806) or why there is none. A note says the flag is on and how to turn it off. The same log is `crow dispatch-log`; crowd keeps the last 200 entries in `~/.local/share/crow/dispatch-log.json`, across restarts. Nothing automated reaches the primary, and each of these is refused with an error that names the flag:
 
@@ -656,7 +657,7 @@ Crow completes a work session only on positive evidence that it is finished ([Li
 
 - **What it checks.** Against freshly fetched `origin` and live GitHub: whether the session's PR merged or closed, whether the problem is still on its base (it cites the commit that removed it), whether a teammate's merged PR or further-along open PR covers it (it cites the PR), and whether its ticket was closed. It proposes **DROP** only on clear evidence. A borderline call is **CONTINUE**. While the ticket is open, a merged or closed PR is not enough for a DROP: the skill checks the ticket against what landed, and anything left, or unclear, is CONTINUE. `--stale`, which reads states and not code, proposes CONTINUE for every session whose ticket is open, unless a teammate's open PR on that ticket is further along.
 - **DROP asks first.** It lists the exact actions and asks once. Close the session's own PR, only if you (the `gh` viewer) authored it. Close its ticket, only if you opened it, only on evidence that the ticket's own work is done or no longer wanted (never because the session's PR merged or closed), and not when a teammate's open PR will close it. Comment on that teammate's open PR, ending with the Crow footer. Then snooze the session with no end time (`crow snooze-session --indefinitely`), last, and only if every earlier step succeeded. Nothing is written before your yes, and it never merges anything. The snooze needs the `threads.snooze` trial ([Snooze](#snooze-trial)); a session Crow already completed because its ticket and PR closed needs none.
-- **CONTINUE summarizes.** Under 100 words: what this is, where it's at, what's left, and the next step. When the branch is behind its base it says by how many commits and names `/crow-modernize`. It doesn't rebase or push.
+- **CONTINUE summarizes.** Under 100 words: what this is, where it's at, what's left, and the next step. When the branch is behind its base it says by how many commits and names its own PR mode (`/crow-catch-up <pr-url>`, [above](#old-prs-go-to-crow-catch-up-crow1811)). It doesn't rebase or push.
 - **From a Manager.** `/crow-catch-up --session <uuid>` reads another session through `crow get-session`, `crow list-links`, `crow list-worktrees`, `git -C` and `gh`, and sends nothing into it, so a large idle session isn't made to re-read its context and a stopped runner isn't started. `/crow-catch-up --stale [days]` (default 3) lists every active or paused work session whose last model call (`context.last_request_at`) is that old, one line each with a proposed verdict and an evidence link, and marks the ones already snoozed. It writes nothing.
 
 A DROP always asks first. The skill's report starts with `DROP:` or `CONTINUE:`, and a declined DROP ends with `DROP declined: nothing changed.`
@@ -706,7 +707,7 @@ When an issue assigned to you carries the `crow:auto` label *and* the **Auto-lau
 
 - Each issue is tagged with a workspace in the usual extra-Manager order: the workspace that claims the issue's repo, else `defaults.managerWorkspace`. If neither exists, that issue goes to the primary as before. An `auto-dispatch` Manager only ever takes issues of its own workspace, because a tagged Manager uses that workspace's gateway and log sync.
 - An existing `auto-dispatch` Manager in that workspace (the newest one, if there are several) is reused while it is idle or working and not itself cold and large.
-- Otherwise Crow starts a new one (`auto-dispatch`, `auto-dispatch 2`, …) whose first prompt tells it to run the `/crow-workspace` line. Issues of one workspace labeled in the same polling cycle share one new Manager (`/crow-batch-workspace`).
+- Otherwise Crow starts a new one (`auto-dispatch`, `auto-dispatch 2`, …) whose first prompt tells it to run the `/crow-workspace` line. Issues of one workspace labeled in the same polling cycle share one new Manager, which gets one `/crow-workspace` line with all their URLs.
 
 A primary whose context size or cache state is unknown (no transcript yet, or a harness without one) always gets the dispatch. Each reroute writes a `crow:auto:` line to `crowd-automation.log`, and the Auto-Workspace Created notification names the Manager. The size threshold is `contextCompaction.minContextTokens`. Raising it to the maximum (10,000,000) effectively keeps every dispatch on the primary. Finished `auto-dispatch` Managers can be deleted like any extra Manager.
 

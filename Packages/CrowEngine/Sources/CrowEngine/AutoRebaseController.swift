@@ -8,7 +8,7 @@ import CrowProvider
 /// (CROW-1094). Rebases behind-but-clean PR branches onto their base, defers
 /// when the worktree is dirty or diverged, and escalates a wedged branch to a
 /// human. Hands a PR whose base has moved on without it for too long to
-/// `/crow-modernize` instead of updating it (crow#1811). Owns all its per-head
+/// `/crow-catch-up` instead of updating it (crow#1811). Owns all its per-head
 /// bookkeeping (in-flight / attempted / deferrals / failure counts / up-to-date
 /// heads / stuck-notified). It reads the
 /// auto-merge branch-ownership state (owner.autoMergeInFlight / owner.autoUpdateBranchAttempted
@@ -137,7 +137,7 @@ final class AutoRebaseController {
         /// and it still conflicts (CROW-1453).
         case conflictsUnresolved(prompts: Int)
         /// The base has been moving on without this head for longer than
-        /// `modernizeAfterDays`, so Crow handed it to `/crow-modernize`
+        /// `modernizeAfterDays`, so Crow handed it to `/crow-catch-up`
         /// instead of updating it (crow#1811). `since` is when the oldest base
         /// commit the head lacks landed. `asked` is false while the prompt is
         /// held for an agent that can't take it yet.
@@ -193,8 +193,8 @@ final class AutoRebaseController {
                 // `.blocked` verdict would fire the "Rebase stuck" notification.
                 // The agent's report says what it decided.
                 let ask = asked
-                    ? "so Crow asked the agent to run /crow-modernize and decide whether it still belongs."
-                    : "so Crow will ask the agent to run /crow-modernize, and decide whether it still "
+                    ? "so Crow asked the agent to run /crow-catch-up on it and decide whether it still belongs."
+                    : "so Crow will ask the agent to run /crow-catch-up on it, and decide whether it still "
                         + "belongs, once the agent can take a message."
                 return AutoRebaseState(
                     phase: .stalled, reason: reason,
@@ -244,11 +244,11 @@ final class AutoRebaseController {
             case (.modernizePromptNotSent, false):
                 "Crow didn't update this PR: it has gone longer than the modernize limit without "
                     + "its base's newer commits, and Crow couldn't ask the agent to run "
-                    + "/crow-modernize (no agent terminal, or it isn't ready). It will try again."
+                    + "/crow-catch-up on it (no agent terminal, or it isn't ready). It will try again."
             case (.modernizePromptNotSent, true):
-                "Crow has tried \(count) times to ask the agent to run /crow-modernize on this old "
+                "Crow has tried \(count) times to ask the agent to run /crow-catch-up on this old "
                     + "PR and couldn't reach it, so the branch stays as it is. Start the session's "
-                    + "agent, run /crow-modernize yourself, or set modernizeAfterDays to 0."
+                    + "agent, run /crow-catch-up with the PR's URL yourself, or set modernizeAfterDays to 0."
             }
         }
     }
@@ -344,7 +344,7 @@ final class AutoRebaseController {
     }
 
     /// Whether a head whose base started moving on without it at
-    /// `baseBehindSince` is old enough to go to `/crow-modernize` instead of
+    /// `baseBehindSince` is old enough to go to `/crow-catch-up` instead of
     /// being updated (crow#1811). Strictly older than `afterDays` whole days;
     /// `afterDays <= 0` is the check turned off. Pure so the threshold is
     /// unit-testable without git or a clock.
@@ -467,7 +467,7 @@ final class AutoRebaseController {
     /// says `BEHIND` (it does so only when the base requires up-to-date
     /// branches) on a head held because the base didn't, or the re-check
     /// interval ran out. The clock is what finds a conflict on a host that
-    /// doesn't report one, and a PR grown old enough for `/crow-modernize`.
+    /// doesn't report one, and a PR grown old enough for `/crow-catch-up`.
     ///
     /// Each of these counts once, when it differs from the last look: a head
     /// whose re-check keeps failing waits for the clock, not for every poll.
@@ -648,7 +648,7 @@ final class AutoRebaseController {
                 continue
             }
 
-            // This head went to `/crow-modernize` (crow#1811). Its verdict may
+            // This head went to `/crow-catch-up` (crow#1811). Its verdict may
             // be REWORK or CLOSE, which push nothing, so the head stays put;
             // updating it anyway is the mechanical rebase the hand-off argued
             // against. The durable record outranks the in-memory latch, as
@@ -778,7 +778,7 @@ final class AutoRebaseController {
 
     /// Locate the session's primary worktree, verify Crow authorship, hand a
     /// head whose base has moved on without it for longer than
-    /// `modernizeAfterDays` to `/crow-modernize` instead (crow#1811), leave
+    /// `modernizeAfterDays` to `/crow-catch-up` instead (crow#1811), leave
     /// one that is only behind alone when nothing is about to merge it
     /// (crow#1972), then bring it up to date with the session's
     /// `PRUpdateStrategy`: rebase onto base and force-push, or (`.merge`, CROW-1544) update-branch / merge the
@@ -861,7 +861,7 @@ final class AutoRebaseController {
         // `behindBase` just fetched. No answer from git is not an answer:
         // update as before rather than hold a PR back on a guess.
         //
-        // Same-repo heads only. `/crow-modernize` records and pushes the
+        // Same-repo heads only. `/crow-catch-up` records and pushes the
         // branch on `origin`; a fork head lives elsewhere, and is updated
         // only when GitHub says the base requires it (#1590), as before.
         let modernizeAfterDays = owner.modernizeAfterDaysProvider()
@@ -1183,7 +1183,7 @@ final class AutoRebaseController {
 
     /// A head whose base has been moving on without it for longer than
     /// `modernizeAfterDays` (crow#1811): don't update it, and ask the agent
-    /// once to run `/crow-modernize`. Internal (not private) so `@testable`
+    /// once to run `/crow-catch-up`. Internal (not private) so `@testable`
     /// tests can drive it without git, like
     /// ``handleRebaseConflicts(headKey:session:pr:)``.
     ///
@@ -1234,7 +1234,7 @@ final class AutoRebaseController {
         CrowLog.automation(
             "auto-rebase: #\(pr.number) modernize-handoff — base \(pr.baseRefName) has moved on without "
             + "head \(pr.headRefOid.prefix(12)) for \(days) days (limit \(afterDays)); not updating it, "
-            + "asking the agent to run /crow-modernize (session \(session.id))")
+            + "asking the agent to run /crow-catch-up (session \(session.id))")
         let request = AutoRebaseModernizeRequest(
             sessionID: session.id, prURL: pr.url, prNumber: pr.number,
             baseRefName: pr.baseRefName, baseBehindSince: baseBehindSince, afterDays: afterDays)
@@ -1484,7 +1484,7 @@ final class AutoRebaseController {
 }
 
 /// What auto-rebase hands the daemon when a PR head is old enough for
-/// `/crow-modernize` (crow#1811): enough for
+/// `/crow-catch-up` (crow#1811): enough for
 /// ``AutoRespondCoordinator/dispatchModernize(_:)`` to write the prompt
 /// without looking anything up again.
 public struct AutoRebaseModernizeRequest: Sendable, Equatable {

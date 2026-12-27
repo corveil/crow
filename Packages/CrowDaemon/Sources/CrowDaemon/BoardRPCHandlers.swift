@@ -148,9 +148,8 @@ func makeBoardHandlers(
                 sessionService: sessionService)
         },
         // Batch counterpart of work-on-issue (#752): types ONE
-        // `/crow-batch-workspace <url1> <url2> …` line, so the Manager runs the
-        // parallel batch skill once instead of N sequential `/crow-workspace`
-        // submissions. Single-line by construction — TerminalRouter turns
+        // `/crow-workspace <url1> <url2> …` line, so the Manager gets the
+        // batch as one message instead of N `/crow-workspace` submissions. Single-line by construction — TerminalRouter turns
         // newlines into Enter presses, so an embedded newline would split the
         // prompt (cf. #161). Unsafe URLs are dropped and reported back in
         // `rejected` rather than failing the whole batch, so one bad ticket

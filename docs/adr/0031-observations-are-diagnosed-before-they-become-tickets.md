@@ -49,5 +49,5 @@ Every other stage of the pipeline already exists. Capture is the Follow-up Ledge
 - Epic: https://github.com/corveil/crow/issues/1413 (the triage pipeline). Builds on this: corveil/crow#1415 (`/crow-diagnose`), corveil/crow#1416 (Scratch Ticket runs `/crow-diagnose`), corveil/hackathon-2026#54 (`/my-follow-ups` Triage). Deferred: corveil/crow#1417 (a triage lane on the board)
 - Standard: [`docs/ticket-standard.md`](../ticket-standard.md)
 - Related ADRs: [0020](./0020-first-class-corveil-integration.md), [0026](./0026-native-pre-ticket-idea-list.md), [0029](./0029-scratch-ticket-opens-a-manager.md)
-- Code and skills: `Packages/CrowEngine/Sources/CrowEngine/TodoRPCSupport.swift`, `skills/crow-create-ticket/SKILL.md`, `skills/crow-cascade-epic/SKILL.md`, `skills/crow-release-review/SKILL.md`
+- Code and skills: `Packages/CrowEngine/Sources/CrowEngine/TodoRPCSupport.swift`, `skills/crow-diagnose/SKILL.md` (its quick mode was `crow-create-ticket`), `skills/crow-cascade-epic/SKILL.md`, `skills/crow-release-review/SKILL.md`
 - Source: Corveil FollowUp `05d9dcd9-e6a3-4450-a3be-34665e204be7` · meeting `3e695928-34ef-49fd-8e12-2e442ef43058` (2026-11-06, 15:41–15:59)

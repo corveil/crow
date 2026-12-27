@@ -24,7 +24,7 @@ Turns **one epic** into a **dependency-gated cascade** of Crow work sessions:
 
 This skill is an **orchestrator** on top of `/crow-workspace`. It never creates worktrees, sessions, or terminals itself: every ticket goes through `${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh`, and every naming, ticket pre-fetch, custom-instructions, and prompt rule in `/crow-workspace` still applies. Read that skill for anything this one says "per `/crow-workspace`".
 
-It does not replace `/crow-batch-workspace` either — see **Why sessions are created one at a time**.
+Tickets that don't depend on each other don't need a cascade: `/crow-workspace` starts several.
 
 ## Important: Sandbox Bypass
 
@@ -62,7 +62,7 @@ These rules are the reason the skill exists. They go into every coder prompt and
 - **No self-review.** Nobody approves or merges their own PR — not the coder, not this Manager. A human employee reviews: `--reviewer`, default **`dgershman`** (Danny Gershman).
 - **The gate is a merge.** A wave is released only when every ticket in it is satisfied — its PR **merged** (or a human closed the ticket as completed).
 
-Two gate variants — both keep the no-self-review rule:
+Two gate variants — both keep the no-self-review rule. They are how the operator says whether each ticket's PR gets `crow:merge` (the rule is `/crow-workspace`'s **Who adds `crow:merge`**):
 
 | Gate | Coder does | What merges it | Use when |
 |---|---|---|---|
@@ -213,7 +213,7 @@ bash ${CLAUDE_SKILL_DIR}/cascade.sh status --plan-file {devRoot}/.claude/cascade
 - Any `drift` → handle per **Contract drift**.
 - Any `notes` → tell the operator. **If a ticket in `to_launch` has a note, ask before you launch it**: a PR may already have done part of its work, or all of it. When you do launch it, name that PR in the coder's prompt.
 - Any `blocked` ticket → it stalls its wave for good. Ask the operator: reopen it, or drop it (remove its edges and re-plan).
-- **Auto-pickup would jump the gate:** if `crow automation get` shows `auto_create_watcher_enabled: true` and a ticket in a later wave carries `crow:auto`, Crow will start it now, ignoring its dependencies. Recommend removing the label (`gh issue edit {url} --remove-label crow:auto`), and do it only with the operator's OK.
+- **Auto-pickup would jump the gate:** if `crow automation get` shows `auto_create_watcher_enabled: true` and a ticket in a later wave carries `crow:auto`, Crow will start it now, ignoring its dependencies. Later waves shouldn't carry it (`/crow-diagnose`'s **Labels and assignee**), so recommend removing it (`gh issue edit {url} --remove-label crow:auto`), and do it only with the operator's OK.
 
 Stop here when `complete` is `true` ("the cascade is done"), or on `--dry-run`.
 
@@ -238,16 +238,16 @@ For each `id` in `to_launch`, in plan order, **finish one ticket before starting
    crow list-worktrees --session {session_id}
    ```
 
-   It must list a worktree whose `branch` is the one you passed. Then `sleep 5` and check once more — the race below dropped a registration a beat *after* `add-worktree` returned.
+   It must list a worktree whose `branch` is the one you passed. Then `sleep 5` and check once more — an older `crowd` dropped a registration a beat *after* `add-worktree` returned.
    - Row missing **after** a successful `setup.sh`: the coder is already running, so don't delete anything. Re-register it with `crow add-worktree --session {session_id} --repo "{repo}" --repo-path "{repo_path}" --path "{worktree_path}" --branch "{branch}" --primary`, and check again.
    - `setup.sh` failed at `launch_agent` with *"session has no registered worktree"*: apply the recovery in CLAUDE.md → Known Issues (`crow delete-session --session {partial.session_id}`, `git -C {repo_path} worktree remove {worktree_path} --force`, `git -C {repo_path} branch -D {branch}`), then re-run `setup.sh` **once**. A second failure stops the wave — report it rather than looping.
 7. **Post the cascade comment** on the ticket, unless `--no-comment` (see **Ticket comment**).
 
 A setup failure for one ticket doesn't undo the others. Report it, and the next `/crow-cascade-epic` run offers the ticket in `to_launch` again (it has no session).
 
-#### Why sessions are created one at a time
+#### One at a time
 
-Creating many sessions back to back hit a lost-update race: `crow add-worktree` succeeded, then the daemon's store-reload poll dropped the fresh row before `setup.sh`'s launch check read it (corveil/crow#1301). #1301 is fixed in Crow builds that include #1308. The skill still creates sessions **sequentially, with the `list-worktrees` check** — it can't tell which `crowd` build is running, and a wave is only a handful of tickets, so the parallel speedup isn't worth a lost registration. **Never** hand a wave to `/crow-batch-workspace`.
+The rule and its reasons are in `/crow-workspace`'s **Several sessions**. A wave adds the `list-worktrees` check, because it can't tell which `crowd` build is running, and an older one could drop a registration (corveil/crow#1301, fixed by #1308).
 
 ### Phase 6: Arm the wave watcher
 

@@ -113,7 +113,7 @@ struct AutoDispatchControllerTests {
             appState: appState,
             configProvider: { config },
             launchCommand: { urls, explore in
-                (urls.count == 1 ? "/crow-workspace " : "/crow-batch-workspace ")
+                "/crow-workspace "
                     + (explore ? "--explore " : "") + urls.joined(separator: " ") + "\n"
             },
             io: AutoDispatchController.IO(
@@ -226,7 +226,7 @@ struct AutoDispatchControllerTests {
         #expect(f.recorder.created.map(\.name) == ["auto-dispatch", "auto-dispatch 2"])
         #expect(f.recorder.created.map(\.prompt) == [
             AutoDispatchController.freshPrompt(
-                "/crow-batch-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n"),
+                "/crow-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n"),
             AutoDispatchController.freshPrompt("/crow-workspace --explore https://github.com/o/r/issues/3\n"),
         ])
         #expect(f.recorder.created.last?.prompt.hasSuffix("\n\n/crow-workspace --explore https://github.com/o/r/issues/3\n") == true)

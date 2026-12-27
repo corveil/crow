@@ -212,7 +212,7 @@ struct ManagerWorkspaceTagTests {
         #expect(brief.contains("Ticket provider: jira, project CROW on corveil.atlassian.net"))
         #expect(brief.contains("`corveil/crow`, `corveil/corveil`"))
         #expect(brief.contains("`/dev/Corveil/`"))
-        #expect(brief.contains("/crow-create-ticket"))
+        #expect(brief.contains("/crow-diagnose"))
         #expect(brief.contains("Ground in Corveil first."))
         #expect(brief.contains("wait for the operator"))
     }

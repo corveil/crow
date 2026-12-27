@@ -38,7 +38,7 @@ public final class AutoRespondCoordinator {
     /// or merge + plain push. Defaults to `.rebase`, keeping the prompt
     /// byte-identical for every caller that doesn't wire it.
     private let prUpdateStrategyProvider: (UUID) -> PRUpdateStrategy
-    /// The development root, for the absolute path of `/crow-modernize`'s
+    /// The development root, for the absolute path of `/crow-catch-up`'s
     /// `SKILL.md` in the modernize prompt (crow#1811): a harness that doesn't
     /// run `.claude/skills/` as slash commands reads it from there. Nil names
     /// the path relative to the development root.
@@ -468,7 +468,7 @@ public final class AutoRespondCoordinator {
         return .sent
     }
 
-    /// Ask the session's agent to run `/crow-modernize` on a PR that
+    /// Ask the session's agent to run `/crow-catch-up` on a PR that
     /// auto-rebase found too old to update mechanically (crow#1811). Goes the
     /// way a quick action does: typed into the managed terminal or queued for
     /// an SDK runtime, and held while the agent is at its usage limit, exited,
@@ -993,9 +993,9 @@ public enum AutoRespondPrompts {
 /// `addressChanges` and `fixChecks` cases delegate to `AutoRespondPrompts`
 /// so the auto and manual paths share a single source of truth.
 public enum QuickActionPrompts {
-    /// Where the scaffolder installs `/crow-modernize`, relative to the
+    /// Where the scaffolder installs `/crow-catch-up`, relative to the
     /// development root (crow#1811).
-    public static let modernizeSkillRelativePath = ".claude/skills/crow-modernize/SKILL.md"
+    public static let modernizeSkillRelativePath = ".claude/skills/crow-catch-up/SKILL.md"
 
     /// The held-prompt key of a PR's modernize hand-off: one per PR, so a
     /// newer hand-off replaces an older one still held.
@@ -1019,7 +1019,7 @@ public enum QuickActionPrompts {
             + mode.seed + "\n"
     }
 
-    /// `/crow-modernize`'s `SKILL.md` under `devRoot`, or the relative path
+    /// `/crow-catch-up`'s `SKILL.md` under `devRoot`, or the relative path
     /// when there is none.
     static func modernizeSkillPath(devRoot: String?) -> String {
         guard let devRoot, !devRoot.isEmpty else { return modernizeSkillRelativePath }
@@ -1028,7 +1028,7 @@ public enum QuickActionPrompts {
 
     /// The modernize hand-off (crow#1811): auto-rebase didn't update this PR
     /// because its base has moved on without it for too long, so the agent is
-    /// asked to run `/crow-modernize` and pick MODERNIZE, REWORK or CLOSE.
+    /// asked to run `/crow-catch-up` and pick MODERNIZE, REWORK or CLOSE.
     ///
     /// One line ending in a newline, like every prompt typed into a terminal:
     /// a newline in the middle would submit half of it. It names the PR update
@@ -1051,7 +1051,7 @@ public enum QuickActionPrompts {
             update = "On MODERNIZE, merge `origin/\(base)` into the branch and push normally. Do not rebase or force-push: this workspace doesn't allow rewriting a branch's history."
         }
         return "Crow didn't auto-update \(kind) #\(request.prNumber) (\(request.prURL)): it has gone without `\(base)`'s newer commits since \(since) (\(days) days, longer than Crow's \(request.afterDays)-day modernize limit), and a clean rebase doesn't prove it still belongs. "
-            + "Run `/crow-modernize \(request.prURL) --strategy \(prUpdateStrategy.rawValue)` before you update the branch. If this harness doesn't run `.claude/skills/` skills as slash commands, read `\(skillPath)` and follow it with the same arguments. "
+            + "Run `/crow-catch-up \(request.prURL) --strategy \(prUpdateStrategy.rawValue)` before you update the branch. If this harness doesn't run `.claude/skills/` skills as slash commands, read `\(skillPath)` and follow it with the same arguments. "
             + "Lead your report with MODERNIZE, REWORK or CLOSE and the reason. \(update) "
             + "On REWORK or CLOSE, push nothing and close nothing: report, and wait for the operator.\n"
     }

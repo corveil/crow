@@ -63,7 +63,7 @@ import CrowPersistence
 }
 
 /// #752: the web board's batch "Start Working (N)" dispatches a single
-/// `batch-work-on-issues` RPC, which types one `/crow-batch-workspace url1 url2 …`
+/// `batch-work-on-issues` RPC, which types one `/crow-workspace url1 url2 …`
 /// line into the Manager. These pin the URL contract — the URLs reach the agent
 /// as keystrokes, so anything that isn't a plain http(s) URL must be dropped.
 @Suite struct BatchWorkOnIssuesTests {
@@ -87,11 +87,11 @@ import CrowPersistence
         #expect(workspaceLaunchCommand(
             urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
             explore: false)
-            == "/crow-batch-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
+            == "/crow-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
         #expect(workspaceLaunchCommand(
             urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
             explore: true)
-            == "/crow-batch-workspace --explore https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
+            == "/crow-workspace --explore https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
     }
 
     /// The `crow:auto` / `crow:explore` watcher starts sessions no one is
@@ -105,7 +105,7 @@ import CrowPersistence
         #expect(autoDispatchLaunchCommand(
             urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
             explore: false)
-            == "/crow-batch-workspace --unattended https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
+            == "/crow-workspace --unattended https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
         #expect(workspaceLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: false)
             == "/crow-workspace https://github.com/o/r/issues/1\n")
     }

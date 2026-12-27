@@ -437,7 +437,7 @@ public enum CrowDaemon {
                         forSessionID: sessionID, appState: appState,
                         config: ConfigStore.loadConfig(devRoot: options.devRoot), devRoot: options.devRoot)
                 },
-                // The modernize prompt names /crow-modernize's SKILL.md by its
+                // The modernize prompt names /crow-catch-up's SKILL.md by its
                 // absolute path (crow#1811).
                 devRoot: options.devRoot)
             // Each verdict the agent is prompted to fix is a fix round of its

@@ -170,8 +170,8 @@ public struct FlagVerdict: ParsableCommand {
         discussion: """
         The flag must have a trial (crow flag on). A later verdict on the same \
         trial replaces this one. --by defaults to the connected Corveil user's \
-        name, else this machine's user. /crow-record-decisions copies each \
-        verdict into Corveil as a Decision (the control room runs it).
+        name, else this machine's user. /crow-control-room copies each \
+        verdict into Corveil as a Decision.
         """
     )
 

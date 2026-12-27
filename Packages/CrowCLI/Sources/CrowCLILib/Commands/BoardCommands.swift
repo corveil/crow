@@ -53,9 +53,9 @@ public struct WorkOnIssue: ParsableCommand {
     }
 }
 
-/// `crow batch-work-on-issues` — types ONE `/crow-batch-workspace <url…>` line
-/// so the Manager runs the parallel batch skill once instead of N sequential
-/// submissions. Same behavior as the board's "Start Working (N)" button.
+/// `crow batch-work-on-issues` — types ONE `/crow-workspace <url…>` line
+/// so the Manager gets the whole batch in one message and starts the sessions
+/// one after another. Same behavior as the board's "Start Working (N)" button.
 public struct BatchWorkOnIssues: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "batch-work-on-issues",
@@ -130,8 +130,8 @@ public struct ExploreIssue: ParsableCommand {
     }
 }
 
-/// `crow batch-explore-issues` — types ONE `/crow-batch-workspace --explore <url…>`
-/// line so the Manager runs the parallel batch skill once in explore mode.
+/// `crow batch-explore-issues` — types ONE `/crow-workspace --explore <url…>`
+/// line so the Manager gets the whole batch in one message, in explore mode.
 /// Same behavior as the board's "Start Exploring (N)" action.
 public struct BatchExploreIssues: ParsableCommand {
     public static let configuration = CommandConfiguration(

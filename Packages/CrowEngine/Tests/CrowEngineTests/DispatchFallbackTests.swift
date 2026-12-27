@@ -336,10 +336,15 @@ struct WorkspaceSkillFastPathTests {
         #expect(section.contains("Skip the fast path and go straight to the full flow when the request says\n`crow start-work` already failed"))
     }
 
-    @Test(arguments: ["skills/crow-batch-workspace/SKILL.md", "Resources/crow-batch-workspace-SKILL.md.template"])
-    func theBatchRunsStartWorkPerTicketURL(_ path: String) {
+    /// Several tickets in one request: `start-work` each, one at a time (crow#1985).
+    @Test(arguments: ["skills/crow-workspace/SKILL.md", "Resources/crow-workspace-SKILL.md.template"])
+    func severalTicketsRunStartWorkInOrder(_ path: String) throws {
         let skill = Self.text(path)
-        #expect(skill.contains("**Ticket URLs take `/crow-workspace`'s fast path** (crow#1806)"))
-        #expect(skill.contains(#"crow start-work --url "{ticket_url}" [--explore] [--unattended] [--runtime terminal|sdk]"#))
+        let start = try #require(skill.range(of: "\n## Several sessions\n"))
+        let end = try #require(skill.range(of: "\n## ", range: start.upperBound..<skill.endIndex))
+        let section = skill[start.upperBound..<end.lowerBound]
+        #expect(section.contains("one at a time, in order"))
+        #expect(section.contains("a ticket URL takes the\n   **Fast path**"))
+        #expect(section.contains("Never send several `crow start-work` or `setup.sh` calls in one\n   message."))
     }
 }

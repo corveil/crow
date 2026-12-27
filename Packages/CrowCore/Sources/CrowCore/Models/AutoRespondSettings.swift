@@ -48,7 +48,7 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
     public var prUpdateStrategy: PRUpdateStrategy
     /// How long, in days, a Crow PR may go without its base's newer commits
     /// before auto-rebase stops updating it mechanically and asks the agent to
-    /// run `/crow-modernize` instead (crow#1811): decide whether the PR still
+    /// run `/crow-catch-up` instead (crow#1811): decide whether the PR still
     /// belongs (MODERNIZE, REWORK or CLOSE) before it is rebased or merged
     /// onto a base that may have solved, moved or replaced what it changes.
     /// Measured from the oldest commit on the base that the PR doesn't have.

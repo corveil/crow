@@ -216,7 +216,7 @@ struct AutomationRespondArgs: ParsableArguments {
 
     @Option(
         name: .customLong("modernize-after-days"),
-        help: "Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-modernize (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7)")
+        help: "Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-catch-up (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7)")
     var modernizeAfterDays: Int?
 
     var isEmpty: Bool {
@@ -353,7 +353,7 @@ public struct AutomationSet: ParsableCommand {
         --modernize-after-days applies while --auto-rebase-and-resolve-conflicts \
         is on. A Crow PR that has gone longer than that without its base's newer \
         commits is not rebased or merged: Crow asks the session's agent once per \
-        head to run /crow-modernize, which decides MODERNIZE, REWORK or CLOSE \
+        head to run /crow-catch-up, which decides MODERNIZE, REWORK or CLOSE \
         first. 0 turns the check off. See docs/automation.md.
 
         --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on \

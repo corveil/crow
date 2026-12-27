@@ -22,7 +22,7 @@ The decision pages are where the operator works: the daily brief, triage pages, 
 
 It also lists the **trial flags** that wait on a person (#1810): each new Crow feature runs as a one-week trial flag (`crow flag list`), and a trial past its expiry with no verdict, or within 2 days of it, needs someone to keep or kill it.
 
-**In scope:** building and publishing the control room, keeping it current on a schedule, and handing new trial-flag verdicts to `/crow-record-decisions` (**Phase 4**). **Out of scope:** deciding anything. The control room holds no decisions and writes none. Each page's own skill reads its decisions back on its own run.
+**In scope:** building and publishing the control room, keeping it current on a schedule, and recording new trial-flag verdicts in Corveil (**Phase 4**). **Out of scope:** deciding anything. The control room holds no decisions and writes none. Each page's own skill reads its decisions back on its own run.
 
 ## Requirements
 
@@ -48,7 +48,7 @@ This skill activates when:
 | `{devRoot}/.claude/control-room/page.html` | The built page. You publish this exact file path. |
 | `{devRoot}/.claude/control-room/pages.json` | The `crow page list` output the last build read. |
 | `{devRoot}/.claude/control-room/flags.json` | The `crow flag list` output the last build read. Removed when the read fails, so nothing acts on a stale list. |
-| `{devRoot}/.claude/crow-flags/recorded.json` | Which trial-flag verdicts are in Corveil. Written only by `/crow-record-decisions` (`record.sh flags-mark`); the build only reads it. |
+| `{devRoot}/.claude/crow-flags/recorded.json` | Which trial-flag verdicts are in Corveil. Written only by the decision-page reference's `record.sh flags-mark`; the build only reads it. |
 | `{devRoot}/.claude/control-room/artifact-url` | The published URL, one line. Every later run republishes it. |
 
 `control-room.sh` runs `crow page list` and `crow flag list`, which talk to `crowd`'s socket, so run it with `dangerouslyDisableSandbox: true`. It only writes under `.claude/control-room/`. In a Crow dev root it is pre-approved (`Bash(bash ${CLAUDE_SKILL_DIR}/control-room.sh *)`).
@@ -82,7 +82,7 @@ crow flag verdict <key> keep --note "why"
 crow flag verdict <key> kill --note "why"
 ```
 
-`kill` also turns the flag off. Each verdict with no mark in `.claude/crow-flags/recorded.json` counts in `flags_to_record`: a `kept` or `killed` flag's, and each one in a flag's `earlier_verdicts` (a trial that a new `crow flag on` or `crow flag off` replaced before it was recorded). So does a verdict recorded with a link still `pending` (its issue or Person wasn't in the graph yet) while `/crow-record-decisions` retries it: 7 days from the mark's `since`.
+`kill` also turns the flag off. Each verdict with no mark in `.claude/crow-flags/recorded.json` counts in `flags_to_record`: a `kept` or `killed` flag's, and each one in a flag's `earlier_verdicts` (a trial that a new `crow flag on` or `crow flag off` replaced before it was recorded). So does a verdict recorded with a link still `pending` (its issue or Person wasn't in the graph yet) while **Phase 4** retries it: 7 days from the mark's `since`.
 
 ## Phase 1: Build
 
@@ -107,7 +107,7 @@ It runs `crow page list`, saves the output as `.claude/control-room/pages.json`,
 | `flags` | How many trial flags are registered. 0 when they couldn't be read. |
 | `flags_waiting` | Trial flags waiting on a person: past expiry with no verdict, or within 2 days of it. |
 | `waiting_flags` | `{key, state, days_left, expires_at, owner}` for each of them, needs a verdict first. |
-| `flags_to_record` | Verdicts `/crow-record-decisions` would write now: not recorded in Corveil yet (on a flag's current trial or an earlier one), or recorded with a link still pending inside its 7-day retry window (**Phase 4**). |
+| `flags_to_record` | Verdicts **Phase 4** would write now: not recorded in Corveil yet (on a flag's current trial or an earlier one), or recorded with a link still pending inside its 7-day retry window (**Phase 4**). |
 | `flags_problem` | Why no trial flags were read, such as an older `crowd` with no `crow flag`, or `null`. It never fails the build. |
 
 The page shows each page's title (linked), surface, last run, item count, waiting count, when its decisions were last read, and its session's name. Pages are grouped **Waiting on you** (most waiting first), **Nothing waiting**, and **Not counted**. The trial flags waiting on a person come first, under **Trial flags**. Local paths and session ids are left out of the page.
@@ -153,7 +153,7 @@ A scheduled run that finds nothing new still republishes (the "built" line and t
 
 ## Phase 4: Record trial-flag verdicts
 
-When `flags_to_record` is above 0, a verdict given with `crow flag verdict` isn't in Corveil yet, or one of its links is still pending and due a retry. Run the **`crow-flags` surface** of `/crow-record-decisions` (`${CLAUDE_SKILL_DIR}/../crow-record-decisions/SKILL.md`, section **The crow-flags surface**), with `--flags .claude/control-room/flags.json` from this build. It writes one Corveil Decision per verdict and marks it in `.claude/crow-flags/recorded.json`, so the next build counts it as recorded and a second run writes nothing new.
+When `flags_to_record` is above 0, a verdict given with `crow flag verdict` isn't in Corveil yet, or one of its links is still pending and due a retry. Follow **The crow-flags surface** in the decision-page reference (`${CLAUDE_SKILL_DIR}/../crow-decision-pages/REFERENCE.md`, under **Record the decisions in Corveil**), with `--flags .claude/control-room/flags.json` from this build. It writes one Corveil Decision per verdict and marks it in `.claude/crow-flags/recorded.json`, so the next build counts it as recorded and a second run writes nothing new.
 
 - With no Corveil MCP server, it records nothing and says so; the next run records the verdicts once the server is there. Say so in the report, in one line.
 - This step never changes a flag, and a failure here never holds the publish.

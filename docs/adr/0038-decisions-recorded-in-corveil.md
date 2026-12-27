@@ -1,6 +1,6 @@
 # 0038 — Decisions made on a decision page are recorded in Corveil
 
-- **Status:** Accepted
+- **Status:** Accepted (amended by [0043](./0043-fewer-skills-one-owner-per-rule.md): the step is a section of the decision-page reference, not a skill)
 - **Date:** 2026-12-11
 - **Deciders:** @dhilgaertner, @dgershman
 
@@ -51,4 +51,4 @@ After a decision-page skill acts on a decided item, one shared step records it a
 - Ticket: [#1713](https://github.com/corveil/crow/issues/1713), part of epic [#1707](https://github.com/corveil/crow/issues/1707)
 - Contract: [`docs/decision-pages.md`](../decision-pages.md#recording-decisions-in-corveil)
 - Related ADRs: [0020](./0020-first-class-corveil-integration.md), [0037](./0037-decision-pages-publish-items-as-data.md)
-- Code: `skills/crow-record-decisions/` (`SKILL.md`, `record.sh`), and the Phase 7/8 steps of `skills/crow-backlog-brief/SKILL.md`, `skills/crow-triage/SKILL.md` and `skills/crow-release-review/SKILL.md`
+- Code: `skills/crow-decision-pages/` (`REFERENCE.md`, `record.sh`; the `crow-record-decisions` skill until [ADR 0043](./0043-fewer-skills-one-owner-per-rule.md)), and the Phase 7/8 steps of `skills/crow-backlog-brief/SKILL.md`, `skills/crow-triage/SKILL.md` and `skills/crow-release-review/SKILL.md`

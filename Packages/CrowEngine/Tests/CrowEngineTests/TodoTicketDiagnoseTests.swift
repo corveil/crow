@@ -101,7 +101,7 @@ struct TodoTicketDiagnoseTests {
         let jira = WorkspaceInfo(name: "Ops", taskProvider: "jira")
         let brief = TodoRPC.ticketBrief(for: TodoItem(text: "x"), workspace: jira, devRoot: devRoot)
         #expect(brief.contains("**This workspace tracks tickets in Jira.**"))
-        #expect(brief.contains("`jira_create_issue`, the way `/crow-create-ticket` does"))
+        #expect(brief.contains("`jira_create_issue`, the way `/crow-diagnose`'s quick mode does"))
     }
 
     @Test func briefSendsAGitLabWorkspaceToGlab() {
