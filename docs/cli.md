@@ -587,7 +587,7 @@ Everything here is live within about one board poll (~60s) — the daemon re-rea
 
 --auto-compact sends /compact into idle Claude Code sessions whose context is at least --auto-compact-min-context-tokens, once they have been idle --auto-compact-idle-minutes and while their prompt cache is still warm. Compaction keeps a summary, not the conversation: the agent loses detail. See docs/context-compaction.md.
 
---modernize-after-days applies while --auto-rebase-and-resolve-conflicts is on. A Crow PR that has gone longer than that without its base's newer commits is not rebased or merged: Crow asks the session's agent once per head to run /crow-modernize, which decides MODERNIZE, REWORK or CLOSE first. 0 turns the check off. See docs/automation.md.
+--modernize-after-days applies while --auto-rebase-and-resolve-conflicts is on. A Crow PR that has gone longer than that without its base's newer commits is not rebased or merged: Crow asks the session's agent once per head to run /crow-catch-up, which decides MODERNIZE, REWORK or CLOSE first. 0 turns the check off. See docs/automation.md.
 
 --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the brief's written litmus. The crow:auto watcher (--auto-create-watcher-enabled) starts their work sessions; while it is off the brief labels nothing. Off by default. See docs/automation.md.
 
@@ -614,7 +614,7 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--auto-rebase-and-resolve-conflicts` | `<auto-rebase-and-resolve-conflicts>` | no | Bring behind or conflicting Crow PRs up to date with the base, per --pr-update-strategy, and hand conflicts to the agent (true or false) |
 | `--auto-re-request-review` | `<auto-re-request-review>` | no | Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a full-send PR (true or false) |
 | `--pr-update-strategy` | `<pr-update-strategy>` | no | How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default; the prompt merges once a PR has a review) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins. Values: `rebase`, `merge`. |
-| `--modernize-after-days` | `<modernize-after-days>` | no | Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-modernize (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7) |
+| `--modernize-after-days` | `<modernize-after-days>` | no | Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-catch-up (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7) |
 | `--auto-compact` | `<auto-compact>` | no | Type /compact into large, idle Claude Code sessions before their prompt cache expires. Compaction loses detail (true or false) |
 | `--auto-compact-min-context-tokens` | `<auto-compact-min-context-tokens>` | no | Context size, in tokens, that counts as large (10000-10000000) |
 | `--auto-compact-idle-minutes` | `<auto-compact-idle-minutes>` | no | Minutes since the session's last model call before it is compacted (1-1440) |
@@ -1581,7 +1581,7 @@ Record a trial's verdict: keep (leave it on) or kill (turn it off).
 crow flag verdict <key> <verdict> [--note <note>] [--by <by>]
 ```
 
-The flag must have a trial (crow flag on). A later verdict on the same trial replaces this one. --by defaults to the connected Corveil user's name, else this machine's user. /crow-record-decisions copies each verdict into Corveil as a Decision (the control room runs it).
+The flag must have a trial (crow flag on). A later verdict on the same trial replaces this one. --by defaults to the connected Corveil user's name, else this machine's user. /crow-control-room copies each verdict into Corveil as a Decision.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

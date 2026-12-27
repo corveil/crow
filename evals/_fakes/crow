@@ -137,6 +137,20 @@ case "$verb" in
   workspace)
     case "${1-}" in
       list) cat "$FIX/workspaces.json" ;;
+      get)
+        jq -ce --arg w "$(argval --workspace "$@")" \
+          '{workspace: (.workspaces[] | select(.name == $w or .id == $w))}' "$FIX/workspaces.json" \
+          || { echo '{"error":"no workspace with that name"}' >&2; exit 1; }
+        ;;
+      repos)
+        ws=$(jq -r --arg w "$(argval --workspace "$@")" '.workspaces[] | select(.name == $w or .id == $w) | .name' "$FIX/workspaces.json")
+        [[ -n "$ws" ]] || { echo '{"error":"no workspace with that name"}' >&2; exit 1; }
+        dir="$(dirname "$STATE")/$ws"
+        for git in "$dir"/*/.git; do
+          [[ -d "$git" ]] || continue
+          jq -cn --arg p "${git%/.git}" '{name: ($p | split("/") | last), path: $p}'
+        done | jq -cs --arg w "$ws" --arg d "$dir" '{workspace: $w, path: $d, repos: .}'
+        ;;
       *) ok ;;
     esac
     ;;

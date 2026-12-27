@@ -341,6 +341,49 @@ async function scorecard(chrome, where, size) {
   await page.close();
 }
 
+// The CI chip (crow#2007) in the header and on the sidebar row: every state on
+// screen and clear of its neighbours, in the light and dark skins.
+const CI_CHIPS = [
+  ['waiting', 'Waiting for ci:full', { label: false, awaits_label: true, queue: { phase: 'waiting', reasons: ['not approved yet'] } }, 'unknown'],
+  ['next', 'CI queue: next', { label: false, awaits_label: true, queue: { phase: 'next', reasons: [] } }, 'unknown'],
+  ['updating', 'CI queue: updating', { label: false, awaits_label: true, queue: { phase: 'updating', reasons: [] } }, 'unknown'],
+  ['running', 'ci:full · running', { label: true, suite: 'running' }, 'pending'],
+  ['passed', 'ci:full · passed', { label: true, suite: 'passed' }, 'passing'],
+  ['failed', 'ci:full · failed', { label: true, suite: 'failed' }, 'failing'],
+];
+
+async function ciChips(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  for (const [name, label, ci, checks] of CI_CHIPS) {
+    await page.run(async (id, facts, state) => {
+      const live = window.__server['list-sessions-live'].sessions[id];
+      window.__server['list-sessions-live'] = { sessions: { [id]: Object.assign({}, live, { ci_full: facts,
+        pr: Object.assign({}, live.pr, { checks: state, has_merge_label: true }) }) } };
+      await refreshLive();
+    }, SESSION, ci, checks);
+    for (const theme of ['dark', 'light']) {
+      await page.run((t) => { document.documentElement.setAttribute('data-theme', t); }, theme);
+      await page.frames();
+      const seen = await page.run((want) => {
+        const parts = [...document.querySelectorAll('#detail-header .pr-stat')];
+        const boxes = parts.map((n) => n.getBoundingClientRect());
+        const at = parts.findIndex((n) => n.textContent === want);
+        if (at < 0) return 'it is missing: ' + parts.map((n) => n.textContent).join(', ');
+        const r = boxes[at];
+        if (!r.width || r.left < 0 || r.right > innerWidth) return 'it is off the screen';
+        if (r.height > 24) return 'it wraps: ' + r.height + ' px high';
+        const hit = boxes.some((b, i) => i !== at && r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom);
+        if (hit) return 'it covers another part';
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return parts[at].contains(top) ? '' : 'something covers it';
+      }, label);
+      check(where + ' ' + theme + ': ' + label, !seen, seen);
+      await shot(page, where + '-ci-' + name + '-' + theme);
+    }
+  }
+  await page.close();
+}
+
 (async () => {
   const bin = findChrome();
   if (!bin) {
@@ -364,6 +407,9 @@ async function scorecard(chrome, where, size) {
     console.log('The Scorecard’s Pipeline and Evals cards:');
     await scorecard(chrome, 'desktop', DESKTOP);
     await scorecard(chrome, 'phone', PHONE);
+    console.log('The CI chip:');
+    await ciChips(chrome, 'desktop', DESKTOP);
+    await ciChips(chrome, 'phone', PHONE);
   } finally {
     await chrome.close();
   }

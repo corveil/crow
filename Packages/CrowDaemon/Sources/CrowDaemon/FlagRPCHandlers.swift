@@ -154,7 +154,7 @@ func makeFlagHandlers(
 let maxVerdictNoteLength = 2000
 
 /// Who gave a verdict when the caller didn't say: the connected Corveil
-/// user's name, so the Decision `/crow-record-decisions` writes can link to
+/// user's name, so the Decision `/crow-control-room` writes can link to
 /// their Person, else this machine's user.
 func defaultVerdictBy(_ config: AppConfig) -> String? {
     if let name = config.corveilConnection?.connectedUser.name.trimmingCharacters(in: .whitespaces),
@@ -213,7 +213,7 @@ func flagJSON(_ status: ExperimentFlags.Status) -> JSONValue {
             ])
         }),
         // Verdicts on earlier trials that a restart or `off` replaced, oldest
-        // first: /crow-record-decisions records each one like the current one.
+        // first: /crow-control-room records each one like the current one.
         "earlier_verdicts": .array(state.earlierVerdicts.map { past in
             .object([
                 "started_at": .string(ExperimentFlags.isoString(past.startedAt)),

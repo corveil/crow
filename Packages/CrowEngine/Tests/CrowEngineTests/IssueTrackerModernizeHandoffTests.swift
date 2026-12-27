@@ -7,7 +7,7 @@ import CrowProvider
 @testable import CrowEngine
 
 /// crow#1811: a PR whose base has moved on without it for longer than
-/// `modernizeAfterDays` goes to `/crow-modernize` instead of being rebased.
+/// `modernizeAfterDays` goes to `/crow-catch-up` instead of being rebased.
 /// One hand-off per head, recorded on the PR link like the CROW-1453
 /// conflict hand-off, so a restart, a partial poll or the up-to-date re-check
 /// can't send it again.
@@ -17,7 +17,7 @@ import CrowProvider
 /// `skipped:no-usable-worktree` and never runs git or `gh`. Whether a poll
 /// *dispatched* is read off `autoRebaseInFlight`. The gate itself, with real
 /// git, is in ``AutoRebaseModernizeGateTests``.
-@Suite("Auto-rebase hands old PRs to /crow-modernize once per head (crow#1811)")
+@Suite("Auto-rebase hands old PRs to /crow-catch-up once per head (crow#1811)")
 @MainActor
 struct IssueTrackerModernizeHandoffTests {
     private static let prURL = "https://github.com/corveil/crow/pull/1811"
@@ -147,7 +147,7 @@ struct IssueTrackerModernizeHandoffTests {
         #expect(h.chip?.phase == .stalled)
         #expect(h.chip?.reason == "waiting-on-modernize")
         #expect(h.chip?.permanent == false)
-        #expect(h.chip?.message.contains("/crow-modernize") == true)
+        #expect(h.chip?.message.contains("/crow-catch-up") == true)
         #expect(h.chip?.message.contains(AutoRebaseController.AutoRebaseVerdict.day(Self.since)) == true)
         #expect(h.stuckEvents.isEmpty, "a hand-off is not a stuck rebase")
         #expect(h.conflictPrompts == 0)
@@ -355,7 +355,7 @@ struct IssueTrackerModernizeHandoffTests {
         #expect(h.chip?.phase == .blocked)
         #expect(h.chip?.reason == "modernize-prompt-not-sent")
         #expect(h.stuckEvents.count == 1)
-        #expect(h.stuckEvents.first?.message.contains("/crow-modernize") == true)
+        #expect(h.stuckEvents.first?.message.contains("/crow-catch-up") == true)
     }
 
     @Test func anUnwiredHookCountsAsNotSent() {
@@ -451,8 +451,8 @@ struct ModernizePromptDispatchTests {
         #expect(prompt.hasSuffix("\n"))
         #expect(!prompt.dropLast().contains("\n"), "a newline mid-prompt submits half of it")
         #expect(prompt.contains("PR #1811 (\(Self.prURL))"))
-        #expect(prompt.contains("`/crow-modernize \(Self.prURL) --strategy rebase`"))
-        #expect(prompt.contains("/dev/root/.claude/skills/crow-modernize/SKILL.md"))
+        #expect(prompt.contains("`/crow-catch-up \(Self.prURL) --strategy rebase`"))
+        #expect(prompt.contains("/dev/root/.claude/skills/crow-catch-up/SKILL.md"))
         #expect(prompt.contains("MODERNIZE, REWORK or CLOSE"))
         #expect(prompt.contains("--force-with-lease"))
         #expect(prompt.contains("(20 days, longer than Crow's 7-day modernize limit)"))
@@ -480,9 +480,9 @@ struct ModernizePromptDispatchTests {
 
     @Test func withoutADevRootTheSkillPathIsRelative() {
         #expect(QuickActionPrompts.modernizeSkillPath(devRoot: nil)
-            == ".claude/skills/crow-modernize/SKILL.md")
+            == ".claude/skills/crow-catch-up/SKILL.md")
         #expect(QuickActionPrompts.modernizeSkillPath(devRoot: "")
-            == ".claude/skills/crow-modernize/SKILL.md")
+            == ".claude/skills/crow-catch-up/SKILL.md")
     }
 
     // MARK: Dispatch
@@ -527,8 +527,8 @@ struct ModernizePromptDispatchTests {
         let f = fixture()
         #expect(f.coordinator.dispatchModernize(Self.request(sessionID: f.session.id)) == .sent)
         #expect(f.pane.delivered.count == 1)
-        #expect(f.pane.delivered.first?.contains("/crow-modernize \(Self.prURL) --strategy rebase") == true)
-        #expect(f.pane.delivered.first?.contains("/dev/root/.claude/skills/crow-modernize/SKILL.md") == true)
+        #expect(f.pane.delivered.first?.contains("/crow-catch-up \(Self.prURL) --strategy rebase") == true)
+        #expect(f.pane.delivered.first?.contains("/dev/root/.claude/skills/crow-catch-up/SKILL.md") == true)
     }
 
     @Test func itFollowsTheSessionsUpdateStrategy() {

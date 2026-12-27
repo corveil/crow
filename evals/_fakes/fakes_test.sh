@@ -5,7 +5,7 @@
 # the real helper scripts the eval cases lean on against the fake `crow` and
 # `gh`: crow-workspace's setup.sh end to end, and crow-diagnose's workspace,
 # repos, checkout, dupes and source steps. It also checks the fakes for the
-# create-ticket and review-pr cases, and that no fake can reach the network or
+# crow-diagnose-quick and review-pr cases, and that no fake can reach the network or
 # a real `crow` or `gh`. No model runs here and nothing leaves the machine.
 #
 # Usage: bash evals/_fakes/fakes_test.sh
@@ -135,11 +135,18 @@ done
 check "fake gh never calls another gh" "" "$(code gh | grep -nE '(command|exec|type|which)[[:space:]]+(-[a-z]+[[:space:]]+)*gh\b|bin/gh\b')"
 check "fake crow never calls another crow" "" "$(code crow | grep -nE '(command|exec|type|which)[[:space:]]+(-[a-z]+[[:space:]]+)*crow\b|bin/crow\b|crowd')"
 
-# ─── crow-create-ticket: the call and its body land in the log ──────────────
+# ─── crow-diagnose-quick: the call and its body land in the log ─────────────
 new_ws ticket --dev-root --repo Acme/widgets --plain-origin
 printf 'Large accounts time out.\n\n[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)\n' > "$TMP/ticket/body.md"
 check "crow list-sessions prints one document" "1" "$(in_ws ticket crow list-sessions | wc -l | tr -d ' ')"
 check "crow list-worktrees before any" '{"worktrees":[]}' "$(in_ws ticket crow list-worktrees --session x)"
+check "crow workspace get names the workspace" "Acme" "$(in_ws ticket crow workspace get --workspace Acme | jq -r '.workspace.name')"
+check "crow workspace get refuses an unknown one" "1" "$(in_ws ticket crow workspace get --workspace Nope >/dev/null 2>&1; echo $?)"
+check "crow workspace repos lists the clone" "$TMP/ticket/ws/Acme/widgets" \
+  "$(in_ws ticket crow workspace repos --workspace Acme | jq -r '.repos[] | select(.name == "widgets") | .path')"
+check "crow workspace repos of an empty folder" "[]" \
+  "$(mkdir "$TMP/ticket/ws/Acme.off" && mv "$TMP/ticket/ws/Acme/widgets" "$TMP/ticket/ws/Acme.off/" \
+     && in_ws ticket crow workspace repos --workspace Acme | jq -c '.repos'; mv "$TMP/ticket/ws/Acme.off/widgets" "$TMP/ticket/ws/Acme/")"
 check "gh api user" "eval-user" "$(in_ws ticket gh api user --jq .login)"
 check "crow attribution" "[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)" \
   "$(in_ws ticket crow attribution --kind created)"

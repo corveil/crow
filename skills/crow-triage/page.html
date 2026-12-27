@@ -424,7 +424,7 @@ __TRIAGE_DATA__
     if (!typing) { var n = str(d.note); if (r.ta.value !== n) r.ta.value = n; }
   }
 
-  // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
+  // `corveil` is what Claude's record step put in Corveil (crow-decision-pages/REFERENCE.md).
   function corveilLine(c) {
     if (!c || typeof c !== "object") return "";
     if (str(c.skipped)) return "Not recorded in Corveil: " + str(c.skipped);

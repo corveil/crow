@@ -56,7 +56,7 @@ public enum AutoDispatchRouting {
 /// The tracker calls ``enqueue(_:)`` once per labeled issue, synchronously, in
 /// one sweep. Requests are drained on the next MainActor turn, so a burst is
 /// routed together: one transcript read, and at most one fresh Manager per
-/// kind (`/crow-batch-workspace` for several issues). Transcripts are read off
+/// kind (`/crow-workspace` for several issues). Transcripts are read off
 /// the MainActor (#892).
 @MainActor
 public final class AutoDispatchController {

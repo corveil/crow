@@ -1438,6 +1438,12 @@ const ICONS = {
   checkCircle: '<circle cx="8" cy="8" r="5.8"/><path d="M5.6 8.2 7.3 9.9 10.6 6.2"/>',
   checkSquare: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 8.2 7.2 9.9 10.6 6"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  // The CI chip (crow#2007): waiting, in the queue, and the ci:full suite's
+  // three states. Passed is checkCircle.
+  hourglass: '<path d="M4.5 2.5h7M4.5 13.5h7"/><path d="M5.2 2.5c0 3 2.8 3.6 2.8 5.5s-2.8 2.5-2.8 5.5"/><path d="M10.8 2.5c0 3-2.8 3.6-2.8 5.5s2.8 2.5 2.8 5.5"/>',
+  queue: '<path d="M2.5 4h11M2.5 8h5.5M2.5 12h5.5"/><path d="M10.5 7.5v5l3.5-2.5z"/>',
+  playCircle: '<circle cx="8" cy="8" r="5.8"/><path d="M6.7 5.6v4.8L10.6 8z"/>',
+  closeCircle: '<circle cx="8" cy="8" r="5.8"/><path d="M6 6l4 4M10 6l-4 4"/>',
   wrench: '<path d="M11.8 2.4a2.8 2.8 0 0 0-3.3 3.7L2.9 11.7a1.3 1.3 0 0 0 1.8 1.8l5.6-5.6a2.8 2.8 0 0 0 3.7-3.3l-1.9 1.9-1.6-.4-.4-1.6z"/>',
   logout: '<path d="M6.5 3.5H3.5v9h3"/><path d="M12.5 8H6.5"/><path d="M10 5.5 12.5 8 10 10.5"/>',
   help: '<circle cx="8" cy="8" r="5.8"/><path d="M6.3 6.5a1.7 1.7 0 1 1 2.4 1.6c-.5.3-.7.6-.7 1.1v.3"/><path d="M8 11.3v.15"/>',

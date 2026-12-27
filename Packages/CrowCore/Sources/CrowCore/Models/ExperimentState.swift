@@ -47,7 +47,7 @@ public struct ExperimentState: Codable, Sendable, Equatable {
     public var note: String?
     /// The verdicts given on earlier trials, oldest first: a new trial or
     /// `crow flag off` moves the current verdict here instead of dropping it,
-    /// so /crow-record-decisions still records it as a Corveil Decision even
+    /// so /crow-control-room still records it as a Corveil Decision even
     /// when the flag changed before the control room's next run. At most
     /// ``ExperimentFlags/earlierVerdictLimit``; the oldest goes first. They
     /// never change whether the flag is on.

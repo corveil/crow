@@ -47,7 +47,7 @@ CORVEIL_READ_VERBS="search entity entities context evidence event history timeli
 CORVEIL_UNCAPTURED_VERBS="whoami health"
 TRIAGED_LABEL="triaged"
 TRIAGED_COLOR="C5DEF5"
-TRIAGED_DESCRIPTION="Diagnosed against docs/ticket-standard.md by /crow-diagnose"
+TRIAGED_DESCRIPTION="Triaged: this belongs in the backlog"
 
 WORKSPACE=""; REPO=""; REPOS=""; OUT=""; BRANCH=""; DEV_ROOT=""; ID=""; AT=""
 URL=""; TEXT_FILE=""; DIR=""; MINUTES=5; NOW=""; PLAN=""; PUBLIC_OK=0
@@ -692,6 +692,9 @@ def NEEDS: ["agent", "agent+aws", "agent+staff", "human"];
 def SECTIONS: ["## Observation", "## Diagnosis", "## Shape", "## Acceptance and verification", "## Out of scope"];
 def str: type == "string" and (. | test("\\S"));
 def low: ascii_downcase;
+# Catches an @ or a full name, no more: the login of a managed user has an
+# underscore (mona-cat_octo), and GitHub decides which logins exist.
+def login: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9_-]*$");
 
 # Lines with whether each sits inside a fenced code block.
 def marked:
@@ -837,6 +840,8 @@ def body_errors($issue; $plan; $keys):
         else "source.provenance must be the footer line, starting with Provenance: " end),
        (if (["ticket", "epic"] | index($plan.shape)) != null then empty else "shape must be ticket or epic" end),
        (if ($issues | length) == 0 then "a ticket outcome needs issues" else empty end),
+       (if $plan.assignee == null or ($plan.assignee | login) then empty
+        else "assignee must be a GitHub login, without the @" end),
        (if ($keys | length) != ($keys | unique | length) then "issue keys must be unique" else empty end),
        ($issues[] | select((.key // "") | test("^(epic|T[0-9]+)$") | not) | "key \(.key // "null") must be epic or T1, T2, …"),
        (if $plan.shape == "ticket" then
@@ -864,6 +869,8 @@ def body_errors($issue; $plan; $keys):
               (if ($plan.source.quote // "") != "" and ((.title | low | sub("^\\s+"; "") | sub("\\s+$"; "")) == ($plan.source.quote | low | sub("^\\s+"; "") | sub("\\s+$"; "")))
                then "\(.key): the title is the raw quote; say what is wrong or wanted" else empty end)
             else "\(.key): title is required" end),
+           (if .assignee == null or (.assignee | login) then empty
+            else "\(.key): assignee must be a GitHub login, without the @" end),
            (if ((.labels // []) | map(low) | index("triaged")) != null then empty else "\(.key): labels must include triaged" end),
            (if ((.labels // []) | map(low) | index("crow:auto")) != null then "\(.key): never label a diagnosed ticket crow:auto" else empty end),
            (if ((.body // "") | test("^[^/].*\\.md$")) and (((.body // "") | contains("..")) | not) then empty
@@ -954,6 +961,25 @@ cmd_file() {
   else
     filed='{}'
   fi
+  # assign_filed <key> — assign a filed issue: to the login the plan names (its
+  # own `assignee`, else the plan's), else to the signed-in user (SKILL.md,
+  # Labels and assignee). A call of its own, so a repo that refuses the
+  # assignee still gets its issue. filed.json carries `assigned`: false until
+  # it worked, so a run that stopped or failed here does it on the next one,
+  # and never twice. An issue filed before that field existed is left alone.
+  assign_filed() {
+    local who said
+    [[ "$(jq -r --arg k "$1" '.[$k].assigned == false' <<<"$filed")" == "true" ]] || return 0
+    who=$(jq -r --arg k "$1" '(.issues[] | select(.key == $k) | .assignee) // .assignee // "@me"' <<<"$plan")
+    if said=$("$GH_BIN" issue edit "$(jq -r --arg k "$1" '.[$k].number' <<<"$filed")" \
+         -R "$(jq -r --arg k "$1" '.[$k].repo' <<<"$filed")" --add-assignee "$who" 2>&1); then
+      filed=$(jq -c --arg k "$1" '.[$k].assigned = true' <<<"$filed")
+      save_filed
+    else
+      [[ "$who" == "@me" ]] && who="you"
+      warnings=$(jq -c --arg k "$1" --arg w "$who" --arg e "$said" '. + ["could not assign \($k) to \($w), so it is unassigned; run file again to retry: \($e)"]' <<<"$warnings")
+    fi
+  }
   save_filed() { write_atomic "$filed_path" "$(jq -n --argjson i "$filed" '{issues: $i}')" || die "file" "cannot write $filed_path"; }
 
   # A filed.json from another diagnosis must never pass for a resume: every
@@ -1006,7 +1032,7 @@ cmd_file() {
   tmpfile tmp
   while IFS= read -r key; do
     [[ -z "$key" ]] && continue
-    [[ "$(jq -r --arg k "$key" '.[$k] != null' <<<"$filed")" == "true" ]] && continue
+    if [[ "$(jq -r --arg k "$key" '.[$k] != null' <<<"$filed")" == "true" ]]; then assign_filed "$key"; continue; fi
     repo=$(jq -r --arg k "$key" '.issues[] | select(.key == $k) | .repo' <<<"$plan")
     title=$(jq -r --arg k "$key" '.issues[] | select(.key == $k) | .title' <<<"$plan")
     body=$(jq -r --arg k "$key" '.issues[] | select(.key == $k) | .body' <<<"$plan")
@@ -1025,8 +1051,9 @@ cmd_file() {
     [[ -n "$url" ]] || die "file" "gh issue create for $key printed no issue URL"
     num="${url##*/}"
     filed=$(jq -c --arg k "$key" --arg r "$repo" --arg t "$title" --arg u "$url" --argjson n "$num" --argjson resolved "$resolved" \
-      '.[$k] = {repo: $r, number: $n, url: $u, title: $t, rendered: $resolved, linked: false}' <<<"$filed")
+      '.[$k] = {repo: $r, number: $n, url: $u, title: $t, rendered: $resolved, linked: false, assigned: false}' <<<"$filed")
     save_filed
+    assign_filed "$key"
   done < <(jq -r '.issues[].key' <<<"$plan")
 
   # Second pass: a body filed while a key it names (an epic's task list, a

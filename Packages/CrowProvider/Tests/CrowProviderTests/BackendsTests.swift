@@ -1370,6 +1370,7 @@ final class BackendsTests: XCTestCase {
         XCTAssertFalse(rec.anyCheckPending)                // settled
         XCTAssertEqual(rec.failedCheckNames, ["CI Gate"])  // TIMED_OUT is not FAILURE
         XCTAssertTrue(rec.hasNonGateTerminalNonSuccess)    // …but it corroborates
+        XCTAssertFalse(rec.ciGatePassed)
     }
 
     func testGitHubCodeBackendPRStatesCIGateAbsentWhenNoSuchCheck() async throws {

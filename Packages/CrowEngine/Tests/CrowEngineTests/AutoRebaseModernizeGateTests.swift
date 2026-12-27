@@ -11,7 +11,7 @@ import CrowProvider
 /// relative to the real clock, because the gate compares them with `Date()`.
 ///
 /// A PR whose base moved on without it more than `modernizeAfterDays` ago is
-/// handed to `/crow-modernize` once and neither rebased, merged nor updated
+/// handed to `/crow-catch-up` once and neither rebased, merged nor updated
 /// through the host. With the setting at 0, or a base that moved recently,
 /// it is rebased and pushed as before. Needs `git` on PATH.
 ///
@@ -292,7 +292,7 @@ struct AutoRebaseModernizeGateTests {
         try await h.poll(head: old)
         #expect(h.requests.count == 1)
 
-        // What /crow-modernize does on MODERNIZE with --strategy rebase.
+        // What /crow-catch-up does on MODERNIZE with --strategy rebase.
         #expect(await repo.git(["rebase", "origin/main"]) == 0)
         #expect(await repo.git(["push", "--force-with-lease=feature:\(old)", "origin", "HEAD:feature"]) == 0)
         let new = await repo.originFeature()
@@ -351,7 +351,7 @@ struct AutoRebaseModernizeGateTests {
         #expect(h.link?.autoRebaseModernizeHandoff == nil)
     }
 
-    /// Review Y2: `/crow-modernize` records and pushes the branch on `origin`,
+    /// Review Y2: `/crow-catch-up` records and pushes the branch on `origin`,
     /// so a fork PR is never handed to it. One GitHub says is BEHIND is
     /// rebased and pushed to the fork, as before (#1590).
     @Test func anOldForkPRIsUpdatedAsBeforeNotHandedOff() async throws {

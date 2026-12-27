@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# crow-record-decisions helper (#1713) — the deterministic half of recording a
-# decision page's decisions in Corveil. The MCP calls and the write-back live
-# in SKILL.md; /crow-backlog-brief, /crow-triage and /crow-release-review call
+# crow-decision-pages record helper (#1713) — the deterministic half of
+# recording a decision page's decisions in Corveil. The MCP calls and the
+# write-back live in REFERENCE.md; /crow-backlog-brief, /crow-triage and /crow-release-review call
 # the step after they act on a decision.
 #
 #   plan --items F [--items F ...] --decisions PATH --corveil yes|no

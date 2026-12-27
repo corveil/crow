@@ -106,7 +106,7 @@ From a Manager, the usual way:
 /crow-workspace https://github.com/owner/repo/issues/123 --runtime sdk
 ```
 
-`/crow-batch-workspace` takes `--runtime` too. With **New coding sessions run in** set to **Agent SDK**, you don't need the flag: `/crow-workspace`, the board's **Start Working** and `crow:auto` sessions all start on the SDK runtime.
+With several tickets, `/crow-workspace` applies `--runtime` to each. With **New coding sessions run in** set to **Agent SDK**, you don't need the flag: `/crow-workspace`, the board's **Start Working** and `crow:auto` sessions all start on the SDK runtime.
 
 What `setup.sh` does underneath, if you want to do it by hand:
 

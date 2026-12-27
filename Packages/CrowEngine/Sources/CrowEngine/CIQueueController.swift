@@ -188,6 +188,11 @@ public final class CIQueueController {
         /// Manual-merge PRs already seen (asked, or there at first read).
         var seenManual: Set<Int> = []
         var seeded = false
+        /// The operator stopped this repo's queue, as last read or set.
+        var stopped = false
+        /// The PR labeled since ``state`` was read, which still lists it as
+        /// waiting. For ``CIQueueController/place(repo:number:)`` only.
+        var labeled: Int?
         var events: [(at: Date, text: String)] = []
     }
 
@@ -368,6 +373,8 @@ public final class CIQueueController {
 
         var state = CIQueuePolicy.build(repo: repo, entries: entries, controls: controls, keep: controls?.holder)
         rt.state = state
+        rt.stopped = controls?.stopped ?? false
+        rt.labeled = nil
         rt.error = nil
         let tracked = Set(entries.map(\.tracked.number))
         rt.foreign = await io.labeledOpen(repo).map { $0.filter { !tracked.contains($0.number) } }
@@ -652,6 +659,7 @@ public final class CIQueueController {
             return
         }
         rt.selfWrites[pr.number] = now
+        rt.labeled = pr.number
         rt.advancing = nil
         saveHolder(repo, pr.number)
         let updated = pr.head != adv.startSHA ? " (updated from \(pr.base) first)" : ""
@@ -836,11 +844,13 @@ extension CIQueueController {
             summary = "moved #\(n) to the front"
         case .stop:
             try store.update(repo: repo) { $0.stopped = true }
+            rt.stopped = true
             rt.advancing = nil
             rt.decisions.removeAll()
             summary = "stopped \(repo)'s queue: no more queue writes there"
         case .start:
             try store.update(repo: repo) { $0.stopped = false }
+            rt.stopped = false
             summary = "started \(repo)'s queue"
         case .ack:
             guard let holder = rt.state?.holder, holder.number == n else {
@@ -864,6 +874,7 @@ extension CIQueueController {
                 throw ActionError("could not add ci:full to #\(n): \(error.message)")
             }
             rt.selfWrites[n] = now
+            rt.labeled = n
             try store.update(repo: repo) { c in
                 c.holder = n
                 c.hold.removeAll { $0 == n }

@@ -49,7 +49,7 @@ struct SkillDirectoryTests {
 
     @Test func aSiblingsFilesBecomeTheSiblingsScaffoldedPath() {
         let body = "${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh \\"
-        #expect(SkillDirectory.expand(body, skill: "crow-batch-workspace") == ".claude/skills/crow-workspace/setup.sh \\")
+        #expect(SkillDirectory.expand(body, skill: "crow-cascade-epic") == ".claude/skills/crow-workspace/setup.sh \\")
     }
 
     @Test func expandIsIdempotent() {
@@ -62,8 +62,8 @@ struct SkillDirectoryTests {
     /// plugin install has no `.claude/skills/` to find them in.
     @Test func noSkillHardCodesAScaffoldedSkillPath() throws {
         let skills = try bundledSkills()
-        #expect(skills.count >= 15)
-        let names = skills.map(\.name) + ["crow-attribution"]
+        #expect(skills.count >= 12)
+        let names = skills.map(\.name) + ["crow-attribution", "crow-decision-pages"]
         for skill in skills {
             for name in names {
                 #expect(!skill.body.contains(".claude/skills/\(name)/"),

@@ -2116,7 +2116,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 | `--auto-rebase-and-resolve-conflicts`  | `false` | Bring behind or conflicting PRs up to date with the base (per `--pr-update-strategy`) and hand conflicts to the agent. [Some PRs that are only behind are left alone](automation.md#prs-auto-rebase-leaves-alone-crow1972) |
 | `--auto-re-request-review`             | `true`  | Re-request review once a changes-requested PR's fix has landed, or when only a stale approval holds a full-send PR |
 | `--pr-update-strategy`                 | `rebase` | How behind or conflicting PRs are updated: `rebase` or `merge` (see below) |
-| `--modernize-after-days`               | `7`     | PRs this many days behind their base's newer commits go to `/crow-modernize` instead of being updated; `0` turns it off (0–365, see below) |
+| `--modernize-after-days`               | `7`     | PRs this many days behind their base's newer commits go to `/crow-catch-up` instead of being updated; `0` turns it off (0–365, see below) |
 
 **PR update strategy** (CROW-1544) — how auto-rebase updates a behind or conflicting PR, and what the conflict prompt tells the agent to do. A workspace can override it with [`crow workspace edit --pr-update-strategy`](#workspace-field-flags).
 
@@ -2127,7 +2127,7 @@ crow automation set --manager-auto-permission-mode false && crow restart-manager
 crow automation set --pr-update-strategy merge
 ```
 
-**Modernize old PRs** (crow#1811) — a clean rebase doesn't prove an old PR still belongs. While `--auto-rebase-and-resolve-conflicts` is on, a Crow PR that has gone more than `--modernize-after-days` days without its base's newer commits (counted from the oldest base commit it lacks) isn't rebased or merged. Crow asks the session's agent, once per PR head, to run `/crow-modernize <pr-url> --strategy <strategy>`. The skill reports **MODERNIZE** (update the branch the way the strategy says), **REWORK** (explain the smallest rewrite and push nothing) or **CLOSE** (cite the evidence and close nothing). A new head resumes normal auto-rebase. `0` turns the check off. See [Automation](automation.md#old-prs-go-to-crow-modernize-crow1811).
+**Modernize old PRs** (crow#1811) — a clean rebase doesn't prove an old PR still belongs. While `--auto-rebase-and-resolve-conflicts` is on, a Crow PR that has gone more than `--modernize-after-days` days without its base's newer commits (counted from the oldest base commit it lacks) isn't rebased or merged. Crow asks the session's agent, once per PR head, to run `/crow-catch-up <pr-url> --strategy <strategy>`. The skill reports **MODERNIZE** (update the branch the way the strategy says), **REWORK** (explain the smallest rewrite and push nothing) or **CLOSE** (cite the evidence and close nothing). A new head resumes normal auto-rebase. `0` turns the check off. See [Automation](automation.md#old-prs-go-to-crow-catch-up-crow1811).
 
 ```bash
 crow automation set --modernize-after-days 14
@@ -2273,7 +2273,7 @@ Notes:
 - **`state`** is `off`, `on`, `needs_verdict`, `kept` or `killed`. `started_at` and `expires_at` are ISO 8601 UTC, and null while off. `days_left` is whole days to expiry, rounded up, and 0 once past. `waiting` is true for `needs_verdict`, and for a trial within 2 days of expiry.
 - **Order of resolution:** a killed flag is off everywhere. Otherwise a `perSession` flag's session override wins, then the global state. A `global` flag has no session override, and `--session` on one is refused.
 - **`crow flag on`** on a flag that already ran starts a new trial, with a new `started_at` and no verdict. **`crow flag off`** ends the trial; to end it with a record, give the verdict first. Either way a verdict the replaced trial had moves to `earlier_verdicts` (oldest first, the last 20), so the control room still records it in Corveil even when the flag changed before its next run. Earlier verdicts never change whether the flag is on.
-- **`--by`** defaults to the connected Corveil user's name, else this machine's user, so `/crow-record-decisions` can link the Decision to their Person.
+- **`--by`** defaults to the connected Corveil user's name, else this machine's user, so the control room can link the Decision to their Person.
 - An unknown key is refused with the list of known keys. A Settings save never writes the `experiments` block.
 
 ### `crow web-diag tail`
@@ -3567,7 +3567,7 @@ Same URL safety rules as `work-on-issue`. Returns `{"ok": true}`.
 
 ### `crow batch-work-on-issues`
 
-Batch counterpart of `work-on-issue`: types one `/crow-batch-workspace <url1> <url2> …` line so the Manager runs the parallel batch skill once instead of N sequential submissions.
+Batch counterpart of `work-on-issue`: types one `/crow-workspace <url1> <url2> …` line, so the Manager starts the tickets in order and reports once, instead of getting N submissions.
 
 ```bash
 crow batch-work-on-issues --url "https://github.com/o/r/issues/1" --url "https://github.com/o/r/issues/2"
@@ -3587,7 +3587,7 @@ Returns `{"ok": true, "sent": N, "rejected": ["..."]}`. Check `rejected` — a n
 
 ### `crow batch-explore-issues`
 
-Batch counterpart of `explore-issue`: types one `/crow-batch-workspace --explore <url1> <url2> …` line. Same flags and `rejected` contract as `batch-work-on-issues`.
+Batch counterpart of `explore-issue`: types one `/crow-workspace --explore <url1> <url2> …` line. Same flags and `rejected` contract as `batch-work-on-issues`.
 
 ```bash
 crow batch-explore-issues --url "https://github.com/o/r/issues/1" --url "https://github.com/o/r/issues/2"
@@ -3915,7 +3915,7 @@ Returns `{"session_id": "...", "name": "...", "workspace_id": "...", "workspace_
 
 - launches with its workspace's AI gateway, or with **no** gateway when that workspace has none (`ANTHROPIC_*` unset, like a work session there) — including after a reboot resume and an agent handoff. It never uses `managerGateway`, so a workspace without a gateway keeps its Managers out of every Corveil org too (CROW-1478). A tag whose workspace was removed also gets no gateway;
 - ships its transcripts when the workspace has `--upload-session-logs` on, through that workspace's gateway. Each harness conversation is a separate upload keyed by its conversation id, so a resumed or `/clear`ed Manager ships its new conversation too. The primary Manager and pre-CROW-1386 untagged ones never ship;
-- starts with a brief naming the workspace's provider, repos and `customInstructions`, so `/crow-create-ticket` knows where to file.
+- starts with a brief naming the workspace's provider, repos and `customInstructions`, so `/crow-diagnose` knows where to file.
 
 `crow get-session` reports a tagged Manager as `workspace_match: "workspace"` with its `workspace_id`, and `gateway_set: false` / `gateway_base_url: null` when its workspace has no gateway (`workspace_name` is `null` when the workspace was removed); `list-sessions` carries `manager_workspace_id` / `manager_workspace_name`. The tag is set at creation only — there is no re-tag verb — and the primary Manager is never tagged.
 
