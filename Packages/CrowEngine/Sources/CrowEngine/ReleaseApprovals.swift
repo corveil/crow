@@ -64,6 +64,8 @@ struct ReleaseApprovals: Equatable {
     let stage: ReleaseStage
     /// The releases that go first (crow#2019).
     let lane: [ReleaseLane.Lock]
+    /// A later version took over, so nobody is asked about this one.
+    let isOvertaken: Bool
     /// Since when nothing happened to a plan, once that is a week.
     let quietSince: Date?
     /// When the recipe in force was approved; nil while it is a draft.
@@ -122,9 +124,10 @@ struct ReleaseApprovals: Equatable {
         note = Self.note(record, tagged: tagged)
 
         let choice = record.choice(at: now)
-        let later = others.contains { record.isOvertaken(by: $0) && $0.isInSeries(with: record) }
+        let later = others.first(where: record.isOvertaken(by:))
+        isOvertaken = later != nil || record.replaced != nil
         let isUnderWay = record.isRerunning(at: now) || record.openRollback != nil
-        choices = Self.choices(record, stage: stage, current: choice, isUnderWay: isUnderWay, overtaken: later, quiet: quietSince != nil)
+        choices = Self.choices(record, stage: stage, current: choice, isUnderWay: isUnderWay, overtaken: isOvertaken, quiet: quietSince != nil)
         runURL = stage == .unread || (tagged && record.watch?.state == .cantTell)
             ? record.run?.url ?? "https://github.com/\(record.repo)/actions" : nil
         let isOver = record.isClosed || record.replaced != nil
@@ -160,7 +163,7 @@ struct ReleaseApprovals: Equatable {
                 // It is for the tag. The next plan asks for it again.
                 isNeeded: !tagged && stage != .tagGone && stage != .unread)
         }
-        if tagged, !isOver, !later {
+        if tagged, !isOver, !isOvertaken {
             for found in Self.recovery(record, stage: stage, choice: choice, lane: lane, publishes: current?.recipe.deploy == nil, now: now) {
                 offer(
                     found.kind, found.title, items: found.items, locks: found.locks, since: found.since,
@@ -186,7 +189,7 @@ struct ReleaseApprovals: Equatable {
                     "\(sharing.joined(separator: ", ")) deploys to \(lane) too. Crow waits for the releases planned here, "
                         + "and can't see one that was tagged without a plan")
             }
-            if let later = others.first(where: { $0.createdAt > record.createdAt && $0.watch?.tag?.commit == $0.commit }) {
+            if let later {
                 warnings.append("\(later.version) was planned after this release and is tagged already")
             }
             offer(

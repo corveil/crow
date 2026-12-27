@@ -73,7 +73,8 @@ extension ReleaseRPC {
             let by = await operatorName(id.repo)
             return try store.transaction { store in
                 var record = try Self.existing(id, in: store)
-                guard record.closed == nil else { return try reply(record, in: store) }
+                // One whose deploy failed after it was closed is open again.
+                guard !record.isClosed else { return try reply(record, in: store) }
                 let time = now()
                 let approvals = Self.approvals(
                     record, in: store, among: store.records().records, recipe: try? store.recipe(id.repo), now: time)

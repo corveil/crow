@@ -205,10 +205,11 @@ extension ReleaseRecord {
 
     // MARK: Later releases
 
-    /// Whether `other` was tagged after this one. While this one isn't tagged,
-    /// whether it was planned later and is tagged.
+    /// Whether `other` took over: a version of the same series that was tagged
+    /// after this one. While this one isn't tagged, one that was planned later
+    /// and is tagged. The card, its buttons and the lane all go by this.
     func isOvertaken(by other: ReleaseRecord) -> Bool {
-        guard other.isTagged, let theirs = other.watch?.tag?.seenAt else { return false }
+        guard isInSeries(with: other), other.isTagged, let theirs = other.watch?.tag?.seenAt else { return false }
         guard isTagged, let mine = watch?.tag?.seenAt else { return other.createdAt > createdAt }
         if other.id == id { return false }
         return (theirs, other.createdAt) > (mine, createdAt)

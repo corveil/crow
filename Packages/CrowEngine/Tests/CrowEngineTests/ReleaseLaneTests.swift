@@ -113,6 +113,93 @@ struct ReleaseLaneTests {
         #expect(scene.api.locks().isEmpty)
     }
 
+    /// A hotfix that was planned later and tagged first, and another thing the
+    /// repo tags, say nothing about the failure: its card goes on asking.
+    @Test(arguments: ["acme/api@v0.5.2", "acme/api@web-v9.0.0"])
+    func aFailureThatHoldsTheLaneIsAskedAbout(_ other: String) async throws {
+        let scene = try await LaneScene()
+        try scene.add("acme/api@v0.5.1", .deployFailed)
+        func card() throws -> [String: JSONValue] {
+            try #require(try scene.api.service.get(["release": "acme/api@v0.5.1"]).release["card"]?.objectValue)
+        }
+        let alone = try card()
+        try scene.add(other, .live, created: -1800)
+        // The other series is tagged after it, and the hotfix before.
+        if other.hasSuffix("v0.5.2") { try scene.change(other) { $0.watch?.tag?.seenAt = scene.now.addingTimeInterval(-7200) } }
+        #expect(try card()["waits_on_you"]?.objectValue?["text"] == "The deploy failed. Decide how to go on")
+        #expect(try card() == alone && alone["finished"] == false)
+        #expect(scene.api.locks() == ["Waits for acme/api@v0.5.1: it failed, and you haven't chosen how to go on"])
+
+        // One that was tagged after it took over.
+        try scene.add("acme/api@v0.5.3", .live, created: -600)
+        #expect(try card()["waits_on_you"] == .null && card()["finished"] == true && scene.api.locks().isEmpty)
+    }
+
+    /// In every state, with every company: a release that others wait for isn't
+    /// finished, and one that holds for the operator's answer asks for it.
+    @Test func whatHoldsTheLaneIsNeverFinishedAndAsks() async throws {
+        let scene = try await LaneScene(), now = scene.now, since = now.addingTimeInterval(-2 * 24 * 3600)
+        func release(
+            _ version: String, planned: TimeInterval, tagged: TimeInterval, _ watch: ReleaseWatch.State, _ reason: ReleaseWatch.Reason? = nil
+        ) throws -> ReleaseRecord {
+            let commit = String(repeating: "c", count: 40)
+            var record = ReleaseRecord(
+                id: try ReleaseID("acme/api@\(version)"), commit: commit, createdAt: since.addingTimeInterval(planned), since: "v0",
+                sinceCommit: commit, changes: [])
+            record.watch = ReleaseWatch(at: since, state: watch, reason: reason, detail: "")
+            record.watch?.tag = .init(commit: commit, seenAt: since.addingTimeInterval(tagged))
+            return record
+        }
+        let company = [
+            "alone": nil, "a hotfix": try release("v0.5.2", planned: 60, tagged: -60, .live),
+            "another series": try release("web-v9.0.0", planned: 60, tagged: 60, .live),
+            "a later one": try release("v0.5.2", planned: 60, tagged: 60, .live),
+        ]
+        let states = ReleaseWatch.State.allCases.filter { $0 != .cantTell }.map { ($0, ReleaseWatch.Reason?.none) }
+            + ReleaseWatch.Reason.allCases.map { (.cantTell, $0) }
+        let endings = ["", "closed", "replaced", "rolled back", "roll-back failed", "being rolled back"]
+        let choices = [nil] + ReleaseChoice.Kind.allCases.filter { $0 != .keep }
+        var asked = 0
+        scene.api.store.transaction { store in
+            for (state, reason) in states { for (name, other) in company { for ending in endings { for choice in choices {
+                var record = try! release("v0.5.1", planned: 0, tagged: 0, state, reason)
+                switch ending {
+                case "closed": record.closed = ReleaseClosed(at: since.addingTimeInterval(60), by: "Sam Doe", reason: "x")
+                case "replaced": record.replaced = ReleaseReplaced(by: "acme/api@v0.5.2", at: since.addingTimeInterval(60))
+                case "being rolled back":
+                    record.approvals = [ReleaseApproval(
+                        id: "rollback-1", kind: .rollback, by: "Sam Doe", at: since.addingTimeInterval(60), commit: record.commit,
+                        recipeVersion: 1, items: [])]
+                case "": break
+                default:
+                    var action = ReleaseAction(id: "a1", kind: ReleaseAction.rollback, approval: nil, startedAt: since.addingTimeInterval(60))
+                    action.finishedAt = since.addingTimeInterval(90)
+                    action.outcome = ending == "rolled back" ? "done" : "failed"
+                    record.actions = [action]
+                }
+                if let choice { record.choices = [ReleaseChoice(id: "c", kind: choice, by: "Sam Doe", at: now.addingTimeInterval(-60), since: since)] }
+
+                let records = [record] + [other].compactMap { $0 }
+                let lane = ReleaseLane(store, read: (records, []), now: now)
+                let next = try! release("v0.7.0", planned: 90, tagged: 0, .planned)
+                let isHeld = lane.locks(for: next).contains { $0.id == record.id }
+                let approvals = ReleaseRPC.approvals(record, in: store, among: records, recipe: nil, lane: lane, now: now)
+                let card = ReleaseCard(
+                    record, recipe: nil, waitsFor: [], freedAt: nil, others: records.filter { $0.id != record.id },
+                    approvals: approvals, now: now)
+                let what = "\(state) \(reason.map(\.rawValue) ?? "") \(ending), \(name), chose \(choice?.rawValue ?? "nothing")"
+                guard isHeld else { continue }
+                #expect(!card.finished, "\(what)")
+                // Chosen: the session writes the commands, or Crow looks on.
+                guard [.failed, .unclear, .halfRolledBack].contains(approvals.stage), choice != .rollback, choice != .wait else { continue }
+                #expect(card.waits != nil, "\(what)")
+                #expect(!approvals.choices.isEmpty, "\(what)")
+                asked += 1
+            } } } }
+        }
+        #expect(asked > 50)
+    }
+
     /// While the earlier one is in Test, the next is tagged and takes its tests.
     @Test func theNextReleaseReplacesOneInTest() async throws {
         let scene = try await LaneScene()

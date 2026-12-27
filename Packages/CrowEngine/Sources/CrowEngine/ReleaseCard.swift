@@ -107,7 +107,8 @@ struct ReleaseCard: Equatable {
             self.recipe = recipe
             self.waitsFor = waitsFor
             self.freedAt = freedAt
-            self.others = others
+            // Another series is another thing.
+            self.others = approvals == nil ? others : others.filter { $0.isInSeries(with: record) }
             self.approvals = approvals
             self.now = now
             state = record.watch?.state ?? .planned
@@ -393,7 +394,7 @@ struct ReleaseCard: Equatable {
         /// planned, tagged or seen live since. One that was planned already
         /// says nothing about it.
         var answered: Bool {
-            if choice != nil { return true }
+            if choice == .nextVersion || choice == .rollback { return true }
             // On the card the operator says how to go on. A plan says nothing
             // about the release that failed.
             if approvals != nil, state != .taggedElsewhere { return overtaken }
@@ -404,9 +405,10 @@ struct ReleaseCard: Equatable {
                 return [other.createdAt, tag, other.live?.at].contains { $0.map { $0 > since } == true }
             }
         }
-        /// A later version was tagged.
+        /// A later version was tagged. With approvals on it is the rule the lane
+        /// goes by, so a release that holds it isn't taken for finished.
         var overtaken: Bool {
-            others.contains { $0.createdAt > record.createdAt && $0.watch?.tag?.commit == $0.commit }
+            approvals?.isOvertaken ?? others.contains { $0.createdAt > record.createdAt && $0.watch?.tag?.commit == $0.commit }
         }
 
         var waits: Waits? {
@@ -415,6 +417,10 @@ struct ReleaseCard: Equatable {
             if ready, approvals.waiting.map(\.kind) == [.tag] { return Waits(text: asks, since: plannedAt) }
             return Waits(text: asks, since: approvals.waiting.map(\.since).min() ?? record.plannedAt)
         }
+
+        /// Its tag or its deploy goes on, or may, and other releases wait for it,
+        /// whatever came after.
+        var holdsOn: Bool { approvals != nil && [.tagging, .deploying].contains(stage) }
 
         /// What waits on the operator besides an approval.
         private var decision: Waits? {
@@ -445,7 +451,7 @@ struct ReleaseCard: Equatable {
                 }
                 return ready && approvals == nil ? Waits(text: "Ready to tag. Tag it, or say what holds it", since: plannedAt) : nil
             }
-            guard !isUnderWay, stage != .rolledBack, !record.isClosed, record.replaced == nil else { return nil }
+            guard !isUnderWay, stage != .rolledBack, holdsOn || (!record.isClosed && record.replaced == nil) else { return nil }
             if stage == .halfRolledBack {
                 guard !answered else { return nil }
                 return Waits(text: "\(headline). Decide how to go on", since: record.rollbackAction?.finishedAt ?? since)
@@ -462,7 +468,7 @@ struct ReleaseCard: Equatable {
                 guard !overtaken, choice == nil, !record.tests.contains(where: { $0.result != nil }) else { return nil }
                 return Waits(text: "\(headline). Look into it, or go on to test", since: since)
             case .cantTell:
-                guard !overtaken, choice != .wait else { return nil }
+                guard holdsOn || !overtaken, choice != .wait else { return nil }
                 switch record.watch?.reason {
                 case .noRecipe where approvals != nil, .noDeployJob where approvals != nil, .deploySkipped where approvals != nil:
                     // Crow has stopped looking, and the next release waits.
@@ -489,7 +495,7 @@ struct ReleaseCard: Equatable {
             if waits != nil { return false }
             // Whatever came after: what a test left in production is still there.
             if !record.leftObjects.isEmpty { return false }
-            if isUnderWay { return false }
+            if isUnderWay || holdsOn { return false }
             if stage == .deploying, record.closed != nil || record.replaced != nil { return false }
             if record.isClosed || record.replaced != nil || stage == .rolledBack { return true }
             if stage == .unread || choice == .rollback { return false }

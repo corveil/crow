@@ -950,6 +950,20 @@ struct ReleaseRecoveryStopTests {
         #expect(scene.shown.list("objects").first?["cleaned_at"]?.stringValue != nil)
     }
 
+    /// Its deploy failed after it was closed, which opened it again.
+    @Test func aReleaseThatWasOpenedAgainIsClosedAgain() async throws {
+        let scene = try await deployFailed()
+        try scene.change { $0.closed = ReleaseClosed(at: $0.watch!.since.addingTimeInterval(-60), by: "Sam Doe", reason: "Due today") }
+        #expect(await refusal { _ = try await scene.service.close(["release": release, "reason": "x"]) }.contains("choose how to go on"))
+        try await scene.choose("rollback")
+        #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: it failed, and it is to be rolled back"])
+        try await scene.rollBack()
+        #expect(scene.headline == "Rolled back" && scene.approvals["can_close"] == true)
+        _ = try await scene.service.close(["release": release, "reason": "It is back on the old version"])
+        #expect(scene.shown["closed"]?.objectValue?["reason"] == "It is back on the old version")
+        #expect(scene.approvals["can_close"] == false && scene.finished)
+    }
+
     @Test func onlyAReleaseThatIsOutIsClosed() async throws {
         let planned = try await Scene(), failed = try await deployFailed()
         #expect(await refusal { _ = try await planned.service.close(["release": release, "reason": "x"]) }.contains("stop it instead"))

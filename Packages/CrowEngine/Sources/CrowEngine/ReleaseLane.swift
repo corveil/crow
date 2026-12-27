@@ -40,7 +40,7 @@ struct ReleaseLane {
         self.recipes = byRepo
         let latest = Latest(records)
         holders = records.reversed().compactMap { record in
-            record.occupies(at: now, overtaken: latest.isAfter(record)).map {
+            record.occupies(at: now, overtaken: record.replaced != nil || latest.isAfter(record)).map {
                 Holder(repo: record.repo, lanes: Self.lanes(of: record, byRepo[record.repo]), lock: Lock(id: record.id, why: $0))
             }
         }
@@ -113,6 +113,8 @@ extension ReleaseRecord {
     /// - Parameter overtaken: a later version of it was tagged. That one is
     ///   what counts then, but for a deploy that still goes on.
     fileprivate func occupies(at now: Date, overtaken: Bool) -> String? {
+        let choice = choice(at: now)
+        let next = choice == .rollback ? "and it is to be rolled back" : "and you haven't chosen how to go on"
         switch stage(at: now) {
         case .planned, .out, .rolledBack: return nil
         case .tagging: return "it is being tagged"
@@ -125,11 +127,10 @@ extension ReleaseRecord {
             if isRerunning(at: now) { return "its failed jobs are being run again" }
             return watch?.state == .cantTell ? "Crow can't tell whether it is still deploying" : "it is deploying"
         case .failed:
-            return overtaken || isClosed || choice(at: now) == .nextVersion ? nil : "it failed, and you haven't chosen how to go on"
+            return overtaken || isClosed || choice == .nextVersion ? nil : "it failed, \(next)"
         case .halfRolledBack:
-            return overtaken || isClosed || choice(at: now) == .nextVersion
-                ? nil : (lastRollback == .failed ? "rolling it back failed" : "how far its roll-back got isn't known")
-                    + ", and you haven't chosen how to go on"
+            return overtaken || isClosed || choice == .nextVersion
+                ? nil : (lastRollback == .failed ? "rolling it back failed" : "how far its roll-back got isn't known") + ", \(next)"
         case .unclear:
             return overtaken || isClosed ? nil : "Crow can't tell yet how it went. Wait, or close it"
         }

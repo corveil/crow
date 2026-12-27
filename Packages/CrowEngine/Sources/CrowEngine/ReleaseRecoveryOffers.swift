@@ -25,7 +25,8 @@ extension ReleaseApprovals {
             return Choice(id: "\(kind.rawValue)-\(record.watch?.history.count ?? 0).\(given + 1)", kind: kind, title: title)
         }
         if quiet { return [choice(.keep, "Keep it")] }
-        guard record.isTagged, !record.isClosed, record.replaced == nil, !overtaken, !isUnderWay, stage != .rolledBack, stage != .unread
+        // One that still deploys is asked about, whatever came after it.
+        guard record.isTagged, !isUnderWay, stage == .deploying || (!record.isClosed && !overtaken), stage != .rolledBack, stage != .unread
         else { return [] }
         let back = record.rollback == nil ? [choice(.rollback, "Roll back")] : []
         if stage == .halfRolledBack {

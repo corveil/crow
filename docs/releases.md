@@ -102,7 +102,7 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 - Crow can't tell how it went for a reason you can look into: the version URL needs your yes, the run hasn't started or takes too long, the GitHub release isn't complete, or production still doesn't show the version 15 minutes later;
 - with approvals on, nothing has happened to its plan for [7 days](#stopping-a-plan).
 
-The last two, and what waits for an approval, end when a later version is tagged. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
+The last two, and what waits for an approval, end when a later version is tagged. With approvals on, that is a version of the same series (`web-v2` says nothing about `v1`) that was tagged after this one: a hotfix you planned later and tagged first doesn't count. A release that may still be deploying goes on asking whatever is tagged after it. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
 
 **It says how old it is.** The card follows the record by itself. When GitHub or the record can't be read, or Crow has stopped following the release, it says so with the time of what it shows.
 
@@ -248,11 +248,13 @@ After the deploy, **Close without testing** ends a release that still has open t
 **Tag and deploy** is locked while another release of the repo, or of its [lane](#the-recipe), goes first. The card names the release it waits for. That is one that
 
 - is being tagged, deployed, run again or rolled back;
-- failed, until you choose **Fix it in the next version**, or it is rolled back;
-- was out and its roll-back failed or was never reported, until you say how to go on or close it;
+- failed, until you choose **Fix it in the next version**, it is rolled back, or a later version of it is tagged;
+- was out and its roll-back failed or was never reported, until you say how to go on, close it, or a later version of it is tagged;
 - had its tag pushed by Crow and lost it on GitHub, until you stop it;
 - was tagged or started again by Crow, and GitHub can't be read since;
 - went in a way Crow can't tell, until you close it, or a later version of it is tagged.
+
+Whenever it waits for your answer, the card of that release asks for it, and isn't finished until then.
 
 Two releases of one lane that are approved at the same moment are taken one after the other: the second is refused, and says why. The lock is read from the records, so it holds after a restart. A release that was tagged counts in each lane its recipe named since the plan, also when it is run again or rolled back: a recipe that changes frees nothing. A record or a recipe that can't be read locks the tag as well.
 
