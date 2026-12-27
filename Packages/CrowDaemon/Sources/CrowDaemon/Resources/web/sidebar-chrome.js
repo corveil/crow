@@ -1,6 +1,6 @@
 'use strict';
 // Crow web UI — Tickets card, Scratch/Reviews nav pills, status bar, icon column,
-// New Manager, notification panel. Extracted from sidebar.js (CROW-1238).
+// the notification panel. Extracted from sidebar.js (CROW-1238).
 
 function scratchPill() {
   const pill = navPill('Scratch', selectedBoard === 'scratch', () => selectBoard('scratch'));
@@ -296,20 +296,19 @@ function sidebarIconColumn() {
   col.appendChild(gear);
 
   const plus = el('button', 'nav-plus', '+');
-  // A plain click opens the new-session draft (quick-spawn.js, crow#1834): a
-  // coding session with no ticket and no Manager turn. ⌥-click, right-click or
-  // a long press opens the New Manager dialog (CROW-1382): the long press
-  // because a phone has neither ⌥ nor a right button.
-  plus.title = 'New session (⌥-click or right-click: New Manager)';
-  plus.setAttribute('aria-label', 'New session');
+  // New (quick-spawn.js): one box for a session, a ticket, a pull request or a
+  // Manager (crow#1988). ⌥-click, right-click or a long press opens it with "No
+  // repo" picked, which makes a Manager.
+  plus.title = 'New (⌥-click or right-click: a Manager)';
+  plus.setAttribute('aria-label', 'New');
   plus.onclick = (ev) => {
-    if (ev.altKey) openNewManagerDialog();
-    else openQuickSpawnDraft();
+    if (ev.altKey) openNewBox({ manager: true });
+    else openNewBox({ manager: false });
   };
-  plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewManagerDialog(); };
+  plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewBox({ manager: true }); };
   // session-menu.js's: it swallows the click after the hold, so a hold never
   // also runs onclick.
-  attachLongPress(plus, () => openNewManagerDialog());
+  attachLongPress(plus, () => openNewBox({ manager: true }));
   col.appendChild(plus);
 
   // Select-sessions toggle (CROW-913 → moved into this column, CROW-917): toggles
@@ -359,11 +358,7 @@ function sidebarLeftStack() {
   // the extra rows must not move this pill (CROW-1294).
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
-    // While deterministic dispatch locks it (crow#1805), the pill opens the
-    // dispatch log (selectSession sends it there) and is active on it.
-    const mgr = navPill('Manager',
-      selectedId === primaryManager.id || selectedBoard === 'dispatch-log',
-      () => selectSession(primaryManager.id));
+    const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
     mgr.dataset.sessionId = primaryManager.id;
     const ind = activityIndicator(primaryManager);
     const dot = el('span', 'pill-dot' + (ind.pulse ? ' pulse' : ''));
@@ -408,19 +403,6 @@ function rcGlyph() {
   return span;
 }
 
-// `workspace` is omitted to let the daemon apply `defaults.managerWorkspace`.
-// Every extra Manager needs a workspace (CROW-1386), so the daemon refuses
-// when neither resolves. `extra` carries `name` / `prompt` for a Manager started
-// on a job, like the board's Cascade (CROW-1609). Resolves to the RPC result,
-// or null when it failed (already reported).
-async function createManager(agentKind, workspace, extra) {
-  const params = Object.assign({}, extra || {});
-  if (agentKind) params.agent_kind = agentKind;
-  if (workspace) params.workspace = workspace;
-  try { return await rpc('create-manager', Object.keys(params).length ? params : undefined); }
-  catch (e) { alertModal('New manager failed: ' + (e.message || e)); return null; }
-}
-
 // The workspace `defaults.managerWorkspace` names, or null when it is unset
 // or names no workspace any more — matched like the daemon matches it.
 function resolveDefaultWorkspace(defaultName, workspaces) {
@@ -429,204 +411,8 @@ function resolveDefaultWorkspace(defaultName, workspaces) {
   return workspaces.find((ws) => ws.name.toLowerCase() === want || ws.id === defaultName) || null;
 }
 
-// New-Manager dialog (CROW-1382): Agent and Workspace pickers, both seeded from
-// the configured defaults, plus "Make default" to write the choice back. The
-// workspace tag is permanent for that Manager, which the hint says. A
-// workspace is required (CROW-1386): there is no "none" choice, nothing is
-// preselected without a resolving default, and with no workspaces configured
-// the dialog points at Settings → Workspaces instead of offering Create.
-// Android fires both `contextmenu` and the long press for one hold, so a
-// second open while the first is still loading is dropped.
-let newManagerDialogPending = false;
-// `opts` (CROW-1609) turns the dialog into "start a Manager on a job": `title`
-// and `okLabel` relabel it, `hint` says what the Manager will do, `params`
-// (`name`, `prompt`) ride the `create-manager` call, `workspace` names the
-// workspace to preselect, and `onCreated(result)` runs once it succeeds. With
-// no `opts` it is the plain New Manager dialog.
-async function openNewManagerDialog(opts) {
-  opts = opts || {};
-  closeContextMenu();
-  if (newManagerDialogPending || document.querySelector('.new-manager-card')) return;
-  newManagerDialogPending = true;
-  let agents = [], workspaces = [], defaultAgent = null, defaultWorkspace = null;
-  try {
-    const [a, w, g, d] = await Promise.all([
-      rpc('list-agents'), rpc('workspace-list'), rpc('agents-get'), rpc('defaults-get'),
-    ]);
-    agents = (a && a.agents) || [];
-    workspaces = (w && w.workspaces) || [];
-    defaultAgent = g && g.agents && g.agents.effective && g.agents.effective.manager;
-    defaultWorkspace = d && d.defaults && d.defaults.manager_workspace;
-  } catch (e) {
-    alertModal('Could not load agents and workspaces: ' + (e.message || e));
-    return;
-  } finally { newManagerDialogPending = false; }
-  if (!defaultAgent) { const d = agents.find((x) => x.default); defaultAgent = d && d.kind; }
-  const known = resolveDefaultWorkspace(defaultWorkspace, workspaces);
-
-  const backdrop = el('div', 'text-prompt-backdrop modal-dialog-backdrop');
-  const card = el('div', 'text-prompt-card new-manager-card');
-  card.appendChild(el('div', 'text-prompt-title', opts.title || 'New Manager'));
-  if (opts.hint) card.appendChild(el('div', 'new-manager-hint new-manager-job', opts.hint));
-
-  let done = false;
-  function close() {
-    if (done) return;
-    done = true;
-    document.removeEventListener('keydown', onKey, true);
-    backdrop.remove();
-  }
-  function show(focusEl) {
-    // `.modal-dialog-backdrop` so a later modalDialog supersedes this one.
-    backdrop.__finish = close;
-    document.querySelectorAll('.modal-dialog-backdrop')
-      .forEach((b) => (b.__finish ? b.__finish(false) : b.remove()));
-    document.addEventListener('keydown', onKey, true);
-    backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
-    document.body.appendChild(backdrop);
-    focusEl.focus();
-  }
-  let submit = close;
-  // The Host field (crow#1832), when the dialog has one: ⌘⇧H cycles it.
-  let host = null;
-  function onKey(e) {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
-    else if (host && (e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'h' || e.key === 'H' || e.code === 'KeyH')) {
-      e.preventDefault(); e.stopPropagation(); host.cycle();
-    } else if (e.key === 'Enter') {
-      // Enter in the first message is a new line; ⌘↩ still creates.
-      if (e.target && e.target.tagName === 'TEXTAREA' && !(e.metaKey || e.ctrlKey)) return;
-      e.preventDefault(); e.stopPropagation(); submit();
-    }
-  }
-
-  if (!workspaces.length) {
-    card.appendChild(el('div', 'new-manager-hint',
-      'Every extra Manager needs a workspace, and none are configured yet. Add one in Settings → Workspaces, then try again.'));
-    const actions = el('div', 'text-prompt-actions');
-    const cancel = el('button', 'text-prompt-btn', 'Cancel');
-    const go = el('button', 'text-prompt-btn primary', 'Open Settings → Workspaces');
-    actions.append(cancel, go);
-    card.appendChild(actions);
-    backdrop.appendChild(card);
-    cancel.onclick = close;
-    go.onclick = () => { close(); if (window.openSettings) window.openSettings('workspaces'); };
-    submit = go.onclick;
-    show(go);
-    return;
-  }
-
-  const agentSel = el('select', 'text-prompt-input');
-  for (const a of agents) {
-    const enabled = a.available !== false;
-    const opt = el('option', null, (a.name || a.kind) + (enabled ? '' : ' (not installed)'));
-    opt.value = a.kind;
-    opt.disabled = !enabled;
-    if (!enabled) opt.title = agentUnavailableHint(a);
-    if (a.kind === defaultAgent) opt.selected = true;
-    agentSel.appendChild(opt);
-  }
-  const wsSel = el('select', 'text-prompt-input');
-  // A placeholder, not a guess: without a resolving default the operator
-  // picks, and Create stays disabled until they do.
-  const placeholder = el('option', null, 'Choose a workspace…');
-  placeholder.value = '';
-  placeholder.disabled = true;
-  wsSel.appendChild(placeholder);
-  for (const ws of workspaces) {
-    const opt = el('option', null, ws.name);
-    opt.value = ws.name;
-    wsSel.appendChild(opt);
-  }
-  wsSel.value = known ? known.name : '';
-
-  const field = (label, control) => {
-    const row = el('label', 'new-manager-field');
-    row.appendChild(el('span', 'new-manager-label', label));
-    row.appendChild(control);
-    return row;
-  };
-  card.appendChild(field('Agent', agentSel));
-  card.appendChild(field('Workspace', wsSel));
-  card.appendChild(el('div', 'new-manager-hint',
-    'A workspace sets this Manager’s AI gateway, transcript upload and starting context. It can’t be changed later.'));
-  // Which machine it runs on (crow#1832): the plain dialog only, while the
-  // machines.picker trial is on. A dialog for a job keeps its own params.
-  if (typeof machinesPickerOn !== 'undefined' && machinesPickerOn && !opts.params && !opts.onCreated) {
-    host = machineHostField(() => ({ workspace: wsSel.value, agent: agentSel.value }));
-    card.appendChild(field('Host', host.select));
-    card.appendChild(host.note);
-    card.appendChild(field('First message', host.prompt));
-  }
-  const makeDefault = el('input');
-  makeDefault.type = 'checkbox';
-  const check = el('label', 'new-manager-check');
-  check.append(makeDefault, el('span', null, 'Make default'));
-  card.appendChild(check);
-
-  const actions = el('div', 'text-prompt-actions');
-  const cancel = el('button', 'text-prompt-btn', 'Cancel');
-  const ok = el('button', 'text-prompt-btn primary', opts.okLabel || 'Create');
-  actions.append(cancel, ok);
-  card.appendChild(actions);
-  backdrop.appendChild(card);
-
-  const syncOk = () => { ok.disabled = !wsSel.value; };
-  wsSel.onchange = () => { syncOk(); if (host) host.refresh(); };
-  agentSel.onchange = () => { if (host) host.refresh(); };
-  syncOk();
-  if (host) host.refresh();
-  async function saveDefaults(agent, workspace) {
-    if (!makeDefault.checked) return;
-    try {
-      await rpc('defaults-set', { manager_workspace: workspace });
-      if (agent && agent !== defaultAgent) await rpc('agents-set', { by_kind: { manager: agent } });
-    } catch (e) { alertModal('Could not save the defaults: ' + (e.message || e)); }
-  }
-  let creating = false;
-  submit = async function () {
-    if (done || creating) return;
-    const agent = agentSel.value || undefined;
-    const workspace = wsSel.value;
-    if (!workspace) { wsSel.focus(); return; }
-    if (host) {
-      // With a Host, the dialog stays open until the Manager is made, so a
-      // machine that can't take it says why where the choice is, and the
-      // first message typed isn't lost.
-      const problem = host.problem();
-      if (problem) { host.showProblem(problem); return; }
-      creating = true;
-      ok.disabled = true;
-      const params = Object.assign({ workspace }, host.params());
-      if (agent) params.agent_kind = agent;
-      let result = null;
-      try { result = await rpc('create-manager', params, { timeoutMs: machineHostCreateTimeoutMs(params) }); }
-      catch (e) {
-        creating = false;
-        syncOk();
-        const message = machineCreateFailureText(e, params);
-        // Closed while it was being made: say so the way the plain path does.
-        if (done) alertModal(message); else host.showProblem(message);
-        return;
-      }
-      creating = false;
-      close();
-      await saveDefaults(agent, workspace);
-      showMachinePickToast(result);
-      return;
-    }
-    close();
-    await saveDefaults(agent, workspace);
-    const result = await createManager(agent, workspace, opts.params);
-    if (result && opts.onCreated) opts.onCreated(result);
-  };
-  cancel.onclick = close;
-  ok.onclick = () => submit();
-  show(ok.disabled ? wsSel : ok);
-}
-
 // Help copy for an agent whose binary wasn't found on the daemon's PATH at
-// boot. Shared by the new-Manager dialog and the Settings agent selectors so the
+// boot. Shared by New and the Settings agent selectors so the
 // "why is this disabled" hint reads identically (#879). Availability is a
 // boot-time snapshot, hence "restart Crow".
 function agentUnavailableHint(a) {

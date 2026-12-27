@@ -145,6 +145,8 @@ public struct ChildSpawnPlan: Sendable {
     public var checkout: Checkout
     public var pr: ChildSpawnPR?
     public var prompt: String
+    /// Claude Code, or Codex when the request asks for it (crow#1988).
+    public var agent: AgentKind = .claudeCode
     public var permissionMode: String
     public var model: String?
     public var effort: String?
@@ -179,16 +181,21 @@ public struct ChildSpawnRunner: Sendable {
     let claims: StartWorkClaims
     /// Fetches in one clone, one at a time (crow#1834).
     let fetchGate: ChildSpawnFetchGate
+    /// This host's SDK runtime check, asked only for an agent it decides
+    /// (crow#1988: Codex).
+    let sdkHost: @Sendable () async -> AgentRuntimeStatus?
 
     public init(
         devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared,
-        fetchGate: ChildSpawnFetchGate = .shared
+        fetchGate: ChildSpawnFetchGate = .shared,
+        sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
     ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
         self.fetchGate = fetchGate
+        self.sdkHost = sdkHost
     }
 
     // MARK: Run
@@ -313,10 +320,11 @@ public struct ChildSpawnRunner: Sendable {
         guard config.sdkRuntime.runtime(for: .work) == .sdk else {
             throw ChildSpawnRefusal(
                 "sdk_runtime_off",
-                "A child session runs Claude Code on the SDK runtime, which is off for work sessions "
+                "A session without a ticket runs its agent on the SDK runtime, which is off for work sessions "
                     + "(sdkRuntime.enabled and sdkRuntime.byKind.work). Turn it on with: "
                     + "crow agents set --sdk-runtime true --work-runtime sdk")
         }
+        try await checkChoice(request.choice)
         if let parent, let refusal = ChildSpawn.capRefusal(
             parent: parent, sessions: snapshot.sessions, cap: config.defaults.maxLiveChildren) {
             throw refusal
@@ -332,6 +340,20 @@ public struct ChildSpawnRunner: Sendable {
                     "bad_request", "base_branch applies to a task only: a PR's child checks out the PR's own branch.")
             }
             return try await preparePR(request, url: url, parent: parent, snapshot: snapshot)
+        }
+    }
+
+    /// The agent asked for must be one the SDK runtime runs, and one this host
+    /// can start there (crow#1872: Codex); its model, effort and mode, ones it
+    /// takes (crow#1988).
+    private func checkChoice(_ choice: AgentStartChoice) async throws {
+        let agent = choice.agent ?? .claudeCode
+        do {
+            let host = SDKRuntimeSettings.needsHostCheck(agent: agent) ? await sdkHost() : nil
+            _ = try config.sdkRuntime.newSessionRuntime(requested: .sdk, kind: .work, agent: agent, host: host)
+            try choice.check(agent: agent, runtime: .sdk)
+        } catch {
+            throw ChildSpawnRefusal("agent", error.localizedDescription)
         }
     }
 
@@ -445,7 +467,8 @@ public struct ChildSpawnRunner: Sendable {
                 "Every name from \(slug) to \(ChildSpawn.suffixed(slug, ChildSpawn.maxSuffix)) is taken in "
                     + "\(workspaceDir(workspace)). Pass a different task, or clean up old worktrees.")
         }
-        let options = ChildSpawn.inheritedOptions(parent: parent)
+        let agent = request.choice.agent ?? .claudeCode
+        let options = ChildSpawn.inheritedOptions(parent: parent, agent: agent, choice: request.choice)
         return ChildSpawnPlan(
             parent: parent, workspace: workspace, repoName: clone.name, repoPath: clone.path,
             worktreePath: chosen.path, branch: chosen.branch, slug: chosen.slug,
@@ -453,7 +476,9 @@ public struct ChildSpawnRunner: Sendable {
             prompt: ChildSpawn.taskPrompt(
                 task: task, parentName: parent?.name, repo: clone.name, worktreePath: chosen.path,
                 branch: chosen.branch, base: base),
-            permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
+            agent: agent,
+            permissionMode: try ChildSpawn.permissionMode(
+                asked: request.choice.permissionMode, parent: parent, config: config),
             model: options.model, effort: options.effort)
     }
 
@@ -546,7 +571,10 @@ public struct ChildSpawnRunner: Sendable {
         if let holder = Self.nameClash(sessionName, sessions: snapshot.sessions) {
             throw Self.nameTaken(sessionName, by: holder)
         }
-        let options = ChildSpawn.inheritedOptions(parent: parent)
+        let agent = request.choice.agent ?? .claudeCode
+        let options = ChildSpawn.inheritedOptions(parent: parent, agent: agent, choice: request.choice)
+        let mode = try ChildSpawn.permissionMode(
+            asked: request.choice.permissionMode, parent: parent, config: config)
         func plan(path: String, checkout: ChildSpawnPlan.Checkout) -> ChildSpawnPlan {
             ChildSpawnPlan(
                 parent: parent, workspace: workspace, repoName: clone.name, repoPath: clone.path,
@@ -556,7 +584,7 @@ public struct ChildSpawnRunner: Sendable {
                 prompt: ChildSpawn.prPrompt(
                     number: pr.number, title: pr.title, url: canonical, branch: pr.headRefName,
                     parentName: parent?.name, repo: clone.name, worktreePath: path),
-                permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
+                agent: agent, permissionMode: mode,
                 model: options.model, effort: options.effort)
         }
 
@@ -683,10 +711,13 @@ public struct ChildSpawnRunner: Sendable {
             moved = row
         }
 
-        let session = Session(
-            name: plan.sessionName, kind: .work, agentKind: .claudeCode, agentRuntime: .sdk,
-            agentPermissionMode: plan.permissionMode, agentModel: plan.model, agentEffort: plan.effort,
+        var session = Session(
+            name: plan.sessionName, kind: .work, agentKind: plan.agent, agentRuntime: .sdk,
+            agentPermissionMode: plan.permissionMode,
             parentSessionID: plan.parent?.id, notifyParent: plan.parent == nil ? nil : plan.notifyParent)
+        if plan.model != nil || plan.effort != nil {
+            session.chooseAgentOptions(model: plan.model, effort: plan.effort)
+        }
         let worktree: SessionWorktree
         if var row = moved, let parentID = plan.parent?.id {
             appState.worktrees[parentID]?.removeAll { $0.id == row.id }
@@ -842,6 +873,7 @@ public struct ChildSpawnRunner: Sendable {
             "parent_session_id": plan.parent.map { .string($0.id.uuidString) } ?? .null,
             // Whether the parent gets child notices (crow#1831); null with no parent.
             "notify_parent": plan.parent == nil ? .null : .bool(plan.notifyParent),
+            "agent_kind": .string(plan.agent.rawValue),
             "permission_mode": .string(plan.permissionMode),
             "took_over_worktree": .bool(tookOver),
             "prompt_path": promptPath.map { .string($0) } ?? .null,

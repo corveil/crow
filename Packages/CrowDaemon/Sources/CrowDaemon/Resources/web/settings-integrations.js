@@ -716,8 +716,8 @@
 
   // ---- Machines (crow#1832) -----------------------------------------------
   //
-  // How this machine's picker weighs each of your machines when the New
-  // Manager dialog's Host is Automatic, while the machines.picker trial is on:
+  // How this machine's picker weighs each of your machines when New's
+  // Host is Automatic, while the machines.picker trial is on:
   // each machine `machines-list` returns once, with its load and score, and a
   // weight select that saves through `machines-weight-set` at once. Weights
   // are this crowd's own (machine.json), not part of the Save flow.
@@ -728,7 +728,7 @@
     body.appendChild(S.group('Machines'));
     body.appendChild(el('div', 'st-help',
       'How much this machine’s picker likes sending a new Manager to each of your machines when '
-      + 'the New Manager dialog’s Host is Automatic. A machine’s score is weight × cores × '
+      + 'New’s Host is Automatic. A machine’s score is weight × cores × '
       + '(1 − CPU) × free memory, and one that stays up beats one that doesn’t. Manual only keeps '
       + 'a machine out of Automatic’s picks; you can still pick it by hand.'));
     const card = el('div', 'st-machine-weights');

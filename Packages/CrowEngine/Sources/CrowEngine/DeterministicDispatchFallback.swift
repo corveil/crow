@@ -53,7 +53,7 @@ public struct DispatchFailureNote: Equatable, Sendable {
 }
 
 /// What a failed dispatch does next (crow#1806), as pure functions the
-/// dispatcher calls. While deterministic dispatch is on, a failure is never
+/// dispatcher calls. A failure is never
 /// handed to the primary Manager: it goes to a fresh extra Manager tagged with
 /// the ticket's workspace, or, when no workspace can be found, nowhere but the
 /// board row and a notification.
@@ -73,6 +73,10 @@ public enum DispatchFallback {
             // A Manager would set the ticket up wherever it could, which is
             // the workspace the start was refused for.
             return "the ticket would be set up outside the workspace its start was for"
+        }
+        if step == StartWorkRunner.optionsStep {
+            // Nothing to finish: the same start works without the option.
+            return "the agent, model, effort or permission mode it asked for can't be used, so start it again without that"
         }
         return collidingSteps.contains(step)
             ? "the ticket already has a worktree or is being set up, so a Manager would collide with it"
@@ -161,6 +165,13 @@ public enum DispatchFallback {
             lines.append(
                 "A session was already created before the failure: `\(sessionID)`. Pass `--session-id \(sessionID)` "
                     + "to `setup.sh` so it finishes that session instead of creating a second one.")
+            lines.append("")
+        }
+        let chosen = request.choice.setupArguments
+        if !chosen.isEmpty {
+            lines.append(
+                "The operator picked how the session's agent runs. Pass these to `setup.sh` too, unless the error "
+                    + "above is about them: `\(chosen.map(ChildSpawnRunner.shellWord).joined(separator: " "))`.")
             lines.append("")
         }
         lines.append(

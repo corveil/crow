@@ -7,8 +7,8 @@ import Foundation
 /// a branch, and two fetches that overlap in one clone fail when origin has
 /// moved since the last one: both update `refs/remotes/origin/main`, and the
 /// second finds it changed under it (`cannot lock ref …: is at … but expected
-/// …`). A spawn with no parent takes no RPC lane, and the web sidebar's
-/// new-session draft sends them back to back (⌘/Ctrl+Enter), so the runner
+/// …`). A spawn with no parent takes no RPC lane, and the web UI's
+/// New sends them back to back (⌘/Ctrl+Enter), so the runner
 /// queues its fetches here, per clone, in the order they come.
 ///
 /// A queue must not hang on one fetch: a fetch stuck on a dead connection

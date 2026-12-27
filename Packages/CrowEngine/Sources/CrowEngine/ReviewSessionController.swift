@@ -83,9 +83,14 @@ final class ReviewSessionController {
     /// with the reason a kickoff started nothing (crow#1863). The reason is
     /// what `crowd-automation.log` records as `[ReviewKickoff] error`, so
     /// `start-review` can tell the operator why rather than only that it failed.
+    ///
+    /// `choice` is the agent, model, effort and mode picked for this review
+    /// (crow#1988); its agent wins over the configured one and over
+    /// `crossModelReview`. A review already open for the PR keeps its own.
     public func startReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
-        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) async -> Result<UUID, ReviewKickoffFailure> {
         /// Log the failure as a kickoff `error` and return it.
         func fail(_ reason: String) -> Result<UUID, ReviewKickoffFailure> {
@@ -103,6 +108,13 @@ final class ReviewSessionController {
         let repoName = parsed.repo
         let prNumber = parsed.number
         let repoSlug = "\(owner)/\(repoName)"
+
+        // An agent asked for is never swapped for the configured one.
+        do {
+            try choice.checkAgent()
+        } catch {
+            return fail(error.localizedDescription)
+        }
 
         // Determine clone path
         guard let devRoot = devRootProvider() else {
@@ -123,7 +135,8 @@ final class ReviewSessionController {
         // other model family from the one the PR's work session runs
         // (crow#1816), so it is resolved per PR, not once for every review.
         let config = ConfigStore.loadConfig(devRoot: devRoot)
-        let reviewAgentKind = reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
+        let reviewAgentKind = choice.agent
+            ?? reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
         let sdkSettings = config?.sdkRuntime ?? SDKRuntimeSettings()
         // Which severities gate this review's verdict (CROW-963). Resolved by repo
         // slug, NOT by worktree path: a review clone lives at
@@ -158,6 +171,7 @@ final class ReviewSessionController {
         do {
             runtime = try Self.reviewRuntime(
                 requested: requestedRuntime, agent: reviewAgentKind, settings: sdkSettings, host: host)
+            try choice.check(agent: reviewAgentKind, runtime: runtime)
         } catch {
             return fail(error.localizedDescription)
         }
@@ -298,7 +312,7 @@ final class ReviewSessionController {
         }
 
         // Create session
-        let session = Session(
+        var newSession = Session(
             name: "review-\(repoName)-\(prNumber)",
             kind: .review,
             // Reuse the `reviewAgentKind` captured before the clone `await`s
@@ -319,6 +333,8 @@ final class ReviewSessionController {
             reviewAuthor: prMetadata.author.isEmpty ? nil : prMetadata.author,
             parentSessionID: parentSessionID
         )
+        choice.apply(to: &newSession)
+        let session = newSession
 
         let worktree = SessionWorktree(
             sessionID: session.id,

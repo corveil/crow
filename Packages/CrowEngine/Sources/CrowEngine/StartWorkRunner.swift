@@ -159,10 +159,15 @@ public struct StartWorkRequest: Equatable, Sendable {
     /// dispatch run's, which it was approved for (crow#1824). When step 2
     /// places the ticket anywhere else, nothing is set up (`workspace_pin`).
     public var workspace: String?
+    /// The agent, model, effort and permission mode asked for (crow#1988).
+    /// Checked before anything is cloned or made
+    /// (``StartWorkRunner/optionsStep``); `setup.sh` passes them to
+    /// `crow new-session`, which checks again.
+    public var choice: AgentStartChoice
 
     public init(
         url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
-        callerSessionID: UUID? = nil, workspace: String? = nil
+        callerSessionID: UUID? = nil, workspace: String? = nil, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.url = url
         self.explore = explore
@@ -170,6 +175,7 @@ public struct StartWorkRequest: Equatable, Sendable {
         self.runtime = runtime
         self.callerSessionID = callerSessionID
         self.workspace = workspace
+        self.choice = choice
     }
 }
 
@@ -190,10 +196,16 @@ public struct StartWorkRunner: Sendable {
     /// Fetches in one clone, one at a time, `spawn-child`'s too.
     let fetchGate: ChildSpawnFetchGate
     let repoLocks: StartWorkRepoLocks
+    /// This host's SDK runtime check, asked only when an option needs it.
+    let sdkHost: @Sendable () async -> AgentRuntimeStatus?
+    /// The agents this machine can start.
+    let agents: AgentRegistry
 
     public init(
         devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared,
-        fetchGate: ChildSpawnFetchGate = .shared, repoLocks: StartWorkRepoLocks = .shared
+        fetchGate: ChildSpawnFetchGate = .shared, repoLocks: StartWorkRepoLocks = .shared,
+        sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
+        agents: AgentRegistry = .shared
     ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
@@ -201,6 +213,8 @@ public struct StartWorkRunner: Sendable {
         self.claims = claims
         self.fetchGate = fetchGate
         self.repoLocks = repoLocks
+        self.sdkHost = sdkHost
+        self.agents = agents
     }
 
     public var scriptPath: String { "\(devRoot)/.claude/skills/crow-workspace/setup.sh" }
@@ -285,6 +299,8 @@ public struct StartWorkRunner: Sendable {
         let gitLabHosts = Set(config.workspaces.compactMap { $0.host?.lowercased() }.filter { !$0.isEmpty })
         let parsed = try StartWork.parseTicketURL(request.url, gitLabHosts: gitLabHosts)
 
+        try await checkOptions(request)
+
         // 2. The workspace and clone.
         let found = try await locate(parsed, request: request)
         let placement = found.placement
@@ -298,6 +314,36 @@ public struct StartWorkRunner: Sendable {
             failure.workspace = failure.workspace ?? placement.workspace.name
             failure.clonedPath = found.clonedPath
             throw failure
+        }
+    }
+
+    /// The agents `setup.sh` launches: the ones its `--agent-kind` takes.
+    static let agentKinds: [AgentKind] = [.claudeCode, .cursor, .codex, .openCode, .grok, .muse]
+
+    /// The step of a start whose agent, model, effort or permission mode the
+    /// session can't take.
+    static let optionsStep = "agent_options"
+
+    /// Refuses such a start while there is still nothing to clean up: by the
+    /// time `crow new-session` checks, `setup.sh` has made the worktree, which
+    /// also stops the next try. The agent and runtime are the ones
+    /// `new-session` would resolve.
+    private func checkOptions(_ request: StartWorkRequest) async throws {
+        do {
+            try request.choice.checkAgent(in: agents, among: Self.agentKinds)
+        } catch {
+            throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
+        }
+        guard request.choice.setsRuntimeOptions else { return }
+        let agent = request.choice.agent ?? config.agentKind(for: .work)
+        let host = config.sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agent)
+            ? await sdkHost() : nil
+        do {
+            let runtime = try config.sdkRuntime.newSessionRuntime(
+                requested: request.runtime.flatMap { AgentRuntime(rawValue: $0) }, kind: .work, agent: agent, host: host)
+            try request.choice.check(agent: agent, runtime: runtime)
+        } catch {
+            throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
         }
     }
 
@@ -527,7 +573,7 @@ public struct StartWorkRunner: Sendable {
             rows.append(StartWorkPrompt.Row(
                 repo: extra.name, path: extra.path, branch: "-", description: description(of: extra.path)))
         }
-        let workKind = config.agentsByKind[SessionKind.work.rawValue] ?? config.defaultAgentKind
+        let workKind = request.choice.agent ?? config.agentsByKind[SessionKind.work.rawValue] ?? config.defaultAgentKind
         let prompt = StartWorkPrompt(
             ticket: ticket, code: code,
             issue: StartWorkPrompt.Item(
@@ -623,6 +669,7 @@ public struct StartWorkRunner: Sendable {
         if placement.code.provider == .gitlab { args += ["--host", placement.code.host] }
         if request.explore { args.append("--explore") }
         if let runtime = request.runtime { args += ["--runtime", runtime] }
+        args += request.choice.setupArguments
         if let pr = plan.pr, !request.explore {
             args += ["--pr-number", String(pr.number), "--pr-url", pr.url, "--pr-branch", pr.headRefName]
         }

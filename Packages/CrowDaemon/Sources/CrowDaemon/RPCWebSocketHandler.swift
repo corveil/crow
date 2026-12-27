@@ -167,7 +167,9 @@ enum RPCWebSocketHandler {
 
                             let lane = RPCLanePolicy.lane(for: request)
                             let (routed, held) = RPCReplyDigest.take(from: request)
-                            let accepted = await dispatcher.dispatch(lane: lane) {
+                            let accepted = await dispatcher.dispatch(
+                                lane: lane, permit: RPCLanePolicy.permit(for: request)
+                            ) {
                                 let response = await RPCCaller.$isWebUI.withValue(true) {
                                     await commandRouter.handle(request: routed)
                                 }
@@ -487,7 +489,7 @@ enum RPCWebSocketHandler {
             // `host` (crow#1941) naming another machine, or `auto`: the same
             // gate as `create-manager`'s, since another machine gets the
             // session through Corveil dispatch with this machine's key. A
-            // plain spawn-child, which the new-session draft sends with the
+            // plain spawn-child, which New sends with the
             // picker off, and `host: this` stay open to a signed-in browser.
             guard let host = request.params?["host"]?.stringValue?
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),

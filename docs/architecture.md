@@ -134,6 +134,17 @@ User selects a session in the browser
   → select-window control frames switch the view without disturbing other clients
 ```
 
+### Starting a session from a link or a request
+
+```
+User pastes an issue link in New, or clicks Start Working on the board
+  → crowd's DeterministicDispatcher runs start-work (no LLM, no Manager)
+  → setup.sh: crow new-session → crow add-worktree → crow new-terminal --managed
+  → the outcome goes to the dispatch log; a failure opens a Manager to finish it
+User types a request in New
+  → spawn-child with no parent: crowd makes the worktree and the session itself
+```
+
 ### Creating a session from the Manager
 
 ```

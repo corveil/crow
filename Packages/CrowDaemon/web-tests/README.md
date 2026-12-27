@@ -72,8 +72,8 @@ select, which clears the status segment and resets when the epic leaves the
 board; the board-counted fallback for a tracker with no progress (Jira); an
 `is_epic` ticket as its own epic card with an Epic badge; finished epics sorting
 last with Cascade disabled; folding the section; an unsafe epic URL getting no
-href and no Cascade; Cascade opening the New Manager dialog, creating
-nothing until confirmed, then calling `create-manager` with
+href and no Cascade; Cascade opening New with its brief, creating
+nothing until Start, then calling `create-manager` with
 `/crow-cascade-epic <url>`, the epic's name and the chosen workspace, and
 showing Go to Cascade once that Manager exists. CROW-1721: the section and the
 Epic select follow the status tab by each epic's own state (`state` for an
@@ -176,7 +176,7 @@ nothing; `Copy` appears only with a selection; the full touch-only `Select all`
 → `Copy` route that is the whole point of the ticket; the agent-surface
 force-select hint; the pre-attach `term === null` guard; and the desktop
 `contextmenu` path producing the same menu at the cursor. Also the sidebar's
-"+", which shares the bridge: a hold opens the New Manager dialog and the next
+"+", which shares the bridge: a hold opens New with No repo picked and the next
 tap still works, whether or not the browser sends a click after the hold.
 
 ## `terminal-attach.test.js` — terminal file picker (CROW-1587)

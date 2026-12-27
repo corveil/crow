@@ -716,6 +716,6 @@ func dispatchCandidates(
             list.append(candidate)
         }
     }
-    // This machine first, so it wins a tie, as in the New Manager dialog.
+    // This machine first, so it wins a tie, as in New.
     return list.filter(\.isThisMachine) + list.filter { !$0.isThisMachine }
 }

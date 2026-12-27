@@ -202,9 +202,8 @@ mkdir "$TMP/one/.git/crow-fetch.lock"
 lockless "a lock file that can't be opened" p
 rmdir "$TMP/one/.git/crow-fetch.lock"
 
-echo "== a lone setup, deterministic dispatch off: as before the lock =="
-# The whole script, run as /crow-workspace runs it: no
-# dispatch setting in the config (off is the default). The expected result is
+echo "== a lone setup: as before the lock =="
+# The whole script, run as /crow-workspace runs it. The expected result is
 # what setup.sh printed before crow#1934, byte for byte.
 reset_fake
 new_clone lone

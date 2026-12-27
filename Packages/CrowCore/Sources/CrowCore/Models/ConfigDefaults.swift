@@ -60,7 +60,7 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
 
     /// Workspace a new **extra** Manager is tagged with when its creator names
     /// none (CROW-1382) — `crow create-manager` without `--workspace` — and the
-    /// one the web's New Manager dialog preselects. Stored by canonical name,
+    /// one the web UI's New preselects. Stored by canonical name,
     /// like `JobConfig.workspace` and the Scratch item tag. A workspace rename
     /// rewrites it and a removal clears it
     /// (`AppConfig.reconcileManagerWorkspaceDefault`, CROW-1386); a name that

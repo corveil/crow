@@ -382,6 +382,11 @@ struct ParityGateTests {
         // presumes writes (crow#1620).
         "agent-events-subscribe",
         "agent-events-unsubscribe",
+        // `start-preview` says what a link is and `start-options` lists the
+        // agents New offers — reads that create nothing — but neither name is
+        // `get-`/`list-` shaped, so the heuristic presumes writes (crow#1988).
+        "start-preview",
+        "start-options",
         // `release-changes` lists what a release would ship and records nothing
         // — a read — but it is named after its CLI path `crow release changes`,
         // so the heuristic presumes a write (crow#2015).

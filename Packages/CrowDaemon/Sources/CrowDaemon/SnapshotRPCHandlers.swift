@@ -222,7 +222,7 @@ func makeSnapshotHandlers(
                     // point a job back at a Manager the scheduler replaced
                     // (crow#1980).
                     m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? []) {
-                        managers.contains($0) || PrimaryManagerLock.isPrimary($0)
+                        managers.contains($0) || $0 == AppState.managerSessionID
                     }
                     // Trial flags (crow#1810) are written only by `flag-set` /
                     // `flag-verdict`, which stamp their dates: a modal opened

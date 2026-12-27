@@ -1985,28 +1985,19 @@ private func codexHost(
     #expect(config.attributionTrailers == false)
 }
 
-// MARK: - deterministicDispatch (the experimental flag, crow#1804)
+// MARK: - deterministicDispatch (a flag until crow#1988)
 
-@Test func deterministicDispatchIsOffByDefaultAndForOldConfigs() throws {
-    #expect(AppConfig().deterministicDispatch.enabled == false)
-    let old = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"workspaces":[]}"#.utf8))
-    #expect(old.deterministicDispatch.enabled == false)
-    let partial = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"deterministicDispatch":{}}"#.utf8))
-    #expect(partial.deterministicDispatch.enabled == false)
-}
-
-/// A wrong-typed block reads as off; it never fails the whole config.
-@Test func deterministicDispatchToleratesBadValues() throws {
-    for json in [#"{"deterministicDispatch":true}"#, #"{"deterministicDispatch":{"enabled":"yes"}}"#] {
+/// A config that still has the block reads like one without it, whatever the
+/// block holds, and the next save drops it.
+@Test func aLeftoverDeterministicDispatchBlockIsIgnored() throws {
+    for json in [
+        #"{"attributionModel":false,"deterministicDispatch":{"enabled":true}}"#,
+        #"{"attributionModel":false,"deterministicDispatch":{"enabled":false}}"#,
+        #"{"attributionModel":false,"deterministicDispatch":"yes"}"#,
+    ] {
         let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
-        #expect(config.deterministicDispatch.enabled == false)
+        #expect(config.attributionModel == false)
+        let data = try JSONEncoder().encode(config)
+        #expect(!String(decoding: data, as: UTF8.self).contains("deterministicDispatch"))
     }
-}
-
-@Test func deterministicDispatchRoundTrips() throws {
-    var config = AppConfig()
-    config.deterministicDispatch.enabled = true
-    let data = try JSONEncoder().encode(config)
-    #expect(String(decoding: data, as: UTF8.self).contains(#""deterministicDispatch":{"enabled":true}"#))
-    #expect(try JSONDecoder().decode(AppConfig.self, from: data).deterministicDispatch.enabled == true)
 }

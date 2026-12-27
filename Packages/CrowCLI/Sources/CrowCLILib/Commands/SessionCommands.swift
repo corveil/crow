@@ -28,6 +28,9 @@ public struct NewSession: ParsableCommand {
             connection closed before the reply): the session may exist. Run it \
             again with the same --request-key to get that session, or to create \
             it if the first request never arrived.
+
+            --model, --effort and --permission-mode are kept with the session and \
+            used when crow start-agent starts it. They need the SDK runtime.
             """)
     @Option(name: .long, help: "Session name") var name: String
     @Option(name: .long, help: "Session kind: work (default) or manager") var kind: String?
@@ -54,6 +57,8 @@ public struct NewSession: ParsableCommand {
         valueName: "uuid"))
     var requestKey: String?
 
+    @OptionGroup var tuning: AgentTuningOptions
+
     public init() {}
 
     public func validate() throws {
@@ -78,6 +83,7 @@ public struct NewSession: ParsableCommand {
         if runtime == "sdk", kind == "manager" {
             throw ValidationError("--runtime sdk is only valid for work sessions")
         }
+        try tuning.check()
     }
 
     /// The `new-session` payload. Run inside a Crow session, it names that
@@ -91,6 +97,7 @@ public struct NewSession: ParsableCommand {
         }
         if explore { params["explore"] = .bool(true) }
         if let runtime { params["runtime"] = .string(runtime) }
+        tuning.add(to: &params)
         if let mode = autonomy.flatMap(SessionAutonomy.init(argument:)) {
             params["autonomy"] = .string(mode.rawValue)
         }
@@ -370,8 +377,8 @@ public struct SetMCPWritesBlocked: ParsableCommand {
         With true, no MCP client can type into the session or change its \
         status: send_prompt and answer_question (sessions:prompt) and \
         set_session_status and retry_auto_merge (sessions:status) refuse it. On the primary \
-        Manager, start_work (sessions:spawn) refuses too, since it types its \
-        /crow-workspace line there. On a Manager a Scratch item is linked to, \
+        Manager, start_work (sessions:spawn) refuses too, though \
+        nothing is typed there: that is how you turn it off. On a Manager a Scratch item is linked to, \
         explore_todo and ticket_todo (sessions:spawn) refuse to point it at a \
         new brief. It doesn't touch `set-locked`, which only exempts a \
         session from auto-cleanup.

@@ -97,10 +97,6 @@ func makeTodoHandlers(
                         throw RPCError.invalidParams(
                             "session links need --session (a session UUID) or --url set to a session UUID")
                     }
-                    // crow#1805: a link is how Explore, Ticket and talk find
-                    // the Manager they type into.
-                    try PrimaryManagerLock.refuse(
-                        "Linking a Scratch item to the primary Manager", sessionID: sessionID, devRoot: devRoot)
                     link = TodoLink(
                         type: .session,
                         url: nonemptyURL,
@@ -340,19 +336,13 @@ private func workTodo(
     guard isSafeIssueURL(url) else {
         throw RPCError.invalidParams("linked ticket url is not a well-formed http(s) URL")
     }
-    var result: [String: JSONValue] = ["ok": .bool(true)]
-    if deterministicDispatchEnabled(devRoot: devRoot) {
-        // crow#1804: `start-work` sets the session up; nothing reaches the primary.
-        let label = item.text.split(separator: "\n").first.map { String($0.prefix(120)) }
-        let ack = try await requireDispatcher(dispatcher).start(
-            [DispatchRequest(url: url, origin: .scratch, label: label)]).first ?? .dispatched
-        result["route"] = .string("start-work")
-        result["status"] = .string(ack.rawValue)
-    } else {
-        _ = try await sendToPrimaryManager(
-            workspaceLaunchCommand(urls: [url], explore: false), appState: appState,
-            sessionService: sessionService, origin: .scratch)
-    }
+    // crow#1804: `start-work` sets the session up.
+    let label = item.text.split(separator: "\n").first.map { String($0.prefix(120)) }
+    let ack = try await requireDispatcher(dispatcher).start(
+        [DispatchRequest(url: url, origin: .scratch, label: label)]).first ?? .dispatched
+    var result: [String: JSONValue] = [
+        "ok": .bool(true), "route": .string("start-work"), "status": .string(ack.rawValue),
+    ]
     item.state = .working
     item.updatedAt = Date()
     repo.save(item)
@@ -371,9 +361,6 @@ private func talkTodo(
     guard let sessionID = item.linkedSessionID else {
         throw RPCError.applicationError("Explore this item first (`crow todo explore`)")
     }
-    // crow#1805: nothing types into the primary while deterministic dispatch
-    // locks it.
-    try PrimaryManagerLock.refuse("crow todo talk to the primary Manager", sessionID: sessionID, devRoot: devRoot)
     guard let text = params["text"]?.stringValue, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
         throw RPCError.invalidParams("text is required")
     }

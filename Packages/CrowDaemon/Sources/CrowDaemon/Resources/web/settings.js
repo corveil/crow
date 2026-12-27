@@ -113,7 +113,7 @@
       'Scheduled jobs run in', 'New Managers run in', 'Suggest your next message',
       'Agent SDK host check', 'Recheck', 'Node', 'experimental', 'CI queue',
       'Serialize the ci:full suite across session PRs', 'ci:full', 'merge queue', 'Open the queue',
-      'Deterministic dispatch', 'Set up sessions without the Manager', 'start-work', 'Trials',
+      'Trials',
       'Trial flags', 'Feature flags', 'Needs a verdict', 'Keep', 'Kill', 'Verdict'],
     about: ['Version', 'Updates', 'Check for upstream updates', 'Check interval',
       'Upstream status', 'Check now', 'Debug mode', 'Enable debug mode', 'Maintenance',

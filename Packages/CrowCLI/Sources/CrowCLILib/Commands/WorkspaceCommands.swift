@@ -79,7 +79,7 @@ public struct WorkspaceGet: ParsableCommand {
 }
 
 /// `crow workspace repos` (crow#1834): the repos cloned directly in one
-/// workspace's folder, the list the web sidebar's new-session draft picks from.
+/// workspace's folder, the list the web UI's New picks from.
 public struct WorkspaceRepos: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "repos",

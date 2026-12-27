@@ -77,10 +77,11 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0038 | [Decisions made on a decision page are recorded in Corveil](./0038-decisions-recorded-in-corveil.md) | Accepted (amended by [0043](./0043-fewer-skills-one-owner-per-rule.md)) | 2026-12-11 |
 | 0039 | [A thread needs no ticket, and a ticket still needs a diagnosis](./0039-a-thread-needs-no-ticket.md) | Accepted | 2026-12-20 |
 | 0040 | [Judgment in skills, mechanics in crowd](./0040-judgment-in-skills-mechanics-in-crowd.md) | Accepted (amended by 0044) | 2026-12-20 |
-| 0041 | [Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target](./0041-deterministic-dispatch-primary-manager-not-a-target.md) | Accepted (experimental) | 2026-12-20 |
+| 0041 | [Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target](./0041-deterministic-dispatch-primary-manager-not-a-target.md) | Superseded in part by 0048 (the flag and the lock) | 2026-12-20 |
 | 0042 | [Codex joins the SDK runtime through a per-session `codex app-server`](./0042-codex-on-the-sdk-runtime.md) | Accepted (amended by [crow#1875](https://github.com/corveil/crow/issues/1875)) | 2026-12-21 |
 | 0043 | [Fewer skills: one owner per rule, and a shared reference for decision pages](./0043-fewer-skills-one-owner-per-rule.md) | Accepted | 2026-12-26 |
 | 0044 | [Work, review and job sessions get their Crow skills from a plugin named at launch](./0044-session-skills-plugin.md) | Accepted | 2026-12-26 |
 | 0045 | [One merge setting per PR, and Crow does the merging itself](./0045-one-merge-setting-per-pr.md) | Accepted | 2026-12-26 |
 | 0046 | [One record per release, and a recipe for how each repo releases](./0046-one-record-per-release-and-a-recipe-per-repo.md) | Accepted | 2026-12-26 |
 | 0047 | [One merge train per repo writes every `ci:full`, branch update and merge](./0047-one-merge-train-per-repo.md) | Accepted | 2026-12-26 |
+| 0048 | [One New box starts anything, and a ticket link has one path](./0048-one-new-box-and-one-path-for-ticket-links.md) | Accepted | 2026-12-26 |

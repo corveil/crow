@@ -21,11 +21,12 @@ extension SessionService {
     /// (crow#1863), for `start-review`'s RPC error.
     public func startReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil,
-        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) async -> Result<UUID, ReviewKickoffFailure> {
         await review.startReviewSession(
             prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime, origin: origin,
-            parentSessionID: parentSessionID)
+            parentSessionID: parentSessionID, choice: choice)
     }
 
     /// Filename of the launcher's initial prompt file for a session kind

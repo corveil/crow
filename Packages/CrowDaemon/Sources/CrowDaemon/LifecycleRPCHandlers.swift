@@ -55,6 +55,8 @@ func makeLifecycleHandlers(
             }
             requestedRuntime = runtime
         }
+        // Model, effort and permission mode (crow#1988).
+        let choice = try agentStartChoice(params)
         // Workspace tag (CROW-1382). Every new extra Manager has one
         // (CROW-1386): explicit `workspace`, else the tagged Manager the
         // request came from (`from_session`), else
@@ -90,12 +92,13 @@ func makeLifecycleHandlers(
         let created = try await MainActor.run { () throws -> (id: UUID, name: String, sdk: Bool) in
             // An explicit `sdk` the Manager can't run on is refused before
             // anything is created, as `new-session` refuses it (crow#1634).
-            if let requestedRuntime {
+            if requestedRuntime != nil || choice.setsRuntimeOptions {
                 let agentKind = AgentRegistry.shared.registeredKind(requestedAgentKind)
                     ?? appState.agentKind(for: .manager)
                 do {
-                    _ = try config.sdkRuntime.newSessionRuntime(
+                    let runtime = try config.sdkRuntime.newSessionRuntime(
                         requested: requestedRuntime, kind: .manager, agent: agentKind, host: host)
+                    try choice.check(agent: agentKind, runtime: runtime)
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
@@ -112,7 +115,7 @@ func makeLifecycleHandlers(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
                 initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime,
                 parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions),
-                sdkHost: host)
+                sdkHost: host, choice: choice)
             return (id, name, sessionService.isSDKManager(id))
         }
         let id = created.id

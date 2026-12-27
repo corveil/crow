@@ -200,7 +200,6 @@ private func setParseError(_ args: [String]) -> String {
         "--auto-compact-idle-minutes", "40",
         "--auto-kickoff-enabled", "true",
         "--auto-kickoff-daily-limit", "5",
-        "--deterministic-dispatch", "true",
     ])
 
     #expect(Set(cmd.params.keys) == Set(automationWireKeys))
@@ -240,17 +239,11 @@ let automationWireKeys = [
     "auto_compact_idle_minutes",
     "auto_kickoff_enabled",
     "auto_kickoff_daily_limit",
-    "deterministic_dispatch",
 ]
 
-/// The experimental flag (crow#1804) alone is a valid patch, and takes only
-/// the two literals.
-@Test func automationSetTakesDeterministicDispatchAlone() throws {
-    let on = try AutomationSet.parse(["--deterministic-dispatch", "true"])
-    #expect(on.params == ["deterministic_dispatch": .bool(true)])
-    let off = try AutomationSet.parse(["--deterministic-dispatch", "false"])
-    #expect(off.params == ["deterministic_dispatch": .bool(false)])
-    #expect(throws: (any Error).self) { try AutomationSet.parse(["--deterministic-dispatch", "yes"]) }
+/// crow#1988: a ticket link starts one way, so the switch is gone.
+@Test func automationSetRefusesDeterministicDispatch() {
+    #expect(throws: (any Error).self) { try AutomationSet.parse(["--deterministic-dispatch", "true"]) }
 }
 
 /// crow#1986: nothing opens a session for a second PR by itself, so the switch is gone.

@@ -324,9 +324,9 @@ struct ManagerSDKRuntimeTests {
         _ = await f.service.awaitManagerLaunch(sessionID: AppState.managerSessionID)
         #expect(f.runtime.starts == [AppState.managerSessionID], "the parked Manager's runner stays stopped")
 
-        _ = try await f.service.deliverToSDKManager(sessionID: parked.id, text: "next issue", origin: .workOnIssue)
+        _ = try await f.service.deliverToSDKManager(sessionID: parked.id, text: "next item", origin: .scratch)
         #expect(f.runtime.starts.last == parked.id)
-        #expect(f.runtime.sent.map(\.text) == ["next issue"])
+        #expect(f.runtime.sent.map(\.text) == ["next item"])
     }
 
     @Test func nothingStartsBeforeCrowdHasReattachedThePreviousRunners() async throws {
@@ -714,8 +714,8 @@ struct ManagerSDKRuntimeTests {
 
         let commandID = UUID()
         let receipt = try await f.service.deliverToSDKManager(
-            sessionID: id, text: "/crow-workspace https://github.com/o/r/issues/1\n",
-            origin: .workOnIssue, commandID: commandID)
+            sessionID: id, text: "Talk about todo 1\n",
+            origin: .scratch, commandID: commandID)
         #expect(receipt.route == "sdk")
         #expect(receipt.mode == .queue)
         #expect(receipt.commandID == commandID)
@@ -723,7 +723,7 @@ struct ManagerSDKRuntimeTests {
         #expect(sent.session == id)
         #expect(sent.mode == .queue)
         #expect(sent.commandID == commandID)
-        #expect(sent.text.hasPrefix("/crow-workspace https://github.com/o/r/issues/1"))
+        #expect(sent.text.hasPrefix("Talk about todo 1"))
         #expect(f.opened.ids.isEmpty)
     }
 
@@ -750,7 +750,7 @@ struct ManagerSDKRuntimeTests {
         if let i = f.appState.sessions.firstIndex(where: { $0.id == id }) { f.appState.sessions[i].status = .completed }
         f.runtime.detach(id, state: .stopped)
 
-        for origin in [AgentInputOrigin.scratch, .autoDispatch, .workOnIssue] {
+        for origin in [AgentInputOrigin.scratch, .scheduledJob] {
             do {
                 _ = try await f.service.deliverToSDKManager(sessionID: id, text: "Talk about todo 3", origin: origin)
                 Issue.record("expected a refusal for \(origin)")
@@ -776,7 +776,7 @@ struct ManagerSDKRuntimeTests {
         f.runtime.attach(id, turn: "running", pending: ["request:claude:toolu_1"])
 
         await #expect(throws: AgentInputError.self) {
-            try await f.service.deliverToSDKManager(sessionID: id, text: "/crow-workspace x", origin: .autoDispatch)
+            try await f.service.deliverToSDKManager(sessionID: id, text: "Talk about todo 3", origin: .scratch)
         }
         #expect(f.runtime.sent.isEmpty)
         #expect(f.runtime.responded.isEmpty)

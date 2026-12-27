@@ -77,8 +77,7 @@ public enum JobRPC {
     ///   Manager in that workspace on each run.
     ///
     /// - Throws: `RPCError.invalidParams` when the value is blank or names
-    ///   neither, or names the primary Manager while deterministic dispatch
-    ///   locks it (crow#1805): such a job would type into it on every run.
+    ///   neither.
     public static func resolveManagerTarget(
         _ raw: String, managerSessionIDs: Set<UUID>, config: AppConfig
     ) throws -> (target: JobTarget, workspace: String) {
@@ -88,9 +87,6 @@ public enum JobRPC {
         }
         if let id = UUID(uuidString: ref) {
             if managerSessionIDs.contains(id) {
-                if PrimaryManagerLock.isPrimary(id), PrimaryManagerLock.isOn(config) {
-                    throw RPCError.invalidParams(PrimaryManagerLock.message("A job that runs in the primary Manager"))
-                }
                 return (.manager(sessionID: id), "")
             }
             if let workspace = config.workspaces.first(where: { $0.id == id }) {

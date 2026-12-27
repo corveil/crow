@@ -12,7 +12,10 @@ const { findChrome, launch } = require('./browser');
 //   - Fix Checks says on screen, not in the hidden terminal, that it was sent,
 //     is held, was refused or failed, with the reason;
 //   - the Scorecard's Pipeline and Evals cards (crow#1982), every table open,
-//     fit a phone with no sideways scroll and no number cut off.
+//     fit a phone with no sideways scroll and no number cut off;
+//   - New (crow#1988), with a request, a Manager, an issue link, a pull request
+//     link and a failed start, its options open: every control on the screen,
+//     and none covering another.
 //
 // Needs a Chrome. Without one it is skipped, except in CI, where that fails.
 // CROW_WEB_TEST_SHOTS=<dir> also saves a screenshot of each state.
@@ -341,6 +344,92 @@ async function scorecard(chrome, where, size) {
   await page.close();
 }
 
+// ---------------------------------------------------------------------------
+// New: one box that starts anything (crow#1988).
+// ---------------------------------------------------------------------------
+async function newBox(chrome, where, size) {
+  const page = await chrome.open(size);
+  const modes = [['plan', 'Plan'], ['default', 'Manual'], ['acceptEdits', 'Accept edits'], ['auto', 'Auto']]
+    .map(([value, label]) => ({ value, label, description: 'Claude edits files and runs commands on its own, and asks before the risky ones.' }));
+  const agent = (kind, name, models) => ({ kind, name, available: true, work_runtime: 'sdk', manager_runtime: 'sdk',
+    review_runtime: 'sdk', sdk_problem: null, effort_levels: ['low', 'medium', 'high'], permission_modes: modes,
+    models: models.map((m) => ({ value: m, display_name: m, supported_effort_levels: ['low', 'medium', 'high'], supports_auto_mode: true })) });
+  await page.run((agents) => {
+    localStorage.removeItem('crow.newBox.options');
+    window.__server['workspace-list'] = { workspaces: [{ id: 'w1', name: 'Acme Industries' }] };
+    window.__server['defaults-get'] = { defaults: { manager_workspace: 'Acme Industries' } };
+    window.__server['workspace-repos'] = { path: '/work', repos: [{ name: 'warehouse-inventory-api' }, { name: 'site' }] };
+    window.__server['start-options'] = { agents, defaults: { work: { agent: 'claude-code', permission_mode: 'plan' },
+      manager: { agent: 'claude-code', permission_mode: 'auto' }, review: { agent: 'claude-code', permission_mode: 'auto' } } };
+    window.__server['start-preview'] = (p) => ({ url: p.url, kind: /pull/.test(p.url) ? 'pull_request' : 'issue',
+      repo: 'acme-industries/warehouse-inventory-api', number: 1042, author: 'octocat', state: 'open', mine: true, self_review: true,
+      title: 'Counts go negative when two pickers scan the same shelf at once', workspace: 'Acme Industries', clones_repo: true,
+      session: null, problem: null });
+    window.__server['work-on-issue'] = { route: 'start-work', status: 'error', step: 'create_worktree',
+      message: 'fatal: a branch named feature/warehouse-inventory-api-1042-counts-go-negative already exists',
+      fallback_manager: { id: 'm1', name: 'setup warehouse-inventory-api-1042' } };
+    document.querySelector('.nav-plus').click();
+  }, [agent('claude-code', 'Claude Code', ['opus', 'sonnet']), agent('codex', 'Codex', ['gpt-5.5-codex'])]);
+  await page.until('the box', () => document.querySelectorAll('.nb-agent option').length === 3
+    && document.querySelectorAll('.qs-repo option').length >= 3);
+  // The phone's sidebar slides away over the box.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const problems = () => page.run(() => {
+    const out = [];
+    const board = document.getElementById('board');
+    if (document.documentElement.scrollWidth > innerWidth || board.scrollWidth > board.clientWidth) out.push('it scrolls sideways');
+    const card = document.querySelector('.quick-spawn');
+    const all = [...card.querySelectorAll('textarea, select, button, summary, a, .nb-plan, .qs-note, .qs-error')]
+      .filter((n) => n.getClientRects().length && n.checkVisibility({ contentVisibilityAuto: true }));
+    for (const n of all) {
+      n.scrollIntoView({ block: 'nearest' });
+      const r = n.getBoundingClientRect();
+      const name = n.className || n.tagName;
+      if (r.left < 0 || r.right > innerWidth || r.top < -1 || r.bottom > innerHeight + 1) out.push(name + ' is off the screen: ' + [r.left, r.top, r.right, r.bottom].map(Math.round));
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!top || !(n.contains(top) || top.contains(n) && top.closest('.quick-spawn'))) out.push(name + ' is covered');
+      for (const m of all) {
+        if (m === n || n.contains(m) || m.contains(n)) continue;
+        const b = m.getBoundingClientRect();
+        if (r.left < b.right - 1 && b.left < r.right - 1 && r.top < b.bottom - 1 && b.top < r.bottom - 1) out.push(name + ' covers ' + (m.className || m.tagName));
+      }
+    }
+    board.scrollTop = 0;
+    return out;
+  });
+  const type = (text) => page.run((t) => {
+    const box = document.querySelector('.qs-prompt');
+    box.value = t;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }, text);
+  const pick = (sel, value) => page.run((s, v) => {
+    const n = document.querySelector(s);
+    n.value = v;
+    n.dispatchEvent(new Event('change', { bubbles: true }));
+  }, sel, value);
+  const URL_OF = 'https://github.com/acme-industries/warehouse-inventory-api/';
+  const states = [
+    ['request', async () => { await pick('.qs-repo', 'warehouse-inventory-api'); await type('Stop the counts going negative.'); },
+      'Starts a Claude session in warehouse-inventory-api'],
+    ['options', async () => { await page.run(() => { document.querySelector('.nb-options').open = true; }); await pick('.nb-agent', 'codex');
+      await pick('.nb-model', 'gpt-5.5-codex'); await pick('.nb-effort', 'high'); await pick('.nb-mode', 'auto'); }, 'Starts a Codex session'],
+    ['manager', () => pick('.qs-repo', '/manager'), 'Starts a Codex Manager'],
+    ['pull-request', () => type(URL_OF + 'pull/1042'), 'on its branch'],
+    ['issue', () => type(URL_OF + 'issues/1042'), 'It clones'],
+    ['failed', () => page.run(() => { document.querySelector('.qs-send').click(); }), null],
+  ];
+  for (const [name, act, want] of states) {
+    await act();
+    await page.until(name, (w) => (w ? document.querySelector('.nb-plan').textContent.includes(w)
+      : !document.querySelector('.qs-error').hidden), want);
+    await page.frames();
+    const wrong = await problems();
+    check(where + ': New, ' + name, wrong.length === 0, wrong.slice(0, 6).join('\n       '));
+    await shot(page, where + '-new-' + name);
+  }
+  await page.close();
+}
+
 // The CI chip (crow#2007) in the header and on the sidebar row: every state on
 // screen and clear of its neighbours, in the light and dark skins.
 const CI_CHIPS = [
@@ -458,6 +547,9 @@ async function ciChips(chrome, where, size) {
     console.log('The Merge train page:');
     await mergeTrain(chrome, 'desktop', DESKTOP);
     await mergeTrain(chrome, 'phone', PHONE);
+    console.log('New:');
+    await newBox(chrome, 'desktop', DESKTOP);
+    await newBox(chrome, 'phone', PHONE);
     console.log('The CI chip:');
     await ciChips(chrome, 'desktop', DESKTOP);
     await ciChips(chrome, 'phone', PHONE);

@@ -20,9 +20,9 @@
 //                                          crow#1629: the item id of the
 //                                          subagent's task tool call)
 //   #/tickets  #/reviews  #/scorecard  #/scratch  #/inbox
-//   #/dispatch-log  (the locked primary Manager's view, crow#1805)
+//   #/dispatch-log  (starts from ticket links, crow#1805)
 //   #/merge-train   (each repo's merge train and CI queue, crow#1978)
-//   #/new-session   (the new-session draft, crow#1834)
+//   #/new-session   (New, crow#1834)
 //   #/settings/:tab
 //
 // Only the addressable view lives in the URL — scroll position, open menus,

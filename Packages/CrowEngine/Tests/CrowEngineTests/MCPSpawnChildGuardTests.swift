@@ -46,6 +46,18 @@ struct MCPSpawnChildGuardTests {
         #expect(result["marked_as"] != nil)
     }
 
+    /// crow#1988: how much a child may do unasked isn't an MCP caller's to say.
+    @Test func theAgentAndItsOptionsAreRefused() async throws {
+        for key in ["agent_kind", "model", "effort", "permission_mode"] {
+            let spawned = Spawned()
+            await #expect(throws: EngineMCPGuard.Refusal.self, "\(key)") {
+                _ = try await run(
+                    ["task": .string("x"), "repo": .string("crow"), key: .string("auto")], spawned: spawned)
+            }
+            #expect(spawned.requests.isEmpty)
+        }
+    }
+
     @Test func aStdioCallerInASessionIsTheParent() async throws {
         let session = Session(name: "crow-1823")
         let appState = AppState()

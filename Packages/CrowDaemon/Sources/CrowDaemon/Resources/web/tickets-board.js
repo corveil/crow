@@ -69,6 +69,10 @@ function renderTicketBoard(root) {
   refresh.disabled = ticketsRefreshing();
   refresh.onclick = () => refreshTickets();
   head.appendChild(refresh);
+  const log = el('button', 'action-btn', 'Log');
+  log.title = 'Every start from a ticket link, and what came of it';
+  log.onclick = () => selectBoard('dispatch-log');
+  head.appendChild(log);
   // Select / Cancel toggle (mirrors the native selectToggleButton). Hidden when
   // there is nothing selectable to start work on.
   if (selectableUrls.size) {
@@ -601,8 +605,8 @@ function epicCard(e) {
 
 // Cascade (CROW-1609): start a new Manager that runs `/crow-cascade-epic <url>`.
 // A cascade runs for days — wave after wave, waiting on merges — so it gets a
-// Manager of its own rather than taking over the primary one. The New Manager
-// dialog confirms it and picks the agent and workspace. When a Manager by that
+// Manager of its own rather than taking over the primary one. New opens on it,
+// where you pick the agent and workspace and press Start. When a Manager by that
 // name already exists, the button goes to it instead of starting a second one.
 function cascadeButton(e) {
   const name = cascadeManagerName(e);
@@ -629,14 +633,13 @@ function cascadeButton(e) {
   } else {
     btn.title = 'Run /crow-cascade-epic on this epic in a new Manager';
   }
-  btn.onclick = () => openNewManagerDialog({
-    title: 'Cascade ' + epicRef(e),
-    hint: 'Starts a new Manager, “' + name + '”, that runs /crow-cascade-epic ' + e.url
-      + '. It orders the sub-tickets into waves, starts a work session per ticket, and starts the next'
+  btn.onclick = () => openNewBox({
+    manager: true,
+    text: '/crow-cascade-epic ' + e.url,
+    name,
+    hint: 'Cascade ' + epicRef(e) + ': a new Manager, “' + name + '”, that orders the sub-tickets into waves, starts a work session per ticket, and starts the next'
       + ' wave once the current wave’s PRs merge.',
-    okLabel: 'Start Cascade',
-    params: { name, prompt: '/crow-cascade-epic ' + e.url },
-    onCreated: () => {
+    onStarted: () => {
       btn.disabled = true;
       btn.textContent = 'Started ✓';
     },

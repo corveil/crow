@@ -82,7 +82,8 @@ final class ChildSpawnRunnerTests {
 
     private func runner(
         _ config: AppConfig, promptWriteFails: Bool = false, git: WorktreeSessionSettings.Git? = nil,
-        fetchGate: ChildSpawnFetchGate = ChildSpawnFetchGate(retryDelayNanoseconds: 0)
+        fetchGate: ChildSpawnFetchGate = ChildSpawnFetchGate(retryDelayNanoseconds: 0),
+        host: AgentRuntimeStatus? = nil
     ) -> ChildSpawnRunner {
         let clonePath = clone
         let prs = self.prs
@@ -109,7 +110,8 @@ final class ChildSpawnRunnerTests {
                 try contents.write(toFile: path, atomically: true, encoding: .utf8)
             })
         return ChildSpawnRunner(
-            devRoot: devRoot, config: config, io: io, claims: StartWorkClaims(), fetchGate: fetchGate)
+            devRoot: devRoot, config: config, io: io, claims: StartWorkClaims(), fetchGate: fetchGate,
+            sdkHost: { host })
     }
 
     /// A new commit on origin's main, so the clone's next fetch moves
@@ -148,7 +150,7 @@ final class ChildSpawnRunnerTests {
         }
     }
 
-    /// A task with no parent, as the web sidebar's new-session draft sends
+    /// A task with no parent, as the web UI's New sends
     /// it (crow#1834): the workspace named, since there is no parent's.
     private func topLevelTask(_ text: String = "Split the settings migration") -> ChildSpawnRequest {
         ChildSpawnRequest(parentSessionID: nil, workspace: "Corveil", work: .task(repo: "widgets", text: text))
@@ -381,6 +383,49 @@ final class ChildSpawnRunnerTests {
         #expect(session.ticketURL == nil)
         #expect(session.parentSessionID == nil)
         #expect(session.name == "widgets-\(slug)")
+    }
+
+    /// crow#1988: New's choice of model, effort and mode is the session's.
+    @Test func theChosenOptionsAreTheSessions() async throws {
+        var request = topLevelTask()
+        request.choice = AgentStartChoice(agent: .claudeCode, model: "opus", effort: "high", permissionMode: "acceptEdits")
+        let spawned = try await runner(config(autoWork: true)).run(request, appState: appState, store: store)
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.currentAgentModel == "opus")
+        #expect(session.currentAgentEffort == "high")
+        #expect(session.agentPermissionMode == "acceptEdits")
+        #expect(spawned.result["agent_kind"] == .string("claude-code"))
+    }
+
+    @Test func codexIsStartedWhereThisHostRunsIt() async throws {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok, codex: AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true))
+        var request = topLevelTask()
+        request.choice = AgentStartChoice(agent: .codex, effort: "high")
+        let spawned = try await runner(config(), host: host).run(request, appState: appState, store: store)
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.agentKind == .codex)
+        #expect(session.agentRuntime == .sdk)
+        #expect(session.currentAgentEffort == "high")
+        #expect(spawned.result["agent_kind"] == .string("codex"))
+    }
+
+    /// Refused before anything is created: a Codex this host can't start, an
+    /// effort there is none of, and more autonomy than the parent has.
+    @Test func aChoiceItCantUseIsRefused() async throws {
+        let parent = addParent(mode: "plan")
+        var codex = topLevelTask()
+        codex.choice = AgentStartChoice(agent: .codex)
+        #expect(await refusal(codex, config: config())?.code == "agent")
+        var effort = topLevelTask()
+        effort.choice = AgentStartChoice(effort: "enormous")
+        #expect(await refusal(effort, config: config())?.code == "agent")
+        var mode = task(parent)
+        mode.choice = AgentStartChoice(permissionMode: "auto")
+        #expect(await refusal(mode, config: config())?.code == "permission_mode")
+        #expect(appState.sessions.count == 1)
     }
 
     // MARK: Overlapping starts (crow#1834)

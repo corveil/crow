@@ -123,6 +123,23 @@ struct DispatchFallbackTests {
         #expect(recorder.notes.first?.title == "Exploration setup failed — handed to setup api-45")
     }
 
+    /// crow#1988: refused before anything was made, there is nothing for a
+    /// Manager to finish.
+    @Test(arguments: [AgentStartChoice(model: "opus"), AgentStartChoice(agent: AgentKind(rawValue: "cluade-code"))])
+    func anOptionTheSessionCantTakeOpensNoManager(_ choice: AgentStartChoice) async throws {
+        let fake = FakeStartWorkIO()
+        let recorder = Recorder()
+        let d = dispatcher(fake, config: config([Self.corveil], managerWorkspace: "Corveil"), recorder: recorder)
+        let outcome = try #require(await d.dispatch(
+            DispatchRequest(url: Self.url, origin: .board, choice: choice)))
+        #expect(!outcome.ok)
+        #expect(outcome.result["step"] == .string("agent_options"))
+        #expect(outcome.fallbackManager == nil)
+        #expect(outcome.noFallbackReason?.contains("start it again without that") == true)
+        #expect(recorder.created.isEmpty)
+        #expect(fake.with { fake.setupCalls.isEmpty })
+    }
+
     @Test("a ticket that already has a worktree gets no Manager, only the row and a notification")
     func collidingFailureOpensNoManager() async throws {
         let fake = FakeStartWorkIO()
@@ -346,5 +363,19 @@ struct WorkspaceSkillFastPathTests {
         #expect(section.contains("one at a time, in order"))
         #expect(section.contains("a ticket URL takes the\n   **Fast path**"))
         #expect(section.contains("Never send several `crow start-work` or `setup.sh` calls in one\n   message."))
+    }
+
+    /// crow#1988: a Manager finishing a setup keeps the agent New picked.
+    @Test func theBriefKeepsTheChosenAgent() {
+        let request = DispatchRequest(
+            url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(agent: .codex, model: "gpt-x"))
+        let result: [String: JSONValue] = ["status": .string("error"), "step": .string("setup"), "message": .string("x")]
+        #expect(DispatchFallback.brief(request: request, result: result).contains("`--agent-kind codex --model gpt-x`"))
+        // A model a shell would expand is quoted.
+        let long = DispatchRequest(
+            url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(model: "opus[1m]"))
+        #expect(DispatchFallback.brief(request: long, result: result).contains("`--model 'opus[1m]'`"))
+        #expect(!DispatchFallback.brief(request: DispatchRequest(url: "https://github.com/o/r/issues/1", origin: .board), result: result)
+            .contains("--agent-kind"))
     }
 }

@@ -849,12 +849,11 @@ public enum CrowDaemon {
         let reviewSerializer = ReviewKickoffSerializer()
         // Deterministic dispatch (crow#1804): one dispatcher for the label
         // watchers and the board / Scratch / MCP RPCs, so its concurrency cap
-        // covers every entry point. Idle while the flag is off.
-        // Each finished dispatch lands in the dispatch log the locked primary
-        // Manager's view reads (crow#1805), made above.
+        // covers every entry point. Each finished dispatch lands in the
+        // dispatch log (crow#1805), made above.
         let dispatcher = makeLiveDispatcher(
             appState: appState, devRoot: options.devRoot, eventHub: eventHub, sessionService: sessionService,
-            log: dispatchLog)
+            log: dispatchLog, sdkHost: { await agentRuntimeStatus.status() })
         if let sessionService {
             await MainActor.run {
                 wireTerminalAutomations(
@@ -989,9 +988,7 @@ public enum CrowDaemon {
                     settingsProvider: {
                         ConfigStore.loadConfig(devRoot: options.devRoot)?.contextCompaction
                             ?? ContextCompactionSettings()
-                    },
-                    // crow#1805: no `/compact` paste into the locked primary.
-                    primaryLocked: { PrimaryManagerLock.isOn(devRoot: options.devRoot) })
+                    })
             }
             startAutoCompactPoll(controller: autoCompact)
         }

@@ -38,11 +38,9 @@ SUBCOMMANDS:
                           sidebar
   set-ticket              Set ticket metadata
   set-goal                Set or clear the org-goal tag on a session
-  work-on-issue           Start working on a ticket (types /crow-workspace into
-                          the Manager)
+  work-on-issue           Start a session on a ticket
   batch-work-on-issues    Start working on several tickets in one batch
-  explore-issue           Start exploring a ticket (types /crow-workspace
-                          --explore into the Manager)
+  explore-issue           Start exploring a ticket (read-only)
   batch-explore-issues    Start exploring several tickets in one batch
   start-review            Start a review session for a pull request
   create-manager          Create an additional Manager session

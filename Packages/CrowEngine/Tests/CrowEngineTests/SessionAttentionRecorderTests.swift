@@ -86,7 +86,7 @@ struct SessionAttentionRecorderTests {
         let f = Self.fixture(started: false)
         f.runtime.attach(f.sdk.id)
         #expect(f.recorder.awaitsKickoff(sessionID: f.sdk.id))
-        try await f.router.deliver(sessionID: f.sdk.id, text: "the ticket", origin: .workOnIssue)
+        try await f.router.deliver(sessionID: f.sdk.id, text: "the ticket", origin: .scratch)
         var record = try #require(f.record)
         #expect(record.kickoffAt == f.clock.now)
         #expect(record.touches == 0)
@@ -124,7 +124,7 @@ struct SessionAttentionRecorderTests {
     }
 
     @Test("Crow's own inputs are not touches", arguments: [
-        AgentInputOrigin.autoRespond, .heldPrompt, .mergeNotice, .scheduledJob, .workOnIssue, .autoDispatch, .scratch,
+        AgentInputOrigin.autoRespond, .heldPrompt, .mergeNotice, .scheduledJob, .scratch,
         .quickAction,
     ])
     func automationDoesNotCount(origin: AgentInputOrigin) async throws {

@@ -45,6 +45,9 @@ The trust scope is explicit: only the Manager. The user can disable Manager auto
 > goes to a fresh workspace-tagged Manager. Spawning work sessions is then no
 > longer part of why the primary runs in auto mode. With the flag off, nothing
 > here changes.
+>
+> **Amendment (2026-12-26, crow#1988, [ADR 0048](./0048-one-new-box-and-one-path-for-ticket-links.md)):**
+> the flag is gone and that is the only path.
 
 ## Consequences
 

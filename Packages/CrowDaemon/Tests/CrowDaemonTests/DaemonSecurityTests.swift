@@ -1251,7 +1251,7 @@ import CrowPersistence
             #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(params)")
         }
         // crow#1941: a session with no parent sent elsewhere is queued the same
-        // way. The new-session draft's plain spawn-child, and one started
+        // way. New's plain spawn-child, and one started
         // here, stay open.
         for host in ["auto", " AUTO ", "Mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
             let req = JSONRPCRequest(id: 1, method: "spawn-child", params: [

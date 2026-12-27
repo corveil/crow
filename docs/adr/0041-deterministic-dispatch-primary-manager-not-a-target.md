@@ -1,6 +1,6 @@
 # 0041 — Deterministic dispatch: a ticket URL becomes a session in crowd, and the primary Manager is not a dispatch target
 
-- **Status:** Accepted (experimental: behind `deterministicDispatch.enabled`)
+- **Status:** Superseded in part by [0048](./0048-one-new-box-and-one-path-for-ticket-links.md): there is no flag, this is the only path, and the primary Manager isn't locked. The rest stands.
 - **Date:** 2026-12-20
 - **Deciders:** @dhilgaertner
 

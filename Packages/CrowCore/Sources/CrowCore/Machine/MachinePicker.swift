@@ -3,7 +3,7 @@ import Foundation
 // Picking which machine a new session runs on (crow#1832), behind the
 // `machines.picker` trial flag.
 //
-// The New Manager dialog's Host select, `crow create-manager --host` and
+// New's Host select, `crow create-manager --host` and
 // `crow dispatch --host auto` pick among this machine and the owner's other
 // machines registered in Corveil. A machine's load rides its heartbeat
 // (`resources`, sampled by ``HostResourceSampler``); its weight is this
@@ -17,16 +17,15 @@ extension ExperimentSpec {
     /// least-loaded one.
     ///
     /// While on, each heartbeat carries this machine's cores, CPU and memory
-    /// (`resources`), the New Manager dialog and the new-session draft
-    /// (crow#1941) get a Host select, and `crow create-manager --host`, `crow
+    /// (`resources`), New gets a Host select (crow#1941, crow#1988), and `crow create-manager --host`, `crow
     /// spawn-child --host` and `crow dispatch --host auto` pick with the
     /// scorer. Every pick is logged to `{devRoot}/.claude/machine-picks.jsonl`
     /// (`crow machines picks`). Needs `machines.identity` on (the heartbeat),
     /// and `machines.dispatch` on the machine that takes the session.
     public static let machinesPicker = ExperimentSpec(
         key: "machines.picker",
-        summary: "Pick which machine a new Manager or session runs on (the Host select in New Manager and the "
-            + "new-session draft, crow create-manager --host, crow spawn-child --host), or let Crow pick the "
+        summary: "Pick which machine a new Manager or session runs on (the Host select in New, "
+            + "crow create-manager --host, crow spawn-child --host), or let Crow pick the "
             + "least-loaded one; heartbeats carry each machine's CPU and memory.",
         owner: "dhilgaertner",
         metric: "The always-on Mac mini's share of the sessions the picker placed: Managers started with a Host "
@@ -271,8 +270,8 @@ public struct MachinePickRequest: Sendable, Equatable {
     /// The first message's size in UTF-8 bytes, when known. Corveil's
     /// dispatch takes up to ``MachinePicker/dispatchPromptMaxBytes``.
     public var promptBytes: Int?
-    /// A ticketless work session (`spawn-child --host`, the new-session draft's
-    /// Host, crow#1941). Another machine starts one only with the SDK runtime
+    /// A ticketless work session (`spawn-child --host`, New's Host,
+    /// crow#1941). Another machine starts one only with the SDK runtime
     /// for work sessions on, the repo tracked by the workspace, and a clone of
     /// it in the workspace's folder, none of which it advertises. So Automatic
     /// passes over every machine reached through dispatch

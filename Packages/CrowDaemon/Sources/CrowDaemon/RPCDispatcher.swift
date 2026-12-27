@@ -15,8 +15,8 @@ import Foundation
 ///    ``ReviewKickoffSerializer``, whose single global chain this generalizes to
 ///    one chain per lane. `set-status` then `complete-session` on one session
 ///    still cannot reorder.
-/// 2. **Bounded work.** At most `maxConcurrent` operations *execute* at once,
-///    and at most `maxInFlight` are *accepted* before the dispatcher refuses.
+/// 2. **Bounded work.** At most `maxConcurrent` operations *execute* at once
+///    (session starts have a ``Permit`` pool of their own), and at most `maxInFlight` are *accepted* before the dispatcher refuses.
 ///    A queued lane task waits for its predecessor **before** taking a permit,
 ///    never while holding one — see ``run(id:lane:predecessor:operation:)``.
 /// 3. **Drain before finish.** ``drain()`` returns only once every accepted
@@ -57,8 +57,8 @@ actor RPCDispatcher {
         /// `/rpc` never contends for that lock with itself.
         case config
 
-        /// The Manager window and the tmux server it lives in. Typing into the
-        /// Manager (`work-on-issue`) must not race creating or restarting it.
+        /// The Manager window and the tmux server it lives in: creating,
+        /// restarting and reloading run one at a time.
         case manager
 
         /// `start-review` / `batch-start-review`. They already funnel through
@@ -79,6 +79,16 @@ actor RPCDispatcher {
         /// staying off the `config` lane so a lengthy backfill never blocks
         /// ordinary Settings saves.
         case backfill
+    }
+
+    /// Which pool an operation's permit comes from. Each holds `maxConcurrent`.
+    enum Permit: Hashable, Sendable, CaseIterable {
+        case ordinary
+        /// A session start, whose call lasts as long as its setup: minutes,
+        /// with a clone or behind others in the dispatcher's queue (crow#1988).
+        /// From the ordinary pool, eight of them would stall every other call
+        /// of the tab: #931 again.
+        case sessionStart
     }
 
     // MARK: - Configuration
@@ -113,8 +123,8 @@ actor RPCDispatcher {
     private var lanes: [Lane: LaneTail] = [:]
     private var pending: [UUID: Task<Void, Never>] = [:]
     private var inFlight = 0
-    private var running = 0
-    private var permitWaiters: [CheckedContinuation<Bool, Never>] = []
+    private var running: [Permit: Int] = [:]
+    private var permitWaiters: [Permit: [CheckedContinuation<Bool, Never>]] = [:]
     private var drainWaiters: [CheckedContinuation<Void, Never>] = []
     private var isShutDown = false
 
@@ -130,7 +140,7 @@ actor RPCDispatcher {
     /// long-lived connection has ever addressed.
     var laneCount: Int { lanes.count }
     var inFlightCount: Int { inFlight }
-    var runningCount: Int { running }
+    var runningCount: Int { running.values.reduce(0, +) }
 
     // MARK: - Dispatch
 
@@ -142,14 +152,16 @@ actor RPCDispatcher {
     /// than dropping it, since a dropped request would sit until the client's
     /// deadline — the exact symptom this change exists to remove.
     @discardableResult
-    func dispatch(lane: Lane?, operation: @escaping @Sendable () async -> Void) -> Bool {
+    func dispatch(
+        lane: Lane?, permit: Permit = .ordinary, operation: @escaping @Sendable () async -> Void
+    ) -> Bool {
         guard !isShutDown, inFlight < maxInFlight else { return false }
         inFlight += 1
 
         let id = UUID()
         let predecessor = lane.flatMap { lanes[$0]?.task }
         let task = Task {
-            await self.run(id: id, lane: lane, predecessor: predecessor, operation: operation)
+            await self.run(id: id, lane: lane, permit: permit, predecessor: predecessor, operation: operation)
         }
         pending[id] = task
         if let lane { lanes[lane] = LaneTail(id: id, task: task) }
@@ -182,7 +194,7 @@ actor RPCDispatcher {
 
         for task in pending.values { task.cancel() }
 
-        let permits = permitWaiters
+        let permits = permitWaiters.values.flatMap { $0 }
         permitWaiters.removeAll()
         for c in permits { c.resume(returning: false) }
 
@@ -209,40 +221,41 @@ actor RPCDispatcher {
     private nonisolated func run(
         id: UUID,
         lane: Lane?,
+        permit: Permit,
         predecessor: Task<Void, Never>?,
         operation: @escaping @Sendable () async -> Void
     ) async {
         if let predecessor {
             await predecessor.value
         }
-        if !Task.isCancelled, await acquirePermit() {
+        if !Task.isCancelled, await acquire(permit) {
             await operation()
-            await releasePermit()
+            await release(permit)
         }
         await complete(id: id, lane: lane)
     }
 
     /// `true` when a permit was granted. `false` only on shutdown, in which case
     /// the caller must skip the operation and must not release.
-    private func acquirePermit() async -> Bool {
+    private func acquire(_ permit: Permit) async -> Bool {
         if isShutDown { return false }
-        if running < maxConcurrent {
-            running += 1
+        if running[permit, default: 0] < maxConcurrent {
+            running[permit, default: 0] += 1
             return true
         }
         return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
-            permitWaiters.append(c)
+            permitWaiters[permit, default: []].append(c)
         }
     }
 
     /// Hand the permit straight to the oldest waiter rather than decrementing and
     /// letting it re-check — FIFO, and no window where `running` dips below the
     /// ceiling while work is queued.
-    private func releasePermit() {
-        if permitWaiters.isEmpty {
-            running -= 1
+    private func release(_ permit: Permit) {
+        if permitWaiters[permit, default: []].isEmpty {
+            running[permit, default: 0] -= 1
         } else {
-            let waiter = permitWaiters.removeFirst()
+            let waiter = permitWaiters[permit, default: []].removeFirst()
             waiter.resume(returning: true)
         }
     }

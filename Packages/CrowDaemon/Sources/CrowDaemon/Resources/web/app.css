@@ -1086,8 +1086,6 @@ body.update-banner-visible #back-to-sidebar {
   padding: 1px 8px; border-radius: 9px; font-size: 10px; font-weight: 600; white-space: nowrap;
   color: var(--purple); border: 1px solid color-mix(in srgb, var(--purple) 40%, transparent);
 }
-/* What a job-starting New Manager dialog (Cascade) will do, above its fields. */
-.new-manager-job { color: var(--text-primary); word-break: break-word; }
 
 .board-empty { color: var(--text-muted); text-align: center; padding: 48px 12px; }
 
@@ -1460,7 +1458,7 @@ button.scratch-link:hover { border-color: var(--blue); }
 .ctx-item:hover { background: var(--accent-soft); }
 .ctx-item.ctx-danger { color: var(--red); }
 .ctx-item.ctx-danger:hover { background: color-mix(in srgb, var(--red) 14%, transparent); }
-/* Off-PATH agent in the new-manager menu: shown for discoverability but not
+/* Off-PATH agent in a menu: shown for discoverability but not
    selectable (#879). Dimmed, default cursor, no hover highlight. */
 .ctx-item.disabled { color: var(--text-secondary); opacity: 0.5; cursor: default; }
 .ctx-item.disabled:hover { background: transparent; }
@@ -1910,11 +1908,10 @@ select.text-prompt-input { cursor: pointer; }
 .snooze-pr-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-primary); cursor: pointer; }
 .snooze-note { margin-top: 10px; font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
 
-/* New-Manager dialog (CROW-1382): Agent + Workspace pickers. */
+/* Labelled pickers in a dialog card: Scratch's launch and Edit dialogs. */
 .new-manager-field { display: block; margin-bottom: 10px; }
 .new-manager-label { display: block; font-size: 11px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
 .new-manager-hint { font-size: 11px; color: var(--text-secondary); line-height: 1.4; margin: 2px 0 10px; }
-.new-manager-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-primary); cursor: pointer; }
 /* Scratch's Edit dialog (crow#1947): the fields scroll, Save and Cancel don't. */
 .scratch-edit-card {
   width: min(560px, 100%); max-height: 100%; box-sizing: border-box;
@@ -2827,7 +2824,7 @@ select.text-prompt-input { cursor: pointer; }
 @media (hover: hover) { .chat-meter:hover .chat-meter-detail { display: block; } }
 @media (prefers-reduced-motion: reduce) { .chat-meter-ring .fill { transition: none; } }
 
-/* The locked primary Manager's dispatch log (crow#1805, dispatch-log.js). */
+/* The dispatch log (crow#1805, dispatch-log.js). */
 .dispatch-log { display: flex; flex-direction: column; gap: 8px; }
 .dispatch-entry {
   background: var(--bg-surface);
@@ -2885,11 +2882,32 @@ select.text-prompt-input { cursor: pointer; }
 .ciq-decision-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
 .ciq-note { margin: 4px 0; font-size: 12px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
 
-/* The new-session draft (crow#1834, quick-spawn.js): a workspace, a repo and
-   a prompt in the board pane, and its Starting rows in the sidebar. */
+/* New (crow#1834, crow#1988; quick-spawn.js, new-box.js): one box in the board
+   pane, the line that says what Start will do, the pickers and the agent's
+   options, and the Starting rows in the sidebar. */
 .quick-spawn { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
 .quick-spawn .board-head { margin-bottom: 0; }
-.qs-hint { font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
+.nb-plan { font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; min-height: 1.45em; }
+.nb-plan-problem { color: var(--orange); }
+.nb-pr-actions { display: flex; gap: 8px; }
+.nb-pr-action[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.nb-options { border: 1px solid var(--border-subtle); border-radius: 6px; }
+.nb-options-summary {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; font-size: 13px;
+  color: var(--text-primary); list-style: none; border-radius: 6px;
+}
+.nb-options-summary::-webkit-details-marker { display: none; }
+.nb-options-summary::after { content: '▾'; margin-left: auto; color: var(--text-muted); }
+.nb-options[open] > .nb-options-summary::after { content: '▴'; }
+.nb-options-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nb-options-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.nb-options-grid { display: flex; flex-wrap: wrap; gap: 10px; padding: 2px 10px 10px; }
+.nb-options-grid .qs-field { flex: 1 1 150px; }
+.nb-options-grid select:disabled { opacity: 0.55; cursor: default; }
+.nb-options-note { padding: 0 10px 10px; font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
+.nb-error-manager { color: var(--accent); }
+.qs-pickers[hidden], .nb-pr-actions[hidden], .nb-pr-action[hidden], .nb-options-note[hidden],
+.qs-host-note[hidden], .qs-send-next[hidden] { display: none; }
 .qs-pickers { display: flex; flex-wrap: wrap; gap: 10px; }
 .qs-field { flex: 1 1 200px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .qs-label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
@@ -2911,6 +2929,11 @@ select.text-prompt-input { cursor: pointer; }
 .qs-note[hidden], .qs-error[hidden] { display: none; }
 /* The Host select's note (crow#1941, machine-picker.js), under the pickers. */
 .quick-spawn .qs-host-note { margin: -4px 0 0; font-size: 12px; line-height: 1.45; }
+@media (max-width: 720px), (pointer: coarse) {
+  .quick-spawn .text-prompt-input { font-size: 16px; } /* iOS zooms the page on focus below 16px */
+  .quick-spawn .text-prompt-btn, .nb-options-summary { min-height: 44px; }
+  .quick-spawn .qs-actions { flex-wrap: wrap; }
+}
 .quick-spawn-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .quick-spawn-row:not(.qs-failed):not(.qs-lost) { cursor: default; }
 .qs-row-status { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }

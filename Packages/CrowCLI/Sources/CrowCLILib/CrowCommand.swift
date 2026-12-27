@@ -48,6 +48,8 @@ public struct CrowCommand: ParsableCommand {
             BatchExploreIssues.self,
             StartReview.self,
             StartWork.self,
+            StartPreviewCommand.self,
+            StartOptionsCommand.self,
             SpawnChild.self,
             PROfferCommand.self,
             DispatchLogCommand.self,

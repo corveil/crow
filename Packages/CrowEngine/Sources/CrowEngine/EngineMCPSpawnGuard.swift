@@ -19,8 +19,8 @@ import Foundation
 ///   start (3b);
 /// - `work-on-issue` and `start-review`: the URL re-parsed and rebuilt, and a
 ///   configured workspace tracking its repository (3g);
-/// - `work-on-issue`: the primary Manager's opt-out (3d), and its agent, not a
-///   shell, in the pane it types into (3e);
+/// - `work-on-issue`: the primary Manager's opt-out (3d), which still stops it
+///   though nothing is typed there any more (crow#1988);
 /// - `todo-explore` and `todo-ticket` (#1496, decision 4(b)): the same budget
 ///   and audit, the item's text marked in the brief, and on the live-Manager
 ///   path the guards of a write into an existing session.
@@ -100,123 +100,15 @@ extension EngineMCPGuard {
 
     // MARK: - start_work
 
-    /// `work-on-issue` in its MCP mode (`start_work`).
+    /// `work-on-issue` in its MCP mode (`start_work`): the spawn budget
+    /// (counted first), the issue URL's rules, the operator's opt-out and one
+    /// audit line. The canonical URL goes to `dispatch`, crowd's `start-work`
+    /// (crow#1804); nothing is typed into any Manager, so none need be running.
     ///
-    /// Types the fixed `/crow-workspace [--explore] <canonical url>` line
-    /// (``workspaceLaunchCommand(urls:explore:)``, the board's own) into the
-    /// primary Manager, as `work-on-issue` always has, but only when the
-    /// operator hasn't blocked the primary from MCP writes and its agent owns
-    /// the pane: on a shell, the line would run as a command.
-    ///
-    /// `deliverText` must throw when tmux doesn't take the text, so a failed
-    /// paste is refused and audited as such rather than reported as `typed`.
-    /// Production passes `TerminalRouter.deliver`, never the fire-and-forget
-    /// `TerminalRouter.send`; tests, which have no tmux, stub it.
-    public static func startWork(
-        origin: MCPWriteOrigin,
-        params: [String: JSONValue],
-        config: AppConfig,
-        appState: AppState,
-        limiter: MCPRateLimiter,
-        paneCommands: [UUID: String]?,
-        deliverText: (SessionTerminal, String) throws -> Void = { try TerminalRouter.deliver($0, text: $1) }
-    ) throws -> [String: JSONValue] {
-        let explore = params["explore"]?.boolValue == true
-        var canonical: String?
-        do {
-            let (url, _) = try startWorkPreflight(
-                origin: origin, params: params, config: config, appState: appState, limiter: limiter)
-            canonical = url
-            guard let primary = appState.sessions.first(where: { $0.id == AppState.managerSessionID }) else {
-                throw Refusal(message: "The primary Manager isn't running. Start Crow's Manager first.")
-            }
-            let (terminal, _) = try agentPane(
-                session: primary, appState: appState, paneCommands: paneCommands, allowWaiting: false)
-            do {
-                try deliverText(terminal, workspaceLaunchCommand(urls: [url], explore: explore))
-            } catch {
-                throw Refusal(message: "The command did not reach the primary Manager: \(error)")
-            }
-            audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: "typed",
-                  extra: [("url", url), ("explore", explore ? "true" : "false")])
-            return ["ok": .bool(true), "url": .string(url), "explore": .bool(explore)]
-        } catch {
-            audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: refusedOutcome(error),
-                  extra: canonical.map { [("url", $0)] } ?? [])
-            throw error
-        }
-    }
-
-    /// The guards both `start_work` routes share: the spawn budget (counted
-    /// first), the issue URL, and the primary's opt-out. Returns the
-    /// canonical URL and the primary Manager.
-    private static func startWorkPreflight(
-        origin: MCPWriteOrigin, params: [String: JSONValue], config: AppConfig, appState: AppState,
-        limiter: MCPRateLimiter
-    ) throws -> (url: String, primary: Session) {
-        try admitSpawn(origin, limiter: limiter)
-        let url = try spawnURL(params, expecting: .issue, config: config).canonical
-        guard let primary = appState.sessions.first(where: { $0.id == AppState.managerSessionID }) else {
-            throw Refusal(message: "The primary Manager isn't running. Start Crow's Manager first.")
-        }
-        if primary.mcpWritesBlocked {
-            throw Refusal(message:
-                "The operator has blocked MCP writes to the primary Manager, so start_work can't type into it. "
-                + "They can unblock it in Crow.")
-        }
-        return (url, primary)
-    }
-
-    /// `start_work` for a primary Manager on the SDK runtime (crow#1634).
-    /// The same budget, URL rules, opt-out and audit as ``startWork``; in
-    /// place of the agent-pane check, the SDK one `send_prompt` uses (its
-    /// runner attached, no approval or question open, no usage limit), and
-    /// the line goes as one queued turn with a command id.
-    public static func startWorkOnRuntime(
-        origin: MCPWriteOrigin,
-        params: [String: JSONValue],
-        config: AppConfig,
-        appState: AppState,
-        limiter: MCPRateLimiter,
-        router: AgentInputRouter
-    ) async throws -> [String: JSONValue] {
-        let explore = params["explore"]?.boolValue == true
-        var canonical: String?
-        do {
-            let (url, primary) = try startWorkPreflight(
-                origin: origin, params: params, config: config, appState: appState, limiter: limiter)
-            canonical = url
-            try runtimeRefusal(session: primary, router: router, tool: "start_work")
-            let receipt: AgentInputReceipt
-            do {
-                receipt = try await router.deliver(
-                    sessionID: primary.id, text: workspaceLaunchCommand(urls: [url], explore: explore),
-                    mode: .queue, origin: .mcp)
-            } catch {
-                throw Refusal(message: "The command did not reach the primary Manager: \(error.localizedDescription)")
-            }
-            audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: "sent",
-                  extra: [("url", url), ("explore", explore ? "true" : "false")])
-            var result: [String: JSONValue] = ["ok": .bool(true), "url": .string(url), "explore": .bool(explore)]
-            result.merge(receipt.json) { $1 }
-            return result
-        } catch {
-            audit(origin, sessionID: AppState.managerSessionID, text: nil, outcome: refusedOutcome(error),
-                  extra: canonical.map { [("url", $0)] } ?? [])
-            throw error
-        }
-    }
-
-    /// `start_work` while deterministic dispatch is on (crow#1804): the same
-    /// budget (counted first), URL rules, primary opt-out and one audit line
-    /// as ``startWork``, but the canonical URL goes to `dispatch`, crowd's
-    /// `start-work`, and nothing is typed into the primary. The primary need
-    /// not be running, and its pane isn't checked: nothing reaches it.
-    ///
-    /// The audit outcome is `dispatched` (or `already_dispatching`), not
-    /// `typed`: the setup runs after the answer, and its own result goes to
+    /// The audit outcome is `dispatched` or `already_dispatching`: the setup
+    /// runs after the answer, and its own result goes to
     /// `crowd-automation.log`.
-    public static func startWorkDispatched(
+    public static func startWork(
         origin: MCPWriteOrigin,
         params: [String: JSONValue],
         config: AppConfig,
@@ -231,7 +123,7 @@ extension EngineMCPGuard {
             let url = try spawnURL(params, expecting: .issue, config: config).canonical
             canonical = url
             // The operator's "no MCP writes" choice on the primary still stops
-            // start_work, as it did when the line was typed there.
+            // start_work.
             if appState.sessions.first(where: { $0.id == AppState.managerSessionID })?.mcpWritesBlocked == true {
                 throw Refusal(message:
                     "The operator has blocked MCP writes to the primary Manager, which also stops start_work. "

@@ -7,10 +7,10 @@ const { loadClientSource } = require('./load-client');
 // crow#1834: starting a coding session from the sidebar with no ticket and no
 // Manager turn (quick-spawn.js). Runs the real client scripts under jsdom
 // against a stubbed rpc:
-//   - a plain "+" opens the new-session draft in the main pane
-//     (#/new-session) with the default workspace and that workspace's repos;
-//     ⌥-click, right-click and the draft's "Start a Manager instead" open the
-//     New Manager dialog;
+//   - a plain "+" opens New in the main pane (#/new-session) with the
+//     default workspace and that workspace's repos; ⌥-click and right-click
+//     open it with "No repo", and a plain "+" goes back to a repo (what New
+//     does with a link, a Manager and its options is new-box.test.js's);
 //   - Enter calls spawn-child once, with no parent and the workspace, repo
 //     and prompt as its task, and nothing else; the session shows under
 //     Starting at once and gives way to its own row; once crowd answers, the
@@ -185,17 +185,13 @@ function key(target, opts) {
   target.dispatchEvent(e);
   return e;
 }
-async function closeDialog() {
-  doc.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-  await drain();
-}
 
 (async () => {
-  console.log('crow#1834 a plain "+" opens the new-session draft');
+  console.log('crow#1834 a plain "+" opens New');
   {
     T.render(currentSessions);
     calls.length = 0;
-    check('"+" is labeled New session', plus().getAttribute('aria-label') === 'New session');
+    check('"+" is labeled New', plus().getAttribute('aria-label') === 'New');
     plus().click();
     await drain();
     check('the draft opens in the main pane', T.board === 'new-session' && !!board.querySelector('.quick-spawn'));
@@ -204,21 +200,20 @@ async function closeDialog() {
     check('the workspace is defaults.managerWorkspace', wsSel().value === 'Corveil');
     check('the repos are that workspace\'s clones, from workspace-repos',
       called('workspace-repos').some((c) => c.params.workspace === 'Corveil')
-      && Array.from(repoSel().options).map((o) => o.value).join() === ',api,widgets');
+      && Array.from(repoSel().options).map((o) => o.value).join() === ',api,widgets,/manager');
     check('with two repos and none used yet, the picker asks', repoSel().value === '');
 
     plus().dispatchEvent(new window.MouseEvent('click', { altKey: true, bubbles: true, cancelable: true }));
     await drain();
-    check('⌥-click opens the New Manager dialog', !!doc.querySelector('.new-manager-card'));
-    await closeDialog();
+    check('⌥-click opens it for a Manager', T.board === 'new-session' && repoSel().value === '/manager');
+    plus().click();
+    await drain();
+    check('a plain "+" goes back to a repo', repoSel().value === '');
     plus().dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     await drain();
-    check('right-click opens the New Manager dialog', !!doc.querySelector('.new-manager-card'));
-    await closeDialog();
-    board.querySelector('.qs-manager').click();
+    check('right-click opens it for a Manager too', repoSel().value === '/manager');
+    plus().click();
     await drain();
-    check('the draft\'s "Start a Manager instead" opens it too', !!doc.querySelector('.new-manager-card'));
-    await closeDialog();
     check('none of them created anything', called('create-manager').length === 0 && called('spawn-child').length === 0);
     check('the draft is still open', T.board === 'new-session' && !!ta());
   }
@@ -242,7 +237,7 @@ async function closeDialog() {
     await drain();
     check('a workspace with no clones says so', /No repos are cloned in Lab/.test(board.querySelector('.qs-note').textContent)
       && !board.querySelector('.qs-note').hidden);
-    check('and Start can\'t be pressed for want of a repo', repoSel().disabled);
+    check('and the picker offers a Manager alone', Array.from(repoSel().options).map((o) => o.value).join() === ',/manager');
     choose(wsSel(), 'Corveil');
     await drain();
     choose(repoSel(), 'widgets');
@@ -706,7 +701,10 @@ async function closeDialog() {
     note().querySelector('button').click();
     window.openSettings = realOpen;
     check('its button opens Settings → Experimental', opened.join() === 'experimental');
-    check('and the draft still offers a Manager instead', !!board.querySelector('.qs-manager'));
+    choose(repoSel(), '/manager');
+    check('a Manager needs none of it: the note goes', note().hidden);
+    choose(repoSel(), 'widgets');
+    check('and it is back for a session', !note().hidden);
     sdkRuntime = { enabled: true, byKind: { work: 'sdk' } };
     await T.loadUIConfig();
     await drain();
@@ -797,7 +795,7 @@ async function closeDialog() {
     await drain();
     check('the listing error shows', /Could not list the repos in Corveil/.test(note().textContent) && !note().hidden);
     check('the draft keeps api, and the picker shows it',
-      T.draft.repo === 'api' && repoSel().value === 'api' && repoSel().disabled && ta().value === 'Fix the api thing');
+      T.draft.repo === 'api' && repoSel().value === 'api' && !Array.from(repoSel().options).some((o) => o.value === 'widgets') && ta().value === 'Fix the api thing');
     server['workspace-repos'] = realRepos;
     plus().click();
     await drain();
@@ -1112,7 +1110,7 @@ async function closeDialog() {
     plus().click();
     await drain();
     check('a failed repo listing says so and offers Try again',
-      /Could not list the repos in Corveil/.test(note().textContent) && !!retryBtn() && repoSel().disabled);
+      /Could not list the repos in Corveil/.test(note().textContent) && !!retryBtn());
     server['workspace-repos'] = realRepos;
     await reconnect();
     check('when /rpc is back, the repos load', recovered());
@@ -1142,7 +1140,7 @@ async function closeDialog() {
     await drain();
     check('no clones: the note says so, and that one cloned shows up, with Look again',
       /No repos are cloned in Corveil/.test(note().textContent)
-      && /shows up here once it is cloned/.test(note().textContent) && !!lookBtn() && repoSel().disabled);
+      && /shows up here once it is cloned/.test(note().textContent) && !!lookBtn() && repoSel().value === '');
     server['workspace-repos'] = realRepos;
     await reconnect();
     check('once one is cloned, a reconnect offers it', recovered());
