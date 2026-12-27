@@ -324,8 +324,8 @@ function setWorkingCollapsed(collapsed) {
 }
 
 // The other status sections (Jobs, Active, Reviews, In Review, Paused,
-// Completed) fold too, whatever the flags. Each starts open, and this browser
-// remembers the folded ones, by title.
+// Completed) fold too. Each starts open, and this browser remembers the folded
+// ones, by title.
 const SECTIONS_COLLAPSED_KEY = 'crow.sidebar.sectionsCollapsed';
 const sectionsCollapsed = (() => {
   try {

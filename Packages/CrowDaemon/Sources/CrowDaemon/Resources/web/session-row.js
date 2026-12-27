@@ -142,7 +142,7 @@ function sdkStatusPill(s, now) {
   // Unread or an idle row. Its unseen completion shows once the last child
   // finishes. An In review or Paused parent draws this one too
   // (waitingOnChildrenPillOf).
-  const waiting = liveChildCount(s);
+  const waiting = childrenWaitedOn(s).length;
   if (waiting > 0) return waitingOnChildrenPill(s, waiting);
   // The latest run completed after the session was last opened. Opening it
   // (`mark-session-visited`) clears the flag on the server.
@@ -199,14 +199,15 @@ function sessionChildren(s) {
   return s && Array.isArray(s.children) ? s.children.filter((c) => c && typeof c.id === 'string') : [];
 }
 
-// Not completed and not archived: crowd's `ChildSpawn.isLive`, which the
-// spawn cap and the completion hold count by.
+// Not completed and not archived: crowd's `ChildSpawn.isLive`.
 function childIsLive(c) {
   return c.status !== 'completed' && c.status !== 'archived';
 }
 
-function liveChildCount(s) {
-  return sessionChildren(s).filter(childIsLive).length;
+// The children `s` waits on: crowd's `SessionChildren.holdsParent`, which its
+// completion hold counts by. Not a Manager, which nothing completes but you.
+function childrenWaitedOn(s) {
+  return sessionChildren(s).filter((c) => childIsLive(c) && c.kind !== 'manager');
 }
 
 // The Waiting on N pill an SDK parent draws now, or null. crowd holds an In
@@ -372,11 +373,11 @@ function showChildrenMenu(anchor) {
   placeContextMenu(menu, r.left, r.bottom + 2);
 }
 
-// The Waiting on N pill: the live children, each with its state, in the
+// The Waiting on N pill: the children it waits on, each with its state, in the
 // tooltip. A live child whose last run finished unseen reads "Run finished",
 // not Completed: the session itself is still open.
 function waitingOnChildrenPill(s, n) {
-  const live = sessionChildren(s).filter(childIsLive);
+  const live = childrenWaitedOn(s);
   const lines = live.map((c) => c.name + ': '
     + (c.pill === 'completed' ? 'Run finished' : (childStateLabel(c) || c.status)));
   return {

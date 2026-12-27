@@ -231,6 +231,32 @@ struct SessionChildrenTests {
         for index in 1..<rows.count { #expect(rows[index]["children"] == nil) }
     }
 
+    /// A Manager a child handed work to is listed as its child, and isn't
+    /// waited on (review of crow#1986).
+    @Test @MainActor func aManagerChildIsListedButNotWaitedOn() {
+        let appState = AppState()
+        let parent = Session(name: "parent", createdAt: t0)
+        let child = Session(name: "child", createdAt: t0.addingTimeInterval(1), parentSessionID: parent.id)
+        let manager = Session(name: "handoff", kind: .manager, createdAt: t0.addingTimeInterval(2),
+                              parentSessionID: child.id)
+        appState.sessions = [parent, child, manager]
+        var rows: [[String: JSONValue]] = appState.sessions.map { session in
+            ["id": .string(session.id.uuidString), "status": .string("active"),
+             "kind": .string(session.kind.rawValue), "agent_runtime": .string("sdk"),
+             "activity": .string("idle"), "agent_state": .string("idle"),
+             "unseen_completion": .bool(session.id == child.id)]
+        }
+        SessionChildren.attach(to: &rows, appState: appState)
+        let inParent = rows[0]["children"]?.arrayValue?.first?.objectValue
+        #expect(inParent?["kind"] == .string("work"))
+        #expect(inParent?["pill"] == .string("completed"), "its own finish, not Waiting on 1")
+        let inChild = rows[1]["children"]?.arrayValue?.first?.objectValue
+        #expect(inChild?["name"] == .string("handoff"))
+        #expect(inChild?["kind"] == .string("manager"))
+        // Completing the child by hand still says the Manager runs on.
+        #expect(SessionChildren.liveCount(of: child.id, in: appState.sessions) == 1)
+    }
+
     /// A child that is itself waiting on a child of its own says so in its
     /// parent's `children`, as its own row does (review of crow#1830).
     @Test @MainActor func aChildWaitingOnItsOwnChildReadsWaitingOnN() {

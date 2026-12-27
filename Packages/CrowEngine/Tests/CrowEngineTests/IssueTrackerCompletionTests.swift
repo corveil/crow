@@ -578,8 +578,7 @@ struct IssueTrackerCompletionTests {
 
     @Test
     func parentWithNoChildrenIsUnchanged() {
-        // No entry (the flag off, or a session with no children) and an empty
-        // list both complete it as before.
+        // No entry (a session with no children) and an empty list both complete it as before.
         for children in [nil, [Session]()] {
             let (parent, result) = decideParent(children: children)
             #expect(result.completions == [
@@ -599,6 +598,22 @@ struct IssueTrackerCompletionTests {
         let (_, result) = decideParent(children: children)
         #expect(result.completions.isEmpty)
         #expect(result.held.map(\.liveChildren) == [2])
+    }
+
+    /// A Manager never completes by itself, so a session that handed work to
+    /// one isn't held for it (review of crow#1986).
+    @Test
+    func aManagerChildDoesNotHoldItsParent() {
+        let manager = Session(name: "handoff", status: .active, kind: .manager)
+        let (parent, result) = decideParent(children: [manager])
+        #expect(result.completions == [
+            IssueTracker.CompletionDecision(sessionID: parent.id, reason: "PR merged")
+        ])
+        #expect(result.held.isEmpty)
+        // A work child next to it still does, and is the only one counted.
+        let both = decideParent(children: [manager, Session(name: "child", status: .active, kind: .work)])
+        #expect(both.result.completions.isEmpty)
+        #expect(both.result.held.map(\.liveChildren) == [1])
     }
 
     @Test
@@ -684,6 +699,30 @@ struct IssueTrackerCompletionTests {
         state.sessions[1].status = .completed
         poll()
         #expect(completed.ids == [parent.id])
+    }
+
+    @Test @MainActor
+    func adapterCompletesAParentWhoseOnlyLiveChildIsAManager() throws {
+        let state = AppState()
+        let parent = makeSession(name: "parent", ticketURL: nil)
+        let manager = Session(name: "handoff", status: .active, kind: .manager, parentSessionID: parent.id)
+        let prURL = "https://github.com/foo/bar/pull/3"
+        state.sessions = [parent, manager]
+        state.links[parent.id] = [prLink(sessionID: parent.id, url: prURL)]
+        final class Completed { var ids: [UUID] = [] }
+        let completed = Completed()
+        state.onCompleteSession = { completed.ids.append($0) }
+        let tracker = IssueTracker(
+            appState: state,
+            providerManager: ProviderManager(),
+            store: JSONStore(directory: URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("crow-manager-child-\(UUID().uuidString)")))
+        tracker.completion.autoCompleteFinishedSessions(
+            openIssues: [],
+            closedIssueURLs: [],
+            viewerPRs: [makeViewerPR(url: prURL, state: "MERGED")],
+            prDataComplete: true)
+        #expect(completed.ids == [parent.id], "the Manager stays open; the parent doesn't wait for it")
     }
 
     // MARK: Released after the closed-issue window (review of crow#1830)

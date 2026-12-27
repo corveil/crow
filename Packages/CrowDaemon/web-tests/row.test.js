@@ -958,6 +958,12 @@ console.log('\nPR rounds badge (crow#1911):');
     && /1 child session is still going/.test(pillOf({ children: [NO_PR] }).title));
   check('a paused or in-review child is live', pillOf({ children: [{ ...NO_PR, status: 'paused' },
     { ...FAILING, status: 'inReview' }] }).label === 'Waiting on 2');
+  const MANAGER = { id: 'c-manager', name: 'handoff', kind: 'manager', status: 'active', pill: null, pr: null };
+  check('a Manager child isn\'t waited on: it never completes by itself (crow#1986)', pillOf({ children: [MANAGER] }) === null
+    && pillOf({ activity: 'done', unseen_completion: true, children: [MANAGER] }).label === 'Unread');
+  const mixed = pillOf({ children: [MANAGER, NO_PR] });
+  check('…and isn\'t counted or listed beside one that is', mixed.label === 'Waiting on 1' && !mixed.title.includes('handoff'));
+  check('…but still has its chip', chipsOf(T.sessionRow({ ...SDK_PARENT, children: [MANAGER] })).length === 1);
   check('its own Working wins', pillOf({ activity: 'working', agent_state: 'working' }).kind === 'working');
   check('its own approval and question win', pillOf({ activity: 'waiting',
     pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }).kind === 'approval'

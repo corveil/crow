@@ -172,12 +172,12 @@ public final class SessionCompletionController {
         }
 
         // The children hold (crow#1830): a decision for a session with a live
-        // child waits for that child.
+        // child waits for that child, unless it is a Manager.
         var completions: [CompletionDecision] = []
         var held: [HeldCompletion] = []
         for decision in decisions {
             let live = (childrenByParentID[decision.sessionID] ?? [])
-                .filter { $0.id != decision.sessionID && ChildSpawn.isLive($0) }.count
+                .filter { $0.id != decision.sessionID && SessionChildren.holdsParent($0) }.count
             if live > 0 {
                 held.append(HeldCompletion(sessionID: decision.sessionID, reason: decision.reason, liveChildren: live))
             } else {

@@ -12,12 +12,13 @@ import Foundation
 /// - the parent's `list-sessions` row carries `children` (``attach(to:appState:)``),
 ///   which the web sidebar row and session header draw as chips, and from which
 ///   an SDK parent whose own run ended draws **Waiting on N**;
-/// - auto-complete on a parent's own PR or ticket waits while any child is live (not a review's verdict or a job's run)
+/// - auto-complete on a parent's own PR or ticket waits while any child holds it (``holdsParent(_:)``), except on a review's verdict or a job's run
 ///   (``SessionCompletionController/decideSessionCompletions(candidateSessions:linksBySessionID:openIssueURLs:closedIssueURLs:prsByURL:prDataComplete:childrenByParentID:)``);
 /// - `crow set-status <id> completed` says how many children are still live.
 ///
-/// "Live" is ``ChildSpawn/isLive(_:)``. The spawn cap is narrower: it counts
-/// only the live children `spawn-child` started.
+/// "Live" is ``ChildSpawn/isLive(_:)``. The hold and Waiting on N leave out
+/// Managers (``holdsParent(_:)``), and the spawn cap counts only the live
+/// children `spawn-child` started.
 public enum SessionChildren {
     /// Every parent's children, oldest first, keyed by the parent's id. The
     /// primary Manager is no one's parent here, nor in the sidebar's
@@ -36,7 +37,16 @@ public enum SessionChildren {
         return out
     }
 
-    /// How many of `parent`'s children are live.
+    /// Whether `child` keeps its parent from completing, and counts in its
+    /// Waiting on N: any live child but a Manager. Nothing completes a Manager
+    /// except the operator, so a session that handed work to one with
+    /// `create-manager` or `todo explore` would stay open for good (crow#1986).
+    public static func holdsParent(_ child: Session) -> Bool {
+        ChildSpawn.isLive(child) && !child.isManager
+    }
+
+    /// How many of `parent`'s children are live, Managers included: what
+    /// `crow set-status <id> completed` says it leaves running.
     public static func liveCount(of parent: UUID, in sessions: [Session]) -> Int {
         guard parent != AppState.managerSessionID else { return 0 }
         return sessions.filter { $0.parentSessionID == parent && $0.id != parent && ChildSpawn.isLive($0) }.count
@@ -54,7 +64,8 @@ public enum SessionChildren {
     /// chooses.
     ///
     /// `waiting_children` is **Waiting on N**: an SDK session whose own run
-    /// ended while `liveChildren` of its own children are live. An active
+    /// ended while `liveChildren` of its own children hold it
+    /// (``holdsParent(_:)``). An active
     /// session draws any of these; an In review or Paused SDK session draws
     /// Waiting on N alone, since its completion is held the same way.
     public static func pillKind(row: [String: JSONValue], liveChildren: Int = 0) -> String? {
@@ -142,16 +153,17 @@ public enum SessionChildren {
         return .object(pr)
     }
 
-    /// One `children` entry: `id`, `name`, `status`, `pill`
+    /// One `children` entry: `id`, `name`, `kind`, `status`, `pill`
     /// (``pillKind(row:liveChildren:)``, or null) and `pr`
-    /// (``prJSON(link:status:)``). `liveChildren` counts the child's own live
-    /// children.
+    /// (``prJSON(link:status:)``). `liveChildren` counts the child's own
+    /// children that hold it.
     public static func entry(
         child: Session, row: [String: JSONValue]?, liveChildren: Int = 0, pr: JSONValue
     ) -> JSONValue {
         .object([
             "id": .string(child.id.uuidString),
             "name": .string(child.name),
+            "kind": .string(child.kind.rawValue),
             "status": .string(child.status.rawValue),
             "pill": (row.flatMap { pillKind(row: $0, liveChildren: liveChildren) }).map { .string($0) } ?? .null,
             "pr": pr,
@@ -166,7 +178,7 @@ public enum SessionChildren {
     public static func attach(to rows: inout [[String: JSONValue]], appState: AppState) {
         let children = byParent(appState.sessions)
         guard !children.isEmpty else { return }
-        let liveByParent = children.mapValues { $0.filter(ChildSpawn.isLive).count }
+        let liveByParent = children.mapValues { $0.filter(holdsParent).count }
         var rowIndex: [String: Int] = [:]
         for (index, row) in rows.enumerated() {
             if let id = row["id"]?.stringValue { rowIndex[id] = index }
