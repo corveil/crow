@@ -88,6 +88,8 @@ It runs the real auto-merge, auto-rebase and re-request watchers and the CI queu
 
 `bash evals/run-simulator.sh` runs the same tests and keeps the result for the Scorecard's [Evals card](merge-numbers.md#evals).
 
+`--filter MergeTrain` runs the [merge train](merge-train.md)'s tests, and among them the same afternoons with the train in charge: at most 1.5 suites per merged PR, none on a held PR, and no merge the gate would refuse.
+
 The limits in `MergePipelineSimulatorTests.swift` are what the code does today. When a change to the watchers, the queue or the merge gate lowers a number, lower its limit in the same PR. Raise one only when the extra CI is the point of the change, and say so in the PR. Keep every PR number, name and time in a scenario invented.
 
 ### The parity gates

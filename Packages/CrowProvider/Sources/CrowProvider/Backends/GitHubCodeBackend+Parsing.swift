@@ -551,8 +551,9 @@ extension GitHubCodeBackend {
     }
 
     /// `effectiveChecksState` straight from a `statusCheckRollup` object, for
-    /// a reader that needs only the state. `""` when there's no rollup.
-    static func effectiveChecksState(rollup: [String: Any]?) -> String {
+    /// a reader that needs only the state. `""` when there's no rollup. Shared
+    /// with crowd's CI queue and merge train.
+    public static func effectiveChecksState(rollup: [String: Any]?) -> String {
         let all = LenientJSON.nodes(rollup, "contexts")
         return effectiveChecksState(
             rollupState: (rollup?["state"] as? String) ?? "",

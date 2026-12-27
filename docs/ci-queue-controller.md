@@ -45,7 +45,7 @@ It polls every 60 seconds, and every 15 while a PR is being advanced.
 
 ## Decisions that need you
 
-Each arrives once as a **CI Queue Needs You** (`ciQueueDecision`) notification. Its buttons are in the notification center (the bell) and in Settings → Experimental → CI queue, and each is a `crow` verb too:
+Each arrives once as a **CI Queue Needs You** (`ciQueueDecision`) notification. Its buttons are in the notification center (the bell) and on the [Merge train page](merge-train.md#where-it-shows), and each is a `crow` verb too:
 
 | Question | Buttons | Verbs |
 |---|---|---|
@@ -70,7 +70,7 @@ GitHub's reads can lag a write by seconds: twice in one night the skill saw a PR
 
 ## Your controls
 
-Per repo, in Settings → Experimental → CI queue or with `crow ci-queue`:
+Per repo, on the Merge train page (the sidebar shows its pill while the queue is on; Settings → Experimental → CI queue links to it) or with `crow ci-queue`:
 
 - **Hold** (`hold`): never labeled; stripped if it carries `ci:full`. **Release** (`release`) undoes hold and let-run. This hold is the queue's own and temporary: the PR stays set to Ship. To stop Crow from merging it, set it to **Hold** in its session (or `crow ci-queue leave`, which does the same).
 - **Move first** (`order`): put a PR at the front.
@@ -95,12 +95,12 @@ With the `ci.fullChip` [trial flag](trial-flags.md) on (`crow flag on ci.fullChi
 | `ci:full · passed` | Labeled, and the latest `CI Gate` run passed. |
 | `ci:full · failed` | Labeled, and the suite failed. The tooltip names the failed checks. |
 
-- The label states come from the PR status `crowd` already polls, so they show with the CI queue off, and on a PR the queue doesn't have. The queue states need the queue on. A labeled PR never shows a queue state.
+- The label states come from the PR status `crowd` already polls, so they show with the CI queue off, and on a PR the queue doesn't have. The queue states need the queue on. A labeled PR never shows a queue state. With the queue off and the [merge train](merge-train.md#where-it-shows) on, the chip gives the PR's place on the train instead, beside the label when it has one.
 - The chip takes the place of the checks part when both would say the same thing: "No checks" that is only the missing label, or the labeled suite's own result. A red check outside the suite keeps its own part beside the chip.
 - It follows a label change on the next PR status refresh, and a queue change on the browser's next poll (every 4 seconds). It makes no GitHub calls of its own.
 - "Follows the convention" means the PR has a `CI Gate` check or `ci:full`, the queue has it, or another session's PR in the same repo does.
 
-`crowd` sends the facts as `ci_full` on each `list-sessions-live` row, only while the flag is on. The queue's part is a `CIQueuePlace` (`waiting`, `next` or `updating`, with reasons), which another source, such as the merge train (crow#1978), can fill in instead.
+`crowd` sends the facts as `ci_full` on each `list-sessions-live` row, only while the flag is on. The queue's part is a `CIQueuePlace` (`waiting`, `next` or `updating`, with reasons). The merge train fills in the same shape, with a `train` part: `place`, `of`, `state`, `stop` and `shadow`.
 
 ## Fail closed
 

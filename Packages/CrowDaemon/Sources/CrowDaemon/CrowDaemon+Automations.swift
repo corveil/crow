@@ -264,6 +264,25 @@ extension CrowDaemon {
         return controller
     }
 
+    /// Build and start the merge train (crow#1978) in shadow: `MergeTrain`'s
+    /// public initializer takes no way to write to GitHub. It does nothing
+    /// until the `merge.trainShadow` trial is on, read fresh every tick.
+    @MainActor
+    static func startMergeTrain(
+        appState: AppState, tracker: IssueTracker, storeURL: URL, devRoot: String
+    ) -> MergeTrain {
+        func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
+        let train = MergeTrain(
+            appState: appState, directory: storeURL.deletingLastPathComponent(),
+            enabledProvider: { ExperimentFlags.isOn(.mergeTrainShadow, in: config() ?? AppConfig()) })
+        train.mergeSettingProvider = { [weak tracker] in tracker?.autonomy(for: $0)?.mode }
+        train.mergeGateRulesProvider = { sessionID, repo in
+            .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
+        }
+        train.start()
+        return train
+    }
+
     /// Start counting what each merge costs (crow#1982). A changed alert is
     /// broadcast, so an open Inbox shows it without a reload.
     @MainActor

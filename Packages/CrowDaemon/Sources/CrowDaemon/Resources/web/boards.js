@@ -38,6 +38,8 @@ async function refreshBoard(key) {
   if (key === 'inbox') { refreshInbox(); return; }
   // The new-session draft loads its workspaces and repos (quick-spawn.js).
   if (key === 'new-session') { refreshQuickSpawnDraft(); return; }
+  // The Merge train page reads three things at once (merge-train.js).
+  if (key === 'merge-train') { refreshMergeTrain(); return; }
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
@@ -79,6 +81,7 @@ function renderBoard() {
   else if (selectedBoard === 'scorecard') renderScorecard(root);
   else if (selectedBoard === 'scratch') renderScratchBoard(root);
   else if (selectedBoard === 'dispatch-log') renderDispatchLogBoard(root);
+  else if (selectedBoard === 'merge-train') renderMergeTrainBoard(root);
 }
 
 // -- shared card helpers --

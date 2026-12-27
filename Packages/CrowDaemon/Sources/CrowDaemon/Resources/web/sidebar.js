@@ -20,7 +20,7 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'new-session' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'merge-train' | 'new-session' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
 
 // Last-known sidebar layout (sessions + ticket/review badge counts) so first
@@ -602,6 +602,8 @@ async function refreshSessions() {
     // The New Manager dialog's Host field, while `machines.picker` is on
     // (machine-picker.js, crow#1832).
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);
+    // The Merge train pill, while `merge.trainShadow` is on (merge-train.js).
+    if (typeof mergeTrainOnFlags === 'function') mergeTrainOnFlags(res.flags);
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
       const route = pendingRoute;
@@ -734,6 +736,7 @@ function sidebarSignature() {
     // flipped by `loadUIConfig` must repaint the top stack.
     typeof inboxCount === 'function' ? inboxCount() : 0,
     typeof inboxOffered === 'function' ? inboxOffered() : false,
+    typeof mergeTrainOffered === 'function' ? mergeTrainOffered() : false,
     // The bell's unread badge (CROW-909) — not store-backed, so name it here so
     // an appended notification actually repaints the badge.
     notifUnreadCount(),

@@ -305,6 +305,13 @@ public final class CIQueueController {
 
     /// The PR links of live work sessions, by repo; and the links skipped.
     func trackedPRs() -> ([String: [CIQueueTracked]], [(url: String, reason: String)]) {
+        Self.trackedPRs(in: appState, mergeSetting: mergeSettingProvider)
+    }
+
+    /// Shared with the merge train, which keeps only the Ship ones.
+    static func trackedPRs(
+        in appState: AppState, mergeSetting: @MainActor (Session) -> SessionAutonomy?
+    ) -> ([String: [CIQueueTracked]], [(url: String, reason: String)]) {
         var byRepo: [String: [CIQueueTracked]] = [:]
         var skipped: [(url: String, reason: String)] = []
         var seen = Set<String>()
@@ -324,7 +331,7 @@ public final class CIQueueController {
                     ?? appState.primaryWorktree(for: session.id)?.branch
                 let ref = CIQueueSessionRef(
                     id: session.id, name: session.name, status: session.status.rawValue, branch: branch,
-                    mergeSetting: mergeSettingProvider(session))
+                    mergeSetting: mergeSetting(session))
                 byRepo[repo, default: []].append(
                     CIQueueTracked(repo: repo, number: number, url: link.url, session: ref))
             }

@@ -350,7 +350,55 @@ const CI_CHIPS = [
   ['running', 'ci:full · running', { label: true, suite: 'running' }, 'pending'],
   ['passed', 'ci:full · passed', { label: true, suite: 'passed' }, 'passing'],
   ['failed', 'ci:full · failed', { label: true, suite: 'failed' }, 'failing'],
+  // The longest words the merge train gives it (crow#1978).
+  ['train', 'Train 12 of 15 · needs you: stale approval', { label: false, awaits_label: true, queue: { phase: 'waiting',
+    reasons: [], train: { place: 12, of: 15, state: 'needs_you', stop: 'stale_approval', shadow: true } } }, 'unknown'],
+  ['train-labeled', 'ci:full · running · train 12 of 15', { label: true, suite: 'running', queue: { phase: 'updating',
+    reasons: [], train: { place: 12, of: 15, state: 'testing', stop: null, shadow: true } } }, 'pending'],
 ];
+
+// The Merge train page (crow#1978) with long titles, in the light and dark
+// skins, with the CI queue on it too.
+async function mergeTrain(chrome, where, size) {
+  const page = await chrome.open(size);
+  const car = (place, number, title, state, over) => Object.assign({ place, number, title,
+    url: 'https://github.com/acme-industries/warehouse-inventory-api/pull/' + number, state, stop: null, has_turn: place === 1,
+    next_step: null, reasons: [], session: { id: 'S' + number, name: 'warehouse-' + number } }, over);
+  await page.run((train, compared, queue) => {
+    Object.assign(window.__server, { 'get-merge-train': train, 'get-merge-train-comparison': compared, 'get-ci-queue': queue });
+  }, { enabled: true, shadow: true, repos: [{ repo: 'acme-industries/warehouse-inventory-api', cars: [
+    car(1, 4821, 'Count reserved stock once per order line, not once per warehouse', 'testing',
+      { next_step: 'add_ci_full', reasons: ['it needs its full suite'] }),
+    car(2, 4822, 'Paginate', 'ready', { reasons: ['1 PR ahead of it'] }),
+    car(3, 4823, 'RetryTheNightlySupplierImportWhenTheConnectionDropsHalfwayThroughAPage', 'needs_you',
+      { stop: 'red_checks', reasons: ['its checks failed (Test (PostgreSQL), Lint, Quick checks)'] }),
+    car(4, 4824, 'Add a dry run', 'queued', { reasons: ['not approved yet'] }),
+  ], merged: [{ number: 4810, url: 'https://github.com/a/b/pull/4810' }], unreadable: [] }] },
+  { repos: [{ repo: 'acme-industries/warehouse-inventory-api', target_suites_per_pr: 1.5,
+    planned: { suites_per_pr: 1.12, merges: 14, merges_refused: 0 }, happened: { suites_per_pr: 4.5 },
+    prs: [{ number: 4810, outcome: 'merged_before_the_plan', planned_suites: 1, suites: 5, merged_at: AT }] }] },
+  { enabled: true, auto_merge_watcher_enabled: true, repos: [{ repo: 'acme-industries/warehouse-inventory-api', next: 4822,
+    queue: [{ number: 4822, title: 'Paginate', url: 'https://github.com/a/b/pull/4822', ready: true, reasons: [] }],
+    let_run: [], manual_merge: [], foreign_labeled: [], decisions: [], events: [] }] });
+  await page.run(() => { selectBoard('merge-train'); });
+  await page.until('the train', () => document.querySelectorAll('.train-car').length === 4);
+  await page.run(() => { document.querySelectorAll('.merge-details').forEach((d) => { d.open = true; }); });
+  for (const theme of ['dark', 'light']) {
+    await page.run((t) => { document.documentElement.setAttribute('data-theme', t); }, theme);
+    await page.frames();
+    const wide = await page.run(() => {
+      const board = document.getElementById('board');
+      const right = Math.min(innerWidth, board.getBoundingClientRect().right);
+      const out = [...board.querySelectorAll('*')].filter((n) => n.getClientRects().length && n.getBoundingClientRect().right > right + 0.5)
+        .map((n) => n.tagName + '.' + n.className + ' ' + n.textContent.slice(0, 40));
+      if (board.scrollWidth > board.clientWidth) out.push('#board scrolls sideways');
+      return out;
+    });
+    check(where + ' ' + theme + ': the Merge train page fits', wide.length === 0, wide.slice(0, 6).join('\n       '));
+    await shot(page, where + '-merge-train-' + theme);
+  }
+  await page.close();
+}
 
 async function ciChips(chrome, where, size) {
   const page = await openSession(chrome, size, 'claude');
@@ -407,6 +455,9 @@ async function ciChips(chrome, where, size) {
     console.log('The Scorecard’s Pipeline and Evals cards:');
     await scorecard(chrome, 'desktop', DESKTOP);
     await scorecard(chrome, 'phone', PHONE);
+    console.log('The Merge train page:');
+    await mergeTrain(chrome, 'desktop', DESKTOP);
+    await mergeTrain(chrome, 'phone', PHONE);
     console.log('The CI chip:');
     await ciChips(chrome, 'desktop', DESKTOP);
     await ciChips(chrome, 'phone', PHONE);

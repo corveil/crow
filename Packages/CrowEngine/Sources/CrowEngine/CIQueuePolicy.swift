@@ -260,7 +260,10 @@ public enum CIQueueGitHubParse {
             }
           }
           commits(last: 1) { nodes { commit {
-            statusCheckRollup { state contexts(first: 100) { nodes { ... on CheckRun { name } ... on StatusContext { context state } } } }
+            statusCheckRollup { state contexts(first: 100) { nodes {
+              ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
+              ... on StatusContext { context state createdAt }
+            } } }
             checkSuites(last: 50) { nodes {
               status conclusion createdAt updatedAt
               workflowRun { url workflow { name } }
@@ -383,7 +386,9 @@ public enum CIQueueGitHubParse {
             headWorkflows: Array(Set(suites.compactMap(workflow))).sorted(),
             gatedWorkflows: gated,
             run: run,
-            checksState: GitHubCodeBackend.onlySaysReviewing(contexts) ? "" : rollup?["state"] as? String ?? "",
+            // The latest run of each check: the reds from before `ci:full` keep
+            // GitHub's own rollup at FAILURE after the suite passed.
+            checksState: GitHubCodeBackend.effectiveChecksState(rollup: rollup),
             latestReviewStates: nodes(p["latestReviews"]).compactMap { $0["state"] as? String },
             approvedCommitOids: GitHubCodeBackend.approvedCommitOids(nodes(p["latestReviews"])),
             changesRequestedReviewerLogins: changesRequestedLogins,

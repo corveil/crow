@@ -498,7 +498,10 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // Deterministic dispatch (crow#1804, `crow automation set
   // --deterministic-dispatch`): while on, the primary Manager is locked and
   // its pill opens the dispatch log, not its terminal (crow#1805).
-  deterministicDispatch: false };
+  deterministicDispatch: false,
+  // The CI queue controller (crow#1787): while on, the sidebar has the Merge
+  // train pill, whose page shows its queues.
+  ciQueueEnabled: false };
 async function loadUIConfig() {
   try {
     const res = await rpc('get-config');
@@ -525,6 +528,7 @@ async function loadUIConfig() {
     if (window.CrowSettingsTabs && typeof window.CrowSettingsTabs.syncSdkRuntime === 'function') {
       window.CrowSettingsTabs.syncSdkRuntime(cfg.sdkRuntime);
     }
+    uiConfig.ciQueueEnabled = !!(cfg.ciQueue && cfg.ciQueue.enabled === true);
     uiConfig.debugMode = !!(cfg.debugMode && cfg.debugMode.enabled);
     uiConfig.deterministicDispatch = !!(cfg.deterministicDispatch && cfg.deterministicDispatch.enabled === true);
     // The flag turned on while the primary's terminal is open: lock it now

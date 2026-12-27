@@ -518,6 +518,9 @@ public enum ParityLedger {
         .read("get-ci-queue", cli: "ci-queue status"),
         .write("ci-queue-set", cli: "ci-queue set"),
         .write("ci-queue-control", cli: "ci-queue hold"),
+        // crow#1978: the merge train. Reads only: it can't act yet.
+        .read("get-merge-train", cli: "merge-train status"),
+        .read("get-merge-train-comparison", cli: "merge-train compare"),
         // crow#1810: trial flags. Un-gated on `/rpc`, like the CI queue: no
         // secrets, and Settings → Experimental → Trials toggles them from any
         // browser. Not exported over MCP. `flag-set` backs `flag on`, `flag

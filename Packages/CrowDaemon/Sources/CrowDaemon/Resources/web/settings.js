@@ -112,7 +112,7 @@
       'Run sessions on the Agent SDK', 'New coding sessions run in', 'New reviews run in',
       'Scheduled jobs run in', 'New Managers run in', 'Suggest your next message',
       'Agent SDK host check', 'Recheck', 'Node', 'experimental', 'CI queue',
-      'Serialize the ci:full suite across session PRs', 'ci:full', 'merge queue',
+      'Serialize the ci:full suite across session PRs', 'ci:full', 'merge queue', 'Open the queue',
       'Deterministic dispatch', 'Set up sessions without the Manager', 'start-work', 'Trials',
       'Trial flags', 'Feature flags', 'Needs a verdict', 'Keep', 'Kill', 'Verdict'],
     about: ['Version', 'Updates', 'Check for upstream updates', 'Check interval',

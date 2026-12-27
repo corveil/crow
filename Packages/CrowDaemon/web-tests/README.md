@@ -39,6 +39,17 @@ state's label, tooltip, icon and aria label, when the checks part stays beside
 it, none on a merged or closed PR, and a queue change redrawing both.
 `layout.test.js` checks each state on screen, in the dark and light themes.
 
+With a place on the merge train (crow#1978), it says the place and state, beside
+the label when the PR has it, and opens the Merge train page.
+
+## `merge-train.test.js` — the Merge train page (crow#1978)
+
+`merge-train.js` against made-up `get-merge-train` and `get-merge-train-comparison`
+answers: each PR's place, state, reasons and next step, the plan beside what
+happened, the page while the trial is off or the verb is missing, no button on
+it but Refresh, and the sidebar pill. `ci-queue.test.js` covers the CI queue's
+view on the same page, and `layout.test.js` how it fits.
+
 ## `board.test.js` — Ticket Board (CROW-751)
 
 Drives `renderTicketBoard` / `ticketCard` against mock board payloads and

@@ -83,3 +83,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0044 | [Work, review and job sessions get their Crow skills from a plugin named at launch](./0044-session-skills-plugin.md) | Accepted | 2026-12-26 |
 | 0045 | [One merge setting per PR, and Crow does the merging itself](./0045-one-merge-setting-per-pr.md) | Accepted | 2026-12-26 |
 | 0046 | [One record per release, and a recipe for how each repo releases](./0046-one-record-per-release-and-a-recipe-per-repo.md) | Accepted | 2026-12-26 |
+| 0047 | [One merge train per repo writes every `ci:full`, branch update and merge](./0047-one-merge-train-per-repo.md) | Accepted | 2026-12-26 |

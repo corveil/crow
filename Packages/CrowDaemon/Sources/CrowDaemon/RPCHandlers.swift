@@ -90,6 +90,9 @@ func makeCommandRouter(
     // The CI queue controller (crow#1787). Nil: `get-ci-queue` reports the
     // flag only and `ci-queue-control` answers with an application error.
     ciQueue: CIQueueController? = nil,
+    // The merge train (crow#1978). Nil: `get-merge-train` and
+    // `get-merge-train-comparison` say it is off and list nothing.
+    mergeTrain: MergeTrain? = nil,
     // What each merge costs, per repo and day (crow#1982). Nil, the default:
     // `get-merge-numbers` answers with the evals only, and `list-sessions`
     // has no merge alerts.
@@ -156,7 +159,7 @@ func makeCommandRouter(
     handlers.merge(
         makeSnapshotHandlers(
             appState: appState, store: store, rebuildScorecard: rebuildScorecard, devRoot: devRoot,
-            ciQueue: ciQueue)
+            ciQueue: ciQueue, mergeTrain: mergeTrain)
     ) { existing, _ in existing }
     handlers.merge(makeSecretsHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
@@ -212,6 +215,7 @@ func makeCommandRouter(
     handlers.merge(makeAWSSignInHandlers(service: awsSignIn)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeMergeTrainHandlers(train: mergeTrain)) { existing, _ in existing }
     handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }
     handlers.merge(makeReleaseHandlers(releases: releases)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }

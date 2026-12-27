@@ -89,6 +89,33 @@ for (const [name, pr, ci, state, label, detail] of CASES) {
     && d.aria.includes(detail) && d.title.includes(detail), d.aria);
 }
 
+console.log('\nOn the merge train (crow#1978):');
+const onTrain = (state, over = {}) => ({ phase: over.phase || 'waiting', reasons: over.reasons || [],
+  train: Object.assign({ place: 2, of: 5, state, stop: null, shadow: true }, over.train) });
+const PLANS = ' The train only plans; it changes nothing yet.';
+const TRAIN_CASES = [
+  ['queued', {}, unlabeled(onTrain('queued', { reasons: ['not approved yet'] })), 'waiting', 'Train 2 of 5 · queued',
+    'Merge train, place 2 of 5: queued (not approved yet).' + PLANS],
+  ['its turn', {}, unlabeled(onTrain('updating', { phase: 'updating', reasons: ['it is 1 commit behind main'] })), 'updating',
+    'Train 2 of 5 · updating', 'Merge train, place 2 of 5: updating (it is 1 commit behind main).' + PLANS],
+  ['needs you', {}, unlabeled(onTrain('needs_you', { train: { stop: 'stale_approval' } })), 'needsYou',
+    'Train 2 of 5 · needs you: stale approval', 'Merge train, place 2 of 5: needs you: stale approval.' + PLANS],
+  ['labeled', { checks: 'pending' }, Object.assign(labeled('running'), { queue: onTrain('testing') }), 'running',
+    'ci:full · running · train 2 of 5', 'Merge train, place 2 of 5: testing.' + PLANS],
+  ['labeled and red', { checks: 'failing', failed_checks: ['Lint'] },
+    Object.assign(labeled('failed'), { queue: onTrain('needs_you', { train: { stop: 'red_checks', shadow: false } }) }), 'failed',
+    'ci:full · failed · train 2 of 5', 'Failed checks: Lint. Merge train, place 2 of 5: needs you: red checks.'],
+];
+for (const [name, pr, ci, state, label, detail] of TRAIN_CASES) {
+  d = draw(pr, ci);
+  check(name + ': still one chip', d.labels.join('|') === label + '|Needs review', d.labels);
+  check(name + ': says why', d.titles[label] === detail, d.titles[label]);
+  check(name + ': its icon on the row', icons(d.row)[0] === drawn(T.PR_CI_GLYPH[state].icon));
+  check(name + ': opens the page', window.document.querySelector('#detail-header a.pr-stat').getAttribute('href') === '#/merge-train');
+}
+d = draw({}, unlabeled());
+check('with no place there is nothing to open', !window.document.querySelector('#detail-header a.pr-stat'));
+
 console.log('\nWhat keeps its own checks part:');
 d = draw({ checks: 'failing', failed_checks: ['Quick checks'] }, unlabeled());
 check('a red check on an unlabeled PR', d.labels.join('|') === '1 failing|Waiting for ci:full|Needs review', d.labels);

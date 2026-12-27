@@ -1,0 +1,620 @@
+import CrowCore
+import CrowProvider
+import Foundation
+
+/// The merge train (crow#1978, ADR 0047): per repo, the one part of crowd that
+/// plans every `ci:full`, every update of a branch for being behind, and every
+/// merge.
+///
+/// In this version it runs in shadow. It has no ``Actuator``, so nothing in it
+/// can write to GitHub: a step that is due is logged beside what happens to
+/// the PR (``MergeTrainLog``), and `crow merge-train compare` sets the two side
+/// by side. The merge pipeline simulator gives it an actuator, so the code it
+/// judges is this code.
+///
+/// The rules are ``MergeTrainPolicy``. This type reads GitHub, remembers whose
+/// turn it is, and takes the steps. Nearly all of a car's state is read from
+/// GitHub again on each pass. What GitHub can't say, which car has the turn and
+/// since when, is in one file, so a restart goes on where it was.
+@MainActor
+public final class MergeTrain {
+    // MARK: IO
+
+    /// What the train reads. No writes: those are ``Actuator``.
+    public struct IO: Sendable {
+        public var readPR: @Sendable (_ repo: String, _ number: Int) async -> Result<CIQueuePR, CIQueueIOError>
+        /// The open PRs carrying `ci:full`; nil when unreadable.
+        public var labeledOpen: @Sendable (_ repo: String) async -> [CIQueueForeignPR]?
+        /// Commits `sha` is behind `base`; nil when the compare failed.
+        public var behindBy: @Sendable (_ repo: String, _ base: String, _ sha: String) async -> Int?
+        /// Whether `base` takes only up-to-date branches; nil when unreadable.
+        public var requiresUpToDate: @Sendable (_ prURL: String, _ base: String) async -> Bool?
+        public var now: @Sendable () -> Date
+
+        public init(
+            readPR: @escaping @Sendable (String, Int) async -> Result<CIQueuePR, CIQueueIOError>,
+            labeledOpen: @escaping @Sendable (String) async -> [CIQueueForeignPR]?,
+            behindBy: @escaping @Sendable (String, String, String) async -> Int?,
+            requiresUpToDate: @escaping @Sendable (String, String) async -> Bool?,
+            now: @escaping @Sendable () -> Date = { Date() }
+        ) {
+            self.readPR = readPR
+            self.labeledOpen = labeledOpen
+            self.behindBy = behindBy
+            self.requiresUpToDate = requiresUpToDate
+            self.now = now
+        }
+
+        /// `gh`, through the CI queue's reads.
+        public static func live(shell: ShellRunner = ProcessShellRunner()) -> IO {
+            let reads = CIQueueController.IO.live(shell: shell)
+            let backend = GitHubCodeBackend(shellRunner: shell)
+            return IO(
+                readPR: reads.readPR, labeledOpen: reads.labeledOpen, behindBy: reads.behindBy,
+                requiresUpToDate: { url, base in
+                    guard GitHubSafe.ref(base) else { return nil }
+                    return try? await backend.baseRequiresUpToDateBranch(prURL: url, baseBranch: base)
+                })
+        }
+    }
+
+    /// The writes. There is no live one yet: part 2 (crow#1983) adds it.
+    struct Actuator: Sendable {
+        var addLabel: @Sendable (_ repo: String, _ number: Int) async -> CIQueueIOError?
+        var removeLabel: @Sendable (_ repo: String, _ number: Int) async -> CIQueueIOError?
+        var updateBranch: @Sendable (_ repo: String, _ number: Int) async -> CIQueueIOError?
+        /// Merges `head`, and refuses any other.
+        var merge: @Sendable (_ repo: String, _ number: Int, _ head: String) async -> CIQueueIOError?
+    }
+
+    // MARK: Memory
+
+    /// What a restart must not lose, per repo.
+    struct RepoMemory: Codable, Equatable {
+        struct Turn: Codable, Equatable {
+            var pr: Int
+            var since: Date
+            var state: MergeTrainState = .ready
+            var stuckSince: Date?
+            /// Waiting for a suite outside the train since.
+            var yieldingSince: Date?
+            /// When the train last counted a suite in this turn.
+            var testedAt: Date?
+        }
+
+        /// A PR as the last pass saw it, to tell what changed.
+        struct Seen: Codable, Equatable {
+            var head: String
+            var headSince: Date
+            var labeledAt: Date?
+            var unlabeledAt: Date?
+            var suiteAt: Date?
+            var suiteEnded = false
+            var title: String
+            var url: String
+        }
+
+        struct Step: Codable, Equatable {
+            var plannedAt: Date
+            var triedAt: Date?
+            var tries = 0
+            var error: String?
+        }
+
+        var turn: Turn?
+        var seen: [Int: Seen] = [:]
+        /// By `kind:pr:head`.
+        var steps: [String: Step] = [:]
+        /// `suite:pr:head` and `refused:pr:head`, already logged.
+        var logged: Set<String> = []
+        /// The workflows that hold the `CI Gate` job, as last seen.
+        var gatedWorkflows: [String] = []
+        var conventionAt: Date?
+        /// Cars that merged lately, by when.
+        var merges: [Int: Date] = [:]
+    }
+
+    /// One PR on the train, as the last pass left it.
+    public struct Car: Sendable, Equatable {
+        public var pr: CIQueuePR
+        public var session: CIQueueSessionRef
+        public var need: MergeTrainNeed
+        /// Its base takes only up-to-date branches, so it needs a turn.
+        public var strict: Bool
+        public var hasTurn: Bool
+        /// From 1, in the order the train takes them.
+        public var place: Int
+    }
+
+    struct Repo {
+        var cars: [Car] = []
+        var gated = false
+        var checkedAt: Date
+        var unreadable: [Int: String] = [:]
+        var strict: Set<Int> = []
+    }
+
+    private let appState: AppState
+    let io: IO
+    private let actuator: Actuator?
+    private let directory: URL
+    public let log: MergeTrainLog
+    public var timing = MergeTrainPolicy.Timing()
+    /// The trial flag `merge.trainShadow`, read fresh on every tick.
+    public var enabledProvider: @MainActor () -> Bool
+    public var mergeSettingProvider: @MainActor (_ session: Session) -> SessionAutonomy? = { _ in nil }
+    /// The merge gate's review rule for a session's PR.
+    public var mergeGateRulesProvider: @MainActor (_ sessionID: UUID, _ repo: String) -> MergeGateRules = { _, _ in
+        MergeGateRules(approval: .unattended)
+    }
+
+    /// The last pass, by repo.
+    private(set) var repos: [String: Repo] = [:]
+    private var memory: [String: RepoMemory]
+    private var strictBases: [String: (value: Bool?, at: Date)] = [:]
+    private var ticking = false
+    private var wasEnabled = false
+    private var loop: Task<Void, Never>?
+
+    static let stateFileName = "merge-train.json"
+    /// Between passes.
+    static let interval: TimeInterval = 60
+    /// Between passes while a step was just taken, or is about to be.
+    static let fastInterval: TimeInterval = 15
+    /// In shadow nobody takes the step the train planned, so after this the
+    /// turn goes to another car, or one PR would hide the plan for the rest.
+    static let shadowPatience: TimeInterval = 1800
+    /// How long a step that failed too often keeps a car from the turn.
+    static let failedFor: TimeInterval = 3600
+    static let conventionKept: TimeInterval = 86_400
+    /// GraphQL points left below which a shadow pass waits: the board poll and
+    /// the merge watchers need them more.
+    static let rateLimitFloor = 1_000
+
+    public convenience init(
+        appState: AppState, directory: URL, io: IO = .live(), enabledProvider: @escaping @MainActor () -> Bool
+    ) {
+        self.init(appState: appState, directory: directory, io: io, actuator: nil, enabledProvider: enabledProvider)
+    }
+
+    init(
+        appState: AppState, directory: URL, io: IO, actuator: Actuator?,
+        enabledProvider: @escaping @MainActor () -> Bool
+    ) {
+        self.appState = appState
+        self.directory = directory
+        self.io = io
+        self.actuator = actuator
+        self.enabledProvider = enabledProvider
+        log = MergeTrainLog(directory: directory, now: io.now())
+        memory = Self.load(directory.appendingPathComponent(Self.stateFileName))
+    }
+
+    /// It plans and logs, and changes nothing.
+    public var isShadow: Bool { actuator == nil }
+
+    private static func load(_ url: URL) -> [String: RepoMemory] {
+        guard let data = try? Data(contentsOf: url) else { return [:] }
+        do {
+            return try JSONDecoder().decode([String: RepoMemory].self, from: data)
+        } catch {
+            CrowLog.automation("merge-train: \(url.lastPathComponent) can't be read, starting afresh: \(error)")
+            return [:]
+        }
+    }
+
+    private func save() {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(memory).write(
+                to: directory.appendingPathComponent(Self.stateFileName), options: .atomic)
+        } catch {
+            CrowLog.automation("merge-train: \(Self.stateFileName) wasn't written: \(error)")
+        }
+    }
+
+    // MARK: Loop
+
+    /// Tick until ``stop()``. The loop holds the train, as the daemon's other
+    /// polls do.
+    public func start() {
+        loop?.cancel()
+        loop = Task { [self] in
+            while !Task.isCancelled {
+                await tick()
+                try? await Task.sleep(nanoseconds: UInt64(nextInterval * 1_000_000_000))
+            }
+        }
+    }
+
+    public func stop() {
+        loop?.cancel()
+        loop = nil
+    }
+
+    var nextInterval: TimeInterval {
+        // Shadow has nothing to hurry for.
+        guard !isShadow else { return Self.interval }
+        return repos.values.contains { $0.cars.contains { $0.need.step != nil || $0.need.state == .updating } }
+            ? Self.fastInterval : Self.interval
+    }
+
+    /// One pass over every repo with a Ship PR.
+    public func tick() async {
+        guard !ticking else { return }
+        ticking = true
+        defer { ticking = false }
+
+        guard enabledProvider() else {
+            if wasEnabled { CrowLog.automation("merge-train: off") }
+            wasEnabled = false
+            repos = [:]
+            return
+        }
+        if !wasEnabled { CrowLog.automation("merge-train: on" + (isShadow ? ", in shadow: it only plans" : "")) }
+        wasEnabled = true
+        if isShadow, let limit = appState.githubRateLimit, limit.remaining < Self.rateLimitFloor,
+           limit.resetAt > io.now() { return }
+
+        let (tracked, _) = CIQueueController.trackedPRs(in: appState, mergeSetting: mergeSettingProvider)
+        let before = memory
+        for repo in Set(tracked.keys).union(memory.keys).sorted() {
+            guard enabledProvider() else { break }
+            await pass(repo, tracked: tracked[repo] ?? [])
+        }
+        if memory != before { save() }
+    }
+
+    // MARK: One repo
+
+    private func pass(_ repo: String, tracked: [CIQueueTracked]) async {
+        let now = io.now()
+        var m = memory[repo] ?? RepoMemory()
+        var out = Repo(checkedAt: now)
+        defer {
+            // A repo with nothing on the train and nothing to remember goes.
+            let empty = out.cars.isEmpty && out.unreadable.isEmpty && m.seen.isEmpty
+            repos[repo] = empty ? nil : out
+            memory[repo] = empty ? nil : m
+        }
+
+        var sessions: [Int: CIQueueSessionRef] = [:]
+        var prs: [CIQueuePR] = []
+        for t in tracked.filter({ $0.session.mergeSetting == .ship }).sorted(by: { $0.number < $1.number }) {
+            switch await io.readPR(repo, t.number) {
+            case .failure(let error): out.unreadable[t.number] = error.message
+            case .success(var pr):
+                guard CIQueueEntry(tracked: t, facts: pr).own else { continue }
+                pr.gate = mergeGateRulesProvider(t.session.id, repo)
+                guard pr.isOpen else {
+                    leave(repo, &m, number: pr.number, pr: pr, now: now)
+                    continue
+                }
+                observe(repo, &m, pr: pr, now: now)
+                sessions[pr.number] = t.session
+                prs.append(pr)
+            }
+        }
+        // A merge completes its session, so a car that is gone is read once
+        // more to learn how it went.
+        for number in m.seen.keys.sorted() where sessions[number] == nil && out.unreadable[number] == nil {
+            guard case .success(let pr) = await io.readPR(repo, number) else { continue }
+            leave(repo, &m, number: number, pr: pr, now: now)
+        }
+
+        if prs.contains(where: \.showsConvention) { m.conventionAt = now }
+        out.gated = m.conventionAt.map { now.timeIntervalSince($0) < Self.conventionKept } ?? false
+        let gated = Set(prs.flatMap(\.gatedWorkflows))
+        if !gated.isEmpty { m.gatedWorkflows = gated.sorted() }
+
+        for pr in prs where await isStrict(repo, pr, now: now) { out.strict.insert(pr.number) }
+        var needs: [Int: MergeTrainNeed] = [:]
+        await runStrict(repo, &m, out: out, prs: prs.filter { out.strict.contains($0.number) },
+                        ownPRs: Set(tracked.map(\.number)), needs: &needs, now: now)
+        // Off a strict base no merge puts another PR behind, so each goes as
+        // soon as it can.
+        for pr in prs where !out.strict.contains(pr.number) {
+            let turn = MergeTrainPolicy.Turn(
+                headSince: m.seen[pr.number]?.headSince ?? now, gatedWorkflows: m.gatedWorkflows)
+            let need = MergeTrainPolicy.need(
+                pr, strict: false, gated: out.gated, turn: turn, now: now, timing: timing)
+            needs[pr.number] = need
+            await take(repo, &m, pr: pr, need: need, gated: out.gated, now: now)
+        }
+
+        let front = m.turn?.pr
+        out.cars = prs.sorted {
+            ($0.number == front) != ($1.number == front) ? $0.number == front : MergeTrainPolicy.inOrder($0, $1)
+        }.enumerated().compactMap { index, pr in
+            guard let session = sessions[pr.number], let need = needs[pr.number] else { return nil }
+            return Car(
+                pr: pr, session: session, need: need, strict: out.strict.contains(pr.number),
+                hasTurn: pr.number == front, place: index + 1)
+        }
+    }
+
+    private func isStrict(_ repo: String, _ pr: CIQueuePR, now: Date) async -> Bool {
+        let key = "\(repo)\n\(pr.base)"
+        if let known = strictBases[key], now.timeIntervalSince(known.at) < (known.value == nil ? 300 : 3600) {
+            return known.value ?? true
+        }
+        let value = await io.requiresUpToDate(pr.url, pr.base)
+        strictBases[key] = (value, now)
+        // One that can't be read counts as strict: at worst a branch is
+        // updated that didn't need it.
+        return value ?? true
+    }
+
+    // MARK: The turn
+
+    private func runStrict(
+        _ repo: String, _ m: inout RepoMemory, out: Repo, prs: [CIQueuePR], ownPRs: Set<Int>,
+        needs: inout [Int: MergeTrainNeed], now: Date
+    ) async {
+        for pr in prs {
+            needs[pr.number] = MergeTrainPolicy.need(
+                pr, strict: true, gated: out.gated, turn: nil, now: now, timing: timing)
+        }
+        if let turn = m.turn, !prs.contains(where: { $0.number == turn.pr }) {
+            // The one that may be running a suite can't be read: no steps.
+            if out.unreadable[turn.pr] != nil { return }
+            m.turn = nil
+        }
+
+        func next(after number: Int?) -> CIQueuePR? {
+            MergeTrainPolicy.next(
+                prs.filter { $0.number != number && !hasFailed($0, m, now: now) }, gated: out.gated, now: now,
+                timing: timing)
+        }
+        if m.turn == nil, let first = next(after: nil) { giveTurn(repo, &m, to: first, now: now) }
+
+        // At most one car steps aside a pass.
+        for mayStepAside in [true, false] {
+            guard var turn = m.turn, let pr = prs.first(where: { $0.number == turn.pr }) else { break }
+            let behind = await io.behindBy(repo, pr.base, pr.head)
+            var need = MergeTrainPolicy.need(
+                pr, strict: true, gated: out.gated,
+                turn: .init(
+                    behind: behind, headSince: m.seen[pr.number]?.headSince ?? now, gatedWorkflows: m.gatedWorkflows, last: turn.state),
+                now: now, timing: timing)
+            need = await yielding(repo, &turn, pr: pr, need: need, gated: out.gated, ownPRs: ownPRs, now: now)
+            if hasFailed(pr, m, now: now) {
+                need.progress = .stopped
+                need.reasons += m.steps.filter { isStep($0.key, of: pr) }.compactMap(\.value.error).prefix(1)
+            }
+            turn.state = need.state
+            turn.stuckSince = need.progress == .moving ? nil : turn.stuckSince ?? now
+            m.turn = turn
+            needs[pr.number] = need
+
+            // A suite that still counts is lost with the turn.
+            let paid = out.gated && pr.labelConfirmed && pr.run?.state == .success && behind == 0
+            let patience = paid ? timing.paidPatience : timing.patience
+            var givesUp = need.progress == .stopped
+                || need.progress == .stuck && now.timeIntervalSince(turn.stuckSince ?? now) >= patience
+            if isShadow, let step = need.step, let planned = m.steps[key(step, pr)]?.plannedAt,
+               now.timeIntervalSince(planned) >= Self.shadowPatience { givesUp = true }
+            if givesUp, mayStepAside, let other = next(after: pr.number) {
+                record(repo, pr, .planned, .steppedAside, now, need.reasons.joined(separator: "; "))
+                giveTurn(repo, &m, to: other, now: now)
+                continue
+            }
+            await take(repo, &m, pr: pr, need: need, gated: out.gated, now: now)
+            break
+        }
+
+        // Only the car with the turn is tested. A red one keeps its label, so
+        // its agent can see what failed.
+        guard out.gated, let front = m.turn?.pr else { return }
+        for pr in prs where pr.number != front && pr.labelConfirmed
+            && (pr.run?.state == .running || pr.run?.state == .pending) {
+            await act(.removeLabel, repo, &m, pr: pr, why: "it doesn't have the turn", now: now)
+        }
+    }
+
+    private func giveTurn(_ repo: String, _ m: inout RepoMemory, to pr: CIQueuePR, now: Date) {
+        m.turn = .init(pr: pr.number, since: now)
+        record(repo, pr, .planned, .turn, now, nil)
+    }
+
+    /// Before it starts a suite, the train lets one end that isn't its own: on
+    /// another person's Crow, or labeled by hand. The two would put each other
+    /// behind, and one suite would be wasted.
+    private func yielding(
+        _ repo: String, _ turn: inout RepoMemory.Turn, pr: CIQueuePR, need: MergeTrainNeed, gated: Bool,
+        ownPRs: Set<Int>, now: Date
+    ) async -> MergeTrainNeed {
+        guard gated, !pr.labelConfirmed, need.step == .update || need.step == .addLabel else {
+            turn.yieldingSince = nil
+            return need
+        }
+        if let since = turn.yieldingSince, now.timeIntervalSince(since) >= timing.yield { return need }
+        for foreign in (await io.labeledOpen(repo) ?? []).filter({ !ownPRs.contains($0.number) }).prefix(3) {
+            guard case .success(let other) = await io.readPR(repo, foreign.number), other.base == pr.base,
+                  MergeTrainPolicy.isUnderWay(other, now: now, timing: timing) else { continue }
+            turn.yieldingSince = turn.yieldingSince ?? now
+            return MergeTrainNeed(
+                .ready, reasons: ["#\(other.number), which isn't on this train, is running its full suite"])
+        }
+        turn.yieldingSince = nil
+        return need
+    }
+
+    // MARK: Steps
+
+    private func key(_ step: MergeTrainStep, _ pr: CIQueuePR) -> String {
+        // The same head can be labeled more than once.
+        let label = step == .removeLabel ? ":\(pr.labeledAt?.timeIntervalSince1970 ?? 0)" : ""
+        return "\(step.rawValue):\(pr.number):\(pr.head)\(label)"
+    }
+
+    private func isStep(_ key: String, of pr: CIQueuePR) -> Bool { key.contains(":\(pr.number):\(pr.head)") }
+
+    /// A step failed too often on this head.
+    private func hasFailed(_ pr: CIQueuePR, _ m: RepoMemory, now: Date) -> Bool {
+        m.steps.contains { key, step in
+            isStep(key, of: pr) && step.tries >= timing.attempts && step.error != nil
+                && step.triedAt.map { now.timeIntervalSince($0) < Self.failedFor } ?? false
+        }
+    }
+
+    private func take(
+        _ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, need: MergeTrainNeed, gated: Bool, now: Date
+    ) async {
+        if gated, need.state == .testing { countSuite(repo, &m, pr: pr, now: now) }
+        guard let step = need.step, !hasFailed(pr, m, now: now) else { return }
+        await act(step, repo, &m, pr: pr, why: need.reasons.joined(separator: "; "), now: now)
+    }
+
+    /// One suite the train counts on, once per head.
+    private func countSuite(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
+        guard m.logged.insert("suite:\(pr.number):\(pr.head)").inserted else { return }
+        // A car that merged out of turn since the last suite put this one
+        // behind. The train would not have merged it then.
+        var ahead: [Int] = []
+        if let turn = m.turn, turn.pr == pr.number, let tested = turn.testedAt {
+            ahead = m.merges.filter { $0.value >= tested && $0.key != pr.number }.keys.sorted()
+        }
+        if m.turn?.pr == pr.number { m.turn?.testedAt = now }
+        log.append(.init(
+            at: now, repo: repo, pr: pr.number, side: .planned, kind: .suite, head: pr.head,
+            detail: ahead.isEmpty ? nil : ahead.map { "#\($0)" }.joined(separator: ", ") + " merged out of turn",
+            forced: ahead.isEmpty ? nil : true))
+    }
+
+    private func act(
+        _ step: MergeTrainStep, _ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, why: String, now: Date
+    ) async {
+        let key = key(step, pr)
+        var memory = m.steps[key]
+        if memory != nil {
+            guard !isShadow else { return }
+            // GitHub's reads can lag the write.
+            if let memory, memory.error == nil, let tried = memory.triedAt,
+               now.timeIntervalSince(tried) < timing.settle { return }
+        }
+        if step == .merge {
+            // The gate again, on what GitHub says right now.
+            guard case .success(var fresh) = await io.readPR(repo, pr.number) else { return }
+            fresh.gate = pr.gate
+            guard fresh.head == pr.head, MergeTrainPolicy.gate(fresh).pass else {
+                if m.logged.insert("refused:\(pr.number):\(pr.head)").inserted {
+                    record(repo, pr, .planned, .mergeRefused, now, fresh.head == pr.head
+                        ? MergeTrainPolicy.gateReasons(fresh).joined(separator: "; ") : "its head moved")
+                }
+                return
+            }
+        }
+        if memory == nil {
+            record(repo, pr, .planned, .init(step), now, why.isEmpty ? nil : why)
+            memory = .init(plannedAt: now)
+        }
+        defer { m.steps[key] = memory }
+        guard let actuator else { return }
+
+        memory?.triedAt = now
+        memory?.tries += 1
+        var error: CIQueueIOError?
+        switch step {
+        case .update:
+            error = await actuator.updateBranch(repo, pr.number)
+            if let failed = error, CIQueueController.isAlreadyUpToDate(failed) { error = nil }
+        case .addLabel: error = await actuator.addLabel(repo, pr.number)
+        case .removeLabel: error = await actuator.removeLabel(repo, pr.number)
+        case .relabel:
+            error = await actuator.removeLabel(repo, pr.number)
+            if error == nil { error = await actuator.addLabel(repo, pr.number) }
+        case .merge: error = await actuator.merge(repo, pr.number, pr.head)
+        }
+        memory?.error = error.map { "\(step.rawValue) failed: \($0.message)" }
+        if let error {
+            CrowLog.automation("merge-train: \(repo)#\(pr.number): \(step.rawValue) failed: \(error.message)")
+        }
+    }
+
+    // MARK: What happened
+
+    private func observe(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
+        guard var seen = m.seen[pr.number] else {
+            m.seen[pr.number] = .init(
+                head: pr.head, headSince: now, labeledAt: pr.labeledAt, unlabeledAt: pr.unlabeledAt,
+                title: pr.title, url: pr.url)
+            observeSuite(repo, &m, pr: pr, now: now)
+            return
+        }
+        if seen.head != pr.head {
+            record(repo, pr, .happened, .newHead, now, nil)
+            seen.head = pr.head
+            seen.headSince = now
+        }
+        if let at = pr.labeledAt, at != seen.labeledAt {
+            record(repo, pr, .happened, .labelAdded, at, pr.labeledBy.map { "by \($0)" })
+            seen.labeledAt = at
+        }
+        if let at = pr.unlabeledAt, at != seen.unlabeledAt {
+            record(repo, pr, .happened, .labelRemoved, at, pr.unlabeledBy.map { "by \($0)" })
+            seen.unlabeledAt = at
+        }
+        seen.title = pr.title
+        m.seen[pr.number] = seen
+        observeSuite(repo, &m, pr: pr, now: now)
+    }
+
+    private func observeSuite(_ repo: String, _ m: inout RepoMemory, pr: CIQueuePR, now: Date) {
+        guard var seen = m.seen[pr.number], let run = pr.run, let at = run.createdAt else { return }
+        if at != seen.suiteAt {
+            record(repo, pr, .happened, .suiteStarted, at, nil)
+            seen.suiteAt = at
+            seen.suiteEnded = false
+        }
+        if !seen.suiteEnded, run.state == .success || run.state == .failure {
+            record(repo, pr, .happened, run.state == .success ? .suitePassed : .suiteFailed, run.completedAt ?? now,
+                   run.failedChecks.isEmpty ? nil : run.failedChecks.joined(separator: ", "))
+            seen.suiteEnded = true
+        }
+        m.seen[pr.number] = seen
+    }
+
+    /// A car is off the train: merged, closed, or no longer a Ship PR here.
+    private func leave(_ repo: String, _ m: inout RepoMemory, number: Int, pr: CIQueuePR, now: Date) {
+        // One this train never had, or has already seen off.
+        guard m.seen[number] != nil else { return }
+        observe(repo, &m, pr: pr, now: now)
+        switch pr.state {
+        case "MERGED":
+            let at = pr.mergedAt ?? now
+            record(repo, pr, .happened, .merged, at, nil)
+            m.merges[number] = at
+        case "CLOSED": record(repo, pr, .happened, .closed, now, nil)
+        default: record(repo, pr, .happened, .left, now, "no longer a Ship PR of a live session")
+        }
+        m.merges = m.merges.filter { now.timeIntervalSince($0.value) < 86_400 }
+        m.seen[number] = nil
+        if m.turn?.pr == number { m.turn = nil }
+        let mark = ":\(number):"
+        m.steps = m.steps.filter { !$0.key.contains(mark) }
+        m.logged = m.logged.filter { !$0.contains(mark) }
+    }
+
+    private func record(
+        _ repo: String, _ pr: CIQueuePR, _ side: MergeTrainLog.Row.Side, _ kind: MergeTrainLog.Row.Kind, _ at: Date,
+        _ detail: String?
+    ) {
+        log.append(.init(at: at, repo: repo, pr: pr.number, side: side, kind: kind, head: pr.head, detail: detail))
+        CrowLog.automation(
+            "merge-train: \(repo)#\(pr.number) \(side == .planned ? (isShadow ? "would" : "will") : "happened"): "
+            + kind.rawValue + (detail.map { " (\($0))" } ?? ""))
+    }
+}
+
+extension MergeTrainLog.Row.Kind {
+    init(_ step: MergeTrainStep) {
+        switch step {
+        case .update: self = .update
+        case .addLabel: self = .addLabel
+        case .relabel: self = .relabel
+        case .removeLabel: self = .removeLabel
+        case .merge: self = .merge
+        }
+    }
+}

@@ -431,7 +431,9 @@ function prStatusInline(pr, am, autoMergeEnabled, ar, ci) {
 // tinted `part.color` — the SVG inherits it via currentColor so the checkmark
 // matches the text instead of rendering as a black emoji (CROW-802).
 function prStatusPart(part) {
-  const chip = el('span', 'pr-stat');
+  // The CI chip opens the page its place is on (merge-train.js).
+  const chip = el(part.href ? 'a' : 'span', 'pr-stat');
+  if (part.href) chip.href = part.href;
   chip.style.color = part.color;
   // The daemon's full sentence, when there is one — the chip label is a
   // two-word summary and the reason is the actionable half (#888).
