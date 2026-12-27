@@ -459,13 +459,13 @@ public actor ReleaseWatcher {
         return (facts, note)
     }
 
-    /// The run was started again after a roll-back: that it was live before
-    /// says nothing about now.
+    /// The run was started again after a roll-back, or went on during it: that
+    /// it was live before says nothing about now.
     private static func deploysAnew(_ record: ReleaseRecord, _ recipe: ReleaseRecipe?, _ facts: ReleaseFacts) -> Bool {
         guard let live = record.live, let workflow = recipe.flatMap(ReleaseWatchJudge.mainWorkflow), let run = facts.runs[workflow],
               let back = record.actions.last(where: { $0.kind == ReleaseAction.rollback }) else { return false }
         return live.at <= back.finishedAt ?? back.startedAt
-            && back.isBefore(run: run.id, attempt: run.attempt, startedAt: run.startedAt)
+            && (back.duringDeploy == true || back.isBefore(run: run.id, attempt: run.attempt, startedAt: run.startedAt))
     }
 
     // MARK: - Recording
@@ -499,9 +499,10 @@ public actor ReleaseWatcher {
             record.live = ReleaseLive(at: now, evidence: evidence, recipeVersion: start.recipe?.version)
         }
         // After the run: a new attempt ends what followed the roll-back.
+        record.noteRollbackDuringDeploy(at: now)
         let goesOn = record.isWatchedAfterRollback(at: now)
         record.watch?.ended = verdict.ended && !goesOn
-        record.settleCancel(at: now)
+        record.settleCancel(publishes: start.recipe?.recipe.deploy == nil, at: now)
     }
 
     /// GitHub didn't answer. What was already known stays known; only a release

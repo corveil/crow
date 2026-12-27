@@ -452,6 +452,53 @@ struct ReleaseRecoveryCancelTests {
         await scene.look(minutes: 5)
         #expect(scene.headline == "Live" && scene.github.record.actions.last?.outcome == "too_late")
     }
+
+    /// A repo with no deploy job: nothing says when it began to publish, so the
+    /// card doesn't either.
+    @Test(arguments: [true, false])
+    func aPublishThatIsCancelledPartwayMayHavePublished(_ someAreOut: Bool) async throws {
+        func publishing(_ status: String, _ conclusion: String?) -> (Fixture) -> [Fixture.Run] {
+            { github in
+                [Fixture.Run(
+                    id: 700, status: status, conclusion: conclusion, started: github.now,
+                    jobs: [Fixture.Job(name: "Publish", status: status, conclusion: conclusion)])]
+            }
+        }
+        let scene = try await Scene(publishing("in_progress", nil), recipe: Fixture.publishRecipe)
+        let items = scene.offer("cancel_run")?["shown"]?.objectValue?.strings("items")
+        #expect(items == ["Cancel run 700 of deploy.yml, attempt 1. What it has published by then stays"])
+        scene.github.onPost = { _ in }
+        try await scene.approve("cancel_run")
+        await scene.runner.idle()
+        if someAreOut { scene.github.files = ["api-0.6.0.zip"] }
+        scene.github.runs = publishing("completed", "cancelled")(scene.github)
+        await scene.look(minutes: 1)
+
+        #expect(scene.github.record.actions.last?.outcome == "partway")
+        #expect(scene.report?.contains("Some of it may be published already") == true)
+        #expect(scene.report?.contains(someAreOut ? "lacks api-v0.6.0.txt" : "There is no GitHub release v0.6.0") == true)
+        #expect(scene.told.last?.contains("may be published already") == true)
+        for words in [scene.report ?? "", scene.told.last ?? ""] {
+            #expect(!words.contains("before the deploy") && !words.contains("before publishing"))
+        }
+        #expect(scene.headline == "Publishing was cancelled partway")
+        #expect(scene.waits == "Publishing was cancelled partway. Decide how to go on")
+    }
+
+    @Test func aPublishThatWasOutBeforeTheCancelWasTooLate() async throws {
+        let scene = try await Scene({ github in
+            [Fixture.Run(id: 700, status: "in_progress", started: github.now, jobs: [Fixture.Job(name: "Publish", status: "in_progress")])]
+        }, recipe: Fixture.publishRecipe)
+        scene.github.onPost = { _ in }
+        try await scene.approve("cancel_run")
+        await scene.runner.idle()
+        scene.github.files = Fixture.published
+        scene.github.runs[0].status = "completed"
+        scene.github.runs[0].conclusion = "success"
+        scene.github.runs[0].jobs = [Fixture.Job(name: "Publish", conclusion: "success")]
+        await scene.look(minutes: 1)
+        #expect(scene.report == "Cancel the run: it was too late. It was out before the run stopped")
+    }
 }
 
 @Suite("ReleaseRecovery: roll back (crow#2019)")
@@ -554,6 +601,37 @@ struct ReleaseRecoveryRollbackTests {
         #expect(scene.headline == "Being rolled back")
         try await scene.rollback(["result": "done"])
         #expect(scene.headline == "Deploying" && scene.laneLocks().count == 1)
+    }
+
+    /// Crow sees the deploy going on. A report changes nothing about that, nor
+    /// about how the deploy ends.
+    @Test(arguments: ["done", "failed"], [true, false])
+    func aRollbackReportedDuringADeployDoesntCount(_ result: String, _ deployPasses: Bool) async throws {
+        let scene = try await running(going)
+        try await scene.rollback(["commands": commands])
+        try await scene.rollback(["result": .string(result), "note": "Asked in chat"])
+        func isDeploying() async {
+            #expect(scene.headline == "Deploying" && !scene.finished)
+            #expect(scene.laneLocks() == ["Waits for acme/api@v0.6.0: it is deploying"])
+            #expect(scene.approvals["can_close"] == false)
+            #expect(await refusal { _ = try await scene.service.close(["release": release, "reason": "x"]) }.contains("during a deploy"))
+            #expect(scene.waitsForIt() == ["acme/api@v0.6.0 isn't live yet"])
+        }
+        await isDeploying()
+        #expect(scene.report?.contains("Asked in chat. The deploy was still going, so it doesn't count") == true)
+        await scene.look(minutes: 1)
+        await isDeploying()
+
+        if deployPasses {
+            scene.github.version = .success(#"{"build":{"version":"0.6.0"}}"#)
+            scene.run(attempt: 1, passed)
+        } else {
+            scene.run(attempt: 1, failed, conclusion: "failure")
+        }
+        await scene.look(minutes: 1)
+        #expect(scene.headline == (deployPasses ? "Live" : "The deploy failed"))
+        #expect(scene.laneLocks().isEmpty == deployPasses)
+        #expect(scene.choices == (deployPasses ? [] : ["next_version", "rollback"]))
     }
 
     @Test func aFailedRollbackOfALiveReleaseAsksAndHoldsTheLane() async throws {

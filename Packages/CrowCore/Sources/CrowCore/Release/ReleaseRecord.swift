@@ -412,6 +412,9 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
         case asked
         /// The run ended before its deploy job started.
         case stopped
+        /// The run stopped, and how far it got isn't known: a repo with no
+        /// deploy job may have published some of it.
+        case partway
         case tooLate = "too_late"
         case notDone = "not_done"
     }
@@ -440,6 +443,9 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
     /// was rolled back (crow#2019).
     public var run: Int?
     public var attempt: Int?
+    /// A roll-back that was reported while that attempt still deployed. The
+    /// deploy may have finished over it, so it says nothing about production.
+    public var duringDeploy: Bool?
 
     public init(id: String, kind: String, approval: String?, startedAt: Date) {
         self.id = id
@@ -450,7 +456,7 @@ public struct ReleaseAction: Codable, Equatable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case id, kind, approval, startedAt = "started_at", finishedAt = "finished_at", outcome, detail
-        case run, attempt
+        case run, attempt, duringDeploy = "during_deploy"
     }
 }
 

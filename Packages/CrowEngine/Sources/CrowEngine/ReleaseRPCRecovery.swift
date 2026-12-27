@@ -151,6 +151,7 @@ extension ReleaseRPC {
                 }
                 // To run anything again, its commands are written again.
                 record.rollback = nil
+                record.noteRollbackDuringDeploy(at: time)
                 return
             }
             if remove {

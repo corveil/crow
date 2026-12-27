@@ -75,12 +75,12 @@ extension ReleaseRecord {
     }
 
     /// The last roll-back that was run, unless the run was started again since,
-    /// here or on GitHub.
+    /// here or on GitHub, or still deployed when it was reported.
     var rollbackAction: ReleaseAction? {
         guard let action = actions.last(where: { action in
             action.kind == ReleaseAction.rollback
                 || (action.kind == ReleaseAction.rerun && action.outcome != ReleaseAction.RerunOutcome.notDone.rawValue)
-        }), action.kind == ReleaseAction.rollback else { return nil }
+        }), action.kind == ReleaseAction.rollback, action.duringDeploy != true else { return nil }
         if let run, action.isBefore(run: run.id, attempt: run.attempt ?? 1, startedAt: run.startedAt) { return nil }
         return action
     }
@@ -118,8 +118,10 @@ extension ReleaseRecord {
             return now.timeIntervalSince(pushed) < ReleaseRecovery.tagShowsWithin ? .tagging : .tagGone
         }
         if isRerunning(at: now) || openRollback != nil { return .deploying }
-        if lastRollback == .done { return .rolledBack }
+        // What Crow sees of a deploy goes before what was reported.
         let stage = watchedStage(at: now)
+        if stage == .deploying { return stage }
+        if lastRollback == .done { return .rolledBack }
         return isHalfRolledBack && (stage == .out || stage == .unclear) ? .halfRolledBack : stage
     }
 
@@ -209,13 +211,22 @@ extension ReleaseAction {
 // MARK: - A cancel, as the run ended
 
 extension ReleaseRecord {
+    /// Notes that the last roll-back was reported while the deploy still goes on.
+    mutating func noteRollbackDuringDeploy(at now: Date) {
+        guard let back = rollbackAction, watchedStage(at: now) == .deploying,
+              let index = actions.firstIndex(where: { $0.id == back.id }) else { return }
+        actions[index].duringDeploy = true
+        actions[index].detail = [back.detail, "The deploy was still going, so it doesn't count"].compactMap { $0 }.joined(separator: ". ")
+    }
+
     /// Writes down how a cancel ended, once the run did. Only the run says:
     /// GitHub takes the request, and can still be too late.
-    mutating func settleCancel(at now: Date) {
+    /// - Parameter publishes: the repo has no deploy job, so nothing tells when
+    ///   the run began to change what users get.
+    mutating func settleCancel(publishes: Bool, at now: Date) {
         guard let open = openCancel, let index = actions.firstIndex(where: { $0.id == open.id }), let run, let watch,
               run.id == open.run else { return }
         let outcome: ReleaseAction.CancelOutcome, detail: String
-        let what = watch.state.isPublish ? "publishing" : "the deploy job"
         if (run.attempt ?? 1) > (open.attempt ?? 1) {
             (outcome, detail) = (.notDone, "The run was started again meanwhile")
         } else if run.status != "completed" {
@@ -223,11 +234,14 @@ extension ReleaseRecord {
         } else if watch.state == .deployFailed || watch.state.isOut
                     || [.notSeenLive, .urlNotAllowed, .noLiveCheck].contains(watch.reason) {
             let how = run.deployConclusion == "cancelled" ? ". It was cancelled partway" : ""
-            (outcome, detail) = (.tooLate, "The run didn't stop before \(what) started\(how)")
+            (outcome, detail) = (.tooLate, publishes ? "It was out before the run stopped" : "The run didn't stop before the deploy job started\(how)")
+        } else if watch.state == .failedBeforeDeploy {
+            let who = run.conclusion == "cancelled" ? "GitHub stopped the run" : "The run ended by itself"
+            (outcome, detail) = (.stopped, "\(who) before the deploy job started")
         } else if run.conclusion == "cancelled" {
-            (outcome, detail) = (.stopped, "GitHub stopped the run before \(what) started")
+            (outcome, detail) = (.partway, (publishes ? "Some of it may be published already" : "GitHub stopped the run") + ". \(watch.detail)")
         } else {
-            (outcome, detail) = (.stopped, "The run ended by itself before \(what) started")
+            (outcome, detail) = (.tooLate, "The run had ended by itself. \(watch.detail)")
         }
         actions[index].outcome = outcome.rawValue
         actions[index].detail = detail

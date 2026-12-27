@@ -158,7 +158,7 @@ struct ReleaseApprovals: Equatable {
                 isNeeded: !tagged && stage != .tagGone)
         }
         if tagged, !isOver, !later {
-            for found in Self.recovery(record, stage: stage, choice: choice, lane: lane, now: now) {
+            for found in Self.recovery(record, stage: stage, choice: choice, lane: lane, publishes: current?.recipe.deploy == nil, now: now) {
                 offer(
                     found.kind, found.title, items: found.items, locks: found.locks, since: found.since,
                     isNeeded: found.isNeeded)

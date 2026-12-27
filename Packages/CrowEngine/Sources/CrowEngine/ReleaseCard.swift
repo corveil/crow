@@ -320,7 +320,10 @@ struct ReleaseCard: Equatable {
                 let isCancelled = cancel?.outcome == ReleaseAction.CancelOutcome.stopped.rawValue && cancel?.attempt == record.run?.attempt
                 return (isCancelled ? "Cancelled" : "It failed") + " before the deploy. Production is unchanged"
             case .deployFailed: return "The deploy failed"
-            case .publishFailed: return "Publishing failed"
+            case .publishFailed:
+                let cancel = record.lastAction(ReleaseAction.cancelRun)
+                let isCancelled = cancel?.outcome == ReleaseAction.CancelOutcome.partway.rawValue && cancel?.attempt == record.run?.attempt
+                return isCancelled ? "Publishing was cancelled partway" : "Publishing failed"
             case .live, .published, .nothingToDeploy:
                 let out = state == .live ? "Live" : state == .published ? "Published" : "Tagged, with nothing to deploy"
                 return withTests(out, tested: "\(out) and tested")

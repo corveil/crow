@@ -148,7 +148,7 @@ With it on, the card has buttons. You can approve these, each on its own:
 | **Tests** | The listed tests that write, spend money or reach people. A test nobody described is listed as *nobody said what it changes* |
 | **Filing** | The listed findings, filed as issues |
 | **Run again** | Running the failed jobs of one run again, once ([after a failure](#when-a-release-fails)) |
-| **Cancel the run** | Cancelling one run, before it deploys |
+| **Cancel the run** | Cancelling one run |
 | **Roll back** | The exact commands listed. The session's agent runs them |
 
 - **An approval names exactly what it covers**, and each opens a dialog that lists it. The record keeps who approved, when and what the card showed. The name is the clone's git name, or your Mac account's: it says whose Crow it was, and proves no one's identity.
@@ -211,7 +211,7 @@ The card says what is live and what you can do. Crow does none of it by itself.
 
 **Run again** runs the failed jobs of the same run again. The tag stays where it is: a version that was tagged is never tagged again. Crow asks GitHub once. When the answer gets lost, or Crow restarts, it reads the run to see whether it runs again, and never asks a second time. If someone started it again on GitHub meanwhile, the card says so and Crow asks for nothing.
 
-**Cancel the run** shows while the run goes on, until the deploy job starts. GitHub can be too late, so the card says what came of it: it stopped before the deploy, it was too late, or GitHub said no.
+**Cancel the run** shows while the run goes on, until the deploy job starts. GitHub can be too late, so the card says what came of it: it stopped before the deploy, it was too late, or GitHub said no. In a repo with no deploy job, nothing tells when a run begins to publish. The button then stays until the run ends, and after a cancel the card says that some of it may be published already.
 
 **Roll back** takes two steps:
 
@@ -224,6 +224,8 @@ The card says what is live and what you can do. Crow does none of it by itself.
 When the commands change after you approved them, the approval ends and the session is told to run nothing. To run anything again, it writes the commands again, and you approve again. While an approved roll-back isn't reported, no other release of the repo or its lane can be tagged. If the session is gone, report it yourself with the same command.
 
 A release that is live can be rolled back too: the session writes the commands, and the card offers them.
+
+What Crow sees of a deploy goes before what the session says. A roll-back that is reported while the deploy still goes on doesn't count: the release is deploying, holds its lane and can't be closed, and how the deploy ends decides.
 
 Crow looks at a release for a day after its roll-back. When someone runs it again on GitHub, it is deploying again: the card says so, and it goes first in its lane until that ends.
 

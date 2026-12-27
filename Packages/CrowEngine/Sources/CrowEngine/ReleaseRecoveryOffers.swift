@@ -45,7 +45,8 @@ extension ReleaseApprovals {
     }
 
     static func recovery(
-        _ record: ReleaseRecord, stage: ReleaseStage, choice: ReleaseChoice.Kind?, lane: [ReleaseLane.Lock], now: Date
+        _ record: ReleaseRecord, stage: ReleaseStage, choice: ReleaseChoice.Kind?, lane: [ReleaseLane.Lock],
+        publishes: Bool, now: Date
     ) -> [Recovery] {
         guard let watch = record.watch else { return [] }
         let lane = lane.map(\.words)
@@ -71,7 +72,8 @@ extension ReleaseApprovals {
         if isGoing, !isUnderWay, let run = record.run, run.status != "completed", !record.deployStarted,
            record.openCancel.map({ $0.outcome != nil && now.timeIntervalSince($0.startedAt) >= ReleaseRunner.lostFor }) ?? true {
             found.append(Recovery(
-                kind: .cancelRun, title: "Cancel the run", items: ["Cancel \(name(run)), before it changes production"],
+                kind: .cancelRun, title: "Cancel the run", items: ["Cancel \(name(run))"
+                    + (publishes ? ". What it has published by then stays" : ", before it changes production")],
                 locks: [], since: run.startedAt ?? watch.since, isNeeded: false))
         }
 
@@ -115,6 +117,7 @@ extension ReleaseApprovals {
             switch action.outcome.flatMap(ReleaseAction.CancelOutcome.init) {
             case .asked: "GitHub was asked to cancel it"
             case .stopped: "It stopped before the deploy"
+            case .partway: "It stopped, and how far it got isn't known"
             case .tooLate: "It was too late"
             case .notDone: "It wasn't cancelled"
             case nil: "GitHub is being asked"
