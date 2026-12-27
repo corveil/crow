@@ -54,6 +54,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // and for terminal job runs. Decoded tolerantly: a wrong-typed value
     // reads as nil.
     public var jobPrompts: [String]?
+    // The prompts a scheduled job's terminal run still has to send, after the
+    // first, which launches the agent (crow#1987). Each leaves the list as it is
+    // sent, so what waits survives a snooze with no end time and a crowd
+    // restart, and a run with prompts left never reads as finished. Nil once all
+    // are sent or the session is finished, and for every other session. Decoded
+    // tolerantly.
+    public var jobPromptsToSend: [String]?
     // Set by every runtime switch (crow#1624): the conversation moved between
     // the terminal and the SDK runtime, so a later terminal launch must resume
     // it by `harnessConversationID`, never with `--continue` (which skips
@@ -758,6 +765,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
         attention = (try? container.decodeIfPresent(SessionAttention.self, forKey: .attention)) ?? nil
         jobPrompts = (try? container.decodeIfPresent([String].self, forKey: .jobPrompts)) ?? nil
+        jobPromptsToSend = (try? container.decodeIfPresent([String].self, forKey: .jobPromptsToSend)) ?? nil
 
         resumeByID = (try? container.decodeIfPresent(Bool.self, forKey: .resumeByID)) ?? nil ?? false
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
