@@ -607,6 +607,7 @@ final class PRStatusController {
         // Checks
         let checksPass: PRStatus.CheckStatus
         var failedChecks: [String] = []
+        var awaitsFullSuite = false
         switch pr.checksState {
         case "SUCCESS":
             checksPass = .passing
@@ -656,6 +657,7 @@ final class PRStatusController {
                     // passed never gets here: the parser already turned its
                     // stale-red rollup into SUCCESS (CROW-1675).
                     checksPass = .unknown
+                    awaitsFullSuite = !ciFull
                 } else {
                     checksPass = .failing
                     failedChecks = effective
@@ -709,9 +711,28 @@ final class PRStatusController {
             },
             // Whether this PR's checks include `CI Gate` (ADR 0082, CROW-3716).
             usesCIGate: pr.ciGatePresent,
+            fullSuite: fullSuiteState(of: pr),
+            awaitsFullSuite: awaitsFullSuite,
             reviewingBy: pr.reviewingStatus?.reviewer(of: pr.url) ?? pr.reviewingBy,
             selfReviewState: pr.selfReviewState
         )
+    }
+
+    /// The suite's state on a PR that carries `ci:full`, nil without it
+    /// (crow#2007). Read from `CI Gate`, not from the whole rollup, so a red
+    /// check outside the suite doesn't read as a failed suite. While any
+    /// check is pending it is running: a gate red from before the label can
+    /// still be there then.
+    nonisolated static func fullSuiteState(of pr: ViewerPR) -> PRStatus.FullSuiteState? {
+        guard CIGateConvention.hasFullSuiteLabel(pr.labels) else { return nil }
+        if pr.anyCheckPending { return .running }
+        let failed = CIGateConvention.actionableFailedChecks(
+            rawFailed: pr.failedCheckNames, ciFullPresent: true,
+            hasOtherTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess)
+        if failed.contains(CIGateConvention.checkName) { return .failed }
+        // Neither red nor green: no gate on this head yet, a cancelled one, or
+        // a lone red left from before the label.
+        return pr.ciGatePassed ? .passed : .pending
     }
 }
 

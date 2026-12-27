@@ -11,7 +11,8 @@ func makeSnapshotHandlers(
     appState: AppState,
     store: JSONStore,
     rebuildScorecard: (@MainActor @Sendable () async -> Void)?,
-    devRoot: String
+    devRoot: String,
+    ciQueue: CIQueueController? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -32,8 +33,11 @@ func makeSnapshotHandlers(
         // serialize on the actor; encoding an immutable copy cannot tear AppState.
         // Memory only — do not await GitHub or other I/O here.
         "list-sessions-live": { _ in
+            let config = ConfigStore.loadConfig(devRoot: devRoot)
             let snapshots = await MainActor.run {
-                snapshotLiveSessions(from: appState, stored: store.data)
+                snapshotLiveSessions(
+                    from: appState, stored: store.data,
+                    ciFull: CIFullChipSource(appState: appState, config: config, queue: ciQueue))
             }
             return encodeLiveSessions(snapshots)
         },
@@ -369,15 +373,19 @@ struct LiveSessionSnapshot: Sendable {
     /// (crow#1911). Nil when none is recorded. Sent whatever debug mode says;
     /// only the badge that draws it is gated.
     var prRounds: PRRoundSummary? = nil
+    /// The CI chip's facts (crow#2007). Nil with `ci.fullChip` off.
+    var ciFull: CIFullSnapshot? = nil
 }
 
 /// Walk `appState.sessions` and copy every field the live payload needs.
 /// Must stay on MainActor: `SessionHookState` is actor-isolated, and readers
 /// need a consistent copy of RC / PR / watcher / analytics inputs. `stored` is
-/// where the per-PR rounds are read from.
+/// where the per-PR rounds are read from, and `ciFull` where the CI chip's
+/// facts are, nil with its trial flag off.
 @MainActor
 func snapshotLiveSessions(
-    from appState: AppState, stored: StoreData = StoreData(), now: Date = Date()
+    from appState: AppState, stored: StoreData = StoreData(), now: Date = Date(),
+    ciFull: CIFullChipSource? = nil
 ) -> [LiveSessionSnapshot] {
     appState.sessions.map { session in
         let id = session.id
@@ -429,7 +437,8 @@ func snapshotLiveSessions(
             autoMerge: appState.autoMergeState[id],
             autoRebase: appState.autoRebaseState[id],
             analytics: analytics,
-            prRounds: prRounds
+            prRounds: prRounds,
+            ciFull: ciFull?.snapshot(for: id)
         )
     }
 }
@@ -461,6 +470,9 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
         }
         if let autoRebase = snap.autoRebase {
             entry["auto_rebase_state"] = watcherStateJSON(autoRebase)
+        }
+        if let ciFull = snap.ciFull {
+            entry["ci_full"] = ciFull.json
         }
         if let dto = snap.analytics, let encoded = try? JSONValue(encoding: dto) {
             entry["analytics"] = encoded

@@ -277,7 +277,8 @@ function childChipView(c) {
   const state = childStateLabel(c);
   if (c.pr && c.pr.label) {
     const pr = childPrStatus(c.pr);
-    const parts = prBadgeParts(pr);
+    // With the CI chip its own row has (crow#2007).
+    const parts = prBadgeParts(pr, null, false, null, liveFor(c.id).ci_full);
     const desc = [c.pr.label]
       .concat(c.pr.state === 'closed' ? ['Closed'] : [], parts.map((p) => p.a11yLabel || p.label))
       .join(', ');
@@ -691,7 +692,7 @@ function sessionRowSignature(s) {
     s.manager_workspace_id || null, s.manager_workspace_name || null,
     !!s.is_explore, s.org_goal || null,
     prLink ? [prLink.label || 'PR',
-      prBadgeView(live.pr, live.auto_merge_state, s.auto_merge, live.auto_rebase_state)] : null,
+      prBadgeView(live.pr, live.auto_merge_state, s.auto_merge, live.auto_rebase_state, live.ci_full)] : null,
     // The children's chips (crow#1830).
     childChipsView(s),
     background.length
@@ -913,7 +914,7 @@ function sessionRow(s) {
     prb.style.color = color;
     prb.style.borderColor = color;
     const parts = prBadgeParts(pr, liveFor(s.id).auto_merge_state, s.auto_merge,
-                               liveFor(s.id).auto_rebase_state);
+                               liveFor(s.id).auto_rebase_state, liveFor(s.id).ci_full);
     for (const part of parts) {
       const ico = part.icon ? icon(part.icon, 10) : el('span', 'pr-ico', part.glyph);
       ico.style.color = part.color;

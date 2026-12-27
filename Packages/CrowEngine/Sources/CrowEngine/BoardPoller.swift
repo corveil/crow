@@ -349,6 +349,10 @@ final class BoardPoller {
             ciGatePresent: winner.ciGatePresent || loser.ciGatePresent,
             anyCheckPending: winner.anyCheckPending || loser.anyCheckPending,
             hasNonGateTerminalNonSuccess: winner.hasNonGateTerminalNonSuccess || loser.hasNonGateTerminalNonSuccess,
+            // A pass belongs to one commit, so the loser's counts only on the
+            // same head (crow#2007).
+            ciGatePassed: winner.ciGatePassed
+                || (loser.ciGatePassed && winner.headRefOid == loser.headRefOid),
             // Nil when the label didn't survive the union — a timeline actor
             // with no label is a review that already ended.
             reviewingBy: reviewingBy,
@@ -693,6 +697,7 @@ final class BoardPoller {
             ciGatePresent: pr.ciGatePresent,
             anyCheckPending: pr.anyCheckPending,
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
+            ciGatePassed: pr.ciGatePassed,
             reviewingBy: pr.reviewingBy,
             reviewingStatus: pr.reviewingStatus,
             isCrossRepository: pr.isCrossRepository,
@@ -749,6 +754,7 @@ final class BoardPoller {
             ciGatePresent: pr.ciGatePresent,
             anyCheckPending: pr.anyCheckPending,
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
+            ciGatePassed: pr.ciGatePassed,
             reviewingBy: labels.contains(where: {
                 $0.name.caseInsensitiveCompare(ReviewingLabel.name) == .orderedSame
             }) ? pr.reviewingBy : nil,

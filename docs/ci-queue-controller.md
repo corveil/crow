@@ -82,6 +82,26 @@ They persist in the repo's queue file, `{devRoot}/.claude/ci-queues/{owner}-{nam
 
 `crow ci-queue status [--repo owner/name]` prints each repo's queue as `crowd` last read it: the holder and why, the queue in order with each PR's readiness reasons, the PR being advanced and its phase, the let-run and merged-by-hand PRs, other PRs carrying `ci:full`, unreadable PRs, open decisions with their buttons (`actions[].cli`), and the last ten things it did. `ignored` lists the session PR links it doesn't take, with the reason. Every action is also logged to `crowd-automation.log` with a `ci-queue:` prefix.
 
+## The CI chip on a session (trial)
+
+With the `ci.fullChip` [trial flag](trial-flags.md) on (`crow flag on ci.fullChip`, or Settings → Experimental → Trials), a session whose PR is open, in a repo that follows the CI Gate convention, shows one CI chip in its header (crow#2007). Its sidebar row shows the same chip as an icon in the PR pill, with the words in the tooltip and the aria label. A parent session's chip for a child's PR shows the icon too. The flag ships off, and with it off nothing changes.
+
+| Chip | When |
+|---|---|
+| `Waiting for ci:full` | No label. The tooltip gives the queue's reasons when it has any: "not approved yet", "held by the operator", "2 PRs ahead of it in the queue", "the queue is stopped for this repo". |
+| `CI queue: next` | No label, and the queue picks it next. |
+| `CI queue: updating` | The queue picked it: it is updating it from its base, waiting for its head's run to start, or has just added the label. |
+| `ci:full · running` | Labeled, and a check is still running or the suite has no result on this commit yet. |
+| `ci:full · passed` | Labeled, and the latest `CI Gate` run passed. |
+| `ci:full · failed` | Labeled, and the suite failed. The tooltip names the failed checks. |
+
+- The label states come from the PR status `crowd` already polls, so they show with the CI queue off, and on a PR the queue doesn't have. The queue states need the queue on. A labeled PR never shows a queue state.
+- The chip takes the place of the checks part when both would say the same thing: "No checks" that is only the missing label, or the labeled suite's own result. A red check outside the suite keeps its own part beside the chip.
+- It follows a label change on the next PR status refresh, and a queue change on the browser's next poll (every 4 seconds). It makes no GitHub calls of its own.
+- "Follows the convention" means the PR has a `CI Gate` check or `ci:full`, the queue has it, or another session's PR in the same repo does.
+
+`crowd` sends the facts as `ci_full` on each `list-sessions-live` row, only while the flag is on. The queue's part is a `CIQueuePlace` (`waiting`, `next` or `updating`, with reasons), which another source, such as the merge train (crow#1978), can fill in instead.
+
 ## Fail closed
 
 - A queued PR it can't read might be the one running the suite, so a repo with an unreadable queued PR gets no writes that poll.
