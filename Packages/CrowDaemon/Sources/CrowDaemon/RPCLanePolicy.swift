@@ -221,6 +221,16 @@ enum RPCLanePolicy {
         // two registers can't lose each other's page without a lane.
         "page-register": .concurrent,
         "page-remove": .concurrent,
+        // Release records (crow#2015): writes to one release apply in the
+        // order they were sent. A plan asks git and GitHub first, so it takes
+        // its release's lane and no other. `ReleaseStore`'s lock guards the
+        // files themselves.
+        "release-plan": .on("release"),
+        "release-hold": .on("release"),
+        "release-ask": .on("release"),
+        "release-clear": .on("release"),
+        "release-order": .on("release"),
+        "release-recipe-set": .on("repo"),
         "workspace-add": .fixed(.config),
         "workspace-edit": .fixed(.config),
         "workspace-remove": .fixed(.config),

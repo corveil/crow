@@ -382,6 +382,10 @@ struct ParityGateTests {
         // presumes writes (crow#1620).
         "agent-events-subscribe",
         "agent-events-unsubscribe",
+        // `release-changes` lists what a release would ship and records nothing
+        // — a read — but it is named after its CLI path `crow release changes`,
+        // so the heuristic presumes a write (crow#2015).
+        "release-changes",
     ]
 
     /// `isWrite` is hand-set per row, deliberately, because a `get-`/`list-`
