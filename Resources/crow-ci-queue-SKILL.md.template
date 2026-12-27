@@ -103,7 +103,7 @@ It returns:
   - `queue[]`: every other open queued PR, in order. The queue file's `order` comes first, then oldest first.
   - `next`: the first ready PR in `queue`, or `null`.
   - `to_strip`: the queued PRs other than the holder that carry `ci:full`.
-  - `manual_merge`: open session PRs that aren't set to Ship, each with `merge_setting` (`ask`, `hold`, `ship` while `crowd` hasn't added the label yet, or `null` when unknown), `full_label`, `run_state`, and `added` (true when the queue file's `add` named it). Never stripped or labeled.
+  - `manual_merge`: open session PRs that aren't set to Ship, each with `merge_setting` (`ask`, `hold`, or `null` when unknown), `full_label`, `run_state`, and `added` (true when the queue file's `add` named it). Never stripped or labeled.
   - `held`, `done` (merged or closed), `foreign_labeled` (PRs with `ci:full` that no live session owns), and `unreadable`.
 - `ignored[]`: PR links that aren't queued, with the reason. Examples: a repo without the convention, a non-GitHub URL, a linked PR whose head branch isn't its session's branch.
 

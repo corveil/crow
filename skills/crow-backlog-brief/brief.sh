@@ -544,19 +544,26 @@ def check_state:
           else "none" end) end;
 def num_key: split("#") | [.[0], (.[1] | tonumber)];
 ($scope[0]) as $sc
+# PRs whose live session is set to Ship. Crow merges those itself, and leaves
+# crow:merge off one that has ci:full.
+| ([ (($sessions[0] // null) | if type == "object" then (.sessions // []) else [] end)[]
+     | select(type == "object" and .kind != "review" and (.status == "active" or .status == "inReview") and .autonomy == "ship")
+     | (.links // [])[] | select(.type == "pr") | .url // "" | ascii_downcase ]) as $ship_urls
 | ([$sc.epics[] | ., .children[]] + $sc.free) as $units
 | ($units | map(.key)) as $inscope
 | ($units | map({key: .key, value: .}) | obj) as $iss
 | [ $prs[] | . as $p
     | {repo, number, key: "\(.repo)#\(.number)", title, url, draft, review, labels,
-       crow_merge: ((.labels | index("crow:merge")) != null), mergeable, created, branch, author,
+       crow_merge: ((.labels | index("crow:merge")) != null),
+       ships: ((.labels | index("crow:merge")) != null or ((.url // "" | ascii_downcase) | member($ship_urls))),
+       mergeable, created, branch, author,
        checks: (if .draft then "not_read" else (.checks_raw | check_state) end),
        failing: [(.checks_raw // [])[] | select(.bucket == "fail" or .bucket == "cancel") | .name],
        links: ($p | links($p.repo))} ]
   | sort_by([.repo, .number]) as $rows
 | def pr_state:
     if .draft then "PR draft"
-    elif .review == "APPROVED" then "PR approved" + (if .crow_merge then ", crow:merge" else "" end)
+    elif .review == "APPROVED" then "PR approved" + (if .crow_merge then ", crow:merge" elif .ships then ", set to Ship" else "" end)
     elif .review == "CHANGES_REQUESTED" then "PR changes requested"
     else "PR in review" end;
   ([ $rows[] | . as $p | .links[] | select(.key | member($inscope))
@@ -578,12 +585,12 @@ def num_key: split("#") | [.[0], (.[1] | tonumber)];
     status: "ok",
     counts: {
       open_prs: ($rows | length),
-      ready_to_merge: ([$rows[] | select(.review == "APPROVED" and (.draft | not) and .mergeable == "MERGEABLE" and .checks == "green" and (.crow_merge | not))] | length),
+      ready_to_merge: ([$rows[] | select(.review == "APPROVED" and (.draft | not) and .mergeable == "MERGEABLE" and .checks == "green" and (.ships | not))] | length),
       in_flight: ($flight | length),
       merged_since: ($merged_rows | length)
     },
     sessions_read: (($ss | type) == "object"),
-    ready_to_merge: [$rows[] | select(.review == "APPROVED" and (.draft | not) and .mergeable == "MERGEABLE" and .checks == "green" and (.crow_merge | not)) | .key],
+    ready_to_merge: [$rows[] | select(.review == "APPROVED" and (.draft | not) and .mergeable == "MERGEABLE" and .checks == "green" and (.ships | not)) | .key],
     prs: $rows,
     in_flight: $flight,
     merged_since: $merged_rows

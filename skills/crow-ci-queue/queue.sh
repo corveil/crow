@@ -18,8 +18,9 @@
 #   10 HEARTBEAT — nothing needs a decision yet; re-arm
 #   2  usage error, or another watcher already holds the repo (one per repo)
 #
-# The queue: open PRs carrying crow:merge that a live work session links from
-# its own branch, or that a queue file adds, in repos with the CI Gate
+# The queue: open PRs set to Ship (or carrying crow:merge) that a live work
+# session links from its own branch, or that a queue file adds, in repos with
+# the CI Gate
 # convention (ADR 0082, CIGateConvention.swift). Needs jq 1.6+. Reads GitHub
 # via `gh` and Crow via `crow`; override with GH_BIN / CROW_BIN / PS_BIN (tests do).
 #
@@ -264,11 +265,26 @@ fetch_pr() { # fetch_pr <owner/name> <number> → facts (exit 0), or {"error": �
      && jq_true '.data.repository.pullRequest != null' <<< "$resp" \
      && out=$(jq -c "$QUEUE_DEFS $FACTS_JQ" <<< "$resp" 2>&1) \
      && jq_true '.number != null' <<< "$out"; then
-    gate_review "$out"
+    gate_review "$(ship_label "$out")"
     return 0
   fi
   jq -cn --arg e "$(head -c 300 <<< "${out:-$resp}")" --arg pr "$repo#$n" '{error: "could not read \($pr): \($e)"}'
   return 1
+}
+
+# crowd leaves crow:merge off a PR set to Ship while it has ci:full, since the
+# label would run its suite again, and merges it on the setting. So such a PR
+# counts as labeled. Applied to every read, or status would call a PR ready and
+# advance would refuse it. UNLABELED_SHIP_PRS holds the lowercased URLs of the
+# PRs whose session is on Ship, set by `collect`. Not an older crowd's
+# full-send: it merges only a labeled PR.
+UNLABELED_SHIP_PRS='[]'
+ship_label() { # ship_label <facts> → facts
+  # shellcheck disable=SC2016
+  jq -c --argjson ship "$UNLABELED_SHIP_PRS" '
+    if (.url | ascii_downcase) as $u | any($ship[]; . == $u) then
+      .merge_label = true | .reasons -= ["no crow:merge"] | .ready = ((.reasons | length) == 0)
+    else . end' <<< "$1"
 }
 
 # The review rule is the merge gate's (crow#1817): `crow merge-gate --pr <url>`
@@ -488,9 +504,6 @@ def build($repo; $entries; $cfg; $labeled):
   | ($cfg.order // []) as $order
   | [$entries[] | select(.facts != null)
      | .facts + {session, added, merge_setting: (.session.autonomy // null)}
-     # crowd leaves crow:merge off a Ship PR while it has ci:full.
-     | if .merge_setting == "ship" then
-         .merge_label = true | .reasons -= ["no crow:merge"] | .ready = ((.reasons | length) == 0) else . end
      | (.number as $n | any($hold[]; . == $n)) as $held
      | .held = $held
      | if $held then .ready = false | .reasons += ["held by the operator"] else . end] as $prs
@@ -546,6 +559,8 @@ collect() { # collect <owner/name or empty>
     [$ss[] | select(.autonomy == "ship" or (.autonomy == "send" and .autonomy_enabled == true)) | .id] as $ids
     | [.[] | select(.session != null) | select(.session.id as $i | any($ids[]; . == $i))
        | .url | ascii_downcase] | unique' <<< "$tracked") || SHIP_PRS='[]'
+  UNLABELED_SHIP_PRS=$(jq -c -s '[.[] | select(.session.autonomy == "ship") | .url | ascii_downcase] | unique' \
+    <<< "$tracked") || UNLABELED_SHIP_PRS='[]'
   entries=$(mktemp "${TMPDIR:-/tmp}/crow-ci-queue.XXXXXX")
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue

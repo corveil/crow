@@ -283,7 +283,21 @@ check "in flight by PR and by live session; a completed session isn't" \
 check "a PR's issue also carries its live session" "S-2" "$(jq -r '.in_flight[] | select(.key == "acme/api#30") | .session' <<<"$out")"
 check "merged since" "acme/api#49" "$(jq -r '[.merged_since[].key] | join(" ")' <<<"$out")"
 check "sessions were read" "true" "$(jq -r .sessions_read <<<"$out")"
-rm "$FIX/sessions.json"
+# crowd leaves crow:merge off a Ship PR that has ci:full, and merges it itself.
+sessions_51() { # sessions_51 <setting>
+  jq --arg m "$1" '.sessions += [{"id": "S-4", "name": "api-51", "kind": "work", "status": "inReview", "autonomy": $m,
+    "links": [{"type": "pr", "url": "https://github.com/ACME/api/pull/51"}]}]' "$FIX/sessions.json" > "$FIX/sessions.next" \
+    && cp "$FIX/sessions.json" "$FIX/sessions.off" && mv "$FIX/sessions.next" "$FIX/sessions.json"
+}
+sessions_51 ship
+out=$(brief prs --config "$CONFIG" --scope "$SCOPE")
+check "a PR set to Ship isn't the operator's to merge, even with no crow:merge" "[] 0" \
+  "$(jq -r '"\(.ready_to_merge) \(.counts.ready_to_merge)"' <<<"$out")"
+mv "$FIX/sessions.off" "$FIX/sessions.json"
+sessions_51 ask
+out=$(brief prs --config "$CONFIG" --scope "$SCOPE")
+check "one on Ask me still is" '["acme/api#51"]' "$(jq -c .ready_to_merge <<<"$out")"
+rm "$FIX/sessions.off" "$FIX/sessions.json"
 out=$(brief prs --config "$CONFIG" --scope "$SCOPE")
 check "an unreadable Crow is reported, not guessed" "false" "$(jq -r .sessions_read <<<"$out")"
 check "without --merged-since nothing is listed" "0" "$(jq -r '.merged_since | length' <<<"$out")"
