@@ -26,7 +26,7 @@ struct ReleaseRPCHandlerTests {
 
                     """
                 case "rev-parse": args.last?.hasPrefix(Self.tagged) == true ? Self.tagged : Self.sha
-                case "describe": "v0.5.0\n"
+                case "rev-list": args.contains("--count") ? "1\n" : "\(Self.sha)\n\(Self.tagged)\n"
                 case "log": "\(Self.sha)\tFix a typo\n"
                 default: ""
                 }

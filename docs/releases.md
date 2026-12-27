@@ -10,7 +10,7 @@ A record is one repo, one version, one commit, named `owner/name@version`. The v
 crow release plan --release acme/api@v0.6.0
 ```
 
-`plan` fetches `origin` in your local clone, pins the tip of the default branch (or `--commit`), finds the last tag before it, and lists every pull request and direct commit since. The last tag is the nearest one `origin` has that is named the same way: `v0.6.0` looks for `v` and a digit, `web-v1.0` for `web-v` and a digit. With no such tag, pass `--since`.
+`plan` fetches `origin` in your local clone, pins the tip of the default branch (or `--commit`), finds the last tag, and lists every pull request and direct commit since. The last tag is the nearest one `origin` has that is named the same way: `v0.6.0` looks for `v` and a digit, `web-v1.0` for `web-v` and a digit. With no such tag, pass `--since`. A tag on the commit itself counts, so `v0.6.0` on the commit of `v0.6.0-rc.1` lists nothing and says so: pass `--since` with the last final release to see everything in it.
 
 Run it again to list the changes again. The commit stays pinned unless you pass another `--commit` with `--move`. A start you chose with `--since` stays too, until you pass another one. A start Crow found is looked up again, and a warning says when it moved, as it does once a release candidate is tagged.
 

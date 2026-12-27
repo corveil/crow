@@ -198,6 +198,11 @@ struct ReleaseRecipeStoreTests {
         _ = try service.setRecipe(["repo": .string("acme/site"), "recipe": json(ReleaseRecipeFormatTests.publishes)])
         #expect(try service.setRecipe(["repo": api, "recipe": deploys]).strings("lane_shared_with")
             == ["acme/.github", "acme/infra"])
+        // One that can't be read may share it too.
+        try Data("{".utf8).write(to: service.store.recipeURL("acme/infra"))
+        let shown = try service.recipe(["repo": api])
+        #expect(shown.strings("lane_shared_with") == ["acme/.github"])
+        #expect(shown.strings("warnings").contains { $0.contains("the recipe of acme/infra can't be read") })
     }
 
     @Test func aRecipeNothingCanCheckSaysSo() async throws {

@@ -65,7 +65,7 @@ struct ReleaseRecordPlanTests {
         for key in ["run", "live"] { #expect(release[key] == .null) }
 
         #expect(try await repo.remoteTags() == tags)
-        let reads: Set = ["ls-remote", "fetch", "rev-parse", "rev-list", "config", "describe", "merge-base", "log"]
+        let reads: Set = ["ls-remote", "fetch", "rev-parse", "rev-list", "merge-base", "log"]
         #expect(Set(repo.gitRuns.compactMap(\.first)).isSubset(of: reads))
     }
 
@@ -194,12 +194,58 @@ struct ReleaseRecordPlanTests {
         #expect(try await service.plan(["release": id]).strings("warnings") == [])
     }
 
-    @Test func aCloneThatFetchesNoTagsNeedsAStart() async throws {
+    /// A fetch leaves a tag the clone has where it was.
+    @Test func aTagMovedOnOriginCountsWhereItIsNow() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.work, "checkout", "--quiet", "-b", "side", "v0.5.0")
+        try await repo.commit("Aside")
+        try await repo.git(repo.work, "tag", "v0.5.1")
+        try await repo.push()
+        try await repo.git(repo.clone, "fetch", "--quiet", "origin")
+        try await repo.git(repo.work, "tag", "--force", "v0.5.1", "main~1")
+        try await repo.git(repo.work, "push", "--quiet", "--force", "origin", "v0.5.1")
+
+        let release = try await repo.service().plan(["release": id]).release
+        #expect(release["since"] == .string("v0.5.1"))
+        #expect(release["since_commit"] == .string(try await repo.head("main~1")))
+        #expect(release.list("changes").count == 1)
+        #expect(try await repo.git(repo.clone, "rev-parse", "v0.5.1") != repo.git(repo.work, "rev-parse", "v0.5.1"))
+
+        // And moved the other way, off the release, it is no start.
+        try await repo.git(repo.work, "tag", "--force", "v0.5.1", "side")
+        try await repo.git(repo.work, "push", "--quiet", "--force", "origin", "v0.5.1")
+        #expect(try await repo.service().changes(["repo": .string("acme/api")])["since"] == .string("v0.5.0"))
+    }
+
+    @Test func aCloneThatFetchesNoTagsStillFindsTheLastOne() async throws {
         let repo = try await ReleaseFixture()
         try await repo.git(repo.clone, "config", "remote.origin.tagOpt", "--no-tags")
-        #expect(await refusal { _ = try await repo.service().plan(["release": id]) }.contains("doesn't fetch tags"))
-        let release = try await repo.service().plan(["release": id, "since": .string("v0.5.0")]).release
-        #expect(release.list("changes").count == 3)
+        try await repo.git(repo.work, "tag", "v0.5.1", "HEAD~1")
+        try await repo.push()
+        #expect(try await repo.service().plan(["release": id]).release["since"] == .string("v0.5.1"))
+        #expect(try await repo.git(repo.clone, "tag", "--list", "v0.5.1").isEmpty)
+    }
+
+    /// A patch tagged later on an old branch, then merged, is not the nearest.
+    @Test func theNearestTagHasTheFewestCommitsAfterIt() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.work, "tag", "v0.5.5", "HEAD~1")
+        try await repo.git(repo.work, "checkout", "--quiet", "-b", "old", "v0.5.0")
+        try await repo.commit("Patch the old one")
+        try await repo.git(repo.work, "tag", "v0.5.1")
+        try await repo.git(repo.work, "checkout", "--quiet", "main")
+        try await repo.git(repo.work, "merge", "--quiet", "--no-ff", "-m", "Merge old", "old")
+        try await repo.push()
+        #expect(try await repo.service().plan(["release": id]).release["since"] == .string("v0.5.5"))
+    }
+
+    @Test func aCommitThatIsAlreadyTaggedSaysNothingChanged() async throws {
+        let repo = try await ReleaseFixture()
+        try await repo.git(repo.work, "tag", "v0.6.0-rc.1")
+        try await repo.push()
+        let result = try await repo.service().plan(["release": id])
+        #expect(result.release.list("changes").isEmpty)
+        #expect(result.strings("warnings").first?.contains("nothing changed since v0.6.0-rc.1: pass --since") == true)
     }
 
     /// A fetch that doesn't prune leaves the branch's ref in the clone.

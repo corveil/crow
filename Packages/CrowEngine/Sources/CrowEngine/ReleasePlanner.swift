@@ -56,6 +56,8 @@ public struct ReleasePlanner: Sendable {
 
     /// More commits than this in a range is a wrong start, not a release.
     static let maxCommits = 1_000
+    /// The tags compared for the nearest one: as many as `git describe` does.
+    static let maxTags = 10
     /// Commits asked about in one GraphQL query.
     static let batch = 50
 
@@ -129,7 +131,7 @@ public struct ReleasePlanner: Sendable {
             throw ReleaseError(
                 "\(commits.count) commits since \(start.name) is too many for one release: pass a later start with --since")
         }
-        if commits.isEmpty { warnings.append("nothing changed since \(start.name)") }
+        if commits.isEmpty { warnings.append("nothing changed since \(start.name): pass --since to start at an earlier tag") }
         return ReleaseScope(
             repo: repo, commit: head, since: start.name, sinceCommit: start.commit,
             changes: Self.changes(commits, pullRequests: try await pullRequests(commits, repo: repo)),
@@ -207,33 +209,41 @@ public struct ReleasePlanner: Sendable {
         throw ReleaseError("\(what) '\(text)' isn't a commit, a tag or a branch of origin")
     }
 
-    /// The nearest tag before `head` that matches `pattern` and `origin` has.
+    /// The nearest tag of `origin` at or before `head` that matches `pattern`:
+    /// the one with the fewest commits after it, as `git describe` has it.
+    ///
+    /// Not `git describe` itself: it goes by the clone's tags, and a fetch
+    /// neither moves a tag the clone has nor, with `--no-tags`, adds one. It
+    /// would pass over the right tag and take an older one without a word.
     private func lastTag(
         before head: String, in clone: String, origin: Origin, pattern: String
     ) async throws -> Start {
-        // `git describe` sees only the clone's tags. One it never fetched
-        // would be passed over, and an older one taken, without a word.
-        if let option = try? await io.git(clone, ["config", "--get", "remote.origin.tagOpt"]),
-           option.contains("--no-tags") {
+        var names: [String: String] = [:]
+        for (name, commit) in origin.tags where fnmatch(pattern, name, 0) == 0 {
+            // Two on one commit start the same range: `v1.0`, not `v1.0-rc.1`.
+            if let other = names[commit], (other.count, other) <= (name.count, name) { continue }
+            names[commit] = name
+        }
+        // Newest first, and no commit before one that builds on it. So the
+        // nearest is the first, unless a side branch with a tag was merged.
+        let tagged = names.isEmpty ? [] : try await io.git(clone, ["rev-list", "--date-order", head])
+            .split(separator: "\n").lazy.map(String.init).filter { names[$0] != nil }.prefix(Self.maxTags)
+        var nearest: (start: Start, distance: Int)?
+        for commit in tagged {
+            let count = try await io.git(clone, ["rev-list", "--count", "\(commit)..\(head)"])
+            guard let name = names[commit], let distance = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                throw ReleaseError("git can't count the commits after \(commit.prefix(12))")
+            }
+            if nearest.map({ distance < $0.distance }) ?? true {
+                nearest = (Start(name: name, commit: commit), distance)
+            }
+        }
+        guard let nearest else {
             throw ReleaseError(
-                "\(clone) doesn't fetch tags (its remote.origin.tagOpt is --no-tags), so the last one can't be found: "
+                "no tag of origin that looks like \(pattern) comes before \(head.prefix(12)): "
                     + "pass --since with the commit or tag of the last release")
         }
-        // A tag only in the clone was never released: look past it.
-        var excluded: [String] = []
-        while excluded.count <= 100 {
-            let args = ["describe", "--tags", "--abbrev=0", "--match", pattern]
-                + excluded.flatMap { ["--exclude", $0] } + [head]
-            guard let tag = try? await io.git(clone, args).trimmingCharacters(in: .whitespacesAndNewlines),
-                  !tag.isEmpty else { break }
-            if origin.tags[tag] != nil {
-                return Start(name: tag, commit: try await resolve(tag, in: clone, origin: origin, what: "tag"))
-            }
-            excluded.append(tag)
-        }
-        throw ReleaseError(
-            "no tag of origin that looks like \(pattern) comes before \(head.prefix(12)): "
-                + "pass --since with the commit or tag of the last release")
+        return nearest.start
     }
 
     /// Whether a branch `origin` has now holds `commit`. A tip that isn't in

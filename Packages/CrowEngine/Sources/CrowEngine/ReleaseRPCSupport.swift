@@ -297,8 +297,11 @@ public struct ReleaseRPC: Sendable {
         }
         var shared: [String] = []
         if let lane = version.recipe.lane {
-            shared = store.recipes().recipes
-                .filter { $0.repo != history.repo && $0.current?.recipe.lane == lane }.map(\.repo)
+            let (recipes, unreadable) = store.recipes()
+            shared = recipes.filter { $0.repo != history.repo && $0.current?.recipe.lane == lane }.map(\.repo)
+            warnings += unreadable.map {
+                .string("the recipe of \($0.name) can't be read, so whether it shares this lane isn't known: \($0.reason)")
+            }
         }
         return [
             "repo": .string(history.repo),

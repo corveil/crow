@@ -64,7 +64,7 @@ public struct ReleaseID: Hashable, Sendable, CustomStringConvertible {
         return version
     }
 
-    /// The `git describe --match` pattern of this version's tags: what comes
+    /// The glob pattern of this version's tags: what comes
     /// before its first digit, then a digit. `v0.6.0` looks for `v[0-9]*`, so
     /// a repo that tags `api-v1.0` and `web-v1.0` keeps the two apart.
     public var tagPattern: String {
