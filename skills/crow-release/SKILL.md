@@ -135,7 +135,8 @@ Before the tag, from the code at the planned commit, so that one round of approv
 
 1. `T sources --dir D --path {clone}` saves the text of each PR and issue, and finds earlier findings this release fixes. `T fixes --dir D` turns those into cases. For what an earlier release left open: `T gaps --dir D --from {its folder} --have local,ops,member`.
 2. Write a case for each change someone can check, in proportion: a docs fix needs no case, only a reason (`no_test` in its write-up). Most releases need a handful, and a big one goes to case writers with `${CLAUDE_SKILL_DIR}/case-brief.md`.
-3. `T check-cases --dir D`, then `T card --dir D`. That lists them on the card: a case that changes something by itself, with what it does in words, and cases that only read as one line per area.
+3. Give the smoke test in `release.json` the same `checks` and `does`. It runs against production too, so it needs its approval like any case.
+4. `T check-cases --dir D`, then `T card --dir D`. That lists them all on the card: a case that changes something by itself, with what it does in words, and cases that only read as one line per area.
 
 ## 4. Publish the page
 
@@ -236,7 +237,7 @@ With approvals off there are no such buttons: give the exact command or GitHub b
 Once it is live, and never before. Confirm with `R facts`, which also sets `deploy_at` in `release.json`. Then follow `references/testing.md`:
 
 1. `T card --dir D` says what `may_run`. Nothing else may, and with an `over` nothing runs at all. A case that waits is on the card already: say so once, and carry on with the rest.
-2. The smoke test first. If it fails, stop, and go to step 7's five lines.
+2. The smoke test first, the parts that `may_run` has. A part that still waits is said once, not run. If one fails, stop, and go to step 7's five lines.
 3. Then tier by tier, each run into its own `D/auto/{source}.json`. `T merge` folds them into the page's results, and `T card` tells Crow.
 4. **Look at a failure twice before you believe it.** Run a case that only reads once more before you record it. One that changes something was approved for one run, so record its failure as it is, then look again without running it: logs, a screenshot, what it left behind. To run it again: `T card --dir D --reopen {case id}`, and wait for the card.
 5. Clean up what the tests made, and list it again to prove it.
@@ -258,7 +259,7 @@ R facts --dir D --repo {owner/name} --version {tag}
 
 It saves what is in the release, with `planned: false`. Say once that Crow has no record of it. Then steps 3, 4, 8 and 9 with these differences: write-ups are optional (with none, the page has only its tests), `T card` isn't used, and `crow release note` has nothing to write to.
 
-Confirm that production runs the tag with the profile's own check, and set `deploy_at` in `release.json`. Before the first check that isn't public, ask for **one approval list** with AskUserQuestion: each class the cases need (prod writes and deleting them, spend with a cap, messages to people, ops reads, filing), naming the objects, the limit and the cleanup. Write the answers word for word to `D/approvals.md`, one line per class, such as `prod writes: yes, TEST keys, deleted after (2026-12-18 10:00)`. Run nothing that isn't on it. For the next release, plan it before the tag.
+Confirm that production runs the tag with the profile's own check, and set `deploy_at` in `release.json`. Before the first check that isn't public, ask for **one approval list** with AskUserQuestion: each class the cases and the smoke test need (prod writes and deleting them, spend with a cap, messages to people, ops reads, filing), naming the objects, the limit and the cleanup. Write the answers word for word to `D/approvals.md`, one line per class, such as `prod writes: yes, TEST keys, deleted after (2026-12-18 10:00)`. Run nothing that isn't on it. For the next release, plan it before the tag.
 
 ## Resuming
 
@@ -275,7 +276,7 @@ Publishing errors are in the decision-page reference, and test errors in `refere
 | `check` or `add` → `errors` | Find the missing facts. Never weaken a write-up to pass. |
 | `build` → changes with no write-up | Study them (step 2). |
 | `build` or `card` → `coverage` | Each PR needs a case, or a `no_test` reason in its write-up. |
-| `card` → `undescribed` | Those cases change something and don't say what. Add `does`, and run it again. |
+| `card` → `undescribed` | Those cases or smoke steps don't say what they do, so they never run. Add `checks`, and `does` when they change something, then run it again. |
 | `card` → `ran_without_approval` | Something ran that no approval named. Tell the operator which, plainly. |
 | `read-back` → `not_recorded` | The tag is out, or there is no record. The hold no longer stops anything: act on it from `to_act`. |
 | The operator approved, and `R facts` doesn't show it | The card or the plan changed after they looked. `offers` has what waits now. |

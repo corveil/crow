@@ -197,6 +197,8 @@ On the real org, these stay as they are. Their cases run on the local stack (**L
 
 Merge into `D/release.json` then adjust `section_order` to the release's areas.
 
+`smoke-workflow` has no `does` yet, so it never runs as it is. Pick the workflow, then write which one it runs, what a run costs, and where it delivers. With none that may send its output, take the entry out.
+
 ```json
 {
   "product": "Corveil",
@@ -251,22 +253,33 @@ Merge into `D/release.json` then adjust `section_order` to the release's areas.
   "smoke": [
     {"id": "smoke-version", "title": "Production runs the release",
      "steps": ["Open https://corveil.io/api/version."],
-     "expected": ["version is the tag and commit matches the tag's commit."]},
+     "expected": ["version is the tag and commit matches the tag's commit."],
+     "checks": [{"expect": 0, "how": "public", "needs": "none"}]},
     {"id": "smoke-signin", "title": "Sign in and the dashboard loads",
      "steps": ["Sign in at https://corveil.io/ui/login as an org admin.", "Open Usage, API keys, Guardrails and Dashboards."],
-     "expected": ["Each page loads with data and no error toast."]},
+     "expected": ["Each page loads with data and no error toast."],
+     "checks": [{"expect": 0, "how": "browser-auth", "needs": "auth-read"}]},
     {"id": "smoke-gateway", "title": "A model request goes through the gateway",
      "steps": ["Send one small /v1/messages request with a normal key.", "Open Usage."],
-     "expected": ["HTTP 200 with a reply.", "The request shows in usage within a minute with cost and key."]},
+     "expected": ["HTTP 200 with a reply.", "The request shows in usage within a minute with cost and key."],
+     "does": "Sends one small model request (at most 50 output tokens, a cent at most) with the operator's own key. It stays in the usage log.",
+     "checks": [{"expect": 0, "how": "api", "needs": "cost"}, {"expect": 1, "how": "api", "needs": "auth-read"}]},
     {"id": "smoke-mcp", "title": "MCP gateway serves connectors",
      "steps": ["List tools on https://corveil.io/mcp.", "Call one read-only tool."],
-     "expected": ["The org's tools are listed.", "The call succeeds and shows in the MCP audit log."]},
-    {"id": "smoke-workers", "title": "Workers and sensors are running",
-     "steps": ["Open Sensors and check last-poll times.", "Run one existing workflow."],
-     "expected": ["Recent successful polls, no new error state.", "The run completes and delivers."]},
+     "expected": ["The org's tools are listed.", "The call succeeds and shows in the MCP audit log."],
+     "checks": [{"expect": 0, "how": "api", "needs": "auth-read"}, {"expect": 1, "how": "api", "needs": "auth-read"}]},
+    {"id": "smoke-workers", "title": "Sensors are polling",
+     "steps": ["Open Sensors and check last-poll times."],
+     "expected": ["Recent successful polls, no new error state."],
+     "checks": [{"expect": 0, "how": "browser-auth", "needs": "auth-read"}]},
+    {"id": "smoke-workflow", "title": "A workflow runs and delivers",
+     "steps": ["Run one existing workflow."],
+     "expected": ["The run completes.", "Its output arrives where it delivers."],
+     "checks": [{"expect": 0, "how": "api", "needs": "prod-write"}, {"expect": 0, "how": "api", "needs": "cost"}, {"expect": 1, "how": "api", "needs": "external"}]},
     {"id": "smoke-public", "title": "Public site and docs load",
      "steps": ["Open https://corveil.com and https://corveil.com/docs."],
-     "expected": ["Pages render with no console errors or broken images."]}
+     "expected": ["Pages render with no console errors or broken images."],
+     "checks": [{"expect": 0, "how": "browser-public", "needs": "none"}]}
   ]
 }
 ```

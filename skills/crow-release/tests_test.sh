@@ -63,7 +63,8 @@ cat > "$RUN/release.json" <<'JSON'
   "customer": {"name": "Globex", "label": "globex", "prs": [54, 55], "section_order": ["Globex: billing", "Globex: SSO"],
                "blurb": "Globex asked for these; send them the results."},
   "smoke": [
-    {"id": "smoke-version", "title": "Prod runs the tag", "steps": ["Open /version."], "expected": ["version is v2.4.0"]}
+    {"id": "smoke-version", "title": "Prod runs the tag", "steps": ["Open /version."], "expected": ["version is v2.4.0"],
+     "checks": [{"expect": 0, "how": "public", "needs": "none"}]}
   ]
 }
 JSON
@@ -219,12 +220,12 @@ result() { mkdir -p "$C/dbdump/results"; jq -n --arg s "$2" '{status: $s, note: 
 KEY='Retry-After on 429s </script><!-- x (retry-after)'
 fresh_card
 out=$(card --dry-run); rc=$?
-check "a dry run tells Crow nothing" "0 0 5" "$rc $(notes) $(jq '.would_change | length' <<<"$out")"
+check "a dry run tells Crow nothing" "0 0 6" "$rc $(notes) $(jq '.would_change | length' <<<"$out")"
 out=$(card); rc=$?
 check "a case that changes something is a test of its own, cases that read are one per area" \
-  '0 ["Checks a person does","Read-only checks: Docs","Read-only checks: Globex: SSO","Read-only checks: Globex: billing","'"$KEY"'"]' "$rc $(jq -c '[.release.tests[].title] | sort' "$FAKE_CROW_DB")"
+  '0 ["Checks a person does","Read-only checks: Docs","Read-only checks: Globex: billing","Read-only checks: Smoke test","'"$KEY"'","SSO for Globex (globex-sso)"]' "$rc $(jq -c '[.release.tests[].title] | sort' "$FAKE_CROW_DB")"
 check "with what it does and its effect" 'Creates one TEST key and deletes it. ["writes"]' "$(jq -r --arg k "$KEY" '.release.tests[] | select(.title == $k) | "\(.does) \(.effects)"' "$FAKE_CROW_DB")"
-check "nothing is approved, so nothing may run" '[] 5 on' "$(jq -r '"\(.may_run) \(.waits | length) \(.approvals)"' <<<"$out")"
+check "nothing is approved, so nothing may run" '[] 6 on' "$(jq -r '"\(.may_run) \(.waits | length) \(.approvals)"' <<<"$out")"
 n=$(notes); card >/dev/null
 check "a second run sends nothing: the words an approval covers stay as they are" "$n" "$(notes)"
 approve "$KEY"
@@ -266,7 +267,7 @@ check "until it is deployed again" 'null ["retry-after"]' "$(card | jq -r '"\(.o
 # Replaced: Crow moved its open tests, and refuses a note on one of those.
 over_with '.release.replaced = {by: "acme/api@v2.5.0", at: "t"} | (.release.tests[] | select(.title | test("Docs") | not)).moved_to = "acme/api@v2.5.0"'
 ran tier3 docs-page pass '[0]'; result docs-page pass; ran tier4 retry-after pass '[0, 1]'; n=$(notes); out=$(card); rc=$?
-check "a replaced release takes the result of a test it still has, and says where the others went" '0 replaced [] 4 1' "$rc $(jq -r '"\(.over) \(.may_run) \(.moved | length)"' <<<"$out") $(($(notes) - n))"
+check "a replaced release takes the result of a test it still has, and says where the others went" '0 replaced [] 5 1' "$rc $(jq -r '"\(.over) \(.may_run) \(.moved | length)"' <<<"$out") $(($(notes) - n))"
 out=$(card --reopen retry-after); rc=$?
 contains "nothing is opened again on it" "$rc $out" "acme/api@v2.4.0 is replaced: nothing more is run for it"
 fresh_card; jq '.release.tests = [{title: "Invite a member (invite)", does: "d", effects: ["writes"], from: "acme/api@v2.3.0"}]' "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"
@@ -313,6 +314,78 @@ check "and so is a pass, before the page has it" '[] passed' "$(card | jq -c '.m
 check "merge no longer counts the runs that were set aside" "pass []" "$(rt merge --dir "$C" | jq -r '"\(.results[] | select(.id == "retry-after") | .status) \(.warnings)"')"
 result retry-after pass; card >/dev/null; result retry-after fail; card >/dev/null
 check "once the new result is on the page, the page counts again" "failed" "$(test_of .result)"
+
+# The smoke test runs against production, so it is on the card like any other.
+smoke() { jq "$1" "$C/release.json" > "$C/x" && mv "$C/x" "$C/release.json"; }
+line() { jq -c --arg k "$1" '[.release.tests[] | select(.title == $k) | [.does, .effects, .result]][0]' "$FAKE_CROW_DB"; }
+PAID='A model request (smoke-gateway)'; READS='Read-only checks: Smoke test'
+fresh_card
+smoke '.smoke += [{id: "smoke-gateway", title: "A model request", steps: ["Send one."], expected: ["200", "It shows in usage."], does: "Sends one small model request: a cent at most.",
+  checks: [{expect: 0, how: "api", needs: "cost"}, {expect: 1, how: "api", needs: "auth-read"}]}]'
+out=$(card)
+check "a smoke step that spends is a test of its own, with its words" '["Sends one small model request: a cent at most.",["spends"],null]' "$(line "$PAID")"
+check "those that only read share a line" '["Only reads: Prod runs the tag (smoke-version)",[],null]' "$(line "$READS")"
+check "both wait, and neither may run" '[] ["smoke-gateway","smoke-version"]' "$(jq -c '.may_run, ([.waits[].cases[] | select(startswith("smoke-"))] | sort)' <<<"$out" | paste -sd' ' -)"
+approve "$READS"
+check "the read-only approval frees only what reads" '["smoke-version"]' "$(card | jq -c '.may_run')"
+approve "$PAID"
+check "its own approval frees the paid one" '["smoke-gateway","smoke-version"]' "$(card | jq -c '.may_run | sort')"
+ran smoke smoke-gateway fail '[0, 1]'
+check "for one run, and its result reaches Crow" '["smoke-version"] "failed"' "$(card | jq -c '.may_run') $(line "$PAID" | jq -c '.[2]')"
+check "a run of it can be opened again" '["smoke-gateway"]' "$(card --reopen smoke-gateway | jq -c '.reopened')"
+# An older release.json says nothing about what its smoke test needs.
+fresh_card; smoke 'del(.smoke[0].checks)'; out=$(card)
+check "a smoke step that doesn't say what it needs isn't taken for a read" '["Nobody said what it does",["reaches_people","spends","writes"],null] ["smoke-version","globex-sso"]' \
+  "$(line 'Prod runs the tag (smoke-version)') $(jq -c '.undescribed' <<<"$out")"
+approve 'Prod runs the tag (smoke-version)'
+check "and doesn't run, whatever was approved" '[]' "$(card | jq -c '.may_run')"
+contains "check-cases says so" "$(rt check-cases --dir "$C" | jq -r '.warnings | join(" | ")')" "release.json smoke 1 (smoke-version): no checks"
+smoke '.smoke[0].checks = [{expect: 3, how: "api", needs: "cost"}, {expect: 0, how: "ops", needs: "ops", query: "q", when: "deploy+1d", trend: "drops"}]'
+errs=$(rt check-cases --dir "$C" | jq -r '.errors | join(" | ")')
+contains "a bad check of the smoke test fails" "$errs" "release.json smoke 1 (smoke-version): check 1: expect must be"
+contains "nor can it wait for a day" "$errs" "belongs in a case"
+fresh_card; jq '.[0].does = ("x" * 1901)' "$C/cases/a-gateway.json" > "$C/x" && mv "$C/x" "$C/cases/a-gateway.json"
+contains "words too long to show whole are an error" "$(rt check-cases --dir "$C" | jq -r '.errors | join(" | ")')" "does is longer than 1900 characters"
+
+# Cases that only read share a line. Its approval covers the cases in its words,
+# and no case that came later, whatever the others did.
+DOCS='Read-only checks: Docs'
+add() { # add <id> [<title>]
+  jq --arg i "$1" --arg t "${2:-Page $1}" '.cases += [.cases[] | select(.id == "docs-page") | .id = $i | .title = $t]' "$C/cases/b-customer.json" > "$C/x" && mv "$C/x" "$C/cases/b-customer.json"
+}
+where() { jq -c --arg i "$1" '[(.may_run | index([$i]) != null), ([.waits[] | select(.cases | index([$i]) != null) | .name])]'; }
+fresh_card; add r2; card >/dev/null; approve "$DOCS"; ran t1 docs-page fail '[0]'; result docs-page fail; card >/dev/null; add r3
+out=$(card)
+check "a case added after a failure waits, on a line of its own" '[false,["Read-only checks: Docs, part 2"]]' "$(where r3 <<<"$out")"
+check "the ones that were approved may still run" '["docs-page","r2"]' "$(jq -c '.may_run' <<<"$out")"
+check "and the failure stays under the words it ran under" '["Only reads: Docs page (docs-page); Page r2 (r2)",[],"failed"]' "$(line "$DOCS")"
+n=$(notes); card >/dev/null
+check "asking again changes nothing" "$n" "$(notes)"
+approve "$DOCS, part 2"
+check "once approved, it may run" '[true,[]]' "$(card | where r3)"
+add r4
+check "one more waits, and takes no approval away" '[false,["Read-only checks: Docs, part 3"]] ["docs-page","r2","r3"]' "$(card | where r4) $(card | jq -c '.may_run')"
+# The failure and the new case arrive together.
+fresh_card; add r2; card >/dev/null; approve "$DOCS"; ran t1 docs-page fail '[0]'; result docs-page fail; add r3
+check "also when Crow hears of both at once" '[false,["Read-only checks: Docs, part 2"]] "failed"' "$(card | where r3) $(line "$DOCS" | jq -c '.[2]')"
+fresh_card; card >/dev/null; approve "$DOCS"; ran t1 docs-page pass '[0]'; result docs-page pass; card >/dev/null; add r3
+check "and after a pass" '[false,["Read-only checks: Docs, part 2"]] ["docs-page"]' "$(card | where r3) $(card | jq -c '.may_run')"
+fresh_card; card >/dev/null; approve "$DOCS"; add r3; card >/dev/null
+check "and before anything ran" '[false,["Read-only checks: Docs, part 2"]] ["docs-page"]' "$(card | where r3) $(card | jq -c '.may_run')"
+fresh_card; card >/dev/null; add r3; card >/dev/null
+check "a line nobody approved just grows" '["Only reads: Docs page (docs-page); Page r3 (r3)",[],null]' "$(line "$DOCS")"
+fresh_card; add r2; card >/dev/null; approve "$DOCS"; card >/dev/null
+jq '(.cases[] | select(.id == "r2")).title = "Something else"' "$C/cases/b-customer.json" > "$C/x" && mv "$C/x" "$C/cases/b-customer.json"
+check "a case with another title isn't the one that was approved" '[false,["Read-only checks: Docs, part 2"]]' "$(card | where r2)"
+# A failure with no approval: what hasn't run still waits.
+fresh_card; add r2; card >/dev/null; ran t1 docs-page fail '[0]'; result docs-page fail
+check "a result with no approval frees nothing, and hides nothing" '[false,["Read-only checks: Docs, part 2"]] ["Read-only checks: Docs"]' "$(card | where r2) $(card | jq -c '.ran_without_approval')"
+# Too many for one line: the words are never cut, so no case hides behind them.
+fresh_card; for i in $(seq 10 39); do add "p$i" "A page with a long title, so that thirty of them do not fit on one line: number $i; and more"; done; card >/dev/null
+check "a long list goes on as many lines as it takes, each case once" '2 31 true' \
+  "$(jq -r '[.release.tests[] | select(.title | startswith("Read-only checks: Docs")) | .does] | "\(length) \([.[] | ltrimstr("Only reads: ") | split("; ")[]] | unique | length) \(all(length <= 1900))"' "$FAKE_CROW_DB")"
+approve "$DOCS"; n=$(notes)
+check "and one approval covers one of them" "true true" "$(card | jq -r '"\((.may_run | length) > 0 and (.may_run | length) < 31) \((.may_run | length) + ([.waits[] | select(.name | startswith("Read-only checks: Docs")) | .cases[]] | length) == 31)"')"
 
 # What is in the release is what Crow's record says, not a list from last week.
 fresh_card; record 51 52 53 54 55 56

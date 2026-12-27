@@ -335,6 +335,13 @@ def ops_warnings($bl; $deploy):
          "expected[\(.expect)] needs ops but is routed \(.how | tojson): route it how ops, with a query, trend and when, so ops-baseline and ops-run can run it"
        else empty end);
 
+# The operator approves these words, so all of them have to fit on the card.
+def does_errors:
+  if (.does // null) == null then empty
+  elif (.does | type) != "string" then "does must be a string"
+  elif (.does | length) > 1900 then "does is longer than 1900 characters: the operator approves all of it, so make it one or two sentences"
+  else empty end;
+
 def case_errors($bl; $deploy):
   . as $c
   | (if (.id | bad_id) then (.id | id_msg) else empty end),
@@ -343,7 +350,8 @@ def case_errors($bl; $deploy):
       | select((($c | .[$k] | type) == "array" and ($c | .[$k] | length) > 0 and ($c | .[$k] | map(nonempty) | all)) | not)
       | "\($k) must be a non-empty list of strings"),
     (if (.setup // null) == null or (.setup | strlist) then empty else "setup must be a list of strings" end),
-    (("where", "notes", "does") as $k | select(($c | .[$k] // null) != null and ($c | .[$k] | type) != "string") | "\($k) must be a string"),
+    (("where", "notes") as $k | select(($c | .[$k] // null) != null and ($c | .[$k] | type) != "string") | "\($k) must be a string"),
+    does_errors,
     (if (.prs | numlist) then empty else "prs is required: a list of the release PR numbers this case covers ([] when none)" end),
     (if (.issues // null) == null or (.issues | numlist) then empty else "issues must be a list of issue numbers" end),
     (if (.testability // null) == null or (.testability | member(TESTABILITY)) then empty
@@ -378,7 +386,11 @@ def smoke_errors:
     (if (.title | nonempty) then empty else "title is required" end),
     (("steps", "expected") as $k
       | select((($s | .[$k] | type) == "array" and ($s | .[$k] | length) > 0 and ($s | .[$k] | map(nonempty) | all)) | not)
-      | "\($k) must be a non-empty list of strings");
+      | "\($k) must be a non-empty list of strings"),
+    does_errors,
+    (.checks | check_errors($s.expected | arr | length)),
+    (.checks | arr | .[] | select(type == "object" and (.how == "ops" or (.when // null) != null))
+      | "the smoke test runs right after the deploy: a check with how ops or a when belongs in a case");
 
 def where_($what; $i): "\($what) \($i + 1)" + (if (.id | type) == "string" then " (\(.id))" else "" end);
 
@@ -417,6 +429,8 @@ def validate:
             | group_by(.) | .[] | select(length > 1)
             | "id \(.[0] | tojson) is used more than once: each id keys one result in the page db" ]),
       warnings: ([$per[].warnings[]]
+        + [$smoke | to_entries[] | .key as $i | .value | select(type == "object")
+           | ("release.json " + where_("smoke"; $i)) as $w | case_warnings(null; null) | "\($w): \(.)"]
         + (if ($bl | type) == "object" and $bl.unreadable == true then ["ops/baseline.json is not valid JSON: run ops-baseline --refresh"] else [] end)
         + (if $deploy == null and ([$cases[] | .checks | arr | .[] | select(type == "object" and (.how == "ops" or (.when // null) != null))] | length) > 0
            then ["release.json has no deploy_at (YYYY-MM-DDTHH:MM:SSZ, when prod started serving the tag): ops baselines and when dates need it"
@@ -588,8 +602,9 @@ cmd_page_data() {
 # in. A case that changes something is a test of its own, with what it does in
 # words. Cases that only read are one test per area, those on a local build are
 # one, and those only a person can do are one: 90 cases must not become 90
-# lines on the card. Nothing here approves; may_run is what Crow says is
-# approved, and nothing else may run.
+# lines on the card. The smoke test runs against production like any other, so
+# it is on the card the same way. Nothing here approves; may_run is what Crow
+# says is approved, and nothing else may run.
 #
 # An approval covers the exact words of a test. So a test is sent with its words
 # when it is new or they changed, and with only a result when that is what
@@ -614,7 +629,8 @@ def effect: if . == "prod-write" or . == "org-wide" or . == "member" then "write
 def by_person: .how == "human";
 # What a check runs on: a build on this machine is not production.
 def on_local: .how == "local" or .needs == "test-org" or .needs == "staging";
-def effects: [.checks | arr | .[] | select(type == "object") | select((by_person or on_local) | not) | .needs | effect] | unique;
+# With no checks nobody said what it needs, so it could do anything.
+def effects: if (.checks | arr | length) == 0 then ["reaches_people", "spends", "writes"] else [.checks | arr | .[] | select(type == "object") | select((by_person or on_local) | not) | .needs | effect] | unique end;
 def words: (if (.does | nonempty) then .does
             else ([.checks | arr | .[] | select(type == "object") | select((by_person or on_local) | not)
                    | select((.needs | [effect]) | length > 0) | .note | select(nonempty)] | join("; "))
@@ -629,10 +645,10 @@ def at_stake:
 def is_run($stake):
   (.covered | arr) as $c
   | if ($c | length) == 0 then .verdict == "pass" or .verdict == "fail" else any($c[]; . as $i | $stake | index($i) != null) end;
-# Input: the cases. → {id: {status, ran, page, auto, old}}. `old` are the results
+# Input: the cases and the smoke test. → {id: {status, ran, page, auto, old}}. `old` are the results
 # to set aside when this case is the one that is opened again.
 def states($page; $srcs; $was; $reopen):
-  [ .cases[] | . as $c | at_stake as $stake | ((effects | length) > 0) as $changes
+  [ (.smoke[], .cases[]) | . as $c | at_stake as $stake | ((effects | length) > 0) as $changes
     | ($page[$c.id] // "open") as $p
     | ($was[$c.id] // null) as $w
     | ($w != null and $w.done != true) as $again
@@ -666,32 +682,65 @@ def over:
     # operator says on the card that this version still is.
     elif any(.choices | arr | .[]; .kind == "test" and (.at // "") >= ($back.finished_at // "")) then null
     else "half_rolled_back" end;
-# → [{name, does, effects, cases}], in page order.
-def tests($rel):
-  sections($rel) as $s
-  | [$s.sections[] | .area as $a | .cases[] | . + {area: $a}] as $cases
-  | [$cases[] | select((effects | length) > 0)] as $changing
-  | [$cases[] | select((effects | length) == 0)] as $rest
-  | [$rest[] | select((.checks | arr | length) > 0 and (.checks | all(by_person)))] as $person
-  | [$rest[] | select(((.checks | arr | length) > 0 and (.checks | all(by_person))) | not)] as $reads
-  | [$reads[] | select(.checks | arr | length > 0 and all(.[]; on_local or by_person))] as $local
-  | ([$reads[].id] - [$local[].id]) as $prod_ids
-  | [ $changing[] | {name: ("\(.title | oneline | clip(180)) (\(.id))"), does: (words // "nobody said what it does" | oneline | clip(1900)),
-                     described: (words != null), effects: effects, cases: [.id]} ]
-    + [ ([$reads[] | select(.id | IN($prod_ids[]))] | group_by(.area))[] | sort_by(.id)
-        | {name: "Read-only checks: \(.[0].area)", described: true, effects: [],
-           does: ("Only reads. \(length) \(if length == 1 then "case" else "cases" end): " + ([.[].title | oneline] | join("; ")) | clip(1900)), cases: [.[].id]} ]
-    + (if ($local | length) == 0 then [] else [ $local | sort_by(.id)
-        | {name: "Checks on a local build", described: true, effects: [],
-           does: ("Builds the version and runs it on this machine, with its own database. Touches nothing in production. \(length) \(if length == 1 then "case" else "cases" end): " + ([.[].title | oneline] | join("; ")) | clip(1900)), cases: [.[].id]} ] end)
-    + (if ($person | length) == 0 then [] else [ $person | sort_by(.id)
-        | {name: "Checks a person does", described: true, effects: [],
-           does: ("You do these yourself, from the page. \(length) \(if length == 1 then "case" else "cases" end): " + ([.[].title | oneline] | join("; ")) | clip(1900)), cases: [.[].id]} ] end);
 def result_of($st):
   [.cases[] | $st[.] // "open"] as $r
-  | if any($r[]; . == "fail") then "failed"
+  | if ($r | length) == 0 then "open"
+    elif any($r[]; . == "fail") then "failed"
     elif any($r[]; . == "open" or . == "blocked") then "open"
     elif any($r[]; . == "pass") then "passed" else "skipped" end;
+# A case in the words of a line that many cases share. Its id is in there, so the
+# words say exactly which cases an approval covers.
+def entry: "\(.title | oneline | gsub(";"; ",") | clip(150)) (\(.id))";
+# Input: the cases that share the line $name. → its tests. A line that is
+# approved, or has a result, keeps its words and only the cases they name. Every
+# other case goes on a line that is still open to change, or on a new one
+# ("…, part 2"), and waits there for its own approval.
+def lines($name; $head; $there; $st; $on):
+  sort_by(.id) as $all
+  | ($name + ", part ") as $more
+  | ([ $there[] | . as $l
+       | (if .title == $name then 1
+          elif (.title | startswith($more)) and (.title | ltrimstr($more) | test("^[0-9]{1,4}$")) then (.title | ltrimstr($more) | tonumber)
+          else null end) as $n
+       | select($n != null) | {n: $n, name: .title, does: (.does // ""), approval, result, moved_to} ] | sort_by(.n)) as $mine
+  | (reduce $mine[] as $l ({taken: [], rows: [], loose: []};
+      .taken as $taken
+      | ($l.does | ltrimstr($head) | split("; ")) as $in
+      | [$in[] | capture("\\((?<id>[^() ]+)\\)$") | .id] as $named
+      # A case that has a result was run under these words, also when its title
+      # changed since. One that has none was not approved under the new title.
+      | [$all[] | select(.id | IN($taken[]) | not)
+         | select((entry | IN($in[])) or ((.id | IN($named[])) and ($st[.id] // "open") != "open")) | .id] as $hits
+      | if ($l.result == null and $l.approval == null and $l.moved_to == null and ({cases: $hits} | result_of($st)) == "open") then .loose += [$l.name]
+        else
+          # Never approved: it only holds what ran all the same.
+          [$hits[] | select(($on | not) or $l.approval != null or $l.moved_to != null or ($st[.] // "open") != "open")] as $keep
+          | if ($keep | length) > 0 or ($l.result != null and any($all[]; .id | IN($named[])))
+            then .taken += $keep | .rows += [{name: $l.name, does: $l.does, cases: $keep}] else . end
+        end)) as $kept
+  | [$all[] | select(.id | IN($kept.taken[]) | not)] as $rest
+  | (reduce $rest[] as $c ([];
+      if length > 0 and ($head | length) + ([(.[-1][], $c) | entry | length + 2] | add) <= 1900 then .[-1] += [$c] else . + [[$c]] end)) as $new
+  | ($kept.loose + [([range(1; ($mine | length) + ($new | length) + 1)] - [$mine[].n])[] | if . == 1 then $name else "\($more)\(.)" end]) as $names
+  | $kept.rows + [$new | to_entries[] | {name: $names[.key], does: ($head + ([.value[] | entry] | join("; "))), cases: [.value[].id]}]
+  | .[] | . + {described: true, effects: []};
+# → [{name, does, effects, cases}]: the smoke test, then the cases in page order.
+# $there: the tests Crow has. $st: each case with its status. $on: the card
+# takes approvals.
+def tests($rel; $there; $st; $on):
+  sections($rel) as $s
+  | ([.smoke[] | . + {area: "Smoke test"}] + [$s.sections[] | .area as $a | .cases[] | . + {area: $a}]) as $cases
+  | [$cases[] | select((effects | length) > 0)] as $changing
+  | [$cases[] | select((effects | length) == 0)] as $rest
+  | [$rest[] | select(.checks | all(by_person))] as $person
+  | [$rest[] | select(.checks | all(by_person) | not)] as $reads
+  | [$reads[] | select(.checks | all(on_local or by_person))] as $local
+  | [ $changing[] | (words != null and (.checks | arr | length) > 0) as $said
+      | {name: ("\(.title | oneline | clip(180)) (\(.id))"), does: (if $said then words else "Nobody said what it does" end | oneline | clip(1900)),
+         described: $said, effects: effects, cases: [.id]} ]
+    + [ ($reads - $local | group_by(.area))[] | "Read-only checks: \(.[0].area)" as $name | lines($name; "Only reads: "; $there; $st; $on) ]
+    + [ $local | lines("Checks on a local build"; "Builds the version and runs it on this machine, with its own database. Touches nothing in production: "; $there; $st; $on) ]
+    + [ $person | lines("Checks a person does"; "You do these yourself, from the page: "; $there; $st; $on) ];
 def say($st):
   [.cases[] | $st[.] // "open"] as $r
   | if ($r | length) < 2 then null
@@ -714,7 +763,7 @@ cmd_card() {
       missing: ($c[0].release - $c[0].excused - [.cases[] | select((.fix // null) == null) | (.prs // [])[]])}' "$WORK/valid.json"
     exit 1
   fi
-  if [[ -n "$REOPEN" ]] && ! jq -e --arg c "$REOPEN" 'any(.cases[]; .id == $c)' "$WORK/valid.json" >/dev/null; then
+  if [[ -n "$REOPEN" ]] && ! jq -e --arg c "$REOPEN" 'any((.smoke[], .cases[]); .id == $c)' "$WORK/valid.json" >/dev/null; then
     die "parse_args" "--reopen: no case $REOPEN"
   fi
 
@@ -753,7 +802,7 @@ cmd_card() {
     | states($st[0]; $srcs; $was; $reopen) as $state
     | ($state | map_values(.status)) as $st
     | (reduce $there[] as $t ({}; .[$t.title] = $t)) as $by
-    | [tests($rel[0] | obj)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
+    | [tests($rel[0] | obj; $there; $st; ($show[0].release.card.approvals // null) != null)[] | . + {ran: any(.cases[]; $state[.].ran)}] as $tests
     | ($show[0].release | over) as $over
     | { tests: $tests, over: $over,
         pending: [$state | to_entries[] | select(.value.pending) | .key],
@@ -823,17 +872,19 @@ cmd_card() {
     | [ .tests[] | . as $t | ($by[$t.name] // {}) as $c
         | ($c.result == "passed" or $c.result == "failed") as $over
         | . + {approval: (if $dry and ($t.cases | index([$reopen])) != null then null else $c.approval // null end), result: ($c.result // "open"), moved_to: ($c.moved_to // null),
+               # Crow has these very words, so an approval is for these very cases.
+               same: (($c.does // "") == $t.does and ($c.effects // [] | sort) == ($t.effects | sort)),
                used: (($t.effects | length) > 0 and ($over or $t.ran)), finish: ($t.ran and ($over | not))} ] as $rows
     | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), over: $over,
        tests: ($rows | length),
        changed: (if $dry then [] else [.moves[] | {do, name}] end), would_change: (if $dry then .moves else [] end),
-       may_run: (if $on and $over == null then [$rows[] | select(.approval != null and (.used | not)) | .cases[]] else [] end),
+       may_run: (if $on and $over == null then [$rows[] | select(.approval != null and .same and .described and (.used | not)) | .cases[]] else [] end),
        may_finish: (if $on and $over == null then [$rows[] | select(.approval != null and .finish) | .cases[]] else [] end),
        reopened: .pending,
        moved: [$rows[] | select(.moved_to != null) | {name, to: .moved_to}],
        from_earlier: [.tests as $mine | ($r.tests // [])[] | select((.from // null) != null and (.moved_to // null) == null and (.result // null) == null)
                       | . as $t | select(any($mine[]; .name == $t.title) | not) | {name: .title, from}],
-       waits: [$rows[] | select($over == null and .moved_to == null and .approval == null and .result == "open" and (.ran | not)) | {name, effects, cases}],
+       waits: [$rows[] | select($over == null and .moved_to == null and (.approval == null or (.same | not)) and .result == "open" and (.ran | not)) | {name, effects, cases}],
        ran_without_approval: [($r.tests // [])[] | select(.unapproved == true) | .title],
        undescribed}' "$WORK/card.json" > "$WORK/card-out.json" || die "card" "could not read what is approved"
   if [[ $DRY_RUN -eq 0 ]]; then
@@ -918,7 +969,7 @@ def tally($docs; $rel0; $now):
   | deploy_ts($rel) as $dep
   | dbmap($docs) as $db
   | sections($rel) as $s
-  | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke", checks: []}]
+  | ([.smoke[] | {id, title, area: "Smoke test", kind: "smoke", checks: (.checks | arr)}]
      + [$s.sections[] | .kind as $k | .area as $a | .cases[] | {id, title, area: $a, kind: $k, checks: (.checks | arr)}]) as $rows0
   | [ $rows0[] | . as $c | ($db[$c.id] // null) as $doc
       | ($c.checks | timing($dep; $now)) as $tm
@@ -1044,7 +1095,7 @@ def paragraph:
 # Input: the validate output. → the merge result.
 def merge($docs; $srcs; $rel; $now):
   deploy_ts($rel | obj) as $dep
-  | ([.smoke[] | {id, title, n: (.expected | arr | length), checks: []}]
+  | ([.smoke[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr)}]
      + [.cases[] | {id, title, n: (.expected | arr | length), checks: (.checks | arr)}]
    | map({key: .id, value: .}) | from_entries) as $cmap
   | (reduce ($docs[] | select(.id != null)) as $x ({}; .[$x.id] = {b: ($x.raw | body | obj), version: ($x.version // null)})) as $db
