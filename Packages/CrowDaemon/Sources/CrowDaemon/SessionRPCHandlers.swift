@@ -157,8 +157,7 @@ func makeSessionHandlers(
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
-                let parent = SessionLineage.parent(
-                    of: caller, sessions: appState.sessions, config: config ?? AppConfig())
+                let parent = SessionLineage.parent(of: caller, sessions: appState.sessions)
                 let session = Session(name: name, kind: .work, agentKind: agentKind,
                                       agentRuntime: runtime, isExplore: isExplore,
                                       mergeSetting: autonomy.map { StoredMergeSetting(mode: $0, source: .set) },
@@ -282,9 +281,8 @@ func makeSessionHandlers(
                     // (crow#1824), for the session header; null otherwise.
                     object["dispatch_run_id"] = session.dispatchRunID.map { .string($0) } ?? .null
                     object["dispatch_requested_by"] = session.dispatchRequestedBy.map { .string($0) } ?? .null
-                    // Second PRs it opened that no session watches (crow#1833,
-                    // `threads.children`): the Inbox's offer cards. Only when
-                    // it has some.
+                    // Second PRs it opened that no session watches (crow#1833):
+                    // the Inbox's offer cards. Only when it has some.
                     if let offers = appState.prOffers[session.id], !offers.isEmpty {
                         object["pr_offers"] = .array(offers.map(SecondPROffers.json))
                     }
@@ -369,12 +367,10 @@ func makeSessionHandlers(
                         SessionInboxTime.inboxAt(for: session, appState: appState))
                     return object
                 }
-                // A parent's children (crow#1830, `threads.children`): read
-                // from the children's finished rows, so each child's `pill` is
-                // what its own row draws. Off, no row carries the key.
-                if SessionChildren.isOn(config) {
-                    SessionChildren.attach(to: &rows, appState: appState)
-                }
+                // A parent's children (crow#1830): read from the children's
+                // finished rows, so each child's `pill` is what its own row
+                // draws.
+                SessionChildren.attach(to: &rows, appState: appState)
                 return (rows, contextSources)
             }
             // Context size (CROW-1493), the same object `get-session` returns.
@@ -619,11 +615,6 @@ func makeSessionHandlers(
         // running, so its side effects run and its newer state isn't clobbered;
         // handled locally only when the app is off (daemon owns the store then).
         "set-status": { params in
-            // The `threads.children` trial flag, read once off the main actor
-            // as `list-sessions` reads it: a parent completed by hand says how
-            // many of its children are still live (crow#1830), and archiving
-            // one goes to its children too (crow#1831, below).
-            let childrenOn = SessionChildren.isOn(ConfigStore.loadConfig(devRoot: devRoot))
             @Sendable func write(_ id: UUID, _ status: SessionStatus) async throws -> [String: JSONValue] {
                 try await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
@@ -646,8 +637,9 @@ func makeSessionHandlers(
                         "session_id": .string(id.uuidString), "status": .string(status.rawValue),
                     ]
                     // Completing it is the operator's call: the children
-                    // keep running, and the answer says how many there are.
-                    if childrenOn && status == .completed {
+                    // keep running, and the answer says how many there are
+                    // (crow#1830).
+                    if status == .completed {
                         result["live_children"] = .int(SessionChildren.liveCount(of: id, in: appState.sessions))
                     }
                     return result
@@ -669,11 +661,10 @@ func makeSessionHandlers(
                   let statusStr = params["status"]?.stringValue, let status = SessionStatus(rawValue: statusStr) else {
                 throw DaemonRPCError.invalidParams("session_id and status required")
             }
-            // crow#1831, behind the threads.children trial flag: archiving a
-            // parent with `with_children` archives the live children
-            // `spawn-child` started from it too; without it, the answer asks
-            // about them in a `warning`. Sessions that only record the parent
-            // (threads.lineage) are never touched.
+            // crow#1831: archiving a parent with `with_children` archives the
+            // live children `spawn-child` started from it too; without it, the
+            // answer asks about them in a `warning`. Sessions that only record
+            // the parent are never touched.
             let withChildren: Bool
             do { withChildren = try ChildSpawn.withChildren(params) } catch let refusal as ChildSpawnRefusal {
                 throw DaemonRPCError.invalidParams(refusal.message)
@@ -683,10 +674,9 @@ func makeSessionHandlers(
                     throw DaemonRPCError.invalidParams(
                         "with_children goes with archived: it archives the session's live children too.")
                 }
-                guard childrenOn else { throw DaemonRPCError.applicationError(ChildSpawn.withChildrenFlagOff) }
             }
             var result = try await write(id, status)
-            guard status == .archived, childrenOn else { return result }
+            guard status == .archived else { return result }
             let (parent, children) = await MainActor.run {
                 (appState.sessions.first(where: { $0.id == id }),
                  ChildSpawn.spawnedLiveChildren(of: id, in: appState.sessions))

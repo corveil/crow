@@ -167,20 +167,6 @@ extension AgentRuntimeSupervisor.Sessions {
                 await sessionService.agentRunnerStatusChanged(sessionID: id)
                 await sessionService.agentQueue?.pump(id)
             },
-            idlePark: { session in
-                // Read afresh per reap, like the runtime flag (crow#1818).
-                let root = ConfigStore.loadDevRoot() ?? devRoot
-                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                return ExperimentFlags.isOn(.threadsIdlePark, session: session, in: config)
-            },
-            snoozed: { session in
-                // A snooze parks the runner at once (crow#1828). Most sessions
-                // aren't snoozed, so the trial is read only for one that is.
-                guard session.isSnoozed else { return false }
-                let root = ConfigStore.loadDevRoot() ?? devRoot
-                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                return ExperimentFlags.isOn(.threadsSnooze, session: session, in: config)
-            },
             autoRespondKeepsRunner: { id in
                 await MainActor.run { autoRespond?.keepsRunnerUp(sessionID: id) ?? false }
             },

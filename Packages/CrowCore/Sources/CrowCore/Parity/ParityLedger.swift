@@ -269,9 +269,9 @@ public enum ParityLedger {
         .read("merge-gate", cli: "merge-gate"),
         .write("set-autonomy", cli: "set-autonomy"),
         .write("mark-wip", cli: "mark-wip"),
-        // crow#1828, behind the `threads.snooze` trial flag: hide a session
-        // until a time, or until something newer than the snooze needs the
-        // operator, and end a snooze early. Not exported over MCP.
+        // crow#1828: hide a session until a time, or until something newer than
+        // the snooze needs the operator, and end a snooze early. Not exported
+        // over MCP.
         .write("snooze-session", cli: "snooze-session"),
         .write("unsnooze-session", cli: "unsnooze-session"),
 
@@ -380,13 +380,13 @@ public enum ParityLedger {
         // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
         // MCP yet: #1802 routes `start_work` through it behind a flag.
         .write("start-work", cli: "start-work"),
-        // A ticketless child session that owns its next PR (crow#1823),
-        // behind the threads.children trial flag. MCP `spawn_child` under
-        // `sessions:spawn`, with the ADR 0019 CROW-1561 guards (`mcp_origin`).
+        // A ticketless child session that owns its next PR (crow#1823). MCP
+        // `spawn_child` under `sessions:spawn`, with the ADR 0019 CROW-1561
+        // guards (`mcp_origin`).
         .write("spawn-child", cli: "spawn-child", mcp: .write(scope: .sessionsSpawn)),
-        // Second PRs a session opened that no session watches (crow#1833,
-        // threads.children): the open offers, and "not separate work".
-        // Accepting one is `spawn-child --pr`.
+        // Second PRs a session opened that no session watches (crow#1833): the
+        // open offers, and "not separate work". Accepting one is `spawn-child
+        // --pr`.
         .read("pr-offer-list", cli: "pr-offer list"),
         .write("pr-offer-dismiss", cli: "pr-offer dismiss"),
         // The deterministic dispatch log the locked primary Manager's view
@@ -1291,9 +1291,6 @@ public enum ParityLedger {
         .field("autoKickoff.dailyLimit", read: "automation get", write: "automation set"),
         // Deterministic dispatch (crow#1804, experimental), the same tab and verbs.
         .field("deterministicDispatch.enabled", read: "automation get", write: "automation set"),
-        // Spawn a child for a second PR without asking (crow#1833, read only
-        // while the threads.children trial is on), the same verbs.
-        .field("threads.children.autoAdopt", read: "automation get", write: "automation set"),
 
         // Terminal wheel-scroll tuning (CROW-835), CLI-covered since CROW-1085.
         .field("terminal.wheelScrollLines", read: "terminal get", write: "terminal set"),

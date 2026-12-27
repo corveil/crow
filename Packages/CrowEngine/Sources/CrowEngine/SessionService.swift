@@ -317,8 +317,8 @@ public final class SessionService {
     public private(set) lazy var prRounds = PRRoundHistoryRecorder(appState: appState, store: store)
 
     /// Session snoozes (crow#1828): the snooze verbs, the operator-message
-    /// wake from the input routers, and crowd's 30 s check. crowd wires its
-    /// trial flag and starts its loop.
+    /// wake from the input routers, and crowd's 30 s check. crowd starts its
+    /// loop.
     public private(set) lazy var snooze = SessionSnoozeController(appState: appState, store: store)
 
     /// tmux surface lifecycle + crash recovery (CROW-1113).

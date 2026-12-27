@@ -789,8 +789,6 @@ public enum MCPToolCatalog {
         // sessions' rows don't, and `pick` copies only what a row has.
         "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
         "working_since", "latest_run_completed_at", "unseen_completion",
-        // When crowd parked the session's idle runner (crow#1818).
-        "parked_at",
         // The session's snooze (crow#1828): every kind's row carries these.
         "snoozed_until", "snoozed_at", "snooze_wake_on", "last_snooze_wake_at", "last_snooze_wake_reason",
         "snooze_woke",

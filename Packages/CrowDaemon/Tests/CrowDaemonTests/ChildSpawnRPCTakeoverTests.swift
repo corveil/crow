@@ -82,7 +82,6 @@ final class ChildSpawnRPCTakeoverTests {
         }
 
         var config = AppConfig(workspaces: [WorkspaceInfo(name: "Corveil", alwaysInclude: ["acme/widgets"])])
-        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
         config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
         try ConfigStore.saveConfig(config, devRoot: devRoot)
     }

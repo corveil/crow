@@ -2086,7 +2086,6 @@ struct MachineDispatchServiceTests {
 
     func ticketlessFixture() throws -> Fixture {
         let f = try fixture()
-        try ExperimentFlags.startTrial(.threadsChildren, now: Self.t0, in: &f.config.value)
         f.config.value.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
         return f
     }
@@ -2176,26 +2175,24 @@ struct MachineDispatchServiceTests {
     }
 
     /// Each ticketless check, as the run that fails it and how the machine is set up.
-    static var ticketlessRefusals: [(check: String, flag: Bool, sdk: Bool, run: [String: Any])] { [
-        ("ticketless", false, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets")),
-        ("ticketless", true, false, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets")),
-        ("request", true, true, run(ticketURL: nil, prompt: "Fix it")),
-        ("request", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "../widgets")),
-        ("request", true, true, run(mode: "explore", ticketURL: nil, prompt: "Look around", repo: "acme/widgets")),
-        ("request", true, true, run(prompt: "Fix it", repo: "acme/widgets")),
-        ("repo", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/secret")),
-        ("repo", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/uncloned")),
-        ("agent", true, true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets", agent: "codex")),
-        ("prompt", true, true, run(ticketURL: nil, prompt: String(repeating: "x", count: 70_000), repo: "acme/widgets")),
+    static var ticketlessRefusals: [(check: String, sdk: Bool, run: [String: Any])] { [
+        ("ticketless", false, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets")),
+        ("request", true, run(ticketURL: nil, prompt: "Fix it")),
+        ("request", true, run(ticketURL: nil, prompt: "Fix it", repo: "../widgets")),
+        ("request", true, run(mode: "explore", ticketURL: nil, prompt: "Look around", repo: "acme/widgets")),
+        ("request", true, run(prompt: "Fix it", repo: "acme/widgets")),
+        ("repo", true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/secret")),
+        ("repo", true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/uncloned")),
+        ("agent", true, run(ticketURL: nil, prompt: "Fix it", repo: "acme/widgets", agent: "codex")),
+        ("prompt", true, run(ticketURL: nil, prompt: String(repeating: "x", count: 70_000), repo: "acme/widgets")),
     ] }
 
     @Test(arguments: 0..<ticketlessRefusals.count)
     func aTicketlessRunThatFailsACheckIsRefusedNamingIt(index: Int) throws {
-        let (check, flag, sdk, raw) = Self.ticketlessRefusals[index]
+        let (check, sdk, raw) = Self.ticketlessRefusals[index]
         var config = AppConfig()
         config.workspaces = Self.workspaces()
         config.workspaces[0].alwaysInclude = ["acme/widgets", "acme/uncloned"]
-        if flag { try ExperimentFlags.startTrial(.threadsChildren, now: Self.t0, in: &config) }
         if sdk { config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]) }
         let placement = PlacementFake()
         placement.noClone.value = ["Acme|acme/uncloned"]

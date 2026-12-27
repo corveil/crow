@@ -183,14 +183,14 @@ public struct Interrupt: ParsableCommand {
             For a session on the SDK runtime. Asks the agent to stop its turn, then waits \
             (polling get-session) up to 20 seconds for it to stop working, and prints \
             "stopped". If it still runs, it says so and exits non-zero: use --force, which \
-            kills the agent's process group at once (the runner stays, and the next message \
-            starts it again). Interrupting a session with no turn running does nothing and \
-            exits 0. --force kills the agent whenever a runner is attached, turn or no \
-            turn: it is the way out when the agent is stuck whatever state it reports. \
-            --with-children (threads.children trial) also stops the running turn of \
-            each of the session's live children, the sessions crow spawn-child \
-            started from it, and lists them under children; it waits for the \
-            session itself only. Without it, only the session stops.
+            kills the agent's process group at once (the runner stays, and the next \
+            message starts it again). Interrupting a session with no turn running does \
+            nothing and exits 0. --force kills the agent whenever a runner is attached, \
+            turn or no turn: it is the way out when the agent is stuck whatever state it \
+            reports. --with-children also stops the running turn of each of the session's \
+            live children, the sessions crow spawn-child started from it, and lists them \
+            under children; it waits for the session itself only. Without it, only the \
+            session stops.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Flag(name: .long, help: "Kill the agent's process group now instead of asking it to stop")

@@ -5,11 +5,9 @@ const vm = require('vm');
 const { loadClientSource } = require('./load-client');
 
 // crow#1834: starting a coding session from the sidebar with no ticket and no
-// Manager turn, behind the threads.quickSpawn trial flag (quick-spawn.js).
-// Runs the real client scripts under jsdom against a stubbed rpc:
-//   - flag off, a plain "+" takes the New Manager fast path (create-manager)
-//     and opens no draft;
-//   - flag on, a plain "+" opens the new-session draft in the main pane
+// Manager turn (quick-spawn.js). Runs the real client scripts under jsdom
+// against a stubbed rpc:
+//   - a plain "+" opens the new-session draft in the main pane
 //     (#/new-session) with the default workspace and that workspace's repos;
 //     ⌥-click, right-click and the draft's "Start a Manager instead" open the
 //     New Manager dialog;
@@ -34,9 +32,8 @@ const { loadClientSource } = require('./load-client');
 //     a lost start that made no session keeps its row and its prompt when
 //     another start's session arrives, even one named alike (prompts that
 //     begin with the same words) while that start is open;
-//   - before crowd's first answer, "+" follows the flag the sidebar cache
-//     kept, and with none it asks crowd first (again, when a newer refresh
-//     overtakes its answer): it never makes a Manager on a guess;
+//   - with the SDK runtime off for work sessions the draft says so, with the
+//     way to its setting, and drops the note once it is on;
 //   - one prompt refused in two repos keeps a Couldn't start row for each
 //     until the draft holds that very start;
 //   - a failed repo listing keeps the draft's repo (the picker shows it),
@@ -55,17 +52,7 @@ const epilogue = `
 ;globalThis.__t = {
   render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
-  set quick(v){ threadsQuickSpawnOn = v; quickSpawnFlagKnown = true; lastSidebarSig = null; renderSidebar(); },
-  persist(){ persistSidebarCache(); },
-  clearCache(){ localStorage.removeItem(SIDEBAR_CACHE_KEY); },
-  get cached(){ try { return JSON.parse(localStorage.getItem(SIDEBAR_CACHE_KEY)); } catch (_) { return null; } },
-  get flagKnown(){ return quickSpawnFlagKnown; },
-  // A page load: nothing heard from crowd yet, the sidebar drawn from the cache.
-  reload(){
-    threadsQuickSpawnOn = false; quickSpawnFlagKnown = false; sessionsLoaded = false;
-    selectedBoard = null; document.getElementById('board').innerHTML = '';
-    restoreSidebarCache(); lastSidebarSig = null; renderSidebar();
-  },
+  loadUIConfig(){ return loadUIConfig(); },
   get board(){ return selectedBoard; },
   get draft(){ return quickSpawnDraft; },
   get pending(){ return quickSpawnPending; },
@@ -140,7 +127,6 @@ function deferred() {
 
 // The fake crowd.
 const calls = [];
-let quickOn = false;
 function row(id, extra) {
   return Object.assign({
     id, name: id, status: 'active', kind: 'work', agent_kind: 'claude-code', agent_runtime: 'sdk',
@@ -155,7 +141,7 @@ const server = {
     ? { workspace: 'Corveil', path: '/dev/Corveil', repos: [
       { name: 'api', path: '/dev/Corveil/api' }, { name: 'widgets', path: '/dev/Corveil/widgets' }] }
     : { workspace: p.workspace, path: '/dev/' + p.workspace, repos: [] }),
-  'list-sessions': () => ({ sessions: currentSessions, flags: { 'threads.quickSpawn': quickOn } }),
+  'list-sessions': () => ({ sessions: currentSessions, flags: {} }),
   'create-manager': () => ({ session_id: 'mgr-new', name: 'Manager 2' }),
   'list-agents': () => ({ agents: [{ kind: 'claude-code', name: 'Claude Code', default: true, available: true }] }),
   'agents-get': () => ({ agents: { effective: { manager: 'claude-code' } } }),
@@ -205,22 +191,9 @@ async function closeDialog() {
 }
 
 (async () => {
-  console.log('crow#1834 flag off: "+" is the New Manager it was');
+  console.log('crow#1834 a plain "+" opens the new-session draft');
   {
-    quickOn = false;
-    T.quick = false;
     T.render(currentSessions);
-    check('"+" is labeled New Manager session', plus().getAttribute('aria-label') === 'New Manager session');
-    plus().click();
-    await drain();
-    check('a plain "+" takes the Manager fast path (create-manager)', called('create-manager').length === 1);
-    check('and opens no draft', T.board !== 'new-session' && !board.querySelector('.quick-spawn'));
-  }
-
-  console.log('\ncrow#1834 flag on: a plain "+" opens the new-session draft');
-  {
-    quickOn = true;
-    T.quick = true;
     calls.length = 0;
     check('"+" is labeled New session', plus().getAttribute('aria-label') === 'New session');
     plus().click();
@@ -370,31 +343,31 @@ async function closeDialog() {
     check('⌘+Enter: the fresh draft takes the text back with the message',
       ta().value === 'Add a dark theme' && errorBox().textContent === sdkOff && !sidebar.querySelector('.qs-failed'));
 
-    const flagOff = 'Starting a session with no parent is behind the threads.quickSpawn trial flag.';
+    const refused = 'Every name from widgets-add-dark-theme to widgets-add-dark-theme-20 is taken.';
     const late = deferred();
     server['spawn-child'] = () => late.promise;
     key(ta(), { metaKey: true });
     await drain();
     type('Something else entirely');
-    late.reject(new Error(flagOff));
+    late.reject(new Error(refused));
     await drain();
     check('text typed since stays in the draft', ta().value === 'Something else entirely');
     const failedRow = sidebar.querySelector('.qs-failed');
     check('a Couldn\'t start row keeps the refused prompt with the message',
       !!failedRow && /Add a dark theme/.test(failedRow.textContent) && /Couldn’t start/.test(failedRow.textContent)
-      && failedRow.textContent.includes(flagOff));
+      && failedRow.textContent.includes(refused));
     type('');
     failedRow.click();
     await drain();
     check('clicking it puts the prompt back in the draft with the message',
-      ta().value === 'Add a dark theme' && errorBox().textContent === flagOff && !sidebar.querySelector('.qs-failed'));
+      ta().value === 'Add a dark theme' && errorBox().textContent === refused && !sidebar.querySelector('.qs-failed'));
 
     const again = deferred();
     server['spawn-child'] = () => again.promise;
     key(ta(), { metaKey: true });
     await drain();
     type('Keep me');
-    again.reject(new Error(flagOff));
+    again.reject(new Error(refused));
     await drain();
     sidebar.querySelector('.qs-failed .qs-dismiss').click();
     await drain();
@@ -716,66 +689,36 @@ async function closeDialog() {
     for (const c of wrong) console.log('    ' + JSON.stringify(c.task) + ': ' + T.slug(c.task) + ' != ' + c.slug);
   }
 
-  console.log('\nBefore crowd answers, "+" never makes a Manager on a guess');
+  console.log('\nThe SDK runtime off for work sessions: the draft says so up front');
   {
     calls.length = 0;
-    T.opened.length = 0;
-    const realList = server['list-sessions'];
-    // Saved with the flag on; then a page load, with list-sessions unanswered.
-    T.persist();
-    check('the sidebar cache keeps the flag', T.cached && T.cached.quickSpawn === true);
-    let listed = deferred();
-    server['list-sessions'] = () => listed.promise;
-    T.reload();
-    check('a reload brings it back on before crowd answers',
-      T.flagKnown && plus().getAttribute('aria-label') === 'New session');
-    plus().click();
+    let sdkRuntime = { enabled: true, byKind: { work: 'terminal' } };
+    server['get-config'] = () => ({ config: JSON.stringify({ sdkRuntime }) });
+    const note = () => board.querySelector('.qs-note');
+    await T.loadUIConfig();
     await drain();
-    check('a plain "+" opens the draft, not a Manager',
-      T.board === 'new-session' && !!board.querySelector('.quick-spawn') && called('create-manager').length === 0);
-
-    // A first visit: no cache, and crowd hasn't answered.
-    T.clearCache();
-    T.reload();
-    calls.length = 0;
-    check('with no cache the flag is unknown', !T.flagKnown);
-    plus().click();
-    plus().click();
+    check('an open draft says it, with Start still there', !note().hidden
+      && /SDK runtime, which is off for work sessions/.test(note().textContent)
+      && !board.querySelector('.qs-send').disabled);
+    const opened = [];
+    const realOpen = window.openSettings;
+    window.openSettings = (tab) => { opened.push(tab); };
+    note().querySelector('button').click();
+    window.openSettings = realOpen;
+    check('its button opens Settings → Experimental', opened.join() === 'experimental');
+    check('and the draft still offers a Manager instead', !!board.querySelector('.qs-manager'));
+    sdkRuntime = { enabled: true, byKind: { work: 'sdk' } };
+    await T.loadUIConfig();
     await drain();
-    check('"+" asks crowd once, and does nothing yet',
-      called('list-sessions').length === 1 && called('create-manager').length === 0 && T.board !== 'new-session');
-    listed.resolve({ sessions: currentSessions, flags: { 'threads.quickSpawn': true } });
+    check('turned on, the note goes from the open draft', note().hidden);
+    sdkRuntime = { enabled: false, byKind: { work: 'sdk' } };
+    await T.loadUIConfig();
     await drain();
-    check('crowd says on: the draft opens, and no Manager is made',
-      T.board === 'new-session' && called('create-manager').length === 0);
-    check('and the answer is cached for the next load', T.cached && T.cached.quickSpawn === true);
-
-    // A board refresh saves the cache before crowd's first answer: the
-    // unknown flag isn't saved as off, so the next load still asks.
-    T.clearCache();
-    T.reload();
-    check('an unknown flag is unknown', !T.flagKnown);
-    T.persist();
-    check('saving the cache then leaves the flag out', T.cached && !('quickSpawn' in T.cached));
-    T.reload();
-    check('so the next load doesn\'t read it as off', !T.flagKnown);
-
-    // Crowd can't be reached: say so, make nothing.
-    T.clearCache();
-    T.reload();
-    calls.length = 0;
-    server['list-sessions'] = () => Promise.reject(new Error('rpc: socket closed before open'));
-    plus().click();
+    check('the runtime off as a whole says it too', !note().hidden && /SDK runtime/.test(note().textContent));
+    sdkRuntime = { enabled: true, byKind: { work: 'sdk' } };
+    await T.loadUIConfig();
     await drain();
-    const dialog = doc.querySelector('.modal-dialog-backdrop');
-    check('crowd unreachable: "+" says so and makes nothing',
-      !!dialog && /couldn’t reach crowd/.test(dialog.textContent) && called('create-manager').length === 0
-      && T.board !== 'new-session');
-    if (dialog) dialog.__finish(false);
-    server['list-sessions'] = realList;
-    await T.refreshSessions();
-    plus().click();
-    await drain();
+    check('nothing was started', called('spawn-child').length === 0 && neverCalled());
   }
 
   console.log('\nOne prompt refused in two repos keeps a row for each until each is back');
@@ -906,35 +849,6 @@ async function closeDialog() {
     check('nothing but spawn-child was called', neverCalled());
   }
 
-  console.log('\n"+" waits out a refresh that a newer one overtakes');
-  {
-    const realList = server['list-sessions'];
-    const answers = [];
-    server['list-sessions'] = () => { const r = deferred(); answers.push(r); return r.promise; };
-    T.clearCache();
-    T.reload();
-    calls.length = 0;
-    plus().click();
-    await drain();
-    // A poll starts a newer refresh while "+" waits on its own.
-    const poll = T.refreshSessions();
-    await drain();
-    const answer = () => ({ sessions: currentSessions, flags: { 'threads.quickSpawn': true } });
-    for (let i = 0; i < 6 && T.board !== 'new-session'; i++) {
-      const open = answers.filter((r) => !r.done);
-      if (!open.length) break;
-      open[0].done = true;
-      open[0].resolve(answer());
-      await drain();
-    }
-    await poll;
-    check('no "couldn\'t reach crowd" for an overtaken answer', !doc.querySelector('.modal-dialog-backdrop'));
-    check('the draft opens, and no Manager is made', T.board === 'new-session' && called('create-manager').length === 0);
-    answers.filter((r) => !r.done).forEach((r) => r.resolve(answer()));
-    await drain();
-    server['list-sessions'] = realList;
-  }
-
   console.log('\nEnter after crowd answers, before the draft is cleared on screen, sends nothing');
   {
     const realList = server['list-sessions'];
@@ -958,7 +872,7 @@ async function closeDialog() {
     await drain();
     check('a second Enter, Ctrl+Enter or Start sends nothing', called('spawn-child').length === 1);
     currentSessions = currentSessions.concat([row('dup-1', { name: 'widgets-fix-font-twice', repo: 'widgets' })]);
-    list.resolve({ sessions: currentSessions, flags: { 'threads.quickSpawn': true } });
+    list.resolve({ sessions: currentSessions, flags: {} });
     server['list-sessions'] = realList;
     await drain();
     check('then the session opens, and the draft is fresh',
@@ -1266,17 +1180,6 @@ async function closeDialog() {
     check('⌘+Enter and Ctrl+Enter queue the message',
       T.agentSends.length === 2 && T.agentSends.every((o) => o.queue === true));
     check('and start no session', called('spawn-child').length === 0);
-  }
-
-  console.log('\nFlag off again: "+" is the New Manager');
-  {
-    quickOn = false;
-    await T.refreshSessions();
-    calls.length = 0;
-    plus().click();
-    await drain();
-    check('the flag rides list-sessions: "+" takes the Manager fast path', called('create-manager').length === 1);
-    check('and no spawn-child', called('spawn-child').length === 0);
   }
 
   console.log(failed ? `\n${failed} FAILED` : '\nall ok');

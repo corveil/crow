@@ -2,7 +2,7 @@ import CrowCore
 import Foundation
 
 /// `spawn_child` (crow#1823): start a ticketless child session that owns one
-/// PR, under `sessions:spawn`, behind the `threads.children` trial flag.
+/// PR, under `sessions:spawn`.
 ///
 /// Like the other spawn tools it only shapes arguments: a fixed set of keys,
 /// `task` checked as a prompt is, `pr_url` re-parsed and rebuilt from its
@@ -31,9 +31,9 @@ extension MCPToolCatalog {
             The child runs Claude Code on Crow's SDK runtime with the parent's \
             model and effort. Crow tells the parent with a message when the \
             child's run ends, its PR merges or closes, or it needs a person; \
-            notify false turns that off. Refused when the threads.children trial is off, \
-            the parent has 5 live children, or the operator blocked the parent \
-            from MCP writes. Rate limited to 3 starts an hour per grant, shared \
+            notify false turns that off. Refused when the SDK runtime is off for \
+            work sessions, the parent already has 5 live children started this \
+            way, or the operator blocked the parent from MCP writes. Rate limited to 3 starts an hour per grant, shared \
             with every sessions:spawn tool. Returns the child's session_id, \
             name, worktree_path and branch.
             """,

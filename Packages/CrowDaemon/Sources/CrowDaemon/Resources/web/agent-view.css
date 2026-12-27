@@ -752,8 +752,8 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 /* ---- The Inbox (crow#1714, inbox.js) ----
    Every open question and approval across SDK sessions, one card each. The
    cards reuse the request and question classes above; an approval's left
-   edge is the "needs you" orange of its session's row, a question's the
-   blue of its "Awaiting input" pill. */
+   edge is the "needs you" orange of its session's row, a question's is
+   blue. */
 .inbox-board { max-width: 860px; margin: 0 auto; }
 .inbox-intro { color: var(--text-muted); font-size: 12px; margin: -6px 0 12px; }
 .inbox-list { display: flex; flex-direction: column; gap: 12px; }

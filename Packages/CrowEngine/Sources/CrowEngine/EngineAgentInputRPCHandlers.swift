@@ -14,16 +14,14 @@ import Foundation
 /// line. Widening the agent's permissions (`accept-for-session`) and killing
 /// its process (`force`) stay with the operator: the MCP mode refuses both.
 ///
-/// `interrupt` takes `with_children` (crow#1831, behind the
-/// `threads.children` trial flag): the session's live children's running
-/// turns stop too. `childrenEnabled` reads the flag.
+/// `interrupt` takes `with_children` (crow#1831): the session's live
+/// children's running turns stop too.
 @MainActor
 func makeEngineAgentInputHandlers(
     inputRouter: AgentInputRouter,
     // The SDK message queue a Stop holds (crow#1631).
     queue: AgentMessageQueue? = nil,
-    mcpRateLimiter: MCPRateLimiter = .shared,
-    childrenEnabled: @escaping @Sendable () async -> Bool = { false }
+    mcpRateLimiter: MCPRateLimiter = .shared
 ) -> [String: CommandRouter.Handler] {
     let router = inputRouter
     let appState = inputRouter.appState
@@ -34,8 +32,7 @@ func makeEngineAgentInputHandlers(
 
         "interrupt": { @Sendable params in
             try await interruptTurn(
-                params: params, appState: appState, router: router, queue: queue, limiter: mcpRateLimiter,
-                childrenEnabled: childrenEnabled)
+                params: params, appState: appState, router: router, queue: queue, limiter: mcpRateLimiter)
         },
 
         "stop-agent-task": { @Sendable params in
@@ -408,7 +405,7 @@ func runtimeAnswers(
 
 private func interruptTurn(
     params: [String: JSONValue], appState: AppState, router: AgentInputRouter, queue: AgentMessageQueue?,
-    limiter: MCPRateLimiter, childrenEnabled: @Sendable () async -> Bool
+    limiter: MCPRateLimiter
 ) async throws -> [String: JSONValue] {
     guard let idStr = params["session_id"]?.stringValue, let sessionID = UUID(uuidString: idStr) else {
         throw RPCError.invalidParams("session_id required")
@@ -440,9 +437,6 @@ private func interruptTurn(
                         "interrupt_session stops one session: stopping its children too stays with the operator.")
                 }
             }
-        }
-        if withChildren, !(await childrenEnabled()) {
-            throw RPCError.applicationError(ChildSpawn.withChildrenFlagOff)
         }
         let outcome: AgentInterruptOutcome
         do {

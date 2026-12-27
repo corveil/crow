@@ -25,14 +25,11 @@ struct ChildNoticeTests {
         var reads = 0
     }
 
-    final class Flag: @unchecked Sendable { var on = true }
-
     struct Fixture {
         let appState: AppState
         let runtime: FakeAgentRuntime
         let pane: Pane
         let clock: Clock
-        let flag: Flag
         let controller: ChildNoticeController
         let parent: Session
         let child: Session
@@ -77,7 +74,6 @@ struct ChildNoticeTests {
         let runtime = FakeAgentRuntime()
         runtime.attachOnStart = true
         let clock = Clock()
-        let flag = Flag()
         let source = requests ? FakeRequestSource() : nil
         let router = AgentInputRouter(
             appState: appState, runtime: runtime, requests: store.map { StoreRequests(store: $0) } ?? source,
@@ -90,11 +86,11 @@ struct ChildNoticeTests {
                 }),
             now: { clock.now })
         let controller = ChildNoticeController(
-            appState: appState, router: router, isEnabled: { flag.on }, now: { clock.now })
+            appState: appState, router: router, now: { clock.now })
         let logs = Logs()
         controller.log = { logs.lines.append($0) }
         return Fixture(
-            appState: appState, runtime: runtime, pane: pane, clock: clock, flag: flag, controller: controller,
+            appState: appState, runtime: runtime, pane: pane, clock: clock, controller: controller,
             parent: parent, child: child, logs: logs, requests: source)
     }
 
@@ -902,7 +898,7 @@ struct ChildNoticeTests {
 
     // MARK: - Who sends news
 
-    @Test("No news from a child with --no-notify, a lineage-only child, or while the trial is off")
+    @Test("No news from a child with --no-notify, or a lineage-only child")
     func noNews() async {
         let f = Self.fixture()
         f.runtime.attach(f.parent.id)
@@ -913,25 +909,8 @@ struct ChildNoticeTests {
         for id in [quiet.id, lineage.id, orphan.id] {
             f.controller.notePRFinished(childID: id, merged: true, prNumber: 1)
         }
-        f.flag.on = false
-        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 1)
         await f.controller.deliverWaiting()
         #expect(f.controller.waiting.isEmpty)
-        #expect(f.runtime.sent.isEmpty)
-    }
-
-    @Test("News waiting when the trial is turned off is dropped")
-    func flagTurnedOff() async {
-        let f = Self.fixture()
-        f.runtime.attach(f.parent.id, turn: "running")
-        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 1)
-        f.flag.on = false
-        await f.controller.deliverWaiting()
-        #expect(f.controller.waiting.isEmpty)
-        #expect(f.logs.drops.first?.contains("threads.children trial is off") == true)
-        f.flag.on = true
-        f.runtime.attach(f.parent.id)
-        await f.controller.deliverWaiting()
         #expect(f.runtime.sent.isEmpty)
     }
 

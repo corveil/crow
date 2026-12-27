@@ -59,18 +59,20 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
     public var corveilVersion: String
 
     /// Workspace a new **extra** Manager is tagged with when its creator names
-    /// none (CROW-1382) — `crow create-manager` without `--workspace`, and the
-    /// web "+" fast path. Stored by canonical name, like `JobConfig.workspace`
-    /// and the Scratch item tag. A workspace rename rewrites it and a removal
-    /// clears it (`AppConfig.reconcileManagerWorkspaceDefault`, CROW-1386); a
-    /// name that still resolves to nothing is treated as unset, so creation
-    /// fails rather than producing an untagged Manager. Never applies to the
-    /// primary Manager.
+    /// none (CROW-1382) — `crow create-manager` without `--workspace` — and the
+    /// one the web's New Manager dialog preselects. Stored by canonical name,
+    /// like `JobConfig.workspace` and the Scratch item tag. A workspace rename
+    /// rewrites it and a removal clears it
+    /// (`AppConfig.reconcileManagerWorkspaceDefault`, CROW-1386); a name that
+    /// still resolves to nothing is treated as unset, so creation fails rather
+    /// than producing an untagged Manager. Never applies to the primary
+    /// Manager.
     public var managerWorkspace: String?
 
     /// How many live children (not completed or archived) one session may
-    /// have at once (crow#1823). `spawn-child` refuses the next one and lists
-    /// the live ones. Set with `crow defaults set --max-live-children N`,
+    /// have at once through `spawn-child` (crow#1823), which refuses the next
+    /// one and lists the live ones. Other sessions that record the parent, such
+    /// as a Manager's tickets, don't count. Set with `crow defaults set --max-live-children N`,
     /// within ``maxLiveChildrenRange``.
     public var maxLiveChildren: Int
 
@@ -81,10 +83,9 @@ public struct ConfigDefaults: Codable, Sendable, Equatable {
     public static let maxLiveChildrenRange = 1...50
 
     /// The fewest minutes between two lines about one child in its parent's
-    /// child notices (crow#1831, behind the `threads.children` trial flag).
-    /// News a child has sooner waits for the next notice after that. Set with
-    /// `crow defaults set --child-notice-minutes N`, within
-    /// ``childNoticeMinutesRange``.
+    /// child notices (crow#1831). News a child has sooner waits for the next
+    /// notice after that. Set with `crow defaults set --child-notice-minutes
+    /// N`, within ``childNoticeMinutesRange``.
     public var childNoticeMinutes: Int
 
     /// The default for ``childNoticeMinutes``.

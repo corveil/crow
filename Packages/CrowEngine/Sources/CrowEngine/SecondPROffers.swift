@@ -3,8 +3,8 @@ import CrowIPC
 import CrowProvider
 import Foundation
 
-/// Second PRs (crow#1833, behind the `threads.children` trial flag): an open
-/// PR a live work session opened but no session watches.
+/// Second PRs (crow#1833): an open PR a live work session opened but no session
+/// watches.
 ///
 /// Crow's automation follows one PR per session (#946). A second PR gets
 /// `add-link --type pr`'s skip, so its agent links it as `custom`, or leaves
@@ -127,7 +127,7 @@ public enum SecondPROffers {
     }
 
     /// The offers in `current` that `previous` didn't have, by session and
-    /// PR key. For the log line and auto-adopt.
+    /// PR key. For the log line.
     public static func added(
         _ current: [UUID: [SessionPROffer]], since previous: [UUID: [SessionPROffer]]
     ) -> [SessionPROffer] {

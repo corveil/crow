@@ -32,10 +32,8 @@ const epilogue = `
   set live(v){ liveById = v; },
   set hideDetails(v){ uiConfig.hideSessionDetails = v; },
   set debugMode(v){ uiConfig.debugMode = v; },
-  // crow#1819: the threads.inbox trial flag's pill labels.
-  set inbox(v){ threadsInboxOn = v; },
   terminalStatusPill(s){ return terminalStatusPill(s); },
-  // crow#1830: a parent's children, behind the threads.children trial flag.
+  // crow#1830: a parent's children.
   renderHeader(s){ return renderHeader(s); },
   childChipsView(s){ return childChipsView(s); },
   set selectionMode(v){ selectionMode = v; },
@@ -491,8 +489,8 @@ console.log('\nPR rounds badge (crow#1911):');
     !row.querySelector('.activity-badge')
     && (row.textContent.match(/Usage limit/g) || []).length === 1);
   const asking = T.sessionRow({ ...limited, attention: 'permission_prompt' });
-  check('a permission prompt on a limited row still gets its activity badge',
-    asking.querySelector('.activity-badge')?.textContent === 'Permission'
+  check('a permission prompt on a limited row still gets its Needs you pill',
+    asking.querySelector('.sdk-pill')?.textContent === 'Needs you'
     && !!asking.querySelector('.usage-limit-badge'));
   check('row is not tinted as done', row.style.background !== 'var(--bg-done)');
   check('row accent is not the done green', row.style.borderLeftColor !== 'var(--green)');
@@ -570,7 +568,7 @@ console.log('\nPR rounds badge (crow#1911):');
 }
 
 // #1627: an active SDK session's row draws one status pill from #1621's
-// `list-sessions` fields. Terminal rows keep `activityIndicator`.
+// `list-sessions` fields. A terminal row's pills are under inbox pills below.
 {
   console.log('\nSDK status pill (#1627)');
   const NOW = new Date('2026-12-08T20:00:00Z');
@@ -581,14 +579,14 @@ console.log('\nPR rounds badge (crow#1911):');
     last_error_class: null, working_since: null, latest_run_completed_at: null, unseen_completion: false };
   // Each state as the fields #1621 publishes for it, highest precedence first.
   const STATES = [
-    ['Pending approval', 'var(--orange)', true, { activity: 'waiting', attention: 'permission_prompt',
+    ['Needs you', 'var(--orange)', true, { activity: 'waiting', attention: 'permission_prompt',
       agent_state: 'waiting_permission', pending_request: { id: 'r1', kind: 'command', tool_name: 'Bash' } }],
-    ['Awaiting input', 'var(--blue)', true, { activity: 'waiting', attention: 'question',
+    ['Needs you', 'var(--orange)', true, { activity: 'waiting', attention: 'question',
       agent_state: 'waiting_permission', pending_request: { id: 'r2', kind: 'user_input', tool_name: 'AskUserQuestion' } }],
     ['Working 1m 05s', 'var(--green)', true, { activity: 'working', agent_state: 'working', working_since: START }],
     ['Usage limit', 'var(--red)', false, { usage_limit: LIMIT, last_error_class: 'usage_limit', activity: 'waiting', agent_state: 'usage_limited' }],
     ['Failed', 'var(--red)', false, { last_error_class: 'provider_error', activity: 'waiting' }],
-    ['Completed', 'var(--accent)', false, { activity: 'done', unseen_completion: true }],
+    ['Unread', 'var(--accent)', false, { activity: 'done', unseen_completion: true }],
   ];
   // The row as the sidebar shows it at NOW (the elapsed text is drawn from the
   // real clock at render, so tick it to NOW first).
@@ -627,6 +625,8 @@ console.log('\nPR rounds badge (crow#1911):');
         pills(row).length === 1 && pills(row)[0].textContent === top);
     }
   }
+  check('an approval wins over a question: both say Needs you, and the tooltip names the tool',
+    T.sdkStatusPill({ ...SDK, ...STATES[1][3], ...STATES[0][3] }, NOW).kind === 'approval');
   check('a usage-limited row says it once, in the pill',
     (sdkRow(STATES[3][3]).textContent.match(/Usage limit/g) || []).length === 1
     && !sdkRow(STATES[3][3]).querySelector('.usage-limit-badge'));
@@ -635,7 +635,7 @@ console.log('\nPR rounds badge (crow#1911):');
       === T.usageLimitLabel({ ...LIMIT, resets_at: '2026-12-08T23:00:00Z' }, NOW));
   check('an approval on a usage-limited row keeps the usage-limit badge beside its pill', (() => {
     const row = sdkRow({ ...STATES[3][3], ...STATES[0][3] });
-    return pills(row)[0].textContent === 'Pending approval' && !!row.querySelector('.usage-limit-badge');
+    return pills(row)[0].textContent === 'Needs you' && !!row.querySelector('.usage-limit-badge');
   })());
 
   console.log('\nagent exited');
@@ -651,16 +651,12 @@ console.log('\nPR rounds badge (crow#1911):');
   check('Agent exited over an unseen completion',
     pills(sdkRow({ ...STATES[5][3], ...EXITED }))[0].textContent === 'Agent exited');
 
-  // crow#1818: crowd parked the idle runner. It reads `idle`, and even a row
-  // that still says `exited` (an older crowd) draws no Agent exited pill.
+  // crow#1818: crowd parks an idle runner. That is no state of its own: the
+  // row reads `idle` like any other.
   console.log('\nparked runner');
-  const PARKED_AT = '2026-12-20T10:00:00.000Z';
-  row = sdkRow({ agent_state: 'idle', activity: 'done', parked_at: PARKED_AT });
-  check('a parked session shows no Agent exited pill',
-    pills(row).every(p => p.textContent !== 'Agent exited') && dotOf(row).style.background !== 'var(--red)');
-  check('parked_at wins over an exited agent_state',
-    T.sdkStatusPill({ ...SDK, ...EXITED, parked_at: PARKED_AT }, NOW) === null
-    && !T.sessionRow({ ...SESSION, ...EXITED, parked_at: PARKED_AT }).querySelector('.agent-exited-badge'));
+  row = sdkRow({ agent_state: 'idle', activity: 'done', agent_runner: { state: 'stopped', connected: false } });
+  check('a parked session draws as an idle one: no pill, a plain green dot',
+    pills(row).length === 0 && dotOf(row).style.background === 'var(--green)' && !/park/i.test(row.outerHTML));
 
   console.log('\nidle, interrupted and seen');
   row = sdkRow({});
@@ -756,19 +752,15 @@ console.log('\nPR rounds badge (crow#1911):');
   // after a failure (or crowd's hold after an interrupted one) still reads Working.
   const held = T.sdkStatusPill({ ...SDK, ...STATES[2][3], last_error_class: 'provider_error' }, NOW);
   check('a working payload reads Working, even with an earlier failure on record', held.kind === 'working');
-  check('the next payload shows Completed at once',
-    pills(sdkRow(STATES[5][3]))[0].textContent === 'Completed');
+  check('the next payload shows Unread at once',
+    pills(sdkRow(STATES[5][3]))[0].textContent === 'Unread');
   check('and Failed at once', pills(sdkRow(STATES[4][3]))[0].textContent === 'Failed');
   check('a request published during a run shows at once',
-    pills(sdkRow({ ...STATES[2][3], ...STATES[0][3] }))[0].textContent === 'Pending approval');
+    pills(sdkRow({ ...STATES[2][3], ...STATES[0][3] }))[0].textContent === 'Needs you');
   check('drawing a row schedules no timeout (no second hold)', timeouts === before);
 
-  console.log('\nterminal rows are unchanged');
-  const term = { ...SESSION, activity: 'working' };
-  row = T.sessionRow(term);
-  check('a terminal working row still draws through activityIndicator',
-    row.querySelector('.activity-badge')?.textContent === T.activityIndicator(term).label
-    && dotOf(row).style.background === T.activityIndicator(term).color && !row.querySelector('.sdk-pill'));
+  console.log('\nSDK fields on other rows');
+  const term = { ...SESSION, activity: 'idle' };
   check('a terminal row ignores SDK-shaped fields',
     !T.sessionRow({ ...term, pending_request: { kind: 'command' }, running_subagents: 2, unseen_completion: true })
       .querySelector('.sdk-pill, .subagent-badge'));
@@ -791,10 +783,9 @@ console.log('\nPR rounds badge (crow#1911):');
     && !rules.some((r) => /sdk-pill|subagent-badge/.test(r.selectorText || '')
       && (r.style.getPropertyValue('text-overflow') === 'ellipsis' || r.style.getPropertyValue('white-space') === 'nowrap')));
 
-  // crow#1819: with the threads.inbox trial flag on, the pills read as the
-  // sidebar's inbox does, on SDK and terminal rows alike.
+  // crow#1819: the pills read as the sidebar's inbox does, on SDK and
+  // terminal rows alike.
   console.log('\ninbox pills (crow#1819)');
-  T.inbox = true;
   const PLAN = { activity: 'waiting', attention: 'permission_prompt', agent_state: 'waiting_permission',
     pending_request: { id: 'r9', kind: 'plan', tool_name: 'ExitPlanMode' } };
   const inboxCases = [
@@ -814,12 +805,6 @@ console.log('\nPR rounds badge (crow#1911):');
   check('a plan takes the needs-you accent and wash', (() => {
     const r = sdkRow(PLAN);
     return r.style.borderLeftColor === 'var(--orange)' && r.style.background === 'var(--attention-wash)';
-  })());
-  check('a plan is still an approval with the flag off', (() => {
-    T.inbox = false;
-    const label = pills(sdkRow(PLAN))[0].textContent;
-    T.inbox = true;
-    return label === 'Pending approval';
   })());
   check('Needs you over Working, Plan ready over Unread',
     pills(sdkRow({ ...STATES[2][3], ...STATES[0][3] }))[0].textContent === 'Needs you'
@@ -851,19 +836,13 @@ console.log('\nPR rounds badge (crow#1911):');
     !pills(sdkRow({ ...TERM, kind: 'manager', activity: 'working' })).length);
   check('a terminal session in review draws no pill',
     !pills(sdkRow({ ...TERM, status: 'inReview', attention: 'question' })).length);
-  T.inbox = false;
-  check('flag off: a terminal row draws no pill',
-    !pills(sdkRow({ ...TERM, activity: 'working', attention: 'question' })).length
-    && sdkRow({ ...TERM, attention: 'question' }).querySelector('.activity-badge').textContent === 'Question');
-  check('flag off: the SDK labels are the old ones',
-    pills(sdkRow(STATES[5][3]))[0].textContent === 'Completed' && pills(sdkRow(STATES[1][3]))[0].textContent === 'Awaiting input');
 }
 
 
-// crow#1830: with the threads.children trial flag on, a parent's row carries
-// `children`. The row and the session header draw one chip per child after the
-// parent's own PR badge, and an SDK parent whose own run ended reads Waiting on
-// N while a child is live. With the flag off there is no key.
+// crow#1830: a parent's row carries `children`. The row and the session header
+// draw one chip per child after the parent's own PR badge, and an SDK parent
+// whose own run ended reads Waiting on N while a child is live. A session with
+// no children has no key.
 {
   console.log('\nchildren chips (crow#1830)');
   const NOW = new Date('2026-12-08T20:00:00Z');
@@ -935,12 +914,12 @@ console.log('\nPR rounds badge (crow#1911):');
   const more = big.querySelector('.child-chips-more');
   check('past four children, four chips and a "+N"', chipsOf(big).length === T.CHILD_CHIP_LIMIT
     && !!more && more.textContent === '+2');
-  check('"+N" names the folded children and their states', more.title === '2 more: kid-5 (Idle), kid-6 (Awaiting input)');
+  check('"+N" names the folded children and their states', more.title === '2 more: kid-5 (Idle), kid-6 (Needs you)');
   opened = [];
   more.click();
   const menu = [...T.__doc().querySelectorAll('.child-chips-menu .ctx-item')];
   check('"+N" opens a menu of the rest', menu.map((n) => n.textContent).join(' | ')
-    === 'kid-5 · PR #915 · Idle | kid-6 · Awaiting input');
+    === 'kid-5 · PR #915 · Idle | kid-6 · Needs you');
   menu[1] && menu[1].click();
   check('picking one opens that child', opened.join(' ') === 'k6');
   T.restoreStubs();
@@ -967,19 +946,25 @@ console.log('\nPR rounds badge (crow#1911):');
   check('it stands in for an unseen completion', pillOf({ activity: 'done', unseen_completion: true }).label === 'Waiting on 2');
   check('once the last child finishes, the unseen completion shows',
     pillOf({ activity: 'done', unseen_completion: true,
-      children: [MERGED, { ...FAILING, status: 'completed' }, { ...NO_PR, status: 'archived' }] }).label === 'Completed');
+      children: [MERGED, { ...FAILING, status: 'completed' }, { ...NO_PR, status: 'archived' }] }).label === 'Unread');
   check('and an idle parent with no live child is idle', pillOf({ children: [MERGED] }) === null);
   check('one live child reads Waiting on 1', pillOf({ children: [NO_PR] }).label === 'Waiting on 1'
     && /1 child session is still going/.test(pillOf({ children: [NO_PR] }).title));
   check('a paused or in-review child is live', pillOf({ children: [{ ...NO_PR, status: 'paused' },
     { ...FAILING, status: 'inReview' }] }).label === 'Waiting on 2');
+  const MANAGER = { id: 'c-manager', name: 'handoff', kind: 'manager', status: 'active', pill: null, pr: null };
+  check('a Manager child isn\'t waited on: it never completes by itself (crow#1986)', pillOf({ children: [MANAGER] }) === null
+    && pillOf({ activity: 'done', unseen_completion: true, children: [MANAGER] }).label === 'Unread');
+  const mixed = pillOf({ children: [MANAGER, NO_PR] });
+  check('…and isn\'t counted or listed beside one that is', mixed.label === 'Waiting on 1' && !mixed.title.includes('handoff'));
+  check('…but still has its chip', chipsOf(T.sessionRow({ ...SDK_PARENT, children: [MANAGER] })).length === 1);
   check('its own Working wins', pillOf({ activity: 'working', agent_state: 'working' }).kind === 'working');
   check('its own approval and question win', pillOf({ activity: 'waiting',
     pending_request: { id: 'r', kind: 'command', tool_name: 'Bash' } }).kind === 'approval'
     && pillOf({ activity: 'waiting', pending_request: { id: 'r', kind: 'user_input' } }).kind === 'question');
   check('a failed run wins', pillOf({ activity: 'waiting', last_error_class: 'provider_error' }).kind === 'failed');
-  check('flag off (no children key): Completed as before',
-    T.sdkStatusPill({ ...SDK_PARENT, children: undefined, activity: 'done', unseen_completion: true }, NOW).label === 'Completed');
+  check('no children key: Unread',
+    T.sdkStatusPill({ ...SDK_PARENT, children: undefined, activity: 'done', unseen_completion: true }, NOW).label === 'Unread');
   check('a terminal parent keeps its row as it was', !T.sessionRow({ ...PARENT, activity: 'idle' })
     .querySelector('.sdk-pill'));
   check('a live child whose run finished unseen reads Run finished, not Completed',

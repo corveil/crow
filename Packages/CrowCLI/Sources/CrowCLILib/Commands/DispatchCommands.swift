@@ -318,21 +318,21 @@ public struct DispatchSend: ParsableCommand {
         has confirmed it takes dispatch (this one only if its own dispatch \
         policy would take the run as sent). When the best one is a machine \
         whose opt-in Corveil doesn't report, or such a machine sends no load \
-        sample and so might be the best, the run isn't pinned: it is \
-        left to Corveil's routing, as with the trial off (routing: corveil, \
+        sample and so might be the best, the run isn't pinned: it is left to \
+        Corveil's routing, as with the trial off (routing: corveil, \
         best_unconfirmed and a warning name the machine passed over). When \
         none fits, the error says why each was skipped and nothing is sent. \
-        --url takes an issue (work, explore) or a pull \
-        request (review); --prompt starts a Manager, or with --repo a \
-        ticketless work session on that repo (the receiving machine needs the \
-        threads.children trial on). --mode defaults from the URL. --autonomy \
-        (ship, ask or hold) is for work sessions; a setting the machine \
-        couldn't put in force comes back as output.autonomy_error, and a \
-        session whose agent didn't start or a Manager that didn't get its \
-        prompt as output.start_warning, both printed as a warning. The run \
-        goes only through --workspace's own Corveil gateway, so the workspace \
-        must be configured here. The receiving machine checks the run against \
-        its own allowlist (crow machine dispatch enable). Local-only.
+        --url takes an issue (work, explore) or a pull request (review); \
+        --prompt starts a Manager, or with --repo a ticketless work session on \
+        that repo (the receiving machine needs the SDK runtime on for work \
+        sessions). --mode defaults from the URL. --autonomy (ship, ask \
+        or hold) is for work sessions; a setting the machine couldn't put in \
+        force comes back as output.autonomy_error, and a session whose agent \
+        didn't start or a Manager that didn't get its prompt as \
+        output.start_warning, both printed as a warning. The run goes only \
+        through --workspace's own Corveil gateway, so the workspace must be \
+        configured here. The receiving machine checks the run against its own \
+        allowlist (crow machine dispatch enable). Local-only.
         """
     )
 

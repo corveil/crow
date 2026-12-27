@@ -874,13 +874,12 @@ async function agentComposerStopClick() {
   if (stopped && firstStop) await agentComposerOfferChildStop(state.sessionId, commandId);
 }
 
-// crow#1831, behind the `threads.children` trial: the children `spawn-child`
-// started from this session whose turn runs, which its Stop offers to stop
-// too. A `spawn-child` child's row has `notify_parent` true or false; a
-// session that only records its parent (`threads.lineage`) has null, and is
-// never asked about. SDK children only: `interrupt` stops nothing else.
+// crow#1831: the children `spawn-child` started from this session whose turn
+// runs, which its Stop offers to stop too. A `spawn-child` child's row has
+// `notify_parent` true or false; a session that only records its parent has
+// null, and is never asked about. SDK children only: `interrupt` stops nothing
+// else.
 function agentComposerWorkingChildren(parentId) {
-  if (typeof threadsChildrenOn === 'undefined' || !threadsChildrenOn) return [];
   if (typeof sessions === 'undefined' || !Array.isArray(sessions)) return [];
   const id = String(parentId).toLowerCase();
   return sessions.filter((c) => c && c.parent_session_id && String(c.parent_session_id).toLowerCase() === id

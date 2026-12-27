@@ -1022,7 +1022,7 @@ struct MachinePickerDaemonTests {
     }
 
     @Test(arguments: [
-        ("ticketless", ["prompt": "Fix the flaky test", "repo": "acme/widgets"], "threads.children trial"),
+        ("ticketless", ["prompt": "Fix the flaky test", "repo": "acme/widgets"], "which is off for work sessions on this machine"),
         ("untracked repo", ["url": "https://github.com/other/thing/issues/1"], "isn't tracked by workspace \"Acme\""),
         ("not cloned here", ["url": "https://github.com/acme/widgets/issues/9"], "wouldn't open in workspace \"Acme\""),
     ])

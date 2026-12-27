@@ -178,8 +178,8 @@ func makeWorkspaceHandlers(
                     let index = try WorkspaceRPC.resolveIndex(ref, in: config)
                     let removed = config.workspaces.remove(at: index)
                     // Removing the default Manager workspace clears the
-                    // default (CROW-1386), so "+" opens the dialog instead of
-                    // failing on a name that no longer exists.
+                    // default (CROW-1386), so creating a Manager doesn't
+                    // fail on a name that no longer exists.
                     return (removed, config.reconcileManagerWorkspaceDefault(previousWorkspaces: previous))
                 }
                 return [

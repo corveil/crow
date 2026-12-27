@@ -221,7 +221,7 @@ deny-after-call would still teach the model that they do.
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
 | `explore_todo` | `sessions:spawn` | Opens a Manager that explores a Scratch item, or points the item's running Manager at a new brief |
 | `ticket_todo` | `sessions:spawn` | Opens a Manager that runs `/crow-diagnose` on a Scratch item and links what it files |
-| `spawn_child` | `sessions:spawn` | Starts a ticketless child session that owns one PR (`threads.children` trial) and returns its id |
+| `spawn_child` | `sessions:spawn` | Starts a ticketless child session that owns one PR and returns its id |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -248,8 +248,8 @@ on Ask me waits for a person, or `null`), which `list_stuck_sessions` reports as
 `waiting_on_input`. No MCP tool changes the setting. There is no MCP tool
 to snooze a session. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
-`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,
-`unseen_completion` and `parked_at`; a terminal session's row never does. Their meaning is in
+`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`
+and `unseen_completion`; a terminal session's row never does. Their meaning is in
 [`crow get-session`](cli-reference.md#crow-get-session). `doing_now`,
 `pending_request` and each `background_tasks` description carry text the agent wrote
 (a todo's wording, a file or tool name, a subagent's progress), so `list_sessions`,
@@ -747,11 +747,6 @@ and `send_prompt`.
 
 ### `spawn_child`
 
-Behind the `threads.children` trial flag (crow#1823): with the flag off, it is refused
-and the message names the flag. The flag is checked before the rate limit, so a call
-refused for it doesn't use one of the grant's starts. The tool is still listed while
-the flag is off: a client's tool list depends on its scopes, not on Crow's settings.
-
 | Argument | |
 | --- | --- |
 | `task` | The child's first message: what to do. Goes with `repo`. Checked like `create_manager`'s prompt. |
@@ -809,7 +804,7 @@ pane.
 | Marker | `create_manager`'s prompt, `spawn_child`'s task, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
 | Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief; on a parent it stops `spawn_child` from starting a child of it. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
-| Lineage | While the `threads.lineage` trial flag is on (crow#1820), a session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. `spawn_child` records its parent whether or not that flag is on: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
+| Lineage | A session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (crow#1820; shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. `spawn_child` records its parent: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
 
 ## Local client (stdio)
 
@@ -1072,8 +1067,7 @@ start work on https://github.com/acme/widgets/issues/42".
 - `start_review` refuses a pull request written by the `gh` account the **target** is
   signed in to, unless a workspace there lists the repo for
   [self-review](automation.md#reviewing-your-own-prs).
-- `spawn_child` needs three things on the target: the `threads.children` trial
-  (`crow flag on threads.children`), the SDK runtime for work sessions
+- `spawn_child` needs two things on the target: the SDK runtime for work sessions
   (`crow agents set --sdk-runtime true --work-runtime sdk`), and a clone of the repo in
   the workspace's folder.
 
@@ -1096,8 +1090,7 @@ web UI, at `https://<target>.<tailnet>.ts.net`.
   it ran, the target may have started the session. Check `list_sessions` before you send
   it again.
 - **3 starts an hour per token**, across all the spawn tools together. Refused calls
-  count too, except a `spawn_child` refused because `threads.children` is off. See
-  [the guards](#the-guards-1).
+  count too. See [the guards](#the-guards-1).
 - **Each machine uses its own accounts.** The target's sessions run on the agent
   subscription and the `gh` or `glab` login set up there. They spend that account's
   usage, and its pull requests and reviews carry that name.
@@ -1108,7 +1101,7 @@ web UI, at `https://<target>.<tailnet>.ts.net`.
 [Dispatch](dispatch.md) also sends sessions to your other machines, through a queue in
 Corveil. The host picker uses it whenever you pick another machine. The picker is the
 **Host** select in the New Manager dialog and in the sidebar's [new-session
-draft](automation.md#new-sessions-from-the-sidebar-trial), and `--host` on
+draft](automation.md#new-sessions-from-the-sidebar), and `--host` on
 `crow create-manager` and `crow spawn-child`. `crow spawn-child --host` is the queued
 counterpart of `spawn_child` above.
 

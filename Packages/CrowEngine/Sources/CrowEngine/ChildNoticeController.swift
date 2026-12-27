@@ -2,8 +2,7 @@ import CrowCore
 import CrowPersistence
 import Foundation
 
-/// Sends each parent its children's news (crow#1831, behind the
-/// `threads.children` trial flag). The rules are ``ChildNotice``'s.
+/// Sends each parent its children's news (crow#1831). The rules are ``ChildNotice``'s.
 ///
 /// News comes in from two places: a child's committed runtime events (its
 /// run ended, a request opened; ``follow(_:controller:)``), and the board
@@ -57,8 +56,6 @@ public final class ChildNoticeController {
 
     public let appState: AppState
     public let router: AgentInputRouter
-    /// Whether the `threads.children` trial is on, read at each use.
-    public var isEnabled: @MainActor () -> Bool
     /// `defaults.childNoticeMinutes`, read at each use.
     public var intervalMinutes: @MainActor () -> Int
     /// Where the `[ChildNotice]` lines go: crowd.log. Tests read them.
@@ -99,14 +96,12 @@ public final class ChildNoticeController {
     public init(
         appState: AppState,
         router: AgentInputRouter,
-        isEnabled: @escaping @MainActor () -> Bool,
         intervalMinutes: @escaping @MainActor () -> Int = { ConfigDefaults.defaultChildNoticeMinutes },
         now: @escaping @Sendable () -> Date = { Date() },
         newCommandID: @escaping @Sendable () -> UUID = { UUID() }
     ) {
         self.appState = appState
         self.router = router
-        self.isEnabled = isEnabled
         self.intervalMinutes = intervalMinutes
         self.now = now
         self.newCommandID = newCommandID
@@ -160,15 +155,13 @@ public final class ChildNoticeController {
         }
     }
 
-    /// Add one event to the child's parent's waiting notice. Returns whether
-    /// it did: the trial is on, the child sends notices, its parent exists
-    /// and isn't archived, and a request is news the first time only.
+    /// Add one event to the child's parent's waiting notice. Returns whether it
+    /// did: the child sends notices, its parent exists and isn't archived, and
+    /// a request is news the first time only.
     @discardableResult
     func note(_ event: ChildNews.Entry, childID: UUID) -> Bool {
-        // The flag last: crowd reads it from config.json, and most sessions
-        // aren't children.
         guard let child = session(childID), child.notifiesParent,
-              let parentID = child.parentSessionID, isEnabled() else { return false }
+              let parentID = child.parentSessionID else { return false }
         var entry = event
         if !entry.requests.isEmpty {
             var told = toldRequests[childID] ?? []
@@ -245,8 +238,7 @@ public final class ChildNoticeController {
     }
 
     /// Send every parent's waiting notice that can go now, the parents side by
-    /// side, and return once each has gone or waits. With the trial off, the
-    /// waiting news is dropped.
+    /// side, and return once each has gone or waits.
     public func deliverWaiting() async {
         for task in startDeliveries() { await task.value }
     }
@@ -258,17 +250,7 @@ public final class ChildNoticeController {
     /// tasks on the main actor trip the isolation checker.
     @discardableResult
     func startDeliveries() -> [Task<Void, Never>] {
-        // Nothing waiting reads nothing, not even the flag (crowd reads it
-        // from config.json).
-        guard !waiting.isEmpty else { return [] }
-        guard isEnabled() else {
-            for (parentID, news) in waiting where !news.isEmpty {
-                logDrop(parentID, news, why: "the threads.children trial is off")
-            }
-            waiting = [:]
-            return []
-        }
-        return waiting.keys.filter { sending[$0] == nil }.map { parentID in
+        waiting.keys.filter { sending[$0] == nil }.map { parentID in
             Task { await self.deliver(parentID: parentID) }
         }
     }

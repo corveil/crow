@@ -3,7 +3,7 @@ import CrowIPC
 import CrowPersistence
 import Foundation
 
-// Snoozing a session (crow#1828, the `threads.snooze` trial).
+// Snoozing a session (crow#1828).
 //
 // `snooze-session` and `unsnooze-session` start and end a snooze here, the
 // input router reports the operator's own messages, and a loop checks every
@@ -18,17 +18,12 @@ import Foundation
 public final class SessionSnoozeController {
     /// Why a snooze verb did nothing. The message is the operator's.
     public enum SnoozeError: Error, LocalizedError, Equatable {
-        /// The `threads.snooze` trial is off.
-        case off
         case sessionNotFound
         /// ``SessionSnooze/refusal(_:pendingApproval:until:now:primaryManagerID:)`` said no.
         case refused(String)
 
         public var errorDescription: String? {
             switch self {
-            case .off:
-                "Snoozing is a trial behind the threads.snooze flag, which is off. Turn it on with: "
-                    + "crow flag on threads.snooze"
             case .sessionNotFound:
                 "Session not found"
             case .refused(let why):
@@ -40,9 +35,6 @@ public final class SessionSnoozeController {
     public let appState: AppState
     /// Nil keeps the record in memory only (tests).
     public let store: JSONStore?
-    /// Whether the `threads.snooze` trial is on, read afresh at each use.
-    /// Off until crowd wires it.
-    public var isEnabled: () -> Bool
     /// Called after a snooze starts or ends, so open clients repaint now
     /// rather than at their next poll. crowd wires it to its `changed` push.
     public var onChange: (@MainActor () -> Void)?
@@ -54,12 +46,11 @@ public final class SessionSnoozeController {
     private var loop: Task<Void, Never>?
 
     public init(
-        appState: AppState, store: JSONStore?, isEnabled: @escaping () -> Bool = { false },
+        appState: AppState, store: JSONStore?,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.appState = appState
         self.store = store
-        self.isEnabled = isEnabled
         self.now = now
     }
 
@@ -72,7 +63,6 @@ public final class SessionSnoozeController {
     /// Returns the session as stored.
     @discardableResult
     public func snooze(sessionID: UUID, until: Date, wakeOn: [SnoozePRWake]) throws -> Session {
-        guard isEnabled() else { throw SnoozeError.off }
         let until = min(until, SessionSnooze.indefiniteUntil)
         guard let session = session(sessionID) else { throw SnoozeError.sessionNotFound }
         let at = now()
@@ -92,7 +82,7 @@ public final class SessionSnoozeController {
         var line = "[Snooze] session \(sessionID.uuidString) snoozed "
             + (SessionSnooze.isIndefinite(until) ? "indefinitely" : "until \(Self.iso(until))")
         if !events.isEmpty { line += " (wake on: \(events.map(\.rawValue).joined(separator: ", ")))" }
-        // The trial's "noise" readout: snoozed again soon after a wake.
+        // Snoozed again soon after a wake: the wake was noise.
         if let woke = session.lastSnoozeWakeAt, at.timeIntervalSince(woke) < SessionSnooze.noiseWindow {
             line += "; snoozed again \(Int(at.timeIntervalSince(woke) / 60)) min after it woke (noise wake"
                 + (session.lastSnoozeWakeReason.map { ": \($0.rawValue)" } ?? "") + ")"
@@ -108,7 +98,6 @@ public final class SessionSnoozeController {
     /// stored, and whether it was snoozed.
     @discardableResult
     public func unsnooze(sessionID: UUID) throws -> (session: Session, wasSnoozed: Bool) {
-        guard isEnabled() else { throw SnoozeError.off }
         guard let session = session(sessionID) else { throw SnoozeError.sessionNotFound }
         guard session.isSnoozed else { return (session, false) }
         end(sessionID) { _ in }
@@ -125,27 +114,16 @@ public final class SessionSnoozeController {
     /// is queued, never when the queue sends it later. Another session's
     /// send, an MCP client's and Crow's own prompts never call this.
     public func noteOperatorMessage(sessionID: UUID) {
-        guard let session = session(sessionID), session.isSnoozed, isEnabled() else { return }
+        guard let session = session(sessionID), session.isSnoozed else { return }
         wake(session, reason: .operatorMessage, at: now())
     }
 
     /// Check every snoozed session once, and wake each one whose time came
-    /// or that something newer than its snooze needs. With the trial off,
-    /// end every snooze left over, so nothing stays hidden behind a flag
-    /// nobody can see.
+    /// or that something newer than its snooze needs.
     public func tick() {
         let snoozed = appState.sessions.filter(\.isSnoozed)
         guard !snoozed.isEmpty else {
             prSeen = [:]
-            return
-        }
-        guard isEnabled() else {
-            for session in snoozed {
-                end(session.id) { _ in }
-                CrowLog.info("[Snooze] session \(session.id.uuidString) unsnoozed: the threads.snooze trial is off")
-            }
-            prSeen = [:]
-            onChange?()
             return
         }
         let at = now()

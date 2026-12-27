@@ -1,15 +1,15 @@
 'use strict';
-// Crow web UI — Snoozing a session (crow#1828, trial flag `threads.snooze`).
+// Crow web UI — Snoozing a session (crow#1828).
 //
-// With the flag on, the session menu offers "Snooze…" (or "Unsnooze" for a
-// snoozed session). The dialog's presets are worked out in this browser's time
-// zone and sent to crowd as UTC: in 1 hour, in 3 hours, this evening at 18:00
-// (tomorrow's once it is past 18:00), tomorrow at 9:00, Monday at 9:00 (a week
-// out on a Monday), indefinitely, or a date and time picked by hand. A session
-// with a PR can also wake on a change request, a failing check or the PR
-// closing. Snoozing the open session goes home, so its SDK view lets go of the
-// runner and crowd can park it. The Snoozed section is in sidebar.js and the
-// badges in session-row.js.
+// The session menu offers "Snooze…" (or "Unsnooze" for a snoozed session). The
+// dialog's presets are worked out in this browser's time zone and sent to crowd
+// as UTC: in 1 hour, in 3 hours, this evening at 18:00 (tomorrow's once it is
+// past 18:00), tomorrow at 9:00, Monday at 9:00 (a week out on a Monday),
+// indefinitely, or a date and time picked by hand. A session with a PR can also
+// wake on a change request, a failing check or the PR closing. Snoozing the
+// open session goes home, so its SDK view lets go of the runner and crowd can
+// park it. The Snoozed section is in sidebar.js and the badges in
+// session-row.js.
 
 // The PR events last ticked in the dialog, per browser.
 const SNOOZE_WAKE_ON_KEY = 'crow.snooze.wakeOn';
@@ -56,11 +56,10 @@ function rememberedSnoozeWakeOn() {
   } catch (_) { return []; }
 }
 
-// The session menu's snooze item, or none: the flag is off, or it's the
-// primary Manager. A finished session isn't offered one, but a snoozed one
-// can always be unsnoozed.
+// The session menu's snooze item, or none for the primary Manager. A finished
+// session isn't offered one, but a snoozed one can always be unsnoozed.
 function snoozeMenuItems(s) {
-  if (!threadsSnoozeOn || !s || isPrimaryManager(s)) return [];
+  if (!s || isPrimaryManager(s)) return [];
   if (s.snoozed_until) return [{ label: 'Unsnooze', action: () => unsnoozeSession(s.id) }];
   if (s.status === 'completed' || s.status === 'archived') return [];
   return [{ label: 'Snooze…', action: () => openSnoozeDialog(latestSession(s)) }];

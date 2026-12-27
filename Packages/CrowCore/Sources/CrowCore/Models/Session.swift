@@ -228,25 +228,25 @@ public struct Session: Identifiable, Codable, Sendable {
     private(set) var autonomy: LegacyMergeMode?
     private(set) var autonomySeeded: LegacyMergeMode?
 
-    // When crowd parked this SDK session's idle runner (crow#1818, the
-    // `threads.idlePark` trial): it stopped the runner and its `claude` to
-    // free their memory, and the next input that must reach the agent starts
-    // a new runner on the same conversation. Kept here so a parked session
-    // still reads as parked after a crowd restart; cleared once a runner
-    // starts. Read it through ``isAgentParked``. Nil on every row written
-    // before it existed, and a wrong-typed value reads as nil.
+    // When crowd parked this SDK session's idle runner (crow#1818): it stopped
+    // the runner and its `claude` to free their memory, and the next input that
+    // must reach the agent starts a new runner on the same conversation. Kept
+    // here so a parked session still reads as parked after a crowd restart;
+    // cleared once a runner starts. Read it through ``isAgentParked``. Nil on
+    // every row written before it existed, and a wrong-typed value reads as
+    // nil.
     public var agentParkedAt: Date?
 
-    // The session's snooze (crow#1828, the `threads.snooze` trial): hidden
-    // from the sidebar's sections until `snoozedUntil`, or until something
-    // that needs the operator happens after `snoozedAt` (an approval, a
-    // question, a failed run, their own message, or a PR event named in
-    // `snoozeWakeOn`). "Indefinitely" is `SessionSnooze.indefiniteUntil`.
-    // When a snooze ends on its own, `snoozedUntil` clears and
-    // `lastSnoozeWakeAt` / `lastSnoozeWakeReason` record it; an operator's
-    // unsnooze records neither. Read through ``isSnoozed``. All nil (and
-    // `snoozeWakeOn` empty) on every row written before they existed; a
-    // wrong-typed value reads as unset, and an unknown wake event is dropped.
+    // The session's snooze (crow#1828): hidden from the sidebar's sections
+    // until `snoozedUntil`, or until something that needs the operator happens
+    // after `snoozedAt` (an approval, a question, a failed run, their own
+    // message, or a PR event named in `snoozeWakeOn`). "Indefinitely" is
+    // `SessionSnooze.indefiniteUntil`. When a snooze ends on its own,
+    // `snoozedUntil` clears and `lastSnoozeWakeAt` / `lastSnoozeWakeReason`
+    // record it; an operator's unsnooze records neither. Read through
+    // ``isSnoozed``. All nil (and `snoozeWakeOn` empty) on every row written
+    // before they existed; a wrong-typed value reads as unset, and an unknown
+    // wake event is dropped.
     public var snoozedUntil: Date?
     public var snoozedAt: Date?
     public var snoozeWakeOn: [SnoozePRWake]
@@ -256,8 +256,7 @@ public struct Session: Identifiable, Codable, Sendable {
     // The session whose agent created this one (crow#1820): the Manager whose
     // `/crow-workspace` made a work session, the session that ran `crow
     // create-manager` or `crow start-review`, a stdio MCP caller's session.
-    // Set once at creation, only while the `threads.lineage` trial flag is on
-    // and only when the caller names a session that exists then
+    // Set once at creation, when the caller names a session that exists then
     // (`SessionLineage.parent`); never changed afterwards. Nil for sessions
     // the operator, the web UI or crowd's automations made, for every row
     // written before it existed, and for any read as a wrong type. Deleting
@@ -272,14 +271,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // every row written before it existed, and for any read as a wrong type.
     public let creationKey: UUID?
 
-    // Whether crowd tells the parent about this child (crow#1831, the
-    // `threads.children` trial): a child notice when its run ends, its PR
-    // merges or closes, or it opens a question or an approval. Set once by
-    // `spawn-child` for a child it starts with a parent: true by default,
-    // false with `--no-notify` (`notify: false`). Nil for every other
-    // session, a child `threads.lineage` alone recorded included, for every
-    // row written before it existed, and for any read as a wrong type: those
-    // send no notices. Read it through ``notifiesParent``.
+    // Whether crowd tells the parent about this child (crow#1831): a child
+    // notice when its run ends, its PR merges or closes, or it opens a question
+    // or an approval. Set once by `spawn-child` for a child it starts with a
+    // parent: true by default, false with `--no-notify` (`notify: false`). Nil
+    // for every other session, one that only records its parent included, for
+    // every row written before it existed, and for any read as a wrong type:
+    // those send no notices. Read it through ``notifiesParent``.
     public var notifyParent: Bool?
 
     // The Corveil dispatch run that started this session (crow#1824): the
@@ -292,13 +290,13 @@ public struct Session: Identifiable, Codable, Sendable {
     public var dispatchRunID: String?
     public var dispatchRequestedBy: String?
 
-    // Second PRs (crow#1833, the `threads.children` trial). `prLinkSkips`:
-    // the URLs `add-link --type pr` skipped because the session already had a
-    // PR, so the PR-link pass can offer each one a child.
-    // `prOfferDismissals`: the PRs (`owner/repo#number`, lowercased) the
-    // operator said aren't separate work, never offered again for this
-    // session. Both bounded by ``prOfferListLimit``; empty on every row
-    // written before they existed, and a wrong-typed value reads as empty.
+    // Second PRs (crow#1833). `prLinkSkips`: the URLs `add-link --type pr`
+    // skipped because the session already had a PR, so the PR-link pass can
+    // offer each one a child. `prOfferDismissals`: the PRs
+    // (`owner/repo#number`, lowercased) the operator said aren't separate work,
+    // never offered again for this session. Both bounded by
+    // ``prOfferListLimit``; empty on every row written before they existed, and
+    // a wrong-typed value reads as empty.
     public var prLinkSkips: [String]
     public var prOfferDismissals: [String]
 
@@ -333,9 +331,9 @@ public struct Session: Identifiable, Codable, Sendable {
 
     /// Whether `spawn-child` started this session under a parent (crow#1831):
     /// it stored `notifyParent`, true or false. Stopping or archiving a parent
-    /// `--with-children` reaches these only, not a session `threads.lineage`
-    /// alone recorded a parent for (`start-work`, `new-session`,
-    /// `create-manager` …), nor a child spawned before notices existed.
+    /// `--with-children` reaches these only, not a session that only records
+    /// its parent (`start-work`, `new-session`, `create-manager` …), nor a
+    /// child spawned before notices existed.
     public var isSpawnedChild: Bool { parentSessionID != nil && notifyParent != nil }
 
     /// Whether this session is a Manager (orchestration) session. Managers run
@@ -353,8 +351,7 @@ public struct Session: Identifiable, Codable, Sendable {
     }
 
     /// Whether the session is snoozed (crow#1828): hidden until
-    /// ``snoozedUntil`` or a wake event. Read with the `threads.snooze` trial
-    /// on; crowd ends every snooze when it is off.
+    /// ``snoozedUntil`` or a wake event.
     public var isSnoozed: Bool { snoozedUntil != nil }
 
     /// Whether a snooze ended on its own (``lastSnoozeWakeAt``) after the

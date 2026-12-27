@@ -213,7 +213,7 @@ func makeBoardHandlers(
             // The kickoff log tells a work, review or job session's agent
             // from the operator (crow#1916).
             let (parent, kickoffOrigin) = await MainActor.run {
-                (SessionLineage.parent(of: caller, sessions: appState.sessions, config: config),
+                (SessionLineage.parent(of: caller, sessions: appState.sessions),
                  ReviewKickoffOrigin.forCaller(caller, sessions: appState.sessions))
             }
             // The serializer hands back only the id, so the reason a kickoff

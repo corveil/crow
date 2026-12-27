@@ -32,7 +32,6 @@ const epilogue = `
 ;globalThis.__t = {
   render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
-  set quick(v){ threadsQuickSpawnOn = v; quickSpawnFlagKnown = true; lastSidebarSig = null; renderSidebar(); },
   set picker(v){ machinesPickerOn = v; quickSpawnRerender(); },
   get picker(){ return machinesPickerOn; },
   set local(v){ uiConfig.isLocal = v; },
@@ -133,7 +132,7 @@ const server = {
   'workspace-repos': () => ({ workspace: 'Corveil', path: '/dev/Corveil', repos: [
     { name: 'api', path: '/dev/Corveil/api' }, { name: 'widgets', path: '/dev/Corveil/widgets' }] }),
   'list-sessions': () => ({ sessions: currentSessions,
-    flags: { 'threads.quickSpawn': true, 'machines.picker': pickerOn } }),
+    flags: { 'machines.picker': pickerOn } }),
   'machines-list': () => machinesAnswer(),
   'spawn-child': (p) => (spawnAnswer ? spawnAnswer(p)
     : { session_id: 'new-1', name: 'api-fix-font-login-page', agent_started: true }),
@@ -184,7 +183,6 @@ async function openDraft() {
 
 (async () => {
   T.local = true;
-  T.quick = true;
   T.render(currentSessions);
 
   console.log('crow#1941 machines.picker off: the draft is unchanged');
@@ -241,7 +239,7 @@ async function openDraft() {
     check('and round to Mini again', hostSel().value === MINI);
     check('Mini\'s note says what it needs there',
       hostNote().textContent.startsWith('Mini gets it through Corveil dispatch and starts it on a branch of its own. '
-        + 'It needs the threads.children trial')
+        + 'It needs the SDK runtime for work sessions')
       && hostNote().textContent.includes('a clone of it in the workspace’s folder there')
       && hostNote().textContent.includes('Corveil doesn’t say whether it takes dispatch'));
   }
@@ -265,7 +263,7 @@ async function openDraft() {
     answer.resolve({
       run_id: 'r1', status: 'queued', dispatched: true, base_url: 'https://corveil.example', workspace_name: 'Corveil',
       repo: 'acme/api', host: { machine_uid: MINI, label: 'Mini', this_machine: false, automatic: false },
-      warning: 'Mini starts it only with the threads.children trial and the SDK runtime for work sessions on there, '
+      warning: 'Mini starts it only with the SDK runtime for work sessions on there, '
         + 'acme/api tracked by workspace Corveil, and a clone of it in that workspace\'s folder there: Crow can\'t see '
         + 'those from here, so if one is missing the run is refused there. crow dispatch-status r1 shows whether it '
         + 'was taken',

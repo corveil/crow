@@ -12,7 +12,6 @@ const epilogue = `
   headerIfChanged(s){ renderHeaderIfChanged(s); },
   children(s){ return childChipsView(s); },
   set live(v){ liveById = v; },
-  set childrenOn(v){ threadsChildrenOn = v; },
   ICONS, PR_CI_GLYPH,
 };`;
 const dom = new JSDOM('<!doctype html><html><body><div id="sidebar"></div><div id="board"></div>'
@@ -119,7 +118,6 @@ T.headerIfChanged(S);
 check('a queue change redraws the header', /CI queue: updating/.test(window.document.getElementById('detail-header').textContent));
 
 console.log('\nA child’s chip:');
-T.childrenOn = true;
 T.live = { kid: { ci_full: labeled('running') } };
 const kids = T.children(Object.assign({}, S, { children: [{ id: 'kid', name: 'kid', status: 'active',
   pr: { label: '#2', state: 'open', checks: 'pending', review: 'approved', merge: 'mergeable' } }] }));

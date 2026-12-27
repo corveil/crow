@@ -1,6 +1,6 @@
 import Foundation
 
-// Snoozing a session (crow#1828, the `threads.snooze` trial).
+// Snoozing a session (crow#1828).
 //
 // A snoozed session leaves the sidebar's sections for a folded Snoozed one
 // until its time comes, or until something that needs the operator happens

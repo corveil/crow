@@ -20,7 +20,6 @@ const epilogue = `
   force(){ lastSidebarSig = null; renderSidebar(); },
   coldStart(){ sessions = []; sessionsLoaded = false; sidebarCacheHit = false; lastSidebarSig = null; renderSidebar(); },
   set debug(v){ uiConfig.debugMode = v; },
-  set inbox(v){ threadsInboxOn = v; },
   foldSection(title, v){ setSectionCollapsed(title, v); },
   foldNested(id, v){ setNestedCollapsed(id, v); },
   set selecting(v){ selectionMode = v; if (!v) selectedSessionIDs.clear(); },
@@ -94,7 +93,7 @@ T.setNow(Date.parse('2026-12-20T10:05:00Z'));
 
 console.log('crow#1858 per-poll field ticks keep every node:');
 {
-  T.debug = false; T.inbox = false;
+  T.debug = false;
   let list = fleet();
   T.render(list);
   const before = rowMap(), b = brand(), tp = top();
@@ -202,13 +201,13 @@ console.log('crow#1858 order and section changes move nodes:');
   let list = fleet();
   T.render(list);
   const before = rowMap();
-  // Reorder within Active.
+  // Reorder within Working.
   list = clone(list);
   [list[0], list[2]] = [list[2], list[0]];
   T.repaint(list);
   const after = rowMap();
   check('a reorder keeps every node', [...before].every(([id, n]) => after.get(id) === n));
-  check('...and the DOM follows the new order', rowIds().join(',') === 'w3,w2,w1,t1,p1');
+  check('...and the DOM follows the new order', rowIds().join(',') === 't1,w3,w2,w1,p1');
   // A row leaves (archived elsewhere) — the rest keep their nodes.
   list = clone(list).filter((s) => s.id !== 'w2');
   T.repaint(list);
@@ -220,14 +219,13 @@ console.log('crow#1858 order and section changes move nodes:');
   list.find((s) => s.id === 'p1').status = 'active';
   T.repaint(list);
   const moved = rowMap();
-  check('a section change lands the row in its new section', rowIds().join(',') === 'w3,w1,t1,p1'
+  check('a section change lands the row in its new section', rowIds().join(',') === 't1,p1,w3,w1'
     && ![...sidebar.querySelectorAll('.divider-label')].some((d) => d.textContent === 'Paused'));
   check('...and the other rows keep their nodes', ['w1', 'w3', 't1'].every((id) => moved.get(id) === before.get(id)));
 }
 
 console.log('crow#1858 the Working shelf (crow#1819):');
 {
-  T.inbox = true;
   let list = fleet();
   T.render(list);
   const shelf = () => [...sidebar.querySelectorAll('.divider')].find((d) => /Working/.test(d.textContent));
@@ -247,16 +245,16 @@ console.log('crow#1858 the Working shelf (crow#1819):');
     && left.get('w2').textContent.includes('Needs you'));
   check('the other rows keep their nodes', ['w1', 'w3', 't1', 'p1'].every((id) => left.get(id) === before.get(id)));
   check('the shelf header keeps its node and shows its new count', shelf() === sh && /2/.test(shelf().textContent));
-  T.inbox = false;
 }
 
 console.log('a folded heading over working agents (crow#1858):');
 for (const what of ['section', 'parent']) {
-  T.inbox = false;
-  let list = fleet().map((s) => Object.assign(s, what === 'parent' && s.id !== 't1' ? { parent_session_id: 't1' } : {}));
-  const fold = (v) => (what === 'parent' ? T.foldNested('t1', v) : T.foldSection('Active', v));
+  // Jobs keep their own section while they work; the rest go to the Working shelf.
+  let list = fleet().map((s) => Object.assign(s, what === 'section' ? (s.status === 'active' ? { kind: 'job' } : {})
+    : (s.id !== 't1' ? { parent_session_id: 't1' } : {})));
+  const fold = (v) => (what === 'parent' ? T.foldNested('t1', v) : T.foldSection('Jobs', v));
   const head = () => (what === 'parent' ? sidebar.querySelector('.nested-heading')
-    : [...sidebar.querySelectorAll('.divider')].find((d) => d.querySelector('.divider-label').textContent === 'Active'));
+    : [...sidebar.querySelectorAll('.divider')].find((d) => d.querySelector('.divider-label').textContent === 'Jobs'));
   const toggle = () => head().querySelector('button');
   const pill = () => head().querySelector('.sdk-pill');
   T.render(list);
@@ -279,7 +277,7 @@ for (const what of ['section', 'parent']) {
   Object.assign(list[1], { activity: 'waiting', agent_state: 'waiting_permission', pending_request: { kind: 'user_input' } });
   T.repaint(list);
   check('…a new status is drawn into the same heading', head() === h && window.document.activeElement === t
-    && pill().textContent === 'Awaiting input');
+    && pill().textContent === 'Needs you');
   t.click();
   check('…and the kept toggle still unfolds it', head() === h && t.getAttribute('aria-expanded') === 'true'
     && !pill() && rowIds().includes('w1'));
@@ -360,10 +358,10 @@ console.log('crow#1898 a changed row is updated in place:');
   list = clone(list);
   Object.assign(list[0], { activity: 'waiting', agent_state: 'waiting', pending_request: { kind: 'command', tool_name: 'Bash' } });
   T.repaint(list);
-  check('Working to Pending approval keeps both dots, now orange', rowMap().get('w1') === row2
+  check('Working to Needs you keeps both dots, now orange', rowMap().get('w1') === row2
     && row2.querySelector('.dot') === dot2 && row2.querySelector('.sdk-pill-dot') === pill2
     && dot2.style.background === 'var(--orange)' && dot2.classList.contains('pulse')
-    && row2.textContent.includes('Pending approval') && !row2.querySelector('.sdk-elapsed'));
+    && row2.textContent.includes('Needs you') && !row2.querySelector('.sdk-elapsed'));
   list = clone(list);
   Object.assign(list[0], { activity: 'idle', agent_state: 'idle', pending_request: null, ticket_badge: null, running_subagents: 0 });
   T.repaint(list);

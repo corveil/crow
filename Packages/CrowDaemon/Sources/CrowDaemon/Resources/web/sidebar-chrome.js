@@ -272,7 +272,7 @@ async function logOutOfWebSession() {
 }
 
 // Far-right sidebar column (CROW-917): the four global icon buttons stacked
-// vertically — Notifications bell, Settings gear, "+" new-manager, and the
+// vertically — Notifications bell, Settings gear, "+" new-session, and the
 // Select-sessions toggle. Fixed-size and centered as a block in the column
 // (CROW-922), not stretched to divide its height.
 function sidebarIconColumn() {
@@ -296,37 +296,15 @@ function sidebarIconColumn() {
   col.appendChild(gear);
 
   const plus = el('button', 'nav-plus', '+');
-  // With the `threads.quickSpawn` trial on (crow#1834), a plain click opens
-  // the new-session draft (quick-spawn.js): a coding session with no ticket
-  // and no Manager turn.
-  const quick = typeof quickSpawnOffered === 'function' && quickSpawnOffered();
-  plus.title = quick ? 'New session (⌥-click or right-click: New Manager)' : 'New Manager session';
-  plus.setAttribute('aria-label', quick ? 'New session' : 'New Manager session');
-  // Otherwise a plain click creates a Manager straight away when a default
-  // workspace is set, and opens the Agent + Workspace dialog when not
-  // (CROW-1386). ⌥-click, right-click or a long press always opens the dialog
-  // (CROW-1382) — the long press because a phone has neither ⌥ nor a right
-  // button.
-  plus.onclick = async (ev) => {
-    if (ev.altKey) { openNewManagerDialog(); return; }
-    // Before crowd or the sidebar cache has said whether the trial is on (a
-    // first visit, before the first poll answers), ask crowd rather than
-    // guess: guessing off would make a Manager the operator didn't want.
-    if (typeof quickSpawnFlagKnown !== 'undefined' && !quickSpawnFlagKnown) {
-      if (plus.__asking) return;
-      plus.__asking = true;
-      // A refresh that a newer one overtakes (a poll, a `changed` nudge)
-      // sets nothing; asking again waits for an answer that is applied.
-      try {
-        for (let tries = 0; tries < 3 && !quickSpawnFlagKnown; tries++) await refreshSessions();
-      } finally { plus.__asking = false; }
-      if (!quickSpawnFlagKnown) {
-        alertModal('Crow couldn’t reach crowd to start a session. Try again in a moment.', { title: 'New session' });
-        return;
-      }
-    }
-    if (typeof quickSpawnOffered === 'function' && quickSpawnOffered()) { openQuickSpawnDraft(); return; }
-    newManagerFastPath();
+  // A plain click opens the new-session draft (quick-spawn.js, crow#1834): a
+  // coding session with no ticket and no Manager turn. ⌥-click, right-click or
+  // a long press opens the New Manager dialog (CROW-1382): the long press
+  // because a phone has neither ⌥ nor a right button.
+  plus.title = 'New session (⌥-click or right-click: New Manager)';
+  plus.setAttribute('aria-label', 'New session');
+  plus.onclick = (ev) => {
+    if (ev.altKey) openNewManagerDialog();
+    else openQuickSpawnDraft();
   };
   plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewManagerDialog(); };
   // session-menu.js's: it swallows the click after the hold, so a hold never
@@ -427,8 +405,7 @@ function rcGlyph() {
 
 // `workspace` is omitted to let the daemon apply `defaults.managerWorkspace`.
 // Every extra Manager needs a workspace (CROW-1386), so the daemon refuses
-// when neither resolves; the fast path below only omits it once the default
-// is known to resolve. `extra` carries `name` / `prompt` for a Manager started
+// when neither resolves. `extra` carries `name` / `prompt` for a Manager started
 // on a job, like the board's Cascade (CROW-1609). Resolves to the RPC result,
 // or null when it failed (already reported).
 async function createManager(agentKind, workspace, extra) {
@@ -445,20 +422,6 @@ function resolveDefaultWorkspace(defaultName, workspaces) {
   if (!defaultName) return null;
   const want = String(defaultName).trim().toLowerCase();
   return workspaces.find((ws) => ws.name.toLowerCase() === want || ws.id === defaultName) || null;
-}
-
-// "+" plain click (CROW-1386): with a default Manager workspace that still
-// resolves, create straight away with the default agent and that workspace.
-// Otherwise — no default, a stale one, or no workspaces at all — open the
-// dialog, which says what is missing.
-async function newManagerFastPath() {
-  let known = null;
-  try {
-    const [d, w] = await Promise.all([rpc('defaults-get'), rpc('workspace-list')]);
-    known = resolveDefaultWorkspace(d && d.defaults && d.defaults.manager_workspace, (w && w.workspaces) || []);
-  } catch (_) { /* app down — the dialog reports it */ }
-  if (known) { createManager(); return; }
-  openNewManagerDialog();
 }
 
 // New-Manager dialog (CROW-1382): Agent and Workspace pickers, both seeded from

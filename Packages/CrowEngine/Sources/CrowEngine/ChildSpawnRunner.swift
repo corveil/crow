@@ -292,8 +292,6 @@ public struct ChildSpawnRunner: Sendable {
     // MARK: Plan
 
     public func prepare(_ request: ChildSpawnRequest, snapshot: ChildSpawnSnapshot) async throws -> ChildSpawnPlan {
-        if let refusal = ChildSpawn.flagRefusal(request, config: config) { throw refusal }
-
         var parent: Session?
         if let id = request.parentSessionID {
             guard let found = snapshot.sessions.first(where: { $0.id == id }) else {
@@ -454,8 +452,7 @@ public struct ChildSpawnRunner: Sendable {
             sessionName: request.name ?? chosen.directory, checkout: .newBranch(base: base), pr: nil,
             prompt: ChildSpawn.taskPrompt(
                 task: task, parentName: parent?.name, repo: clone.name, worktreePath: chosen.path,
-                branch: chosen.branch, base: base,
-                canSpawnChildren: ExperimentFlags.isOn(.threadsChildren, in: config)),
+                branch: chosen.branch, base: base),
             permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
             model: options.model, effort: options.effort)
     }
@@ -558,8 +555,7 @@ public struct ChildSpawnRunner: Sendable {
                 sessionName: sessionName, checkout: checkout, pr: resolvedPR,
                 prompt: ChildSpawn.prPrompt(
                     number: pr.number, title: pr.title, url: canonical, branch: pr.headRefName,
-                    parentName: parent?.name, repo: clone.name, worktreePath: path,
-                    canSpawnChildren: ExperimentFlags.isOn(.threadsChildren, in: config)),
+                    parentName: parent?.name, repo: clone.name, worktreePath: path),
                 permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
                 model: options.model, effort: options.effort)
         }

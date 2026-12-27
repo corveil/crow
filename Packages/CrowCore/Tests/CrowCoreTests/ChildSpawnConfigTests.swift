@@ -3,7 +3,7 @@ import Testing
 @testable import CrowCore
 
 /// crow#1823: `defaults.maxLiveChildren`, how many live children one session
-/// may have through `spawn-child`, and the `threads.children` flag.
+/// may have through `spawn-child`, and the child notices' interval.
 @Suite("Spawn child: config (crow#1823)")
 struct ChildSpawnConfigTests {
 
@@ -25,16 +25,6 @@ struct ChildSpawnConfigTests {
             ConfigDefaults.self, from: Data("{\"maxLiveChildren\": \(raw)}".utf8))
         #expect(decoded.maxLiveChildren == ConfigDefaults.defaultMaxLiveChildren)
         #expect(ConfigDefaults(maxLiveChildren: 0).maxLiveChildren == ConfigDefaults.defaultMaxLiveChildren)
-    }
-
-    @Test func theFlagIsRegisteredAndOffUntilATrialStarts() throws {
-        #expect(ExperimentRegistry.spec("threads.children") == .threadsChildren)
-        #expect(ExperimentSpec.threadsChildren.scope == .global)
-        #expect(ExperimentSpec.threadsChildren.issue == 1823)
-        var config = AppConfig()
-        #expect(!ExperimentFlags.isOn(.threadsChildren, in: config))
-        try ExperimentFlags.startTrial(.threadsChildren, now: Date(), in: &config)
-        #expect(ExperimentFlags.isOn(.threadsChildren, in: config))
     }
 
     // MARK: - Child notices (crow#1831)

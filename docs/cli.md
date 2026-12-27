@@ -169,7 +169,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow page list`](#crow-page-list) | List the registered decision pages, newest run first |
 | [`crow page register`](#crow-page-register) | Record a decision page, or update the one at the same URL |
 | [`crow page remove`](#crow-page-remove) | Forget a registered page |
-| [`crow pr-offer`](#crow-pr-offer) | Second PRs a session opened that no session watches (threads.children trial) |
+| [`crow pr-offer`](#crow-pr-offer) | Second PRs a session opened that no session watches |
 | [`crow pr-offer dismiss`](#crow-pr-offer-dismiss) | Say a second PR isn't separate work: never offer it to this session again |
 | [`crow pr-offer list`](#crow-pr-offer-list) | List the open second-PR offers, oldest first |
 | [`crow queue`](#crow-queue) | List, remove or send an SDK session's queued messages |
@@ -221,7 +221,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
 | [`crow snooze-session`](#crow-snooze-session) | Hide a session until a time; it wakes early only when it needs you |
-| [`crow spawn-child`](#crow-spawn-child) | Start a ticketless child session that owns one PR (threads.children trial) |
+| [`crow spawn-child`](#crow-spawn-child) | Start a ticketless child session that owns one PR |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow start-work`](#crow-start-work) | Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace) |
@@ -578,7 +578,7 @@ config_readable is false when config.json exists but could not be decoded — th
 Change the automation settings.
 
 ```
-crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--modernize-after-days <modernize-after-days>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>] [--deterministic-dispatch <deterministic-dispatch>] [--children-auto-adopt <children-auto-adopt>]
+crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--modernize-after-days <modernize-after-days>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>] [--deterministic-dispatch <deterministic-dispatch>]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -594,8 +594,6 @@ Everything here is live within about one board poll (~60s) — the daemon re-rea
 --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the brief's written litmus. The crow:auto watcher (--auto-create-watcher-enabled) starts their work sessions; while it is off the brief labels nothing. Off by default. See docs/automation.md.
 
 --deterministic-dispatch is experimental and off by default. While it is on, every ticket URL dispatch (the board's Start Working and Start Exploring, single and batch; Scratch Work; MCP start_work; the crow:auto and crow:explore watcher) runs crowd's `crow start-work` instead of typing /crow-workspace into the primary Manager. The call answers once the dispatch has started; each one writes a line to crowd-automation.log, and a created session sends the Auto-Workspace Created notification. Label dispatches run --unattended.
-
---children-auto-adopt is experimental and off by default, and read only while the threads.children trial is on (crow flag on threads.children). While both are on, a second PR a session opened that no session watches gets a child session at once (crow spawn-child --pr), instead of an Inbox offer (crow pr-offer list). The trial's verdict decides whether it becomes the default.
 
 The tab's three board-filter lists (excluded review repos, ignored review labels, excluded ticket repos) are `AppConfig.defaults` fields, so they belong to `crow defaults set` — one writer, one set of semantics. `crow automation get` echoes them read-only for context.
 
@@ -623,7 +621,6 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--auto-kickoff-enabled` | `<auto-kickoff-enabled>` | no | Let /crow-backlog-brief label crow:auto on tickets that pass its litmus. Needs --auto-create-watcher-enabled to start them (true or false) |
 | `--auto-kickoff-daily-limit` | `<auto-kickoff-daily-limit>` | no | Most tickets the brief labels crow:auto in any 24 hours, across every brief (1-25) |
 | `--deterministic-dispatch` | `<deterministic-dispatch>` | no | Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false) |
-| `--children-auto-adopt` | `<children-auto-adopt>` | no | Experimental (threads.children trial). Spawn a child session for a second PR a session opened as soon as Crow finds it, instead of offering it in the Inbox (true or false) |
 
 ---
 
@@ -1342,11 +1339,11 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 
 --provider and --cli are stored independently and neither implies the other, matching how GitManager reads them; setting only one warns if the resulting pair is crossed. --corveil-auto-update is live and on by default: Crow downloads from corveil/corveil-releases, verifies checksums, and hot-swaps the symlink. When it is on, Crow owns binaries[corveil] (a previous source-build path is adopted, not skipped). Pass false to leave an operator path, including out/, alone.
 
---manager-workspace is the workspace `crow create-manager` and the web "+" button tag a new extra Manager with when they name none. Every extra Manager needs a workspace, so with this unset, `create-manager` without --workspace fails and "+" opens the workspace dialog. It is stored by name, follows a workspace rename, is cleared when that workspace is removed, and never applies to the primary Manager; pass '' to clear it.
+--manager-workspace is the workspace `crow create-manager` tags a new extra Manager with when it names none, and the one the web's New Manager dialog starts on. Every extra Manager needs a workspace, so with this unset, `create-manager` without --workspace fails. It is stored by name, follows a workspace rename, is cleared when that workspace is removed, and never applies to the primary Manager; pass '' to clear it.
 
---max-live-children is how many live children (not completed or archived) one session may have at once through `crow spawn-child` (crow#1823, behind the threads.children trial flag): 1 to 50, default 5. The next spawn is refused and lists the live ones.
+--max-live-children is how many live children (not completed or archived) one session may have at once through `crow spawn-child` (crow#1823): 1 to 50, default 5. The next spawn is refused and lists the live ones. Other sessions that record it as parent, such as a Manager's tickets, don't count.
 
---child-notice-minutes is the fewest minutes between two lines about one child in its parent's child notices (crow#1831, behind the threads.children trial flag): 1 to 1440, default 10. Newer news from that child waits for the next notice after it.
+--child-notice-minutes is the fewest minutes between two lines about one child in its parent's child notices (crow#1831): 1 to 1440, default 10. Newer news from that child waits for the next notice after it.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1393,7 +1390,7 @@ Send a session to another of your machines through Corveil.
 crow dispatch [--host <host>] --workspace <workspace> [--url <url>] [--prompt <prompt>] [--repo <repo>] [--mode <mode>] [--agent <agent>] [--autonomy <autonomy>] [--expires-in <expires-in>] [--no-wait] [--wait-seconds <wait-seconds>]
 ```
 
-Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. With the machines.picker trial on, auto runs the picker (crow machines list --workspace --mode work shows the scores): the run is pinned to the best machine that can take it and has confirmed it takes dispatch (this one only if its own dispatch policy would take the run as sent). When the best one is a machine whose opt-in Corveil doesn't report, or such a machine sends no load sample and so might be the best, the run isn't pinned: it is left to Corveil's routing, as with the trial off (routing: corveil, best_unconfirmed and a warning name the machine passed over). When none fits, the error says why each was skipped and nothing is sent. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the threads.children trial on). --mode defaults from the URL. --autonomy (ship, ask or hold) is for work sessions; a setting the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
+Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. With the machines.picker trial on, auto runs the picker (crow machines list --workspace --mode work shows the scores): the run is pinned to the best machine that can take it and has confirmed it takes dispatch (this one only if its own dispatch policy would take the run as sent). When the best one is a machine whose opt-in Corveil doesn't report, or such a machine sends no load sample and so might be the best, the run isn't pinned: it is left to Corveil's routing, as with the trial off (routing: corveil, best_unconfirmed and a warning name the machine passed over). When none fits, the error says why each was skipped and nothing is sent. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the SDK runtime on for work sessions). --mode defaults from the URL. --autonomy (ship, ask or hold) is for work sessions; a setting the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1569,7 +1566,7 @@ Without --session: starts a trial now, for 7 days unless --days says otherwise (
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| _(positional)_ | `<key>` | yes | The flag's key, such as threads.idlePark (crow flag list) |
+| _(positional)_ | `<key>` | yes | The flag's key, such as ci.fullChip (crow flag list) |
 | `--days` | `<days>` | no | How long the trial runs, in days (1 to 30, default 7) |
 | `--session` | `<session>` | no | Turn it on for this session only (session UUID) |
 
@@ -1743,9 +1740,9 @@ Get session details.
 crow get-session --session <session>
 ```
 
-Prints the session as JSON: its status, agent, ticket and timestamps, and whether its agent takes input (agent_state, last_prompt_at, agent_terminal_id). A session on the SDK runtime also carries its runtime fields (pending_request, doing_now, background_tasks, ...) and parked_at: when Crow parked the session's idle runner to free its memory (the threads.idlePark trial), or null when it isn't parked. A parked session reads agent_state idle, and the next input that must reach its agent starts a runner that resumes the conversation. docs/cli-reference.md describes every field.
+Prints the session as JSON: its status, agent, ticket and timestamps, and whether its agent takes input (agent_state, last_prompt_at, agent_terminal_id). A session on the SDK runtime also carries its runtime fields (pending_request, doing_now, background_tasks, ...). docs/cli-reference.md describes every field.
 
-parent_session_id is the session that spawned this one, or null. While the threads.lineage trial flag is on, crowd records it once at creation: the session whose $CROW_SESSION_ID new-session, create-manager, start-review, start-work or todo explore|ticket sent as from_session, or the session crow mcp serve runs in for an MCP spawn, when that session exists. The web UI, token and OAuth MCP callers, and crowd's own automations record none. It never changes afterwards, and stays when the parent is deleted.
+parent_session_id is the session that spawned this one, or null. crowd records it once at creation: the session whose $CROW_SESSION_ID new-session, create-manager, start-review, start-work or todo explore|ticket sent as from_session, or the session crow mcp serve runs in for an MCP spawn, when that session exists. The web UI, token and OAuth MCP callers, and crowd's own automations record none. It never changes afterwards, and stays when the parent is deleted.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1805,7 +1802,7 @@ Stop an SDK session's running turn.
 crow interrupt --session <session> [--force] [--with-children]
 ```
 
-For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0. --force kills the agent whenever a runner is attached, turn or no turn: it is the way out when the agent is stuck whatever state it reports. --with-children (threads.children trial) also stops the running turn of each of the session's live children, the sessions crow spawn-child started from it, and lists them under children; it waits for the session itself only. Without it, only the session stops.
+For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0. --force kills the agent whenever a runner is attached, turn or no turn: it is the way out when the agent is stuck whatever state it reports. --with-children also stops the running turn of each of the session's live children, the sessions crow spawn-child started from it, and lists them under children; it waits for the session itself only. Without it, only the session stops.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2617,7 +2614,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: eleven read tools over twelve read RPCs, plus thirteen writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. spawn_child (sessions:spawn) starts a session's child that owns one PR, behind the threads.children trial flag. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: eleven read tools over twelve read RPCs, plus thirteen writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. spawn_child (sessions:spawn) starts a session's child that owns one PR. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -2724,7 +2721,7 @@ Create a new session.
 crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <ship|ask|hold>] [--request-key <uuid>]
 ```
 
-Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while the threads.lineage trial flag is on the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
+Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
 
 Exits 75 when crowd didn't answer (no connection, a timeout, or a connection closed before the reply): the session may exist. Run it again with the same --request-key to get that session, or to create it if the first request never arrived.
 
@@ -2973,15 +2970,15 @@ Removes the page from the registry only. The claude.ai page, its decisions and t
 
 ## `crow pr-offer`
 
-Second PRs a session opened that no session watches (threads.children trial).
+Second PRs a session opened that no session watches.
 
 ```
 crow pr-offer <list|dismiss>
 ```
 
-One session, one PR: Crow's automation watches one PR per session. While the threads.children trial is on, crowd looks at your open PRs on each poll and offers each one that a live work session opened but no session holds as its pr link: the session links it as custom, its branch is checked out in one of the session's worktrees other than the primary, or the session's add-link --type pr was skipped for it. A link the agent only mentioned (a secondary link) doesn't count, nor does a fork's PR.
+One session, one PR: Crow's automation watches one PR per session. Crow looks at your open PRs on each poll and offers each one that a live work session opened but no session holds as its pr link: the session links it as custom, its branch is checked out in one of the session's worktrees other than the primary, or the session's add-link --type pr was skipped for it. A link the agent only mentioned (a secondary link) doesn't count, nor does a fork's PR.
 
-Each offer shows in the Inbox as "PR #N in owner/repo isn't watched". Accept one with crow spawn-child --parent <session> --pr <url>: a child session takes the PR (and the worktree it is checked out in) and watches it, and crowd tells the session's agent if its worktree was taken over. Dismiss one with crow pr-offer dismiss when it isn't separate work; that PR is never offered to that session again. With crow automation set --children-auto-adopt true, crowd spawns the child without offering.
+Each offer shows in the Inbox as "PR #N in owner/repo isn't watched". Accept one with crow spawn-child --parent <session> --pr <url>: a child session takes the PR (and the worktree it is checked out in) and watches it, and crowd tells the session's agent if its worktree was taken over. Dismiss one with crow pr-offer dismiss when it isn't separate work; that PR is never offered to that session again. Crow only offers: it never spawns the child by itself.
 
 Subcommands: [`list`](#crow-pr-offer-list), [`dismiss`](#crow-pr-offer-dismiss).
 
@@ -2995,7 +2992,7 @@ Say a second PR isn't separate work: never offer it to this session again.
 crow pr-offer dismiss --session <session> --url <url>
 ```
 
-Records the PR (by owner/repo and number, so another spelling of the URL matches) on the session, and its offer goes at once. Dismissing a PR twice changes nothing (already_dismissed). Works with the trial off too. To give the PR its own session instead, run crow spawn-child --parent <session> --pr <url>.
+Records the PR (by owner/repo and number, so another spelling of the URL matches) on the session, and its offer goes at once. Dismissing a PR twice changes nothing (already_dismissed). To give the PR its own session instead, run crow spawn-child --parent <session> --pr <url>.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3012,7 +3009,7 @@ List the open second-PR offers, oldest first.
 crow pr-offer list [--session <session>]
 ```
 
-Each offer has session_id, session_name, url, number, repo, branch, since and reasons: custom_link (the session links it as custom), worktree (its branch is checked out in a non-primary worktree of the session) and add_link_skip (add-link --type pr skipped it). flag_on says whether the threads.children trial is on; while it is off there are no offers. The same offers ride on each list-sessions row as pr_offers.
+Each offer has session_id, session_name, url, number, repo, branch, since and reasons: custom_link (the session links it as custom), worktree (its branch is checked out in a non-primary worktree of the session) and add_link_skip (add-link --type pr skipped it). The same offers ride on each list-sessions row as pr_offers.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3609,7 +3606,7 @@ Set session status.
 crow set-status --session <session> <status> [--with-children]
 ```
 
-With the threads.children trial on, archiving a session that has live children (sessions crow spawn-child started from it, not completed or archived) leaves them running and says so in a warning. --with-children archives them too; it goes with archived only. Archiving a child never touches its parent.
+Archiving a session that has live children (sessions crow spawn-child started from it, not completed or archived) leaves them running and says so in a warning. --with-children archives them too; it goes with archived only. Archiving a child never touches its parent.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3809,7 +3806,7 @@ Hide a session until a time; it wakes early only when it needs you.
 crow snooze-session --session <session> [--until <until>] [--for <for>] [--indefinitely] [--wake-on <wake-on>]
 ```
 
-Behind the threads.snooze trial flag (crow#1828); with it off, this refuses. The session moves to the sidebar's folded Snoozed section, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
+The session moves to the sidebar's folded Snoozed section, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
 
 crowd checks every 30 s, browsers or not, and ends the snooze at its time, or earlier on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (not another session's, an MCP client's or Crow's), or a PR event named in --wake-on (review: a change request or a failing self-review; checks: a check newly failing; closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
 
@@ -3827,7 +3824,7 @@ Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1
 
 ## `crow spawn-child`
 
-Start a ticketless child session that owns one PR (threads.children trial).
+Start a ticketless child session that owns one PR.
 
 ```
 crow spawn-child [--parent <parent>] [--repo <repo>] [--task <task>] [--pr <pr>] [--workspace <workspace>] [--name <name>] [--base-branch <base-branch>] [--host <host>] [--no-notify]
@@ -3839,9 +3836,9 @@ One session, one PR: Crow's automation watches one PR per session. When the work
 
 --pr URL hands an open pull request to a child: the worktree {devRoot}/{workspace}/{repo}-pr-{number}-{slug} on the PR's branch, and the PR as the child's pr link from the start. If the branch is checked out in one of the parent's other worktrees, the child takes that worktree over. Refused for a fork, a closed PR, a PR another live session already holds, and a branch checked out anywhere else.
 
---parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. When --parent names a session other than the one this runs in (a Manager or the operator accepting a second-PR offer), crowd tells that session's agent when the child takes over one of its worktrees, and the output's parent_notice says whether it was told (sent, queued or not_sent). The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions. Run outside a session with no --parent, it starts a top-level ticketless session (name its --workspace), which threads.quickSpawn also allows.
+--parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. When --parent names a session other than the one this runs in (a Manager or the operator accepting a second-PR offer), crowd tells that session's agent when the child takes over one of its worktrees, and the output's parent_notice says whether it was told (sent, queued or not_sent). The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live spawned children (5; crow defaults set --max-live-children). Needs the SDK runtime on for work sessions. Run outside a session with no --parent, it starts a top-level ticketless session (name its --workspace).
 
---host (the machines.picker trial, crow#1941) picks the machine a session with no parent runs on: this, another of your machines by label or id, or auto. It needs --workspace, --repo and --task, and takes no --parent: run inside a session, --host doesn't make that session the parent. This machine starts it as without --host. Another machine gets a ticketless work run through Corveil dispatch, pinned to it, with the repo as owner/repo (from its clone's origin here, or as given) and the task as its prompt, which it starts with its own spawn-child; the output is the run (run_id, dispatched, host), and crow dispatch-status <run_id> follows it. That machine needs the threads.children trial and the SDK runtime on for work sessions, the repo tracked by the workspace, and a clone of it in the workspace's folder, which Crow can't see from here, so auto keeps the session on this machine. Every pick goes to the pick log (crow machines picks).
+--host (the machines.picker trial, crow#1941) picks the machine a session with no parent runs on: this, another of your machines by label or id, or auto. It needs --workspace, --repo and --task, and takes no --parent: run inside a session, --host doesn't make that session the parent. This machine starts it as without --host. Another machine gets a ticketless work run through Corveil dispatch, pinned to it, with the repo as owner/repo (from its clone's origin here, or as given) and the task as its prompt, which it starts with its own spawn-child; the output is the run (run_id, dispatched, host), and crow dispatch-status <run_id> follows it. That machine needs the SDK runtime on for work sessions, the repo tracked by the workspace, and a clone of it in the workspace's folder, which Crow can't see from here, so auto keeps the session on this machine. Every pick goes to the pick log (crow machines picks).
 
 Crow tells the parent about the child with one "[crow] Child ..." line in a message when the child's run ends, its PR merges or closes, or it opens a question or an approval, at most one line per child every defaults.childNoticeMinutes (10). A parent that is working gets it after its turn; one whose runner is stopped is resumed for it. --no-notify turns that off for this child.
 
@@ -4500,7 +4497,7 @@ End a session's snooze now.
 crow unsnooze-session --session <session>
 ```
 
-Behind the threads.snooze trial flag (crow#1828). The session goes back to its own sidebar section. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
+The session goes back to its own sidebar section. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

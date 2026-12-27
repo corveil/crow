@@ -22,7 +22,7 @@ public enum ExperimentScope: String, Codable, Sendable, CaseIterable {
 /// ``ExperimentRegistry/all``, then gate the behavior on
 /// ``ExperimentFlags/isOn(_:session:in:)``. See `docs/trial-flags.md`.
 public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
-    /// The flag's key, dotted by area: `threads.idlePark`. Never reused once
+    /// The flag's key, dotted by area: `ci.fullChip`. Never reused once
     /// shipped: a new trial of the same idea gets a new key.
     public let key: String
     /// One sentence: what turning it on changes.
@@ -54,106 +54,6 @@ public struct ExperimentSpec: Sendable, Equatable, Hashable, Identifiable {
 }
 
 extension ExperimentSpec {
-    /// The web sidebar's Working shelf and inbox order (crow#1819). A running
-    /// session moves to a Working section and comes back to the top of its
-    /// own section when it finishes, fails or needs you; Active, In Review
-    /// and Reviews sort by `inbox_at`; and the status pills read Needs you,
-    /// Plan ready, Failed, Unread and Working. Global: the sidebar is one
-    /// view of every session, so a per-session override would split it.
-    public static let threadsInbox = ExperimentSpec(
-        key: "threads.inbox",
-        summary: "The sidebar shelves running sessions under Working and brings each back to the top "
-            + "of its section when it finishes, fails or needs you.",
-        owner: "dhilgaertner",
-        metric: "Operator response time to a \"needs you\" request: average minutes from an SDK "
-            + "approval or question opening to its answer, before and during the trial",
-        scope: .global,
-        issue: 1819)
-
-    /// Park an idle SDK session's runner (crow#1818). Each live runner keeps a
-    /// Node process and a `claude` process, about 350 MB together, for as
-    /// long as its session is open. With this on, crowd stops the runner of
-    /// an open SDK session that has been idle for 10 minutes, records the
-    /// park on the session, and starts a new runner on the same conversation
-    /// for the next input that must reach the agent. Read by crowd's runner
-    /// supervisor; a park already made wakes the same way with the flag off.
-    public static let threadsIdlePark = ExperimentSpec(
-        key: "threads.idlePark",
-        summary: "Park an open SDK session's runner once it has been idle for 10 minutes, and resume its "
-            + "conversation on the next message or Crow prompt.",
-        owner: "dgershman",
-        metric: "Resident memory of the SDK runners and their claude processes, against the number of open "
-            + "SDK sessions (baseline: about 8.9 GB for 27 sessions, 2026-12-18), weighed against what a wake "
-            + "costs: how long the runner takes to start (crowd's log) and the uncached input tokens of the "
-            + "first turn after it",
-        scope: .global,
-        issue: 1818)
-
-    /// Snooze a session until a time, and wake it early only when it needs
-    /// the operator (crow#1828). A snoozed session moves to a folded Snoozed
-    /// section of the sidebar, its SDK runner parks as soon as the park
-    /// guards allow (crow#1818), and crowd ends the snooze when its time
-    /// comes or something newer than the snooze needs the operator. Global:
-    /// the sidebar is one view of every session. With it off,
-    /// `snooze-session` and `unsnooze-session` refuse, the sidebar is as it
-    /// was, and crowd ends any snooze left over.
-    public static let threadsSnooze = ExperimentSpec(
-        key: "threads.snooze",
-        summary: "Snooze a session until a time; it hides in a Snoozed section, parks its runner, and wakes "
-            + "early only for an approval, a question, a failed run, your message or a PR event you chose.",
-        owner: "dhilgaertner",
-        metric: "Snoozes a day, early wakes by reason, and noise wakes (the session snoozed again within 10 "
-            + "minutes of waking), from crowd's [Snooze] log lines",
-        scope: .global,
-        issue: 1828)
-
-    /// Record which session spawned each session, and send it with session
-    /// logs to Corveil (crow#1820). Global: the switch is whether crowd
-    /// records a parent at all, not a choice any one session makes.
-    public static let threadsLineage = ExperimentSpec(
-        key: "threads.lineage",
-        summary: "Record which session spawned each new session (parent_session_id) and send it with session logs.",
-        owner: "dhilgaertner",
-        metric: "Share of sessions created from inside another session that record a parent",
-        scope: .global,
-        issue: 1820)
-
-    /// Let a session start a ticketless child session that owns its next PR
-    /// (crow#1823): `crow spawn-child`, MCP `spawn_child`, and crowd's
-    /// `spawn-child` RPC. Off, the RPC refuses and names this flag, and
-    /// nothing else changes. Global: the spawn path exists for every session
-    /// or for none. While on, a child records its parent whether or not
-    /// ``threadsLineage`` is on, since the parent is what a child is.
-    /// It also gates crow#1833: the PR-link pass offers a second PR a work
-    /// session opened by hand a child (`pr-offer-list`, the Inbox card),
-    /// `add-link --type pr` explains its skip, and
-    /// `threads.children.autoAdopt` spawns without asking.
-    public static let threadsChildren = ExperimentSpec(
-        key: "threads.children",
-        summary: "Let a session start a ticketless child session that owns its next PR (crow spawn-child), "
-            + "so every PR a session opens gets its own session and its own babysitting.",
-        owner: "dhilgaertner",
-        metric: "Open PRs that a live session links as custom or has a worktree branch for, but that no "
-            + "session holds as its pr link (target 0).",
-        scope: .global,
-        issue: 1823)
-
-    /// Start a coding session from the web sidebar with no ticket and no
-    /// Manager turn (crow#1834). With it on, a plain click on the sidebar's
-    /// "+" opens a new-session draft (workspace, repo, prompt) instead of
-    /// creating a Manager, and sending it calls `spawn-child` with no parent.
-    /// A `spawn-child` with no parent passes on this flag as well as on
-    /// ``threadsChildren``, so the draft needs only this one. Off, "+" is the
-    /// New Manager it was. Global: the sidebar is one view for everyone.
-    public static let threadsQuickSpawn = ExperimentSpec(
-        key: "threads.quickSpawn",
-        summary: "The sidebar's + opens a new-session draft: pick a repo, type what to do, and Enter starts a "
-            + "ticketless work session on it with no Manager turn (Cmd+Enter starts it and opens another draft).",
-        owner: "dhilgaertner",
-        metric: "Ticketless sessions started per day, and the share of them that reach a PR.",
-        scope: .global,
-        issue: 1834)
-
     /// Show on a session whether its PR has `ci:full`, how the suite is doing
     /// and where the PR stands in the CI queue (crow#2007). Read by crowd when
     /// it answers `list-sessions-live`: off, the row carries no `ci_full` and
@@ -179,9 +79,7 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .threadsInbox, .threadsIdlePark, .threadsLineage, .machinesIdentity, .machinesFleet,
-        .threadsSnooze, .threadsChildren, .machinesDispatch, .threadsQuickSpawn, .machinesPicker,
-        .ciFullChip,
+        .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
@@ -225,7 +123,7 @@ public enum ExperimentRegistry {
                 problems.append("\(name): no \(field)")
             }
             if !spec.key.isEmpty, !isValidKey(spec.key) {
-                problems.append("\(name): the key must be dotted words, such as threads.idlePark")
+                problems.append("\(name): the key must be dotted words, such as ci.fullChip")
             }
             if spec.owner.hasPrefix("@") {
                 problems.append("\(name): the owner is a bare GitHub handle, without @")

@@ -3,9 +3,9 @@ import CrowIPC
 import Foundation
 
 /// `inbox_at` on `list-sessions` (crow#1819): when a session last came back to
-/// the operator. With the `threads.inbox` trial flag on, the web sidebar sorts
-/// Active, In Review and Reviews by it, newest first, so a session that just
-/// finished, failed or started waiting on you rises to the top.
+/// the operator. The web sidebar sorts Active, In Review and Reviews by it,
+/// newest first, so a session that just finished, failed or started waiting on
+/// you rises to the top.
 ///
 /// It is the latest of:
 /// - the session's creation;

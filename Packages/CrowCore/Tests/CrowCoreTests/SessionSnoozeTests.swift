@@ -20,17 +20,6 @@ struct SessionSnoozeTests {
         return s
     }
 
-    // MARK: The flag
-
-    @Test func snoozeIsRegisteredAsAGlobalTrialOffByDefault() throws {
-        let spec = try #require(ExperimentRegistry.spec("threads.snooze"))
-        #expect(spec == .threadsSnooze)
-        #expect(spec.scope == .global)
-        #expect(spec.issue == 1828)
-        #expect(ExperimentRegistry.all.contains(.threadsSnooze))
-        #expect(!ExperimentFlags.isOn(.threadsSnooze, session: nil, in: AppConfig()), "off by default")
-    }
-
     // MARK: Fields
 
     @Test func snoozeFieldsRoundTripAndOldStoresReadEmpty() throws {

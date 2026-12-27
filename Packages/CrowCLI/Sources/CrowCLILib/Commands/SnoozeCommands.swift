@@ -12,11 +12,10 @@ public struct SnoozeSession: ParsableCommand {
         commandName: "snooze-session",
         abstract: "Hide a session until a time; it wakes early only when it needs you",
         discussion: """
-        Behind the threads.snooze trial flag (crow#1828); with it off, this \
-        refuses. The session moves to the sidebar's folded Snoozed section, and \
-        an SDK session's runner parks as soon as nothing holds it. It keeps \
-        working: Crow's own prompts (a failing check, a change request) still \
-        reach its agent and don't end the snooze.
+        The session moves to the sidebar's folded Snoozed section, and an SDK \
+        session's runner parks as soon as nothing holds it. It keeps working: \
+        Crow's own prompts (a failing check, a change request) still reach its \
+        agent and don't end the snooze.
 
         crowd checks every 30 s, browsers or not, and ends the snooze at its \
         time, or earlier on the first of these that happens after it was \
@@ -110,10 +109,10 @@ public struct UnsnoozeSession: ParsableCommand {
         commandName: "unsnooze-session",
         abstract: "End a session's snooze now",
         discussion: """
-        Behind the threads.snooze trial flag (crow#1828). The session goes back \
-        to its own sidebar section. This is your choice, not a wake, so it \
-        shows no Woke pill and last_snooze_wake_at stays as it was. A session \
-        that isn't snoozed is left as it is (was_snoozed: false).
+        The session goes back to its own sidebar section. This is your choice, \
+        not a wake, so it shows no Woke pill and last_snooze_wake_at stays as \
+        it was. A session that isn't snoozed is left as it is (was_snoozed: \
+        false).
         """
     )
 

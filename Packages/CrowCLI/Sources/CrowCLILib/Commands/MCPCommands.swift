@@ -47,24 +47,24 @@ public struct MCPServe: ParsableCommand {
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
         The surface is identical either way: eleven read tools over twelve \
-        read RPCs, plus thirteen writes. list_pages and get_page (sessions:read) \
-        list the decision pages and what waits on each. add_todo (todos:write) \
-        adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session \
-        to active, paused or inReview, and can move its ticket to In Review; it \
-        refuses completed, archived and Manager sessions. retry_auto_merge \
-        (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, \
-        answer_question, approve_request and interrupt_session \
+        read RPCs, plus thirteen writes. list_pages and get_page \
+        (sessions:read) list the decision pages and what waits on each. \
+        add_todo (todos:write) adds a Scratch item and nothing else. \
+        set_session_status (sessions:status) sets a work session to active, \
+        paused or inReview, and can move its ticket to In Review; it refuses \
+        completed, archived and Manager sessions. retry_auto_merge \
+        (sessions:status) has the auto-merge watcher look again at a stuck PR. \
+        send_prompt, answer_question, approve_request and interrupt_session \
         (sessions:prompt) reach a running session's agent, behind crowd's MCP \
         write guards: a [via MCP: …] marker on the text, a crowd.log audit \
-        line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an \
-        agent-in-pane check (an attached runner for an SDK session). \
+        line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and \
+        an agent-in-pane check (an attached runner for an SDK session). \
         create_manager, start_work, start_review, explore_todo and ticket_todo \
         (sessions:spawn) start a new agent, behind the same guards. start_work \
-        and start_review also have a URL rule: only issues and pull requests in \
-        repositories a workspace tracks. explore_todo and ticket_todo take a \
-        Scratch item's id and open a Manager on it. spawn_child (sessions:spawn) \
-        starts a session's child that owns one PR, behind the threads.children \
-        trial flag. \
+        and start_review also have a URL rule: only issues and pull requests \
+        in repositories a workspace tracks. explore_todo and ticket_todo take \
+        a Scratch item's id and open a Manager on it. spawn_child \
+        (sessions:spawn) starts a session's child that owns one PR. \
         get_session_activity reads agent transcripts and needs \
         transcripts:read, which no other scope implies. This command cannot \
         delete, complete or archive sessions, or touch config.
