@@ -148,10 +148,13 @@ extension IssueTracker {
     public func migrateMergeSettings(config: AppConfig?) {
         guard store.data.mergeSettingsMigratedAt == nil else { return }
         var migrated: [UUID: Session] = [:]
-        for var session in appState.sessions where MergeSettingMigration.migrate(
-            &session, links: appState.links(for: session.id), worktrees: appState.worktrees(for: session.id),
-            config: config) {
-            migrated[session.id] = session
+        // Not a `where` clause: Swift 6.1 crashes on one that takes `&session`.
+        for original in appState.sessions {
+            var session = original
+            let changed = MergeSettingMigration.migrate(
+                &session, links: appState.links(for: session.id), worktrees: appState.worktrees(for: session.id),
+                config: config)
+            if changed { migrated[session.id] = session }
         }
         for idx in appState.sessions.indices {
             guard let session = migrated[appState.sessions[idx].id] else { continue }
