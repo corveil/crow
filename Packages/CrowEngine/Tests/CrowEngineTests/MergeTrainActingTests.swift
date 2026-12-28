@@ -157,7 +157,134 @@ struct MergeTrainActingTests {
         #expect(t.gh.prs[1]?.state == "MERGED")
     }
 
+    /// The loop comes by every 15 seconds while a step is due. A short outage
+    /// nobody recognizes must not use up the tries before it is over.
+    @Test(arguments: ["update", "label", "merge", "unlabel"])
+    func triesAreAMinuteApartAtTheLoopsOwnPace(step: String) async {
+        t.add(1)
+        t.add(2)
+        switch step {
+        case "update": t.gh.behind[1] = 1
+        case "merge": t.gh.label(1, .success)
+        case "unlabel": for n in 1...2 { t.gh.label(n, .running) }
+        default: break
+        }
+        let write = step == "unlabel" ? "unlabel 2" : "\(step) 1"
+        t.gh.failing = step
+        let train = t.train(acting: true)
+        await t.tick(train)
+        var tried = [t.gh.now]
+        #expect(t.gh.writes == [write])
+        for _ in 0..<40 {
+            let before = t.gh.writes.filter { $0 == write }.count
+            await t.tick(train, after: train.nextInterval)
+            if t.gh.writes.filter({ $0 == write }).count > before { tried.append(t.gh.now) }
+        }
+        #expect(tried.count == train.timing.attempts)
+        #expect(zip(tried, tried.dropFirst()).allSatisfy { $1.timeIntervalSince($0) >= 60 })
+    }
+
+    // MARK: Restarts
+
+    /// `prStatus` is empty until the first board poll after a restart. The PR
+    /// of a session only that map vouches for keeps its turn and its suite.
+    @Test(arguments: ["completed", "job", "held"])
+    func aRestartGoesOnWhereItWas(which: String) async {
+        t.add(1)
+        t.add(2)
+        let status = PRStatus(checksPass: .unknown, reviewStatus: .approved, isOpen: true)
+        t.appState.prStatus[t.box.sessions[1]!] = status
+        switch which {
+        case "completed": t.appState.sessions[0].status = .completed
+        case "job": t.appState.sessions[0].kind = .job
+        default: t.appState.sessions[0].status = .paused
+        }
+        await t.tick(t.train(acting: true))
+        t.gh.suite(1, .running)
+        #expect(t.gh.writes == ["label 1"])
+
+        t.appState.prStatus = [:]
+        let second = t.train(acting: true)
+        for _ in 0..<2 { await t.tick(second) }
+        #expect(t.cars(second).first { $0.hasTurn }?.pr.number == 1)
+        t.appState.prStatus[t.box.sessions[1]!] = status
+        await t.tick(second)
+        #expect(t.gh.writes == ["label 1"])
+        t.gh.suite(1, .success)
+        for _ in 0..<2 { await t.tick(second) }
+        #expect(t.gh.writes == ["label 1", "merge 1", "update 2"])
+    }
+
+    /// One that merged while crowd was down is read once, and one the train
+    /// never had isn't read before the poll says it is open.
+    @Test func aRestartReadsNoFinishedPRTwice() async {
+        for n in 1...3 { t.add(n) }
+        for n in 0..<2 { t.appState.sessions[n].status = .completed }
+        t.appState.prStatus[t.box.sessions[1]!] = PRStatus(
+            checksPass: .unknown, reviewStatus: .approved, isOpen: true)
+        await t.tick(t.train(acting: true))
+        t.gh.merge(1)
+        t.appState.prStatus = [:]
+        var reads: [Int] = []
+        t.gh.onRead = { reads.append($0) }
+        let second = t.train(acting: true)
+        for _ in 0..<3 { await t.tick(second) }
+        #expect(reads.filter { $0 == 1 }.count == 1)
+        #expect(!reads.contains(2))
+        #expect(second.memory(of: "o/r")?.merges[1] != nil)
+        #expect(t.cars(second).map(\.pr.number) == [3])
+    }
+
     // MARK: Whose PR it is
+
+    /// The train won't test such a PR, so a person labels it on GitHub. It
+    /// leaves that label on, and waits for that suite as for any other.
+    @Test func aLabelAPersonPutsOnAPRNoSessionHereWroteStays() async {
+        for n in 1...3 { t.add(n) }
+        let train = t.train(acting: true)
+        train.crowAuthoredProvider = { pr, _ in .success(pr.number != 1) }
+        for _ in 0..<3 { await t.tick(train) }
+        #expect(t.gh.writes == ["label 2"])
+        t.gh.label(1, .running)
+        t.gh.label(3, .running)
+        for _ in 0..<3 { await t.tick(train) }
+        #expect(t.gh.writes == ["label 2", "unlabel 3"], "only its own, out of turn")
+        #expect(t.gh.prs[1]?.labelConfirmed == true)
+        t.gh.suite(2, .success)
+        for _ in 0..<3 { await t.tick(train) }
+        #expect(t.gh.writes == ["label 2", "unlabel 3", "merge 2"], "3 waits for the suite on 1")
+        t.gh.merge(1)
+        for _ in 0..<2 { await t.tick(train) }
+        #expect(Array(t.gh.writes.dropFirst(3)) == ["update 3", "label 3"])
+    }
+
+    /// Labeled before the train ever looked at it, it gets no turn either.
+    @Test func aRunningSuiteDoesNotMakeSuchAPRTheFront() async {
+        t.add(1)
+        t.add(2)
+        t.gh.label(1, .running)
+        let train = t.train(acting: true)
+        train.crowAuthoredProvider = { pr, _ in .success(pr.number != 1) }
+        for _ in 0..<2 { await t.tick(train) }
+        #expect(t.cars(train).first { $0.hasTurn }?.pr.number == 2)
+        #expect(t.gh.writes.isEmpty)
+    }
+
+    /// While GitHub can't say whose it is, the label stays.
+    @Test func aLabelStaysWhileTheCommitsCannotBeRead() async {
+        t.add(1)
+        t.add(2)
+        let train = t.train(acting: true)
+        await t.tick(train)
+        t.gh.label(2, .running)
+        var answer: Result<Bool, CIQueueIOError> = .failure(CIQueueIOError("HTTP 502"))
+        train.crowAuthoredProvider = { _, _ in answer }
+        for _ in 0..<5 { await t.tick(train) }
+        #expect(t.gh.writes == ["label 1"])
+        answer = .success(true)
+        await t.tick(train)
+        #expect(t.gh.writes == ["label 1", "unlabel 2"])
+    }
 
     @Test func aPRNoSessionHereWroteIsLeftAloneAndTheNextGoes() async {
         t.add(1)

@@ -41,16 +41,18 @@ In a repo with the CI Gate convention the full suite runs only once a PR has `ci
 | Any other on Ship, where it doesn't | The auto-merge watcher, once the PR's review passes and only its suite is missing. PRs approved together all run at once. Needs **Merge PRs set to Ship** in Settings → Automation |
 | On Ask me | You: choose **Ship**, or add the label on GitHub |
 | On Hold | Nobody, and Crow takes it off |
-| Of no session on this Crow (a person's, Dependabot's), or without a `Crow-Session` trailer | A person: add the label on GitHub, or run `gh pr edit <url> --add-label ci:full` |
+| Of no session on this Crow (a person's, Dependabot's), or without a `Crow-Session` trailer | A person: add the label on GitHub, or run `gh pr edit <url> --add-label ci:full`. The train leaves that label on |
 
 ## Who is on it, and in what order
 
 The open PRs set to Ship ([the merge setting](automation.md#the-merge-setting)). Approved ones come first, then the oldest. PRs on Ask me or Hold aren't on it.
 
-- **Where it acts**, these are the PRs the auto-merge watcher would merge: of any work or job session, also a finished one or one [snoozed with no end time](automation.md#snooze), and only with a commit that carries the `Crow-Session` trailer of a session here. The train doesn't update, label or merge a PR without one unless you press **Merge PR** on it.
+- **Where it acts**, these are the PRs the auto-merge watcher would merge: of any work or job session, also a finished one or one [snoozed with no end time](automation.md#snooze), and only with a commit that carries the `Crow-Session` trailer of a session here. The train doesn't update or merge a PR without one, or add or remove its `ci:full`, unless you press **Merge PR** on it.
 - **Where it only plans**, those of `active` and `inReview` work sessions, each on its session's branch, and not of one snoozed with no end time.
 
 Where the base branch requires up-to-date branches, one PR has the **turn**, and only it is updated and tested. It goes to a PR that can merge as it is, then to one whose suite has passed or is running on its current commit, then to the first in order. Where the base doesn't require that, there are no turns: nothing is updated, and each PR goes as soon as it can. A rule that can't be read counts as required.
+
+While one PR has the turn, the train takes `ci:full` off any other PR on it whose suite is waiting or running, also when you added the label. **Merge PR** is the way to put a PR first.
 
 ## States
 
@@ -67,7 +69,7 @@ Where the base branch requires up-to-date branches, one PR has the **turn**, and
 - A PR that needs a new commit gives up its turn at once. One that waits on something else keeps it for 10 minutes, or for 30 once its suite has passed on an up-to-date commit. Either happens only when another PR could go.
 - When GitHub says `UNKNOWN`, the PR keeps its state and nothing is planned. A suite that is already running because of the train still counts.
 - When a PR merges outside the train while another is being tested, the tested one is behind and is updated at once. Its label stays on.
-- Before it starts a suite, the train waits up to 45 minutes for a suite running on a PR that isn't on it: another person's, or one of yours on Ask me. It doesn't wait for one on Hold, which won't merge.
+- Before it starts a suite, the train waits up to 45 minutes for a suite running on a PR that isn't on it: another person's, one of yours on Ask me, or one without a `Crow-Session` trailer. It doesn't wait for one on Hold, which won't merge.
 - In a repo without the CI Gate convention no `ci:full` is planned, and `testing` means the PR's ordinary checks are running.
 - While it only plans, a step nobody else takes for 30 minutes passes the turn on, so that one PR doesn't hide the plan for the rest. A PR that gave up its turn gets it back only when something about it changes, such as a new approval, a PR leaves the train, the base moves on, or the PR holding the turn needs a new step. With nobody acting, the plan goes quiet.
 
@@ -85,7 +87,7 @@ Where the train acts, **Merge PR** (and `crow quick-action --action mergePR`) se
 - **For a reason that passes by itself** (GitHub or the network is down, the rate limit, GitHub says the PR isn't mergeable or its base just moved), the train tries again a minute later, for as long as it takes, and reads the PR and the gate again each time.
 - **For any other reason** it tries three times, a minute apart. Then it goes on without the PR, says so on the session's ⛙ chip, and tries again within an hour. `crow retry-auto-merge --session <uuid>` tries at once, and so does a new commit.
 
-The auto-merge watcher follows the same rule where no train acts, except that after three tries it waits for you.
+The auto-merge watcher follows the same rule where no train acts, with two differences: it tries on each board poll, which is once a minute and also whenever you refresh the board, and after three tries it waits for you.
 
 ## Where it shows
 
@@ -119,7 +121,7 @@ Per repo it gives the full suites per merged PR, planned and happened, and per P
 
 ## Files
 
-Beside crowd's `store.json`: `merge-train-log.jsonl`, both sides of the comparison for 14 days, and `merge-train.json`, whose turn it is and what was last seen. Delete them and the train starts afresh. Each step also goes to `crowd-automation.log` with a `merge-train:` prefix.
+Beside crowd's `store.json`: `merge-train-log.jsonl`, both sides of the comparison for 14 days, and `merge-train.json`, whose turn it is and what was last seen. A restart of `crowd` goes on from there: the PR with the turn keeps it, and its suite. Delete them and the train starts afresh. Each step also goes to `crowd-automation.log` with a `merge-train:` prefix.
 
 ## Limits
 

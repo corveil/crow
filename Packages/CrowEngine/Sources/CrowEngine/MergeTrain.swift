@@ -390,13 +390,16 @@ public final class MergeTrain {
     /// snoozed with no end time. Nothing else would merge them there. Only PRs
     /// the last board poll saw open: most finished sessions' PRs are merged,
     /// and reading each on every tick would spend the rate limit on nothing.
+    /// Until the first poll after a restart says, those that were on the train
+    /// still are, or one would lose its turn and its suite.
     private func addShipped(in acting: Set<String>, to tracked: inout [String: [CIQueueTracked]]) {
         guard !acting.isEmpty else { return }
         for session in appState.sessions where AutoMergeController.sessionEligibleForAutoMerge(session) {
-            guard let status = appState.prStatus[session.id], status.isOpen, !status.isMerged,
-                  let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }),
+            guard let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }),
                   let (repo, number) = CIQueueTracked.parse(url: link.url), acting.contains(repo),
                   tracked[repo]?.contains(where: { $0.number == number }) != true,
+                  appState.prStatus[session.id].map({ $0.isOpen && !$0.isMerged })
+                      ?? (memory[repo]?.seen[number] != nil),
                   mergeSettingProvider(session) == .ship else { continue }
             tracked[repo, default: []].append(CIQueueTracked(
                 repo: repo, number: number, url: link.url,
@@ -539,12 +542,20 @@ public final class MergeTrain {
         _ repo: String, _ m: inout RepoMemory, out: Repo, prs: [CIQueuePR], notAwaited: Set<Int>,
         needs: inout [Int: MergeTrainNeed], now: Date
     ) async {
+        // A person may have labeled one the train won't touch. Known now, it
+        // neither gets the turn nor counts as one of the train's suites.
+        for pr in prs where out.acts && pr.labelConfirmed && !pr.mergeAsked {
+            _ = await isCrowAuthored(repo, pr, session: riders[pr.number]?.id)
+        }
         for pr in prs {
             needs[pr.number] = MergeTrainPolicy.need(
                 pr, strict: true, gated: out.gated, turn: nil, last: m.seen[pr.number]?.state, now: now,
                 timing: timing)
             if let reason = notOurs(repo, pr) { needs[pr.number] = Self.notOursNeed(reason) }
         }
+        // Nor does it take the label off one it leaves alone, so that suite is
+        // awaited like any other person's.
+        let notAwaited = notAwaited.subtracting(prs.filter { notOurs(repo, $0) != nil }.map(\.number))
         let asked = m.asked?.map(\.pr) ?? []
         if let turn = m.turn, !prs.contains(where: { $0.number == turn.pr }) {
             // The one that may be running a suite can't be read: no steps.
@@ -609,7 +620,8 @@ public final class MergeTrain {
         }
 
         // Only the car with the turn is tested. A red one keeps its label, so
-        // its agent can see what failed.
+        // its agent can see what failed. So does one no session here wrote:
+        // ``act(_:_:_:pr:why:now:)`` leaves it alone.
         guard out.gated, let front = m.turn?.pr else { return }
         for pr in prs where pr.number != front && pr.labelConfirmed
             && (pr.run?.state == .running || pr.run?.state == .pending) {
@@ -786,9 +798,13 @@ public final class MergeTrain {
         var memory = m.steps[key]
         if memory != nil {
             guard acts(in: repo) else { return }
-            // GitHub's reads can lag the write, and what failed needs a while.
-            if let memory, memory.error == nil || memory.passing == true, let tried = memory.triedAt,
-               now.timeIntervalSince(tried) < (memory.error == nil ? timing.settle : timing.retry) { return }
+            // GitHub's reads can lag the write, and what failed needs a while,
+            // for whatever reason: the loop comes by every few seconds.
+            if let memory, let tried = memory.triedAt {
+                let spent = memory.error != nil && memory.tries >= timing.attempts
+                let wait = memory.error == nil ? timing.settle : spent ? Self.failedFor : timing.retry
+                if now.timeIntervalSince(tried) < wait { return }
+            }
             // GitHub took it each time and it is still due, such as a suite
             // that skips again after each relabel.
             if var spent = memory, spent.error == nil, spent.tries >= timing.attempts {
@@ -812,7 +828,7 @@ public final class MergeTrain {
             }
         }
         var error: CIQueueIOError?
-        if acts(in: repo), step != .removeLabel, !pr.mergeAsked {
+        if acts(in: repo), !pr.mergeAsked {
             switch await isCrowAuthored(repo, pr, session: riders[pr.number]?.id) {
             case .success(true): break
             // The next pass says why, and passes the turn on.

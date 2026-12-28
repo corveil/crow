@@ -103,7 +103,7 @@ public enum MergeTrainPolicy {
         /// Tries at one step on one head. A failure that passes by itself
         /// (``AutoMergeController/isPassingFailure(_:)``) isn't one.
         public var attempts = 3
-        /// How long after such a failure the step is tried again.
+        /// How long after a failure of either kind the step is tried again.
         public var retry: TimeInterval = 60
 
         public init() {}
