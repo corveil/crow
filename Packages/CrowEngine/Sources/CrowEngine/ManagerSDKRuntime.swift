@@ -530,6 +530,34 @@ extension SessionService {
         await manager.awaitLaunch(sessionID)
     }
 
+    /// Why a Manager that was just created didn't take its first prompt, once
+    /// its launch is done (waited for, bounded); nil when it did. In a terminal
+    /// it did when its brief was written and its pane opened: a terminal that
+    /// tmux refused keeps its row, without a binding. Ask right after
+    /// `createManagerSession`, without a suspension in between: a launch that
+    /// is over has no outcome any more.
+    public func managerSeedProblem(sessionID: UUID) async -> String? {
+        for _ in 0..<ManagerJobRunner.launchWaits {
+            switch await manager.awaitLaunch(sessionID) {
+            case .running(seeded: true)?: return nil
+            case .running?: return "The Manager's SDK runner didn't acknowledge its first prompt"
+            case .failed(let why)?: return why
+            case .movedToTerminal?: break
+            case nil:
+                if await agentRecords?.isAccepted(commandID: ManagerSessionController.seedCommandID(sessionID)) == true { return nil }
+            }
+            guard isSDKManager(sessionID) else {
+                let pane = appState.sessions.first { $0.id == sessionID }
+                    .flatMap { AgentStateReport.agentTerminal(for: $0, appState: appState) }
+                return ManagerCreation.seeded(
+                    promptGiven: true, briefWritten: FileManager.default.fileExists(atPath: TodoRPC.explorePromptPath(sessionID: sessionID)),
+                    paneUp: pane?.tmuxBinding != nil)
+                    ? nil : "The Manager's first prompt wasn't written, or its terminal never came up"
+            }
+        }
+        return "The Manager's SDK runner hadn't acknowledged its first prompt in time"
+    }
+
     /// For a Manager on the SDK runtime: once its launch is done (waited for,
     /// bounded), whether its runner acknowledged its brief (receipt
     /// `seed:<session>`). Nil for a Manager in a terminal, including one

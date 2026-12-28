@@ -24,6 +24,8 @@ private final class Scene: @unchecked Sendable {
     private var _starts: [ReleaseSchedule.Start] = []
     private var _states: [UUID: ReleaseSchedule.SessionState] = [:]
     private var _problem: String?
+    private var _noWorkspace: String?
+    private var _tries = 0
     private var _duringStart: (@Sendable () async -> Void)?
     private var _workspaces: [String: UUID] = [:]
 
@@ -32,6 +34,10 @@ private final class Scene: @unchecked Sendable {
     var starts: [ReleaseSchedule.Start] { lock.withLock { _starts } }
     /// Why no session can start.
     var problem: String? { get { lock.withLock { _problem } } set { lock.withLock { _problem = newValue } } }
+    /// Why no workspace can be found.
+    var noWorkspace: String? { get { lock.withLock { _noWorkspace } } set { lock.withLock { _noWorkspace = newValue } } }
+    /// How often a session was to start, whether or not it did.
+    var tries: Int { lock.withLock { _tries } }
     var duringStart: (@Sendable () async -> Void)? {
         get { lock.withLock { _duringStart } } set { lock.withLock { _duringStart = newValue } }
     }
@@ -56,13 +62,17 @@ private final class Scene: @unchecked Sendable {
         schedule = ReleaseSchedule(
             store: store,
             io: .init(
-                workspace: { [weak self] record in self?.workspaces[record.id] ?? self?.workspace ?? UUID() },
+                workspace: { [weak self] record in
+                    if let why = self?.noWorkspace { throw ReleaseError(why) }
+                    return self?.workspaces[record.id] ?? self?.workspace ?? UUID()
+                },
                 start: { [weak self] start in try await self?.open(start) },
                 state: { [weak self] id in self.map { scene in scene.lock.withLock { scene._states[id] ?? .gone } } ?? .gone }),
             isOn: isOn, now: now, log: { _ in })
     }
 
     private func open(_ start: ReleaseSchedule.Start) async throws {
+        lock.withLock { _tries += 1 }
         await duringStart?()
         if let problem { throw ReleaseError(problem) }
         lock.withLock {
@@ -560,14 +570,69 @@ struct ReleaseScheduleSessionTests {
         try await scene.live()
         scene.problem = "No agent is installed"
         await scene.look(after: day)
-        #expect(scene.starts.isEmpty && scene.state() == "due" && scene.record().later?.first?.runs == nil)
+        #expect(scene.starts.isEmpty && scene.tries == 1 && scene.state() == "due")
         #expect(scene.shown().first?["problem"] == "No agent is installed" && scene.waits() == nil)
-        await scene.pass(minutes: 61)
-        #expect(scene.waits() == "Crow can't start a session for a later check: No new errors. No agent is installed")
+        await scene.pass(minutes: 9)
+        #expect(scene.tries == 1)
         scene.problem = nil
-        await scene.pass(minutes: 11)
-        #expect(scene.starts.count == 1 && scene.waits() == nil)
+        await scene.pass(minutes: 1)
+        #expect(scene.starts.count == 1 && scene.state() == "running" && scene.waits() == nil)
         #expect(scene.shown().first?["problem"] == .null)
+    }
+
+    /// A start that always fails ends as well, also over restarts, and the
+    /// operator hears why.
+    @Test func afterThreeFailedStartsTheOperatorIsAsked() async throws {
+        let scene = Scene()
+        try await scene.live()
+        scene.problem = "No agent is installed"
+        await scene.look(after: day)
+        for tries in 1...3 {
+            #expect(scene.tries == tries)
+            scene.restart()
+            await scene.pass(minutes: 10)
+        }
+        await scene.pass(minutes: 24 * 60)
+        #expect(scene.tries == 3 && scene.starts.isEmpty && scene.state() == "stuck")
+        #expect(scene.waits() == "Crow can't start a session for a later check: No new errors. No agent is installed")
+
+        scene.problem = nil
+        #expect(try await scene.answer("again") == nil)
+        await scene.look(after: 1)
+        #expect(scene.starts.count == 1 && scene.state() == "running" && scene.waits() == nil)
+    }
+
+    @Test func aReleaseWithoutAWorkspaceAsksAfterThreeTriesToo() async throws {
+        let scene = Scene()
+        try await scene.live()
+        scene.noWorkspace = "No workspace has acme/api"
+        await scene.look(after: day)
+        #expect(scene.state() == "due" && scene.record().later?.first?.triesDone == 1)
+        await scene.pass(minutes: 24 * 60)
+        #expect(scene.tries == 0 && scene.state() == "stuck" && scene.record().later?.first?.runs?.count == 3)
+        #expect(scene.waits() == "Crow can't start a session for a later check: No new errors. No workspace has acme/api")
+    }
+
+    /// They then share the next session.
+    @Test func aCheckThatFallsDueAfterAFailedStartWaitsWithTheOthers() async throws {
+        let scene = Scene()
+        try await scene.live(checks: [("a", 1), ("b", 2)])
+        scene.problem = "No agent is installed"
+        await scene.look(after: 2 * day - 5)
+        #expect(scene.tries == 1)
+        scene.problem = nil
+        await scene.pass(minutes: 9)
+        #expect(scene.starts.isEmpty)
+        await scene.pass(minutes: 1)
+        #expect(scene.starts.count == 1 && scene.state("a") == "running" && scene.state("b") == "running")
+    }
+
+    @Test func aLongListStaysWithinWhatAPromptMayHold() throws {
+        #expect(ReleaseSchedule.list(["a", "b"]) == "- a\n- b")
+        let list = ReleaseSchedule.list((0..<200).map { "\($0) " + String(repeating: "é", count: 1_000) })
+        #expect(list.utf8.count < ManagerCreation.maxPromptBytes - 10_000)
+        let shown = list.split(separator: "\n").count - 1
+        #expect(shown > 10 && list.hasSuffix("\n- and \(200 - shown) more, which the card lists"))
     }
 }
 

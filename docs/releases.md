@@ -250,7 +250,10 @@ Some checks make sense only later, such as "no new errors after a day" or "the w
 - **When AWS is signed out**, the session waits for [the sign-in](automation.md#aws-sign-ins), and goes on after it. That is no failure.
 - **A time that passed** while Crow or the Mac was off runs at the next chance. More than an hour after its time, the card and the session's first prompt say how late it is.
 - **A failure** is in the Inbox and on the card with what shows it, until you press **I've seen it**. The session drafts a ticket, and files nothing without your approval.
-- **A session that ends, or is idle for an hour, without a result** is followed by another one an hour later. After three of them Crow stops and asks you: **Try again**, or say yourself how it went.
+- **A release has one session at a time.** While its session waits, for AWS or for your answer to a permission request, the release's other due checks wait too, also those that need neither.
+- **A session that ends, or is idle for an hour, without a result** is followed by another one an hour later.
+- **A session that can't start**, or starts without its prompt, is removed again, and the card says why. The next try is ten minutes later.
+- **After three tries of either kind** Crow stops and asks you: **Try again**, or say yourself how it went.
 
 The card lists these checks under **Later checks**, each with its date or its result, and `crow release show` has them under `card.later`.
 

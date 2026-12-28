@@ -20,7 +20,7 @@ struct ReleaseLaterState: Equatable {
         case running
         /// Its session waits for an AWS sign-in.
         case aws
-        /// Several sessions had it, and none said how it went.
+        /// Crow tried several times, and no session said how it went.
         case stuck
         /// The release is over, and no later one has taken it yet.
         case held
@@ -31,7 +31,8 @@ struct ReleaseLaterState: Equatable {
 
     /// A start or a result this long after its time is called late.
     static let lateAfter: TimeInterval = 3600
-    /// Sessions that may end without a result before the operator is told.
+    /// How many sessions may end without a result, or not start, before the
+    /// operator is asked.
     static let tries = 3
 
     var kind: Kind
@@ -53,8 +54,8 @@ extension ReleaseLater {
         return text.count > 200 ? text.prefix(199) + "…" : text
     }
 
-    /// The sessions that had it and ended without a result.
-    var triesDone: Int { (runs ?? []).count { $0.openedAt != nil && $0.endedAt != nil } }
+    /// The sessions that ended without a result, or couldn't start.
+    var triesDone: Int { (runs ?? []).count { $0.endedAt != nil } }
 
     mutating func endRuns(at now: Date) {
         for index in (runs ?? []).indices where runs?[index].endedAt == nil { runs?[index].endedAt = now }
@@ -120,13 +121,12 @@ extension ReleaseRecord {
             case .person:
                 return (check.id, "Check this yourself: \(check.label)", since)
             case .stuck:
-                return (check.id, "Crow started \(ReleaseLaterState.tries) sessions for a later check, and none said how it went: \(check.label)",
+                return (check.id, check.problem.map { "Crow can't start a session for a later check: \(check.label). \($0)" }
+                    ?? "Crow started \(ReleaseLaterState.tries) sessions for a later check, and none said how it went: \(check.label)",
                         check.runs?.compactMap(\.endedAt).max() ?? since)
             case .approval where !tests.contains(where: { $0.title == check.test && $0.isOpen }):
                 // Its test isn't open, so the card offers no approval for it.
                 return (check.id, "No approval covers a later check any more. Say how it went, or skip it: \(check.label)", since)
-            case .due where check.problem != nil && now.timeIntervalSince(since) > ReleaseLaterState.lateAfter:
-                return (check.id, "Crow can't start a session for a later check: \(check.label). \(check.problem ?? "")", since)
             default: return nil
             }
         }

@@ -32,7 +32,7 @@ public struct ReleaseLater: Codable, Equatable, Sendable {
     public var by: String?
     /// The sessions Crow started for it, oldest first.
     public var runs: [ReleaseLaterRun]?
-    /// Why Crow couldn't start a session for it.
+    /// Why the last session for it couldn't start. Nil once one did.
     public var problem: String?
     /// When the operator said that they know it failed.
     public var seenAt: Date?
@@ -64,7 +64,7 @@ public struct ReleaseLater: Codable, Equatable, Sendable {
 public struct ReleaseLaterRun: Codable, Equatable, Sendable {
     public var session: String
     public var startedAt: Date
-    /// When the session was there. Nil: it is opening, or never did.
+    /// When the session was there. Nil: it is opening, or couldn't start.
     public var openedAt: Date?
     /// When it was over: the check has a result, or the session stopped.
     public var endedAt: Date?
@@ -75,6 +75,9 @@ public struct ReleaseLaterRun: Codable, Equatable, Sendable {
         self.session = session
         self.startedAt = startedAt
     }
+
+    /// It ended before it was there.
+    public var couldNotStart: Bool { openedAt == nil && endedAt != nil }
 
     enum CodingKeys: String, CodingKey {
         case session, startedAt = "started_at", openedAt = "opened_at", endedAt = "ended_at", waitsForAWS = "waits_for_aws"

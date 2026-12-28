@@ -42,6 +42,8 @@ public actor ReleaseSchedule {
     public struct IO: Sendable {
         /// The workspace whose Manager tests a release; throws why there is none.
         public var workspace: @Sendable (ReleaseRecord) async throws -> UUID
+        /// Returns once the session took its prompt. Throws why it didn't, and
+        /// leaves no session then.
         public var start: @Sendable (Start) async throws -> Void
         public var state: @Sendable (UUID) async -> SessionState
 
@@ -58,10 +60,13 @@ public actor ReleaseSchedule {
 
     /// A session that did nothing for this long without a result is over.
     static let idleFor: TimeInterval = 3600
-    /// How long after such a session, or one that couldn't start, the next one
-    /// may start.
+    /// How long after such a session, and after one that couldn't start, the
+    /// next one may start.
     static let retryAfter: TimeInterval = 3600
     static let restartAfter: TimeInterval = 10 * 60
+    /// How much of a first prompt the list of checks may take: half of what
+    /// ``ManagerCreation/maxPromptBytes`` allows.
+    static let maxListBytes = ManagerCreation.maxPromptBytes / 2
     /// How long a release stays open after its last result: the session may
     /// still be writing down what it found.
     static let settlesFor: TimeInterval = 10 * 60
@@ -77,8 +82,6 @@ public actor ReleaseSchedule {
 
     /// Since when each session of a run is idle.
     private var idle: [String: Date] = [:]
-    /// When a release whose session couldn't start may be tried again.
-    private var retryAt: [String: Date] = [:]
     private var lastTick: Date?
     private var ticking = false
     private var again = false
@@ -208,7 +211,7 @@ public actor ReleaseSchedule {
             switch state {
             case .gone where !opened:
                 // Crow stopped between writing it down and opening it.
-                releases.forEach { forget(session, in: $0, because: nil) }
+                releases.forEach { forget(session, in: $0) }
                 continue
             case .gone:
                 end(session, releases, "it is gone")
@@ -245,13 +248,12 @@ public actor ReleaseSchedule {
         }
     }
 
-    /// Takes a session that never opened off the checks.
-    private func forget(_ session: String, in release: String, because problem: String?) {
+    /// Takes a session that Crow never got to open off the checks.
+    private func forget(_ session: String, in release: String) {
         change(release) { record in
             for index in (record.later ?? []).indices where record.later?[index].runs?.contains(where: { $0.session == session }) == true {
                 record.later?[index].runs?.removeAll { $0.session == session }
                 if record.later?[index].runs?.isEmpty == true { record.later?[index].runs = nil }
-                record.later?[index].problem = problem
             }
         }
     }
@@ -259,13 +261,16 @@ public actor ReleaseSchedule {
     // MARK: - Starting
 
     /// The checks of `record` that a session may be started for now: none while
-    /// one has some of them.
+    /// one has some of them, or just couldn't start.
     private func ready(_ record: ReleaseRecord) -> [ReleaseLater] {
         let time = now()
-        guard record.openLater.allSatisfy({ $0.openRun == nil }), retryAt[record.id].map({ $0 <= time }) != false else { return [] }
+        func isRecent(_ run: ReleaseLaterRun, _ wait: TimeInterval) -> Bool { run.endedAt.map { time.timeIntervalSince($0) < wait } ?? false }
+        guard record.openLater.allSatisfy({ check in
+            check.openRun == nil && check.runs?.contains { $0.couldNotStart && isRecent($0, Self.restartAfter) } != true
+        }) else { return [] }
         return record.openLater.filter { check in
-            guard record.state(of: check, at: time).kind == .due else { return false }
-            return check.runs?.compactMap(\.endedAt).max().map { time.timeIntervalSince($0) >= Self.retryAfter } ?? true
+            record.state(of: check, at: time).kind == .due
+                && check.runs?.contains { !$0.couldNotStart && isRecent($0, Self.retryAfter) } != true
         }
     }
 
@@ -277,7 +282,9 @@ public actor ReleaseSchedule {
             do {
                 groups[try await io.workspace(record), default: []].append(record)
             } catch {
-                couldNotStart([record.id], error)
+                // A try like any other, so that it ends as well.
+                let session = UUID()
+                couldNotStart(session, take([record.id], for: session).records.map(\.id), error)
             }
         }
         for (workspace, records) in groups.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
@@ -291,7 +298,7 @@ public actor ReleaseSchedule {
                 name: "later checks \(first.repo.split(separator: "/").last ?? "") \(first.version)"
                     + (taken.count > 1 ? " and \(taken.count - 1) more" : ""),
                 prompt: ManagerWorkspaceBrief.runSkillCommand(
-                    reason: "Crow started this Manager, because these checks of a release are due:\n" + checks.map { "- \($0)" }.joined(separator: "\n") + "\n\n",
+                    reason: "Crow started this Manager, because these checks of a release are due:\n" + Self.list(checks) + "\n\n",
                     command: "/crow-release later " + taken.map(\.id).joined(separator: " "), thenWait: false),
                 releases: taken.map(\.id))
             do {
@@ -300,10 +307,21 @@ public actor ReleaseSchedule {
                 for release in start.releases { changeRuns(of: session.uuidString, in: release) { $0.openedAt = $0.openedAt ?? time } }
                 log("[release] started session \(session.uuidString) for \(checks.count) later checks of \(start.releases.joined(separator: ", "))")
             } catch {
-                start.releases.forEach { forget(session.uuidString, in: $0, because: error.localizedDescription) }
-                couldNotStart(start.releases, error)
+                couldNotStart(session, start.releases, error)
             }
         }
+    }
+
+    /// The checks as a list. The session finds its checks on the card, so it
+    /// misses none that doesn't fit here.
+    static func list(_ checks: [String]) -> String {
+        var bytes = 0
+        let shown = checks.map { "- \($0)" }.prefix { line in
+            bytes += line.utf8.count + 1
+            return bytes <= maxListBytes
+        }
+        let left = checks.count - shown.count
+        return (shown + (left > 0 ? ["- and \(left) more, which the card lists"] : [])).joined(separator: "\n")
     }
 
     /// Writes the session down on every check that is still due, all at once.
@@ -328,15 +346,15 @@ public actor ReleaseSchedule {
         return (checks.filter { line in saved.contains { line.hasPrefix("\($0): ") } }, taken.filter { saved.contains($0.id) })
     }
 
-    private func couldNotStart(_ releases: [String], _ error: Error) {
+    /// Ends a session that never opened, with the reason. It counts as a try:
+    /// a start that always fails ends with the operator being asked.
+    private func couldNotStart(_ session: UUID, _ releases: [String], _ error: Error) {
         for release in releases {
-            retryAt[release] = now().addingTimeInterval(Self.restartAfter)
             log("[release] no session could be started for the later checks of \(release): \(error.localizedDescription)")
-            let due = records().first { $0.id == release }.map { record in
-                Set(record.openLater.filter { record.state(of: $0, at: now()).kind == .due }.map(\.id))
-            } ?? []
+            let time = now()
             change(release) { record in
-                for index in (record.later ?? []).indices where due.contains(record.later![index].id) {
+                for index in (record.later ?? []).indices where record.later![index].openRun?.session == session.uuidString {
+                    record.later![index].endRuns(at: time)
                     record.later![index].problem = error.localizedDescription
                 }
             }

@@ -38,18 +38,25 @@ struct ReleaseScheduleHost: Sendable {
         }
     }
 
+    @MainActor
     private func start(_ start: ReleaseSchedule.Start) async throws {
         guard let sessionService else { throw ReleaseError("This Crow can't start a Manager: it has no tmux") }
-        // As `create-manager` asks (crow#1875).
-        let host = await sessionService.sdkHostForNewManager(agentKind: await MainActor.run { appState.agentKind(for: .manager) })
-        await MainActor.run {
-            _ = sessionService.createManagerSession(
-                name: DispatchFallback.uniqueName(start.name, existing: Set(appState.sessions.map(\.name))), cwd: devRoot,
-                initialPrompt: start.prompt, workspaceID: start.workspace, sessionID: start.session,
-                parentSessionID: SessionLineage.parent(of: start.parent, sessions: appState.sessions), sdkHost: host)
+        do {
+            _ = try ManagerCreation.validatedPrompt(start.prompt)
+        } catch let error as ManagerCreation.InvalidRequest {
+            throw ReleaseError(error.description)
         }
-        // Nil: it runs in a terminal, or its launch is still going.
-        if case .failed(let why)? = await sessionService.awaitManagerLaunch(sessionID: start.session) { throw ReleaseError(why) }
+        // As `create-manager` asks (crow#1875).
+        let host = await sessionService.sdkHostForNewManager(agentKind: appState.agentKind(for: .manager))
+        let id = sessionService.createManagerSession(
+            name: DispatchFallback.uniqueName(start.name, existing: Set(appState.sessions.map(\.name))), cwd: devRoot,
+            initialPrompt: start.prompt, workspaceID: start.workspace, sessionID: start.session,
+            parentSessionID: SessionLineage.parent(of: start.parent, sessions: appState.sessions), sdkHost: host)
+        guard let why = await sessionService.managerSeedProblem(sessionID: id) else { return }
+        // Nobody asked for this Manager, and it does nothing. It also mustn't
+        // take the prompt later, beside the next one.
+        await sessionService.deleteSession(id: id)
+        throw ReleaseError(why)
     }
 
     @MainActor
