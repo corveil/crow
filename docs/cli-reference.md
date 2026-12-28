@@ -4178,7 +4178,7 @@ crow quick-action --session <uuid> --action fixChecks
 | `--head-sha` | no      | `mergePR` only: merge only if the PR's head is still this commit (full or 7+ hex) |
 | `--via-agent` | no     | `mergePR` only: send the merge prompt to the agent instead of merging directly  |
 
-Returns `{"dispatched": true, "action": "..."}` on success. A **skipped** dispatch is reported as `{"dispatched": false, "action": "...", "reason": "..."}` with a **zero** exit code — the RPC succeeded, the session just had no managed terminal, no ready surface, or no linked PR. Scripts must branch on `dispatched`, not the exit code.
+Returns `{"dispatched": true, "action": "..."}` on success. A **skipped** dispatch is reported as `{"dispatched": false, "action": "...", "reason": "..."}` with a **zero** exit code — the RPC succeeded, the session just had no managed terminal, no ready surface, or no linked PR. Scripts must branch on `dispatched`, not the exit code. The exception is `mergePR` on a GitHub session, which answers with a `result`: branch on that ([below](#merge-pr-merges-through-the-daemon-github)).
 
 Run inside a Crow session, `crow quick-action` passes `$CROW_SESSION_ID` as `from_session`, as `crow send` does: a dispatched action counts in the target's `attention` record as the session's, not as the operator's touch (crow#1812). A direct `mergePR` isn't counted.
 
@@ -4204,7 +4204,7 @@ The PR must be open, not a draft, `MERGEABLE` and approved (`reviewDecision: APP
 | `merged` | Merged; `method`, `pr_number`, and `agent_notified` (a running agent was told its branch is gone). `dispatched` is `true`. |
 | `refused` | A gate failed; `gate` names it (`not-open`, `draft`, `head-changed`, `conflicting`, `mergeability-unknown`, `not-approved`, `checks-not-passing`, `not-clean`, `no-merge-method`, `in-progress`, …). Nothing changed. |
 | `branch_updating` | The PR was `BEHIND` its base, so Crow ran `gh pr update-branch`. Merge again once checks pass. |
-| `on_train` | The [merge train](merge-train.md#merge-pr) acts in the repo: the PR is on Ship and at the front, and the train merges it. `dispatched` is `true`, `merged` is `false`. |
+| `on_train` | The [merge train](merge-train.md#merge-pr) acts in the repo: the PR is on Ship and at the front, and the train merges it later. `dispatched` and `merged` are both `false`, because nothing has merged yet, but the click was accepted. |
 | `merge_failed` | Reading the PR or `gh pr merge` failed; `reason` carries the error. A base branch that requires a merge queue lands here. |
 
 When `can_ask_agent` is `true`, `--via-agent` sends the old merge prompt through the agent instead; the web offers this as **Ask agent to merge**. GitLab sessions keep the prompt path unchanged.

@@ -217,7 +217,8 @@ public final class MergeTrain {
     static let stateFileName = "merge-train.json"
     /// Between passes.
     static let interval: TimeInterval = 60
-    /// Between passes while a step was just taken, or is about to be.
+    /// Between passes while a step was just taken, or is about to be. Not
+    /// while one that failed waits for its next try.
     static let fastInterval: TimeInterval = 15
     /// In shadow nobody takes the step the train planned, so after this the
     /// turn goes to another car, or one PR would hide the plan for the rest.
@@ -309,9 +310,19 @@ public final class MergeTrain {
 
     var nextInterval: TimeInterval {
         // Planning has nothing to hurry for.
-        repos.values.contains {
-            $0.acts && $0.cars.contains { $0.need.step != nil || $0.need.state == .updating }
-        } ? Self.fastInterval : Self.interval
+        repos.values.contains { $0.acts && $0.cars.contains { Self.isPressing($0.need) } }
+            ? Self.fastInterval : Self.interval
+    }
+
+    /// Whether the car is about to need the train. One whose step failed keeps
+    /// that step: given up on, or waiting for GitHub to work again, it is in no
+    /// hurry (``withTrouble(_:_:_:_:now:)``).
+    private static func isPressing(_ need: MergeTrainNeed) -> Bool {
+        switch need.progress {
+        case .moving: need.step != nil || need.state == .updating
+        case .stuck: need.step == nil && need.state == .updating
+        case .stopped: false
+        }
     }
 
     /// Tick now, or right after the pass that is running.

@@ -184,6 +184,31 @@ struct MergeTrainActingTests {
         #expect(zip(tried, tried.dropFirst()).allSatisfy { $1.timeIntervalSince($0) >= 60 })
     }
 
+    /// With nothing to do but wait, it reads GitHub once a minute again.
+    @Test(arguments: ["update", "label", "merge"], ["HTTP 403: Must have admin rights", "HTTP 502: Bad Gateway"])
+    func aStepThatFailedIsNoReasonToHurry(step: String, error: String) async {
+        t.add(1)
+        if step == "update" { t.gh.behind[1] = 1 }
+        if step == "merge" { t.gh.label(1, .success) }
+        let train = t.train(acting: true)
+        t.gh.failing = step
+        t.gh.error = error
+        await t.tick(train)
+        #expect(train.nextInterval == MergeTrain.fastInterval, "it was about to take the step")
+        for _ in 0..<20 where train.nextInterval == MergeTrain.fastInterval { await t.tick(train, after: 15) }
+        for _ in 0..<5 {
+            #expect(train.nextInterval == MergeTrain.interval)
+            await t.tick(train, after: train.nextInterval)
+        }
+        // Back to work, it hurries again.
+        t.gh.failing = nil
+        _ = train.retry(repo: "o/r", number: 1)
+        t.gh.now += 60
+        await train.tick()
+        #expect(train.nextInterval == MergeTrain.fastInterval)
+        #expect(t.gh.writes.suffix(2) == ["\(step) 1", "\(step) 1"])
+    }
+
     // MARK: Restarts
 
     /// `prStatus` is empty until the first board poll after a restart. The PR

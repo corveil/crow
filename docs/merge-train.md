@@ -127,5 +127,5 @@ Beside crowd's `store.json`: `merge-train-log.jsonl`, both sides of the comparis
 
 - github.com only, as for the CI queue.
 - One train per person: two Crows on one repo have two, and each sees only its own PRs. A train waits for the other's running suite before it starts one.
-- It reads each Ship PR once a minute. Where it only plans, it skips a minute when fewer than 1,000 GitHub GraphQL points are left.
+- It reads each Ship PR once a minute, and every 15 seconds while it has a step to take. Waiting to try a failed step again doesn't count. Where it only plans, it skips a minute when fewer than 1,000 GitHub GraphQL points are left.
 - A step already sent when you turn it off, or change a PR's setting, can't be taken back.
