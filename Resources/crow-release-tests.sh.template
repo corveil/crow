@@ -1830,15 +1830,26 @@ cmd_gaps() {
                      elif $n == "member" then ("member" | member($have))
                      elif $n == "env" then false
                      else true end;
-    # A case carried before already has a version before its id; carry the bare id.
-    def bare($k): if ($p.mode // "") == "gaps" or ($k.carried | type) == "object" then sub("^[^:]+:"; "") else . end;
-    [ .cases[] | del(._file) | . as $k
+    # Each id here is one of its own. A case carried before already has a version
+    # before its id: that one comes off, unless a case of that release has the
+    # rest as its id. Then it stays on, and after that a number is added. All its
+    # cases are named, also those that passed, so a new result renames nothing.
+    def before: ($p.mode // "") == "gaps" or (.carried | type) == "object";
+    def named($rest; $n): "\($ptag | gsub("[^A-Za-z0-9_.~@+-]"; "-")):\($rest)" as $id
+      | if $n == 1 then $id[0:200] else "~\($n)" as $tail | $id[0:200 - ($tail | length)] + $tail end;
+    (reduce ((.cases | map(select(before | not))) + (.cases | map(select(before))))[] as $c ({ids: {}, taken: {}};
+        .taken as $taken
+        | first((if ($c | before) then $c.id | sub("^[^:]+:"; "") | select(. != "") | named(.; 1) else empty end),
+                (range(1; 100000) as $n | named($c.id; $n))
+                | select($taken[.] | not)) as $id
+        | .ids[$c.id] = $id | .taken[$id] = true)).ids as $ids
+    | [ .cases[] | del(._file) | . as $k
       | ($pdb[$k.id] // {}) as $doc
       | (($doc.status // "") | if member(STATUSES) then . else "open" end) as $was
       | select($was == "open" or $was == "blocked" or $was == "fail")
       | ($k.checks | arr) as $checks
       | ($k + {
-          id: ("\($ptag):\($k.id | bare($k))"),
+          id: $ids[$k.id],
           title: (if $was == "fail" then "Re-check \($ptag) fail: \($k.title)" else $k.title end),
           checks: [ $checks[] | if type == "object" and ((.needs == "test-org" or .needs == "staging") and $local)
                                 then . + {how: "local", note: ((.note // "") + (if (.note // "") == "" then "" else "; " end) + "rerouted to the local stack (gaps)")}

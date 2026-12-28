@@ -818,6 +818,41 @@ check "the gaps run tallies" "0 4 cases: 2 pass, 2 open" "$rc $(jq -r '.line' <<
 G2="$TMP/gaps-run-2"; at "$G2" v2.6.0; echo '{"tag": "v2.5.0"}' > "$G/release.json"
 out=$(rt gaps --dir "$G2" --from "$G"); rc=$?
 check "a second carry-over re-prefixes the bare id" '0 ["v2.5.0:globex-invoice","v2.5.0:docs-page"]' "$rc $(jq -c '.open' <<<"$out")"
+# A finding whose fix keeps failing: v3.0.0 has it twice, carried and from fixes.
+fixcase() { jq -n --arg id "$1" --arg from "${2:-}" '{id: $id, area: "Fixes", title: "Finding 12", prs: [], what_changed: "x", where: "x", steps: ["x"], expected: ["x"],
+  checks: [{expect: 0, how: "api", needs: "auth-read"}]} + (if $from == "" then {} else {carried: {from: $from, status: "fail", note: ""}} end)'; } # fixcase <id> [<carried from>]
+release_with() { # release_with <dir> <version> <case>…: every case failed
+  local d="$1" v="$2"; shift 2
+  at "$d" "$v"; mkdir -p "$d/cases" "$d/dbdump/results"
+  jq -n --arg v "$v" '{repo: "acme/api", tag: $v}' > "$d/release.json"
+  printf '%s\n' "$@" | jq -s . > "$d/cases/all.json"
+  jq -c '[.[] | {id, status: "fail", note: "still", status_by: "agent"}]' "$d/cases/all.json" > "$d/dump.json"
+}
+F3="$TMP/twice-3"; F4="$TMP/twice-4"; F5="$TMP/twice-5"
+release_with "$F3" v3.0.0 "$(fixcase v2.0.0:fix:acme:api:12 v2.0.0)" "$(fixcase fix:acme:api:12)" "$(fixcase v2.0.0:keys v2.0.0)"
+at "$F4" v4.0.0
+out=$(rt gaps --dir "$F4" --from "$F3" --data "$F3/dump.json"); rc=$?
+check "a carried case next to one with the same bare id keeps an id of its own" '0 ["v3.0.0:v2.0.0:fix:acme:api:12","v3.0.0:fix:acme:api:12","v3.0.0:keys"]' "$rc $(jq -c '[.fails[].id]' <<<"$out")"
+out=$(rt check-cases --dir "$F4"); rc=$?
+check "and the cases pass check-cases" "0 3" "$rc $(jq -r '.cases' <<<"$out")"
+mkdir -p "$F4/dbdump/results"
+echo '{"status": "pass", "note": "fixed", "status_by": "agent"}' > "$F4/dbdump/results/v3.0.0:fix:acme:api:12.json"
+out=$(rt gaps --dir "$F4" --from "$F3" --data "$F3/dump.json" --report); rc=$?
+check "--report gives each its own result" '0 ["not checked","fixed and verified","not checked"]' "$rc $(jq -c '[.fails[].result]' <<<"$out")"
+jq -c 'map(if .id == "fix:acme:api:12" then .status = "pass" else . end)' "$F3/dump.json" > "$F3/dump-2.json"
+out=$(rt gaps --dir "$F4" --from "$F3" --data "$F3/dump-2.json" --report); rc=$?
+check "an id stays the same when the other case has passed" '0 ["v3.0.0:v2.0.0:fix:acme:api:12","v3.0.0:keys"]' "$rc $(jq -c '[.fails[].id]' <<<"$out")"
+# The next release: both again, and a third from fixes.
+release_with "$F4" v4.0.0 "$(fixcase v3.0.0:v2.0.0:fix:acme:api:12 v3.0.0)" "$(fixcase v3.0.0:fix:acme:api:12 v3.0.0)" "$(fixcase fix:acme:api:12)" "$(fixcase v2.0.0:fix:acme:api:12)"
+rm -f "$F4/cases/carry-over.json"; at "$F5" v5.0.0
+out=$(rt gaps --dir "$F5" --from "$F4" --data "$F4/dump.json"); rc=$?
+check "four of them, two with an older version in the way, are still four ids" "0 4 4 0" "$rc $(jq -r '[.fails[].id] | "\(length) \(unique | length)"' <<<"$out") $(rt check-cases --dir "$F5" >/dev/null; echo $?)"
+# The id rule holds for a long id and for a tag with a slash too.
+LONG=$(printf 'x%.0s' {1..199})
+release_with "$F4" api/v4.0.0 "$(fixcase "${LONG}a")" "$(fixcase "${LONG}b")"
+rm -f "$F5/cases/carry-over.json"
+out=$(rt gaps --dir "$F5" --from "$F4" --data "$F4/dump.json"); rc=$?
+check "a long id and a tag with a slash give ids that check-cases takes" "0 2 0" "$rc $(jq -r '[.fails[].id] | unique | length' <<<"$out") $(rt check-cases --dir "$F5" >/dev/null; echo $?)"
 out=$(rt gaps --dir "$TMP/g3" --from "$P"); rc=$?
 check "gaps without this release's record exits 2" "2" "$rc"
 at "$TMP/g3" v2.5.0; at "$P" v2.4.0
