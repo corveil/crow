@@ -123,6 +123,7 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
 {devRoot}/
 ├── {workspace}/                      # one directory per workspace
 ├── crow-reviews/                     # temporary clones for PR reviews and /crow-diagnose
+├── crow-cascades/                    # an epic's cascade: its plan, prompts and comments
 └── .claude/
     ├── CLAUDE.md                     # Manager context, loaded by every session (kept under 12KB)
     ├── settings.local.json           # pre-approved permissions for crow/gh/git (settings.json is yours — untouched)

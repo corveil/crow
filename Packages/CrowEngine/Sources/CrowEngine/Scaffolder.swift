@@ -1078,7 +1078,8 @@ public struct Scaffolder {
         This skill activates when user invokes `/crow-cascade-epic <epic-url>` command.
 
         ## Important
-        Drives a dependency-gated epic cascade on top of `/crow-workspace`. All `crow`,
+        Drives a dependency-gated epic cascade on top of `/crow-workspace`, in a work session
+        of its own (`crow start-work --cascade --url <epic-url>`), never in a Manager. All `crow`,
         `gh`, `glab`, and `git worktree` commands require `dangerouslyDisableSandbox: true`.
         """
     }

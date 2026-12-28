@@ -74,7 +74,7 @@ public final class PRLinkReconciler {
         var newLinks: [SessionLink] = []
 
         for session in appState.sessions {
-            guard !session.isManager else { continue }
+            guard !session.isManager, !session.isCascade else { continue }  // a cascade opens no PR
             let wts = appState.worktrees(for: session.id)
             let links = appState.links(for: session.id)
 
@@ -400,6 +400,7 @@ public final class PRLinkReconciler {
             guard !session.isManager else { continue }
             guard session.status != .archived else { continue }
             guard session.kind == .work else { continue }  // review sessions get PR links at creation
+            guard !session.isCascade else { continue }  // opens no PR; its children's aren't its own
             let links = appState.links(for: session.id)
             guard !links.contains(where: { $0.linkType == .pr }) else { continue }
 
@@ -454,6 +455,9 @@ public final class PRLinkReconciler {
             guard !session.isManager else { continue }
             guard session.status != .archived else { continue }
             guard session.kind == .work else { continue }
+            // A sub-ticket's PR can name the epic, and would complete the
+            // cascade when it merges.
+            guard !session.isCascade else { continue }
             let links = appState.links(for: session.id)
             guard !links.contains(where: { $0.linkType == .pr }) else { continue }
 

@@ -67,6 +67,14 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     }
 }
 
+@Test func newSessionCascadeIsAWorkSessionsAlone() throws {
+    let cmd = try NewSession.parse(["--name", "x", "--cascade"])
+    #expect(cmd.sentParams(environment: [:]) == ["name": .string("x"), "cascade": .bool(true)])
+    for other in [["--kind", "manager"], ["--explore"]] {
+        #expect(throws: (any Error).self) { _ = try NewSession.parse(["--name", "x", "--cascade"] + other) }
+    }
+}
+
 // #1622: the runtime choice at creation, and the SDK launch verb.
 
 @Test func newSessionParsesRuntime() throws {

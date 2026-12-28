@@ -16,9 +16,14 @@ public enum DevRootLayout {
     /// workspace by repo slug instead of by path (CROW-891).
     public static let reviewsDirName = "crow-reviews"
 
+    /// Holds what an epic's cascade writes: its plan, and the prompts and
+    /// comments it hands on (`{devRoot}/crow-cascades/`). Outside `.claude`,
+    /// where Claude Code asks about every write whatever the allow rules say.
+    public static let cascadesDirName = "crow-cascades"
+
     /// Directory names a workspace may not take, because a workspace folder of
     /// that name would collide with Crow's own dev-root layout.
-    public static let reservedWorkspaceNames: Set<String> = [reviewsDirName]
+    public static let reservedWorkspaceNames: Set<String> = [reviewsDirName, cascadesDirName]
 
     /// Whether `name` collides with a reserved dev-root directory.
     ///

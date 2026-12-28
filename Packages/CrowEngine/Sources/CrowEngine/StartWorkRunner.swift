@@ -148,6 +148,14 @@ public final class StartWorkClaims: @unchecked Sendable {
 public struct StartWorkRequest: Equatable, Sendable {
     public var url: String
     public var explore: Bool
+    /// Whether only trusted people's comments reach the prompt. Always for a
+    /// cascade, however it was started: its session runs `crow` and `gh`
+    /// commands without asking (`setup.sh --cascade`), and anyone can comment
+    /// on a public epic.
+    var trustedCommentsOnly: Bool { unattended || cascade != nil }
+    /// Set for an epic's cascade session, with the flags it runs under. Nil:
+    /// a session on the ticket itself.
+    public var cascade: EpicCascade?
     public var unattended: Bool
     /// `terminal`, `sdk`, or nil for the configured default.
     public var runtime: String?
@@ -166,11 +174,12 @@ public struct StartWorkRequest: Equatable, Sendable {
     public var choice: AgentStartChoice
 
     public init(
-        url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
+        url: String, explore: Bool = false, cascade: EpicCascade? = nil, unattended: Bool = false, runtime: String? = nil,
         callerSessionID: UUID? = nil, workspace: String? = nil, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.url = url
         self.explore = explore
+        self.cascade = cascade
         self.unattended = unattended
         self.runtime = runtime
         self.callerSessionID = callerSessionID
@@ -480,8 +489,8 @@ public struct StartWorkRunner: Sendable {
         let code = placement.code
 
         // 3. Fetch. On trackers that don't say who their members are, an
-        // unattended start reads no comments at all (4).
-        let embedsTicketComments = !(request.unattended && ticket.provider != .github)
+        // unattended start, or a cascade, reads no comments at all (4).
+        let embedsTicketComments = !(request.trustedCommentsOnly && ticket.provider != .github)
         // These don't need each other, so they run at once, with the fetch
         // `setup.sh` would make later. Each is a Task and not an `async let`,
         // which a throw below would wait for: a failed read is reported at
@@ -489,9 +498,12 @@ public struct StartWorkRunner: Sendable {
         // finish by themselves.
         let io = self.io
         let issueRead = Task { await io.fetchIssue(ticket, embedsTicketComments) }
-        let loginRead = request.unattended && code.provider == .github ? Task { await io.signedInLogin(code) } : nil
+        let loginRead = request.trustedCommentsOnly && code.provider == .github ? Task { await io.signedInLogin(code) } : nil
         let branchRead = Task { await io.defaultBranch(code) }
-        let prsRead = Task { await io.openPRs(code, ticket) }
+        // A cascade never works on a PR's branch, and an epic's number is in
+        // its sub-tickets' PRs.
+        let isCascade = request.cascade != nil
+        let prsRead = Task { isCascade ? .success([]) : await io.openPRs(code, ticket) }
         let originFetch = fetchEarly(clone: placement.clone.path)
 
         let issue: StartWorkIssue
@@ -526,12 +538,12 @@ public struct StartWorkRunner: Sendable {
 
         var prItem: StartWorkPrompt.Item?
         if let pr {
-            let embedsPRComments = !(request.unattended && code.provider != .github)
+            let embedsPRComments = !(request.trustedCommentsOnly && code.provider != .github)
             switch await io.fetchPR(code, pr.number, embedsPRComments) {
             case .success(let fetched):
                 prItem = StartWorkPrompt.Item(
                     title: fetched.title, url: pr.url, body: fetched.body,
-                    comments: comments(fetched, embeds: embedsPRComments, unattended: request.unattended, signedIn: signedIn),
+                    comments: comments(fetched, embeds: embedsPRComments, unattended: request.trustedCommentsOnly, signedIn: signedIn),
                     author: fetched.author)
             case .failure:
                 prItem = StartWorkPrompt.Item(
@@ -545,7 +557,7 @@ public struct StartWorkRunner: Sendable {
         let workspace = placement.workspace
         let names = StartWork.names(
             repo: placement.clone.name, ticketToken: ticket.nameToken,
-            slug: StartWork.slug(fromTitle: issue.title), explore: request.explore,
+            slug: StartWork.slug(fromTitle: issue.title), explore: request.explore, cascade: isCascade,
             prBranch: request.explore ? nil : pr?.headRefName, devRoot: devRoot, workspace: workspace.name)
         // A deterministic name comes out the same for the same ticket. Never
         // let a second start reach `setup.sh`, whose worktree-add retry
@@ -578,10 +590,11 @@ public struct StartWorkRunner: Sendable {
             ticket: ticket, code: code,
             issue: StartWorkPrompt.Item(
                 title: issue.title, url: ticket.url, body: issue.body,
-                comments: comments(issue, embeds: embedsTicketComments, unattended: request.unattended, signedIn: signedIn),
+                comments: comments(issue, embeds: embedsTicketComments, unattended: request.trustedCommentsOnly, signedIn: signedIn),
                 author: issue.author),
             pr: pr.flatMap { pr in prItem.map { (pr, $0) } },
-            rows: rows, baseBranch: base, explore: request.explore, unattended: request.unattended,
+            rows: rows, baseBranch: base, explore: request.explore,
+            cascade: request.cascade.map { ($0, devRoot) }, unattended: request.trustedCommentsOnly,
             signedInLogin: signedIn, customInstructions: StartWork.customInstructions(for: workspace),
             agentDisplayName: CrowAttribution.agentDisplayName(for: workKind))
 
@@ -668,6 +681,7 @@ public struct StartWorkRunner: Sendable {
         ]
         if placement.code.provider == .gitlab { args += ["--host", placement.code.host] }
         if request.explore { args.append("--explore") }
+        if request.cascade != nil { args.append("--cascade") }
         if let runtime = request.runtime { args += ["--runtime", runtime] }
         args += request.choice.setupArguments
         if let pr = plan.pr, !request.explore {

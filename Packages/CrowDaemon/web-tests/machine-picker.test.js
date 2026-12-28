@@ -688,17 +688,16 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     check('this machine is the default', hostSelect(card).value === 'this');
   }
 
-  console.log('A cascade starts here, with its own name:');
+  console.log('A cascade starts here:');
   {
     const h = load();
-    const card = await openDialog(h, { text: 'Go', name: 'cascade' });
+    const card = await openDialog(h, { text: '/crow-cascade-epic https://github.com/acme/widgets/issues/42' });
     check('no Host to pick', card.querySelector('.qs-host').hidden && card.querySelector('.machine-host-note').hidden);
     check('and no machine is asked', !h.calls.some((c) => c.method === 'machines-list'));
     buttonByText(card, 'Start').click();
     await settle();
-    const create = h.calls.find((c) => c.method === 'create-manager');
-    check('create-manager with its name and prompt, and no host',
-      !!create && create.params.name === 'cascade' && create.params.prompt === 'Go' && !('host' in create.params));
+    const start = h.calls.find((c) => c.method === 'work-on-issue');
+    check('work-on-issue, and no host', !!start && start.params.cascade === true && !('host' in start.params));
   }
 
   console.log('list-sessions flags turn it on and off:');

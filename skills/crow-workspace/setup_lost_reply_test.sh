@@ -117,7 +117,7 @@ run_setup() {
     --slug x --branch feature/api-1-x --worktree-path "$WT" --base-branch main \
     --session-name api-1-x --provider github --cli true --runtime sdk \
     --ticket-url https://github.com/acme/api/issues/1 --ticket-number 1 --ticket-title T \
-    --prompt-content "$root/prompt.md" --primary --skip-assign --skip-project-status 2>"$root/stderr")
+    --prompt-content "$root/prompt.md" --primary --skip-assign --skip-project-status ${EXTRA:+"$EXTRA"} 2>"$root/stderr")
   STATUS=$?
 }
 count() { grep -c "^$1" "$DB/log"; }
@@ -135,6 +135,15 @@ check "the same result, field for field" \
   "{\"status\":\"ok\",\"session_id\":\"$ID\",\"runtime\":\"sdk\",\"worktree_path\":\"$WT\",\"branch\":\"feature/api-1-x\"}" "$OUT"
 check "one new-session" "1" "$(count new-session)"
 check "crowd is asked nothing extra, so there is no wait" "0" "$(count find-session)"
+
+echo "== --cascade marks the session and pre-approves the cascade's commands =="
+allow() { jq -c '.permissions.allow // []' "$WT/.claude/settings.local.json"; }
+check "a plain start pre-approves nothing" "[]" "$(allow)"
+check "a plain start isn't marked" "0" "$(grep -c -- '^new-session.* --cascade' "$DB/log")"
+EXTRA=--cascade run_setup
+check "ends ok" "ok" "$(jq -r .status <<< "$OUT")"
+check "the session is marked" "1" "$(grep -c -- '^new-session.* --cascade' "$DB/log")"
+contains "its worktree has the rules" "$(allow)" "/dev/.claude/skills/crow-cascade-epic/cascade.sh *)"
 
 echo "== crowd created the session, but its reply was lost =="
 run_setup reply-lost

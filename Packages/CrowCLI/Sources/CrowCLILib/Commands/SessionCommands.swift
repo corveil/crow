@@ -38,6 +38,8 @@ public struct NewSession: ParsableCommand {
     var agent: String?
     @Flag(name: .long, help: "Mark this as an exploration session (read/explain only; no build)")
     var explore: Bool = false
+    @Flag(name: .long, help: "Mark this as the session that runs an epic's cascade (crow start-work --cascade)")
+    var cascade: Bool = false
     @Option(name: .long, help: ArgumentHelp(
         "How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions.",
         discussion: "sdk needs the SDK runtime on (crow agents set --sdk-runtime true), a work session, and Claude "
@@ -77,6 +79,12 @@ public struct NewSession: ParsableCommand {
         if explore, kind == "manager" {
             throw ValidationError("--explore is only valid for work sessions")
         }
+        if cascade, kind == "manager" {
+            throw ValidationError("--cascade is only valid for work sessions")
+        }
+        if cascade, explore {
+            throw ValidationError("--cascade can't be combined with --explore")
+        }
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
@@ -96,6 +104,7 @@ public struct NewSession: ParsableCommand {
             params["agent_kind"] = .string(agent)
         }
         if explore { params["explore"] = .bool(true) }
+        if cascade { params["cascade"] = .bool(true) }
         if let runtime { params["runtime"] = .string(runtime) }
         tuning.add(to: &params)
         if let mode = autonomy.flatMap(SessionAutonomy.init(argument:)) {

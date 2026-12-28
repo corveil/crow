@@ -388,6 +388,17 @@ import Testing
     #expect(decoded.isExplore == true)
 }
 
+/// An epic's cascade session is marked as one, and a session stored before the
+/// mark existed isn't.
+@Test func sessionRoundTripsIsCascade() throws {
+    let data = try JSONEncoder().encode(Session(name: "crow-1802-cascade-x", isCascade: true))
+    #expect(try JSONDecoder().decode(Session.self, from: data).isCascade)
+    var old = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(old.removeValue(forKey: "isCascade") != nil)
+    let decoded = try JSONDecoder().decode(Session.self, from: JSONSerialization.data(withJSONObject: old))
+    #expect(!decoded.isCascade)
+}
+
 @Test func sessionBackwardCompatDecodingWithoutIsExplore() throws {
     // Persisted state.json predating CROW-1149 has no `isExplore`. Decode
     // must succeed and default to false so legacy work sessions stay builds.

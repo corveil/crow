@@ -232,20 +232,21 @@ extension StartWork {
     /// The names for a ticket.
     ///
     /// - Ticket: `{repo}-{number}-{slug}`, branch `feature/{repo}-{number}-{slug}`.
-    ///   Explore adds `-explore` after the number. An empty slug falls back to
-    ///   `{repo}-{number}` (`{repo}-{number}-explore`).
+    ///   Explore adds `-explore` after the number, and an epic's cascade
+    ///   `-cascade`. An empty slug falls back to `{repo}-{number}`
+    ///   (`{repo}-{number}-explore`).
     /// - Existing PR (not explore): the branch is the PR's `headRefName`,
     ///   unchanged. The folder is that branch with `feature/` stripped and any
     ///   other character a folder name can't carry made `-`, prefixed with
     ///   `{repo}-` unless it already starts with it.
     public static func names(
-        repo: String, ticketToken: String, slug: String, explore: Bool,
+        repo: String, ticketToken: String, slug: String, explore: Bool, cascade: Bool = false,
         prBranch: String?, devRoot: String, workspace: String
     ) -> Names {
         let repoToken = repo.lowercased()
         let directory: String
         let branch: String
-        if let prBranch, !explore {
+        if let prBranch, !explore, !cascade {
             var tail = prBranch.hasPrefix("feature/") ? String(prBranch.dropFirst("feature/".count)) : prBranch
             tail = String(tail.map { $0.isASCII && ($0.isLetter || $0.isNumber || "._-".contains($0)) ? $0 : "-" })
             while tail.hasPrefix("-") || tail.hasPrefix(".") { tail.removeFirst() }
@@ -255,6 +256,7 @@ extension StartWork {
         } else {
             var base = "\(repoToken)-\(ticketToken)"
             if explore { base += "-explore" }
+            if cascade { base += "-cascade" }
             if !slug.isEmpty { base += "-\(slug)" }
             directory = base
             branch = "feature/\(base)"

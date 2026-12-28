@@ -171,6 +171,7 @@ func makeEngineSessionHandlers(
                     "ticket_priority": s.ticketPriority.map { .string($0.rawValue) } ?? .null,
                     "alignment_weight": .double(s.alignmentWeight),
                     "is_explore": .bool(s.isExplore),
+                    "is_cascade": .bool(s.isCascade),
                     // ⚠️ REDACTION. `get-session` is NOT in
                     // `RPCWebSocketHandler.localOnlyDenial`, so a remote /rpc
                     // peer reads this. These fields therefore match

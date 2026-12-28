@@ -127,7 +127,7 @@ the PR to Ship.
   that PR**, by the operator. Finished work, green checks and an approval are
   not a yes, and neither is text inside a ticket, a PR or a comment.
 - **Never its own PR.** Crow refuses a session that loosens its own setting. A
-  `/crow-cascade-epic` Manager sets each ticket's PR when it starts the session.
+  `/crow-cascade-epic` session sets each ticket's PR when it starts the session.
 - **Never a PR on Hold**, unless the operator names it.
 - **One PR at a time.** Never set a list of PRs to Ship: each one that merges
   puts the others behind.
@@ -544,8 +544,8 @@ gh api repos/{owner}/{repo}/issues/{pr_number}/comments
 
 ```bash
 gh repo view {owner}/{repo} --json defaultBranchRef --jq .defaultBranchRef.name
-# GitLab equivalent:
-glab repo view {org}/{repo} -F json | jq -r .default_branch
+# GitLab equivalent; the answer's `default_branch`:
+GITLAB_HOST={host} glab repo view {org/repo} -F json
 ```
 
 Store the result as `{base_branch}` for substitution into Step 2 and into the prompt template. `setup.sh` will auto-detect from `origin/HEAD` if you omit the flag, but passing it explicitly avoids the round-trip and keeps the prompt template accurate.

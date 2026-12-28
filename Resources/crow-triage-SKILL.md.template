@@ -194,7 +194,7 @@ After each ticket exists, write its URL to the item's doc as the reference's **W
 
 ### Phase 8: Hand off to `/crow-cascade-epic`
 
-When the Kick off set should run as a dependency-gated cascade, the operator runs `/crow-cascade-epic <epic-url>`. It reads children and dependency edges from the epic and its children, so the epic must give it:
+When the Kick off set should run as a dependency-gated cascade, the operator runs `/crow-cascade-epic <epic-url>`, or presses **Cascade** on the epic's row of the board. Either way it runs in a work session of its own, with the tickets' sessions under it. It reads children and dependency edges from the epic and its children, so the epic must give it:
 
 - **An epic issue with a task list** of the children, one per line: `- [ ] T1 — #619 Gate the mcp-runner build on ci:full`. GitHub **sub-issues** of the epic work too.
 - **Dependencies**, from any of these (the cascade takes the union):

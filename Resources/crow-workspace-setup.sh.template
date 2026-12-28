@@ -42,6 +42,8 @@ SKIP_LAUNCH=false
 SKIP_ASSIGN=false
 SKIP_PROJECT_STATUS=false
 EXPLORE=false
+# The session runs an epic's cascade (`crow start-work --cascade`).
+CASCADE=false
 BASE_BRANCH=""
 # How the agent runs (#1622): --runtime terminal|sdk, or empty for the
 # configured default. SESSION_RUNTIME is what crowd resolved for the session.
@@ -603,6 +605,8 @@ Optional:
   --fetch-only               Fetch origin in --repo-path (the only argument it
                              needs), one at a time per clone, and exit
   --explore                  Exploration session (read/explain seed; skips assign + board status)
+  --cascade                  An epic's cascade session: marks it, never uses a PR's
+                             branch, and pre-approves the commands the cascade runs
   --help                     Show this help
 EOF
   exit 0
@@ -647,6 +651,7 @@ parse_args() {
       --skip-assign)       SKIP_ASSIGN=true; shift ;;
       --skip-project-status) SKIP_PROJECT_STATUS=true; shift ;;
       --explore)           EXPLORE=true; shift ;;
+      --cascade)           CASCADE=true; shift ;;
       --origin-fetched)    ORIGIN_FETCHED=true; shift ;;
       --fetch-only)        FETCH_ONLY=true; shift ;;
       --help)              usage ;;
@@ -712,6 +717,14 @@ parse_args() {
   if [[ "$EXPLORE" == "true" ]]; then
     SKIP_ASSIGN=true
     SKIP_PROJECT_STATUS=true
+    PR_BRANCH=""
+    PR_URL=""
+    PR_NUMBER=""
+  fi
+
+  # A cascade session opens no PR, and a sub-ticket's PR can name the epic.
+  if [[ "$CASCADE" == "true" ]]; then
+    [[ "$EXPLORE" != "true" ]] || die "parse_args" "--cascade can't be combined with --explore"
     PR_BRANCH=""
     PR_URL=""
     PR_NUMBER=""
@@ -1169,6 +1182,7 @@ create_session() {
     local result
     local ns_args=("$CROW_BIN" new-session --name "$SESSION_NAME")
     [[ "$EXPLORE" == "true" ]] && ns_args+=(--explore)
+    [[ "$CASCADE" == "true" ]] && ns_args+=(--cascade)
     # The runtime and the agent (#1622). crowd resolves the session's runtime
     # from these: an explicit --runtime wins, else the configured default,
     # which only applies to an agent the SDK runs (Claude Code, and Codex for
@@ -1314,6 +1328,48 @@ create_session() {
 
 # ─── Per-Worktree Settings (attribution trailer) ─────────────────────────────
 
+# What a cascade session may run without a prompt, as a JSON array: what the
+# crow-cascade-epic skill runs in a cascade that goes well. Everything else asks:
+# posting a comment, editing a PR, `crow send`, deleting anything, and the `crow`
+# verbs that can print a gateway key. `gh api repos/*` and `glab api` can write as
+# well as read, which is one reason a cascade reads only trusted people's comments.
+#
+# The files it writes are in {devRoot}/crow-cascades/, not in .claude: Claude Code
+# asks about each write under .claude, whatever these rules say.
+#
+# A rule names each GitLab host the configured workspaces use. A `*` in its place
+# would do nothing beside the trailing `:*`, and without that would match any text,
+# other programs included.
+cascade_gitlab_hosts() {
+  local config_path="$DEV_ROOT/.claude/config.json" hosts=""
+  if [[ -f "$config_path" ]]; then
+    hosts=$(jq -c '[.workspaces[]? | select(.provider == "gitlab" or .taskProvider == "gitlab")
+      | (.host // "") | sub("^https?://"; "") | sub("/.*$"; "") | if . == "" then "gitlab.com" else . end
+      | (., ascii_downcase) | select(test("^[A-Za-z0-9.-]+(:[0-9]+)?$"))] | unique' "$config_path" 2>/dev/null) || hosts=""
+  fi
+  printf '%s' "${hosts:-[]}"
+}
+
+cascade_allow_rules() {
+  # `//` starts an absolute path in a file rule.
+  jq -n --arg dev "$DEV_ROOT" --arg abs "/$DEV_ROOT" --argjson gitlab "$(cascade_gitlab_hosts)" '[
+    "Bash(bash \($dev)/.claude/skills/crow-cascade-epic/cascade.sh *)",
+    "Bash(bash \($dev)/.claude/skills/crow-workspace/setup.sh *)",
+    "Bash(crow list-sessions:*)", "Bash(crow get-session:*)",
+    "Bash(crow list-worktrees:*)", "Bash(crow add-worktree:*)",
+    "Bash(crow list-terminals:*)", "Bash(crow set-autonomy:*)",
+    "Bash(crow merge-gate:*)", "Bash(crow automation get:*)", "Bash(crow defaults get:*)",
+    "Bash(crow workspace list:*)", "Bash(crow workspace get:*)", "Bash(crow workspace repos:*)",
+    "Bash(gh issue view:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh repo view:*)",
+    "Bash(gh api repos/*)", "Bash(gh api user --jq .login)",
+    ($gitlab[] | "Bash(GITLAB_HOST=\(.) glab \("issue view", "mr view", "mr list", "repo view", "api"):*)"),
+    "mcp__jira__jira_search", "mcp__jira__jira_get_issue",
+    "Bash(sleep:*)",
+    "Read(\($abs)/.claude/skills/**)", "Read(\($abs)/.claude/cascades/**)",
+    "Read(\($abs)/crow-cascades/**)", "Edit(\($abs)/crow-cascades/**)"
+  ]'
+}
+
 # Write a per-worktree .claude/settings.local.json that overrides Claude Code's
 # attribution.commit so commits include a `Crow-Session: <uuid>` trailer
 # alongside the standard `Co-Authored-By: Claude` line, and — when this workspace
@@ -1406,8 +1462,14 @@ Crow-Session: $SESSION_ID"
     log "Could not write $CROW_TOOL_ENV_SCRIPT; Bash tool commands will inherit ANTHROPIC_CUSTOM_HEADERS"
   fi
 
+  local allow_rules="[]"
+  if [[ "$CASCADE" == true ]]; then
+    allow_rules=$(cascade_allow_rules) || die "settings_local" "jq failed to build the cascade's permission rules"
+  fi
+
   local merged
   if ! merged=$(jq \
+    --argjson allow "$allow_rules" \
     --argjson want_attr "$want_attribution" \
     --arg commit "$commit_trailer" \
     --argjson want_gw "$WS_HAS_GATEWAY" \
@@ -1419,7 +1481,9 @@ Crow-Session: $SESSION_ID"
      | (if ($session_env | length) > 0 then .env = (.env // {}) + $session_env else . end)
      | (if $want_gw then .env.ANTHROPIC_BASE_URL = $base_url
                        | .env.ANTHROPIC_CUSTOM_HEADERS = $headers
-                       | .env.CLAUDE_ENV_FILE = $tool_env else . end)' \
+                       | .env.CLAUDE_ENV_FILE = $tool_env else . end)
+     | (if ($allow | length) > 0
+        then .permissions.allow = ((.permissions.allow // []) | . + ($allow - .)) else . end)' \
     <<< "$base"); then
     die "settings_local" "jq failed to build settings.local.json"
   fi

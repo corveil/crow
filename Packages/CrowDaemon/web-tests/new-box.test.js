@@ -249,6 +249,39 @@ function load({ storage, options, sessions } = {}) {
     check('a clone and a closed issue are said', /It clones acme\/widgets first\. The issue is closed\./.test(h.plan()));
   }
 
+  console.log('\nAn epic\'s cascade');
+  {
+    const CASCADE = '/crow-cascade-epic ' + ISSUE;
+    const { T } = load();
+    check('the command with an issue link is one, with its flags', T.link(CASCADE).cascade === true
+      && T.link(CASCADE).url === ISSUE && T.link(CASCADE + ' --gate auto --wave 2').flags === '--gate auto --wave 2');
+    check('anything else after it is text', T.link('/crow-cascade-epic') === null && T.link('/crow-cascade-epic the auth epic') === null
+      && T.link('/crow-cascade-epic ' + PR) === null && T.link('run ' + CASCADE) === null);
+
+    const h = load();
+    await h.open();
+    await h.paste(CASCADE + ' --gate auto');
+    check('one line says what it does', h.plan() === 'Starts a Claude session that cascades acme/widgets#42 “Dark theme” in Corveil: '
+      + 'a child session per sub-ticket, and the next wave once this one’s pull requests merge.');
+    check('the pickers go, as for any link', h.q('.qs-pickers').hidden);
+    const work = deferred();
+    h.server['work-on-issue'] = () => work.promise;
+    h.key();
+    await drain();
+    check('work-on-issue with the cascade and its flags, and no Manager', h.starts().length === 1 && h.starts()[0].method === 'work-on-issue'
+      && JSON.stringify(h.starts()[0].params) === JSON.stringify({ url: ISSUE, wait: true, cascade: true, cascade_flags: '--gate auto' })
+      && h.starts()[0].opts.timeoutMs === 600000);
+    check('a Starting row at once', h.doc.querySelectorAll('.quick-spawn-row').length === 1);
+    const row = { id: 'c-1', kind: 'work', status: 'active', name: 'widgets-42-dark-theme', repo: 'widgets', ticket_url: ISSUE };
+    h.T.render([row]);
+    check('a plain session on the epic doesn\'t take it', h.doc.querySelectorAll('.quick-spawn-row').length === 1);
+    h.T.render([Object.assign({}, row, { is_cascade: true })]);
+    check('the cascade session does', h.doc.querySelectorAll('.quick-spawn-row').length === 0);
+    work.resolve({ route: 'start-work', status: 'ok', session_id: 'c-1', session_name: 'widgets-42-cascade-dark-theme' });
+    await drain();
+    check('it opens', h.T.opened.join() === 'c-1');
+  }
+
   console.log('\nAn issue whose setup fails keeps the link, and names the Manager on it');
   {
     const h = load();

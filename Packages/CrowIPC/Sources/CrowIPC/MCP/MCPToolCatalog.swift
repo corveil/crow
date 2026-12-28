@@ -793,7 +793,7 @@ public enum MCPToolCatalog {
         "id", "name", "status", "kind", "agent_kind", "agent_runtime", "locked", "auto_merge",
         "ticket_title", "ticket_url", "ticket_state", "provider", "review_author",
         "org_goal", "repo", "branch", "worktree_path", "activity", "attention",
-        "attention_since", "is_explore",
+        "attention_since", "is_explore", "is_cascade",
         // The session that spawned it (crow#1820); null when none was recorded.
         "parent_session_id",
         // Readiness for input (CROW-1475).

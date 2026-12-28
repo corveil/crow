@@ -127,6 +127,47 @@ struct RepoOriginCacheTests {
         await tracker.reconciler.reconcileMissingPRLinks()
     }
 
+    /// A sub-ticket's PR can name the epic; linked to the cascade session, its
+    /// merge would complete it. So the PR search asks about other sessions only.
+    @Test @MainActor func noPRIsLookedUpForACascadeSession() async throws {
+        final class Asked: ShellRunner, @unchecked Sendable {
+            private let lock = NSLock()
+            private var calls: [String] = []
+            var all: String { lock.withLock { calls.joined(separator: "\n") } }
+            func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+                lock.withLock { calls.append(args.joined(separator: " ")) }
+                throw ShellRunnerError.nonZeroExit(exitCode: 1, output: "offline")
+            }
+        }
+        let dir = try Self.tempDir()
+        try Self.clone(dir + "/a", origin: "https://github.com/acme/a.git")
+        let asked = Asked()
+        let state = AppState()
+        for (number, name) in [(901, "work"), (902, "cascade")] {
+            let session = Session(
+                name: name, kind: .work, ticketURL: "https://github.com/acme/a/issues/\(number)", ticketNumber: number,
+                provider: .github, isCascade: name == "cascade")
+            state.sessions.append(session)
+            state.worktrees[session.id] = [SessionWorktree(
+                sessionID: session.id, repoName: "a", repoPath: dir + "/a", worktreePath: dir + "/a-\(number)",
+                branch: "feature/a-\(number)-\(name)", isPrimary: true)]
+        }
+        let tracker = IssueTracker(
+            appState: state, providerManager: ProviderManager(shellRunner: asked), store: JSONStore(directory: URL(
+                fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("crow-cascade-store-\(UUID().uuidString)")))
+        tracker.reconciler.originCache = Self.cache(FakeGit())
+        await tracker.reconciler.reconcileMissingPRLinks()
+        #expect(asked.all.contains("feature/a-901-work"))
+        #expect(asked.all.contains("#901"))
+        #expect(!asked.all.contains("902"))
+
+        // Nor is one on its own branch linked when the board's poll brings it.
+        await Self.poll(tracker, prs: [
+            Self.pr("acme/a", branch: "feature/a-901-work", number: 1), Self.pr("acme/a", branch: "feature/a-902-cascade", number: 2),
+        ])
+        #expect(state.sessions.map { state.links(for: $0.id).map(\.url) } == [["https://github.com/acme/a/pull/1"], []])
+    }
+
     @Test @MainActor func aHundredSessionsReadEachCloneOnceUntilItsOriginChanges() async throws {
         let dir = try Self.tempDir()
         let clones = [dir + "/a", dir + "/b"]

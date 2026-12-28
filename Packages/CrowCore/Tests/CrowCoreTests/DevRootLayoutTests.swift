@@ -12,6 +12,7 @@ import Testing
 
 @Test func reviewsDirNameIsReserved() {
     #expect(DevRootLayout.isReservedWorkspaceName(DevRootLayout.reviewsDirName))
+    #expect(DevRootLayout.isReservedWorkspaceName("Crow-Cascades"))
 }
 
 /// Case-insensitive, because APFS is: `Crow-Reviews` is the same directory.

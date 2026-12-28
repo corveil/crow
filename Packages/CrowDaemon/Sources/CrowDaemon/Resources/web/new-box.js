@@ -2,11 +2,12 @@
 // Crow web UI — what New's one box will do, and how the agent runs (crow#1988).
 //
 // quick-spawn.js draws the box and sends it. This file decides, from the text
-// and the pickers, which of five starts Start is:
+// and the pickers, which of six starts Start is:
 //
 //   task       plain text, with a repo        spawn-child
 //   manager    plain text, with no repo       create-manager
 //   issue      an issue link                  work-on-issue (wait)
+//   cascade    /crow-cascade-epic <link>      work-on-issue (wait, cascade)
 //   pr-review  a pull request link            start-review
 //   pr-work    a pull request link, yours     spawn-child (pr_url)
 //
@@ -26,11 +27,18 @@ const NEW_BOX_OPTIONS_KEY = 'crow.newBox.options';
 
 // The text as a link, or null when it is a request in words. Only a text that
 // is nothing but the link counts: "fix <link>" is a request that names one.
+// `/crow-cascade-epic <issue link> [flags]` is that epic's cascade: the link,
+// with `cascade` set and its `flags`.
 // Returns { url, kind: 'issue' | 'pr' | 'other' }, and for a pull request
 // `pull`, its own address: any of its tabs is the pull request. crowd's
 // MCPSpawnURL knows the same tabs.
 function newBoxLink(text) {
   const t = String(text || '').trim();
+  const cascade = /^\/crow-cascade-epic\s+(\S+)(?:\s+([\s\S]+))?$/.exec(t);
+  if (cascade) {
+    const epic = newBoxLink(cascade[1]);
+    return epic && epic.kind === 'issue' ? { url: epic.url, kind: 'issue', cascade: true, flags: cascade[2] || '' } : null;
+  }
   if (!t || /\s/.test(t) || t.length > 2048) return null;
   // A bare Jira key.
   if (/^[A-Z][A-Z0-9]{1,19}-[0-9]+$/.test(t)) return { url: t, kind: 'issue' };
@@ -61,6 +69,7 @@ function newBoxPreview(d) {
 function newBoxMode(d) {
   const link = newBoxLink(d.text);
   if (!link) return d.manager ? 'manager' : 'task';
+  if (link.cascade) return 'cascade';
   if (link.kind === 'issue') return 'issue';
   if (link.kind !== 'pr') return null;
   const answer = (newBoxPreview(d) || {}).answer || {};
@@ -96,11 +105,28 @@ function newBoxPRActions(d) {
   return p && p.state !== 'loading' ? ['review', 'work'] : [];
 }
 
+// A ticket link as it is compared: case, a query, a fragment and a trailing
+// slash don't count.
+function newBoxTicketKey(url) {
+  return String(url || '').toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
+}
+
+// The session that runs this epic's cascade, or null. A finished one counts
+// too, when no open one does: its worktree is still there, so crowd would
+// refuse a second.
+function newBoxCascadeSession(url) {
+  const key = newBoxTicketKey(url);
+  const all = (typeof sessions !== 'undefined' ? sessions : [])
+    .filter((s) => s.is_cascade && s.ticket_url && newBoxTicketKey(s.ticket_url) === key);
+  return all.find((s) => s.status !== 'completed' && s.status !== 'archived') || all[0] || null;
+}
+
 // The session that already has the link and that Start would only repeat: Start
 // opens it instead. A review of a pull request your own session holds is not a
 // repeat.
 function newBoxHolder(d) {
   const answer = (newBoxPreview(d) || {}).answer;
+  if (newBoxMode(d) === 'cascade') return newBoxCascadeSession((answer && answer.url) || newBoxLink(d.text).url);
   const s = answer && answer.session;
   if (!s || !s.id) return null;
   return newBoxMode(d) === 'pr-review' && s.kind !== 'review' ? null : s;
@@ -177,6 +203,15 @@ function newBoxPlan(d) {
       text: 'Starts a ' + agent + ' session on ' + newBoxLinkName(d) + where + '.'
         + (answer.clones_repo ? ' It clones ' + answer.repo + ' first.' : '')
         + (answer.state === 'closed' ? ' The issue is closed.' : '') + caveat,
+      problem: !!caveat,
+    };
+  }
+  if (mode === 'cascade') {
+    return {
+      text: 'Starts a ' + agent + ' session that cascades ' + newBoxLinkName(d) + where
+        + ': a child session per sub-ticket, and the next wave once this one’s pull requests merge.'
+        + (answer.clones_repo ? ' It clones ' + answer.repo + ' first.' : '')
+        + (answer.state === 'closed' ? ' The epic is closed.' : '') + caveat,
       problem: !!caveat,
     };
   }

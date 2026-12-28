@@ -154,6 +154,10 @@ public enum DispatchFallback {
         lines.append(json)
         lines.append(fence)
         lines.append("")
+        if let cascade = request.cascade {
+            lines.append(contentsOf: cascadeSteps(cascade, request: request, sessionID: sessionID))
+            return lines.joined(separator: "\n") + "\n"
+        }
         lines.append(
             "Finish the setup with the crow-workspace skill. `crow start-work` already failed for this URL, "
                 + "so skip the skill's start-work fast path and run its full flow. Run this skill command now, "
@@ -179,6 +183,32 @@ public enum DispatchFallback {
                 + "an unreachable tracker). If it can't be fixed from here, tell the operator what is needed and stop. "
                 + "Once the work session is running, report its name and stop: the ticket's work happens there, not in this Manager.")
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The rest of the brief when it was an epic's cascade session that
+    /// couldn't be set up. The cascade itself never runs in this Manager.
+    static func cascadeSteps(_ cascade: EpicCascade, request: DispatchRequest, sessionID: String?) -> [String] {
+        var command = ["crow", "start-work", "--cascade", "--url", request.url]
+        if !cascade.flags.isEmpty { command += ["--cascade-flags", cascade.flags.joined(separator: " ")] }
+        // `start-work` names the agent `--agent`; `setup.sh`, `--agent-kind`.
+        command += request.choice.setupArguments.map { $0 == "--agent-kind" ? "--agent" : $0 }
+        var lines = [
+            "It was starting the **cascade session** of this epic: the session that starts one child session per "
+                + "sub-ticket. Fix the cause when the message names it, then start it again:",
+            "",
+            "```bash",
+        ]
+        if let sessionID {
+            lines.append("crow delete-session --session \(sessionID)   # what the failed start left: no work is in it")
+        }
+        lines += [
+            command.map(ChildSpawnRunner.shellWord).joined(separator: " "),
+            "```",
+            "",
+            "Don't run the cascade, or start any sub-ticket, from this Manager. If the cause can't be fixed from here, "
+                + "tell the operator what is needed and stop. Once the cascade session is running, report its name and stop.",
+        ]
+        return lines
     }
 
     /// A fence longer than any run of backticks in `text`, so a message that

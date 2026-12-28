@@ -2895,7 +2895,7 @@ Reads crowd's last pass (every minute). state is queued, ready, updating, testin
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <ship|ask|hold>] [--request-key <uuid>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--cascade] [--runtime <terminal|sdk>] [--autonomy <ship|ask|hold>] [--request-key <uuid>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
 Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
@@ -2910,6 +2910,7 @@ Exits 75 when crowd didn't answer (no connection, a timeout, or a connection clo
 | `--kind` | `<kind>` | no | Session kind: work (default) or manager |
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code). Defaults to the configured default agent. |
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
+| `--cascade` | — | no | Mark this as the session that runs an epic's cascade (crow start-work --cascade) |
 | `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
 | `--autonomy` | `<ship\|ask\|hold>` | no | The session's merge setting: ship, ask (Ask me) or hold. |
 | `--request-key` | `<uuid>` | no | A UUID you generate for this session, so the command can be repeated safely. |
@@ -4440,10 +4441,10 @@ Refuses a pull request the gh account wrote unless a workspace lists its repo as
 Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace).
 
 ```
-crow start-work --url <url> [--explore] [--unattended] [--runtime <runtime>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
+crow start-work --url <url> [--explore] [--cascade] [--cascade-flags <flags>] [--unattended] [--runtime <runtime>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
-Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. A GitHub repo with no clone here is cloned into the one workspace that claims it, unless a clone's origin has the repo's old name: then that clone is used. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way, and cloned_path, the clone it made, if any. Exits 1 on status error.
+Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. A GitHub repo with no clone here is cloned into the one workspace that claims it, unless a clone's origin has the repo's old name: then that clone is used. --cascade starts an epic's cascade session: it orders the epic's sub-tickets into waves, starts one child session per sub-ticket and opens no PR of its own. --cascade-flags is what /crow-cascade-epic takes after the URL. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way, and cloned_path, the clone it made, if any. Exits 1 on status error.
 
 --agent, --model, --effort and --permission-mode pick how the session's agent runs; `crow start-options` lists what each agent takes. A model, an effort or a mode needs the SDK runtime: a session that would run in a terminal refuses them, and nothing is created.
 
@@ -4451,6 +4452,8 @@ Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fet
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Ticket / issue URL (GitHub, GitLab or Jira) |
 | `--explore` | — | no | Start an exploration session (maps the ticket, no edits) |
+| `--cascade` | — | no | Start the epic's cascade session, which starts a child session per sub-ticket |
+| `--cascade-flags` | `<flags>` | no | What /crow-cascade-epic takes after the URL, as one argument, e.g. "--gate auto --wave 2" |
 | `--unattended` | — | no | Embed only trusted comments, as a label-started session does |
 | `--runtime` | `<runtime>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime. |
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code, codex); the configured one when omitted |
@@ -5221,10 +5224,12 @@ crow web-password status
 Start a session on a ticket.
 
 ```
-crow work-on-issue --url <url> [--wait] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
+crow work-on-issue --url <url> [--wait] [--cascade] [--cascade-flags <flags>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
 crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answers once the start is under way: "route":"start-work" and a status of dispatched or already_dispatching. What came of it goes to the dispatch log (`crow dispatch-log`). A setup that fails opens a Manager to finish it.
+
+--cascade starts an epic's cascade session, as the board's Cascade does (crow start-work --cascade).
 
 --wait answers when the setup has finished: status ok with session_id and session_name, or status error with step, message and the fallback_manager finishing it (exit 1). When the ticket is already being set up there is nothing to wait for: status already_dispatching, and exit 1 too.
 
@@ -5234,6 +5239,8 @@ crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answe
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Ticket / issue URL |
 | `--wait` | — | no | Wait for the setup to finish and print what it did |
+| `--cascade` | — | no | Start the epic's cascade session, which starts a child session per sub-ticket |
+| `--cascade-flags` | `<flags>` | no | What /crow-cascade-epic takes after the URL, as one argument, e.g. "--gate auto --wave 2" |
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code, codex); the configured one when omitted |
 | `--model` | `<model>` | no | The SDK session's model |
 | `--effort` | `<effort>` | no | The SDK session's effort level |

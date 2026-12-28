@@ -369,11 +369,9 @@ window.removeEventListener('click', opener);
   T.rpc = async (method, params) => {
     calls.push([method, params]);
     switch (method) {
-      case 'list-agents': return { agents: [{ kind: 'claude', name: 'Claude Code', default: true }] };
       case 'workspace-list': return { workspaces: [{ id: 'w1', name: 'Corveil' }] };
-      case 'agents-get': return { agents: { effective: { manager: 'claude' } } };
       case 'defaults-get': return { defaults: { manager_workspace: 'Corveil' } };
-      case 'create-manager': return { session_id: 'new-1', name: params.name, seeded: true };
+      case 'work-on-issue': return { route: 'start-work', status: 'ok', session_id: 'new-1', session_name: 'crow-1600-cascade-x' };
       default: return {};
     }
   };
@@ -382,29 +380,40 @@ window.removeEventListener('click', opener);
   await flush(); await flush();
   const box = doc.querySelector('#board .quick-spawn');
   check('Cascade opens New', !!box);
-  check('for a Manager, with what will run as its text', box && box.querySelector('.qs-repo').value === '/manager'
-    && box.querySelector('.qs-prompt').value === '/crow-cascade-epic ' + EPIC_URL);
-  check('and a note naming the epic', box && /1600/.test(box.querySelector('.qs-note').textContent));
-  const ok = box && box.querySelector('.qs-send');
-  check('nothing created before confirming', !calls.some(([m]) => m === 'create-manager'));
-  ok.click();
+  check('with the cascade as its text', box && box.querySelector('.qs-prompt').value === '/crow-cascade-epic ' + EPIC_URL);
+  check('which names the epic, and no Manager', box && /session that cascades corveil\/crow#1600/.test(box.querySelector('.nb-plan').textContent)
+    && !/Manager/.test(box.querySelector('.nb-plan').textContent));
+  check('nothing created before confirming', !calls.some(([m]) => m === 'work-on-issue'));
+  box.querySelector('.qs-send').click();
   await flush(); await flush();
-  const create = calls.find(([m]) => m === 'create-manager');
-  check('confirming calls create-manager', !!create);
-  check('seeded with /crow-cascade-epic <url>', create && create[1].prompt === '/crow-cascade-epic ' + EPIC_URL);
-  check('named for the epic', create && create[1].name === 'cascade corveil/crow#1600');
-  check('in the chosen workspace', create && create[1].workspace === 'Corveil');
+  const start = calls.find(([m]) => m === 'work-on-issue');
+  check('Start makes a cascade session on the epic', !!start && start[1].url === EPIC_URL && start[1].cascade === true
+    && !('cascade_flags' in start[1]));
+  check('and no Manager', !calls.some(([m]) => m === 'create-manager'));
   check('no error shown', !calls.some(([m]) => m === 'alert'));
 
-  // Once that Manager exists, the card goes to it instead of starting another.
+  // Once the epic has a cascade session, the card goes to it instead of
+  // starting another.
   let selected = null;
   T.selectSession = (id) => { selected = id; };
+  const cascadeText = () => q('.epic-cascade-btn')[0].textContent;
+  const onEpic = (over) => Object.assign({ id: 's-9', kind: 'work', name: 'renamed', status: 'active', ticket_url: EPIC_URL }, over);
+  T.sessions = [onEpic({ is_cascade: false })];
+  render(withEpic);
+  check('a plain session on the epic isn\'t its cascade', cascadeText() === 'Cascade');
+  T.sessions = [onEpic({ id: 's-8', status: 'completed', is_cascade: true }), onEpic({ is_cascade: true })];
+  render(withEpic);
+  check('a cascade session shows Go to Cascade, whatever its name', cascadeText() === 'Go to Cascade');
+  q('.epic-cascade-btn')[0].onclick();
+  check('and goes to the open one', selected === 's-9');
+  T.sessions = [onEpic({ id: 's-8', status: 'completed', is_cascade: true })];
+  render(withEpic);
+  q('.epic-cascade-btn')[0].onclick();
+  check('or to a finished one, when that is all there is', selected === 's-8');
   T.sessions = [{ id: 'mgr-9', kind: 'manager', name: 'cascade corveil/crow#1600' }];
   render(withEpic);
-  const go = q('.epic-cascade-btn')[0];
-  check('a running cascade shows Go to Cascade', go.textContent === 'Go to Cascade');
-  go.onclick();
-  check('Go to Cascade selects that Manager', selected === 'mgr-9');
+  q('.epic-cascade-btn')[0].onclick();
+  check('a cascade an older Crow started in a Manager is still reached', selected === 'mgr-9');
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
