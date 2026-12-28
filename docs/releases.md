@@ -119,7 +119,7 @@ crow release note --release acme/api@v0.6.0 --kind baseline --name "Error rate" 
 crow release note --release acme/api@v0.6.0 --kind test --name "The sign-in page loads" --result open
 ```
 
-The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, every check noted at another commit has been noted again (or taken off with `--remove`), no baseline is missing, and nothing blocks it. With nothing noted, the card says *no checks yet*. The release skills note these while approvals are on. With the trial off they work as before, and note nothing.
+The same kind and name again replaces the note. A check counts only for the commit that was pinned when it was noted. A plan is **ready to tag** once it has a check that passed for its commit and none that failed, every check noted at another commit has been noted again (or taken off with `--remove`), no baseline is missing, and nothing blocks it. With nothing noted, the card says *no checks yet*. The [release skill](#the-release-skill) notes these.
 
 What the tests turned up is noted with `--kind finding`, `open` until it is `filed`. Something a test made in production is noted with `--kind object`:
 
@@ -192,7 +192,7 @@ A hold, a question, a failed check or a new plan ends the approval at once, also
 
 ### The session waits for the card
 
-Crow tells the release's session what you approved, held or stopped and how the tag ended, one message each, once it isn't busy. With the trial on, `crow-release-review` plans the release, notes what it found and waits for that message. It never pushes a tag. `crow-release-test` runs only the checks and tests that an approval names, and files only the findings that one names. `crow release show` has the approval beside each check, test and finding, or `null`. A test that ran without one says *Ran without your approval* on the card.
+Crow tells the release's session what you approved, held or stopped and how the tag ended, one message each, once it isn't busy. The [release skill](#the-release-skill) waits for that message. It runs only the checks and tests that an approval names, and files only the findings that one names. `crow release show` has the approval beside each check, test and finding, or `null`. A test that ran without one says *Ran without your approval* on the card.
 
 ### When a release fails
 
@@ -287,6 +287,25 @@ For a hard limit, use GitHub:
 - **required reviewers** on the deploy job's environment, so a person says yes on GitHub before the deploy runs.
 
 A signed-in phone can approve: whoever holds your unlocked phone, signed in to Crow, can too.
+
+## The release skill
+
+`/crow-release owner/name` in a Manager does the part of a release that takes judgment, in one session with one page. It replaced `crow-release-review` and `crow-release-test` ([#2020](https://github.com/corveil/crow/issues/2020)).
+
+1. It plans the release, or finds the plan, and reads what is in it from Crow's record.
+2. It studies each change: what people see before and after, what can go wrong. It drafts the recipe when the repo has none, and puts risks, blockers and questions on the record.
+3. It writes the tests, and lists them on the card with what each one changes.
+4. It publishes one private page with all of that. You can say **OK to ship**, **Question** or **Hold** on a change there. A hold or a question reaches the record when the skill next reads the page. One that moved here from a stopped release ends only with an **OK to ship** you set after it moved, or on the card. The page approves nothing.
+5. It says what waits on the card, and ends its turn. **It asks for no approval in chat, and never pushes a tag.**
+6. When Crow says what you approved, it takes the baselines, makes the checks, follows the deploy, runs the approved tests, cleans up, and shows you the findings before it files any. When something fails, it says what production serves now, why it failed, and which of [the card's ways on](#when-a-release-fails) it recommends. It starts none of them. For a roll-back it writes the commands, and runs them once you approve them.
+
+`/crow-release owner/name check` is the daily check: it adds what merged since the last look to the same page, and studies only that. It can run [on a schedule](cli-reference.md#job-commands).
+
+**With the trial off**, the skill says so once. It still plans, studies, publishes and does the daily check, and it runs nothing against production. You tag by hand, and Crow follows the tag.
+
+**A release Crow has no record of**, because it was tagged before anyone planned it, has no card. That is the only case where the skill asks for approvals in chat, once and as one list.
+
+**A release the old skills started** can be taken over, or finished where it is. `/crow-release` with the folder's name does it. The old folders and pages are never deleted.
 
 ## The recipe
 

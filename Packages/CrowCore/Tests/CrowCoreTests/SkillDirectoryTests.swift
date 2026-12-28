@@ -62,7 +62,7 @@ struct SkillDirectoryTests {
     /// plugin install has no `.claude/skills/` to find them in.
     @Test func noSkillHardCodesAScaffoldedSkillPath() throws {
         let skills = try bundledSkills()
-        #expect(skills.count >= 12)
+        #expect(skills.count >= 11)
         let names = skills.map(\.name) + ["crow-attribution", "crow-decision-pages"]
         for skill in skills {
             for name in names {
@@ -103,7 +103,7 @@ struct SkillDirectoryTests {
                         "\(skill.name): `\(script)` is not pre-approved in settings.json")
             }
         }
-        #expect(checked > 20)
+        #expect(checked > 15)
     }
 }
 

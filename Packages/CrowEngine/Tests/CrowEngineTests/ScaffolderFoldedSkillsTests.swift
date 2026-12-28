@@ -117,6 +117,27 @@ struct ScaffolderFoldedSkillsTests {
         }
     }
 
+    /// crow#2020: `crow-release-test` had subfolders. An empty one goes, and one
+    /// that still holds the operator's file stays, with that file.
+    @Test func keepsTheOperatorsFilesInASubfolder() throws {
+        try withDevRoot { devRoot in
+            let dir = "\(devRoot)/.claude/skills/crow-release-test"
+            let retired = try #require(Scaffolder.retiredSkills.first { $0.name == "crow-release-test" })
+            for file in retired.files { try write("old", to: "\(dir)/\(file)") }
+            try write("mine", to: "\(dir)/profiles/acme-api.md")
+            try scaffold(devRoot)
+            #expect(try String(contentsOfFile: "\(dir)/profiles/acme-api.md", encoding: .utf8) == "mine")
+            #expect(try fm.contentsOfDirectory(atPath: dir) == ["profiles"])
+            #expect(try fm.contentsOfDirectory(atPath: "\(dir)/profiles") == ["acme-api.md"])
+        }
+    }
+
+    /// A folder is empty only once the ones inside it are gone.
+    @Test func retiredFoldersAreDeepestFirst() throws {
+        let retired = try #require(Scaffolder.retiredSkills.first { $0.name == "crow-release-test" })
+        #expect(retired.folders == ["scripts/bin", "profiles/corveil-corveil", "scripts", "references", "profiles"])
+    }
+
     /// A symlink is the operator's own copy: neither it nor its target changes.
     @Test func leavesASymlinkedSkillAlone() throws {
         try withDevRoot { devRoot in
@@ -128,6 +149,31 @@ struct ScaffolderFoldedSkillsTests {
             try scaffold(devRoot)
             #expect(try fm.destinationOfSymbolicLink(atPath: link) == own)
             #expect(try String(contentsOfFile: "\(own)/SKILL.md", encoding: .utf8) == "mine")
+        }
+    }
+
+    /// The same for a folder in it, however deep: Crow's file names behind the
+    /// link are the operator's files.
+    @Test(arguments: ["profiles", "profiles/corveil-corveil"])
+    func leavesASymlinkedSubfolderAlone(_ folder: String) throws {
+        try withDevRoot { devRoot in
+            let dir = "\(devRoot)/.claude/skills/crow-release-test", own = "\(devRoot)/mine"
+            let retired = try #require(Scaffolder.retiredSkills.first { $0.name == "crow-release-test" })
+            let behind = retired.files.filter { $0.hasPrefix(folder + "/") }
+            #expect(!behind.isEmpty)
+            for file in retired.files where !behind.contains(file) { try write("old", to: "\(dir)/\(file)") }
+            for file in behind { try write("mine", to: "\(own)/\(file.dropFirst(folder.count + 1))") }
+            let link = "\(dir)/\(folder)"
+            try? fm.removeItem(atPath: link)
+            try fm.createDirectory(
+                atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: link, withDestinationPath: own)
+            try scaffold(devRoot)
+            #expect(try fm.destinationOfSymbolicLink(atPath: link) == own)
+            for file in behind {
+                #expect(try String(contentsOfFile: "\(own)/\(file.dropFirst(folder.count + 1))", encoding: .utf8) == "mine")
+            }
+            #expect(try fm.contentsOfDirectory(atPath: dir) == ["profiles"])
         }
     }
 
@@ -144,7 +190,8 @@ struct ScaffolderFoldedSkillsTests {
             }
         }
         #expect(Scaffolder.retiredSkills.map(\.name)
-            == ["crow-batch-workspace", "crow-create-ticket", "crow-modernize", "crow-record-decisions", "crow-ci-queue"])
+            == ["crow-batch-workspace", "crow-create-ticket", "crow-modernize", "crow-record-decisions",
+                "crow-ci-queue", "crow-release-review", "crow-release-test"])
     }
 
     /// A second launch, with nothing left to remove, changes nothing.

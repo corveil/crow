@@ -797,7 +797,7 @@ import Testing
             item("prompt:context", .userMessage, "Workspace context"),
             AgentRuntimeEvent(sessionID: session, at: at, body: .turnStarted(
                 AgentRuntimeTurnStarted(turnID: turn, status: .running, userItemID: "prompt:context"))),
-            item("prompt:release", .userMessage, "/crow-release-review corveil"),
+            item("prompt:release", .userMessage, "/crow-release corveil"),
             item("reply:first", .assistantMessage, "Starting the review."),
             item("task", .toolCall),
         ]

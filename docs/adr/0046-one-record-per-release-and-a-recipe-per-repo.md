@@ -1,6 +1,6 @@
 # 0046 — One record per release, and a recipe for how each repo releases
 
-- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag; crow#2019, going on after a failure, and one release at a time)
+- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag; crow#2019, going on after a failure, and one release at a time; crow#2020, the skill)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -89,13 +89,21 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - **What a release leaves open moves by itself**, in the transaction of what caused it, and each side keeps where it went or came from. Doing it again moves nothing twice.
 - A record that uses any of this is `schema` 3.
 
+**The skill (amended 2026-12-27, [#2020](https://github.com/corveil/crow/issues/2020)).** One skill, `crow-release`, does the judging, with one page per record.
+
+- It works out nothing Crow already knows. Its helper saves `crow release show` and hands on the short form.
+- The page is for reading, and for a word on one change. It approves nothing. A hold or a question set there is on the record once the skill reads the page back: until then Crow doesn't know, so the skill reads it back first, each time it wakes.
+- It asks nothing in chat that the card asks. A release that was tagged with no plan has no card, and is the one exception.
+- With the trial off it prepares a release and stops before anything that touches production. It doesn't fall back to approvals in chat.
+- After a failure it says what production serves, why it failed and which of the card's ways on it recommends. It starts none of them. For a roll-back it writes the commands, and runs them once they are approved.
+
 **No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. The approvals' RPCs are taken from the web UI only, and have a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)). There is no MCP tool either.
 
 ## Consequences
 
 **Easier.** Watching (#2016), the card (#2017), the approvals (#2018) and the lanes (#2019) read and write one place, and survive a restart. What a repo's red job means is written down once.
 
-**Harder.** Someone has to write each repo's recipe, and approve it again when it changes. Until the skill drafts it (#2020), that is an agent or a person with a JSON file. A repo whose live version only an AWS command can tell has an empty `live`, and Crow says so.
+**Harder.** Someone has to write each repo's recipe, and approve it again when it changes. The skill drafts it (#2020), and the operator approves it on the card. A repo whose live version only an AWS command can tell has an empty `live`, and Crow says so.
 
 **Live with.**
 
@@ -126,4 +134,5 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Issue: https://github.com/corveil/crow/issues/2015
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
 - Guide: [`docs/releases.md`](../releases.md)
+- Skill: `skills/crow-release/`
 - Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `ReleaseApprovals.swift`, `ReleaseRPCApprovals.swift`, `ReleaseTagger.swift`, `ReleaseRecovery.swift`, `ReleaseRecoveryOffers.swift`, `ReleaseRPCRecovery.swift`, `ReleaseRunner.swift`, `ReleaseLane.swift`, `ReleaseHandOn.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `ReleaseMessenger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`, `release-approve.js`

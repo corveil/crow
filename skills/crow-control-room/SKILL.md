@@ -61,7 +61,7 @@ One record per page, keyed by URL. The skills that publish a decision page regis
 |---|---|
 | `/crow-triage` | `--surface crow-triage`, its `published/items.json`, and `raw/decisions` |
 | `/crow-backlog-brief` | `--surface crow-backlog-brief`, its `published/items.json`, and the current round's `raw/decisions` |
-| `/crow-release-review` | `--surface crow-release-review`, its dossier's `published/items.json`, and `raw/decisions` |
+| `/crow-release` | `--surface crow-release`, its run folder's `published/items.json`, and `dbdump/decisions` |
 
 A page published some other way can be registered by hand:
 

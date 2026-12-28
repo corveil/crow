@@ -721,7 +721,7 @@ Each snooze, wake and unsnooze is one `[Snooze]` line in crowd's log. A wake lin
 
 ## AWS sign-ins
 
-A session that needs AWS can wait for you to sign in without asking you to type that you did (crow#2014). `crow-release-review` and `crow-release-test` do this. Any session can, with [`crow aws wait`](cli-reference.md#aws-sign-ins-crow-aws).
+A session that needs AWS can wait for you to sign in without asking you to type that you did (crow#2014). The `crow-release` skill does this. Any session can, with [`crow aws wait`](cli-reference.md#aws-sign-ins-crow-aws).
 
 - **Add each profile once.** Settings → Integrations → AWS takes a profile name from your AWS config and the 12-digit account it should reach. Until you add one, Crow runs no AWS command for it; a session can still wait on it, and the Inbox says what is missing. Profiles are added and removed only in the web UI, in a browser on the machine that runs `crowd`. The `crow` CLI can't do it, so an agent can't by mistake. An agent that runs as you and sets out to imitate the web UI still could.
 - **The Inbox card** names the sessions that wait and their steps. **Sign in on this Mac** shows only in a local browser and lets the AWS CLI open the browser window. **Sign in from my phone** shows a link and a code that work on any device. Both run `aws sso login`, for up to 10 minutes; the link and code show only on the page that started the sign-in. Signing in from your own terminal works just as well. A session that works on a release has the same buttons on its [release card](releases.md#the-release-card).

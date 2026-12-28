@@ -139,7 +139,7 @@ struct MCPDecisionPagesTests {
         let table = PageInvoke(["page-list": [
             "pages": .array([
                 Self.pageRow(),
-                Self.pageRow(url: Self.releaseURL, surface: "crow-release-review", title: "Release v1.4",
+                Self.pageRow(url: Self.releaseURL, surface: "crow-release", title: "Release v1.4",
                              itemCount: .null, waitingIDs: []),
             ]),
             "registry": .string("/Users/example/dev/.claude/pages.json"),
@@ -366,7 +366,7 @@ struct MCPDecisionPagesTests {
     @Test("A page with no local items.json has null items and says so")
     func getPageWithNoLocalItems() async throws {
         let bare = PageInvoke(["page-get": [
-            "page": Self.pageRow(url: Self.releaseURL, surface: "crow-release-review", title: "Release v1.4",
+            "page": Self.pageRow(url: Self.releaseURL, surface: "crow-release", title: "Release v1.4",
                                  itemCount: .null, waitingIDs: []),
             "items": .null,
         ]])

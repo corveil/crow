@@ -31,32 +31,34 @@ struct LaunchScaffoldTests {
         "skills/crow-backlog-brief/SKILL.md",
         "skills/crow-backlog-brief/page.html",
         "skills/crow-backlog-brief/brief.sh",
-        "skills/crow-release-review/SKILL.md",
-        "skills/crow-release-review/page.html",
-        "skills/crow-release-review/release.sh",
         "skills/crow-control-room/SKILL.md",
         "skills/crow-control-room/page.html",
         "skills/crow-control-room/control-room.sh",
         "skills/crow-diagnose/SKILL.md",
         "skills/crow-diagnose/diagnose.sh",
-        "skills/crow-release-test/SKILL.md",
-        "skills/crow-release-test/release-test.sh",
-        "skills/crow-release-test/page.html",
-        "skills/crow-release-test/case-brief.md",
-        "skills/crow-release-test/chrome-brief.md",
-        "skills/crow-release-test/ticket-brief.md",
-        "skills/crow-release-test/release.example.json",
-        "skills/crow-release-test/references/gotchas.md",
-        "skills/crow-release-test/scripts/public_checks.py",
-        "skills/crow-release-test/scripts/pw_harness.cjs",
-        "skills/crow-release-test/scripts/bin/mktemp",
-        "skills/crow-release-test/profiles/corveil-corveil.md",
-        "skills/crow-release-test/profiles/corveil-corveil/api.py",
-        "skills/crow-release-test/profiles/corveil-corveil/testobjs.py",
-        "skills/crow-release-test/profiles/corveil-corveil/mcp_client.py",
-        "skills/crow-release-test/profiles/corveil-corveil/workers.py",
-        "skills/crow-release-test/profiles/corveil-corveil/local_stack.sh",
-        "skills/crow-release-test/profiles/corveil-corveil/logs_insights.sh",
+        "skills/crow-release/SKILL.md",
+        "skills/crow-release/release.sh",
+        "skills/crow-release/tests.sh",
+        "skills/crow-release/page.html",
+        "skills/crow-release/case-brief.md",
+        "skills/crow-release/chrome-brief.md",
+        "skills/crow-release/ticket-brief.md",
+        "skills/crow-release/release.example.json",
+        "skills/crow-release/references/study.md",
+        "skills/crow-release/references/testing.md",
+        "skills/crow-release/references/daily.md",
+        "skills/crow-release/references/takeover.md",
+        "skills/crow-release/references/gotchas.md",
+        "skills/crow-release/scripts/public_checks.py",
+        "skills/crow-release/scripts/pw_harness.cjs",
+        "skills/crow-release/scripts/bin/mktemp",
+        "skills/crow-release/profiles/corveil-corveil.md",
+        "skills/crow-release/profiles/corveil-corveil/api.py",
+        "skills/crow-release/profiles/corveil-corveil/testobjs.py",
+        "skills/crow-release/profiles/corveil-corveil/mcp_client.py",
+        "skills/crow-release/profiles/corveil-corveil/workers.py",
+        "skills/crow-release/profiles/corveil-corveil/local_stack.sh",
+        "skills/crow-release/profiles/corveil-corveil/logs_insights.sh",
         "skills/crow-decision-pages/REFERENCE.md",
         "skills/crow-decision-pages/record.sh",
         "skills/my-follow-ups/SKILL.md",
@@ -162,11 +164,10 @@ struct LaunchScaffoldTests {
     /// (`settings.json` pre-approves both forms), so each lands executable —
     /// including `cascade.sh`, the `/crow-cascade-epic` helper (CROW-1312),
     /// `triage.sh`, the `/crow-triage` helper (CROW-1325), `brief.sh`, the
-    /// `/crow-backlog-brief` helper (CROW-1367), `release.sh`, the
-    /// `/crow-release-review` helper (CROW-1371), `control-room.sh`, the
+    /// `/crow-backlog-brief` helper (CROW-1367), `control-room.sh`, the
     /// `/crow-control-room` helper (CROW-1712), `diagnose.sh`, the
-    /// `/crow-diagnose` helper (CROW-1415), `release-test.sh` plus its
-    /// `mktemp` shim, the `/crow-release-test` helpers (CROW-1724), and
+    /// `/crow-diagnose` helper (CROW-1415), `release.sh` and `tests.sh` plus
+    /// their `mktemp` shim, the `/crow-release` helpers (crow#2020), and
     /// `intake.sh`, the `/my-follow-ups` page helper (#1711).
     @Test func skillScriptsAreExecutable() throws {
         let devRoot = try Self.makeTempDevRoot()
@@ -180,13 +181,13 @@ struct LaunchScaffoldTests {
             "skills/crow-cascade-epic/cascade.sh",
             "skills/crow-triage/triage.sh",
             "skills/crow-backlog-brief/brief.sh",
-            "skills/crow-release-review/release.sh",
+            "skills/crow-release/release.sh",
             "skills/crow-control-room/control-room.sh",
             "skills/crow-diagnose/diagnose.sh",
-            "skills/crow-release-test/release-test.sh",
-            "skills/crow-release-test/scripts/bin/mktemp",
-            "skills/crow-release-test/profiles/corveil-corveil/local_stack.sh",
-            "skills/crow-release-test/profiles/corveil-corveil/logs_insights.sh",
+            "skills/crow-release/tests.sh",
+            "skills/crow-release/scripts/bin/mktemp",
+            "skills/crow-release/profiles/corveil-corveil/local_stack.sh",
+            "skills/crow-release/profiles/corveil-corveil/logs_insights.sh",
             "skills/my-follow-ups/intake.sh",
         ] {
             let path = (claudeDir as NSString).appendingPathComponent(relative)

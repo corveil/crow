@@ -42,8 +42,8 @@ MAX_AGE_DAYS=7
 gates() {
   if [[ -n "${PARITY_GATES_FILE:-}" ]]; then cat "$PARITY_GATES_FILE"; return; fi # parity_test.sh
   cat <<'GATES'
-crow-release-test scope / check-cases / build / tally (CROW-1724)|skills/crow-release-test|bash skills/crow-release-test/release_test_test.sh
-crow-release-review scope / ids / build / readback / extract (CROW-1371)|skills/crow-release-review|bash skills/crow-release-review/release_test.sh
+crow-release cases / card / merge / tally / ops checks (crow#2020)|skills/crow-release|bash skills/crow-release/tests_test.sh
+crow-release facts / write-ups / build / read-back / adopt / state (crow#2020)|skills/crow-release|bash skills/crow-release/release_test.sh
 crow-backlog-brief scope / compose / card format / publish guards (CROW-1367)|skills/crow-backlog-brief|bash skills/crow-backlog-brief/brief_test.sh
 crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)|skills/crow-diagnose docs/ticket-standard.md|bash skills/crow-diagnose/diagnose_test.sh
 decision-page record plan: what reaches Corveil, idempotency, skips (#1713)|skills/crow-decision-pages|bash skills/crow-decision-pages/record_test.sh

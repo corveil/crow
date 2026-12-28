@@ -34,10 +34,11 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-backlog-brief/page.html`               | Page template that `brief.sh build` fills from `brief.json`   |
 | `{devRoot}/.claude/skills/crow-backlog-brief/brief.sh`                | Scope, compose, card check, publish guards, readback          |
 | `{devRoot}/.claude/backlog-brief/`                                    | Per-brief config, URL, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), and each round's files |
-| `{devRoot}/.claude/skills/crow-release-review/SKILL.md`               | Release review skill invoked via `/crow-release-review`       |
-| `{devRoot}/.claude/skills/crow-release-review/page.html`              | Page template that `release.sh build` fills from `items.json` |
-| `{devRoot}/.claude/skills/crow-release-review/release.sh`             | Scope, ids, item check, build, readback, Markdown report, the daily check's `compare` / `advance` / `retire`, and shared-job `state` |
-| `{devRoot}/.claude/release-review/`                                   | One dossier folder per slug: scope, study, items, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), URL, read-back |
+| `{devRoot}/.claude/skills/crow-release/SKILL.md`                      | Release skill invoked via `/crow-release`, from the plan to the last test ([docs](releases.md#the-release-skill)) |
+| `{devRoot}/.claude/skills/crow-release/page.html`                     | The release page's template, which `release.sh build` fills |
+| `{devRoot}/.claude/skills/crow-release/release.sh`                    | Crow's record as facts, what is new, write-up check, page build, read-back onto the record, report, `adopt` for the older skills' folders, shared-job `state` |
+| `{devRoot}/.claude/release/`                                          | One folder per release, `{name}-{version}`: Crow's record as last read, write-ups, cases, results, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), URL, page db dump, findings |
+| `{devRoot}/.claude/release-review/`, `release-test/`                  | Folders the skills `/crow-release` replaced left behind. Crow never deletes them; `/crow-release` can take one over |
 | `{devRoot}/.claude/pages.json`                                        | Decision-page registry: every page this machine published, written by `crow page register` ([docs](decision-pages.md#the-page-registry)) |
 | `{devRoot}/.claude/machine-picks.jsonl`                               | One line per machine pick while `machines.picker` is on: the machine chosen and every candidate's score or skip reason; kept to its newest 2,000 lines past 4 MB ([docs](dispatch.md#picking-the-machine)) |
 | `{devRoot}/.claude/skills/crow-control-room/SKILL.md`                 | Control room skill invoked via `/crow-control-room`           |
@@ -47,12 +48,10 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-diagnose/SKILL.md`                     | Diagnose skill invoked via `/crow-diagnose`                   |
 | `{devRoot}/.claude/skills/crow-diagnose/diagnose.sh`                  | Source, repos, scratch clones, duplicates, standard check, file |
 | `{devRoot}/.claude/diagnose/`                                         | Per-observation source, plan, bodies, and `filed.json`        |
-| `{devRoot}/.claude/skills/crow-release-test/SKILL.md`                 | Release test pass skill invoked via `/crow-release-test`      |
-| `{devRoot}/.claude/skills/crow-release-test/release-test.sh`          | Scope, case check, page build, results tally, carry-over (`gaps`) |
-| `{devRoot}/.claude/skills/crow-release-test/page.html`                | Page template that `release-test.sh build` fills from the cases |
-| `{devRoot}/.claude/skills/crow-release-test/*-brief.md`               | Briefs for the case writers, the Chrome Manager and the ticket drafters |
-| `{devRoot}/.claude/skills/crow-release-test/profiles/`                | Bundled product profiles (`corveil-corveil.md` and its scripts, including `local_stack.sh`, a local build of the tag for test-org cases) |
-| `{devRoot}/.claude/release-test/`                                     | Per-release run folder: scope, PRs, cases, page, db dumps, test-object state, findings |
+| `{devRoot}/.claude/skills/crow-release/tests.sh`                      | A release's tests: sources, case check, the card's lines and what may run, results merge and tally, carry-over (`gaps`), ops checks, sign-ins |
+| `{devRoot}/.claude/skills/crow-release/references/`                   | Read when their step comes: studying, testing, the daily check, taking over an old folder, gotchas |
+| `{devRoot}/.claude/skills/crow-release/*-brief.md`                    | Briefs for the case writers, the Chrome Manager and the ticket drafters |
+| `{devRoot}/.claude/skills/crow-release/profiles/`                     | Bundled product profiles (`corveil-corveil.md` and its scripts, including `local_stack.sh`, a local build of the tag for test-org cases) |
 | `{devRoot}/.claude/skills/crow-decision-pages/REFERENCE.md`           | Not a skill: the publish, hand-over, read-back, write-back and record-in-Corveil steps every decision-page skill follows ([decision-page contract](decision-pages.md)) |
 | `{devRoot}/.claude/skills/crow-decision-pages/record.sh`              | Plans each Corveil Decision, its links and the card's `corveil` write-back |
 | `{devRoot}/.claude/skills/crow-catch-up/SKILL.md`                     | Catch-up skill invoked via `/crow-catch-up`: is an idle session, or an old PR, still worth it? Auto-rebase hands it old PRs ([docs](automation.md#old-prs-go-to-crow-catch-up-crow1811)) |

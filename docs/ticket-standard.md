@@ -91,7 +91,7 @@ This section has two parts.
 
 **Done when:** a checklist of what must be true when the PR merges. Each item is checkable from the code, the tests or the running app.
 
-**Verify after release:** checks to run once the release is live. Each check uses the fields of a `/crow-release-review` test step, so the release review can reuse it unchanged:
+**Verify after release:** checks to run once the release is live. `/crow-release` reads them when it writes a release's tests. Each check has these fields:
 
 | Field | Required | What |
 |---|---|---|
@@ -219,6 +219,6 @@ Before you file, check that:
 - [ ] **Observation** quotes the source verbatim and links to it.
 - [ ] **Diagnosis** names the repos, cites `file:line`, states the cause or hypothesis, and gives a confidence level.
 - [ ] **Shape** says one ticket or an epic. An epic has a task list, and every sub-ticket has a `Part of` line and, if it has dependencies, a `Depends on` line. Neither the epic nor any sub-ticket in wave 2 or later carries `crow:auto`.
-- [ ] **Acceptance and verification** has **Done when** and **Verify after release**, with every check using the release-review fields and every agent check read-only against production.
+- [ ] **Acceptance and verification** has **Done when** and **Verify after release**, with every check using the fields above and every agent check read-only against production.
 - [ ] **Out of scope** draws the line with sibling tickets.
 - [ ] The **Provenance** footer is above the attribution line, and the source will link back to the ticket.
