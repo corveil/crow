@@ -27,15 +27,31 @@ extension MergeTrain {
         return CIQueuePlace(
             phase: phase, reasons: reasons(car, in: state),
             train: .init(place: car.place, of: state.cars.count, state: car.need.state, stop: car.need.stop,
-                         shadow: isShadow))
+                         shadow: !state.acts))
+    }
+
+    /// The operator's word for the car's place, and why it isn't merged yet:
+    /// what the rest of crowd says where it leaves a PR to the train.
+    func waitingFor(repo: String, number: Int) -> String {
+        guard let place = place(repo: repo, number: number), let train = place.train else {
+            if let error = repos[repo.lowercased()]?.unreadable[number] {
+                return "The merge train couldn't read it from GitHub, and tries again: \(error)"
+            }
+            return "The merge train has it"
+        }
+        let why = place.reasons.joined(separator: "; ")
+        return "Merge train, place \(train.place) of \(train.of)" + (why.isEmpty ? "" : ": \(why)")
     }
 
     /// `get-merge-train` / `crow merge-train status`.
     public func statusJSON(repo filter: String? = nil) -> JSONValue {
         let filter = filter?.lowercased()
+        let acting = actingRepos
         return .object([
-            "enabled": .bool(enabledProvider()),
-            "shadow": .bool(isShadow),
+            // It acts somewhere, or the trial has it plan.
+            "enabled": .bool(enabledProvider() || !acting.isEmpty),
+            "shadow": .bool(acting.isEmpty),
+            "acting_repos": .array(acting.map { .string($0) }),
             "repos": .array(repos.keys.sorted().filter { filter == nil || filter == $0 }.compactMap { name in
                 repos[name].map { json(name, $0) }
             }),
@@ -47,6 +63,7 @@ extension MergeTrain {
         let since = io.now().addingTimeInterval(-86_400)
         return .object([
             "repo": .string(name),
+            "acting": .bool(acts(in: name)),
             "checked_at": .string(CIQueueController.iso(repo.checkedAt)),
             "uses_ci_full": .bool(repo.gated),
             "turn": repo.cars.first(where: \.hasTurn).map { .int($0.pr.number) } ?? .null,
@@ -86,8 +103,9 @@ extension MergeTrain {
     public func comparisonJSON(repo: String?, days: Int) -> JSONValue {
         let since = io.now().addingTimeInterval(TimeInterval(-86_400 * days))
         return .object([
-            "enabled": .bool(enabledProvider()),
-            "shadow": .bool(isShadow),
+            "enabled": .bool(enabledProvider() || !actingRepos.isEmpty),
+            "shadow": .bool(actingRepos.isEmpty),
+            "acting_repos": .array(actingRepos.map { .string($0) }),
             "since": .string(CIQueueController.iso(since)),
             "repos": .array(MergeTrainComparison.all(log.rows, repo: repo?.lowercased(), since: since).map(\.json)),
         ])

@@ -1,11 +1,11 @@
 'use strict';
-// Crow web UI — the Merge train page (crow#1978, ADR 0047), #/merge-train.
+// Crow web UI — the Merge train page (crow#1978, crow#1983, ADR 0047), #/merge-train.
 //
 // Per repo: every Ship PR in the order the train takes them, with its state
 // and why it waits, from `get-merge-train`; and the train's plan beside what
-// happened, from `get-merge-train-comparison`. The train is a trial that only plans,
-// so the page has no buttons for it. While the CI queue controller is on, its
-// queues and their buttons are here too (ci-queue-view.js).
+// happened, from `get-merge-train-comparison`. Each repo has one button, which has
+// the train act there or only plan (`merge-train-set`). While the CI queue
+// controller is on, its queues and their buttons are here too (ci-queue-view.js).
 
 const MERGE_TRAIN_FLAG_KEY = 'merge.trainShadow';
 const MERGE_TRAIN_ROUTE = '#/merge-train';
@@ -18,7 +18,7 @@ function mergeTrainOnFlags(flags) {
 
 // Whether the sidebar has its pill: something on the page to see.
 function mergeTrainOffered() {
-  return mergeTrainOn || uiConfig.ciQueueEnabled || selectedBoard === 'merge-train';
+  return mergeTrainOn || uiConfig.mergeTrainActs || uiConfig.ciQueueEnabled || selectedBoard === 'merge-train';
 }
 
 // state → [words, color].
@@ -89,9 +89,38 @@ function trainCarRow(car) {
   return row;
 }
 
+// Turn the train on for a repo, or back to only planning. It merges PRs, so it
+// asks first.
+async function setTrainActing(repo, acting) {
+  if (acting) {
+    const ok = await confirmModal('Crow then updates, labels (ci:full) and merges the Ship PRs of ' + repo
+      + ' as one train, one at a time where the base takes only up-to-date branches. The auto-merge watcher and the '
+      + 'CI queue leave this repo to it.', { title: 'Let the train act in ' + repo + '?', okLabel: 'Let it act' });
+    if (!ok) return;
+  }
+  try {
+    await rpc('merge-train-set', { repo, acting });
+    uiConfig.mergeTrainActs = uiConfig.mergeTrainActs || acting;
+  } catch (e) {
+    alertModal("The merge train wasn't changed: " + ((e && e.message) || e));
+  }
+  refreshBoard('merge-train');
+}
+
 function trainRepoCard(repo, compared) {
   const card = el('section', 'train-repo');
-  card.appendChild(el('h3', 'train-repo-name', repo.repo));
+  card.dataset.repo = repo.repo;
+  const head = el('div', 'train-repo-head');
+  head.appendChild(el('h3', 'train-repo-name', repo.repo));
+  const acting = repo.acting === true;
+  head.appendChild(el('span', 'train-mode', acting ? 'Acting' : 'Only planning'));
+  const set = el('button', 'action-btn', acting ? 'Only plan' : 'Let it act');
+  set.title = acting
+    ? 'Stop the train here. The auto-merge watcher and the CI queue take over again.'
+    : 'Have the train update, test and merge the Ship PRs of this repo.';
+  set.onclick = () => setTrainActing(repo.repo, !acting);
+  head.appendChild(set);
+  card.appendChild(head);
   const cars = repo.cars || [];
   if (cars.length) {
     const list = el('ol', 'train-cars');
@@ -188,14 +217,16 @@ function renderMergeTrainBoard(root) {
   const note = el('div', 'train-note');
   root.appendChild(note);
   if (!train.enabled) {
-    note.append('The merge train is off. On, it plans every branch update, ci:full and merge of your Ship PRs, '
-      + 'and changes nothing on GitHub. Turn it on in Settings → Experimental → Trials, or with ',
-      el('code', null, 'crow flag on ' + MERGE_TRAIN_FLAG_KEY), '.');
+    note.append('The merge train is off. To have it update, test and merge the Ship PRs of a repo, run ',
+      el('code', null, 'crow merge-train set --repo owner/name --acting true'),
+      '. To see first what it would do, turn on its trial in Settings → Experimental → Trials, or with ',
+      el('code', null, 'crow flag on ' + MERGE_TRAIN_FLAG_KEY), ': it then plans, and changes nothing on GitHub.');
     return;
   }
   const repos = train.repos || [];
   note.textContent = 'One train per repo takes its Ship PRs, approved ones first. '
-    + (train.shadow ? 'It only plans: it logs each step and changes nothing on GitHub.' : '');
+    + (train.shadow ? 'It only plans: it logs each step and changes nothing on GitHub.'
+      : 'Where it acts, nothing else in Crow updates a branch for being behind, adds or removes ci:full, or merges.');
   if (!repos.length) {
     root.appendChild(el('div', 'board-empty', 'No open PR is set to Ship. The first look at a new one takes up to a minute.'));
     return;

@@ -10,6 +10,7 @@ import Foundation
 //   turn: only it is updated, given `ci:full` and tested. Elsewhere there is
 //   no turn, because no merge makes another PR's suite worthless.
 // - A merge needs the whole merge gate (`MergeGate`), on the head it checked.
+// - The operator's Merge PR puts a car at the front (crow#1983).
 
 public enum MergeTrainState: String, Sendable, Codable, CaseIterable {
     /// On the train, waiting for a person or its agent: a draft, no review yet.
@@ -99,8 +100,11 @@ public enum MergeTrainPolicy {
         /// GitHub's reads can lag a write, so a step isn't taken again on the
         /// same head within this.
         public var settle: TimeInterval = 120
-        /// Tries at one step on one head.
+        /// Tries at one step on one head. A failure that passes by itself
+        /// (``AutoMergeController/isPassingFailure(_:)``) isn't one.
         public var attempts = 3
+        /// How long after a failure of either kind the step is tried again.
+        public var retry: TimeInterval = 60
 
         public init() {}
     }
@@ -221,9 +225,10 @@ public enum MergeTrainPolicy {
         }
     }
 
-    /// The merge gate, whole, as a Ship PR.
+    /// The merge gate, whole, as a Ship PR. One the operator pressed Merge PR
+    /// for needs no `crow:merge`: the click is the ask.
     public static func gate(_ pr: CIQueuePR) -> MergeGateVerdict {
-        MergeGate.evaluate(pr.gateFacts, rules: pr.gate, setting: .ship)
+        MergeGate.evaluate(pr.gateFacts, rules: pr.gate, requireMergeLabel: !pr.mergeAsked, setting: .ship)
     }
 
     static func gateReasons(_ pr: CIQueuePR) -> [String] {
@@ -249,19 +254,30 @@ public enum MergeTrainPolicy {
         return (a.createdAt ?? .distantPast, a.number) < (b.createdAt ?? .distantPast, b.number)
     }
 
+    /// Whether a suite is running or passed on `pr`'s head that its merge
+    /// would use, or it can merge as it is. Passing it over would waste that.
+    static func isPaidFor(_ pr: CIQueuePR, gated: Bool) -> Bool {
+        gate(pr).pass || gated && pr.labelConfirmed && pr.mergeState != "BEHIND"
+            && [.pending, .running, .success].contains(pr.run?.state)
+    }
+
     /// Who gets the turn, of the cars on a strict base: first one that can
     /// merge as it is, then one whose suite is already under way or passed on
-    /// this head, then the first in order. Nil when none could use it.
-    public static func next(_ cars: [CIQueuePR], gated: Bool, now: Date, timing: Timing = Timing()) -> CIQueuePR? {
-        func rank(_ pr: CIQueuePR) -> Int {
-            if gate(pr).pass { return 0 }
-            if gated, pr.labelConfirmed, pr.mergeState != "BEHIND",
-               [.pending, .running, .success].contains(pr.run?.state) { return 1 }
-            return 2
+    /// this head, then the ones the operator put at the front, then the first
+    /// in order. Nil when none could use it.
+    ///
+    /// - Parameter asked: the cars at the front, the first one first.
+    public static func next(
+        _ cars: [CIQueuePR], gated: Bool, asked: [Int] = [], now: Date, timing: Timing = Timing()
+    ) -> CIQueuePR? {
+        func rank(_ pr: CIQueuePR, _ offset: Int) -> (Int, Int, Int) {
+            let front = asked.firstIndex(of: pr.number)
+            let group = gate(pr).pass ? 0 : isPaidFor(pr, gated: gated) ? 1 : front != nil ? 2 : 3
+            return (group, front ?? .max, offset)
         }
         return cars.sorted(by: inOrder)
             .filter { need($0, strict: true, gated: gated, turn: nil, now: now, timing: timing).state == .ready }
-            .enumerated().min { (rank($0.element), $0.offset) < (rank($1.element), $1.offset) }?.element
+            .enumerated().min { rank($0.element, $0.offset) < rank($1.element, $1.offset) }?.element
     }
 
     /// Whether a PR outside the train is about to merge: starting a suite

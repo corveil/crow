@@ -112,6 +112,13 @@ final class AutoMergeController {
     /// pruned with it: see ``attemptDirectMerge(session:pr:)``. In-memory only.
     var mergeFailureCounts: [String: Int] = [:]
 
+    /// Heads crowd added `ci:full` for, or gave up on, keyed and pruned as
+    /// `autoUpdateBranchAttempted` is: see
+    /// ``attemptFullSuiteLabel(session:pr:headKey:)``. In-memory only.
+    var fullSuiteAttempted: Set<String> = []
+    /// The failed tries at that, and what the last one said.
+    var fullSuiteFailures: [String: (count: Int, message: String)] = [:]
+
     /// Repos whose `crow:merge` label we have already created — or confirmed
     /// present — this process lifetime. Keyed `"<provider>\n<owner/repo>"`,
     /// provider-qualified because an `owner/repo` slug is not unique across
@@ -225,8 +232,11 @@ final class AutoMergeController {
             liveHeadKeys.contains($0.key)
         }
         mergeFailureCounts = mergeFailureCounts.filter { liveHeadKeys.contains($0.key) }
+        fullSuiteAttempted.formIntersection(liveHeadKeys)
+        fullSuiteFailures = fullSuiteFailures.filter { liveHeadKeys.contains($0.key) }
 
         var updateBranchCount = 0
+        var fullSuiteCount = 0
         var directMergeCount = 0
         var skips: [String] = []
 
@@ -237,6 +247,7 @@ final class AutoMergeController {
             switch outcome.dispatch {
             case .updateBranch: updateBranchCount += 1
             case .directMerge: directMergeCount += 1
+            case .fullSuite: fullSuiteCount += 1
             case .none: break
             }
         }
@@ -246,7 +257,7 @@ final class AutoMergeController {
         let skipDetail = skips.isEmpty ? "" : " [\(skips.joined(separator: ", "))]"
         CrowLog.automation(
             "auto-merge: updateBranch=\(updateBranchCount) "
-            + "directMerge=\(directMergeCount) skipped=\(skips.count)\(skipDetail)")
+            + "directMerge=\(directMergeCount) fullSuite=\(fullSuiteCount) skipped=\(skips.count)\(skipDetail)")
     }
 
     /// The watcher-off verdict for one session. Split out of ``applyAutoMerge``'s
@@ -262,6 +273,10 @@ final class AutoMergeController {
     /// ``pendingMergeLabelSessions``.
     func publishWatcherOffVerdict(session: Session, byURL: [String: ViewerPR]) {
         let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr })
+        // The train merges whether or not the watcher is on: it has its own
+        // setting, per repo.
+        if let prLink, owner.autonomy(for: session)?.mode == .ship,
+           leaveToTrain(session: session, prURL: prLink.url, pr: byURL[prLink.url]) != nil { return }
         if let prLink, publishSettingNotApplied(session: session, prURL: prLink.url) { return }
         guard let prLink, let pr = byURL[prLink.url],
               Self.hasAutoMergeLabel(pr: pr) || Self.shipsUnlabeled(pr: pr, session: session) else {
@@ -272,8 +287,8 @@ final class AutoMergeController {
     }
 
     /// Evaluate one session against a PR snapshot: publish its verdict and, if
-    /// it is a candidate, dispatch one of the two attempts: update its branch,
-    /// or merge it.
+    /// it is a candidate, dispatch one of the attempts: update its branch, add
+    /// `ci:full`, or merge it. None where the merge train acts (crow#1983).
     ///
     /// This is the *whole* of ``applyAutoMerge``'s per-session decision, lifted
     /// so the poll path and the post-`add-merge-label` targeted path share one
@@ -308,6 +323,7 @@ final class AutoMergeController {
             let ref = byURL[prLink.url].map { "#\($0.number)" } ?? prLink.url
             return AutoMergeOutcome(skip: "\(ref):\(mode.rawValue)")
         }
+        if let left = leaveToTrain(session: session, prURL: prLink.url, pr: byURL[prLink.url]) { return left }
         guard !autoMergeInFlight.contains(prLink.url) else {
             // A permanent outcome keeps its marker set on purpose — report
             // the reason it stopped, not the bare marker (review #787).
@@ -389,6 +405,25 @@ final class AutoMergeController {
         if Self.needsReviewRead(pr) {
             readReviewsThenEvaluate(session: session, pr: pr, prURL: prLink.url)
             return AutoMergeOutcome(skip: "#\(pr.number):reading-reviews")
+        }
+        let headKey = "\(prLink.url)\n\(pr.headRefOid)"
+        if Self.needsFullSuiteLabel(pr: pr, verdict: verdict), !owner.isCIQueues(pr) {
+            if fullSuiteAttempted.insert(headKey).inserted {
+                autoMergeInFlight.insert(prLink.url)
+                runAttempt(prURL: prLink.url) {
+                    await $0.attemptFullSuiteLabel(session: session, pr: pr, headKey: headKey)
+                }
+                return AutoMergeOutcome(dispatch: .fullSuite)
+            }
+            if let failure = fullSuiteFailures[headKey] {
+                publishAutoMergeVerdict(.fullSuiteLabelFailed, session: session, pr: pr, gateReasons: failure.message)
+                return AutoMergeOutcome(skip: "#\(pr.number):\(AutoMergeSkipReason.fullSuiteLabelFailed.rawValue)")
+            }
+            let notOurs = AutoMergeSkipReason.noCrowSessionTrailer
+            if autoMergePermanentSkips[prLink.url] == notOurs.rawValue {
+                publishAutoMergeVerdict(notOurs, session: session, pr: pr)
+                return AutoMergeOutcome(skip: "#\(pr.number):\(notOurs.rawValue)")
+            }
         }
         guard verdict.pass else {
             // Unread reviews are news only when nothing else holds the PR.
@@ -523,6 +558,8 @@ final class AutoMergeController {
     func evaluateTargeted(
         session: Session, prURL: String, fetched: TargetedFetch, trigger: String
     ) -> AutoMergeOutcome {
+        // A click, so the train looks at once too.
+        owner.actingTrain(forPR: prURL)?.train.kick()
         guard owner.autoMergeWatcherEnabledProvider() else {
             logAutoMergeDisabledIfDue()
             publishWatcherOffVerdict(session: session, byURL: fetched.byURL)
@@ -599,7 +636,7 @@ final class AutoMergeController {
     /// PR at once and the one with a one-line fix, so naming it beats reporting
     /// a per-PR symptom underneath it.
     func autoMergeWarning(sessionID: UUID) -> String? {
-        guard owner.autoMergeWatcherEnabledProvider() else {
+        guard owner.autoMergeWatcherEnabledProvider() || isOnTrain(sessionID) else {
             return "The PR is set to Ship, but Crow's auto-merge watcher is off, so nothing will "
                 + "merge this PR. Turn it on in Settings → Automation, or run "
                 + "`crow automation set --auto-merge-watcher-enabled true`."
@@ -608,5 +645,10 @@ final class AutoMergeController {
             return nil
         }
         return "The PR is set to Ship, but auto-merge won't run: \(state.message)"
+    }
+
+    /// Whether the merge train merges the session's PR.
+    func isOnTrain(_ sessionID: UUID) -> Bool {
+        appState.links(for: sessionID).first { $0.linkType == .pr }.map { owner.actingTrain(forPR: $0.url) != nil } ?? false
     }
 }

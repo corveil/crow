@@ -142,7 +142,7 @@ function ciQueueChipState(queue) {
   const says = trainStateText(train.state, train.stop);
   return [train.state === 'needs_you' ? 'needsYou' : state,
     'Merge train, place ' + train.place + ' of ' + train.of + ': ' + says.toLowerCase() + (reasons ? ' (' + reasons + ')' : '')
-      + '.' + (train.shadow ? ' The train only plans; it changes nothing yet.' : ''),
+      + '.' + (train.shadow ? ' The train only plans here.' : ''),
     'Train ' + train.place + ' of ' + train.of];
 }
 

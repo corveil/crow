@@ -44,7 +44,6 @@ gates() {
   cat <<'GATES'
 crow-release cases / card / merge / tally / ops checks (crow#2020)|skills/crow-release|bash skills/crow-release/tests_test.sh
 crow-release facts / write-ups / build / read-back / adopt / state (crow#2020)|skills/crow-release|bash skills/crow-release/release_test.sh
-crow-ci-queue holder / update-before-label / watcher (CROW-1365)|skills/crow-ci-queue|bash skills/crow-ci-queue/queue_test.sh
 crow-backlog-brief scope / compose / card format / publish guards (CROW-1367)|skills/crow-backlog-brief|bash skills/crow-backlog-brief/brief_test.sh
 crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)|skills/crow-diagnose docs/ticket-standard.md|bash skills/crow-diagnose/diagnose_test.sh
 decision-page record plan: what reaches Corveil, idempotency, skips (#1713)|skills/crow-decision-pages|bash skills/crow-decision-pages/record_test.sh

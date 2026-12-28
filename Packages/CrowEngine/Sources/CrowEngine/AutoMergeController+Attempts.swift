@@ -33,8 +33,9 @@ extension AutoMergeController {
     ///
     /// A merge refused because the head or the base moved, or the PR isn't
     /// mergeable right now, merged nothing, so the next poll runs the gate
-    /// again (``mergeRefusal(_:)``). Any other failure may be a network blip or
-    /// may never go away, and gh's output doesn't reliably say which. It gets
+    /// again (``mergeRefusal(_:)``), and so does one that failed for a reason
+    /// that passes by itself, such as an outage (``isPassingFailure(_:)``,
+    /// crow#1983). Any other failure may never go away. It gets
     /// ``maxMergeFailures`` tries on one head, a poll apart, then latches
     /// until a retry or a restart. A second try can't merge on stale state:
     /// the gate runs again first, and the merge is pinned to the head it saw.
@@ -73,12 +74,17 @@ extension AutoMergeController {
             CrowLog.automation("auto-merge: #\(pr.number) not merged — it is no longer set to Ship")
             return
         }
+        guard owner.actingTrain(forPR: pr.url) == nil else {
+            autoMergeInFlight.remove(pr.url)
+            CrowLog.automation("auto-merge: #\(pr.number) left to the merge train")
+            return
+        }
         CrowLog.automation(
             "auto-merge: #\(pr.number) is set to Ship and passed the merge gate on \(pr.headRefOid.prefix(7)) "
             + "— merging that head (squash)")
         do {
             try await backend.merge(prURL: pr.url, method: .squash, matchHeadCommit: pr.headRefOid)
-            recordAutoMergeSuccess(session: session, pr: pr)
+            recordAutoMergeSuccess(session: session, prURL: pr.url, number: pr.number, head: pr.headRefOid)
         } catch {
             mergeAttemptFailed(session: session, pr: pr, error: error)
         }
@@ -90,6 +96,11 @@ extension AutoMergeController {
     private func mergeAttemptFailed(session: Session, pr: ViewerPR, error: Error) {
         if let refusal = Self.mergeRefusal(error) {
             releaseRefusedPinnedMerge(pr: pr, why: refusal)
+            return
+        }
+        let message = Self.failureText(error)
+        if Self.isPassingFailure(message) {
+            releaseRefusedPinnedMerge(pr: pr, why: "it failed for a passing reason: \(message.prefix(200))")
             return
         }
         let headKey = "\(pr.url)\n\(pr.headRefOid)"
@@ -120,7 +131,7 @@ extension AutoMergeController {
     }
 
     /// Persist the one-shot merge guard and publish the success verdict.
-    private func recordAutoMergeSuccess(session: Session, pr: ViewerPR) {
+    func recordAutoMergeSuccess(session: Session, prURL: String, number: Int, head: String) {
         let now = owner.mergeIO.now()
         if let idx = appState.sessions.firstIndex(where: { $0.id == session.id }) {
             appState.sessions[idx].autoMergeEnabledAt = now
@@ -136,14 +147,13 @@ extension AutoMergeController {
             }
         }
         CrowLog.automation(
-            "auto-merge: MERGED \(pr.url) (session \(session.id.uuidString), squash, "
-            + "pinned to \(pr.headRefOid.prefix(7)))")
+            "auto-merge: MERGED \(prURL) (session \(session.id.uuidString), pinned to \(head.prefix(7)))")
         appState.autoMergeState[session.id] = AutoMergeState(
             phase: .merged, reason: "direct-merge",
-            message: "Crow merged this PR (squash): it was set to Ship and the merge gate passed on its head commit.",
+            message: "Crow merged this PR: it was set to Ship and the merge gate passed on its head commit.",
             permanent: false)
-        clearAutoMergeBlockNotifications(prURL: pr.url)
-        owner.onAutoMergeEnabled?(session.id, pr.url, pr.number)
+        clearAutoMergeBlockNotifications(prURL: prURL)
+        owner.onAutoMergeEnabled?(session.id, prURL, number)
     }
 
     /// Bring a `BEHIND` PR up to date by merging the latest base into its
@@ -195,6 +205,11 @@ extension AutoMergeController {
             autoMergePermanentSkips[pr.url] = AutoMergeSkipReason.backendLacksAutoMerge.rawValue
             publishAutoMergeVerdict(.backendLacksAutoMerge, session: session, pr: pr)
             CrowLog.automation("auto-merge: #\(pr.number) update-branch skipped — backend lacks the updateBranch capability")
+            return
+        }
+        guard owner.actingTrain(forPR: pr.url) == nil else {
+            autoUpdateBranchAttempted.remove(headKey)
+            CrowLog.automation("auto-merge: #\(pr.number) update-branch left to the merge train")
             return
         }
         do {

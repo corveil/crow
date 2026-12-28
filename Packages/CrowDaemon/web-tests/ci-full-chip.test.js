@@ -92,7 +92,7 @@ for (const [name, pr, ci, state, label, detail] of CASES) {
 console.log('\nOn the merge train (crow#1978):');
 const onTrain = (state, over = {}) => ({ phase: over.phase || 'waiting', reasons: over.reasons || [],
   train: Object.assign({ place: 2, of: 5, state, stop: null, shadow: true }, over.train) });
-const PLANS = ' The train only plans; it changes nothing yet.';
+const PLANS = ' The train only plans here.';
 const TRAIN_CASES = [
   ['queued', {}, unlabeled(onTrain('queued', { reasons: ['not approved yet'] })), 'waiting', 'Train 2 of 5 · queued',
     'Merge train, place 2 of 5: queued (not approved yet).' + PLANS],

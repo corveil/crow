@@ -502,7 +502,9 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   debugMode: false,
   // The CI queue controller (crow#1787): while on, the sidebar has the Merge
   // train pill, whose page shows its queues.
-  ciQueueEnabled: false };
+  ciQueueEnabled: false,
+  // The merge train acts in some repo (crow#1983): the same pill.
+  mergeTrainActs: false };
 async function loadUIConfig() {
   try {
     const res = await rpc('get-config');
@@ -530,6 +532,7 @@ async function loadUIConfig() {
       window.CrowSettingsTabs.syncSdkRuntime(cfg.sdkRuntime);
     }
     uiConfig.ciQueueEnabled = !!(cfg.ciQueue && cfg.ciQueue.enabled === true);
+    uiConfig.mergeTrainActs = !!(cfg.mergeTrain && (cfg.mergeTrain.actingRepos || []).length);
     uiConfig.debugMode = !!(cfg.debugMode && cfg.debugMode.enabled);
     const sw = cfg.switcher || {};
     uiConfig.switcherEnabled = sw.enabled !== false;

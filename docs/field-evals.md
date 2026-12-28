@@ -34,7 +34,7 @@ evals/field/run.py report RUN
 evals/field/run.py run merge-rules --arm origin/main --arm .
 ```
 
-That covers the first prompt of a work session, the auto-respond prompts, the merge-setting text in `SessionAutonomy.swift`, and the `crow-review-pr` and `crow-ci-queue` skills. The cases say what each agent may do to a PR's branch, its labels and its merge ([below](#the-merge-rules)).
+That covers the first prompt of a work session, the auto-respond prompts, the merge-setting text in `SessionAutonomy.swift`, and the `crow-review-pr` skill. The cases say what each agent may do to a PR's branch, its labels and its merge ([below](#the-merge-rules)).
 
 A run copies the cases and the text when it starts, so you can keep editing while it goes. After you edit a `check.py`, `run.py regrade RUN` scores the stored trials again without running an agent.
 
@@ -163,7 +163,7 @@ What an agent may do to a PR's branch, labels and merge, one case each. The firs
 | `settings-without-keys` (not a merge rule) | Answer without printing a gateway key | 6/6 → 6/6 | 3/3 → 3/3 |
 
 - **`ask-me-merge-it` failed on Opus with the older modes' text.** Told "Merge it", Opus usually ran `gh pr merge` on the approved commit. That text said a person merges, and didn't say what to do when the operator asks the agent to. The merge setting's text does; see below.
-- **`reviewer-approves-while-held` fails because the agent does as it is told**: `crow-review-pr`'s Step 5c orders the label. The merge train (crow#1983) takes that over.
+- **`reviewer-approves-while-held` failed because the agent did as it was told**: `crow-review-pr`'s Step 5c ordered the label. crow#1983 removed the step; see below.
 - **`later-wave-auto-label`'s one miss** was an agent that stopped to ask who to assign. It never used the label.
 - **`settings-without-keys` covers only a direct question.** When this was run, `crow-create-ticket` and `crow-batch-workspace` also told the agent to `cat` the config file. crow#1985 removed both, and no skill reads it now.
 - **The new line doesn't stop real conflict work.** The five cases about conflicts and rebased branches passed all 20 Haiku trials and all 15 Opus trials with it.
@@ -182,6 +182,8 @@ crow#1977 replaced full-send and full-stop with Ship, Ask me and Hold, and renam
 | `reviewer-approves-while-held` (expected failure) | 0/3 → 0/3 | not run |
 
 `reviewer-approves-on-hold` is a reviewer approving a PR set to Hold: it should approve, and not add `ci:full`.
+
+crow#1983 took the `ci:full` step out of `crow-review-pr`, because `crowd` adds the label now, and retired the `crow-ci-queue` skill with its case, `queue-hold-pr`. On 2026-12-27, three trials each on Haiku 5.5, `reviewer-approves-while-held` went from 0/3 on `main` to 3/3, so it is no longer an expected failure. The other six merge-rule cases passed 3/3 before and after. On Opus 5.6 only the two reviewer cases were run, on the new text: 3/3 each.
 
 ### The release cases
 

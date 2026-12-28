@@ -1,10 +1,10 @@
 # CI queue controller (experimental)
 
-The CI queue controller runs the [`/crow-ci-queue`](../skills/crow-ci-queue/SKILL.md) skill's policy inside `crowd`, with no agent in the loop (crow#1787). It is experimental and **off by default**.
+The CI queue controller runs the full suites of approved PRs one at a time per repo, inside `crowd`, with no agent in the loop (crow#1787). It is experimental and **off by default**. The [merge train](merge-train.md) does the same and also updates and merges. In a repo where the train acts, the queue does nothing, even while it is on.
 
-On a repo that follows the CI Gate convention (ADR 0082, today `corveil/corveil`), the full `test.yml` suite runs only while a PR carries `ci:full`, and `crow-review-pr` adds that label when it approves. When several session PRs are approved at once, they all run the suite together: they fight over the runners, and since `main` requires branches to be up to date, every merge throws the others' runs away. The queue runs those PRs one at a time per repo.
+On a repo that follows the CI Gate convention (ADR 0082, today `corveil/corveil`), the full `test.yml` suite runs only while a PR carries `ci:full`, and the auto-merge watcher adds that label to each Ship PR once its review passes. When several session PRs are approved at once, they all run the suite together: they fight over the runners, and since `main` requires branches to be up to date, every merge throws the others' runs away. The queue runs those PRs one at a time per repo.
 
-The skill did this from a Manager, and every turn of it was mechanical: about 30 of one night's turns only re-armed a watcher. The controller does the same work deterministically, and asks the operator only the questions that need a person, as notifications with buttons.
+A Manager skill, `crow-ci-queue`, did this first, and every turn of it was mechanical: about 30 of one night's turns only re-armed a watcher. It is retired (crow#1983). The controller does the same work deterministically, and asks the operator only the questions that need a person, as notifications with buttons.
 
 ## Turning it on
 
@@ -13,19 +13,17 @@ The skill did this from a Manager, and every turn of it was mechanical: about 30
 
 It needs the auto-merge watcher (`crow automation set --auto-merge-watcher-enabled true`): the queue never merges anything itself, so with the watcher off no holder ever merges.
 
-Turning it off (`crow ci-queue set --enabled false`) stops every queue write at once. Every PR is left as it is: at most one carries `ci:full` per repo, and it merges on its own. From then on approvals add `ci:full` in parallel again, as without the queue.
-
-While it is on, `/crow-ci-queue` refuses to run: `queue.sh normalize`, `advance` and `watch` exit `2`, and `status` reports `controller_enabled: true`. A skill watcher armed before you turned the controller on re-checks every poll and exits `EVENT=CONTROLLER_ON`, and the skill then stops for that repo instead of acting on its next event. One queue per repo.
+Turning it off (`crow ci-queue set --enabled false`) stops every queue write at once. Every PR is left as it is: at most one carries `ci:full` per repo, and it merges on its own. From then on the auto-merge watcher adds `ci:full` to every approved Ship PR, in parallel again.
 
 ## The policy
 
-It is the skill's, unchanged:
+It is the retired skill's:
 
 - **One holder per repo.** Only one queued PR per repo carries `ci:full`. Removing the label from the others cancels their in-flight runs (`test.yml` runs with `cancel-in-progress`), which frees their runners straight away.
-- **Queued** means: an open PR linked from an `active` or `inReview` work session that isn't [snoozed with no end time](automation.md#snooze), whose head branch is that session's branch, set to **Ship** ([the merge setting](automation.md#the-merge-setting); it carries `crow:merge`, unless Ship was chosen while it had `ci:full`), in a repo that follows the CI Gate convention (one of its PRs has a `CI Gate` check, or carries or has carried `ci:full`; a repo seen following it stays queued for a day, so a just-pushed head with no checks doesn't drop it). Every other PR is reported and never touched: Dependabot, teammates, PRs from another branch, and session PRs on **Ask me** or **Hold**. A PR on Hold is never queued, even while it still carries `crow:merge`.
+- **Queued** means: an open PR linked from an `active` or `inReview` work session that isn't [snoozed with no end time](automation.md#snooze), whose head branch is that session's branch, set to **Ship** ([the merge setting](automation.md#the-merge-setting); it carries `crow:merge`, unless Ship was chosen while it had `ci:full`), in a repo that follows the CI Gate convention (one of its PRs has a `CI Gate` check, or carries or has carried `ci:full`; a repo seen following it stays queued for a day, so a just-pushed head with no checks doesn't drop it). Every other PR is reported and never touched: Dependabot, teammates, PRs from another branch, and session PRs on **Ask me** or **Hold**. Ship PRs it doesn't take, such as those of a finished or a job session, get `ci:full` from the auto-merge watcher and run beside the queue. A PR on Hold is never queued, even while it still carries `crow:merge`.
 - **Order:** the operator's order first, then oldest first. A queued PR is **ready** when it is open, not a draft, its review passes, not conflicting, and not held.
 - **Its review passes** on [the merge gate's](automation.md#the-merge-gate) review rule: an approval of the PR's head, with no review request pending. GitHub leaves that decision empty on a PR nobody else reviewed, so the queue also follows the repo's workspace lists (crow#1909). In a repo on `mergeWithoutReviewRepos`, an empty decision passes when at least one check has reported, no change request stands and no review request is pending. If the repo is also on `selfReviewRepos`, `crow/review` must have passed on the PR's head; while it is missing, pending or failing, the PR isn't ready and the reason names `crow/review`. A red `CI Gate` never holds a PR here: it stays red until the PR gets `ci:full`. A repo on neither list needs the approval. `crow merge-gate --pr <url>` prints the same answer under `review`.
-- **Holder:** the ready PR carrying `ci:full` whose suite is furthest along: passed and not behind, then running or pending, then failed, then "the suite didn't run"; ties go to the first labeled. Once a PR holds, it keeps holding while it carries `ci:full`, even when another PR's suite gets further (the skill's `normalize --keep`).
+- **Holder:** the ready PR carrying `ci:full` whose suite is furthest along: passed and not behind, then running or pending, then failed, then "the suite didn't run"; ties go to the first labeled. Once a PR holds, it keeps holding while it carries `ci:full`, even when another PR's suite gets further.
 - **Advance:** with no holder, the next ready PR is updated from its base if it's behind (`gh pr update-branch`), until a fresh compare says 0 behind. Its approval is re-checked, the queue waits up to 90 seconds for the new head's own unlabeled run to start (so that run predates the label and its fail-closed `CI Gate` is never counted), and then it adds `ci:full`. Each step is one poll, so a slow update never blocks another repo.
 - **A failed holder keeps its label** and holds the queue. Removing the label would start an unlabeled run whose expected red replaces the real failure. Crow's respond-to-failed-checks asks the coder to fix it; when that toggle is off, the controller sends the same fix prompt itself. The fix push re-runs the suite on the new head.
 - **The queue never merges.** The holder merges through its own Ship setting.
@@ -36,7 +34,7 @@ It is the skill's, unchanged:
 | Event | Action |
 |---|---|
 | The holder merged or closed; a queued PR became ready; a queued PR got `ci:full` | Rebuild the queue, strip the extras, advance |
-| Another queued PR got `ci:full` (usually an approval) | Strip it, keep the holder |
+| Another queued PR got `ci:full` (added by hand, or by a reviewer on an older Crow) | Strip it, keep the holder |
 | The holder's labeled suite failed | Keep the label, wait for a new head |
 | `ci:full` is on but the suite skipped (a push raced the label) | Remove and re-add `ci:full`, once per head |
 | Green for 15 minutes, not merged, and `BEHIND` | Update the branch, once per head. If the update fails, hold the PR and tell you (see below): the next poll strips it and runs the next PR |
@@ -62,7 +60,7 @@ The controller also tells you, with a button, when it couldn't update a PR's bra
 
 ### PRs you labeled by hand
 
-You and the coder sessions share one GitHub identity, so the queue can't tell a `ci:full` you added for early signal from one an approval added. The rule is explicit, per PR: **let it run**. A queued PR that isn't the holder loses its `ci:full`; when it wasn't ready (not approved yet, a draft), no approval put the label there, so the notification offers **Let it run**. That puts `ci:full` back and keeps the PR outside the queue: never stripped, never labeled, never the holder, and it doesn't count as contention. `crow ci-queue let-run --repo R --pr N` does the same; `crow ci-queue release` puts it back in the queue.
+You and the coder sessions share one GitHub identity, so the queue can't tell a `ci:full` you added for early signal from one an agent added. The rule is explicit, per PR: **let it run**. A queued PR that isn't the holder loses its `ci:full`; when it wasn't ready (not approved yet, a draft), no approval put the label there, so the notification offers **Let it run**. That puts `ci:full` back and keeps the PR outside the queue: never stripped, never labeled, never the holder, and it doesn't count as contention. `crow ci-queue let-run --repo R --pr N` does the same; `crow ci-queue release` puts it back in the queue.
 
 ### Stale reads
 
@@ -76,7 +74,7 @@ Per repo, on the Merge train page (the sidebar shows its pill while the queue is
 - **Move first** (`order`): put a PR at the front.
 - **Stop for this repo** (`stop`) / **Start** (`start`): no queue writes in that repo while stopped.
 
-They persist in the repo's queue file, `{devRoot}/.claude/ci-queues/{owner}-{name}.json`, the same file the skill reads (`order`, `hold`), with the controller's own fields beside them: `run` (let-run PRs), `manual` (PRs an earlier version left to be merged by hand; still read, no longer written), `stopped`, and `holder`, the PR the controller last labeled or kept, so a restart can still tell "someone removed `ci:full` from the holder" from "nothing is running". A write keeps fields it doesn't know. A malformed queue file stops all queue writes in that repo until it's fixed, rather than releasing PRs you held. The skill's `add` list (queue a PR with no session) is kept but not used: the controller queues only session PRs.
+They persist in the repo's queue file, `{devRoot}/.claude/ci-queues/{owner}-{name}.json`, which keep the retired skill's `order` and `hold`, with the controller's own fields beside them: `run` (let-run PRs), `manual` (PRs an earlier version left to be merged by hand; still read, no longer written), `stopped`, and `holder`, the PR the controller last labeled or kept, so a restart can still tell "someone removed `ci:full` from the holder" from "nothing is running". A write keeps fields it doesn't know. A malformed queue file stops all queue writes in that repo until it's fixed, rather than releasing PRs you held. The skill's `add` list (queue a PR with no session) is kept in the file but not used: the controller queues only session PRs.
 
 ## Status
 
@@ -95,7 +93,7 @@ With the `ci.fullChip` [trial flag](trial-flags.md) on (`crow flag on ci.fullChi
 | `ci:full · passed` | Labeled, and the latest `CI Gate` run passed. |
 | `ci:full · failed` | Labeled, and the suite failed. The tooltip names the failed checks. |
 
-- The label states come from the PR status `crowd` already polls, so they show with the CI queue off, and on a PR the queue doesn't have. The queue states need the queue on. A labeled PR never shows a queue state. With the queue off and the [merge train](merge-train.md#where-it-shows) on, the chip gives the PR's place on the train instead, beside the label when it has one.
+- The label states come from the PR status `crowd` already polls, so they show with the CI queue off, and on a PR the queue doesn't have. The queue states need the queue on. A labeled PR never shows a queue state. Where the [merge train](merge-train.md#where-it-shows) acts, or plans with the queue off, the chip gives the PR's place on the train instead, beside the label when it has one.
 - The chip takes the place of the checks part when both would say the same thing: "No checks" that is only the missing label, or the labeled suite's own result. A red check outside the suite keeps its own part beside the chip.
 - It follows a label change on the next PR status refresh, and a queue change on the browser's next poll (every 4 seconds). It makes no GitHub calls of its own.
 - "Follows the convention" means the PR has a `CI Gate` check or `ci:full`, the queue has it, or another session's PR in the same repo does.
@@ -112,6 +110,5 @@ With the `ci.fullChip` [trial flag](trial-flags.md) on (`crow flag on ci.fullChi
 
 - **Updating a self-reviewed PR's branch needs a new `crow/review`.** The verdict is on one commit, and an update makes a new head. A PR that was behind stops being advanced after its update, and a green holder that fell behind loses its `ci:full`; each is ready again once `crow/review` passes on the new head.
 - **In memory:** which notices were sent, "keep waiting" answers and which Ask me PRs were asked about. A `crowd` restart can re-ask a question once.
-- **GitHub only**, `github.com` PR links through `gh`, like the skill. A PR link whose repo isn't a plain `owner/name` (letters, digits, `-`, `_`, `.`) is not tracked, and no `gh` call is made for such a repo.
-- **GitHub's native merge queue** would need a redesign of the ADR 0082 label gate (see the skill). Out of scope.
-- **Retiring the skill** waits until the controller has proven itself.
+- **GitHub only**, `github.com` PR links through `gh`. A PR link whose repo isn't a plain `owner/name` (letters, digits, `-`, `_`, `.`) is not tracked, and no `gh` call is made for such a repo.
+- **GitHub's native merge queue** would need a redesign of the ADR 0082 label gate. Out of scope.

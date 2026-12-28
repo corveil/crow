@@ -723,6 +723,13 @@ public final class AutoRespondCoordinator {
     /// Where those lines go: crowd.log. Tests count them.
     var logStillHeld: @MainActor (String) -> Void = { CrowLog.info("[AutoRespond] \($0)") }
 
+    /// Merge PR where the merge train acts: put the PR at the front of it
+    /// (``IssueTracker/putAtFrontOfTrain(sessionID:prURL:snapshot:expectedHeadSha:caller:)``).
+    /// Nil when no train acts in the PR's repo.
+    public var mergeTrainHandoff: @MainActor (
+        _ sessionID: UUID, _ prURL: String, _ snapshot: PRMergeSnapshot, _ expectedHeadSha: String?, _ caller: UUID?
+    ) async -> ManualMergeResult? = { _, _, _, _, _ in nil }
+
     /// The review rule **Merge PR** applies for a session's PR in a repo
     /// (crow#1817): the board's approval rule, nothing relaxed, until
     /// crowd wires this to the shared merge gate's rules.

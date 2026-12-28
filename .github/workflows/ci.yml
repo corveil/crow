@@ -238,9 +238,6 @@ jobs:
       - name: crow-triage page build / decisions readback (CROW-1325)
         run: bash skills/crow-triage/triage_test.sh
 
-      - name: crow-ci-queue holder / update-before-label / watcher (CROW-1365)
-        run: bash skills/crow-ci-queue/queue_test.sh
-
       - name: crow-backlog-brief scope / compose / card format / publish guards (CROW-1367)
         run: bash skills/crow-backlog-brief/brief_test.sh
 
@@ -276,7 +273,7 @@ jobs:
       # 1.7-only syntax such as a keyword used as an object key — which once
       # made `watch` release an unmerged wave. The runner's jq is newer, so run
       # the suite again under a pinned, checksum-verified 1.6.
-      - name: crow-cascade-epic, crow-triage, crow-ci-queue, crow-backlog-brief, crow-release, crow-control-room, crow-diagnose and crow-decision-pages under jq 1.6 (CROW-1312 / CROW-1325 / CROW-1365 / CROW-1367 / CROW-1712 / CROW-1415 / #1713 / crow#2020)
+      - name: crow-cascade-epic, crow-triage, crow-backlog-brief, crow-release, crow-control-room, crow-diagnose and crow-decision-pages under jq 1.6 (CROW-1312 / CROW-1325 / CROW-1367 / CROW-1712 / CROW-1415 / #1713 / crow#2020)
         if: ${{ needs.changes.outputs.skills != 'false' }}
         run: |
           mkdir -p "$RUNNER_TEMP/jq16"
@@ -286,7 +283,6 @@ jobs:
           PATH="$RUNNER_TEMP/jq16:$PATH" jq --version
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-cascade-epic/cascade_test.sh
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-triage/triage_test.sh
-          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-ci-queue/queue_test.sh
           # A DST zone: jq 1.6's fromdateiso8601 reads DST dates through local
           # time on some hosts, so brief.sh parses times itself (PR #1368).
           TZ=America/New_York PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-backlog-brief/brief_test.sh

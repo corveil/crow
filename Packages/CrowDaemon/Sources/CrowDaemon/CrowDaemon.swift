@@ -836,6 +836,14 @@ public enum CrowDaemon {
         // providers stayed at their `{ false }` defaults and `applyAutoMerge`
         // bailed on its first guard, every poll, with no log line. The retired
         // AppDelegate wired them unconditionally; this restores that.
+        //
+        // The merge train first (crow#1983): where it acts, these leave merges,
+        // branch updates and `ci:full` to it.
+        let mergeTrain = await MainActor.run {
+            startMergeTrain(
+                appState: appState, tracker: tracker, autoRespond: autoRespond, storeURL: store.storeURL,
+                devRoot: options.devRoot)
+        }
         await MainActor.run {
             wireTrackerAutomations(
                 tracker: tracker, appState: appState, devRoot: options.devRoot,
@@ -872,14 +880,7 @@ public enum CrowDaemon {
         let ciQueue = await MainActor.run {
             startCIQueueController(
                 appState: appState, tracker: tracker, devRoot: options.devRoot, autoRespond: autoRespond,
-                eventHub: eventHub)
-        }
-
-        // The merge train (crow#1978, a trial): plans, logs, and never writes
-        // to GitHub.
-        let mergeTrain = await MainActor.run {
-            startMergeTrain(
-                appState: appState, tracker: tracker, storeURL: store.storeURL, devRoot: options.devRoot)
+                eventHub: eventHub, train: mergeTrain)
         }
 
         // What each merge costs (crow#1982): reads GitHub every quarter of an
@@ -936,7 +937,8 @@ public enum CrowDaemon {
             + "\(Self.workspacePRUpdateStrategyOverrides(cfg)) "
             + "modernizeAfterDays=\(cfg?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays) "
             + "autoCompact=\(cfg?.contextCompaction.autoCompact ?? false) "
-            + "ciQueue=\(cfg?.ciQueue.enabled ?? false)")
+            + "ciQueue=\(cfg?.ciQueue.enabled ?? false) "
+            + "mergeTrainActs=\(cfg?.mergeTrain.actingRepos.joined(separator: ",") ?? "")")
 
         // Scheduled jobs (CROW-317) — run them headless too. `JobScheduler.start()`
         // uses a `RunLoop.main` Timer the daemon lacks, so build it here and drive

@@ -3,13 +3,13 @@ import CrowIPC
 import Foundation
 
 /// The per-repo queue files, `{devRoot}/.claude/ci-queues/{owner}-{name}.json`:
-/// the same files `/crow-ci-queue` reads (`repo`, `add`, `order`, `hold`), plus
+/// the retired `crow-ci-queue` skill's fields (`repo`, `add`, `order`, `hold`), plus
 /// the controller's fields (`run`, `manual`, `stopped`, `holder`).
 ///
 /// A write is a read-modify-write of the JSON object, so a field this type
 /// doesn't know is kept. A malformed file throws on load: a queue file that's
 /// silently ignored would release PRs the operator held, so the controller
-/// makes no writes in that repo until it's fixed (as `queue.sh` refuses).
+/// makes no writes in that repo until it's fixed.
 public struct CIQueueControlsStore: Sendable {
     public let directory: URL
 

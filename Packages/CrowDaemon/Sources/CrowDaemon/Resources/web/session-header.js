@@ -295,13 +295,16 @@ function buildHeader(root, s) {
       }
     }
     if (pr.checks === 'failing') actions.appendChild(qaButton('Fix Checks', 'fixChecks', s.id, 'danger', 'warning', qaOpts));
-    if (pr.ready_to_merge) {
+    // Where the merge train acts, Merge PR puts the PR at its front, and the
+    // train runs the suite: an approval is enough to offer it (crow#1983).
+    const onTrain = liveFor(s.id).on_merge_train === true;
+    if (pr.ready_to_merge || (onTrain && pr.review === 'approved' && pr.merge !== 'conflicting' && pr.is_open !== false)) {
       // GitHub merges through the daemon (CROW-1598): no agent turn, so no
       // terminal is needed and the button stays live with the agent exited.
       // The click carries the head this card was built from, so a push since
       // aborts the merge. GitLab (no `can_direct_merge`) keeps the prompt.
       if (liveFor(s.id).can_direct_merge === true) {
-        actions.appendChild(mergePRButton(s.id, pr.head_sha || null));
+        actions.appendChild(mergePRButton(s.id, pr.head_sha || null, onTrain));
       } else {
         actions.appendChild(qaButton('Merge PR', 'mergePR', s.id, 'primary', 'merge', qaOpts));
       }
@@ -571,7 +574,7 @@ function quickActionSentText(id, label) {
 
 // The direct Merge PR button, in whichever state `mergePRState` holds for this
 // session: live, "Merging…" (disabled, spinner) or "Merged" (disabled).
-function mergePRButton(id, headSha) {
+function mergePRButton(id, headSha, onTrain) {
   const entry = mergePRState.get(id);
   if (entry && entry.state === 'merging') {
     const btn = busyActionBtn('Merging…', 'primary');
@@ -587,7 +590,9 @@ function mergePRButton(id, headSha) {
     return btn;
   }
   const btn = actionBtn('Merge PR', 'merge', 'primary', () => mergePRAction(id, headSha));
-  btn.title = 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
+  btn.title = onTrain
+    ? 'Set this PR to Ship and put it at the front of the merge train, which updates, tests and merges it.'
+    : 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
   return btn;
 }
 
@@ -652,6 +657,11 @@ async function mergePRAction(id, headSha) {
   const reason = res.reason || "the merge didn't run";
   if (res.result === 'branch_updating') {
     alertModal(reason, { title: 'Updating the branch' });
+    return;
+  }
+  if (res.result === 'on_train') {
+    showNoticeToast(reason);
+    refreshSessions();
     return;
   }
   const title = res.gate === 'head-changed' ? 'PR changed since you looked' : "Crow didn't merge this PR";

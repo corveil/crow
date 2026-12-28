@@ -161,6 +161,13 @@ public struct MergeGateRules: Sendable, Equatable {
         self.shipsUnlabeled = shipsUnlabeled
     }
 
+    /// These rules, with an approval required whatever the repo's lists say.
+    var requiringApproval: MergeGateRules {
+        var rules = self
+        rules.mergeWithoutReview = false
+        return rules
+    }
+
     /// `reviewDecision == "APPROVED"`, nothing relaxed: the rule every caller
     /// had before the repo lists existed.
     public static let approvedOnly = MergeGateRules()

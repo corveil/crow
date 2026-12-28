@@ -283,6 +283,42 @@ struct AutoRebaseBehindOnlyTests {
         }
     }
 
+    /// Where the merge train acts, it alone updates a branch for being behind
+    /// (crow#1983). Given back, the next poll updates it as before.
+    @Test func whereTheTrainActsAShipPRThatIsOnlyBehindIsLeftToIt() async throws {
+        try await Self.withRepo { repo in
+            let h = Harness(repo: repo, setting: .ship)
+            var acting = ["acme/tools"]
+            let train = MergeTrain(
+                appState: h.state, directory: URL(fileURLWithPath: repo.root).appendingPathComponent("train"),
+                shell: h.gh, enabledProvider: { false })
+            train.settingsProvider = { MergeTrainSettings(actingRepos: acting) }
+            h.tracker.mergeTrain = train
+            let head = await repo.head()
+            for status in ["BEHIND", "BLOCKED"] {
+                try await h.poll(repo, status: status, labeled: true)
+                #expect(await repo.head() == head && h.pushed == 0, "\(status)")
+                #expect(h.hold?.reason == .mergeTrain && h.state.autoRebaseState.isEmpty)
+            }
+            acting = []
+            try await h.poll(repo, status: "BEHIND", labeled: true)
+            #expect(h.pushed == 1 && h.hold == nil)
+        }
+    }
+
+    @Test func whereTheTrainActsAConflictStillGoesToTheAgent() async throws {
+        try await Self.withRepo(conflicting: true) { repo in
+            let h = Harness(repo: repo, setting: .ship)
+            let train = MergeTrain(
+                appState: h.state, directory: URL(fileURLWithPath: repo.root).appendingPathComponent("train"),
+                shell: h.gh, enabledProvider: { false })
+            train.settingsProvider = { MergeTrainSettings(actingRepos: ["acme/tools"]) }
+            h.tracker.mergeTrain = train
+            try await h.poll(repo, mergeable: "CONFLICTING", status: "DIRTY", labeled: true)
+            #expect(h.conflicts == 1 && h.hold == nil)
+        }
+    }
+
     @Test func aPROnHoldWithAConflictIsHandedToItsAgent() async throws {
         try await Self.withRepo(conflicting: true) { repo in
             let h = Harness(repo: repo, setting: .hold)

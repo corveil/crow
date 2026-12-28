@@ -214,7 +214,7 @@ func makeCommandRouter(
     handlers.merge(makeAWSSignInHandlers(service: awsSignIn)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
-    handlers.merge(makeMergeTrainHandlers(train: mergeTrain)) { existing, _ in existing }
+    handlers.merge(makeMergeTrainHandlers(train: mergeTrain, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }
     handlers.merge(makeReleaseHandlers(releases: releases)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }

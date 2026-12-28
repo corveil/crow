@@ -29,8 +29,6 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-triage/page.html`                      | Page template that `triage.sh build` fills from `items.json`  |
 | `{devRoot}/.claude/skills/crow-triage/triage.sh`                      | Page builder + decisions readback called by the triage skill  |
 | `{devRoot}/.claude/triage/`                                           | Per-triage `items.json`, built page, its `published/items.json` ([decision-page contract](decision-pages.md)), URL, and read-back files |
-| `{devRoot}/.claude/skills/crow-ci-queue/SKILL.md`                     | `ci:full` queue skill invoked via `/crow-ci-queue`            |
-| `{devRoot}/.claude/skills/crow-ci-queue/queue.sh`                     | Queue status, normalize/advance, and the background watcher   |
 | `{devRoot}/.claude/ci-queues/`                                        | Optional per-repo queue files (`add` / `order` / `hold`), each running watcher's `.watch-*.pid` lock, and a `.convention-*` marker per repo that a read found following the CI Gate convention |
 | `{devRoot}/.claude/skills/crow-backlog-brief/SKILL.md`                | Backlog brief loop skill invoked via `/crow-backlog-brief`    |
 | `{devRoot}/.claude/skills/crow-backlog-brief/page.html`               | Page template that `brief.sh build` fills from `brief.json`   |
@@ -548,6 +546,12 @@ Three top-level blocks in `{devRoot}/.claude/config.json`, editable from **Setti
 | Key       | Default | Range   | Description                                                                 |
 | --------- | ------- | ------- | --------------------------------------------------------------------------- |
 | `enabled` | `false` | boolean | Runs the queue. Off: no queue reads or writes; every PR is left as it is     |
+
+**`mergeTrain`** — where the [merge train](merge-train.md) acts instead of only planning (crow#1983). Written with `crow merge-train set --repo owner/name --acting true|false` or the buttons on the Merge train page; saving the Settings dialog leaves it as it is. Read fresh on every pass and before each write; no restart.
+
+| Key           | Default | Range                  | Description                                                                 |
+| ------------- | ------- | ---------------------- | --------------------------------------------------------------------------- |
+| `actingRepos` | `[]`    | `owner/name`, any case | The repos where the train alone updates branches, adds `ci:full` and merges. A damaged value reads as none |
 
 **`experiments`** — trial flags' state (crow#1810), keyed by flag key. The flags themselves are defined in Crow's code (`ExperimentRegistry`), each with an owner, a metric and a scope; see [Trial flags](trial-flags.md). Read with `crow flag list`, written with `crow flag on|off|verdict` or Settings → Experimental → Trials. A Settings save (`set-config`) keeps the stored block, so an open modal can't roll a trial back. Absent, or malformed, means every flag is off; a malformed entry never fails the config. State for a key this build doesn't register is kept and ignored. A `threads` block an older Crow wrote is ignored too. Per-session overrides live on the session (`crow flag on|off|clear <key> --session <uuid>`), not here.
 

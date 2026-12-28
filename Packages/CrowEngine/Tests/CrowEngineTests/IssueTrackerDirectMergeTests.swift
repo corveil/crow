@@ -121,12 +121,14 @@ struct IssueTrackerDirectMergeTests {
             "changes-requested", "in-flight", "not-in-viewer-prs",
             "update-branch-already-attempted-for-head", "no-crow-session-trailer",
             "backend-lacks-auto-merge-capability", "watcher-off", "direct-merge-failed", "merge-gate-hold",
+            "setting-not-applied", "merge-train", "merge-train-failed", "ci-full-not-added",
         ]
         let actual = Set([
             IssueTracker.AutoMergeSkipReason.alreadyEnabled, .notOpen, .draft, .noMergeLabel,
             .conflicting, .changesRequested, .inFlight, .notInViewerPRs,
             .updateBranchAlreadyAttempted, .noCrowSessionTrailer, .backendLacksAutoMerge,
             .watcherOff, .directMergeFailed, .mergeGateHold,
+            .settingNotApplied, .mergeTrain, .mergeTrainFailed, .fullSuiteLabelFailed,
         ].map(\.rawValue))
         #expect(actual == expected)
     }
@@ -167,6 +169,9 @@ struct IssueTrackerDirectMergeTests {
             .noCrowSessionTrailer: .blocked,
             .backendLacksAutoMerge: .blocked,
             .directMergeFailed: .blocked,
+            .mergeTrain: .stalled,
+            .mergeTrainFailed: .blocked,
+            .fullSuiteLabelFailed: .blocked,
         ]
         for (reason, phase) in published {
             let state = reason.state(repo: "corveil/corveil")
@@ -182,11 +187,11 @@ struct IssueTrackerDirectMergeTests {
         // The notification fires on permanence, so a stalled reason marked
         // permanent would chime for something that fixes itself.
         for reason: IssueTracker.AutoMergeSkipReason in
-            [.inFlight, .notInViewerPRs, .watcherOff, .mergeGateHold] {
+            [.inFlight, .notInViewerPRs, .watcherOff, .mergeGateHold, .mergeTrain, .mergeTrainFailed] {
             #expect(!reason.isPermanent)
         }
         for reason: IssueTracker.AutoMergeSkipReason in
-            [.noCrowSessionTrailer, .backendLacksAutoMerge, .directMergeFailed] {
+            [.noCrowSessionTrailer, .backendLacksAutoMerge, .directMergeFailed, .fullSuiteLabelFailed] {
             #expect(reason.isPermanent)
         }
     }

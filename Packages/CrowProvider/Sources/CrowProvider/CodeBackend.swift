@@ -86,6 +86,12 @@ public protocol CodeBackend: Sendable {
     /// inherit the default no-op-throw in the protocol extension below.
     func addMergeLabel(prURL: String) async throws
 
+    /// Add `ci:full` to the PR at `prURL`, which starts its full suite in a repo
+    /// that follows the CI Gate convention. Creates the label in the PR's repo
+    /// when it is missing there. The merge train calls it where it acts, and
+    /// the auto-merge watcher where it doesn't (crow#1983).
+    func addFullSuiteLabel(prURL: String) async throws
+
     /// Fetch a fresh ``PRMergeSnapshot`` for the PR at `prURL`: its state,
     /// mergeability, review decision, head check rollup, head commit and the
     /// repository's allowed merge methods, in one host call. The operator's
@@ -210,6 +216,10 @@ public extension CodeBackend {
     /// caller that slips through degrades to an error rather than a silent no-op.
     func addMergeLabel(prURL: String) async throws {
         throw ProviderError.unimplemented("addMergeLabel not supported by \(provider)")
+    }
+
+    func addFullSuiteLabel(prURL: String) async throws {
+        throw ProviderError.unimplemented("addFullSuiteLabel not supported by \(provider)")
     }
 
     /// Default: backends without `.directMerge` can't read a merge snapshot.

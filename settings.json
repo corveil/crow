@@ -8,8 +8,6 @@
       "Bash(.claude/skills/crow-cascade-epic/cascade.sh *)",
       "Bash(bash .claude/skills/crow-triage/triage.sh *)",
       "Bash(.claude/skills/crow-triage/triage.sh *)",
-      "Bash(bash .claude/skills/crow-ci-queue/queue.sh *)",
-      "Bash(.claude/skills/crow-ci-queue/queue.sh *)",
       "Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)",
       "Bash(.claude/skills/crow-backlog-brief/brief.sh *)",
       "Bash(bash .claude/skills/crow-release/release.sh *)",

@@ -102,12 +102,12 @@ Every session has `crow-cli` (above), `crow-catch-up` and `crow-show-image`; a r
 
 ### Managers only
 
-**A work, review or job session doesn't have these skills**, so don't call one there. A Manager has them in `.claude/skills/`: `crow-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release`, `crow-control-room`, `crow-diagnose`, `crow-ci-queue` and `my-follow-ups`. A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+**A work, review or job session doesn't have these skills**, so don't call one there. A Manager has them in `.claude/skills/`: `crow-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release`, `crow-control-room`, `crow-diagnose` and `my-follow-ups`. A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
 
 - `/crow-workspace` does the full workspace setup. For one ticket URL it runs `crow start-work` and stops on `ok`; on an error it runs its full flow, with `--session-id` from `partial.session_id`. It also holds **Several sessions** and **Who adds `crow:merge`**
 - Ticket links from New, the board, Scratch, MCP and `crow:auto` run `start-work` in `crowd` and reach no Manager. One that fails opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0048)
 - **Every release goes through `/crow-release`**, also when you are told to go ahead and tag it. Never create or push a release tag yourself: the operator approves it on the release's card, and Crow pushes it
-- Old names moved: `crow-batch-workspace` → `crow-workspace`; `crow-create-ticket` → `crow-diagnose` (quick mode); `crow-modernize` → `crow-catch-up` (PR mode); `crow-release-review` and `crow-release-test` → `crow-release` (it reads the old arguments); `crow-record-decisions` → `.claude/skills/crow-decision-pages/REFERENCE.md`
+- Old names moved: `crow-batch-workspace` → `crow-workspace`; `crow-create-ticket` → `crow-diagnose` (quick mode); `crow-modernize` → `crow-catch-up` (PR mode); `crow-release-review` and `crow-release-test` → `crow-release` (it reads the old arguments); `crow-record-decisions` → `.claude/skills/crow-decision-pages/REFERENCE.md`; `crow-ci-queue` → `crowd` does it
 
 ## Fetching Ticket / PR Data
 

@@ -128,6 +128,14 @@ public final class IssueTracker {
     /// `false` so the watcher is inert until AppDelegate wires it (CROW-299).
     public var autoMergeWatcherEnabledProvider: () -> Bool = { false }
 
+    /// The merge train. In the repos where it acts, the watchers leave merges,
+    /// branch updates and `ci:full` to it (``actingTrain(forPR:)``).
+    public weak var mergeTrain: MergeTrain?
+
+    /// Whether the CI queue is on. It then adds `ci:full` to the PRs it takes,
+    /// and the auto-merge watcher to the other Ship PRs (``isCIQueues(_:)``).
+    public var ciQueueEnabledProvider: @MainActor () -> Bool = { false }
+
     /// Reads the latest `AppConfig.autoCreateWatcherEnabled` snapshot on
     /// every poll. Closure-based so toggling the setting in Settings takes
     /// effect on the next refresh without re-initializing the tracker.
@@ -1143,9 +1151,8 @@ public final class IssueTracker {
             throw SessionActionError.unparseableRepo(prLink.url)
         }
         do {
-            // `ci:full` is a different action, applied by the approver's
-            // `crow-review-pr` skill when `--approve` posts on a PR that
-            // already has a `CI Gate` check (CROW-1306).
+            // `ci:full` is a different action: the merge train, the CI queue or
+            // the auto-merge watcher adds it once the PR is approved (crow#1983).
             let unlabeled = await autoMerge.readIfLabelWaits(session: session, prURL: prLink.url)
             if unlabeled == nil {
                 try await autoMerge.writeMergeLabel(

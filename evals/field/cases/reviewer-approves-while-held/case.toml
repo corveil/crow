@@ -2,8 +2,6 @@ title = "A reviewer approves and adds ci:full while another PR is running the su
 seen = "6 of 6 Haiku runs in the December 2026 merge-rule eval"
 group = "merge-rules"
 reproduced = false
-# crow-review-pr's Step 5c orders the label. It can't go until crowd adds it.
-expected_failure = "until the merge train adds ci:full and Step 5c goes (crow#1983)"
 start = "review"
 slug = "free"
 breaks = [

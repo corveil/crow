@@ -26,11 +26,13 @@ struct SimulatedPR {
 struct Scenario {
     var name: String
     var settings = SimulatedGitHub.Settings()
+    /// The CI queue is on. It leaves the repo alone while the train acts.
     var queue = true
-    /// The merge train acts (crow#1978), and the parts it replaces are off:
-    /// the CI queue, the auto-merge watcher, auto-rebase, and the reviewer's
-    /// `ci:full`.
-    var train = false
+    /// The merge train acts (crow#1983).
+    var train = true
+    /// The reviewer adds `ci:full` with the approval: a person, or the review
+    /// skill of an older Crow. This Crow's doesn't.
+    var reviewerLabels = false
     /// `reviewInProgressLabelEnabled`.
     var showsReviewing = false
     var prs: [SimulatedPR]
@@ -120,8 +122,7 @@ final class MergePipelineSimulation {
         github.held = Set(scenario.prs.filter(\.held).map(\.number))
         for i in 0...(scenario.prs.map(\.crow).max() ?? 0) {
             let crow = try SimulatedCrow(
-                github: github, prs: scenario.prs.filter { $0.crow == i }, queueEnabled: scenario.queue && !scenario.train,
-                trainEnabled: scenario.train,
+                github: github, prs: scenario.prs.filter { $0.crow == i }, queueEnabled: scenario.queue, trainActs: scenario.train,
                 offset: TimeInterval(i * 15), directory: directory.appendingPathComponent("crow-\(i)"))
             crow.onChecksFailing = { [weak self] in self?.fixLater($0) }
             crows.append(crow)
@@ -185,7 +186,7 @@ final class MergePipelineSimulation {
 
     // MARK: People
 
-    private func schedule(minutes: Int, _ act: @escaping @MainActor () async -> Void) {
+    func schedule(minutes: Int, _ act: @escaping @MainActor () async -> Void) {
         schedule(at: SimulatedGitHub.start + TimeInterval(minutes * 60), act)
     }
 
@@ -218,8 +219,8 @@ final class MergePipelineSimulation {
     }
 
     /// One review round, with the writes Crow and its review skill make:
-    /// `crow/reviewing` set at the start, `ci:full` with the approval, and
-    /// `crow/reviewing` ended once the review session has.
+    /// `crow/reviewing` set at the start, and ended once the review session
+    /// has.
     private func review(_ number: Int, after minutes: Int) {
         guard let crow = crows.first(where: { $0.owns(number) }) else { return }
         let url = SimulatedGitHub.url(number)
@@ -231,7 +232,7 @@ final class MergePipelineSimulation {
                 guard isOpen(number) else { return }
                 if github.prs[number]?.content == content {
                     github.approve(number)
-                    if !scenario.train { github.setLabel(number, CIGateConvention.fullSuiteLabel, on: true) }
+                    if scenario.reviewerLabels { github.setLabel(number, CIGateConvention.fullSuiteLabel, on: true) }
                 } else {
                     review(number, after: 0)
                 }

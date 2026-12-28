@@ -230,7 +230,9 @@ A cross-tenant finding (see the floor under Grading discipline) is refute-checke
 
 ### Step 5: Post Review
 
-> **Dry run (`--no-post` / `--dry-run`):** if `POST=false`, render the full review body below to **stdout** and **stop** — do not run `crow review post`, and do not add `ci:full`. The Step 5a guardrails still apply to the drafted body. Everything past this note assumes `POST=true`.
+> **Dry run (`--no-post` / `--dry-run`):** if `POST=false`, render the full review body below to **stdout** and **stop** — do not run `crow review post`. The Step 5a guardrails still apply to the drafted body. Everything past this note assumes `POST=true`.
+
+**Never add `ci:full`.** Your approval is all a PR needs from you, also when its `CI Gate` check is red for want of that label. Crow adds it when the PR's turn comes, and two suites at once waste one.
 
 Every Crow review must end with a verdict — **exactly one** of the two actions below. Comment-only reviews (`--comment` / `event: COMMENT`) are **not permitted**: they are ambiguous, don't move the PR forward, and effectively no-op the review.
 
@@ -448,45 +450,6 @@ If the command fails, or its output is not one line that starts with `[🐦‍�
 - Do not modify the URL — the link target is always `https://github.com/corveil/crow`, never a fork or a derived value from the local git remote.
 - Do not wrap the line in additional formatting (no blockquote, no extra brackets, no surrounding text).
 - This line MUST appear in every review body, regardless of whether you used `--approve` or `--request-changes`.
-
-### Step 5c: Add `ci:full` after an approve (CROW-1306)
-
-`ci:full` starts the label-gated suite on a repo whose required check is named `CI Gate` (ADR 0082). The approver's review session applies it. Run this step only after `crow review post … --approve` in Step 5a (**Write and post**, step 4) prints `"posted" : true`. A self-review's `--approve --self-review` counts: it set `crow/review` to `success`.
-
-- `--request-changes` does not add `ci:full`. Stop after that review posts.
-- `--no-post` / `--dry-run` (`POST=false`) does not add `ci:full`. Step 5 never posts, so this step does not run.
-- A PR with no check named exactly `CI Gate` does not get `ci:full`. Do not create the label in that repo.
-- A PR on **Hold** does not get `ci:full` (crow#1977). Someone decided to leave it alone, so nothing starts its suite.
-
-After `--approve` succeeds, run this on its own (one Bash call):
-
-```bash
-crow merge-gate --pr "<the PR URL Step 1 printed>"
-```
-
-If its JSON has `"autonomy": "hold"`, stop: do not add `ci:full`, and say in your final message that the PR is on Hold. Go on with any other answer, or if the command fails. `null` means another Crow owns the PR's session, so this one can't see its setting: if it is on Hold there, that Crow takes `ci:full` off again. Then run:
-
-```bash
-gh pr view "$PR" --json statusCheckRollup --jq '[.statusCheckRollup[]? | (.name // .context)] | any(. == "CI Gate")'
-```
-
-If that command does not print `true`, stop. Do not create `ci:full` and do not edit the PR.
-
-If it prints `true`, resolve the PR's repo, ensure the label there, then add it. Each of these is its own Bash call. The label lives on the repo that owns the PR (the base), so pass `--repo` — a fork checkout must not grow the label. Set `REPO` to the `owner/repo` the first command prints. `gh label create` exiting because the label already exists is success — continue to the add. `gh pr edit --add-label` on a PR that already has `ci:full` is success.
-
-```bash
-gh pr view "$PR" --json url --jq '(.url | split("/"))[3:5] | join("/")'
-```
-
-```bash
-gh label create "ci:full" --repo "$REPO" --color 0E8A16 --description "Run the full CI suite (ADR 0082)"
-```
-
-```bash
-gh pr edit "$PR" --add-label "ci:full"
-```
-
-If creating or adding the label fails for a reason other than the label already existing, report the failure and leave the approval in place. A missing `ci:full` keeps the fail-closed `CI Gate` red.
 
 ### Step 5d: The review line (crow#1816)
 

@@ -71,16 +71,24 @@ extension AutoMergeController {
         /// in a row (crow#1977): `crow:merge` is missing or left over, or
         /// GitHub auto-merge is still armed. It goes on trying.
         case settingNotApplied = "setting-not-applied"
+        /// The merge train acts in the PR's repo, so it merges the PR, not the
+        /// watcher (crow#1983).
+        case mergeTrain = "merge-train"
+        /// A step of the merge train failed for the PR several times in a row.
+        case mergeTrainFailed = "merge-train-failed"
+        /// Crow couldn't add `ci:full` to a Ship PR where no train acts.
+        case fullSuiteLabelFailed = "ci-full-not-added"
 
         /// Whether retrying could change the outcome. Drives whether the UI
         /// warns loudly and whether a notification fires at all.
         var isPermanent: Bool {
             switch self {
-            case .noCrowSessionTrailer, .backendLacksAutoMerge, .directMergeFailed:
+            case .noCrowSessionTrailer, .backendLacksAutoMerge, .directMergeFailed, .fullSuiteLabelFailed:
                 true
             case .alreadyEnabled, .notOpen, .draft, .noMergeLabel, .conflicting,
                  .changesRequested, .inFlight, .notInViewerPRs,
-                 .updateBranchAlreadyAttempted, .watcherOff, .mergeGateHold, .settingNotApplied:
+                 .updateBranchAlreadyAttempted, .watcherOff, .mergeGateHold, .settingNotApplied,
+                 .mergeTrain, .mergeTrainFailed:
                 false
             }
         }
@@ -95,7 +103,8 @@ extension AutoMergeController {
         /// What's published is only what nothing else on screen can tell you.
         ///
         /// `gateReasons` (crow#1817) is the merge gate's sentence for
-        /// `.mergeGateHold`: what still holds the merge. `optInCommand` rides
+        /// `.mergeGateHold`: what still holds the merge. It is the train's for
+        /// `.mergeTrain`, and what failed for the two failures. `optInCommand` rides
         /// it when only the missing review holds a green PR, and names the
         /// command that opts the repo in to merging without one (CROW-1763).
         func state(repo: String, optInCommand: String? = nil, gateReasons: String? = nil) -> AutoMergeState? {
@@ -107,6 +116,22 @@ extension AutoMergeController {
                     message += " To merge this repo's PRs without a review, run: \(optInCommand)"
                 }
                 return AutoMergeState(phase: .stalled, reason: rawValue, message: message, permanent: false)
+            case .mergeTrain:
+                return AutoMergeState(
+                    phase: .stalled, reason: rawValue, message: (gateReasons ?? "The merge train has it") + ".",
+                    permanent: false)
+            case .mergeTrainFailed:
+                return AutoMergeState(
+                    phase: .blocked, reason: rawValue,
+                    message: "The merge train went on without this PR: \(gateReasons ?? "a step failed"). It tries "
+                        + "again within an hour. To try now, press Retry on the PR's row or run `crow retry-auto-merge`.",
+                    permanent: false)
+            case .fullSuiteLabelFailed:
+                return AutoMergeState(
+                    phase: .blocked, reason: rawValue,
+                    message: "Crow couldn't add ci:full to this PR, so its full suite doesn't run: "
+                        + "\(gateReasons ?? "it failed"). Add the label on GitHub.",
+                    permanent: true)
             // `publishSettingNotApplied` writes that one: it names what failed.
             case .notOpen, .draft, .noMergeLabel, .conflicting, .changesRequested, .settingNotApplied:
                 return nil
@@ -194,19 +219,39 @@ extension AutoMergeController {
     /// can cause; or the PR isn't mergeable right now (crow#1817), in gh's
     /// words ("Pull request owner/repo#N is not mergeable: …") or GitHub's
     /// ("Pull Request is not mergeable").
-    nonisolated static func mergeRefusal(_ error: Error) -> String? {
-        if ManualMergePolicy.isHeadMismatch(error) { return "the head moved after the merge gate checked it" }
-        let message: String
-        if case ShellRunnerError.nonZeroExit(_, let output) = error {
-            message = output
-        } else {
-            message = error.localizedDescription
+    nonisolated static func mergeRefusal(_ error: Error) -> String? { mergeRefusal(message: failureText(error)) }
+
+    nonisolated static func mergeRefusal(message: String) -> String? {
+        if message.localizedCaseInsensitiveContains("Head branch was modified") {
+            return "the head moved after the merge gate checked it"
         }
         if message.localizedCaseInsensitiveContains("Base branch was modified") {
             return "the base branch moved during the merge"
         }
         return message.localizedCaseInsensitiveContains("is not mergeable")
             ? "GitHub no longer reports it mergeable" : nil
+    }
+
+    /// What a failed call said: gh's own output when it ran at all.
+    nonisolated static func failureText(_ error: Error) -> String {
+        if case ShellRunnerError.nonZeroExit(_, let output) = error { return output }
+        return error.localizedDescription
+    }
+
+    /// Whether a failed write to GitHub failed for a reason that passes by
+    /// itself: GitHub refused a merge that can go through later
+    /// (``mergeRefusal(_:)``), its servers or the network were down, or the
+    /// rate limit ran out. Such a failure is retried and never given up on
+    /// (crow#1983). gh doesn't mark these, so they are told by its words; one
+    /// that isn't recognized counts as a try.
+    nonisolated static func isPassingFailure(_ message: String) -> Bool {
+        if mergeRefusal(message: message) != nil { return true }
+        return message.range(
+            of: #"HTTP (429|50[0-4])\b|rate limit|rate_limited|timed? ?out|connection (refused|reset|closed)"#
+                + #"|error connecting to|could not resolve host|no such host|network is unreachable"#
+                + #"|couldn't respond to your request in time|something went wrong|service unavailable|bad gateway"#
+                + #"|unexpected EOF|TLS handshake"#,
+            options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// Whether the missing review is all that holds a PR the gate reports only
@@ -271,7 +316,7 @@ extension AutoMergeController {
     /// aggregate summary line without the loop body reaching into the caller's
     /// counters — the single-session caller has no counters at all.
     struct AutoMergeOutcome {
-        enum Dispatch: String { case none, updateBranch, directMerge }
+        enum Dispatch: String { case none, updateBranch, fullSuite, directMerge }
         var dispatch: Dispatch = .none
         /// Pre-formatted `<key>:<reason>` token for the per-poll summary line.
         /// `nil` when the session was never a candidate (no `.pr` link) — that

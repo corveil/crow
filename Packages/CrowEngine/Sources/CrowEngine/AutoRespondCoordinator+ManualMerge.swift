@@ -32,10 +32,16 @@ extension AutoRespondCoordinator {
     /// operator was shown, when given). A `BEHIND` PR gets its branch updated
     /// instead. After a merge, a running agent is told its branch is gone.
     ///
+    /// Where the merge train acts it merges nothing: it puts the PR at the
+    /// front of the train (crow#1983). `caller` is the session the request came
+    /// from, nil for the operator.
+    ///
     /// Needs no terminal and no running agent: that's the point. A refusal or
     /// failure changes nothing on the host, and the caller can offer the
     /// prompt path (``dispatchManual(action:sessionID:)``) instead.
-    public func mergePRDirectly(sessionID: UUID, expectedHeadSha: String?) async -> ManualMergeResult {
+    public func mergePRDirectly(
+        sessionID: UUID, expectedHeadSha: String?, caller: UUID? = nil
+    ) async -> ManualMergeResult {
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
             CrowLog.info("[QuickAction] Skipping direct merge for session \(sessionID.uuidString): no PR link")
             return .noPRLink
@@ -56,6 +62,11 @@ extension AutoRespondCoordinator {
         } catch {
             CrowLog.info("[QuickAction] Direct merge of \(prURL) failed reading the PR: \(error.localizedDescription)")
             return .failed(reason: "couldn't read the PR from \(backend.provider): \(error.localizedDescription)")
+        }
+
+        if let onTrain = await mergeTrainHandoff(sessionID, prURL, snapshot, expectedHeadSha, caller) {
+            CrowLog.info("[QuickAction] Merge PR of \(prURL) went to the merge train: \(onTrain)")
+            return onTrain
         }
 
         // The review rule (crow#1817): the board's, plus the repo's

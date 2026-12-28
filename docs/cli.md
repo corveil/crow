@@ -160,8 +160,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow mcp token mint`](#crow-mcp-token-mint) | Mint a scoped MCP bearer token |
 | [`crow mcp token revoke`](#crow-mcp-token-revoke) | Revoke an MCP bearer token or an OAuth grant |
 | [`crow merge-gate`](#crow-merge-gate) | Say whether Crow's automation may merge a PR now, and if not, why |
-| [`crow merge-train`](#crow-merge-train) | Show the merge train's plan for each repo's Ship PRs, beside what happened (trial) |
+| [`crow merge-train`](#crow-merge-train) | Merge each repo's Ship PRs as one train, or only plan it |
 | [`crow merge-train compare`](#crow-merge-train-compare) | Compare what the merge train planned with what happened, per PR |
+| [`crow merge-train set`](#crow-merge-train-set) | Turn the merge train on for a repo, or back to only planning |
 | [`crow merge-train status`](#crow-merge-train-status) | Show each repo's train: every PR's place, state, next step and why it waits |
 | [`crow new-session`](#crow-new-session) | Create a new session |
 | [`crow new-terminal`](#crow-new-terminal) | Create a terminal tab inside Crow (tmux) |
@@ -2827,15 +2828,15 @@ Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its se
 
 ## `crow merge-train`
 
-Show the merge train's plan for each repo's Ship PRs, beside what happened (trial).
+Merge each repo's Ship PRs as one train, or only plan it.
 
 ```
-crow merge-train <status|compare>
+crow merge-train <status|compare|set>
 ```
 
-One train per repo plans every branch update, ci:full and merge of its Ship PRs, approved ones first, one at a time where the base takes only up-to-date branches. In this version it runs in shadow: it logs the plan and changes nothing on GitHub. A trial, off by default: crow flag on merge.trainShadow. See docs/merge-train.md.
+One train per repo takes every branch update, ci:full and merge of its Ship PRs, approved ones first, one at a time where the base takes only up-to-date branches. It does this only in the repos you turn on with crow merge-train set, and nothing else in crowd takes these steps there. Elsewhere it can only plan: with the trial flag merge.trainShadow on, it logs what it would do and changes nothing on GitHub. See docs/merge-train.md.
 
-Subcommands: [`status`](#crow-merge-train-status), [`compare`](#crow-merge-train-compare).
+Subcommands: [`status`](#crow-merge-train-status), [`compare`](#crow-merge-train-compare), [`set`](#crow-merge-train-set).
 
 ---
 
@@ -2856,6 +2857,23 @@ planned and happened have the suites per merged PR for the PRs both sides have n
 
 ---
 
+## `crow merge-train set`
+
+Turn the merge train on for a repo, or back to only planning.
+
+```
+crow merge-train set --repo <repo> --acting <acting>
+```
+
+With --acting true the train updates, labels (ci:full) and merges the repo's Ship PRs. The auto-merge watcher, auto-rebase (but for conflicts) and the CI queue then leave the repo to it, and Merge PR puts a PR at its front. With --acting false they take over again, and the train at most plans. Writes mergeTrain.actingRepos in config.json and takes effect at once, without a restart. If several people run Crow on one repo, each train sees only its own Crow's PRs.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo (owner/name) |
+| `--acting` | `<acting>` | yes | Whether the train acts in the repo (true or false) |
+
+---
+
 ## `crow merge-train status`
 
 Show each repo's train: every PR's place, state, next step and why it waits.
@@ -2864,7 +2882,7 @@ Show each repo's train: every PR's place, state, next step and why it waits.
 crow merge-train status [--repo <repo>]
 ```
 
-Reads crowd's last pass (every minute). state is queued, ready, updating, testing, merging or needs_you, and stop says what needs you: conflict, red_checks or stale_approval. next_step is what the train would do now. merged lists the last 24 hours. repos is empty while the trial is off.
+Reads crowd's last pass (every minute). state is queued, ready, updating, testing, merging or needs_you, and stop says what needs you: conflict, red_checks or stale_approval. next_step is what the train does next, or would do where it only plans. acting_repos are the repos where it acts, and each repo's acting says the same. merged lists the last 24 hours. A repo where the train doesn't act is in repos only while the trial is on.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3251,7 +3269,7 @@ Dispatch a PR quick action into a session's agent terminal.
 crow quick-action --session <session> --action <action> [--head-sha <head-sha>] [--via-agent]
 ```
 
-A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a zero exit code — the RPC succeeded, the session just had no terminal to send to (or no linked PR). Check `dispatched` rather than the exit code. On a GitHub session, mergePR merges through the daemon after re-checking the PR, with no agent involved, and prints {"direct": true, "result": "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the merge prompt instead. Run inside a Crow session ($CROW_SESSION_ID set), the action names that session as its sender (from_session), so the target's attention record counts it under session, not as the operator's.
+A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a zero exit code — the RPC succeeded, the session just had no terminal to send to (or no linked PR). Check `dispatched` rather than the exit code. On a GitHub session, mergePR merges through the daemon after re-checking the PR, with no agent involved, and prints {"direct": true, "result": "merged|refused|branch_updating|on_train|merge_failed", …}. Check `result` there: `dispatched` is true only for "merged". --via-agent sends the merge prompt instead. Where the merge train acts (crow merge-train set), mergePR sets the PR to Ship and puts it at the front of the train, which merges it: "on_train", also with --via-agent. Run inside a Crow session ($CROW_SESSION_ID set), the action names that session as its sender (from_session), so the target's attention record counts it under session, not as the operator's.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4286,7 +4304,7 @@ crowd checks every 30 s, browsers or not, and ends the snooze at its time, or ea
 
 Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1h30m, 2d, 1w) or --indefinitely. It is refused while the agent waits on an approval; with a question open it is allowed, and the question stays open. The primary Manager and a completed or archived session can't be snoozed.
 
-With --indefinitely Crow also starts no work in the session by itself: it doesn't continue a turn a runner's exit cut short, a job run's remaining prompts wait until the snooze ends, and its PR isn't on the CI queue or the merge train.
+With --indefinitely Crow also starts no work in the session by itself: it doesn't continue a turn a runner's exit cut short, a job run's remaining prompts wait until the snooze ends, and its PR isn't on the CI queue. A PR set to Ship still merges.
 
 Crow snoozes a session by itself, with no end time, once it has been idle for 7 days (snoozed_for_idle: true). Such a snooze also ends when the agent works again. Turn it off with crow ui set --move-idle-to-later false.
 

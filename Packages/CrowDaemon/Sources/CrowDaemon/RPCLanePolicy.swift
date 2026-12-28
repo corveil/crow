@@ -306,6 +306,8 @@ enum RPCLanePolicy {
         // The on/off flag is `ciQueue.enabled` in config.json, so it shares the
         // config lane with the other `*-set` writers.
         "ci-queue-set": .fixed(.config),
+        // Where the merge train acts (crow#1983): `mergeTrain.actingRepos`.
+        "merge-train-set": .fixed(.config),
         // Operator actions read-modify-write the repo's queue file
         // (`.claude/ci-queues/{owner}-{name}.json`) and may call GitHub (let-run
         // re-reads the PR and adds `ci:full`). Keyed on the repo: two actions on

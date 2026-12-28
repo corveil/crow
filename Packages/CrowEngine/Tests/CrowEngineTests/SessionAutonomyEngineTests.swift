@@ -735,12 +735,12 @@ struct SessionAutonomyEngineTests {
             == "#42:merge-gate-hold(approval-stale)")
     }
 
-    /// Any other failure may be a blip or may never go away: a few tries on
-    /// one head, then the PR says Crow gave up.
+    /// Any other failure may never go away: a few tries on one head, then the
+    /// PR says Crow gave up.
     @Test func anUnknownMergeFailureIsTriedThreeTimes() async throws {
         let h = Self.harness(
             setting: .ship,
-            shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: "error connecting to api.github.com"))
+            shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: "HTTP 403: Resource not accessible"))
         h.shell.crowSession = h.session.id
         let approved = Self.pr(latestReviewStates: ["APPROVED"])
         for attempt in 1...AutoMergeController.maxMergeFailures {
@@ -753,6 +753,25 @@ struct SessionAutonomyEngineTests {
         #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved]).skip?
             .hasSuffix(":direct-merge-failed") == true)
         #expect(h.calls(with: "--match-head-commit").count == AutoMergeController.maxMergeFailures)
+    }
+
+    /// An outage or a spent rate limit passes, however long it lasts: tried
+    /// again on each poll, never latched (crow#1983).
+    @Test(arguments: ["error connecting to api.github.com", "HTTP 502: Bad Gateway", "API rate limit exceeded"])
+    func aMergeThatFailsForAPassingReasonIsRetriedNotLatched(output: String) async throws {
+        let h = Self.harness(
+            setting: .ship, shell: ScriptedGitHub(failing: ["--match-head-commit"], failureOutput: output))
+        h.shell.crowSession = h.session.id
+        let approved = Self.pr(latestReviewStates: ["APPROVED"])
+        for _ in 0..<(AutoMergeController.maxMergeFailures * 2) {
+            #expect(h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
+                .dispatch == .directMerge)
+            try await Self.drain(h)
+        }
+        h.shell.failing = []
+        _ = h.tracker.evaluateAutoMerge(session: h.session, byURL: [approved.url: approved])
+        try await Self.drain(h)
+        #expect(h.state.autoMergeState[h.session.id]?.phase == .merged)
     }
 
     /// In the merge, or in the read of the PR's commits before it.
@@ -812,7 +831,7 @@ struct SessionAutonomyEngineTests {
 
     /// The report's review half is the unfiltered one crowd's CI queue reads
     /// (crow#1817 review): `no-checks-ran` stays in it beside the top-level
-    /// `checks-not-passing`, so `queue.sh` and crowd agree.
+    /// `checks-not-passing`.
     @Test func theMergeGateReviewHalfMatchesTheQueueWhenNoCheckRan() async throws {
         let h = Self.harness(
             setting: .ship,
@@ -830,7 +849,7 @@ struct SessionAutonomyEngineTests {
     /// `crow merge-gate` gives the watcher's answer for a Ship PR that
     /// GitHub left with an empty review decision after an approving review
     /// (crow#1817 review round 2): the seed and the cascade point the agent at
-    /// the verb, and `queue.sh` reads its review half.
+    /// the verb.
     @Test func theMergeGateCountsAShipSessionsApprovalAsTheWatcherDoes() async throws {
         let shell = ScriptedGitHub(labels: ["crow:merge"], latestReviewStates: ["APPROVED"])
         let h = Self.harness(setting: .ship, shell: shell)

@@ -2,20 +2,22 @@ import ArgumentParser
 import CrowIPC
 import Foundation
 
-// MARK: - crow merge-train (crow#1978)
+// MARK: - crow merge-train (crow#1978, crow#1983)
 
 public struct MergeTrainCommand: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "merge-train",
-        abstract: "Show the merge train's plan for each repo's Ship PRs, beside what happened (trial)",
+        abstract: "Merge each repo's Ship PRs as one train, or only plan it",
         discussion: """
-        One train per repo plans every branch update, ci:full and merge of its \
+        One train per repo takes every branch update, ci:full and merge of its \
         Ship PRs, approved ones first, one at a time where the base takes only \
-        up-to-date branches. In this version it runs in shadow: it logs the plan \
-        and changes nothing on GitHub. A trial, off by default: crow flag on \
-        merge.trainShadow. See docs/merge-train.md.
+        up-to-date branches. It does this only in the repos you turn on with crow \
+        merge-train set, and nothing else in crowd takes these steps there. \
+        Elsewhere it can only plan: with the trial flag merge.trainShadow on, it \
+        logs what it would do and changes nothing on GitHub. See \
+        docs/merge-train.md.
         """,
-        subcommands: [MergeTrainStatus.self, MergeTrainCompare.self]
+        subcommands: [MergeTrainStatus.self, MergeTrainCompare.self, MergeTrainSet.self]
     )
 
     public init() {}
@@ -28,8 +30,10 @@ public struct MergeTrainStatus: ParsableCommand {
         discussion: """
         Reads crowd's last pass (every minute). state is queued, ready, updating, \
         testing, merging or needs_you, and stop says what needs you: conflict, \
-        red_checks or stale_approval. next_step is what the train would do now. \
-        merged lists the last 24 hours. repos is empty while the trial is off.
+        red_checks or stale_approval. next_step is what the train does next, or \
+        would do where it only plans. acting_repos are the repos where it acts, and \
+        each repo's acting says the same. merged lists the last 24 hours. A repo \
+        where the train doesn't act is in repos only while the trial is on.
         """
     )
 
@@ -44,6 +48,36 @@ public struct MergeTrainStatus: ParsableCommand {
 
     public func run() throws {
         printJSON(try rpc("get-merge-train", params: repo.map { ["repo": .string($0)] } ?? [:]))
+    }
+}
+
+public struct MergeTrainSet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Turn the merge train on for a repo, or back to only planning",
+        discussion: """
+        With --acting true the train updates, labels (ci:full) and merges the \
+        repo's Ship PRs. The auto-merge watcher, auto-rebase (but for conflicts) \
+        and the CI queue then leave the repo to it, and Merge PR puts a PR at its \
+        front. With --acting false they take over again, and the train at most \
+        plans. Writes mergeTrain.actingRepos in config.json and takes effect at \
+        once, without a restart. If several people run Crow on one repo, each \
+        train sees only its own Crow's PRs.
+        """
+    )
+
+    @Option(name: .customLong("repo"), help: "The repo (owner/name)")
+    var repo: String
+
+    @Option(name: .customLong("acting"), help: "Whether the train acts in the repo (true or false)")
+    var acting: Bool
+
+    public init() {}
+
+    public func validate() throws { try validateCIQueueRepo(repo) }
+
+    public func run() throws {
+        printJSON(try rpc("merge-train-set", params: ["repo": .string(repo), "acting": .bool(acting)]))
     }
 }
 

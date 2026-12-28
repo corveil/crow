@@ -70,7 +70,38 @@ struct ScaffolderFoldedSkillsTests {
             for skill in Scaffolder.retiredSkills {
                 #expect(!fm.fileExists(atPath: "\(skills)/\(skill.name)"), "\(skill.name) is still installed")
             }
+            // Its script wasn't there, so nothing is left in its place either.
+            #expect(!fm.fileExists(atPath: "\(skills)/crow-ci-queue/queue.sh"))
             #expect(fm.fileExists(atPath: "\(skills)/crow-workspace/SKILL.md"))
+        }
+    }
+
+    /// A Manager in the middle of `crow-ci-queue` runs `queue.sh` for its next
+    /// step, and is told to stop there (crow#1983). On every launch: an upgrade
+    /// doesn't end the session.
+    @Test func aSessionStillRunningTheQueueSkillIsToldToStop() throws {
+        try withDevRoot { devRoot in
+            let dir = "\(devRoot)/.claude/skills/crow-ci-queue"
+            try write("old", to: "\(dir)/SKILL.md")
+            try write("#!/bin/bash\necho old", to: "\(dir)/queue.sh")
+            for _ in 0..<2 {
+                try scaffold(devRoot)
+                #expect(!fm.fileExists(atPath: "\(dir)/SKILL.md"))
+                for step in ["status", "normalize", "advance", "watch"] {
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "\(dir)/queue.sh")
+                    process.arguments = [step, "--repo", "o/r"]
+                    let pipe = Pipe()
+                    process.standardOutput = pipe
+                    try process.run()
+                    let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    #expect(process.terminationStatus == 2)
+                    let answer = try #require(JSONSerialization.jsonObject(with: output) as? [String: Any])
+                    #expect(answer["status"] as? String == "error")
+                    #expect((answer["message"] as? String)?.contains("Stop now") == true)
+                }
+            }
         }
     }
 
@@ -160,7 +191,7 @@ struct ScaffolderFoldedSkillsTests {
         }
         #expect(Scaffolder.retiredSkills.map(\.name)
             == ["crow-batch-workspace", "crow-create-ticket", "crow-modernize", "crow-record-decisions",
-                "crow-release-review", "crow-release-test"])
+                "crow-ci-queue", "crow-release-review", "crow-release-test"])
     }
 
     /// A second launch, with nothing left to remove, changes nothing.

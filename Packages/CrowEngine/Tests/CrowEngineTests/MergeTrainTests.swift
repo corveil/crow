@@ -22,7 +22,10 @@ struct MergeTrainTests {
         var now = Date(timeIntervalSince1970: 1_800_000_000)
         var reads = 0
         var writes: [String] = []
+        /// The write that fails, with ``error``.
         var failing: String?
+        /// Not one that passes by itself.
+        var error = "HTTP 403: Resource not accessible"
         /// Runs before a read of this PR is answered.
         var onRead: ((Int) -> Void)?
 
@@ -31,7 +34,7 @@ struct MergeTrainTests {
                 readPR: { _, n in
                     self.reads += 1
                     self.onRead?(n)
-                    return self.prs[n].map { .success($0) } ?? .failure(CIQueueIOError("HTTP 502"))
+                    return self.answer(n).map { .success($0) } ?? .failure(CIQueueIOError("HTTP 502"))
                 },
                 labeledOpen: { _ in
                     self.prs.values.filter { $0.isOpen && $0.fullLabel }.map { CIQueueForeignPR(number: $0.number) }
@@ -43,10 +46,22 @@ struct MergeTrainTests {
                 now: { self.now })
         }
 
+        /// An approval is of the current head, unless the test says which
+        /// commit it was given on (`approvedCommitOids`).
+        private func answer(_ n: Int) -> CIQueuePR? {
+            guard var pr = prs[n] else { return nil }
+            pr.reviewsFetched = true
+            if pr.review == "APPROVED", pr.approvedCommitOids.isEmpty {
+                pr.approvedCommitOids = [pr.head]
+                if pr.latestReviewStates.isEmpty { pr.latestReviewStates = ["APPROVED"] }
+            }
+            return pr
+        }
+
         var actuator: MergeTrain.Actuator {
             @Sendable func write(_ what: String, _ n: Int, _ change: () -> Void) -> CIQueueIOError? {
                 writes.append("\(what) \(n)")
-                if what == failing { return CIQueueIOError("HTTP 500") }
+                if what == failing { return CIQueueIOError(error) }
                 change()
                 return nil
             }
@@ -99,7 +114,12 @@ struct MergeTrainTests {
     let gh = FakeGitHub()
     let appState = AppState()
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("merge-train-\(UUID().uuidString)")
-    final class Box { var on = true; var settings: [UUID: SessionAutonomy] = [:]; var sessions: [Int: UUID] = [:] }
+    final class Box {
+        var on = true
+        var acting = ["o/r"]
+        var settings: [UUID: SessionAutonomy] = [:]
+        var sessions: [Int: UUID] = [:]
+    }
     let box = Box()
 
     /// An open PR of its own session: approved, unlabeled, in a repo with the
@@ -128,6 +148,8 @@ struct MergeTrainTests {
         let train = MergeTrain(
             appState: appState, directory: directory, io: gh.io, actuator: acting ? gh.actuator : nil,
             enabledProvider: { [box] in box.on })
+        train.settingsProvider = { [box] in MergeTrainSettings(actingRepos: acting && box.on ? box.acting : []) }
+        train.tickAfterActions = false
         train.mergeSettingProvider = { [box] in box.settings[$0.id] }
         train.mergeGateRulesProvider = { _, _ in .approvedOnly }
         return train
@@ -161,10 +183,10 @@ struct MergeTrainTests {
         #expect(gh.writes == ["label 2"])
     }
 
-    @Test func aPRFromAnotherBranchThanItsSessionsIsNotOnIt() async {
+    @Test func inShadowAPRFromAnotherBranchThanItsSessionsIsNotOnIt() async {
         add(1)
         gh.prs[1]?.headRef = "someone-elses"
-        let train = train(acting: true)
+        let train = train(acting: false)
         await tick(train)
         #expect(cars(train).isEmpty && gh.writes.isEmpty)
     }
@@ -277,6 +299,7 @@ struct MergeTrainTests {
         gh.prs[1]?.approvedCommitOids = ["an-older-head"]
         let train = MergeTrain(
             appState: appState, directory: directory, io: gh.io, actuator: gh.actuator, enabledProvider: { true })
+        train.settingsProvider = { MergeTrainSettings(actingRepos: ["o/r"]) }
         train.mergeSettingProvider = { _ in .ship }
         train.mergeGateRulesProvider = { _, _ in MergeGateRules(approval: .unattended) }
         for _ in 0..<3 { await tick(train) }
@@ -553,7 +576,7 @@ struct MergeTrainTests {
         add(2)
         gh.behind = [1: 1]
         let train = train(acting: false)
-        #expect(train.isShadow)
+        #expect(!train.acts(in: "o/r"))
         for _ in 0..<3 { await tick(train) }
         #expect(planned(train, 1) == [.turn, .update])
         // Someone else updates, labels and merges it.
@@ -880,7 +903,7 @@ struct MergeTrainTests {
 
     /// Everything the daemon's train can run, for a PR that is due an update,
     /// one that is due `ci:full` and one that is due a merge.
-    @Test func theLiveTrainOnlyReadsFromGitHub() async throws {
+    @Test func theLiveTrainOnlyReadsFromGitHubWhereItDoesNotAct() async throws {
         final class Recorder: ShellRunner, @unchecked Sendable {
             let lock = NSLock()
             var calls: [[String]] = []
@@ -898,6 +921,7 @@ struct MergeTrainTests {
                             created: "2026-10-23T09:01:00Z",
                             runs: n == 3 ? CIQueuePolicyTests.green : CIQueuePolicyTests.failClosed,
                             conclusion: n == 3 ? "SUCCESS" : "FAILURE")],
+                        latestReviews: [["state": "APPROVED", "commit": ["oid": "h\(n)"]]],
                         rollupState: n == 3 ? "SUCCESS" : "FAILURE")
                 }
                 return #"{"data":{"repository":{"ref":null}}}"#
@@ -908,7 +932,7 @@ struct MergeTrainTests {
             let test = MergeTrainTests()
             test.add(n)
             let train = MergeTrain(
-                appState: test.appState, directory: test.directory, io: .live(shell: shell), enabledProvider: { true })
+                appState: test.appState, directory: test.directory, shell: shell, enabledProvider: { true })
             train.mergeSettingProvider = { _ in .ship }
             train.mergeGateRulesProvider = { _, _ in .approvedOnly }
             await train.tick()

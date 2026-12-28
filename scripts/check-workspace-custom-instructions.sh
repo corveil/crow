@@ -94,7 +94,6 @@ for skill in \
     crow-review-pr \
     crow-cascade-epic \
     crow-triage \
-    crow-ci-queue \
     crow-backlog-brief \
     crow-release \
     crow-control-room \
@@ -123,8 +122,8 @@ done
 #   with their default text instead.
 # - A skill that can't work without the Crow daemon says so and stops.
 # shellcheck disable=SC2016  # `${CLAUDE_SKILL_DIR}` and backticks below are literal
-plugin_skills="crow-workspace crow-review-pr crow-cascade-epic crow-triage crow-ci-queue crow-backlog-brief crow-release crow-control-room crow-diagnose my-follow-ups crow-show-image crow-catch-up"
-retired_skills="crow-batch-workspace crow-create-ticket crow-modernize crow-record-decisions crow-release-review crow-release-test"
+plugin_skills="crow-workspace crow-review-pr crow-cascade-epic crow-triage crow-backlog-brief crow-release crow-control-room crow-diagnose my-follow-ups crow-show-image crow-catch-up"
+retired_skills="crow-batch-workspace crow-create-ticket crow-modernize crow-record-decisions crow-ci-queue crow-release-review crow-release-test"
 skill_path_pattern="\\.claude/skills/($(echo "$plugin_skills $retired_skills crow-attribution crow-decision-pages" | tr ' ' '|'))/"
 description_of() {
     # The frontmatter `description:` value, folded lines included.
@@ -170,7 +169,7 @@ if [ -n "$placeholders" ]; then
     fail=1
 fi
 # shellcheck disable=SC2016  # backticks in the needles are literal, not command substitution
-for skill in crow-workspace crow-cascade-epic crow-ci-queue crow-backlog-brief \
+for skill in crow-workspace crow-cascade-epic crow-backlog-brief \
     crow-control-room crow-diagnose crow-release crow-review-pr crow-catch-up; do
     require "skills/${skill}/SKILL.md" \
         '> **Needs Crow.** This skill drives the `crow` CLI and the Crow daemon behind it.' \
@@ -217,6 +216,9 @@ require commands/crow-create-ticket.md '`crow-diagnose` skill'
 # shellcheck disable=SC2016
 require commands/crow-modernize.md '`crow-catch-up` skill'
 require commands/crow-record-decisions.md 'crow-decision-pages/REFERENCE.md'
+# crow#1983: crowd does what crow-ci-queue did, so its stub starts nothing.
+# shellcheck disable=SC2016
+require commands/crow-ci-queue.md 'crow merge-train status' "Don't add or remove \`ci:full\`"
 # crow#2020: a job or a habit that still runs an old name with its old arguments
 # must find the same step in the new skill.
 # shellcheck disable=SC2016
@@ -245,7 +247,7 @@ for skill in crow-backlog-brief crow-cascade-epic; do
     require "skills/${skill}/SKILL.md" "\`/crow-workspace\`'s **Several sessions**"
 done
 # shellcheck disable=SC2016
-for skill in crow-backlog-brief crow-cascade-epic crow-ci-queue; do
+for skill in crow-backlog-brief crow-cascade-epic; do
     require "skills/${skill}/SKILL.md" "\`/crow-workspace\`'s **Who adds \`crow:merge\`**"
 done
 config_reads="$(grep -rnF --include='*.md' -- '.claude/config.json' skills commands | grep -vF '**Never read' || true)"
@@ -325,21 +327,15 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         "its absence is the verification"
 done
 
-# CROW-1306: `ci:full` is the approver's action, applied only after
-# `gh pr review --approve` on a PR that already has a `CI Gate` check.
-# `--request-changes` and `--no-post` must not add it, and a repo with no
-# `CI Gate` check must not grow the label. Both skill halves carry the step.
-# shellcheck disable=SC2016  # the gh/jq needles are literal, not expansion
+# crow#1983: Crow adds `ci:full` when a PR's turn comes, so a reviewer must not.
+# The skill says so once, and has no command that adds it.
+# shellcheck disable=SC2016  # the needles are literal, not expansion
 for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
-    require "$f" \
-        "### Step 5c: Add \`ci:full\` after an approve (CROW-1306)" \
-        "do not add \`ci:full\`" \
-        "\`--request-changes\` does not add \`ci:full\`" \
-        "\`--no-post\` / \`--dry-run\` (\`POST=false\`) does not add \`ci:full\`" \
-        "no check named exactly \`CI Gate\` does not get \`ci:full\`" \
-        'any(. == "CI Gate")' \
-        'gh label create "ci:full" --repo "$REPO"' \
-        'gh pr edit "$PR" --add-label "ci:full"'
+    require "$f" '**Never add `ci:full`.**'
+    if grep -Fq -- '--add-label' "$f"; then
+        echo "DRIFT: $f adds a label; Crow adds ci:full itself (crow#1983)" >&2
+        fail=1
+    fi
 done
 
 # CROW-1543: every review writes its body to its own directory from
@@ -367,7 +363,7 @@ done
 # marks `crow/review` pending before reading code and posts through
 # `crow review post --self-review --head-sha`, which posts a comment review and
 # the verdict as a commit status (`ReviewBodyPostTests` in CrowCore). It is the
-# comment-only rule's one exception, and its approve still adds `ci:full`.
+# comment-only rule's one exception.
 # shellcheck disable=SC2016  # the needles are literal, not expansion
 for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.template; do
     require "$f" \
@@ -376,8 +372,7 @@ for f in skills/crow-review-pr/SKILL.md Resources/crow-review-pr-SKILL.md.templa
         'crow review post --pr "<PR URL>" --body-file "<body_file>" --approve --self-review --head-sha "<HEAD_SHA>"' \
         'crow review post --pr "<PR URL>" --body-file "<body_file>" --request-changes --self-review --head-sha "<HEAD_SHA>"' \
         '`"own_pr" : true`: you wrote this PR, and self-review is off for its repo. **Stop the review here**' \
-        "The one exception is a self-review" \
-        "A self-review's \`--approve --self-review\` counts"
+        "The one exception is a self-review"
     if grep -Fq -- "--self-review-repo" "$f"; then
         echo "DRIFT: $f names the self-review opt-in command (crow#1916)" >&2
         fail=1
@@ -591,76 +586,9 @@ for f in skills/crow-triage/SKILL.md Resources/crow-triage-SKILL.md.template; do
     fi
 done
 
-# CROW-1365: /crow-ci-queue ships a skill + helper script. Both halves of each
-# must stay byte-identical, and the skill must keep the policy it exists to
-# encode: one holder, update before label, a failed holder keeps its label,
-# the strip-and-report answer to the approver re-adding ci:full, foreign PRs
-# untouched, no merging, and a background watcher instead of polling.
-for pair in \
-    "skills/crow-ci-queue/SKILL.md:Resources/crow-ci-queue-SKILL.md.template" \
-    "skills/crow-ci-queue/queue.sh:Resources/crow-ci-queue-queue.sh.template"; do
-    left="${pair%%:*}"
-    right="${pair#*:}"
-    if [ ! -f "$right" ]; then
-        echo "MISSING FILE: $right" >&2
-        fail=1
-    elif [ -f "$left" ] && ! diff -q "$left" "$right" >/dev/null; then
-        echo "DRIFT: $left and $right differ — an edit must land in both halves" >&2
-        diff -u "$right" "$left" | head -40 >&2 || true
-        fail=1
-    fi
-done
-# shellcheck disable=SC2016  # backticks in the needles are literal, not command substitution
-for f in skills/crow-ci-queue/SKILL.md Resources/crow-ci-queue-SKILL.md.template; do
-    require "$f" \
-        '**One holder per repo.**' \
-        '**Update before label.**' \
-        '**A failed holder keeps its label**' \
-        '**Only Crow session PRs are touched,** and only a session' \
-        '**PRs that aren'"'"'t set to Ship stay outside the queue.**' \
-        '**Never ask about a PR on Hold**' \
-        'An `add` PR must carry `crow:merge`, like every queued PR' \
-        '**The queue never merges.**' \
-        '**Decision (CROW-1365): strip it again and report it.**' \
-        'normalize --repo {repo} --keep {holder}' \
-        'watch --repo {repo} --pr {holder} --ack-failure {sha}' \
-        '**If `controller_enabled` is `true`, stop here.**' \
-        '| `CONTROLLER_ON` |' \
-        '`run_in_background: true`'
-done
-require settings.json 'Bash(bash .claude/skills/crow-ci-queue/queue.sh *)'
-# queue.sh restates CIGateConvention in jq (it runs in the Manager, not in
-# crowd): the check name, the label, and the conclusions that make a red real.
-# Keep them in step with the Swift, so a change there fails here instead of
-# leaving the queue reading CI differently from the daemon (PR #1366 review).
-# The gate-only-red rule itself (actionableFailedChecks) is covered by
-# queue_test.sh's skipped/failure cases.
-ci_gate_swift="Packages/CrowCore/Sources/CrowCore/Models/CIGateConvention.swift"
-require "$ci_gate_swift" 'checkName = "CI Gate"' 'fullSuiteLabel = "ci:full"'
-require skills/crow-ci-queue/queue.sh '.name == "CI Gate"' '== "ci:full"'
-# crow#1787: one queue per repo — the skill's writes refuse while crowd's CI
-# queue controller runs it, and a watcher already running hands over on its
-# next poll (both watch loops call exit_if_controller).
-require skills/crow-ci-queue/queue.sh 'refuse_if_controller "normalize"' 'refuse_if_controller "advance"' \
-    'refuse_if_controller "watch"' 'EVENT=CONTROLLER_ON'
-if [ "$(grep -c '^    exit_if_controller$' skills/crow-ci-queue/queue.sh)" -ne 2 ]; then
-    echo "DRIFT: skills/crow-ci-queue/queue.sh: both watch loops must call exit_if_controller (crow#1787)" >&2
-    fail=1
-fi
-swift_bad=$(awk '/terminalNonSuccessConclusions: Set<String> = \[/,/^ *\]/' "$ci_gate_swift" \
-    | grep -o '"[A-Z_]*"' | tr -d '"' | sort | paste -sd, - || true)
-queue_bad=$(grep -E '^def bad:' skills/crow-ci-queue/queue.sh | grep -o '"[A-Z_]*"' | tr -d '"' | sort | paste -sd, - || true)
-if [ -z "$swift_bad" ] || [ "$swift_bad" != "$queue_bad" ]; then
-    echo "DRIFT: queue.sh's \`def bad\` ($queue_bad) must list CIGateConvention.terminalNonSuccessConclusions ($swift_bad)" >&2
-    fail=1
-fi
-for f in skills/crow-ci-queue/SKILL.md Resources/crow-ci-queue-SKILL.md.template; do
-    if [ -f "$f" ] && grep -Fq '\|' "$f"; then
-        echo "DRIFT: $f has a table-escaped pipe (\\|) — move that command into a fenced block" >&2
-        grep -Fn '\|' "$f" | head -5 >&2
-        fail=1
-    fi
-done
+# crowd and the web UI read the CI Gate convention from these two names.
+require Packages/CrowCore/Sources/CrowCore/Models/CIGateConvention.swift \
+    'checkName = "CI Gate"' 'fullSuiteLabel = "ci:full"'
 
 # CROW-1367: /crow-backlog-brief ships a skill, a page template, and a helper
 # script. All three must stay byte-identical with their Resources/ twins. The

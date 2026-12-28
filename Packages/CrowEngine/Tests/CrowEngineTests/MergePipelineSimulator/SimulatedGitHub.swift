@@ -97,6 +97,9 @@ final class SimulatedGitHub: @unchecked Sendable {
     private(set) var suites: [Suite] = []
     private(set) var merges: [Merge] = []
     private(set) var branchUpdates: [Int] = []
+    /// Who asked for each merge, branch update and `ci:full` change.
+    private(set) var writers: [(writer: Writer, what: String, pr: Int)] = []
+    enum Writer: String { case watcher, queue, train }
     private var baseCommits: [Date] = [start]
     /// The queue's last read of each PR, dropped when the PR or the base
     /// changes: building and parsing the JSON is most of a run's cost.
@@ -162,6 +165,8 @@ final class SimulatedGitHub: @unchecked Sendable {
     }
 
     // MARK: Writes Crow makes
+
+    func note(_ writer: Writer, _ what: String, _ pr: Int) { writers.append((writer, what, pr)) }
 
     func requestReview(_ number: Int) {
         write(number) { $0.reviewRequested = true }
@@ -407,9 +412,11 @@ struct SimulatedCodeBackend: CodeBackend {
     func disableAutoMerge(prURL: String) async throws { github.disableAutoMerge(n(prURL)) }
     func isAutoMergeOff(prURL: String) async throws -> Bool { github.isAutoMergeOff(n(prURL)) }
     func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws {
+        github.note(.watcher, "merge", n(prURL))
         try github.mergeNow(n(prURL), matchHead: matchHeadCommit)
     }
     func updateBranch(prURL: String) async throws {
+        github.note(.watcher, "update", n(prURL))
         guard github.updateFromBase(n(prURL)) else { throw SimulatedGitHub.Refused("already up to date") }
     }
     func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? { github.settings.strict }
@@ -418,7 +425,14 @@ struct SimulatedCodeBackend: CodeBackend {
     func addMergeLabel(prURL: String) async throws {
         github.setLabel(n(prURL), AutoMergeController.autoMergeLabel, on: true)
     }
-    func removeLabel(prURL: String, name: String) async throws { github.setLabel(n(prURL), name, on: false) }
+    func addFullSuiteLabel(prURL: String) async throws {
+        github.note(.watcher, "label", n(prURL))
+        github.setLabel(n(prURL), CIGateConvention.fullSuiteLabel, on: true)
+    }
+    func removeLabel(prURL: String, name: String) async throws {
+        if name == CIGateConvention.fullSuiteLabel { github.note(.watcher, "unlabel", n(prURL)) }
+        github.setLabel(n(prURL), name, on: false)
+    }
     func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
         guard let pr = github.prs[n(prURL)] else { throw SimulatedGitHub.Refused("no such pull request") }
         return ReviewingStatus(headSHA: pr.head, running: pr.running)
@@ -482,6 +496,7 @@ struct SimulatedGit: BranchUpdating {
         worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
     ) async -> RebaseOutcome {
         guard let pr = pr(branch) else { return .failed("no branch \(branch)") }
+        github.note(.watcher, "rebase", pr.number)
         return github.updateFromBase(pr.number) ? .rebasedAndPushed : .alreadyUpToDate
     }
     func mergeBaseIntoBranch(
@@ -494,7 +509,7 @@ struct SimulatedGit: BranchUpdating {
 
 extension CIQueueController.IO {
     /// `gh`, as the CI queue controller uses it.
-    static func simulated(_ github: SimulatedGitHub) -> Self {
+    static func simulated(_ github: SimulatedGitHub, as writer: SimulatedGitHub.Writer = .queue) -> Self {
         .init(
             readPR: { _, n in
                 do { return .success(try github.queueRead(n)) } catch {
@@ -507,9 +522,20 @@ extension CIQueueController.IO {
                     .map { CIQueueForeignPR(number: $0.number) }
             },
             behindBy: { _, _, sha in github.prs.values.first { $0.head == sha }.map(github.behind) },
-            addLabel: { _, n, label in github.setLabel(n, label, on: true); return nil },
-            removeLabel: { _, n, label in github.setLabel(n, label, on: false); return nil },
-            updateBranch: { _, n in github.updateFromBase(n) ? nil : CIQueueIOError("already up to date") },
+            addLabel: { _, n, label in
+                github.note(writer, "label", n)
+                github.setLabel(n, label, on: true)
+                return nil
+            },
+            removeLabel: { _, n, label in
+                github.note(writer, "unlabel", n)
+                github.setLabel(n, label, on: false)
+                return nil
+            },
+            updateBranch: { _, n in
+                github.note(writer, "update", n)
+                return github.updateFromBase(n) ? nil : CIQueueIOError("already up to date")
+            },
             now: { github.now })
     }
 }
@@ -525,12 +551,13 @@ extension MergeTrain.IO {
 
 extension MergeTrain.Actuator {
     static func simulated(_ github: SimulatedGitHub) -> Self {
-        let writes = CIQueueController.IO.simulated(github)
+        let writes = CIQueueController.IO.simulated(github, as: .train)
         return .init(
             addLabel: { await writes.addLabel($0, $1, CIGateConvention.fullSuiteLabel) },
             removeLabel: { await writes.removeLabel($0, $1, CIGateConvention.fullSuiteLabel) },
             updateBranch: writes.updateBranch,
             merge: { _, n, head in
+                github.note(.train, "merge", n)
                 do {
                     try github.mergeNow(n, matchHead: head)
                     return nil

@@ -10,7 +10,7 @@
       "name": "corveil-stack",
       "source": "./",
       "strict": false,
-      "description": "Crow's SDLC skills, left to right: diagnose an observation into a ticket, triage proposals, cascade an epic, set up work sessions, review PRs, queue CI, brief the backlog, take a release from the plan to the last test. Most of them drive the crow CLI and need the Crow daemon running.",
+      "description": "Crow's SDLC skills, left to right: diagnose an observation into a ticket, triage proposals, cascade an epic, set up work sessions, review PRs, brief the backlog, take a release from the plan to the last test. Most of them drive the crow CLI and need the Crow daemon running.",
       "author": {
         "name": "Corveil"
       },

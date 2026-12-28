@@ -32,6 +32,15 @@ Each repo has **one merge train** in `crowd`. It is the only part of Crow that a
 - Until part 2, the five parts keep acting, so what happens isn't what the train planned. The comparison counts a suite that another PR's merge out of turn forced separately, and leaves out PRs that merged before the train got to them, or to the commit that merged.
 - Shadow costs GitHub reads: about one GraphQL query per Ship PR a minute, and none while fewer than 1,000 points are left.
 
+## Amendment, 2026-12-27: it acts, repo by repo (crow#1983)
+
+- **Acting is a setting per repo**, `mergeTrain.actingRepos`, empty at first. `crowd` reads it again right before each write, so turning it off needs no restart. The other writers ask the same setting before each of theirs, so a repo always has one writer.
+- **There is a live `Actuator` now.** `crowd`'s train gets it at start, and the setting decides, per repo, whether a planned step is taken. This replaces "shadow is a missing part": one process acts in some repos and plans in others.
+- **On the train, where it acts, is every PR the auto-merge watcher would merge**, not only those of live work sessions. The watcher leaves the repo to the train, so a PR the train left out would never merge.
+- **The review skill's `ci:full` step and `crow-ci-queue` are gone**, everywhere. Where no train acts, the CI queue adds the label to the PRs it takes while it is on, and the auto-merge watcher to every other Ship PR that lacks only its suite. A PR no session here owns needs a person to add it. So does one without a `Crow-Session` trailer where the train acts: the train leaves that label on, and waits for that suite as for another person's.
+- **The CI queue controller stays**, for repos where the train doesn't act. It can go once every repo acts.
+- **Merge PR puts a PR at the front** and doesn't merge at once. Since nobody watches that merge, it needs an approval of the PR's newest commit, whichever session was clicked. The click stands in for the label and the trailer, never for the review.
+
 ## Alternatives considered
 
 - **Extend the CI queue controller.** It owns only the label, and leaves updates and merges to the watchers, which is the problem.

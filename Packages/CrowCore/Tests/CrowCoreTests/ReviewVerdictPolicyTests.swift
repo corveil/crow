@@ -608,9 +608,9 @@ struct ReviewVerdictPolicyTests {
         #expect(!expanded.contains("**Strengths:**\n- [Positive security aspects]"))
         #expect(expanded.contains("### Needs a human (only when a finding is handed off)"))
         #expect(expanded.contains("### Step 5d: The review line (crow#1816)"))
-        // `ci:full` is the only label the skill adds.
-        #expect(expanded.components(separatedBy: "--add-label \"").count == 2)
-        #expect(expanded.contains("--add-label \"ci:full\""))
+        // The skill adds no label: crowd adds `ci:full` (crow#1983).
+        #expect(!expanded.contains("--add-label"))
+        #expect(expanded.contains("**Never add `ci:full`.**"))
     }
 
     /// crow#1937: a grown diff is a note under its own heading. Whatever the

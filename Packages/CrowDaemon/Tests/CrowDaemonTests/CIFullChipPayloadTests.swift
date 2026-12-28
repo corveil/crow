@@ -46,6 +46,16 @@ struct CIFullChipPayloadTests {
         #expect(row(id, config())?["pr"] == row(id, nil)?["pr"])
     }
 
+    /// The web offers Merge PR for a PR that waits for its suite only where
+    /// the merge train acts (crow#1983).
+    @Test func aPRInARepoTheTrainActsInSaysSo() {
+        let on = add(1, repo: "O/R", waiting)
+        let off = add(2, repo: "o/other", waiting)
+        let rows = encodeLiveSessions(snapshotLiveSessions(from: appState, trainRepos: ["o/r"]))["sessions"]?.objectValue
+        #expect(rows?[on.uuidString]?.objectValue?["on_merge_train"] == .bool(true))
+        #expect(rows?[off.uuidString]?.objectValue?["on_merge_train"] == nil)
+    }
+
     @Test func theRPCReadsTheFlagOnEachCall() async throws {
         let id = add(1, waiting)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ci-full-\(UUID().uuidString)").path

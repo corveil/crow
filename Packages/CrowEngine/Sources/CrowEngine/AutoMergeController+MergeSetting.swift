@@ -171,17 +171,19 @@ extension AutoMergeController {
         }
 
         let wasArmed = sessions.contains { $0.autoMergeEnabledAt != nil }
-        let armed = sync.setting.mode != .ship && wasArmed
-        // A PR on Hold with `ci:full`: a reviewer on another Crow, which can't
-        // see this setting, added it on approving. Off again, so no later push
-        // runs the suite.
+        // Where the merge train acts, GitHub merges nothing on its own either.
+        let onTrain = owner.actingTrain(forPR: link.url) != nil
+        // In flight means Crow itself just merged it.
+        let armed = wasArmed && (sync.setting.mode != .ship || onTrain && !autoMergeInFlight.contains(link.url))
+        // A PR on Hold with `ci:full`: a person, or an older Crow's reviewer,
+        // added it. Off again, so no later push runs the suite.
         let suite = sync.setting.mode == .hold && pr.labels.contains {
             $0.name.caseInsensitiveCompare(CIGateConvention.fullSuiteLabel) == .orderedSame
         }
         // On Ship an armed PR stays armed, and Crow leaves the merge to GitHub.
         // Once somebody (or GitHub) turned that off, nothing would merge it.
         // In flight means Crow itself just merged it.
-        let maybeOff = sync.setting.mode == .ship && wasArmed
+        let maybeOff = sync.setting.mode == .ship && wasArmed && !onTrain
             && !autoMergeInFlight.contains(link.url)
         let write = sync.write == true && Self.labelWaits(on: pr) ? nil : sync.write
         guard write != nil || armed || suite || maybeOff else {
@@ -195,7 +197,7 @@ extension AutoMergeController {
             // Before `crow:merge`, or taking that off starts a suite first.
             if suite {
                 do {
-                    try await backend.removeLabel(prURL: url, name: CIGateConvention.fullSuiteLabel)
+                    try await controller.owner.takeFullSuiteLabelOff(prURL: url, backend: backend)
                     CrowLog.automation("merge-setting: took ci:full off \(url), which is on Hold")
                 } catch {
                     failures.append("couldn't take ci:full off it, so a push may still start its full suite: "

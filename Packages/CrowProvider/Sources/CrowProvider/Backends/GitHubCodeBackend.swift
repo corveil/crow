@@ -431,6 +431,30 @@ public struct GitHubCodeBackend: CodeBackend {
         )
     }
 
+    public func addFullSuiteLabel(prURL: String) async throws {
+        let label = CIGateConvention.fullSuiteLabel
+        func add() async throws {
+            _ = try await shellRunner.run(
+                args: ["gh", "pr", "edit", prURL, "--add-label", label], env: [:], cwd: NSTemporaryDirectory())
+        }
+        do {
+            try await add()
+        } catch ShellRunnerError.nonZeroExit(_, let output)
+            where output.localizedCaseInsensitiveContains("'\(label)' not found") {
+            guard let target = ReviewBodyPost.Target(prURL: prURL) else {
+                throw ProviderError.commandFailed("addFullSuiteLabel: could not parse \(prURL)")
+            }
+            do {
+                _ = try await shellRunner.run(
+                    args: ["gh", "label", "create", label, "--repo", "\(target.host)/\(target.owner)/\(target.repo)",
+                           "--color", "0E8A16", "--description", "Run the full CI suite"],
+                    env: [:], cwd: NSTemporaryDirectory())
+            } catch ShellRunnerError.nonZeroExit(_, let output)
+                where output.localizedCaseInsensitiveContains("already exists") {}
+            try await add()
+        }
+    }
+
     // MARK: - A review is running (CROW-1310, crow#1975)
 
     // Direct argv from `$TMPDIR`, like `addMergeLabel`: the review clone's cwd
