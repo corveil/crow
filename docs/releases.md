@@ -295,7 +295,7 @@ A signed-in phone can approve: whoever holds your unlocked phone, signed in to C
 1. It plans the release, or finds the plan, and reads what is in it from Crow's record.
 2. It studies each change: what people see before and after, what can go wrong. It drafts the recipe when the repo has none, and puts risks, blockers and questions on the record.
 3. It writes the tests, and lists them on the card with what each one changes.
-4. It publishes one private page with all of that. You can say **OK to ship**, **Question** or **Hold** on a change there. A hold or a question reaches the record when the skill next reads the page. The page approves nothing.
+4. It publishes one private page with all of that. You can say **OK to ship**, **Question** or **Hold** on a change there. A hold or a question reaches the record when the skill next reads the page. One that moved here from a stopped release ends only with an **OK to ship** you set after it moved, or on the card. The page approves nothing.
 5. It says what waits on the card, and ends its turn. **It asks for no approval in chat, and never pushes a tag.**
 6. When Crow says what you approved, it takes the baselines, makes the checks, follows the deploy, runs the approved tests, cleans up, and shows you the findings before it files any. When something fails, it says what production serves now, why it failed, and which of [the card's ways on](#when-a-release-fails) it recommends. It starts none of them. For a roll-back it writes the commands, and runs them once you approve them.
 

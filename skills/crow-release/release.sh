@@ -626,7 +626,9 @@ load_docs() { # load_docs <path> → {id: {b, version, bad?}}
 # ends one. A doc that is missing (a failed read, a page never opened) ends
 # nothing, and neither does a note: its doc has no mark and no marked_at, which
 # the page writes with every change of the mark. One that came from a stopped
-# release (from) was never marked on this page, so only OK to ship ends it.
+# release (from) was never marked on this page, so only OK to ship ends it, and
+# only one marked after it arrived: an older one was said without knowing of it.
+# A note typed later leaves the time of the mark (marked_at) as it was.
 # An open pull request is no change of the release until it merges, and can stop
 # being one when the plan moves. So a hold is known by both of its openings: the
 # one that names the item, and the one for the change it is about.
@@ -647,6 +649,7 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
         exists: ($d != null), version: ($d.version // null),
         ok: ($d == null or (($d.b | type) == "object" and ($b.status == null or $b.status == "ship" or $b.status == "question" or $b.status == "hold"))),
         said: (($b.status | str) != "" or ($b.marked_at | str) != ""), status: ($b.status | str), note: ($b.note | str | trim), by: ($b.by // null), at: ($b.at | str),
+        marked: ($b.marked_at | str | if . == "" then ($b.at | str) else . end),
         result: ($b.result // null), ticket: ($b.ticket // null),
         seen: ($seen[$it.id].b.at? // null), seen_exists: ($seen[$it.id] != null), seen_version: ($seen[$it.id].version // null) } ] as $rows
 | [ $rows[] | select(.ok) | . as $i
@@ -675,9 +678,13 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
           else [{do: $do, id: $i.id, change: $i.change, text: $text}] end
         + [$mine[] | select(.cleared == null and (.[$f] | IN($texts[]) | not)) | {do: "clear", id: $i.id, record_id: .id, note: "The page now has other words."}];
       def drop($mine; $why): [$mine[] | select(.cleared == null) | {do: "clear", id: $i.id, record_id: .id, note: $why}];
+      def settle($mine; $f): "The page now says OK to ship." as $w
+        | [$mine[] | select(.cleared == null and (.moved_to // null) == null)
+            | if (.from // null) == null or (.at // "~") < $i.marked then {do: "clear", id: $i.id, record_id: .id, note: $w}
+              else {do: "keep", id: $i.id, record_id: .id, change: .change, text: .[$f], from, at: (.at // null), marked_at: $i.marked} end];
       (if $i.status == "hold" then put("hold"; $holds; "reason") + drop($asks; "The page now says Hold.")
        elif $i.status == "question" then put("ask"; $asks; "question") + drop($holds; "The page now says Question.")
-       elif $i.status == "ship" then "The page now says OK to ship." as $w | drop($all_holds; $w) + drop($all_asks; $w)
+       elif $i.status == "ship" then settle($all_holds; "reason") + settle($all_asks; "question")
        else "The mark was taken off on the page." as $w | drop($holds; $w) + drop($asks; $w) end)
     | .[] ] as $moves
 | ([$rows[].id]) as $ids
@@ -685,7 +692,8 @@ def clip($n): if length > $n then .[0:$n - 1] + "…" else . end;
     counts: { items: ($rows | length), ship: ([$rows[] | select(.status == "ship")] | length), question: ([$rows[] | select(.status == "question")] | length),
               hold: ([$rows[] | select(.status == "hold")] | length), undecided: ([$rows[] | select(.status == "")] | length), notes: ([$rows[] | select(.note != "")] | length) },
     to_act: $to_act,
-    record: (if $has_card and $before_tag then [$moves[] | select(.do != "leave")] else [] end),
+    record: (if $has_card and $before_tag then [$moves[] | select(.do != "leave" and .do != "keep")] else [] end),
+    ok_is_older: (if $has_card and $before_tag then [$moves[] | select(.do == "keep") | del(.do)] else [] end),
     ended_in_crow: [$moves[] | select(.do == "leave") | {id, change, text}],
     not_recorded: (if $has_card and $before_tag then null elif ([$moves[] | select(.do == "hold" or .do == "ask")] | length) == 0 then null
                    elif $has_card and ($r.stopped // null) != null then "the operator stopped this release, and what was open is on the next plan: act on it from to_act"

@@ -344,6 +344,20 @@ dec pr-52 "" "" 2026-12-27T09:20:00Z; dec pr-51 question "Why?" 2026-12-27T09:20
 check "taking it off, or changing it, ends this page's own only" '["h1","q1","q2"]' "$(still_open)"
 dec pr-52 ship "" 2026-12-27T09:30:00Z; dec pr-51 ship "" 2026-12-27T09:30:00Z
 check "OK to ship ends what moved in too" '[]' "$(still_open)"
+# An OK to ship that was there first says nothing about what moved in after it.
+older() { r read-back --dir "$D" | jq -c '[.ok_is_older[] | [.record_id, .id, .from]]'; }
+moved_in; dec pr-52 ship "" 2026-12-26T09:59:59.900Z; dec pr-51 ship "" 2026-12-26T09:00:00Z
+check "an OK to ship from before it moved in ends neither" '["h1","q1"]' "$(still_open)"
+check "and read-back names both" '[["q1","pr-51","acme/api@v2.3.9"],["h1","pr-52","acme/api@v2.3.9"]]' "$(older)"
+for p in pr-51 pr-52; do jq '.note = "Tell support" | .at = "2026-12-27T09:00:00Z"' "$B/decisions/$p.json" > "$B/x" && mv "$B/x" "$B/decisions/$p.json"; done
+check "a note typed since is no newer OK to ship" '["h1","q1"]' "$(still_open)"
+db '.release.holds += [{id: "h2", change: "#52", reason: "On the page: mine", at: "2026-12-26T10:30:00Z", cleared: null}]'
+check "a hold of this page still ends with it, whenever it was read" '["h1","q1"]' "$(still_open)"
+dec pr-52 ship "" 2026-12-27T09:30:00Z
+check "marked again after it moved in, it ends that one only" '["q1"]' "$(still_open)"
+check "and only the other is still named" '[["q1","pr-51","acme/api@v2.3.9"]]' "$(older)"
+jq 'del(.marked_at) | .at = "2026-12-27T09:40:00Z"' "$B/decisions/pr-51.json" > "$B/x" && mv "$B/x" "$B/decisions/pr-51.json"
+check "a mark with no time of its own goes by the time it was saved" '[]' "$(still_open)"
 # The next plan lacked #60 then, so Crow put the change in front of the words.
 fresh_db; rm -f "$B/decisions"/*.json; cp "$D/items.json" "$TMP/items-m"
 db '.release.holds = [{id: "h1", change: null, reason: "#60: On the page: not yet", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}, {id: "h2", change: null, reason: "#6: On the page: another", at: "2026-12-26T10:00:00Z", cleared: null, from: "acme/api@v2.3.9"}]
@@ -351,6 +365,8 @@ db '.release.holds = [{id: "h1", change: null, reason: "#60: On the page: not ye
 jq --argjson i "$(item 60 "The other half" '.id = "pr-60" | .not_merged = true')" '.items += [$i]' "$TMP/items-m" > "$D/items.json"
 dec pr-60 hold "Mine" 2026-12-27T09:00:00Z
 check "one whose change this plan lacks stands beside a mark" '["h1","h2","h3","q1"]' "$(still_open)"
+dec pr-60 ship "" 2026-12-26T09:00:00Z
+check "an OK to ship from before that ends its own only" '["h1","h2","q1"]' "$(still_open)"
 dec pr-60 ship "" 2026-12-27T09:10:00Z
 check "and OK to ship ends it" '["h2"]' "$(still_open)"
 mv "$TMP/items-m" "$D/items.json"
