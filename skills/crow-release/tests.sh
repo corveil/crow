@@ -973,8 +973,10 @@ cmd_card() {
                # Crow has these very words, so an approval is for these very cases.
                same: (($c.does // "") == $t.does and ($c.effects // [] | sort) == ($t.effects | sort)),
                used: (($t.effects | length) > 0 and ($over or $t.ran)), finish: ($t.ran and ($over | not))}
-        # Crow says skipped: then nothing in it is run.
-        | .off = [.cases[] | select($c.result == "skipped" or ([.] | inside($off)))] | .left = .cases - .off ] as $rows
+        # Crow says skipped: then nothing in it is run. A whole id is compared:
+        # inside and contains also match a part of one, and ids are often part
+        # of another (fix:acme:api:20 and :202, keys and v1.0.0:keys).
+        | .off = [.cases[] | select($c.result == "skipped" or IN($off[]))] | .left = .cases - .off ] as $rows
     | {status: "ok", release: $r.id, approvals: (if $on then "on" else "off" end), over: $over, not_live,
        tests: ($rows | length),
        changed: (if $dry then [] else [.moves[] | {do, name}] end), would_change: (if $dry then .moves else [] end),

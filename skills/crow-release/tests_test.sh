@@ -478,6 +478,18 @@ rm -rf "$C/dbdump"
 check "and stays out when the dump of the page is missing" '["docs-page"] ["r2"]' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
 result r2 pass
 check "a result set since ends the skip" '["docs-page","r2"] []' "$(card | jq -c '.may_run, .skipped' | paste -sd' ' -)"
+# Nor does it touch one whose id is only part of the skipped one, or the reverse.
+may_and_off() { card "$@" | jq -c '(.may_run | sort), .skipped' | paste -sd' ' -; }
+nested() { fresh_card; add keys-1; add keys-10; add v1:keys-1; card >/dev/null; approve "$DOCS"; } # three ids that hold each other
+nested; check "ids that are part of each other all run" '["docs-page","keys-1","keys-10","v1:keys-1"] []' "$(may_and_off)"
+result keys-10 skip
+check "a skip on keys-10 leaves keys-1 to run" '["docs-page","keys-1","v1:keys-1"] ["keys-10"]' "$(may_and_off)"
+result keys-10 pass
+check "and nothing of it stays behind on keys-1" '["docs-page","keys-1","keys-10","v1:keys-1"] []' "$(may_and_off)"
+nested; result v1:keys-1 superseded
+check "the carried one superseded, the same check of this release still runs" '["docs-page","keys-1","keys-10"] ["v1:keys-1"]' "$(may_and_off)"
+nested; result keys-1 skip
+check "nor does the short id take the long ones along" '["docs-page","keys-10","v1:keys-1"] ["keys-1"]' "$(may_and_off)"
 
 # A write that stopped halfway checked nothing, and is a run all the same.
 state_of() { jq -c '[.may_run, .may_finish, .unclear]' <<<"$1"; }
@@ -2007,6 +2019,17 @@ check "  …and keeps it, saying why" 'false ["purge#0","purge#1","weekly#0","wr
 page5 weekly skip; page5 purge skip; page5 writes skip
 out=$(job5 ops-finish)
 check "once every check left is skipped, the job is deleted" 'true ["purge#0","purge#1","weekly#0","writes#1"]' "$(jq -r '"\(.deleted) \([.left_out[].key] | sort)"' <<<"$out")"
+# Two log checks of two findings, whose issue numbers start the same.
+two_findings() { # two_findings <the one that is skipped>
+  fresh5; jq '[.[] | select(.id == "weekly") | (.id = "fix:acme:api:20"), (.id = "fix:acme:api:202")]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+  jq '.changes = []' "$G5/record.json" > "$TMP/x" && mv "$TMP/x" "$G5/record.json"; job5 card >/dev/null; approve5 "$READS"; job5 ops-job --workspace acme --at 09:30 >/dev/null
+  page5 "$1" skip; job5 ops-finish; }
+finished="$out"
+for skipped in fix:acme:api:202 fix:acme:api:20; do
+  [[ "$skipped" == *202 ]] && other=fix:acme:api:20 || other=fix:acme:api:202
+  check "a skip on $skipped keeps the daily job for $other" "false [\"$other#0\"] [\"$skipped#0\"]" "$(two_findings "$skipped" | jq -r '"\(.deleted) \([.left[].key]) \([.left_out[]?.key])"')"
+done
+out="$finished"
 contains "  …and it doesn't say that they ran" "$(jq -r '.note' <<<"$out")" "ended without a run"
 
 # One api check, a day past its date and never run (crow#2020, review round 6).
