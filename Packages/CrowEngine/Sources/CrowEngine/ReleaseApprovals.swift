@@ -137,7 +137,7 @@ struct ReleaseApprovals: Equatable {
             : tagged && stage == .deploying ? "It can't be closed during a deploy" : nil
         canClose = !isOver && longUnread || tagged && !isOver
             && ([.unclear, .rolledBack, .halfRolledBack].contains(stage)
-                || (stage == .out && (!record.openTests.isEmpty || record.watch?.reason == .noLiveCheck)))
+                || (stage == .out && (!record.openTests.isEmpty || !record.openLater.isEmpty || record.watch?.reason == .noLiveCheck)))
 
         guard record.stopped == nil, tagged || seen == nil else {
             offers = []
@@ -364,9 +364,10 @@ extension ReleaseRecord {
     }
 
     /// A line for its session, or for whoever stands in for it.
-    mutating func tell(_ text: String, at now: Date) {
+    /// - Parameter must: someone has to act on it, also when its session is gone.
+    mutating func tell(_ text: String, must: Bool = false, at now: Date) {
         messages = (messages ?? []) + [ReleaseMessage(
-            text: "[crow] \(text)\nConfirm it with `crow release show --release \(id)` before you act on it.\n", at: now)]
+            text: "[crow] \(text)\nConfirm it with `crow release show --release \(id)` before you act on it.\n", at: now, must: must ? true : nil)]
     }
 }
 

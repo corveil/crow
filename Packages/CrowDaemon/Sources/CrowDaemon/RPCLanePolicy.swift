@@ -241,6 +241,7 @@ enum RPCLanePolicy {
         "release-stop": .on("release"),
         "release-choose": .on("release"),
         "release-close": .on("release"),
+        "release-later-answer": .on("release"),
         "release-rollback": .on("release"),
         "release-recipe-set": .on("repo"),
         "release-version-url-allow": .on("repo"),

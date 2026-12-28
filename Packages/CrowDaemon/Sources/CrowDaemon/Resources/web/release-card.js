@@ -8,7 +8,8 @@
 //     its version, a few words, and what it waits on the operator for. The
 //     Inbox and the session's row read the same lines. One that others wait
 //     for (`holds_lane`) is there without a session too, and shows in the
-//     primary Manager when its session is gone (crow#2019).
+//     primary Manager when its session is gone (crow#2019). So is one with a
+//     later check that needs the operator (`later_waits`, crow#2021).
 //   - `release-get` has the open session's release in full. crowd works out
 //     its steps and words (`card`, CrowEngine's ReleaseCard); this file draws
 //     them. It is read again with every `list-sessions`.
@@ -53,14 +54,17 @@ const RELEASE_SIGN_IN = 'Sign in to AWS to go on';
 
 function sameReleaseSession(a, b) { return !!a && !!b && String(a).toLowerCase() === String(b).toLowerCase(); }
 
+// Its card is needed when its session is over, too: other releases wait for
+// this one, or a check that waited for its date needs the operator.
+function releaseOutlives(row) { return !!(row.holds_lane || row.later_waits); }
+
 // The session whose page has a release's card: its own, or the primary Manager
-// when that is gone and other releases wait for this one. Only its card frees
-// them.
+// when that is gone and the card is needed all the same.
 function releaseHome(row) {
   const id = row.session_id || releaseSessionOf.get(row.id) || null;
   const own = inboxListedSession(id);
   if (own) return own.id;
-  return row.holds_lane && inboxListedSession(PRIMARY_MANAGER_ID) ? PRIMARY_MANAGER_ID : id;
+  return releaseOutlives(row) && inboxListedSession(PRIMARY_MANAGER_ID) ? PRIMARY_MANAGER_ID : id;
 }
 
 function releaseRowsOf(sessionId) { return releaseRows.filter((r) => sameReleaseSession(releaseHome(r), sessionId)); }
@@ -282,6 +286,25 @@ function releaseLeft(facts, r) {
   if (left.length) releaseFact(facts, 'Left in production', left.map((o) => '○ ' + o.name + (o.note ? ': ' + o.note : '')));
 }
 
+// The checks that wait for a date (crow#2021), each with its sign and where it
+// stands. A late one says so.
+const RELEASE_LATER = {
+  waits: ['○', () => 'once the release is live'], later: ['○', (c) => 'due ' + releaseWhen(c.due_at)],
+  approval: ['!', () => 'due, not approved'], person: ['!', () => 'due, for you to check'], due: ['●', () => 'due, starts soon'],
+  running: ['●', () => 'being checked now'], aws: ['‖', () => 'waits for an AWS sign-in'], stuck: ['!', () => 'no session said how it went'],
+  held: ['‖', () => 'held'], passed: ['✓', () => 'passed'], failed: ['✗', () => 'failed'], skipped: ['–', () => 'skipped'],
+  not_needed: ['–', () => 'no longer needed'], moved: ['→', (c) => 'moved to ' + c.moved_to],
+};
+function releaseLater(facts, r) {
+  const checks = r.card.later || [];
+  if (!checks.length) return;
+  releaseFact(facts, 'Later checks', checks.map((c) => {
+    const [sign, words] = RELEASE_LATER[c.state] || ['?', () => c.state];
+    return sign + ' ' + c.what + ': ' + words(c) + (c.at ? ', ' + releaseWhen(c.at) : '') + (c.late ? ' (' + c.late + ' late)' : '')
+      + (c.note ? '. ' + c.note : '') + (c.problem ? '. ' + c.problem : '');
+  }));
+}
+
 // The session that is told what the operator does here. One that is archived or
 // gone isn't: crowd tells the primary Manager instead (ReleaseMessenger).
 function releaseAgent(r) { const s = inboxListedSession(r.session); return s && s.status !== 'archived' ? s : null; }
@@ -310,6 +333,7 @@ function releaseBeforeTag(facts, r) {
   const missing = baselines.filter((n) => n.result !== 'taken').map((n) => n.name + (n.note ? ' (' + n.note + ')' : ''));
   releaseFact(facts, 'Baselines', !baselines.length ? 'None noted'
     : taken + ' of ' + baselines.length + ' taken' + (missing.length ? '. Missing: ' + missing.join(', ') : ''));
+  releaseLater(facts, r);
 }
 
 function releaseAfterTag(facts, r) {
@@ -337,6 +361,7 @@ function releaseAfterTag(facts, r) {
     releaseFact(facts, 'Tests', bad.length
       ? [count].concat(bad.map((t) => '✗ Failed: ' + t.title + (t.note ? ' (' + t.note + ')' : ''))) : count);
   }
+  releaseLater(facts, r);
   releaseFact(facts, 'Changes', releaseShips(r));
 }
 
@@ -432,11 +457,13 @@ function buildReleaseCard(root, rows, row, read, waits) {
   if (age.warn || !r) root.appendChild(el('div', 'release-age' + (age.warn ? ' release-warn' : ''), (age.warn ? '⚠\uFE0E ' : '') + age.text));
   if (waits.length) root.appendChild(releaseAwsBlock(waits, r));
   if (!r) return;
-  if (row.holds_lane && !releaseAgent(r)) {
+  if (releaseOutlives(row) && !releaseAgent(r)) {
+    const why = row.holds_lane ? 'other releases may wait for this one' : 'a later check of it needs you';
     root.appendChild(el('div', 'release-note release-orphan', inboxListedSession(r.session)
-      ? 'Its session is archived, and other releases may wait for this one. What you ask of the session goes to the Manager.'
+      ? 'Its session is archived, and ' + why + '. What you ask of the session goes to the Manager.'
       : (r.session ? 'Its session is gone' : 'It has no session')
-        + ', and other releases may wait for this one. It shows here until they don’t, and what you ask of its session goes to this Manager.'));
+        + ', and ' + why + '. It shows here until ' + (row.holds_lane ? 'they don’t' : 'that is settled')
+        + ', and what you ask of its session goes to this Manager.'));
   }
   const approvals = releaseApprovalBlock(r, read);
   if (approvals) root.appendChild(approvals);

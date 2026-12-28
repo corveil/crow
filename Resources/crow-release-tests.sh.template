@@ -32,7 +32,10 @@
 #                       may_finish: a case whose change has run: only what is
 #                       left of it and reads. --reopen: run a case again. It
 #                       uses up the approval the case ran under, so one that
-#                       changes something needs a new one
+#                       changes something needs a new one. The checks that wait
+#                       for a date (deploy+1d or later) go to Crow with it: Crow
+#                       keeps their clock, and starts a session when they are
+#                       due. later: where each stands
 #   merge       --dir RUN [--data DIR]
 #                       fold every agent result source (RUN/auto/*.json) and the
 #                       last db dump into one result per case, and print the
@@ -78,15 +81,15 @@
 #                       run the ops checks that are due and not run yet, judge
 #                       each against its baseline and trend, record it in
 #                       RUN/ops/runs.json, and write RUN/auto/ops-{date}.json. An
-#                       expired sign-in is waiting_on access, never a fail
-#   ops-job     --dir RUN --workspace W --at HH:MM
-#                       register the daily "{slug} ops re-checks" job (crow job
-#                       add --new-manager) when a check that may still run is
-#                       due after today
-#   ops-finish  --dir RUN [--now T]
-#                       once no check is left that may still run, delete that
-#                       job. Any check that is later or due counts, whatever
-#                       runs it. left_out names those that ended without a run
+#                       expired sign-in is waiting_on access, never a fail. A
+#                       check that waited for a date runs only in the session
+#                       that Crow started for it (CROW_SESSION_ID)
+#   ops-left    --dir RUN [--now T]
+#                       for a daily "{slug} ops re-checks" job that an older
+#                       version of this skill made: which checks may still run
+#                       (RUN/ops/left.json). Crow removes the job once none is.
+#                       Any check that is later or due counts, whatever runs it.
+#                       left_out names those that ended without a run
 #
 # RUN is {devRoot}/.claude/release/{name}-{version}. A folder from before the two
 # release skills were one, {devRoot}/.claude/release-test/{slug}, works too: the
@@ -127,8 +130,6 @@ GH_BIN="${GH_BIN:-gh}"
 NODE_BIN="${NODE_BIN:-node}"
 NOW=""
 RUNNER=""
-WORKSPACE=""
-AT=""
 RERUN=0
 REOPEN=""
 DRY_RUN=0
@@ -140,7 +141,7 @@ die() { # die <step> <message>
 }
 
 usage() {
-  sed -n '2,102p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,105p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
 
@@ -178,8 +179,6 @@ parse_args() {
       --windows)        WINDOWS="${2:-}"; shift 2 ;;
       --now)            NOW="${2:-}"; shift 2 ;;
       --runner)         RUNNER="${2:-}"; shift 2 ;;
-      --workspace)      WORKSPACE="${2:-}"; shift 2 ;;
-      --at)             AT="${2:-}"; shift 2 ;;
       --rerun)          RERUN=1; shift ;;
       --reopen)         REOPEN="${2:-}"; shift 2 ;;
       --dry-run)        DRY_RUN=1; shift ;;
@@ -270,6 +269,13 @@ def due_at($dep):
   | if $at != null and $dep != null and .how == "ops" and (.trend == "rises" or .trend == "steady")
     then ([$at, $dep + 86400] | max) else $at end;
 def day_of: todate | .[0:10];
+# A check that waits for a date: days after the deploy, at least one. One that is
+# due with the deploy (0) is part of the test run itself.
+def days_after: due_at(0) / 86400 | ceil;
+# Crow counts from when it saw the version live, which can differ from a
+# deploy_at that was set by hand. $crow: {"case#expected": when Crow says}.
+def due_by($crow; $key; $dep): if ($crow[$key] | iso_ok) then ($crow[$key] | fromdateiso8601) else due_at($dep) end;
+def is_later: type == "object" and ((.when // null) | when_ok) and days_after > 0;
 # The checks (of one case) that wait for a date: input a checks array, →
 # {later: [{expect, when, at}] soonest first, runnable: how many can run now}.
 def timing($dep; $now):
@@ -695,6 +701,7 @@ def states($page; $srcs; $was; $skipped; $had; $reopen):
         | {source: $s, prefix: ($d.prefix // null), date: ($d.date // null), result: .} ] as $all
     | [ $all[] | select(.result | was_run($stake; $changes) != "no") ] as $runs
     | ([$all[] | .result | was_run($stake; $changes)]) as $said
+    | [$c.checks | arr | .[] | select(is_later) | .expect] as $late
     | ($changes and $c.id != $reopen and (($had | index([$c.id])) != null or ($said | index(["yes"])) != null
         or (($stale | not) and ($p == "pass" or $p == "fail")))) as $sure
     | ($changes and $c.id != $reopen and ($sure | not) and (($said | index(["unclear"])) != null
@@ -705,7 +712,8 @@ def states($page; $srcs; $was; $skipped; $had; $reopen):
        elif any($all[]; .result.verdict == "fail") then "fail"
        elif any($runs[]; .result.verdict == "pass") then "pass" else "open" end) as $auto
     | {key: $c.id, value: (
-        {page: $p, auto: $auto, old: [$all[] | select((.result | was_run($stake; $changes) != "no") or .result.verdict == "fail" or (.result.verdict | set_off))],
+        {page: $p, auto: $auto, old: [$all[] | select((.result | was_run($stake; $changes) != "no") or .result.verdict == "fail" or (.result.verdict | set_off)
+                 or any(.result.covered | arr | .[]; . as $i | $late | index([$i]) != null))],
          unclear: $unclear, sure: $sure, ran: ($sure or $unclear),
          off: ($c.id != $reopen and (($p | set_off)
                or (($p == "open" or $p == "blocked" or $stale) and (any($all[]; .result.verdict | set_off) or ($skipped | index([$c.id])) != null))))}
@@ -717,7 +725,8 @@ def over:
   .run as $run
   | ([.actions | arr | .[] | select(.kind == "rollback" or (.kind == "rerun" and .outcome != "not_done"))] | last) as $back
   | if (.card.approvals.stopped // .stopped // null) != null then "stopped"
-    elif (.closed // null) != null then "closed"
+    # Crow closes one whose checks all have a result, and opens it again for more.
+    elif (.closed // null) != null and .closed.tested != true then "closed"
     elif (.replaced // null) != null then "replaced"
     elif (.rollback | obj | .approval // null) != null then "being_rolled_back"
     elif $back == null or $back.kind != "rollback" or $back.during_deploy == true
@@ -833,6 +842,79 @@ def say($st):
     else [("pass", "fail", "blocked", "skip", "superseded", "open") as $k | ([$r[] | select(. == $k)] | length) as $n | select($n > 0) | "\($n) \($k)"] | join(", ") end;
 '
 
+# The checks that wait for a date (crow#2021). Crow keeps their clock: each is on
+# the record with its day and with the test whose approval covers it, under the
+# name "{case}#{expected}". Crow starts one session for all that are due, and
+# that session runs them.
+# shellcheck disable=SC2016
+LATER="$CARD"'
+def ENDS: ["passed", "failed", "skipped", "not_needed"];
+def ended: .state | IN(ENDS[]);
+def text($n): oneline | clip($n);
+# Input: the cases. $card: what cmd_card worked out. → every later check, with
+# the result this folder has for it: {name, case, expect, test, days, by, what, result, note}.
+def later_checks($card; $page; $srcs; $runs; $crow; $dep; $now):
+  [ .cases[] | . as $c | ($page[$c.id] | obj) as $p
+    | first(($card.tests[] | select(.cases | index([$c.id]) != null) | .name), "") as $test
+    | .checks | arr | .[] | select(is_later) | . as $k
+    | okey($c.id; .expect) as $name | days_after as $days
+    | due_by($crow; $name; $dep) as $at
+    | ($at != null and $at <= $now) as $came
+    | [ $srcs[] | select($came and $k.how != "ops" and .source != "later-card") | .source as $s | .data as $d
+        | select((($d.date // null) | type) == "string" and $d.date >= ($at | day_of))
+        | $d.results[$c.id] | select(type == "object" and (.covered | arr | index([$k.expect]) != null) and (.verdict | IN("pass", "fail", "open")))
+        | {date: $d.date, source: $s, verdict, evidence: ([.evidence | arr | .[] | strings] | join(" "))} ] as $found
+    | (if ($card.off | index([$c.id])) != null then
+         (if $p.status == "superseded" or any($srcs[].data.results[$c.id]; type == "object" and .verdict == "superseded")
+          then {result: "not_needed", note: "A later decision made its case moot"} else {result: "skipped", note: "Its case is skipped"} end)
+       elif $k.how == "ops" and ($runs[$name] | type) == "object" then
+         {result: (if $runs[$name].verdict == "pass" then "passed" else "failed" end), note: ($runs[$name].sentence // "")}
+       elif ($found | length) > 0 then ($found | sort_by(.date, .source) | last
+         | {result: (if .verdict == "fail" then "failed" else "passed" end), note: .evidence})
+       elif $came and $k.how != "ops" and (($p.operator and ($p.status == "pass" or $p.status == "fail")) or ($k | by_person) and $p.status == "pass") then
+         {result: (if $p.status == "pass" then "passed" else "failed" end), note: "The release\u0027s page says so"}
+       elif ($card.failed_run | index([$c.id])) != null then {result: "not_needed", note: "Its case failed, so its run is over"}
+       else {result: "open", note: ""} end)
+      + {name: $name, case: $c.id, expect: $k.expect, total: ($c.expected | arr | length), test: $test, days: $days, by: (if $k | by_person then "person" else "session" end),
+         what: ("\($c.title | text(150)): \($c.expected[$k.expect] // "" | tostring | text(300))")}
+    | .note |= (text(1500) | if . == "" then "The release\u0027s page has the evidence" else . end) ];
+# Input: the later checks. $there: those Crow has. → what to tell Crow.
+def later_moves($there; $card; $known; $reopen):
+  . as $mine | (reduce $there[] as $e ({}; .[$e.name] = $e)) as $by
+  | if $card.over != null then [] else
+    [ $mine[] | . as $k | ($by[.name] // null) as $e
+      | {kind: "later", do: "register", name, result: "open", test, days, by, note: .what} as $open
+      | ($e != null and ($e.test != .test or $e.days != .days or $e.by_person != (.by == "person") or $e.what != .what)) as $other
+      | if .test == "" or ($e.moved_to // null) != null then empty
+        # One that already ran needs no clock.
+        elif $e == null then (if .result == "open" or .case == $reopen then $open else empty end)
+        elif .case == $reopen then (if ($e | ended) or $other then $open else empty end)
+        elif ($e | ended) and $e.by != null then empty
+        elif .result == "open" then (if $other and ($e | ended | not) then $open else empty end)
+        elif ($e | ended) and (.result == "skipped" or .result == "not_needed") then empty
+        elif .result != $e.state or .note != ($e.note // "") then {kind: "later", do: "result", name, result, note}
+        else empty end ]
+    + [ $there[] | . as $e | select((.moved_to // null) == null and any($mine[]; .name == $e.name) == false)
+        | select(($known | index([$e.name])) != null
+            # It came from an earlier release, and its case is one of ours now.
+            or ($e.from != null and any($mine[]; .name | endswith(":" + $e.name) or endswith(":" + ($e.name | sub("^[^:#]+:"; ""))))))
+        | {kind: "later", do: "remove", name} ] end;
+# Input: the later checks. What the operator said of them on the card, as a
+# source, so that merge puts it on the page. null: nothing.
+def later_answers($there; $reopen):
+  [ .[] | . as $k | select(.case != $reopen) | $there[] | select(.name == $k.name and (.by // null) != null and (.state | IN("passed", "failed", "skipped")))
+    | {name, case: $k.case, expect: $k.expect, total: $k.total, state, at: (.at // ""),
+       says: "expected[\($k.expect)], by \(.by) on the release\u0027s card (\(.at // "" | .[0:10])): \(.state). \(.note // "")"} ] as $said
+  | if ($said | length) == 0 then null else
+    ([$said[].at] | max | .[0:10]) as $date
+    | {prefix: "On the card (\($date)):", date: $date, answered: [$said[].name],
+       results: ([$said | group_by(.case)[] | {key: .[0].case, value: {
+         # A skipped check is no pass and no fail. Its case is skipped only when nothing else is in it.
+         verdict: (if any(.[]; .state == "failed") then "fail" elif any(.[]; .state == "passed") then "pass"
+                   elif length == .[0].total then "skip" else "open" end),
+         covered: ([.[].expect] | sort), changed: false, evidence: [.[].says]}}] | from_entries)} end;
+'
+
 cmd_card() {
   local rec="$RUN_DIR/record.json" id
   [[ -f "$rec" ]] || die "card" "no record.json in $RUN_DIR: run release.sh facts first"
@@ -872,6 +954,9 @@ cmd_card() {
   local bad
   bad=$(jq -rs '[.[] | select(.unreadable or (.data | type) != "object" or (.data.results | type) != "object") | "auto/\(.source).json"] | join(", ")' "$WORK/sources.jsonl")
   [[ -z "$bad" ]] || die "card" "can't read $bad, so it isn't known what already ran: fix it first"
+  # What the operator said on the card of a check that waited for a date is a
+  # result like any other.
+  card_later "$id" answers
 
   # A release that is over runs nothing more, and gets no new test. Its open
   # tests are on the next release then, and Crow takes no note of them here.
@@ -894,6 +979,7 @@ cmd_card() {
         ran: [$state | to_entries[] | select(.value.sure) | .key],
         unclear: [$state | to_entries[] | select(.value.unclear) | .key],
         pending: [$state | to_entries[] | select(.value.pending) | .key],
+        failed_run: [$state | to_entries[] | select(.value.sure and .value.status == "fail") | .key],
         old: (if $reopen == "" then [] else $state[$reopen].old end),
         reopened: (($was | with_entries(.key as $k | ($state[$k] // null) as $s
             | if $s != null and $s.page != "open" and (.value.was | arr | index([$s.page]) == null) then .value.done = true else . end))
@@ -932,16 +1018,19 @@ cmd_card() {
   if [[ -n "$REOPEN" ]] && jq -e '.over != null' "$WORK/card.json" >/dev/null; then
     die "card" "$id is $(jq -r '.over | gsub("_"; " ")' "$WORK/card.json"): nothing more is run for it"
   fi
+  card_later "$id" moves
   local move args effect out n=0
   if [[ $DRY_RUN -eq 0 ]]; then
     # Known first: a run that stops halfway must still know its own tests.
-    jq -c --slurpfile k "$WORK/known.json" '{tests: ([$k[0].tests[], .tests[].name] | unique), reopened: ($k[0].reopened // {}), skipped: ($k[0].skipped // []), ran: ($k[0].ran // [])}' "$WORK/card.json" | write_atomic "$known" || die "card" "could not write $known"
+    jq -c --slurpfile k "$WORK/known.json" '{tests: ([$k[0].tests[], .tests[].name] | unique), later: ([$k[0].later[]?, .later[].name] | unique), reopened: ($k[0].reopened // {}), skipped: ($k[0].skipped // []), ran: ($k[0].ran // [])}' "$WORK/card.json" | write_atomic "$known" || die "card" "could not write $known"
     while IFS= read -r move; do
       [[ -n "$move" ]] || continue
-      args=(release note --release "$id" --kind test --name "$(jq -r '.name' <<<"$move")")
-      case "$(jq -r '.do' <<<"$move")" in
-        remove) args+=(--remove) ;;
-        register|reopen)
+      args=(release note --release "$id" --kind "$(jq -r '.kind // "test"' <<<"$move")" --name "$(jq -r '.name' <<<"$move")")
+      case "$(jq -r '.kind // "test"' <<<"$move") $(jq -r '.do' <<<"$move")" in
+        *" remove") args+=(--remove) ;;
+        "later register")
+          args+=(--result open --test "$(jq -r '.test' <<<"$move")" --when "deploy+$(jq -r '.days' <<<"$move")d" --by "$(jq -r '.by' <<<"$move")") ;;
+        "test register"|"test reopen")
           args+=(--result open --does "$(jq -r '.does' <<<"$move")")
           if [[ "$(jq '.effects | length' <<<"$move")" == "0" ]]; then args+=(--effect none)
           else while IFS= read -r effect; do args+=(--effect "$effect"); done < <(jq -r '.effects[]' <<<"$move"); fi ;;
@@ -988,20 +1077,73 @@ cmd_card() {
        moved: [$rows[] | select(.moved_to != null) | {name, to: .moved_to}],
        from_earlier: [.tests as $mine | ($r.tests // [])[] | select((.from // null) != null and (.moved_to // null) == null and (.result // null) == null)
                       | . as $t | select(any($mine[]; .name == $t.title) | not) | {name: .title, from}],
+       later_from_earlier: [.later as $mine | [.tests[].name] as $tests | ($r.card.later // [])[] | select(.from != null and .moved_to == null and (.state | IN("passed", "failed", "skipped", "not_needed") | not))
+                      | . as $e | select(($tests | index([$e.test])) != null and (any($mine[]; .name == $e.name) | not)) | {name, from}],
+       later: (if ($r.card | has("later")) then [$r.card.later[] | {name, test, state, due_at, session, problem, by, asks, moved_to, note}] else null end),
        waits: [$rows[] | select($over == null and .moved_to == null and (.approval == null or (.same | not)) and .result == "open" and (.ran | not) and (.left | length) > 0) | {name, effects, cases: .left}],
        ran_without_approval: [($r.tests // [])[] | select(.unapproved == true) | .title],
        undescribed}' "$WORK/card.json" > "$WORK/card-out.json" || die "card" "could not read what is approved"
   if [[ $DRY_RUN -eq 0 ]]; then
-    jq -c --slurpfile o "$WORK/card-out.json" --arg now "$NOW" '{tests: [.tests[].name], may_run: $o[0].may_run, skipped: $o[0].skipped, ran, reopened, at: $now}' "$WORK/card.json" \
+    jq -c --slurpfile o "$WORK/card-out.json" --arg now "$NOW" '{tests: [.tests[].name], later: [.later[].name], may_run: $o[0].may_run, skipped: $o[0].skipped, ran, reopened, at: $now}' "$WORK/card.json" \
       | write_atomic "$known" || die "card" "could not write $known"
   fi
   cat "$WORK/card-out.json"
 }
 
+# The checks that wait for a date, for cmd_card. A crowd from before crow#2021
+# has no list of them (card.later), and is told of none.
+#   answers  what the operator said on the card → RUN/auto/later-card.json, and
+#            $WORK/sources.jsonl
+#   moves    what to tell Crow, added to the moves in $WORK/card.json, with later
+card_later() { # card_later <release id> <answers|moves>
+  local runs="$RUN_DIR/ops/runs.json" src="$RUN_DIR/auto/later-card.json" on
+  on=$(jq '.release.card | type == "object" and has("later")' "$WORK/show.json")
+  if [[ "$2" == answers ]]; then
+    [[ "$on" == true ]] || return 0
+    # shellcheck disable=SC2016
+    jq -c --slurpfile show "$WORK/show.json" --arg reopen "$REOPEN" "$LATER"'
+      later_checks({tests: [], off: [], failed_run: []}; {}; []; {}; {}; null; 0) | later_answers($show[0].release.card.later; $reopen)' \
+      "$WORK/valid.json" > "$WORK/later-card.json" 2>"$WORK/card.err" || die "card" "could not read what the card says of the later checks: $(head -c 400 "$WORK/card.err")"
+    # shellcheck disable=SC2016
+    jq -c --slurpfile a "$WORK/later-card.json" -n '(inputs | select(.source != "later-card")), ($a[0] | select(. != null) | {source: "later-card", data: .})' \
+      "$WORK/sources.jsonl" > "$WORK/sources-new.jsonl" && mv "$WORK/sources-new.jsonl" "$WORK/sources.jsonl" || die "card" "could not read the results"
+    [[ $DRY_RUN -eq 0 ]] || return 0
+    if [[ "$(cat "$WORK/later-card.json")" == null ]]; then rm -f "$src"
+    elif ! jq -e --slurpfile a "$WORK/later-card.json" '. == $a[0]' "$src" >/dev/null 2>&1; then
+      jq '.' "$WORK/later-card.json" | write_atomic "$src" || die "card" "could not write $src"
+    fi
+    return 0
+  fi
+  if [[ "$on" != true ]]; then
+    jq -c '.later = []' "$WORK/card.json" > "$WORK/card-later.json" && mv "$WORK/card-later.json" "$WORK/card.json" || die "card" "could not work out the later checks"
+    return 0
+  fi
+  ops_page card
+  if [[ -f "$runs" ]]; then
+    jq -e 'type == "object"' "$runs" >/dev/null 2>&1 || die "card" "ops/runs.json can't be read, so it isn't known what already ran: fix it first"
+    cp "$runs" "$WORK/runs.json"
+  else echo '{}' > "$WORK/runs.json"; fi
+  # shellcheck disable=SC2016
+  jq -c --slurpfile card "$WORK/card.json" --slurpfile show "$WORK/show.json" --slurpfile page "$WORK/page.json" --slurpfile srcs "$WORK/sources.jsonl" \
+    --slurpfile runs "$WORK/runs.json" --slurpfile rel "$WORK/release.json" --slurpfile known "$WORK/known.json" --arg reopen "$REOPEN" --arg now "$NOW" "$LATER"'
+    $card[0] as $c | $show[0].release.card.later as $there
+    | later_checks($c; $page[0]; $srcs; ($runs[0].checks | obj); ($there | map({key: .name, value: .due_at}) | from_entries); deploy_ts($rel[0]); ($now | fromdateiso8601)) as $later
+    | $c + {later: $later, moves: ($c.moves + ($later | later_moves($there; $c; ($known[0].later | arr); $reopen)))}' \
+    "$WORK/valid.json" > "$WORK/card-later.json" 2>"$WORK/card.err" && mv "$WORK/card-later.json" "$WORK/card.json" \
+    || die "card" "could not work out the later checks: $(head -c 400 "$WORK/card.err")"
+}
+
 # Takes the results in $WORK/card.json (old) out of RUN/auto: card.json keeps
-# them. The file stays, and says why it may be empty.
+# them. The file stays, and says why it may be empty. What a log check found
+# after the old run goes too, so it is due again.
 set_aside() { # set_aside <case id>
-  local src f
+  local src f runs="$RUN_DIR/ops/runs.json"
+  if [[ -f "$runs" ]]; then
+    # shellcheck disable=SC2016
+    jq --arg c "$1" --slurpfile l "$WORK/card.json" '([$l[0].later[] | select(.case == $c) | .name]) as $names
+        | if (.checks | type) == "object" then .checks |= with_entries(select(.key as $k | $names | index([$k]) == null)) else . end' "$runs" > "$WORK/aside.json" \
+      && write_atomic "$runs" < "$WORK/aside.json" || die "card" "could not take the old results of $1 out of $runs"
+  fi
   while IFS= read -r src; do
     [[ -n "$src" ]] || continue
     f="$RUN_DIR/auto/$src.json"
@@ -2009,8 +2151,8 @@ cmd_loopback_probe() {
 # Ops checks (CROW-1777): a `how: ops` check carries a query in the profile's
 # ops tool, a baseline window before the deploy, a trend and a when. The
 # baseline is counted while the cases are written (ops-baseline), and each
-# check runs once it is due (ops-run), from the pass or from a daily job
-# (ops-job, deleted by ops-finish once nothing is left).
+# check runs once it is due (ops-run): in the test run, or in the session that
+# Crow starts on its day (crow#2021).
 #
 # The runner is the profile's (release.json ops.runner: a command, string or
 # argv list, run from {devRoot}; --runner overrides it). It is called as
@@ -2116,9 +2258,13 @@ ops_page() { # ops_page <step>
 # no approval on the card lets it run any more. Empty for a release Crow has no
 # record of, but for what is skipped on its page: what was approved is in
 # approvals.md then, in words.
+# → $WORK/gate-later.json: {"case#expected": why} for each check that waited for
+# a date and that this session may not run. Crow starts one session for it, so
+# that no check is run twice, and an answer the operator gave stays.
 ops_gate() { # ops_gate <step>
   local rec="$RUN_DIR/record.json" planned out rc
   ops_page "$1"
+  echo '{}' > "$WORK/gate-later.json"; echo '{}' > "$WORK/crow-due.json"
   jq -c 'with_entries(select(.value.status == "skip" or .value.status == "superseded") | .value = {why: "it is skipped", ended: true})' "$WORK/page.json" > "$WORK/gate.json" \
     || die "$1" "could not read the results"
   [[ -f "$rec" ]] || return 0
@@ -2141,6 +2287,21 @@ ops_gate() { # ops_gate <step>
            else {why: "its approval is used up: tests.sh card --reopen \($id) asks for a new one", ended: true} end)
         | select(. != null) | {key: $id, value: .} ] | from_entries' "$WORK/valid.json" > "$WORK/gate.json" \
     || die "$1" "could not read what the card allows"
+  # shellcheck disable=SC2016
+  jq -c --slurpfile k "$WORK/gate-card.json" --arg me "${CROW_SESSION_ID:-}" "$COMMON"'
+    $k[0].later as $there
+    | if $there == null then {} else (reduce $there[] as $e ({}; .[$e.name] = $e)) as $by
+    | [ .cases[] | .id as $id | (.checks | arr)[] | select(is_later) | okey($id; .expect) as $key | ($by[$key] // null) as $e
+        | (if $e == null then "Crow does not have it yet: run tests.sh card. Crow starts a session for it when it is due"
+           elif $e.moved_to != null then "it moved to \($e.moved_to)"
+           elif $e.by != null then "\($e.by) said on the card how it went"
+           elif $e.state == "person" then "a person does it: Crow asks the operator on the card"
+           elif $e.session != null then (if ($e.session | ascii_downcase) == ($me | ascii_downcase) then null else "session \($e.session) has it" end)
+           elif $e.state == "later" then "it is due \($e.due_at // "later") by Crow\u0027s clock"
+           elif $e.state == "due" and $e.problem == null then "Crow is about to start a session for it"
+           else null end) | select(. != null) | {key: $key, value: .} ] | from_entries end' "$WORK/valid.json" > "$WORK/gate-later.json" \
+    && jq -c '[.later // [] | .[] | {key: .name, value: .due_at}] | from_entries' "$WORK/gate-card.json" > "$WORK/crow-due.json" \
+    || die "$1" "could not read who has the later checks"
 }
 
 ops_signin() { jq -r '(.ops.signin // "") | if type == "string" and length > 0 then . else "the ops sign-in in the profile'"'"'s ops section" end' "$WORK/release.json"; }
@@ -2220,12 +2381,15 @@ ops_schedule() { # → $WORK/due.json
   if [[ -f "$runs" ]] && jq -e 'type == "object"' "$runs" >/dev/null 2>&1; then cp "$runs" "$WORK/runs.json"; else echo '{}' > "$WORK/runs.json"; fi
   # What the result sources have covered: {"case#i": latest source date}. A
   # timed check that isn't an ops query is done once a source dated on or
-  # after its due day covers it, so the daily job runs it once, as ops-run
+  # after its due day covers it, so it is run once, as ops-run
   # does an ops check (ops/runs.json). An unreadable source covers nothing.
-  # What a person does is done too once the page has its case's result.
+  # What a person does is done too once the page has its case's result, and any
+  # check once the operator said on the card how it went.
   ops_page due
   local f
   : > "$WORK/covered.jsonl"
+  jq -c '.answered // [] | if type == "array" then . else [] end' "$RUN_DIR/auto/later-card.json" > "$WORK/answered.json" 2>/dev/null || echo '[]' > "$WORK/answered.json"
+  [[ -f "$WORK/crow-due.json" ]] || echo '{}' > "$WORK/crow-due.json"
   if [[ -d "$RUN_DIR/auto" ]]; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
@@ -2236,14 +2400,15 @@ ops_schedule() { # → $WORK/due.json
     done < <(find "$RUN_DIR/auto" -maxdepth 1 -type f -name '*.json' | LC_ALL=C sort)
   fi
   # shellcheck disable=SC2016
-  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" --slurpfile cov "$WORK/covered.jsonl" --slurpfile page "$WORK/page.json" "$OPS"'
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --slurpfile runs "$WORK/runs.json" --slurpfile cov "$WORK/covered.jsonl" --slurpfile page "$WORK/page.json" --slurpfile said "$WORK/answered.json" --slurpfile crow "$WORK/crow-due.json" "$OPS"'
     ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
     | ($runs[0].checks // {}) as $done
     | (reduce $cov[] as $c ({}; .[$c.key] = ([.[$c.key] // "", $c.date] | max))) as $covered
     | [ .cases[] | .id as $id | .title as $t | (.checks | arr)[] | select(type == "object" and ((.when // null) | when_ok))
-        | due_at($dep) as $at | okey($id; .expect) as $k
+        | okey($id; .expect) as $k | due_by($crow[0]; $k; $dep) as $at
         | {case: $id, title: $t, key: $k, expect, how, needs, when, due_at: ($at | todate),
-           state: (if $at > $n then "later"
+           state: (if ($said[0] | index([$k])) != null then "done"
+                   elif $at > $n then "later"
                    elif .how == "ops" then (if ($done[$k] // null) != null then "done" else "due" end)
                    elif ($covered[$k] // "") >= ($at | day_of) then "done"
                    elif by_person and ($page[0][$id] | .status == "pass" or (.status == "fail" and .operator)) then "done"
@@ -2272,21 +2437,24 @@ cmd_ops_run() {
   if [[ -f "$bl" ]] && jq -e 'type == "object"' "$bl" >/dev/null 2>&1; then cp "$bl" "$WORK/bl.json"; else echo '{}' > "$WORK/bl.json"; fi
   # The ops checks to run now: due, and not run yet (or all due with --rerun).
   # shellcheck disable=SC2016
-  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --argjson rerun "$RERUN" --slurpfile runs "$WORK/runs.json" --slurpfile bl "$WORK/bl.json" "$OPS"'
+  jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --argjson rerun "$RERUN" --slurpfile runs "$WORK/runs.json" --slurpfile bl "$WORK/bl.json" --slurpfile said "$WORK/answered.json" --slurpfile crow "$WORK/crow-due.json" "$OPS"'
     ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
     | ($runs[0].checks // {}) as $done
     | ops_checks($dep)[]
+    | select(.key as $k | $said[0] | index([$k]) == null)
+    | (if ($crow[0][.key] | iso_ok) then .due = ($crow[0][.key] | fromdateiso8601) else . end)
     | select(.due != null and .due <= $n and ($rerun == 1 or ($done[.key] // null) == null))
     | . as $k
     | ({expect, query, log_groups, baseline: "\(.days)d"} | base_for($bl[0]; $k.case; $deploy)) as $b
     | . + {base: $b, from: $deploy, to: $now, secs: ($n - $dep)}' \
     "$WORK/valid.json" > "$WORK/due-ops.jsonl" || die "ops-run" "could not list the due ops checks"
-  # Only those whose case the card lets run. The rest are named, never queried.
+  # Only those whose case the card lets run, and that no other session has. The
+  # rest are named, never queried.
   # shellcheck disable=SC2016
-  jq -c --slurpfile g "$WORK/gate.json" 'select($g[0][.case] == null)' "$WORK/due-ops.jsonl" > "$WORK/run.jsonl" \
-    && jq -c -n --slurpfile g "$WORK/gate.json" --slurpfile ops "$WORK/due-ops.jsonl" --slurpfile d "$WORK/due.json" '
+  jq -c --slurpfile g "$WORK/gate.json" --slurpfile l "$WORK/gate-later.json" 'select($g[0][.case] == null and $l[0][.key] == null)' "$WORK/due-ops.jsonl" > "$WORK/run.jsonl" \
+    && jq -c -n --slurpfile g "$WORK/gate.json" --slurpfile l "$WORK/gate-later.json" --slurpfile ops "$WORK/due-ops.jsonl" --slurpfile d "$WORK/due.json" '
       [($ops[] | {case, key, how: "ops"}), ($d[0].due[] | select(.how != "ops") | {case, key, how})
-       | select($g[0][.case] != null) | {key, how, why: $g[0][.case].why}]' > "$WORK/not-allowed.json" \
+       | {key, how, why: ($g[0][.case].why // $l[0][.key])} | select(.why != null)]' > "$WORK/not-allowed.json" \
     || die "ops-run" "could not tell which checks may run"
 
   : > "$WORK/ran.jsonl"; : > "$WORK/fails.jsonl"
@@ -2375,7 +2543,7 @@ cmd_ops_run() {
   ops_schedule
   # shellcheck disable=SC2016
   jq -c --arg src "$src" --argjson wrote "$wrote" --arg signin "$signin" --slurpfile ran "$WORK/ran.jsonl" --slurpfile fails "$WORK/fails.jsonl" \
-    --slurpfile g "$WORK/gate.json" --slurpfile no "$WORK/not-allowed.json" '
+    --slurpfile no "$WORK/not-allowed.json" '
     ([$fails[] | select(.kind == "access")]) as $acc
     | {status: "ok", now, deploy_at, ran: ($ran | length),
        pass: [$ran[] | select(.verdict == "pass") | .key], fail: [$ran[] | select(.verdict == "fail") | {key, sentence}],
@@ -2384,109 +2552,34 @@ cmd_ops_run() {
        errors: [$fails[] | select(.kind == "error") | "\(.key): \(.message)"],
        source: (if $wrote then $src else null end),
        not_allowed: $no[0],
-       due_other: [.due[] | select(.how != "ops" and $g[0][.case] == null) | {key, how, needs, when}],
+       due_other: [.due[] | select(.how != "ops" and (.key | IN($no[0][].key) | not)) | {key, how, needs, when}],
        later: [.later[] | {key, how, when, due_at}], ops_left: .ops_left, next_at}' "$WORK/due.json"
 }
 
-# The job's name: one per run folder.
-ops_job_name() { printf '%s ops re-checks' "$(basename "$RUN_DIR")"; }
-
-# Finds the job (JOB_ID, empty when there is none): release.json ops.job.id
-# while crow job list still has it, else the job crow lists by name. A job
-# deleted from Crow's side is gone, even if release.json still names it.
-JOB_ID=""
-ops_find_job() { # ops_find_job <step>
-  local rec name list
-  JOB_ID=""
-  list=$("$CROW_BIN" job list 2>&1) || die "$1" "crow job list failed: ${list:0:300}"
-  jq -e '(.jobs // null) | type == "array"' <<<"$list" >/dev/null 2>&1 || die "$1" "crow job list printed no jobs list: ${list:0:300}"
-  rec=$(jq -r '(.ops.job // {}) | if (.deleted_at // null) == null then (.id // "") else "" end' "$WORK/release.json" 2>/dev/null)
-  name=$(ops_job_name)
-  # shellcheck disable=SC2016
-  JOB_ID=$(jq -r --arg rec "$rec" --arg n "$name" '
-    [.jobs[] | select($rec != "" and (.id | tostring) == $rec) | .id | tostring] as $byid
-    | ($byid + [.jobs[] | select(.name == $n) | .id | tostring]) | first // empty' <<<"$list")
-}
-
-set_release_ops_job() { # set_release_ops_job <json fields> <merge|replace>: release.json ops.job
-  # shellcheck disable=SC2016
-  jq --argjson j "$1" --arg mode "$2" '.ops = ((.ops // {}) | .job = (if $mode == "replace" then $j else ((.job // {}) + $j) end))' \
-    "$RUN_DIR/release.json" > "$WORK/release-ops.json" || die "ops-job" "could not update release.json"
-  write_atomic "$RUN_DIR/release.json" < "$WORK/release-ops.json" || die "ops-job" "could not write release.json"
-}
-
-cmd_ops_job() {
-  [[ -n "$WORKSPACE" ]] || die "parse_args" "--workspace is required: where the job's fresh Manager runs"
-  [[ "$AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "parse_args" "--at must be HH:MM, the daily time the job runs"
-  ops_load ops-job
-  ops_gate ops-job
+# An older version of this skill had a daily job run the later checks of a
+# release, and deleted it here. Crow keeps their clock now, and removes such a
+# job once ops/left.json says that nothing is left for it (crow#2021).
+cmd_ops_left() {
+  ops_load ops-left
+  ops_gate ops-left
   ops_schedule
-  local name slug prompt id out
-  name=$(ops_job_name); slug=$(basename "$RUN_DIR"); prompt="/crow-release $slug ops"
-  # shellcheck disable=SC2016
-  if [[ "$(jq --slurpfile g "$WORK/gate.json" '[.later[] | select($g[0][.case].ended != true)] | length' "$WORK/due.json")" == "0" ]]; then
-    # shellcheck disable=SC2016
-    jq -c --arg name "$name" --slurpfile g "$WORK/gate.json" '{status: "ok", registered: false, name: $name,
-      note: (if (.later | length) == 0 then "no check waits for a later date: no job needed" else "no check that waits for a later date may still run: no job needed" end),
-      left_out: [.later[] | {key, why: $g[0][.case].why}]}' "$WORK/due.json"
-    return 0
-  fi
-  ops_find_job ops-job
-  id="$JOB_ID"
-  if [[ -n "$id" ]]; then
-    set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg ws "$WORKSPACE" --arg at "$AT" --arg p "$prompt" \
-      '{id: $id, name: $name, workspace: $ws, at: $at, prompt: $p}')" merge
-    jq -cn --arg id "$id" --arg name "$name" --slurpfile d "$WORK/due.json" \
-      '{status: "ok", registered: true, existing: true, job_id: $id, name: $name, next_at: $d[0].next_at}'
-    return 0
-  fi
-  out=$("$CROW_BIN" job add --name "$name" --new-manager --workspace "$WORKSPACE" --prompt "$prompt" --daily-at "$AT" 2>&1) \
-    || die "ops-job" "crow job add failed: ${out:0:300}"
-  id=$(jq -r '(.job.id // .id // .job_id // "") | tostring' <<<"$out" 2>/dev/null)
-  [[ -n "$id" ]] || die "ops-job" "crow job add printed no job id: ${out:0:300}"
-  # The lead session, so each run can link what it makes back to it.
-  set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg ws "$WORKSPACE" --arg at "$AT" --arg p "$prompt" --arg now "$NOW" \
-    --arg lead "${CROW_SESSION_ID:-}" '{id: $id, name: $name, workspace: $ws, at: $at, prompt: $p, registered_at: $now, lead_session: $lead}')" replace
-  jq -cn --arg id "$id" --arg name "$name" --arg p "$prompt" --slurpfile d "$WORK/due.json" \
-    '{status: "ok", registered: true, existing: false, job_id: $id, name: $name, prompt: $p, next_at: $d[0].next_at}'
-}
-
-cmd_ops_finish() {
-  ops_load ops-finish
-  ops_gate ops-finish
-  ops_schedule
-  local left dropped id name out
-  name=$(ops_job_name)
-  # A check that has not run keeps the job, whatever runs it: one that is later,
-  # and one that is due and waits for approval, a sign-in or a person. One that
-  # no approval lets run any more, or whose result the operator set, doesn't: it
+  # A check that has not run is left, whatever runs it: one that is later, and
+  # one that is due and waits for approval, a sign-in or a person. One that no
+  # approval lets run any more, or whose result the operator set, is not: it
   # would start a Manager every day for nothing. It is named, never called run.
   # shellcheck disable=SC2016
-  jq -c --slurpfile g "$WORK/gate.json" --slurpfile page "$WORK/page.json" '[.later[], .due[] | $page[0][.case] as $p
+  jq --slurpfile g "$WORK/gate.json" --slurpfile page "$WORK/page.json" --arg now "$NOW" '.next_at as $next | [.later[], .due[] | $page[0][.case] as $p
       | ($g[0][.case] // (if .state != "due" or .how == "ops" then null
            elif $p.operator and ($p.status == "pass" or $p.status == "fail") then {why: "the operator set its case to \($p.status) on the page", ended: true}
            elif .how == "human" then {why: "a person does it, and the page has no result yet", ended: false}
            else null end)) as $no
       | {key, how, when, due_at, ended: ($no.ended == true)} + (if $no != null then {why: $no.why} else {} end)]
-      | {left: map(select(.ended | not) | del(.ended)), dropped: map(select(.ended) | {key, why})}' "$WORK/due.json" > "$WORK/finish.json" \
-    || die "ops-finish" "could not tell which checks are left"
-  left=$(jq -c '.left' "$WORK/finish.json"); dropped=$(jq -c '.dropped' "$WORK/finish.json")
-  if [[ "$left" != "[]" ]]; then
-    jq -cn --arg name "$name" --argjson left "$left" --argjson dropped "$dropped" --slurpfile d "$WORK/due.json" \
-      '{status: "ok", deleted: false, name: $name, note: "checks are still to run: the job stays", left: $left, left_out: $dropped, next_at: $d[0].next_at}'
-    return 0
-  fi
-  ops_find_job ops-finish
-  id="$JOB_ID"
-  if [[ -z "$id" ]]; then
-    jq -cn --arg name "$name" --argjson dropped "$dropped" '{status: "ok", deleted: false, name: $name, note: "nothing is left to run, and no job by that name exists", left_out: $dropped}'
-    return 0
-  fi
-  out=$("$CROW_BIN" job delete --id "$id" 2>&1) || die "ops-finish" "crow job delete failed: ${out:0:300}"
-  jq -e '.deleted == true' <<<"$out" >/dev/null 2>&1 || die "ops-finish" "crow job delete did not confirm: ${out:0:300}"
-  set_release_ops_job "$(jq -cn --arg id "$id" --arg name "$name" --arg now "$NOW" '{id: $id, name: $name, deleted_at: $now}')" merge
-  jq -cn --arg id "$id" --arg name "$name" --argjson dropped "$dropped" '{status: "ok", deleted: true, job_id: $id, name: $name, left_out: $dropped,
-    note: (if ($dropped | length) == 0 then "every check has run: the job deleted itself" else "what is in left_out ended without a run, and nothing else is left: the job deleted itself" end)}'
+      | {status: "ok", at: $now, left: map(select(.ended | not) | del(.ended)), left_out: map(select(.ended) | {key, why}), next_at: $next}' "$WORK/due.json" > "$WORK/left.json" \
+    || die "ops-left" "could not tell which checks are left"
+  write_atomic "$RUN_DIR/ops/left.json" < "$WORK/left.json" || die "ops-left" "could not write $RUN_DIR/ops/left.json"
+  jq -c '. + {note: (if (.left | length) > 0 then "checks are still to run: the daily job stays"
+    elif (.left_out | length) > 0 then "what is in left_out ended without a run, and nothing else is left: Crow removes the daily job"
+    else "every check has run: Crow removes the daily job" end)}' "$WORK/left.json"
 }
 
 sub="${1:-}"
@@ -2507,8 +2600,7 @@ case "$sub" in
   ops-baseline) parse_args "$@"; cmd_ops_baseline ;;
   due)         parse_args "$@"; cmd_due ;;
   ops-run)     parse_args "$@"; cmd_ops_run ;;
-  ops-job)     parse_args "$@"; cmd_ops_job ;;
-  ops-finish)  parse_args "$@"; cmd_ops_finish ;;
+  ops-left)    parse_args "$@"; cmd_ops_left ;;
   --help|-h|"") usage ;;
-  *) die "parse_args" "unknown subcommand: $sub (expected sources, fixes, check-cases, page-data, card, merge, tally, mirror, gaps, sign-in, sign-out, loopback-probe, ops-baseline, due, ops-run, ops-job or ops-finish)" ;;
+  *) die "parse_args" "unknown subcommand: $sub (expected sources, fixes, check-cases, page-data, card, merge, tally, mirror, gaps, sign-in, sign-out, loopback-probe, ops-baseline, due, ops-run or ops-left)" ;;
 esac

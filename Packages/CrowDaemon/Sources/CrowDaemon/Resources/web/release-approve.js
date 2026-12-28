@@ -176,8 +176,10 @@ async function chooseRelease(r, choice) {
 async function closeRelease(r) {
   const body = el('div', 'release-dialog');
   const open = r.tests.filter((t) => !t.result && !t.moved_to).length;
+  const later = (r.card.later || []).filter((c) => !['passed', 'failed', 'skipped', 'not_needed', 'moved'].includes(c.state)).length;
   const left = r.objects.filter((o) => !o.cleaned_at).map((o) => o.name);
   body.appendChild(el('div', null, (open ? releaseCount(open, 'open test') + ' will move to the next release. ' : '')
+    + (later ? releaseCount(later, 'later check') + ' won’t be done for this one: ' + (later === 1 ? 'it moves' : 'they move') + ' only with an open test. ' : '')
     + 'Its approvals end. This can’t be taken back.'));
   if (left.length) {
     body.appendChild(el('div', 'release-dialog-lead', 'Still in production, and listed until it is cleaned up'));
@@ -197,6 +199,54 @@ async function closeRelease(r) {
     return focusReleaseControl('.release-close-btn');
   }
   await releaseCall(r.id, 'release-close', { reason: reason.value.trim() });
+}
+
+// A later check that needs the operator (crow#2021): how it went, that they saw
+// it failed, or that Crow should try again. `passed` needs no words.
+const RELEASE_ANSWERS = {
+  passed: { button: 'It passed', title: 'It passed', label: 'What you saw (optional)', ok: 'It passed' },
+  failed: { button: 'It failed…', title: 'It failed', label: 'What you saw', ok: 'It failed' },
+  skipped: { button: 'Skip it…', title: 'Skip it', label: 'Why it isn’t checked', ok: 'Skip it' },
+};
+async function answerLaterCheck(r, check, answer) {
+  const say = RELEASE_ANSWERS[answer], button = '[data-later="' + check.id + '-' + answer + '"]';
+  if (!say) return void await releaseCall(r.id, 'release-later-answer', { id: check.id, answer });
+  const body = el('div', 'release-dialog');
+  body.appendChild(el('div', null, check.what));
+  const label = el('label', null, say.label), note = el('input', 'text-prompt-input');
+  label.htmlFor = note.id = 'release-later-note';
+  note.maxLength = 500;
+  body.append(label, note);
+  const asked = modalDialog({ title: say.title + ': a later check of ' + releaseName(r), body, okLabel: say.ok, careful: true });
+  note.focus();
+  if (!await asked) return focusReleaseControl(button);
+  const words = note.value.trim();
+  if (!words && answer !== 'passed') {
+    setReleaseAct(r.id, { error: 'Nothing was noted: say ' + (answer === 'failed' ? 'what you saw' : 'why') + '.' });
+    renderReleaseCard();
+    return focusReleaseControl(button);
+  }
+  await releaseCall(r.id, 'release-later-answer', Object.assign({ id: check.id, answer }, words ? { note: words } : {}));
+}
+
+function releaseLaterAsks(block, button, r) {
+  for (const check of (r.card.later || []).filter((c) => c.asks)) {
+    const row = el('div', 'release-locks release-later');
+    row.appendChild(el('div', null, check.asks));
+    const actions = el('div', 'agent-request-actions release-actions');
+    const add = (answer, label) => {
+      const b = button(actions, label, 'secondary release-later-btn', () => answerLaterCheck(r, check, answer));
+      b.dataset.offer = b.dataset.later = check.id + '-' + answer;
+      b.setAttribute('aria-label', label.replace('…', '') + ': ' + check.what);
+    };
+    if (check.state === 'failed') add('seen', 'I’ve seen it');
+    else {
+      if (check.state === 'stuck') add('again', 'Try again');
+      for (const answer of Object.keys(RELEASE_ANSWERS)) add(answer, RELEASE_ANSWERS[answer].button);
+    }
+    row.appendChild(actions);
+    block.appendChild(row);
+  }
 }
 
 async function holdRelease(r) {
@@ -280,6 +330,7 @@ function releaseApprovalBlock(r, read) {
     if (act.lines.length) problem.appendChild(releaseList(act.lines));
     block.appendChild(problem);
   }
+  releaseLaterAsks(block, button, r);
 
   const holds = approvals.can_stop && !approvals.stopped ? r.holds.filter((h) => !h.cleared) : [];
   const tag = approvals.offers.find((o) => o.kind === 'tag');
@@ -348,7 +399,7 @@ function releaseApprovalBlock(r, read) {
   if (actions.childNodes.length) block.appendChild(actions);
   if (!block.childNodes.length) return null;
   const stamp = Object.assign({}, approvals, { push: push && [push.state, push.approval] });
-  return domMorphMark(block, 'replace', JSON.stringify([r.id, stamp, r.holds, r.changes, r.rollback, r.objects, r.tests, act]));
+  return domMorphMark(block, 'replace', JSON.stringify([r.id, stamp, r.holds, r.changes, r.rollback, r.objects, r.tests, r.card.later, act]));
 }
 
 // Rows of the details: what was approved, what was found, and what ran without

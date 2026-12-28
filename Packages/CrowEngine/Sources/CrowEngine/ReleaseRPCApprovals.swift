@@ -75,7 +75,9 @@ extension ReleaseRPC {
                     }
                     record.tell(
                         "\(by) approved \(what) for \(id) (approval \(offer.id)), and nothing else:\n"
-                            + offer.shown.items.map { "- \($0)" }.joined(separator: "\n"), at: time)
+                            + offer.shown.items.map { "- \($0)" }.joined(separator: "\n"),
+                        // A later check can fail days after the release's session ended.
+                        must: offer.kind == .filing, at: time)
                 case .tag:
                     // The session hears how the push ended.
                     tag = offer.id
@@ -276,8 +278,9 @@ extension ReleaseRPC {
         public var session: UUID?
         public var release: String
         public var message: ReleaseMessage
-        /// Others wait for the release, so what the operator chose has to be
-        /// done, also when its session is gone.
+        /// It has to be done, also when its session is gone: others wait for the
+        /// release, or the operator answered a check or approved a finding days
+        /// after the deploy.
         public var holdsLane: Bool
     }
 
@@ -290,7 +293,8 @@ extension ReleaseRPC {
             let lane = ReleaseLane(store, read: read, now: now())
             return waiting.map {
                 PendingMessage(
-                    session: $0.session.flatMap(UUID.init), release: $0.id, message: $0.messages![0], holdsLane: lane.isHeld(by: $0.id))
+                    session: $0.session.flatMap(UUID.init), release: $0.id, message: $0.messages![0],
+                    holdsLane: lane.isHeld(by: $0.id) || $0.messages![0].must == true)
             }
         }
     }

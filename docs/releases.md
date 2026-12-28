@@ -92,7 +92,7 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 
 **It only shows**, unless [approvals](#approving-on-the-card) are on. You still tag by hand. The one thing you can do on it is sign in to AWS while the session waits for that ([AWS sign-ins](automation.md#aws-sign-ins)): it lists what waits and which tests can run without it. It shows this whenever its session waits, also when no test is listed. An agent can't draw this card or change how it looks.
 
-**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. The session is under [Needs you](automation.md#the-sidebars-four-sections) until then, and a snoozed one wakes when its release starts to wait. A completed or archived session's release isn't there, unless [other releases may wait for it](#one-release-at-a-time). If the session waits for an AWS sign-in too, that sign-in is the one entry, here and in the sidebar, and it names the release. A release waits on you when:
+**In the Inbox**, a release that waits on you shows once, with **Open session**, and its session's row says **Release needs you**. The session is under [Needs you](automation.md#the-sidebars-four-sections) until then, and a snoozed one wakes when its release starts to wait. A completed or archived session's release isn't there, unless [other releases may wait for it](#one-release-at-a-time) or one of its later checks needs you. If the session waits for an AWS sign-in too, that sign-in is the one entry, here and in the sidebar, and it names the release. A release waits on you when:
 
 - the plan has an open question, or is ready to tag;
 - with [approvals](#approving-on-the-card) on, something it needs isn't approved: the recipe, until it is tagged; its checks, until it is known how it went, and after that only those the session adds; a test that hasn't run; a finding to file;
@@ -100,9 +100,10 @@ The card has four steps: **Plan**, **Tag**, **Deploy** (or **Publish**, for a re
 - the deploy or the publishing failed, or something before the deploy did. This ends when you go on with a later version: plan it after the failure, or tag it. One you had planned already doesn't end it. With approvals on, a plan alone doesn't end it: you [say on the card](#when-a-release-fails) how to go on;
 - it is live or published with a failed check, and no test has a result yet;
 - Crow can't tell how it went for a reason you can look into: the version URL needs your yes, the run hasn't started or takes too long, the GitHub release isn't complete, or production still doesn't show the version 15 minutes later;
-- with approvals on, nothing has happened to its plan for [7 days](#stopping-a-plan).
+- with approvals on, nothing has happened to its plan for [7 days](#stopping-a-plan);
+- with approvals on, a [check that waited for a date](#checks-that-wait-for-a-date) needs you: a person has to do it, it failed, no approval covers it any more, or Crow can't get it done.
 
-The last two, and what waits for an approval, end when a later version is tagged. With approvals on, that is a version of the same series (`web-v2` says nothing about `v1`) that was tagged after this one: a hotfix you planned later and tagged first doesn't count. A release that may still be deploying goes on asking whatever is tagged after it. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
+Crow being unsure, a quiet plan, and what waits for an approval end when a later version is tagged. With approvals on, that is a version of the same series (`web-v2` says nothing about `v1`) that was tagged after this one: a hotfix you planned later and tagged first doesn't count. A release that may still be deploying goes on asking whatever is tagged after it. So does a release still in test: its card stays until then, or until each test has a result. When every test has run and one failed, the card says so, and nothing goes in the Inbox: the session's agent reports it.
 
 **It says how old it is.** The card follows the record by itself. When GitHub or the record can't be read, or Crow has stopped following the release, it says so with the time of what it shows.
 
@@ -239,9 +240,32 @@ While GitHub can't be read after a push, or after a run was started again, the r
 
 After 7 days in which nothing happened to a plan, Crow asks once whether to stop it. **Keep it** ends the question for good.
 
+### Checks that wait for a date
+
+Some checks make sense only later, such as "no new errors after a day" or "the weekly job ran". The [release skill](#the-release-skill) puts each on the record with the number of days it waits (1 to 99) and the test whose approval covers it ([#2021](https://github.com/corveil/crow/issues/2021)). With [approvals](#approving-on-the-card) on, Crow keeps the clock. It counts from when the version went live, and the times are in the record, so a restart of Crow or a Mac that slept loses none.
+
+- **When checks fall due, Crow starts one new Manager for all of them**, also when they belong to two releases. A Manager belongs to one workspace, so releases of two workspaces get one each. When nothing is due, it starts nothing.
+- **It runs only what an approval covers.** Any other check waits, and the card asks for the approval.
+- **A check a person does** is asked in the Inbox and on the card once it is due. You answer there: **It passed**, **It failed** or **Skip it**.
+- **When AWS is signed out**, the session waits for [the sign-in](automation.md#aws-sign-ins), and goes on after it. That is no failure.
+- **A time that passed** while Crow or the Mac was off runs at the next chance. More than an hour after its time, the card and the session's first prompt say how late it is.
+- **A failure** is in the Inbox and on the card with what shows it, until you press **I've seen it**. The session drafts a ticket, and files nothing without your approval.
+- **A release has one session at a time.** While its session waits, for AWS or for your answer to a permission request, the release's other due checks wait too, also those that need neither.
+- **A session that ends, or is idle for an hour, without a result** is followed by another one an hour later.
+- **A session that can't start**, or starts without its prompt, is removed again, and the card says why. The next try is ten minutes later.
+- **After three tries of either kind** Crow stops and asks you: **Try again**, or say yourself how it went.
+
+The card lists these checks under **Later checks**, each with its date or its result, and `crow release show` has them under `card.later`.
+
+When a later version takes over, its open checks move there with their tests, and count from when that version is live. One whose test isn't open any more is marked as no longer needed, with the reason.
+
+**Crow closes a release by itself** ten minutes after the last result, once every test and every check has one and none failed. It doesn't close one that has roll-back commands written down. A result that is taken back, or a new check, opens it again.
+
+With approvals off, and for a release Crow has no record of, nothing keeps the clock: the skill tells you the dates. The skill used to make a daily job for these checks. Crow removes such a job once nothing is left for it, or once it keeps the clock for that release itself.
+
 ### Closing without testing
 
-After the deploy, **Close without testing** ends a release that still has open tests. It asks for a reason, and can't be taken back. The open tests move to the next release, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying. When GitHub couldn't be reached for a day, it can be closed too, whatever Crow last knew: also when its run was overdue, or when Crow never heard whether GitHub took a push or a run again. A deploy that fails after the close opens the release again.
+After the deploy, **Close without testing** ends a release that still has open tests or [later checks](#checks-that-wait-for-a-date). It asks for a reason, and can't be taken back. The open tests move to the next release with their checks, and what tests left in production stays listed until it is cleaned up. A release can't be closed during a deploy. One that Crow can't tell about can be closed, unless it may still be deploying. When GitHub couldn't be reached for a day, it can be closed too, whatever Crow last knew: also when its run was overdue, or when Crow never heard whether GitHub took a push or a run again. A deploy that fails after the close opens the release again.
 
 ### One release at a time
 
@@ -297,7 +321,7 @@ A signed-in phone can approve: whoever holds your unlocked phone, signed in to C
 3. It writes the tests, and lists them on the card with what each one changes.
 4. It publishes one private page with all of that. You can say **OK to ship**, **Question** or **Hold** on a change there. A hold or a question reaches the record when the skill next reads the page. One that moved here from a stopped release ends only with an **OK to ship** you set after it moved, or on the card. The page approves nothing.
 5. It says what waits on the card, and ends its turn. **It asks for no approval in chat, and never pushes a tag.**
-6. When Crow says what you approved, it takes the baselines, makes the checks, follows the deploy, runs the approved tests, cleans up, and shows you the findings before it files any. When something fails, it says what production serves now, why it failed, and which of [the card's ways on](#when-a-release-fails) it recommends. It starts none of them. For a roll-back it writes the commands, and runs them once you approve them.
+6. When Crow says what you approved, it takes the baselines, makes the checks, follows the deploy, runs the approved tests, hands Crow the [checks that wait for a date](#checks-that-wait-for-a-date), cleans up, and shows you the findings before it files any. When something fails, it says what production serves now, why it failed, and which of [the card's ways on](#when-a-release-fails) it recommends. It starts none of them. For a roll-back it writes the commands, and runs them once you approve them.
 
 `/crow-release owner/name check` is the daily check: it adds what merged since the last look to the same page, and studies only that. It can run [on a schedule](cli-reference.md#job-commands).
 

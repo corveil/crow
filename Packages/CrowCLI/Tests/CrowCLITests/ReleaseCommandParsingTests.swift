@@ -24,6 +24,17 @@ struct ReleaseCommandParsingTests {
             is ReleaseNoteCommand)
         #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "check", "--name", "CI", "--result", "passed"])
             is ReleaseNoteCommand)
+        for result in ["open", "passed"] {
+            #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "later", "--name", "L", "--result", result]) is ReleaseNoteCommand)
+        }
+        #expect(try Release.parseAsRoot(["note"] + Self.release + [
+            "--kind", "later", "--name", "L", "--result", "open", "--when", "deploy+3d", "--test", "T", "--by", "person", "--note", "No new errors",
+        ]) is ReleaseNoteCommand)
+        for result in ["failed", "skipped", "not_needed"] {
+            #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "later", "--name", "L", "--result", result, "--note", "Why"])
+                is ReleaseNoteCommand)
+        }
+        #expect(try Release.parseAsRoot(["note"] + Self.release + ["--kind", "later", "--name", "L", "--remove"]) is ReleaseNoteCommand)
         #expect(try Release.parseAsRoot(["watch"] + Self.release) is ReleaseWatchCommand)
         #expect(try Release.parseAsRoot(["urls", "--repo", "acme/api"]) is ReleaseURLs)
         #expect(try Release.parseAsRoot(["list"]) is ReleaseList)
@@ -98,6 +109,18 @@ struct ReleaseCommandParsingTests {
         ["plan", "--release", "acme/api@v1", "--read", ""], ["watch"], ["urls", "--repo", "api"],
         ["plan", "--release", "acme/api@v1", "--no-tag", "at night"],
         ["note", "--release", "acme/api@v1", "--kind", "object", "--name", "Customer 42", "--result", "open"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "left"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "failed"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "not_needed"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "open", "--when", "deploy"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "open", "--when", "deploy+0d"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "open", "--when", "deploy+100d"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "open", "--when", "3d"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "open", "--by", "me"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "open", "--test", " "],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--result", "passed", "--when", "deploy+1d"],
+        ["note", "--release", "acme/api@v1", "--kind", "test", "--name", "T", "--result", "open", "--when", "deploy+1d"],
+        ["note", "--release", "acme/api@v1", "--kind", "later", "--name", "L", "--remove", "--test", "T"],
         ["rollback", "--release", "acme/api@v1"], ["rollback", "--release", "acme/api@v1", "--command", " "],
         ["rollback", "--release", "acme/api@v1", "--command", "x", "--result", "done"],
         ["rollback", "--release", "acme/api@v1", "--result", "perhaps"],

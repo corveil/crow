@@ -810,6 +810,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .release-locks-title { font-weight: 600; }
 .release-hold { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .release-hold .agent-request-btn { padding: 3px 10px; font-size: 12px; }
+.release-later { display: flex; flex-direction: column; gap: 6px; white-space: pre-line; }
 .release-dialog { display: flex; flex-direction: column; gap: 8px; max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere; }
 .release-dialog-lead { font-weight: 600; }
 .release-dialog-items { margin: 0; padding-left: 18px; }
@@ -893,7 +894,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
    watches. The line, the PR's URL, then why it counts. */
 .inbox-card-offer .inbox-kind { color: var(--accent); }
 .inbox-card-ask .inbox-kind { color: var(--orange); }
-.inbox-offer-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.inbox-offer-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; }
 .inbox-offer-link { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .inbox-offer-why { color: var(--text-muted); }
 .inbox-release-name { font-weight: 700; overflow-wrap: anywhere; min-width: 0; }

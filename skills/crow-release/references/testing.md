@@ -58,7 +58,8 @@ It tells Crow which tests there are, the smoke test in `release.json` included, 
 - **To run it again:** record what the first run found, list `results` once more, then `T card --dir D --reopen {case id}`. That uses up the old approval, even when no result was recorded, and puts the case on the card with the words it has now. The first run's results move from `D/auto` to `D/card.json`. The page keeps the old status until the new run is merged, and `reopened` lists what still has to run again. Never reopen a case that hasn't run: its approval is gone too.
 - **`skipped`** lists the cases that are `skip` or `superseded`. They don't run, approved or not. To run one after all, the operator takes the skip off the page (or you do, when you set it), then `--reopen`. It needs a new approval.
 - **`over`** says that nothing more is run for this release: it was `stopped`, `closed`, `replaced` or `rolled_back`, or its roll-back is under way or failed. `moved` lists its tests that went to the next one.
-- **`from_earlier`** lists tests that Crow moved here from an earlier release and that have no case. Make the cases with `T gaps` from that release's folder, then take the old line off: `crow release note --release {V} --kind test --name "{name}" --remove`.
+- **`from_earlier`** lists tests that Crow moved here from an earlier release and that have no case. Make the cases with `T gaps` from that release's folder, then take the old line off: `crow release note --release {V} --kind test --name "{name}" --remove`. Its later checks go with it. `later_from_earlier` lists those that came with a line this release has too: make their cases with `T gaps`, and `T card` puts the new ones in their place.
+- **`later`** lists the checks that wait for a date, and where each stands (**Checks that wait for a date**).
 - Ops reads are `how: ops`, so they are read-only checks too. Name the log groups in the case.
 
 **What the card doesn't cover** is asked once, in one AskUserQuestion before the first test, and only when a case needs it: signing in to a browser for signed-in pages, a second Manager with Chrome, third-party test credentials the operator puts in place, and the results mirror. Write the answers to `D/approvals.md`, one line each. Send them, with `may_run`, at the top of every subagent's prompt, so that a permission check there sees what was approved.
@@ -170,21 +171,49 @@ On the page, `results/{case id}` is `{id, status, note, at, status_by, waiting_o
 
 ## Ops checks
 
-A count in the logs, before and after the deploy. The format is in `S/case-brief.md`. `T ops-baseline`, `T ops-run`, `T ops-job` and `T ops-finish` need `dangerouslyDisableSandbox: true`. For a release with a record they ask the card themselves, each time, and query only a case in `may_run` or `may_finish`. `not_allowed` names each other check with the reason: say it once, and never run its query by hand. If the card can't be read, they query nothing.
+A count in the logs, before and after the deploy. The format is in `S/case-brief.md`. `T ops-baseline`, `T ops-run` and `T ops-left` need `dangerouslyDisableSandbox: true`. For a release with a record they ask the card themselves, each time, and query only a case in `may_run` or `may_finish`. `not_allowed` names each other check with the reason: say it once, and never run its query by hand. If the card can't be read, they query nothing.
 
 1. **Baselines.** `T ops-baseline --dir D` counts each query over the days before the deploy. It needs `deploy_at`, so it runs once the release is live: logs keep the past. `zero_drops` means that the query matched nothing before, so it could prove nothing after. Fix the query. A number that is gone after the deploy is a baseline on the record instead, taken before the tag.
 2. **Run what is due:** `T ops-run --dir D`. Look at a failure again with `--rerun`. `access` means that a sign-in expired: the cases wait on it.
-3. **What is due later** (`later`): `T ops-job --dir D --workspace {ws} --at {HH:MM}` adds one daily job that runs them, and deletes itself once no check is left that may still run. Any check that hasn't run keeps the job, whatever runs it: one for a later date, and one that is due and waits for approval, a sign-in or a person. One that is skipped, whose result the operator set, or whose release is over, doesn't. Tell the operator its name and the dates.
+3. **What is due later** is Crow's to start, as below. Take its baseline now all the same.
 
-### Ops re-checks
+## Checks that wait for a date
 
-`{folder} ops`, in the fresh Manager the job starts. Look in `.claude/release/{folder}`, then in `.claude/release-test/{folder}`. Do only this:
+A check with `when: deploy+1d` or more, whatever runs it. **`T card` puts it on the record** with its day, the test whose approval covers it, and whether a person does it. Then Crow keeps the clock, counted from when the version went live, also over a restart and while the Mac sleeps:
 
-1. List `results` from the page into `D/dbdump`: a case the operator skipped there doesn't run. Then `T card --dir D` when Crow has a record, or read `D/approvals.md`. Run only what they cover.
-2. `T ops-run --dir D`, then each check in `due_other` that needs no person, into `D/auto/timed-{date}.json`. Leave what is in `not_allowed`.
-3. Record, as **After each tier** says. Link anything new to this Manager and to `ops.job.lead_session`.
-4. `T ops-finish --dir D`. `left` is what keeps the job, with what it waits on. `left_out` are checks that ended without a run: never report one as run.
-5. Report: the tally line, each check with both counts, any failure, what was not allowed or left out and why, and whether the job is gone. For a check that a person does, say that it stays until they set its result on the page, or skip it. A new failure goes in `D/findings.md`.
+- When checks fall due, it starts **one** new Manager for all of them. A day with nothing due starts nothing.
+- One that no approval covers waits, and the card asks. One that a person does is asked in the Inbox and on the card.
+- A result goes on the record, the card and the page. A failure is shown to the operator until they have seen it.
+- When a newer release takes over, open checks move there with their tests, and count from when that one is live.
+- Once every test and check has a result and none failed, Crow closes the release.
+
+So make no job, no reminder and no wake-up for one. `T ops-run` leaves them to the session that has them: `not_allowed` says which. Crow keeps the clock only while `approvals` is `on`. With it off, or for a release that Crow doesn't know, tell the operator the dates.
+
+### When Crow starts you for later checks
+
+`later {V} …`: your first prompt names the releases and the checks that are due. They are yours, and no other session runs them. Do only this, for each release in turn. `D` is the folder of `{V}`: `.claude/release/{name}-{version}`, or the one in `.claude/release-test/` whose `record.json` has that `id`.
+
+1. `R facts --dir D`, and list `results` from the page into `D/dbdump`: a case the operator skipped there doesn't run.
+2. `T card --dir D`. Those with `session` = `$CROW_SESSION_ID` in `later` are yours, and `may_run` and `may_finish` still say what may run.
+3. **AWS:** ask Crow before a check that needs it (**AWS sign-ins**). Signed out: `crow aws wait`, do what needs none, and end the turn. That is no failure: the check stays yours, and you go on when Crow tells you. Never note it as failed.
+4. `T ops-run --dir D`, then each check in `due_other`, into `D/auto/timed-{date}.json`. Look at a failure twice (`--rerun`). Leave what is in `not_allowed`. `needs_baseline`: `T ops-baseline --dir D` first.
+5. Record, as **After each tier** says. The last `T card --dir D` tells Crow each result. **Every check that is yours needs one**: Crow starts another session an hour after one that ended without, and after three tries it asks the operator. One that can't be run at all: `crow release note --release {V} --kind later --name "{name}" --result skipped --note "{why}"`.
+6. **A failure:** say what it means for users in one line. Write it in `D/findings.md` and put the draft on the card (`--kind finding`, **Findings**). File nothing: the approval goes to the release's own session, or to the primary Manager when that is gone, and it files the ticket.
+7. Clean up what the checks made. Report: each check with both counts, late or not (your first prompt says so), what failed, and what is left. Then, unless a check of yours waits for a sign-in: `crow set-status --session "$CROW_SESSION_ID" completed`.
+
+**A message that the operator answered a later check** also asks for this. `T card` writes the answer to `D/auto/later-card.json`, so `T merge`, the page and one more `T card` are all that is left. Never change what they said.
+
+**The folder is gone:** the record still says what to look at (`later[].what` and the test's `does`). Do that, and note each result yourself: `crow release note --release {V} --kind later --name "{name}" --result passed` or `failed`, with `--note "{the evidence}"`. Say that the page wasn't updated.
+
+### A daily job from before
+
+`{folder} ops`, in the fresh Manager of a daily job that this skill made before Crow kept the clock. Make no new one, and don't delete this one: Crow removes it once nothing is left for it. Look in `.claude/release/{folder}`, then in `.claude/release-test/{folder}`.
+
+1. List `results` from the page into `D/dbdump`. When Crow has a record, `R facts --dir D` and `T card --dir D`: Crow keeps the clock from then on, removes the job and starts a session for what is due. Say so, and stop here. Otherwise read `D/approvals.md`, and run only what it covers.
+2. With no record, or with approvals off: `T ops-run --dir D`, then each check in `due_other` that needs no person, into `D/auto/timed-{date}.json`. Leave what is in `not_allowed`.
+3. Record, as **After each tier** says. Link anything new to this Manager and to `ops.job.lead_session` in `release.json`.
+4. `T ops-left --dir D`. `left` is what keeps the job, with what it waits on. `left_out` are checks that ended without a run: never report one as run.
+5. Report: the tally line, each check with both counts, any failure, and what was not allowed or left out and why. For a check that a person does, say that it stays until they set its result on the page, or skip it. A new failure goes in `D/findings.md`.
 
 ## Clean up
 
@@ -224,6 +253,7 @@ A message to a customer is a draft for the operator to send.
 | `newCtx` → `allowWrites … not approved` | `T card` says what may run. Wait for the card. |
 | `ops-…` → `needs deploy_at` | `R facts` sets it once Crow sees the release live. |
 | `loopback-probe` → `cannot listen` | Run it with `dangerouslyDisableSandbox: true`. |
-| The re-check job didn't run | `crow job list` says why. `T due --dir D` says what is left. |
+| A later check didn't run on its day | Its entry in `later` says why: `state`, `problem`, `asks`. Crow looks every minute and runs a missed one late. |
+| `ops-run` → `Crow does not have it yet` | `T card --dir D` puts it on the record. Crow starts a session within minutes. |
 | The local build has no UI, or won't start | Run it outside the sandbox. It uses only local resources: never point it anywhere else. |
 | A permission check refuses an approved write | Quote the approval once, and retry once. If it still refuses, tell the operator. |

@@ -11,7 +11,7 @@ import Foundation
 /// `crowd` refuses a newer schema and leaves the file alone. One an older
 /// `crowd` mustn't lose when it saves belongs in ``neededSchema`` too.
 public struct ReleaseRecord: Codable, Equatable, Sendable {
-    public static let currentSchema = 3
+    public static let currentSchema = 4
 
     public var schema: Int
     /// `owner/name`, lowercased.
@@ -56,6 +56,8 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     /// them (crow#2017); nil in a record from before they were kept.
     public var notes: [ReleaseNote]?
     public var tests: [ReleaseTest]
+    /// The checks that wait for a date (crow#2021).
+    public var later: [ReleaseLater]?
     /// What the tests turned up, to be filed as issues (crow#2018).
     public var findings: [ReleaseFinding]?
     /// Set while the operator has stopped this release from its card (crow#2018).
@@ -67,7 +69,8 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     public var choices: [ReleaseChoice]?
     /// The commands that would roll it back, as the session wrote them (crow#2019).
     public var rollback: ReleaseRollback?
-    /// Set once the operator closed it without testing (crow#2019).
+    /// Set once the operator closed it without testing (crow#2019), or Crow did
+    /// because every check had passed (crow#2021).
     public var closed: ReleaseClosed?
     /// Set once a later version was tagged and took over its open tests (crow#2019).
     public var replaced: ReleaseReplaced?
@@ -112,8 +115,9 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     /// what the operator approved or stopped. A `crowd` from before crow#2018
     /// would drop that when it saved the record, and forget a push. One from
     /// before crow#2019 would forget what was chosen after a failure, and what
-    /// was handed on.
+    /// was handed on. One from before crow#2021 would forget the later checks.
     public var neededSchema: Int {
+        if later != nil || closed?.tested != nil { return 4 }
         let recovered = choices != nil || rollback != nil || closed != nil || replaced != nil || objects != nil || noTag != nil
             || stopped?.movedTo != nil || actions.contains { $0.kind != ReleaseAction.tag }
             || holds.contains { $0.from != nil || $0.movedTo != nil }
@@ -126,6 +130,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     }
 
     public var openHolds: [ReleaseHold] { holds.filter { $0.cleared == nil && $0.movedTo == nil } }
+    public var openLater: [ReleaseLater] { (later ?? []).filter(\.isOpen) }
     public var openQuestions: [ReleaseQuestion] { questions.filter { $0.cleared == nil && $0.movedTo == nil } }
 
     /// The change `text` names: `#123` or `123` for a pull request, or a
@@ -142,7 +147,7 @@ public struct ReleaseRecord: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case schema, repo, version, commit, createdAt = "created_at", plannedAt = "planned_at"
         case since, sinceCommit = "since_commit", sinceChosen = "since_chosen", changes, holds, questions, after
-        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, notes, tests, findings
+        case recipeVersion = "recipe_version", approvals, actions, run, live, watch, reads, notes, tests, later, findings
         case stopped, messages, choices, rollback, closed, replaced, objects, noTag = "no_tag", session, page
     }
 }
@@ -373,11 +378,15 @@ public struct ReleaseMessage: Codable, Equatable, Sendable {
     public var id: UUID
     public var text: String
     public var at: Date
+    /// Someone has to act on it: when the session is gone, the primary Manager
+    /// is told (crow#2021).
+    public var must: Bool?
 
-    public init(id: UUID = UUID(), text: String, at: Date) {
+    public init(id: UUID = UUID(), text: String, at: Date, must: Bool? = nil) {
         self.id = id
         self.text = text
         self.at = at
+        self.must = must
     }
 }
 

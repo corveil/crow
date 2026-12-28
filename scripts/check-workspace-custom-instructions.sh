@@ -896,7 +896,9 @@ require "$rel_dir/references/testing.md" \
     '**never add `crow:auto`**' \
     'T sign-out --dir D' \
     'T ops-baseline --dir D' \
-    '### Ops re-checks' \
+    '## Checks that wait for a date' \
+    '### When Crow starts you for later checks' \
+    'So make no job, no reminder and no wake-up for one.' \
     '[🐦‍⬛ Created with Crow via Claude Code](https://github.com/corveil/crow)'
 # shellcheck disable=SC2016
 require "$rel_dir/references/daily.md" \
@@ -989,15 +991,15 @@ require "$rel_dir/profiles/corveil-corveil.md" \
     '**A same-org `login` or `connect` deactivates the operator'"'"'s CLI key.**' \
     '`XDG_CONFIG_HOME=D/xdg`' \
     '`CLAUDE_CONFIG_DIR=D/claude`'
-# CROW-1777: ops checks get pre-deploy baselines and re-run on a schedule,
-# from a job that deletes itself after the last one.
+# CROW-1777: ops checks get pre-deploy baselines and run again later. crow#2021:
+# Crow keeps the clock of those, so no job is made or deleted for them.
 # shellcheck disable=SC2016
 require "$rel_dir/tests.sh" \
     'def FIXES_AREA: "Fixes from earlier passes";' \
     '[.cases[] | select(is_fix | not) | .prs | arr | .[]]' \
     'def TRENDS: ["drops","rises","present","steady"];' \
-    'job add --name "$name" --new-manager --workspace "$WORKSPACE"' \
-    'job delete --id "$id"'
+    '--kind "$(jq -r '"'"'.kind // "test"'"'"' <<<"$move")"' \
+    'def later_checks('
 # shellcheck disable=SC2016
 require "$rel_dir/profiles/corveil-corveil/logs_insights.sh" 'Rows are never printed'
 # The Docker label keeps its old name, so a stack an older build left running

@@ -268,14 +268,17 @@ public struct ReleaseNoteCommand: ParsableCommand {
     static let results: [String: [String]] = [
         "risk": [], "check": ["passed", "failed"], "baseline": ["taken", "missing"],
         "test": ["open", "passed", "failed", "skipped"], "finding": ["open", "filed"], "object": ["left", "cleaned"],
+        "later": ["open", "passed", "failed", "skipped", "not_needed"],
     ]
+    static let kinds = "risk, check, baseline, test, later, finding or object"
     static let effects = ["none", "writes", "spends", "reaches_people"]
 
     public static let configuration = CommandConfiguration(
         commandName: "note",
-        abstract: "Note a risky change, a check, a baseline, a test, a finding or a test object, for the release's card",
+        abstract: "Note a risky change, a check, a baseline, a test, a check for later, a finding or a test object, for the release's card",
         discussion: """
-        The card in the release's session shows them. Crow runs none of them. \
+        The card in the release's session shows them. Crow runs none of them, \
+        and starts a session only for a later check. \
         The same kind and name again replaces the note. A check counts only for \
         the commit the release was pinned to when you noted it. A plan reads \
         Ready to tag once it has a passed check for its commit, none that \
@@ -285,6 +288,7 @@ public struct ReleaseNoteCommand: ParsableCommand {
         check     --result passed or failed
         baseline  --result taken or missing
         test      --result open, passed, failed or skipped
+        later     --result open, passed, failed, skipped or not_needed: a check that waits for a date
         finding   --result open or filed: what the tests turned up
         object    --result left or cleaned: what a test made in production, with how to clean it up in --note
 
@@ -293,13 +297,20 @@ public struct ReleaseNoteCommand: ParsableCommand {
         `--effect none` is for a test that only reads. The operator approves \
         those words, and changed words need a new approval. A result leaves both as they are.
 
+        List a check that has to wait, such as "no new errors after a day", \
+        as later: --when deploy+1d is one day after the version was live, \
+        --test names the test whose approval covers it, and --note says what to \
+        look at. With the trial on, Crow starts a session when it is due and \
+        covered. With --by person it asks the operator. A result other than \
+        passed needs a --note: the evidence, or why it isn't checked.
+
         Give a test that needs AWS the same name in `crow aws wait --step`, so \
         the card can tell it from the tests that can run without it.
         """
     )
 
     @OptionGroup var target: ReleaseOption
-    @Option(name: .long, help: "What it is: risk, check, baseline, test, finding or object")
+    @Option(name: .long, help: "What it is: risk, check, baseline, test, later, finding or object")
     var kind: String
     @Option(name: .long, help: "The change, or what was checked, measured, tested, found or left")
     var name: String
@@ -311,13 +322,19 @@ public struct ReleaseNoteCommand: ParsableCommand {
     var effect: [String] = []
     @Option(name: .long, help: "What a test does, in words, for the operator to approve")
     var does: String?
+    @Option(name: .long, help: "When a later check is due: deploy+1d to deploy+99d, days after the version is live")
+    var when: String?
+    @Option(name: .long, help: "The --name of the test a later check belongs to: its approval covers the check")
+    var test: String?
+    @Option(name: .long, help: "Who does a later check: session (the default) or person")
+    var by: String?
     @Flag(name: .long, help: "Take the note away")
     var remove = false
 
     public init() {}
 
     public func validate() throws {
-        guard let results = Self.results[kind] else { throw ValidationError("--kind must be risk, check, baseline, test, finding or object") }
+        guard let results = Self.results[kind] else { throw ValidationError("--kind must be \(Self.kinds)") }
         try validateReleaseText(name, flag: "--name")
         if let note { try validateReleaseText(note, flag: "--note") }
         if let does { try validateReleaseText(does, flag: "--does") }
@@ -325,8 +342,15 @@ public struct ReleaseNoteCommand: ParsableCommand {
         guard effect.allSatisfy(Self.effects.contains), !effect.contains("none") || effect.count == 1 else {
             throw ValidationError("--effect must be writes, spends or reaches_people, or none alone")
         }
+        let timed = when != nil || test != nil || by != nil
+        guard !timed || (kind == "later" && (remove || result == "open")) else {
+            throw ValidationError("--when, --test and --by go with --kind later --result open only")
+        }
+        if let when, when.wholeMatch(of: /deploy\+[1-9][0-9]?d/) == nil { throw ValidationError("--when must be deploy+1d to deploy+99d") }
+        if let test { try validateReleaseText(test, flag: "--test") }
+        if let by, !["session", "person"].contains(by) { throw ValidationError("--by must be session or person") }
         if remove {
-            guard result == nil, note == nil, effect.isEmpty, does == nil else { throw ValidationError("--remove goes with --kind and --name only") }
+            guard result == nil, note == nil, effect.isEmpty, does == nil, !timed else { throw ValidationError("--remove goes with --kind and --name only") }
             return
         }
         if results.isEmpty {
@@ -336,12 +360,16 @@ public struct ReleaseNoteCommand: ParsableCommand {
             guard let result, results.contains(result) else {
                 throw ValidationError("--result of a \(kind) must be \(results.joined(separator: " or "))")
             }
+            guard kind != "later" || ["open", "passed"].contains(result) || note != nil else {
+                throw ValidationError("say \(result == "failed" ? "what shows that it failed" : "why it isn't checked") with --note")
+            }
         }
     }
 
     public func run() throws {
         var params = releaseParams(
-            ["release": target.release, "kind": kind, "name": name, "result": result, "note": note, "does": does],
+            ["release": target.release, "kind": kind, "name": name, "result": result, "note": note, "does": does,
+             "when": when, "test": test, "by": by],
             environment: ProcessInfo.processInfo.environment)
         if !effect.isEmpty { params["effects"] = .array(effect.map(JSONValue.string)) }
         if remove { params["remove"] = .bool(true) }

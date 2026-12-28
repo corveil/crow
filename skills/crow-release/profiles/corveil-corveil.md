@@ -109,7 +109,7 @@ Only after the operator's tier-4 OK. Use `testobjs.py`: every id goes to `D/stat
 
 Read-only, and only once the read-only checks are approved (`T card`). Every call needs `dangerouslyDisableSandbox: true` (the sandbox hides `~/.aws`).
 
-- **The account:** AWS profile `corveil-prod`, region `us-east-1`. Probe it with `crow aws check --profile corveil-prod`. If it isn't signed in, wait for it with `crow aws wait` (the skill's `references/testing.md`, **AWS sign-ins**): the operator signs in from Crow's Inbox, and Crow tells this session. It expires within a day, so the re-check job will meet an expired sign-in: that is `waiting_on: access`, not a fail.
+- **The account:** AWS profile `corveil-prod`, region `us-east-1`. Probe it with `crow aws check --profile corveil-prod`. If it isn't signed in, wait for it with `crow aws wait` (the skill's `references/testing.md`, **AWS sign-ins**): the operator signs in from Crow's Inbox, and Crow tells this session. It expires within a day, so a check that is due days later often meets an expired sign-in: that is `waiting_on: access`, not a fail.
 - **Log groups** (CloudWatch Logs):
   - `/ecs/corveil-prod-corveil-api`: the API, the gateway and MCP;
   - `/ecs/corveil-prod-corveil-workers`: workers, sensors, purges and other scheduled jobs;

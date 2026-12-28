@@ -23,7 +23,7 @@ A job, a note or a habit can still say `crow-release-review …` or `crow-releas
 | `crow-release-test owner/repo [--tag vX]` | A version that is out already, in **What you were asked**. Without `--tag`, the newest published release. |
 | `crow-release-test {slug}` | Finish that pass where it is (below). |
 | `crow-release-test {slug} gaps` | Step 1 for the newest release, then `T gaps --dir D --from .claude/release-test/{slug}`. |
-| `crow-release-test {slug} ops` | `references/testing.md`, **Ops re-checks** |
+| `crow-release-test {slug} ops` | `references/testing.md`, **A daily job from before** |
 
 ## Take over a dossier
 
@@ -68,6 +68,6 @@ The cases, the results and the note format are the same, so `T` works on the old
 2. `D/approvals.md` still counts for what it names. When the release has a record in Crow and approvals are on, the card counts instead: `R facts --dir D --release {V}`, then `T card --dir D`.
 3. Go on with step 8 of `SKILL.md`. `R build --dir D` writes `D/page.html` in the new layout. Publish it to the **same URL**: the results are keyed by case id, and stay. Its capabilities change: pass `{"db": {}, "user": {"scopes": ["profile"]}}` that one time. If the artifact's file was named `test-plan.html`, pass `url` all the same.
 4. **Paths into the old skill.** `D/profile.md`, `D/chrome/brief.md` and the scripts you wrote there can name `.claude/skills/crow-release-test/…`. That folder is gone: the same file is in `.claude/skills/crow-release/…`, and `release-test.sh` is `tests.sh` now. Put the new path in a script before you run it. `ops-run` and `ops-baseline` find a runner saved with the old path by themselves.
-5. **Its ops job** runs `crow-release-test {slug} ops`. The old name sends it here, and it finds its folder. `T ops-finish` deletes the job once no check is left that may still run.
+5. **Its daily job** runs `crow-release-test {slug} ops`. The old name sends it here, and it finds its folder. Crow removes the job once it keeps the clock itself, or `T ops-left` finds nothing left to run. Never move or delete the folder while a check is left: Crow takes that as the end of the job.
 
 A carry-over of an old pass: `T gaps --dir D --from .claude/release-test/{slug}` with `D` the new release's folder.

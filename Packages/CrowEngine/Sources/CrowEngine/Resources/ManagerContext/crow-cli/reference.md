@@ -543,6 +543,8 @@ crow release order --release R --after OTHER [--remove]          → {"release":
 crow release watch --release R                   → {"release":{…,watch:{state,reason,detail,tag,red_jobs,problem,history,…},run,live,watching},"warnings":[…]}   looks at GitHub now; only reads
 crow release add-read --release R --check "..."  → {"release":{…,reads:[{id,check,from_recipe,added_after_plan,…}]}}   lists it, runs nothing
 crow release note --release R --kind risk|check|baseline|test|finding|object --name "..." [--result ...] [--note "..."] [--does "..."] [--effect none|writes|spends|reaches_people]… [--remove]  → {"release":{…,notes,tests,findings,card}}   for the release's card; runs nothing
+crow release note --release R --kind later --name "..." --result open --test "<test name>" --when deploy+1d [--by session|person] [--note "what to look at"]   a check that waits; Crow keeps the clock and starts a session for it. Never make a job for one
+crow release note --release R --kind later --name "..." --result passed|failed|skipped|not_needed --note "evidence, or why"   where each stands: .release.card.later
 crow release rollback --release R (--command "..."… | --result done|failed | --remove) [--note "..."]  → {"release":{…,rollback:{commands,note,approval}}}   writes them down, runs nothing
 crow release urls [--repo owner/name]            → {"urls":[{repo,url,in_recipe,allowed,allowed_at}],"unreadable":[…]}
 crow release list [--repo owner/name]            → {"releases":[{id,state,commit,since,change_count,blockers,recipe_version,live_at,session,page,…}],"unreadable":[{what,name,reason}]}

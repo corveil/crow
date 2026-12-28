@@ -388,7 +388,7 @@ function inboxEntries() {
     if (mergeAsked(s)) list.push({ session: s, ask: s.merge_ask, created_at: s.merge_ask.since || '' });
     if (hasNeed(s, 'release')) {
       for (const release of releaseRowsOf(s.id)) {
-        if (!release.waits_on_you || (isTerminal(s) && !release.holds_lane)) continue;
+        if (!release.waits_on_you || (isTerminal(s) && !releaseOutlives(release))) continue;
         list.push({ session: s, release, created_at: release.waits_on_you.since || '' });
       }
     }
