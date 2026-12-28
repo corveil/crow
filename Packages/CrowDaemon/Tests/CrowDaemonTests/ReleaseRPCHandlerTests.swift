@@ -126,12 +126,12 @@ struct ReleaseRPCHandlerTests {
 
     // MARK: Approving (crow#2018)
 
-    static let cardOnly = ["release-approve", "release-tag-cancel", "release-stop", "release-choose", "release-close"]
+    static let cardOnly = ["release-approve", "release-tag-cancel", "release-stop", "release-choose", "release-close", "release-later-answer"]
 
     /// Nothing an agent can call approves a release (ADR 0046): what does
     /// answers only the web UI, and has neither a verb nor an MCP tool.
     @Test func whatApprovesHasNoVerbAndNoTool() throws {
-        let words = ["tag", "approve", "deploy", "push", "rollback", "stop", "choose", "close", "rerun", "cancel"]
+        let words = ["tag", "approve", "deploy", "push", "rollback", "stop", "choose", "close", "rerun", "cancel", "answer"]
         let found = makeReleaseHandlers(releases: nil).keys.filter { method in words.contains { method.contains($0) } }
         // The session writes a roll-back down. That approves and runs nothing.
         #expect(Set(found) == Set(Self.cardOnly + ["release-rollback"]))

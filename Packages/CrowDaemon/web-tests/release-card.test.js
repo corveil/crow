@@ -26,7 +26,9 @@ const { WEB, loadClientSource } = require('./load-client');
 //     and a second click, the countdown and its Cancel, the locks, holding and
 //     stopping, and nothing of it with the trial off;
 //   - after a failure (crow#2019): running it again, cancelling, the commands of
-//     a roll-back, choosing how to go on, and closing without tests.
+//     a roll-back, choosing how to go on, and closing without tests;
+//   - the checks that wait for a date (crow#2021): where each stands, what the
+//     operator answers, and the card and the Inbox once the session is gone.
 // layout.test.js has it laid out, in an SDK and in a terminal session.
 const FIXTURES = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'release-cards.json'), 'utf8'));
 
@@ -90,15 +92,16 @@ function state(name, over = {}, min = 1) {
 }
 
 // What crowd adds to a session's row for its newest release that waits on you.
-// One that others wait for asks when its session is over too, and with the
-// primary Manager when that is gone.
+// One that others wait for, or with a later check that needs you, asks when its
+// session is over too, and with the primary Manager when that is gone.
 function needing(s, releases, sessions) {
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
   const open = s.status !== 'completed' && s.status !== 'archived';
   const row = (releases || []).find((r) => {
-    if (!r.waits_on_you || !(open || r.holds_lane)) return false;
+    const outlives = r.holds_lane || r.later_waits;
+    if (!r.waits_on_you || !(open || outlives)) return false;
     const own = r.session_id && (sessions || [s]).find((o) => same(o.id, r.session_id));
-    return own ? same(own.id, s.id) : !!r.holds_lane && s.id === PRIMARY.id;
+    return own ? same(own.id, s.id) : !!outlives && s.id === PRIMARY.id;
   });
   return Object.assign({}, s, { needs_you: row
     ? [{ kind: 'release', message: row.repo + ' ' + row.version + ': ' + row.waits_on_you.text, since: row.waits_on_you.since }] : [] });
@@ -658,6 +661,8 @@ async function run() {
       approve_cant_tell: [['Keep waiting', 'Close without testing…'], 'Crow can\'t tell yet how it went'],
       approve_in_test: [['Approve 1 check…', 'Close without testing…'], 'Live'],
       approve_closed: [[], 'Closed without testing. 1 test object to clean up'],
+      approve_later: [['I’ve seen it', 'It passed', 'It failed…', 'Skip it…', 'Close without testing…'], 'Live. 1 later check failed'],
+      approve_tested: [[], 'Live and tested. Closed'],
     };
     eq('every state with approvals is checked', Object.keys(FIXTURES).filter((k) => k.startsWith('approve_')).sort(), Object.keys(want).sort());
     for (const [name, [buttons, headline]] of Object.entries(want)) {
@@ -887,6 +892,71 @@ async function run() {
     await T.land(state('ready'));
     eq('with the trial off the card only shows', [T.$$('#detail-release .release-approvals').length, 'Approved' in T.facts(),
       T.$$('#detail-release button').map((b) => b.className)], [0, false, ['release-toggle']]);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nChecks that wait for a date (crow#2021)');
+  {
+    const T = load();
+    await T.land(state('approve_later'));
+    const rows = T.facts()['Later checks'];
+    const starts = ['✗ No new kind of error in the log: failed', '✓ CPU is where it was: passed', '● Memory doesn\'t grow: being checked now',
+      '! The weekly mail has its new footer: due, for you to check', '○ The month\'s invoices add up: due '];
+    check('each says where it stands', rows.length === 5 && starts.every((s, i) => rows[i].startsWith(s)));
+    check('…a late one that it was late, a failed one with the evidence', rows[0].includes('(2 hours late). 412 timeouts since the deploy'));
+    eq('what needs the operator is under the headline', T.$$('.release-later > div:first-child').map((d) => d.textContent),
+      ['A later check failed: No new kind of error in the log. 412 timeouts since the deploy, 3 the day before', 'Check this yourself: The weekly mail has its new footer']);
+
+    T.server['release-later-answer'] = () => ({ refused: null, release: T.server.records[ID] });
+    const sent = () => T.called('release-later-answer').map((c) => c.params);
+    await press(T, '[data-later="l1-seen"]');
+    eq('having seen a failure asks nothing more', [!!dialog(T), sent().pop()], [false, { release: ID, id: 'l1', answer: 'seen' }]);
+    await press(T, '[data-later="l4-failed"]');
+    check('a failure asks what was seen', dialog(T).textContent.includes('The weekly mail has its new footer') && T.doc.activeElement.id === 'release-later-note');
+    await answerDialog(T, false);
+    eq('Cancel sends nothing, and the focus is back', [sent().length, T.doc.activeElement.dataset.later], [1, 'l4-failed']);
+    await press(T, '[data-later="l4-failed"]');
+    await answerDialog(T, true);
+    check('without words nothing is sent', sent().length === 1 && /say what you saw/.test(T.text('.release-refused')));
+    await press(T, '[data-later="l4-skipped"]');
+    T.$('#release-later-note').value = ' No mail this week ';
+    await answerDialog(T, true);
+    eq('why it is skipped goes along', sent().pop(), { release: ID, id: 'l4', answer: 'skipped', note: 'No mail this week' });
+    await press(T, '[data-later="l4-passed"]');
+    await answerDialog(T, true);
+    eq('it passed needs no words', sent().pop(), { release: ID, id: 'l4', answer: 'passed' });
+
+    const stuck = state('approve_later');
+    Object.assign(stuck.release.card.later[2], { state: 'stuck', asks: 'Crow started 3 sessions', what: '<button class="x">Memory</button>' });
+    await T.land(stuck);
+    await press(T, '[data-later="l3-again"]');
+    eq('one no session answered can be tried again', sent().pop(), { release: ID, id: 'l3', answer: 'again' });
+    check('an agent\'s words are text', !T.$('#detail-release .x'));
+    await press(T, '.release-close-btn');
+    check('closing says what becomes of them', /3 later checks won’t be done for this one/.test(dialog(T).textContent));
+    await answerDialog(T, false);
+
+    await T.land(state('approve_tested'));
+    check('a release Crow closed says by whom and why', /^By Crow, .*: Every check has a result, and none failed$/.test(T.facts().Closed));
+  }
+  {
+    // Days after the deploy the session is often gone: the Manager has the card.
+    const T = load();
+    T.server.sessions = [PRIMARY];
+    await T.land(state('approve_later'));
+    T.selectBoard('inbox');
+    await settle();
+    const entry = T.$$('#board .inbox-card');
+    eq('with its session gone it is in the Inbox once', [entry.length, T.inboxCount(), entry[0].querySelector('.inbox-session').textContent], [1, 1, 'Manager']);
+    T.selectedId = PRIMARY.id;
+    T.releaseOnSession();
+    await settle();
+    check('…and its card says why it is there', T.text('.release-orphan').startsWith('Its session is gone, and a later check of it needs you.'));
+    T.server.sessions = [PRIMARY, Object.assign({}, T.session, { status: 'completed' })];
+    await T.land(state('approve_later'));
+    eq('a completed session\'s release asks all the same', T.inboxCount(), 1);
+    await T.land(state('approve_later', { row: { later_waits: false } }));
+    eq('…only while a check needs the operator', T.inboxCount(), 0);
   }
 
   // -------------------------------------------------------------------------

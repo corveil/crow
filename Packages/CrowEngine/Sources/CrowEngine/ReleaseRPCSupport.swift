@@ -364,6 +364,8 @@ public struct ReleaseRPC: Sendable {
                 if remove {
                     guard let index else { throw ReleaseError("\(record.id) has no test '\(name)'") }
                     record.tests.remove(at: index)
+                    // What came with it from another release goes with it.
+                    record.later?.removeAll { $0.test == name && $0.from != nil && $0.isOpen }
                     return
                 }
                 let result = try requireResult(["open", "passed", "failed", "skipped"])
@@ -395,6 +397,12 @@ public struct ReleaseRPC: Sendable {
                     }
                 }
                 if let index { record.tests[index] = test } else { record.tests.append(test) }
+                if ["open", "failed"].contains(result) { record.reopenIfCrowClosedIt() }
+                return
+            }
+
+            if kind == "later" {
+                try noteLater(name, result, words, remove: remove, params, &record)
                 return
             }
 
@@ -440,7 +448,7 @@ public struct ReleaseRPC: Sendable {
             guard let kind = ReleaseNote.Kind(rawValue: kind) else {
                 throw ReleaseError(
                     "'\(kind)' isn't a kind of note: use "
-                        + "\(ReleaseNote.Kind.allCases.map(\.rawValue).joined(separator: ", ")), test, finding or object")
+                        + "\(ReleaseNote.Kind.allCases.map(\.rawValue).joined(separator: ", ")), test, later, finding or object")
             }
             var notes = record.notes ?? []
             // A risk on a change the plan no longer has can still be removed.
@@ -574,7 +582,9 @@ public struct ReleaseRPC: Sendable {
     /// `list-sessions`' `releases` (crow#2017): a line for each release a
     /// session works on, for that session's card and the Inbox, and one for
     /// each record that can't be read. A release that others wait for is there
-    /// without a session too: only its card can free them (crow#2019).
+    /// without a session too: only its card can free them (crow#2019). So is
+    /// one with a later check that needs the operator (crow#2021): days after
+    /// the deploy, the session is often gone.
     public func sessionsJSON() -> JSONValue {
         let on = approving()
         return inbox.rows(writes: store.writeCount, approving: on, now: now()) {
@@ -582,16 +592,18 @@ public struct ReleaseRPC: Sendable {
                 let (records, unreadable) = store.records()
                 let recipes = store.recipes().recipes
                 let lane = on ? ReleaseLane(store, read: (records, unreadable), now: now()) : nil
-                let rows = records.filter { $0.session != nil || lane?.isHeld(by: $0.id) == true }.map { record -> JSONValue in
+                let rows = records.compactMap { record -> JSONValue? in
                     let card = card(
                         record, in: store, among: records, recipe: recipes.first { $0.repo == record.repo }, lane: lane,
                         approving: on)
+                    guard record.session != nil || card.laterWaits || lane?.isHeld(by: record.id) == true else { return nil }
                     return .object([
                         "id": .string(record.id), "repo": .string(record.repo), "version": .string(record.version),
                         "session_id": Self.string(record.session), "headline": .string(card.headline),
                         "waits_on_you": card.waitsJSON,
                         "finished": .bool(card.finished), "created_at": Self.date(record.createdAt),
                         "holds_lane": .bool(lane?.isHeld(by: record.id) == true),
+                        "later_waits": .bool(card.laterWaits),
                     ])
                 }
                 return .array(rows + unreadable.map {
@@ -614,7 +626,7 @@ public struct ReleaseRPC: Sendable {
                     .release, message: "\(name): \(text)",
                     since: since.flatMap { SharedISO8601.plain.date(from: $0) },
                     ids: ["\(name) \(since ?? ""): \(text)"]),
-                holdsLane: row["holds_lane"]?.boolValue == true)
+                holdsLane: row["holds_lane"]?.boolValue == true || row["later_waits"]?.boolValue == true)
         }
     }
 
@@ -709,7 +721,7 @@ public struct ReleaseRPC: Sendable {
         for key in ["recipe_version", "run", "live", "watch", "session", "page"] where release[key] == nil { release[key] = .null }
         for key in ["schema", "messages"] { release[key] = nil }
         for key in ["stopped", "rollback", "closed", "replaced", "no_tag"] where release[key] == nil { release[key] = .null }
-        for key in ["reads", "notes", "findings", "choices", "objects"] where release[key] == nil { release[key] = .array([]) }
+        for key in ["reads", "notes", "later", "findings", "choices", "objects"] where release[key] == nil { release[key] = .array([]) }
         release["watching"] = .bool(watching(record))
         release["id"] = .string(record.id)
         release["blockers"] = .array(try Self.blockers(record, in: store))

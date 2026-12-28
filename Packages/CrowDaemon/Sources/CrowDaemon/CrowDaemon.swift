@@ -913,6 +913,14 @@ public enum CrowDaemon {
         await releases.watcher?.start()
         await releases.tagger?.start()
         await releases.runner?.start()
+        // The checks of a release that wait for a date (crow#2021): one Manager
+        // for all that are due, with the same trial on.
+        let releaseSchedule = releases.schedule(ReleaseScheduleHost(
+            devRoot: options.devRoot, appState: appState, sessionService: sessionService,
+            waitsForAWS: { id in awsSignIn.waits.contains { $0.sessionID == id } },
+            clone: { await releases.clone(of: $0) }).io)
+        await releaseSchedule.start()
+        startOldReleaseJobsPoll(devRoot: options.devRoot, releases: releases)
         // For the snooze check, with every browser closed: `list-sessions`
         // reads them too (crow#1987). A wait can start with time alone.
         Task {
@@ -1296,6 +1304,7 @@ public enum CrowDaemon {
         // A sign-in still running stops with crowd (its whole process group).
         await claudeAuth.shutdown()
         await awsSignIn.shutdown()
+        await releaseSchedule.stop()
         await releases.tagger?.stop()
         await releases.runner?.stop()
         await releases.watcher?.stop()

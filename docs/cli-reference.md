@@ -3306,6 +3306,7 @@ Note what the session found out, for the [release's card](releases.md#the-releas
 | `check` | What was checked | `passed` or `failed` |
 | `baseline` | What was measured before the deploy | `taken` or `missing` |
 | `test` | What to test after it. `--does` says what it does, `--effect` what it changes | `open`, `passed`, `failed` or `skipped` |
+| `later` | A check that waits for a date. `--when` says when it is due, `--test` which test's approval covers it, `--by` who does it, `--note` what to look at, and with a result the evidence | `open`, `passed`, `failed`, `skipped` or `not_needed` |
 | `finding` | What the tests turned up | `open` or `filed` |
 | `object` | What a test made in production. `--note` says how to clean it up | `left` or `cleaned` |
 
@@ -3317,6 +3318,9 @@ crow release note --release acme/api@v0.6.0 --kind check --name "CI on the commi
 crow release note --release acme/api@v0.6.0 --kind test --name "Read the service log" --result open --effect none
 crow release note --release acme/api@v0.6.0 --kind test --name "Create an order" --result open \
   --does "Places one TEST order in the test org and deletes it" --effect writes --effect spends
+crow release note --release acme/api@v0.6.0 --kind later --name "errors#0" --result open --test "Read the service log" \
+  --when deploy+1d --note "No new errors in the service log"
+crow release note --release acme/api@v0.6.0 --kind later --name "errors#0" --result passed --note "0 errors in 24 hours, 14 the day before"
 crow release note --release acme/api@v0.6.0 --kind finding --name "The total is off by a cent" --note "File it in acme/web" --result open
 crow release note --release acme/api@v0.6.0 --kind object --name "Order 1042" --note "Delete it on the orders page" --result left
 ```
@@ -3325,6 +3329,12 @@ crow release note --release acme/api@v0.6.0 --kind object --name "Order 1042" --
 
 ```bash
 crow release show --release acme/api@v0.6.0 | jq '.release | {reads, tests, findings, approvals: .card.approvals}'
+```
+
+With `release.approvals` on, Crow keeps the clock of a `later` check, from `deploy+1d` to `deploy+99d` after the version went live, and starts a session for it when an approval covers its test ([Checks that wait for a date](releases.md#checks-that-wait-for-a-date)). `--by person` is one only a person can do: Crow asks the operator. A failed, skipped or unneeded one says why in `--note`. What the operator said on the card can't be changed, only noted `open` again. Where each stands, and which session has it:
+
+```bash
+crow release show --release acme/api@v0.6.0 | jq -r '.release.card.later[] | [.name, .state, .due_at, .session] | @tsv'
 ```
 
 Give a test that needs AWS the same name in `crow aws wait --step`, so the card can tell it from the tests that can run without it.

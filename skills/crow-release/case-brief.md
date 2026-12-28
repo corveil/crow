@@ -81,7 +81,7 @@ Write ONE JSON file at `{RUN}/cases/{SLICE}.json`. It is an array of cases. One 
 - `ops`: database, logs, cloud console or cluster access. Route it `how: ops` with a query (below), not `env`
 - `next-release`
 
-**`when`, on any check:** when it can run, if not right away: `deploy` (as soon as the release is live), or `deploy+1d`, `deploy+3d`, `deploy+7d` (any `deploy+Nd`), counted from the deploy. Give it to anything time-bound (a daily purge, a weekly page, a nightly job) instead of calling it blocked: the lead runs it on that day, and the page shows it waiting on time until then.
+**`when`, on any check:** when it can run, if not right away: `deploy` (as soon as the release is live), or `deploy+1d`, `deploy+3d`, `deploy+7d` (any `deploy+Nd`), counted from the deploy. Give it to anything time-bound (a daily purge, a weekly page, a nightly job) instead of calling it blocked: Crow starts a session for it on that day, and the page shows it waiting on time until then.
 
 **Ops checks (`how: ops`)** carry what the lead needs to run them unattended, days later:
 

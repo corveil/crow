@@ -15,7 +15,7 @@ let releaseCardWebOnlyMessage = "Only the operator does this, on the release's c
 /// `release-changes` is a read: it fetches `origin` into the clone, and
 /// changes nothing Crow keeps.
 ///
-/// Six are the operator's alone:
+/// Seven are the operator's alone:
 ///
 /// - `release-version-url-allow {repo, url, allowed}`, from Settings →
 ///   Integrations → Releases.
@@ -27,6 +27,9 @@ let releaseCardWebOnlyMessage = "Only the operator does this, on the release's c
 /// - `release-choose {release, id}` and `release-close {release, reason}`, from
 ///   the card too (crow#2019): how to go on after a failure, and closing a
 ///   release without testing it.
+/// - `release-later-answer {release, id, answer, note?}`, from the card too
+///   (crow#2021): how a check that waited for its date went, when a person has
+///   to say so.
 ///
 /// `release-rollback` is the session's: it writes down the commands that would
 /// roll a release back, or how that went. `crowd` runs none of them.
@@ -67,6 +70,7 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
         "release-stop": { params in try await mapRPCError { try await fromCard().stop(params) } },
         "release-choose": { params in try await mapRPCError { try await fromCard().choose(params) } },
         "release-close": { params in try await mapRPCError { try await fromCard().close(params) } },
+        "release-later-answer": { params in try await mapRPCError { try await fromCard().answerLater(params) } },
         "release-rollback": { params in try await mapRPCError { try await service().rollback(params) } },
         "release-order": { params in try await mapRPCError { try service().order(params) } },
         "release-list": { params in try await mapRPCError { try service().list(params) } },
@@ -88,7 +92,8 @@ func makeReleaseHandlers(releases: ReleaseRPC?) -> [String: CommandRouter.Handle
 
 extension ReleaseRPC {
     /// The operator's records, planned from the clones in the workspaces'
-    /// folders under `devRoot`. Its watcher, its tagger and its runner aren't started.
+    /// folders under `devRoot`. Its watcher, its tagger and its runner aren't started, and
+    /// ``schedule(_:)`` has the clock of its later checks.
     /// `changed` is called when a record or a recipe was written.
     static func live(devRoot: String, changed: @escaping @Sendable () -> Void = {}) -> ReleaseRPC {
         // One store for all: its lock holds within one instance.

@@ -60,11 +60,14 @@ public struct ReleaseRollback: Codable, Equatable, Sendable {
     }
 }
 
-/// The operator closed a release after its deploy, without testing it.
+/// The operator closed a release after its deploy, without testing it, or Crow
+/// closed one whose checks all have a result (crow#2021).
 public struct ReleaseClosed: Codable, Equatable, Sendable {
     public var at: Date
     public var by: String
     public var reason: String
+    /// Crow closed it: every check has a result, and none failed.
+    public var tested: Bool?
 
     public init(at: Date, by: String, reason: String) {
         self.at = at

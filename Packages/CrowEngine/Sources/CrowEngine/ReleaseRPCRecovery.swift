@@ -181,6 +181,8 @@ extension ReleaseRPC {
                 return
             }
             for command in commands { try Self.requirePlain(command) }
+            // The card offers them only while the release is open.
+            record.reopenIfCrowClosedIt()
             if record.rollback?.commands == commands {
                 if let note { record.rollback?.note = note }
                 return
@@ -254,6 +256,7 @@ extension ReleaseRecord {
         for index in holds.indices { holds[index].movedTo = nil }
         for index in questions.indices { questions[index].movedTo = nil }
         for index in tests.indices { tests[index].movedTo = nil }
+        for index in (later ?? []).indices { later?[index].movedTo = nil }
         let count = (choices ?? []).count { $0.kind == .keep }
         choices = (choices ?? []) + [ReleaseChoice(
             id: "keep-\(watch?.history.count ?? 0).\(count + 1)", kind: .keep, by: by, at: now, since: watch?.since ?? plannedAt)]

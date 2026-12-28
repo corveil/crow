@@ -387,6 +387,45 @@ private let approvalScenes: [(name: String, make: @Sendable () async throws -> S
         }
         return scene
     }),
+    // The checks that wait for a date (crow#2021).
+    ("approve_later", {
+        let scene = try await approved()
+        try await scene.live()
+        try scene.note("test", tests[2], "open", effects: ["none"])
+        try await scene.approve("reads")
+        func later(_ name: String, _ what: String, _ days: Int, by: String = "session") throws {
+            _ = try scene.service.note([
+                "release": release, "kind": "later", "name": .string(name), "result": "open", "test": .string(tests[2]),
+                "when": .string("deploy+\(days)d"), "note": .string(what), "by": .string(by)])
+        }
+        try later("logs#1", "No new kind of error in the log", 1)
+        try later("logs#2", "CPU is where it was", 1)
+        try later("logs#3", "Memory doesn't grow", 1)
+        try later("mail#1", "The weekly mail has its new footer", 1, by: "person")
+        try later("bill#1", "The month's invoices add up", 7)
+        scene.github.wait(minutes: 26 * 60)
+        try scene.change { record in
+            for index in 0..<3 {
+                var run = ReleaseLaterRun(session: "7A0C6B0E-52E1-4D1B-8D3A-1F0B7F6B1C22", startedAt: scene.github.now)
+                run.openedAt = scene.github.now
+                record.later?[index].runs = [run]
+            }
+        }
+        for (name, result, note) in [("logs#1", "failed", "412 timeouts since the deploy, 3 the day before"), ("logs#2", "passed", "41%, was 40%")] {
+            _ = try scene.service.note(["release": release, "kind": "later", "name": .string(name), "result": .string(result), "note": .string(note)])
+        }
+        return scene
+    }),
+    ("approve_tested", {
+        let scene = try await approved()
+        try await scene.live()
+        try scene.note("test", tests[0], "passed", effects: ["none"])
+        try scene.change { record in
+            record.closed = ReleaseClosed(at: scene.github.now, by: "Crow", reason: "Every check has a result, and none failed")
+            record.closed?.tested = true
+        }
+        return scene
+    }),
 ]
 
 /// Ready to tag, with its recipe and its checks approved.
@@ -437,6 +476,8 @@ struct ReleaseCardTests {
         ("approve_cant_tell", ["done 9 changes", "done pushed", "unknown can't tell yet", "later not yet"]),
         ("approve_in_test", ["done 9 changes", "done pushed", "done live", "now 1 of 1 to go"]),
         ("approve_closed", ["done 9 changes", "done pushed", "done live", "held 1 test moved to v0.6.1"]),
+        ("approve_later", ["done 9 changes", "done pushed", "done live", "problem 1 later check failed, 1 of 1 to go"]),
+        ("approve_tested", ["done 9 changes", "done pushed", "done live", "done 1 passed"]),
     ])
     func theFourSteps(_ name: String, _ steps: [String]) async throws {
         let scene = try await scene(name)

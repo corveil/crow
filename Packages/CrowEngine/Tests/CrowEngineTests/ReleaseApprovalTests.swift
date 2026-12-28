@@ -127,6 +127,8 @@ import Testing
         try fixture.note("finding", "The total is off by a cent", "open", "File it in acme/web")
         try fixture.note("finding", "The page is slow", "open")
         try await fixture.approve("filing")
+        // Its session may be gone by then: someone has to file it all the same.
+        #expect(fixture.record.messages?.last?.must == true)
         try fixture.note("finding", "The total is off by a cent", "filed")
         try fixture.note("finding", "Found later", "filed")
         let findings = try #require(fixture.record.findings)

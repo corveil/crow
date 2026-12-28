@@ -23,6 +23,7 @@ One release, one session, one page. Crow keeps the facts and does the mechanical
 | Which commit ships, and which changes are in it | What each change means for users, and what can go wrong |
 | The operator's approvals, holds and questions, on the release's card | What to approve, in words exact enough to approve |
 | Pushing the tag | The recipe: how this repo releases |
+| The clock: which check waits for a date, and starting a session when it is due | Which checks have to wait, and for how many days |
 | How the deploy went, what is live, what waits | Why it failed, and the safest way on |
 | | Which tests prove it, running them, and judging the results |
 
@@ -41,6 +42,7 @@ One release, one session, one page. Crow keeps the facts and does the mechanical
 - **Never overwrite a decision or a result a person set.** Pin every write to an existing doc with `if_version`.
 - **Read how a repo releases from its workflows, never from memory.**
 - **Never print a secret**, and never type credentials. An AWS sign-in is waited for through Crow, not asked about in chat (`references/testing.md`, **AWS sign-ins**).
+- **Never make a job or a reminder for a check that waits for a date.** `T card` gives it to Crow, which starts a session on its day.
 - **Fixes become tickets.** Don't fix what you find in this skill.
 
 ## Words used below
@@ -80,7 +82,8 @@ Read a reference when its step comes, not before:
 | `check` with a repo, or the daily job | `references/daily.md` |
 | A version that is out already: "test v0.5.26", "verify the release" | Step 1. With a record, go to step 7. Without one: **A release Crow doesn't know**. |
 | A release or a folder by name, "pick it back up", "where do we stand?" | **Resuming** |
-| `{folder} ops` (its own daily job) | `references/testing.md`, **Ops re-checks** |
+| `later` and one or more releases (Crow started you) | `references/testing.md`, **When Crow starts you for later checks** |
+| `{folder} ops` (a daily job from before Crow kept the clock) | `references/testing.md`, **A daily job from before** |
 | An old name, `crow-release-review` or `crow-release-test`, with its arguments | `references/takeover.md`, **An old name and its arguments** |
 | "Re-run what the last release left open" | Step 1 for the new release, then `T gaps` in step 3. |
 | Several repos | Each has its own record, folder and page, all in this session. Where one must be live before the other: `crow release order --release {V} --after {other V}`. Say in one line in what order you take them. |
@@ -247,7 +250,7 @@ Once it is live, and never before. Confirm with `R facts`, which also sets `depl
 1. **Findings.** Draft one ticket for each, show each on the card (`--kind finding`), end the turn, and file only those with an approval (`references/testing.md`, **Findings**).
 2. **Record the decisions in Corveil**, as the decision-page reference says, with its values for `crow-release`.
 3. Build and publish the page once more.
-4. **Report**: what is live and since when; passed, failed, blocked and open, and for each open one who it waits on (`T tally` has the line); each finding with its ticket; what the tests changed and that it is cleaned up; and which checks still wait for a date, with the job that runs them.
+4. **Report**: what is live and since when; passed, failed, blocked and open, and for each open one who it waits on (`T tally` has the line); each finding with its ticket; what the tests changed and that it is cleaned up; and which checks still wait for a date, with the day (`later` in `T card`). Crow starts a session for those, asks the operator about the ones a person does, and closes the release once every test and check has a result and none failed.
 
 ## A release Crow doesn't know
 
@@ -259,7 +262,7 @@ R facts --dir D --repo {owner/name} --version {tag}
 
 It saves what is in the release, with `planned: false`. Say once that Crow has no record of it. Then steps 3, 4, 8 and 9 with these differences: write-ups are optional (with none, the page has only its tests), `T card` isn't used, and `crow release note` has nothing to write to.
 
-Confirm that production runs the tag with the profile's own check, and set `deploy_at` in `release.json`. Before the first check that isn't public, ask for **one approval list** with AskUserQuestion: each class the cases and the smoke test need (prod writes and deleting them, spend with a cap, messages to people, ops reads, filing), naming the objects, the limit and the cleanup. Write the answers word for word to `D/approvals.md`, one line per class, such as `prod writes: yes, TEST keys, deleted after (2026-12-18 10:00)`. Run nothing that isn't on it. For the next release, plan it before the tag.
+Confirm that production runs the tag with the profile's own check, and set `deploy_at` in `release.json`. Before the first check that isn't public, ask for **one approval list** with AskUserQuestion: each class the cases and the smoke test need (prod writes and deleting them, spend with a cap, messages to people, ops reads, filing), naming the objects, the limit and the cleanup. Write the answers word for word to `D/approvals.md`, one line per class, such as `prod writes: yes, TEST keys, deleted after (2026-12-18 10:00)`. Run nothing that isn't on it. Crow keeps no clock for it either: give the operator the date of each check that has to wait, and run it when they ask for it. For the next release, plan it before the tag.
 
 ## Resuming
 

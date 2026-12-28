@@ -9,8 +9,9 @@
 # Corveil profile's helpers, local_stack.sh's guards included (fake docker and
 # curl), sign-in, signed-in contexts and the loopback probe (CROW-1776,
 # a fake Playwright), and ops checks (CROW-1777): their fields, baselines,
-# the when schedule, re-checks, the job that deletes itself (fake crow), and
-# the Corveil Logs Insights runner (fake aws).
+# the when schedule, re-checks, the later checks that Crow keeps the clock of
+# (crow#2021), what a daily job of the older skill has left (fake crow), and the
+# Corveil Logs Insights runner (fake aws).
 #
 # Nothing touches Crow, claude.ai or GitHub. The page itself is tested in
 # release_test.sh.
@@ -1686,21 +1687,8 @@ echo "{\"status\":\"ok\",\"count\":$n}"
 SH
 cat > "$O/fake/crow" <<'SH'
 #!/usr/bin/env bash
-echo "crow $*" >> "$FAKE_OPS/crow-calls"
-# Keeps its jobs in jobs.json, like Crow's config: add lists the job, delete
-# removes it.
-J="$FAKE_OPS/jobs.json"
-[[ -f "$J" ]] || echo '{"jobs":[]}' > "$J"
-case "$1 $2" in
-  "job list") cat "$J" ;;
-  "job add")
-    name=""; while [[ $# -gt 0 ]]; do [[ "$1" == "--name" ]] && name="$2"; shift; done
-    jq --arg n "$name" '.jobs += [{id: "job-7", name: $n}]' "$J" > "$J.tmp" && mv "$J.tmp" "$J"
-    echo '{"job":{"id":"job-7","name":"x"}}' ;;
-  "job delete")
-    jq '.jobs |= map(select(.id != "job-7"))' "$J" > "$J.tmp" && mv "$J.tmp" "$J"
-    echo '{"deleted":true,"job_id":"job-7"}' ;;
-esac
+echo "crow $*" >> "$FAKE_OPS/crow-calls" # nothing here has a record, so nothing asks Crow
+exit 1
 SH
 chmod +x "$O/fake/runner" "$O/fake/crow"
 export FAKE_OPS="$O/fake"
@@ -1810,50 +1798,38 @@ out=$(ort merge --now 2026-12-17T16:00:00Z)
 check "merge keeps the case open on time until the rest is covered" "time deploy+3d (2026-12-19): expected[1]" \
   "$(jq -r '.results[] | select(.id == "commit-warn") | "\(.waiting_on) \(.next)"' <<<"$out")"
 
-# The job: registered once, kept while checks are left, deleted after the last.
-out=$(CROW_SESSION_ID=lead-1 ort ops-job --workspace acme --at 09:30 --now 2026-12-17T16:00:00Z)
-check "ops-job registers one daily job in a fresh Manager" "true job-7" "$(jq -r '"\(.registered) \(.job_id)"' <<<"$out")"
-check "  …with crow job add" "crow job add --name ops ops re-checks --new-manager --workspace acme --prompt /crow-release ops ops --daily-at 09:30" \
-  "$(grep 'job add' "$FAKE_OPS/crow-calls")"
-check "  …and records it, and the lead session, in release.json" "job-7 09:30 lead-1" "$(jq -r '.ops.job | "\(.id) \(.at) \(.lead_session)"' "$O/release.json")"
-out=$(ort ops-job --workspace acme --at 09:30 --now 2026-12-17T16:00:00Z)
-check "a second ops-job reuses the job" "true 1" "$(jq -r '.existing' <<<"$out") $(grep -c 'job add' "$FAKE_OPS/crow-calls")"
+# What a daily job of the older skill has left to do.
 orun ops-run --now 2026-12-19T15:00:00Z >/dev/null
-out=$(ort ops-finish --now 2026-12-19T15:00:00Z)
-check "ops-finish keeps the job while a +7d check is left" "false 2026-12-23T14:00:00Z" "$(jq -r '"\(.deleted) \(.next_at)"' <<<"$out")"
-check "  …and calls no delete" "0" "$(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
-out=$(ort ops-finish --now 2026-12-23T15:00:00Z)
-check "a check that is due and has not run keeps the job, whatever runs it" 'false ["commit-warn#2","weekly-page#0"] 0' \
-  "$(jq -r '"\(.deleted) \([.left[].key])"' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
+out=$(ort ops-left --now 2026-12-19T15:00:00Z)
+check "ops-left names the +7d checks, with the next date" '["commit-warn#2","weekly-page#0"] 2026-12-23T14:00:00Z' "$(jq -r '"\([.left[].key]) \(.next_at)"' <<<"$out")"
+check "  …and saves that for Crow" '["commit-warn#2","weekly-page#0"]' "$(jq -c '[.left[].key]' "$O/ops/left.json")"
+out=$(ort ops-left --now 2026-12-23T15:00:00Z)
+check "a check that is due and has not run is left, whatever runs it" '["commit-warn#2","weekly-page#0"]' "$(jq -c '[.left[].key]' <<<"$out")"
 echo '{"prefix": "Runs (2026-12-23, timed):", "date": "2026-12-23", "results": {"commit-warn": {"verdict": "pass", "covered": [2], "evidence": ["it renders"]}, "weekly-page": {"verdict": "pass", "covered": [0], "evidence": ["it renders"]}}}' > "$O/auto/timed-2026-12-23.json"
-out=$(ort ops-finish --now 2026-12-23T15:00:00Z)
-check "once they have run, the job deletes itself" "true job-7" "$(jq -r '"\(.deleted) \(.job_id)"' <<<"$out")"
-check "  …with crow job delete" "crow job delete --id job-7" "$(grep 'job delete' "$FAKE_OPS/crow-calls")"
-check "  …and release.json says when" "2026-12-23T15:00:00Z" "$(jq -r '.ops.job.deleted_at' "$O/release.json")"
+out=$(ort ops-left --now 2026-12-23T15:00:00Z)
+check "once they have run, nothing is" '[] [] every check has run: Crow removes the daily job' "$(jq -r '"\(.left) \(.left_out) \(.note)"' <<<"$out")"
+check "  …which is what Crow looks for" '[]' "$(jq -c '.left' "$O/ops/left.json")"
 rm "$O/auto/timed-2026-12-23.json"; mkdir -p "$TMP/keep"; cp -R "$O/dbdump" "$TMP/keep/"
 for c in commit-warn weekly-page; do echo '{"status": "skip", "note": "n", "status_by": "u1"}' > "$O/dbdump/results/$c.json"; done
-out=$(ort ops-finish --now 2026-12-24T15:00:00Z)
-check "with no record, a case skipped on the page doesn't keep it either, and is named" '["commit-warn#2","weekly-page#0"] it is skipped' "$(jq -r '"\([.left_out[].key]) \([.left_out[].why] | unique | join(","))"' <<<"$out")"
+out=$(ort ops-left --now 2026-12-24T15:00:00Z)
+check "with no record, a case skipped on the page isn't left either, and is named" '[] ["commit-warn#2","weekly-page#0"] it is skipped' "$(jq -r '"\(.left) \([.left_out[].key]) \([.left_out[].why] | unique | join(","))"' <<<"$out")"
 : > "$FAKE_OPS/calls"; out=$(orun ops-run --rerun --now 2026-12-24T15:00:00Z)
 check "  …nor is it queried" "0 0" "$(grep -c . "$FAKE_OPS/calls") $(jq '.ran' <<<"$out")"
 rm -rf "$O/dbdump"; cp -R "$TMP/keep/dbdump" "$O/dbdump"
-echo '{"prefix": "Runs (2026-12-23, timed):", "date": "2026-12-23", "results": {"commit-warn": {"verdict": "open", "covered": [2], "evidence": ["x"]}, "weekly-page": {"verdict": "open", "covered": [0], "evidence": ["x"]}}}' > "$TMP/timed.json"; cp "$TMP/timed.json" "$O/auto/timed.json"
-out=$(ort ops-finish --now 2026-12-24T15:00:00Z); rm "$O/auto/timed.json"
-check "a second ops-finish finds no job and deletes nothing" "false 1" "$(jq -r '.deleted' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
 out=$(ort merge --now 2026-12-23T15:00:00Z)
 check "a wait for a date that has come goes back to the agent in merge" "agent" \
   "$(jq -r '.results[] | select(.id == "commit-warn") | .waiting_on' <<<"$out")"
-out=$(ort ops-job --workspace acme --at 9:30); rc=$?
-check "ops-job with a bad --at exits 2" "2" "$rc"
+for old in ops-job ops-finish; do
+  ort $old >/dev/null; check "$old is gone: no daily job is registered or deleted here" "2" "$?"
+done
+check "  …and Crow was never called" "0" "$(cat "$FAKE_OPS/crow-calls" 2>/dev/null | grep -c .)"
 
-
-# Review of #1782: a sub-day window is never scaled up to a daily rate, rate
-# trends wait for a full day, and a job Crow no longer has is added again.
+# Review of #1782: a sub-day window is never scaled up to a daily rate, and rate
+# trends wait for a full day.
 O2="$TMP/ops2"
 mkdir -p "$O2/cases" "$O2/prs" "$O2/dbdump/results"
 echo '61' > "$O2/prs/list.txt"
 cp "$O/release.json" "$O2/release.json"
-jq 'del(.ops.job)' "$O2/release.json" > "$TMP/rel2.json" && cp "$TMP/rel2.json" "$O2/release.json"
 jq -n '[{id: "bands", area: "Ops", title: "bands AS drops", prs: [61], what_changed: "x", steps: ["s"],
          expected: ["4 or fewer a day after the deploy", "Requests keep flowing"],
          checks: [{expect: 0, how: "ops", needs: "ops", query: "filter @message like /commit bands AS/", trend: "drops", limit: 4, when: "deploy"},
@@ -1870,25 +1846,13 @@ check "a steady check with when deploy is not due before deploy+1d" "bands#1 202
   "$(jq -r '.later[0] | "\(.key) \(.due_at)"' <<<"$out")"
 out=$(o2 due --now 2026-12-17T15:00:00Z)
 check "  …and is due after it" '["bands#1"]' "$(jq -c '[.due[] | select(.state == "due") | .key]' <<<"$out")"
-jq '.ops.job = {id: "stale-id", name: "ops2 ops re-checks"}' "$O2/release.json" > "$TMP/rel2.json" && cp "$TMP/rel2.json" "$O2/release.json"
-rm -f "$FAKE_OPS/jobs.json"; : > "$FAKE_OPS/crow-calls"
-out=$(o2 ops-job --workspace acme --at 09:30 --now 2026-12-16T15:00:00Z)
-check "a recorded job id that crow no longer lists is added again" "false job-7" "$(jq -r '"\(.existing) \(.job_id)"' <<<"$out")"
-check "  …after asking crow job list" "2" "$(grep -cE 'job (list|add)' "$FAKE_OPS/crow-calls")"
-echo '{"jobs":[{"id":"job-9","name":"ops2 ops re-checks"}]}' > "$FAKE_OPS/jobs.json"
-jq '.ops.job.id = "stale-id"' "$O2/release.json" > "$TMP/rel2.json" && cp "$TMP/rel2.json" "$O2/release.json"
-out=$(o2 ops-job --workspace acme --at 09:30 --now 2026-12-16T15:00:00Z)
-check "a stale id falls back to the job crow lists by name" "true job-9" "$(jq -r '"\(.existing) \(.job_id)"' <<<"$out")"
-rm -f "$FAKE_OPS/jobs.json"; : > "$FAKE_OPS/crow-calls"
-out=$(o2 ops-finish --now 2026-12-24T15:00:00Z)
-check "ops-finish with a job crow no longer has deletes nothing" "false 0" "$(jq -r '.deleted' <<<"$out") $(grep -c 'job delete' "$FAKE_OPS/crow-calls")"
 
 # Review of #1782, round 2: a case with a check that can run now (no when)
 # is not parked on time by the day's ops source.
 O3="$TMP/ops3"
 mkdir -p "$O3/cases" "$O3/prs" "$O3/dbdump/results"
 echo '61' > "$O3/prs/list.txt"
-jq 'del(.ops.job)' "$O/release.json" > "$O3/release.json"
+cp "$O/release.json" "$O3/release.json"
 jq -n '[{id: "mixed", area: "Ops", title: "UI and two ops reads", prs: [61], what_changed: "x", steps: ["s"],
          expected: ["The banner shows", "Commit warnings drop", "The purge logs"],
          checks: [{expect: 0, how: "browser-auth", needs: "auth-read"},
@@ -1912,7 +1876,7 @@ check "when every check left waits for a date, it waits on time until the soones
 O4="$TMP/ops4"
 mkdir -p "$O4/cases" "$O4/prs" "$O4/auto"
 echo '61' > "$O4/prs/list.txt"
-jq 'del(.ops.job)' "$O/release.json" > "$O4/release.json"
+cp "$O/release.json" "$O4/release.json"
 jq -n '[{id: "mixed", area: "Ops", title: "API page and an ops read", prs: [61], what_changed: "x", steps: ["s"],
          expected: ["The weekly page renders", "The purge logs"],
          checks: [{expect: 0, how: "api", needs: "auth-read", when: "deploy+1d"},
@@ -1928,36 +1892,35 @@ out=$(o4 due --now 2026-12-18T15:00:00Z)
 check "  …once a source on its day covers it, it is done, not due again" '[] ["mixed#0"]' "$(jq -c '[.due[].key]' <<<"$out") $(jq -c '[.done[].key]' <<<"$out")"
 out=$(o4 ops-run --runner "$O/fake/runner" --now 2026-12-19T15:00:00Z)
 check "  …so ops-run lists no other due check on a later day" "[]" "$(jq -c '.due_other' <<<"$out")"
-out=$(o4 ops-finish --now 2026-12-23T15:00:00Z)
-check "  …and a due ops check still keeps the job until it runs" "false mixed#1" "$(jq -r '"\(.deleted) \(.left[0].key)"' <<<"$out")"
+out=$(o4 ops-left --now 2026-12-23T15:00:00Z)
+check "  …and a due ops check is left until it runs" '["mixed#1"]' "$(jq -c '[.left[].key]' <<<"$out")"
 
 # An ops check of a release with a record runs only while the card lets its
-# case run (crow#2020, review round 5): the daily job has nobody watching.
+# case run (crow#2020, review round 5): nobody watches days later. And only in the
+# session that Crow started for it (crow#2021), which is $ME here.
 echo "== ops checks and the card =="
 export FAKE_CROW_DB="$TMP/crow.json"
 G5="$TMP/ops5"; mkdir -p "$G5/fake"; cp "$O/fake/runner" "$G5/fake/runner"
-cat > "$G5/fake/crow" <<SH
-#!/usr/bin/env bash
-if [[ "\$1" == job ]]; then exec "$O/fake/crow" "\$@"; else exec "$SCRIPT_DIR/fake_crow.sh" "\$@"; fi
-SH
-chmod +x "$G5/fake/crow"
+ME=AAAAAAAA-0000-0000-0000-000000000001
 READS='Read-only checks: Docs'; WRITE='Write, then read the log (writes)'
 db5() { jq "$@" "$FAKE_CROW_DB" > "$TMP/x" && mv "$TMP/x" "$FAKE_CROW_DB"; }
-g5() { CROW_BIN="$G5/fake/crow" rt "$@" --dir "$G5"; }
+g5() { CROW_SESSION_ID="${ME5:-$ME}" CROW_BIN="$SCRIPT_DIR/fake_crow.sh" rt "$@" --dir "$G5"; }
+# mine [session]: Crow started it for what is open. due5: Crow's own clock.
+due5() { db5 --arg d "$1" '.release.later |= map(.due_at = $d)'; }
+mine() { db5 --arg s "${1:-$ME}" '.release.later |= map(if .result == null then .session = $s | .state = "running" else . end)'; }
 q5() { : > "$FAKE_OPS/calls"; g5 "$@" --runner "$G5/fake/runner" --now "${AT5:-2026-12-17T15:00:00Z}"; }
 queried() { grep -c . "$FAKE_OPS/calls" || true; }
 fresh5() { # a live release: two cases that read a log, one that writes first
-  rm -rf "$G5/ops" "$G5/auto" "$G5/dbdump" "$G5/card.json" "$FAKE_OPS/jobs.json" "$FAKE_CROW_DB.log"; mkdir -p "$G5/cases"
-  : > "$FAKE_OPS/crow-calls"
+  rm -rf "$G5/ops" "$G5/auto" "$G5/dbdump" "$G5/card.json" "$FAKE_CROW_DB.log"; mkdir -p "$G5/cases"
   jq -n '{approved: {}, changes: {}, list: [], release: {id: "acme/api@v2.5.0", tests: [], holds: [], questions: [], stopped: null, watch: {state: "live", since: "2026-12-16T14:00:00Z"}, card: {approvals: {offers: [], given: [], stopped: null}}}}' > "$FAKE_CROW_DB"
   echo '{"planned": true, "id": "acme/api@v2.5.0", "changes": [{"id": "#61", "pr": 61}]}' > "$G5/record.json"
-  jq 'del(.ops.job)' "$O/release.json" > "$G5/release.json"
+  cp "$O/release.json" "$G5/release.json"
   jq -n 'def ops($e; $w): {expect: $e, how: "ops", needs: "ops", query: "filter @message like /purge/", log_groups: ["/ecs/api"], trend: "present", when: $w};
     def c($id; $area; $t): {id: $id, area: $area, title: $t, prs: [61], what_changed: "x", steps: ["s"]};
     [ c("purge"; "Docs"; "The purge logs") + {expected: ["It logs", "The page shows it"], checks: [ops(0; "deploy+1d"), {expect: 1, how: "api", needs: "auth-read", when: "deploy+1d"}]},
       c("weekly"; "Docs"; "The weekly run logs") + {expected: ["It logs"], checks: [ops(0; "deploy+7d") + {trend: "steady"}]},
       c("writes"; "Keys"; "Write, then read the log") + {does: "Creates one TEST key and deletes it.", expected: ["It is made", "It logs"], checks: [{expect: 0, how: "api", needs: "prod-write"}, ops(1; "deploy+1d")]} ]' > "$G5/cases/ops.json"
-  g5 card >/dev/null
+  g5 card --now 2026-12-16T15:00:00Z >/dev/null; mine
 }
 approve5() { db5 --arg t "$1" '.approved[$t] = ([.release.tests[] | select(.title == $t) | .does][0])'; }
 page5() { mkdir -p "$G5/dbdump/results"; jq -n --arg s "$2" '{status: $s, note: "n", status_by: "u1"}' > "$G5/dbdump/results/$1.json"; }
@@ -2010,53 +1973,142 @@ check "nor with a record that can't be read" "2 0" "$rc $(queried)"
 echo '{"planned": false, "id": "acme/api@v2.5.0", "changes": [{"id": "#61", "pr": 61}]}' > "$G5/record.json"; out=$(FAKE_CROW_DOWN=1 q5 ops-run); rc=$?
 check "a release Crow has no record of has no card to ask" '0 2 []' "$rc $(queried) $(jq -c '.not_allowed' <<<"$out")"
 
-# The job lives as long as a check may still run.
-fresh5; job5() { g5 "$@" --now "${AT5:-2026-12-17T15:00:00Z}"; }
-out=$(job5 ops-job --workspace acme --at 09:30)
-check "a check that waits for approval still gets the job" "true" "$(jq -r '.registered' <<<"$out")"
-out=$(AT5=2026-12-24T15:00:00Z job5 ops-finish)
-check "  …and keeps it, saying why" 'false ["purge#0","purge#1","weekly#0","writes#1"] true' "$(jq -r '"\(.deleted) \([.left[].key] | sort) \(all(.left[]; .why | contains("waits for approval")))"' <<<"$out")"
+# What is left for a daily job of the older skill.
+fresh5; at5() { g5 "$@" --now "${AT5:-2026-12-17T15:00:00Z}"; }
+out=$(AT5=2026-12-24T15:00:00Z at5 ops-left)
+check "a check that waits for approval is left, saying why" '["purge#0","purge#1","weekly#0","writes#1"] true' "$(jq -r '"\([.left[].key] | sort) \(all(.left[]; .why | contains("waits for approval")))"' <<<"$out")"
 page5 weekly skip; page5 purge skip; page5 writes skip
-out=$(job5 ops-finish)
-check "once every check left is skipped, the job is deleted" 'true ["purge#0","purge#1","weekly#0","writes#1"]' "$(jq -r '"\(.deleted) \([.left_out[].key] | sort)"' <<<"$out")"
+out=$(at5 ops-left)
+check "once every check left is skipped, nothing is" '[] ["purge#0","purge#1","weekly#0","writes#1"]' "$(jq -r '"\(.left) \([.left_out[].key] | sort)"' <<<"$out")"
+contains "  …and it doesn't say that they ran" "$(jq -r '.note' <<<"$out")" "ended without a run"
 # Two log checks of two findings, whose issue numbers start the same.
 two_findings() { # two_findings <the one that is skipped>
   fresh5; jq '[.[] | select(.id == "weekly") | (.id = "fix:acme:api:20"), (.id = "fix:acme:api:202")]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
-  jq '.changes = []' "$G5/record.json" > "$TMP/x" && mv "$TMP/x" "$G5/record.json"; job5 card >/dev/null; approve5 "$READS"; job5 ops-job --workspace acme --at 09:30 >/dev/null
-  page5 "$1" skip; job5 ops-finish; }
-finished="$out"
+  jq '.changes = []' "$G5/record.json" > "$TMP/x" && mv "$TMP/x" "$G5/record.json"; at5 card >/dev/null; approve5 "$READS"
+  page5 "$1" skip; at5 ops-left; }
 for skipped in fix:acme:api:202 fix:acme:api:20; do
   [[ "$skipped" == *202 ]] && other=fix:acme:api:20 || other=fix:acme:api:202
-  check "a skip on $skipped keeps the daily job for $other" "false [\"$other#0\"] [\"$skipped#0\"]" "$(two_findings "$skipped" | jq -r '"\(.deleted) \([.left[].key]) \([.left_out[]?.key])"')"
+  check "a skip on $skipped leaves the one for $other" "[\"$other#0\"] [\"$skipped#0\"]" "$(two_findings "$skipped" | jq -r '"\([.left[].key]) \([.left_out[]?.key])"')"
 done
-out="$finished"
-contains "  …and it doesn't say that they ran" "$(jq -r '.note' <<<"$out")" "ended without a run"
 
 # One api check, a day past its date and never run (crow#2020, review round 6).
 fresh5; jq '[.[0] | .expected = ["The page shows it"] | .checks = [{expect: 0, how: "api", needs: "auth-read", when: "deploy+3d"}]]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
-g5 card >/dev/null; job5 ops-job --workspace acme --at 09:30 >/dev/null
-fin() { AT5=2026-12-20T15:00:00Z job5 ops-finish; }
-out=$(fin)
-check "a due check that isn't a log query keeps the job while it waits for approval" 'false purge#0 api []' "$(jq -r '"\(.deleted) \(.left[0].key) \(.left[0].how) \(.left_out)"' <<<"$out")"
+g5 card >/dev/null
+left5() { AT5=2026-12-20T15:00:00Z at5 ops-left; }
+check "a due check that isn't a log query is left while it waits for approval" 'purge#0 api []' "$(left5 | jq -r '"\(.left[0].key) \(.left[0].how) \(.left_out)"')"
 approve5 "$READS"
-check "  …and once approved, until it has run" 'false purge#0' "$(fin | jq -r '"\(.deleted) \(.left[0].key)"')"
+check "  …and once approved, until it has run" '["purge#0"]' "$(left5 | jq -c '[.left[].key]')"
 page5 purge blocked
-check "  …blocked is no run" 'false' "$(fin | jq -r '.deleted')"
-page5 purge pass; out=$(fin)
-check "the operator's own result ends it, and it is named, not called run" 'true purge#0 the operator set its case to pass on the page' "$(jq -r '"\(.deleted) \(.left_out[0].key) \(.left_out[0].why)"' <<<"$out")"
+check "  …blocked is no run" '["purge#0"]' "$(left5 | jq -c '[.left[].key]')"
+page5 purge pass; out=$(left5)
+check "the operator's own result ends it, and it is named, not called run" '[] purge#0 the operator set its case to pass on the page' "$(jq -r '"\(.left) \(.left_out[0].key) \(.left_out[0].why)"' <<<"$out")"
 lacks "  …in the note either" "$(jq -r '.note' <<<"$out")" "every check has run"
-job5 ops-job --workspace acme --at 09:30 >/dev/null
 jq '.status_by = "agent" | .status = "fail"' "$G5/dbdump/results/purge.json" > "$TMP/x" && mv "$TMP/x" "$G5/dbdump/results/purge.json"
-check "a failure Claude recorded for another part doesn't end it" 'false' "$(fin | jq -r '.deleted')"
+check "a failure Claude recorded for another part doesn't end it" '["purge#0"]' "$(left5 | jq -c '[.left[].key]')"
 jq '.[0].checks[0] |= (.how = "human" | .needs = "none")' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"; rm -rf "$G5/dbdump"; g5 card >/dev/null; approve5 'Checks a person does'
-check "one a person does keeps it until the page has a result" 'false a person does it, and the page has no result yet' "$(fin | jq -r '"\(.deleted) \(.left[0].why)"')"
-page5 purge pass; out=$(fin)
-check "  …and then it is done" 'true []' "$(jq -r '"\(.deleted) \(.left_out)"' <<<"$out")"
+check "one a person does is left until the page has a result" 'a person does it, and the page has no result yet' "$(left5 | jq -r '.left[0].why')"
+page5 purge pass
+check "  …and then it is done" '[] []' "$(left5 | jq -r '"\(.left) \(.left_out)"')"
+fresh5; db5 '.release.closed = {at: "t", by: "x", reason: "r"}'
+check "nor is anything left of a release that is over" "[]" "$(at5 ops-left | jq -c '.left')"
 
-fresh5; job5 ops-job --workspace acme --at 09:30 >/dev/null; db5 '.release.closed = {at: "t", by: "x", reason: "r"}'
-check "nor does a release that is over keep it" "true" "$(job5 ops-finish | jq -r '.deleted')"
-out=$(job5 ops-job --workspace acme --at 09:30)
-check "  …or get a new one" 'false ["weekly#0"]' "$(jq -r '"\(.registered) \([.left_out[].key])"' <<<"$out")"
+# The checks that wait for a date go to Crow, which keeps the clock (crow#2021).
+echo "== later checks =="
+later5() { jq -r --arg n "$1" '.release.later[] | select(.name == $n) | "\(.result // "open") \(.note // "")"' "$FAKE_CROW_DB"; }
+laters() { grep -c '|--kind|later|' "$FAKE_CROW_DB.log" || true; }
+card5() { g5 card --now "${AT5:-2026-12-16T15:00:00Z}" "$@"; }
+timed5() { mkdir -p "$G5/auto"; jq -n --arg c "$1" --argjson e "$2" --arg v "$3" --arg d "${4:-2026-12-17}" '{prefix: "Runs (\($d), timed):", date: $d, results: {($c): {verdict: $v, covered: [$e], evidence: ["GET /page: seen"]}}}' > "$G5/auto/timed.json"; }
+fresh5
+check "each check that waits is on the record: its day, its test, who does it" \
+  "[[\"purge#0\",1,\"$READS\",false],[\"purge#1\",1,\"$READS\",false],[\"weekly#0\",7,\"$READS\",false],[\"writes#1\",1,\"$WRITE\",false]]" \
+  "$(jq -c '[.release.later[] | [.name, .days, .test, .by_person]]' "$FAKE_CROW_DB")"
+check "  …in words the operator can read" "The purge logs: It logs" "$(jq -r '.release.later[0].what' "$FAKE_CROW_DB")"
+n=$(laters); out=$(card5)
+check "a second look tells Crow nothing new" "$n" "$(laters)"
+check "  …and shows where each stands" '["running"]' "$(jq -c '[.later[].state] | unique' <<<"$out")"
+jq '.[1].checks[0].when = "deploy+3d" | .[1].title = "The run logs" | .[1].checks += [{expect: 0, how: "public", needs: "none", when: "deploy"}]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+out=$(card5)
+check "a new date or text is told to Crow, and one due with the deploy isn't a later check" '1 3 The run logs: It logs' "$(($(laters) - n)) $(jq -r '.release.later | map(select(.name == "weekly#0")) | .[0] | "\(.days) \(.what)"' "$FAKE_CROW_DB")"
+jq 'del(.[1]) | .[0].checks[1].how = "human" | .[0].checks[1].needs = "none"' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+card5 >/dev/null
+check "a case that is gone takes its later check with it" '["purge#0","purge#1","writes#1"]' "$(jq -c '[.release.later[].name]' "$FAKE_CROW_DB")"
+check "  …and one that a person now does says so" "true" "$(jq -r '.release.later[1].by_person' "$FAKE_CROW_DB")"
+
+fresh5; approve5 "$READS"; approve5 "$WRITE"; q5 ops-baseline >/dev/null
+n=$(laters); out=$(ME5=BBBBBBBB-0000-0000-0000-000000000002 q5 ops-run)
+check "a session that doesn't have them runs none, and says who does" "0 session $ME has it" "$(queried) $(jq -r '[.not_allowed[] | select(.key != "writes#1") | .why] | unique | join(",")' <<<"$out")"
+db5 '.release.later |= map(del(.session) | .state = "due")'
+check "nor does one that comes before Crow started it" "0 Crow is about to start a session for it" "$(out=$(q5 ops-run); echo "$(queried) $(jq -r '.not_allowed[0].why' <<<"$out")")"
+db5 '.release.later |= map(.problem = "no workspace")'
+check "when Crow can't start one, this session may" '["purge#0","writes#1"]' "$(q5 ops-run | jq -c '.pass')"
+card5 --now 2026-12-17T15:10:00Z >/dev/null
+contains "a log check's result goes to Crow with its counts" "$(later5 purge#0)" "passed expected[0] (deploy+1d, present): 3 matches"
+n=$(laters); card5 --now 2026-12-17T15:20:00Z >/dev/null; check "  …once" "$n" "$(laters)"
+
+fresh5; approve5 "$READS"; approve5 "$WRITE"; due5 2026-12-17T18:00:00Z
+check "Crow's clock counts, not a deploy_at that was set by hand" "0" "$(q5 ops-run >/dev/null; queried)"
+due5 2026-12-17T09:00:00Z; q5 ops-baseline >/dev/null
+check "  …also when it is the earlier one" '["purge#0","weekly#0","writes#1"]' "$(AT5=2026-12-17T10:00:00Z q5 ops-run | jq -c '[.pass[], .fail[].key] | sort')"
+
+fresh5; approve5 "$READS"; timed5 purge 1 pass 2026-12-16; AT5=2026-12-17T15:00:00Z card5 >/dev/null
+check "a source from before its day is no result" "open " "$(later5 purge#1)"
+timed5 purge 1 fail; AT5=2026-12-17T15:00:00Z card5 >/dev/null
+check "one of its day is, a failure with the evidence" "failed GET /page: seen" "$(later5 purge#1)"
+timed5 purge 1 pass; AT5=2026-12-17T15:00:00Z card5 >/dev/null
+check "  …and a second look that passes takes it back" "passed GET /page: seen" "$(later5 purge#1)"
+page5 weekly skip; page5 purge skip; AT5=2026-12-17T15:00:00Z card5 >/dev/null
+check "a skipped case ends what still waits" "skipped Its case is skipped" "$(later5 weekly#0)"
+check "  …and leaves what was found" "passed GET /page: seen" "$(later5 purge#1)"
+
+fresh5; approve5 "$WRITE"; mkdir -p "$G5/auto"
+echo '{"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16", "results": {"writes": {"verdict": "fail", "covered": [0], "changed": true, "evidence": ["409"]}}}' > "$G5/auto/tier3.json"
+page5 writes fail; card5 >/dev/null
+check "a write that failed used its approval up, so what waited for it isn't needed" "not_needed Its case failed, so its run is over" "$(later5 writes#1)"
+rm -rf "$G5/dbdump"; approve5 "$WRITE"; card5 --reopen writes >/dev/null
+check "opened again, it waits again" "open " "$(later5 writes#1)"
+approve5 "$WRITE"; echo '{"prefix": "Runs (2026-12-17, API/CLI):", "date": "2026-12-17", "results": {"writes": {"verdict": "open", "covered": [0], "changed": true, "evidence": ["made"]}}}' > "$G5/auto/tier4.json"
+mine; q5 ops-run >/dev/null; card5 --now 2026-12-17T15:10:00Z >/dev/null
+contains "  …and runs again" "$(later5 writes#1)" "passed expected[1]"
+card5 --reopen writes --now 2026-12-17T15:20:00Z >/dev/null
+check "opening it once more sets the log read aside with the run" "open  false null" "$(later5 writes#1) $(jq '.checks | has("writes#1")' "$G5/ops/runs.json") $(jq -c '.results.writes' "$G5/auto/ops-2026-12-17.json")"
+
+# What the operator said on the card.
+fresh5; approve5 "$READS"
+say5() { db5 --arg n "$1" --arg r "$2" '.release.later |= map(if .name == $n then del(.session) + {result: $r, by: "Sam", at: "2026-12-18T09:00:00Z", note: "Looked myself."} else . end)'; }
+say5 purge#0 passed; say5 purge#1 skipped; say5 weekly#0 skipped
+n=$(laters); AT5=2026-12-18T10:00:00Z card5 >/dev/null; LC="$G5/auto/later-card.json"
+check "what the operator said on the card is a result of the case" "pass [0,1]" "$(jq -r '.results.purge | "\(.verdict) \(.covered)"' "$LC")"
+contains "  …in their words" "$(jq -r '.results.purge.evidence[0]' "$LC")" "by Sam on the release's card (2026-12-18): passed. Looked myself."
+check "  …a case with nothing else in it is skipped" "skip" "$(jq -r '.results.weekly.verdict' "$LC")"
+check "  …and Crow isn't told what it said" "$n" "$(laters)"
+mkdir -p "$G5/dbdump/results"
+check "merge puts it on the page" "pass skip" "$(at5 merge | jq -r '[.results[] | select(.id == "purge" or .id == "weekly") | .status] | join(" ")')"
+AT5=2026-12-24T15:00:00Z; out=$(q5 ops-run); unset AT5
+check "  …and it isn't run again" "0 null" "$(grep -c purge#0 <<<"$out") $(jq -c '.checks["purge#0"]' "$G5/ops/runs.json")"
+db5 '.release.later |= map(if .name == "purge#0" then del(.result, .by) else . end)'; AT5=2026-12-18T10:00:00Z card5 >/dev/null
+check "taken back there, it is gone here" "[1]" "$(jq -c '.results.purge.covered' "$LC")"
+
+# Checks that came from an earlier release.
+fresh5; db5 '.release.later += [{name: "old#0", test: "Read-only checks: Docs", days: 1, from: "acme/api@v2.4.0"}]'
+check "one with no case here is named, and stays" '["old#0"] 5' "$(card5 | jq -c '[.later_from_earlier[].name]') $(jq '.release.later | length' "$FAKE_CROW_DB")"
+jq '. + [.[1] | .id = "v2.4.0:old"]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+check "once its case is made, that one takes over" '[] ["purge#0","purge#1","weekly#0","writes#1","v2.4.0:old#0"]' "$(card5 | jq -c '[.later_from_earlier[].name]') $(jq -c '[.release.later[].name]' "$FAKE_CROW_DB")"
+
+fresh5; db5 '.release.closed = {at: "t", by: "Crow", reason: "r", tested: true} | .release.later = []'; card5 >/dev/null
+check "one that Crow closed since all had a result takes new checks" "4 null" "$(jq '.release.later | length' "$FAKE_CROW_DB") $(card5 | jq -r '.over')"
+fresh5; db5 '.release.replaced = {by: "acme/api@v2.6.0"} | .release.later = []'; card5 >/dev/null
+check "one that is over takes none" "0" "$(jq '.release.later | length' "$FAKE_CROW_DB")"
+fresh5; db5 '.release.later = []'; out=$(q5 ops-run)
+contains "one that Crow doesn't have yet isn't run" "$(queried) $(jq -r '.not_allowed[0].why' <<<"$out")" "0 "
+approve5 "$READS"; out=$(q5 ops-run)
+contains "  …approved or not, until it is on the card" "$(queried) $(jq -r '.not_allowed[] | select(.key == "purge#0") | .why' <<<"$out")" "0 Crow does not have it yet"
+n=$(laters); check "a dry run only says what it would send" "4 0" "$(card5 --dry-run | jq '[.would_change[] | select(.kind == "later")] | length') $(($(laters) - n))"
+fresh5; approve5 "$READS"; n=$(laters); export FAKE_CROW_OLD=1; out=$(card5); rc=$?
+check "a crowd that knows no later checks is told of none" "0 null 0" "$rc $(jq -r '.later' <<<"$out") $(($(laters) - n))"
+check "  …and they run here, as the card lets them" '["purge#0"]' "$(q5 ops-run | jq -c '.pass')"
+unset FAKE_CROW_OLD
+fresh5; approve5 "$READS"; mkdir -p "$G5/ops"; echo 'half {' > "$G5/ops/runs.json"; out=$(card5); rc=$?
+contains "a damaged runs.json is said, not read as nothing ran" "$rc $out" "2 {\"status\":\"error\",\"step\":\"card\",\"message\":\"ops/runs.json can't be read"
 unset FAKE_CROW_DB
 
 echo "== ops runner (Corveil profile: logs_insights.sh) =="

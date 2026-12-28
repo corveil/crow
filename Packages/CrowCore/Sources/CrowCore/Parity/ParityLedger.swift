@@ -642,6 +642,8 @@ public enum ParityLedger {
         // session only writes down a roll-back, and how it went.
         .write("release-choose", noCLI: releaseApprovalNoCLI),
         .write("release-close", noCLI: releaseApprovalNoCLI),
+        // How a check that waited for its date went, when a person says so (crow#2021).
+        .write("release-later-answer", noCLI: releaseApprovalNoCLI),
         .write("release-rollback", cli: "release rollback"),
         .read(
             "get-config",

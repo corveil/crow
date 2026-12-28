@@ -54,6 +54,11 @@ struct ReleaseCard: Equatable {
     /// Nothing more is expected to happen to it.
     var finished: Bool
     let approvals: ReleaseApprovals?
+    /// The checks that wait for a date, on the wire (crow#2021).
+    let later: JSONValue
+    /// One of them needs the operator, so the card has to show somewhere even
+    /// when the release's session is gone.
+    let laterWaits: Bool
 
     // MARK: - Working it out
 
@@ -79,6 +84,8 @@ struct ReleaseCard: Equatable {
         production = facts.production
         waits = facts.waits
         finished = facts.finished
+        later = record.laterJSON(at: now)
+        laterWaits = approvals != nil && !record.laterNeeds(at: now).isEmpty
     }
 
     private struct Facts {
@@ -240,6 +247,7 @@ struct ReleaseCard: Equatable {
 
         var openTests: Int { record.openTests.count }
         var failedTests: Int { record.tests.count { $0.result == "failed" } }
+        var failedLater: Int { (record.later ?? []).count { $0.result == .failed } }
 
         var test: Step {
             func step(_ mark: Mark, _ text: String, at: Date? = nil) -> Step {
@@ -253,14 +261,17 @@ struct ReleaseCard: Equatable {
             if let moved = record.tests.first(where: { $0.movedTo != nil })?.movedTo, openTests == 0 {
                 return step(.held, "\(count(record.tests.count - all, "test")) moved to \(moved.split(separator: "@").last ?? "")")
             }
-            if let closed = record.closed { return step(.held, "closed without it", at: closed.at) }
-            guard all > 0 else { return step(.later, "none listed") }
-            let failed = failedTests > 0 ? "\(failedTests) of \(all) failed" : nil
+            if let closed = record.closed, closed.tested != true { return step(.held, "closed without it", at: closed.at) }
+            let waiting = record.openLater.count
+            guard all > 0 || waiting > 0 || failedLater > 0 else { return step(.later, "none listed") }
+            let failed = failedTests > 0 ? "\(failedTests) of \(all) failed"
+                : failedLater > 0 ? "\(count(failedLater, "later check")) failed" : nil
             if openTests > 0 {
                 return step(failed == nil ? .now : .problem, (failed.map { $0 + ", " } ?? "") + "\(openTests) of \(all) to go")
             }
             let at = record.tests.compactMap(\.at).max()
             if let failed { return step(.problem, failed, at: at) }
+            if waiting > 0 { return step(.now, "\(count(waiting, "later check")) to go") }
             let skipped = record.tests.count { $0.result == "skipped" }
             return step(.done, "\(all - skipped) passed" + (skipped > 0 ? ", \(skipped) skipped" : ""), at: at)
         }
@@ -317,7 +328,7 @@ struct ReleaseCard: Equatable {
 
         private var closed: String {
             let left = record.leftObjects.count
-            return "Closed without testing" + (left > 0 ? ". \(count(left, "test object")) to clean up" : "")
+            return (record.closed?.tested == true ? "\(outcome). Closed" : "Closed without testing") + (left > 0 ? ". \(count(left, "test object")) to clean up" : "")
         }
 
         /// How it went, whatever was chosen since.
@@ -348,7 +359,9 @@ struct ReleaseCard: Equatable {
         /// `out`, with how the tests went once that is known.
         private func withTests(_ out: String, tested: String? = nil) -> String {
             if failedTests > 0 { return "\(out). \(count(failedTests, "test")) failed" }
-            return record.tests.contains { $0.result != nil } && openTests == 0 ? tested ?? "\(out). The tests are done" : out
+            if failedLater > 0 { return "\(out). \(count(failedLater, "later check")) failed" }
+            return record.tests.contains { $0.result != nil } && openTests == 0 && record.openLater.isEmpty
+                ? tested ?? "\(out). The tests are done" : out
         }
 
         /// A later version of the repo that was seen live.
@@ -413,7 +426,18 @@ struct ReleaseCard: Equatable {
 
         var waits: Waits? {
             if let waits = decision { return waits }
-            guard let approvals, let asks = approvals.asks, !overtaken, !record.isClosed else { return nil }
+            guard approvals != nil else { return nil }
+            // A later check asks for as long as it isn't settled, whatever came
+            // after the release (crow#2021).
+            let needs = record.laterNeeds(at: now), asked = self.asked
+            guard let since = (needs.map(\.since) + [asked?.since].compactMap { $0 }).min() else { return nil }
+            return Waits(text: (needs.map(\.text) + [asked?.text].compactMap { $0 }).joined(separator: "\n"), since: since)
+        }
+
+        /// The approvals the release waits for. One that Crow closed can still
+        /// have a finding to file.
+        private var asked: Waits? {
+            guard let approvals, let asks = approvals.asks, !overtaken, !record.isClosed || record.closed?.tested == true else { return nil }
             if ready, approvals.waiting.map(\.kind) == [.tag] { return Waits(text: asks, since: plannedAt) }
             return Waits(text: asks, since: approvals.waiting.map(\.since).min() ?? record.plannedAt)
         }
@@ -505,9 +529,9 @@ struct ReleaseCard: Equatable {
             case .taggedElsewhere, .failedBeforeDeploy, .deployFailed, .publishFailed: return true // answered
             // Its deploy still goes on, whatever came after.
             case .tagged, .running: return false
-            case .cantTell: return overtaken || (deployedUnseen && !record.tests.isEmpty && openTests == 0)
+            case .cantTell: return overtaken || (deployedUnseen && !record.tests.isEmpty && openTests == 0 && record.openLater.isEmpty)
             case .live, .liveWithFailedCheck, .published, .publishedWithFailedCheck, .nothingToDeploy:
-                return overtaken || openTests == 0
+                return overtaken || (openTests == 0 && record.openLater.isEmpty)
             }
         }
 
@@ -538,6 +562,7 @@ extension ReleaseCard {
             "waits_on_you": waitsJSON,
             "finished": .bool(finished),
             "look": look,
+            "later": later,
         ]
         if let approvals { card["approvals"] = approvals.json }
         return .object(card)

@@ -1,6 +1,6 @@
 # 0046 — One record per release, and a recipe for how each repo releases
 
-- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag; crow#2019, going on after a failure, and one release at a time; crow#2020, the skill)
+- **Status:** Accepted; amended 2026-12-27 (crow#2016, watching; crow#2017, the card; crow#2018, approving and the tag; crow#2019, going on after a failure, and one release at a time; crow#2020, the skill; crow#2021, checks that wait for a date)
 - **Date:** 2026-12-26
 - **Deciders:** @dhilgaertner
 
@@ -97,6 +97,19 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - With the trial off it prepares a release and stops before anything that touches production. It doesn't fall back to approvals in chat.
 - After a failure it says what production serves, why it failed and which of the card's ways on it recommends. It starts none of them. For a roll-back it writes the commands, and runs them once they are approved.
 
+**Checks that wait for a date (amended 2026-12-27, [#2021](https://github.com/corveil/crow/issues/2021)).** Behind the same trial. The skill says what has to wait and how many days; `crowd` keeps the clock (`ReleaseSchedule`).
+
+- **The times are in the record, and are worked out from when the version went live.** The clock itself remembers nothing that matters, so a time that passed during a restart or while the Mac slept is simply past at the next look.
+- **The record names the session before the session opens**, in one step with the last look at what is due. So two looks, or a restart in between, can't start two sessions for one check. A session that never opened is taken off again.
+- **One session per workspace for all that is due.** A Manager belongs to one workspace, and what it may reach comes with that.
+- **`crowd` runs no check.** It starts a session for those whose test an approval covers, and the skill asks the card again before each one. The skill leaves a check to the session that has it.
+- **A session that waits for an AWS sign-in is neither idle nor failed.** One that ends without a result is tried again twice, an hour apart. Then the operator is asked, because a third identical failure is no news and each one costs a session.
+- **The operator's answer stays.** A session can't change it, only open the check again. It is a message that must be acted on, so the primary Manager gets it when the release's session is gone. So is an approval to file a finding.
+- **`crowd` closes a release only when nothing is left:** every test and check has a result, and none failed. It is marked as closed that way, and opens again when that stops being true. A close by a person doesn't.
+- **An open check goes on with its test**, and counts from when the next version is live: what it looks for has to be seen there. One whose test stays has nothing to look at, so it is no longer needed, with the reason.
+- The daily job of the older skill goes once its folder says that nothing is left, or once `crowd` keeps that release's clock. A job that someone changed is left alone.
+- A record that uses any of this is `schema` 4.
+
 **No verb tags, approves or deploys.** `crow release` plans, holds, asks, orders and shows. The approvals' RPCs are taken from the web UI only, and have a written reason in the parity ledger instead of a verb ([ADR 0016](./0016-cli-control-plane-parity.md)). There is no MCP tool either.
 
 ## Consequences
@@ -109,6 +122,8 @@ The operator approved a design for one release flow ([the comment on #1996](http
 
 - Having no approve verb prevents mistakes, not a determined agent: one that runs as the operator can call Crow's local API, or push a tag itself. For a hard limit, use GitHub's tag rules or required reviewers on the deploy environment.
 - Two people's Crows keep separate records. Only the tag is shared. So a lane holds back only the releases planned in the same Crow.
+- With the trial off, nothing keeps the clock of a later check. A release that has no record never had one.
+- A release whose failed test nobody settles stays open until it is closed or replaced.
 - A roll-back that was approved and never reported keeps its lane locked until someone reports it. Freeing it after a while would let a deploy run into it.
 - A plan needs a local clone and GitHub, and it fetches `origin` into the clone. If GitHub can't say which pull request each commit came from, nothing is recorded.
 - Tags with a `/` or `@` in them, and repos that deploy on merge without a tag, aren't covered.
@@ -126,6 +141,8 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - **Keep a lock file per lane.** A crash would leave it behind, and someone would have to decide that it is stale. The records say the same.
 - **Free a lane when a deploy takes too long.** It may still be going on.
 - **Let `crowd` run the approved roll-back commands.** It would then run whatever an agent wrote, with the operator's rights and outside the agent's own permission checks.
+- **A scheduled job per release, for its later checks.** The skill had that. A job starts a Manager every day whether or not something is due, misses its time while the Mac is off, and nobody deletes it when the skill doesn't get to it.
+- **A clock that sets a timer for each check.** Timers are lost with the process, and drift while the Mac sleeps. A look every minute at times on disk does neither.
 - **Keep it in the skill.** A skill can't watch a run while no session is open, or make sure a tag is pushed once.
 - **Start over when a record can't be read, as the dispatch ledger does.** There the worst case is a budget that resets. Here it is a second deploy.
 
@@ -135,4 +152,4 @@ The operator approved a design for one release flow ([the comment on #1996](http
 - Related ADRs: [0012](./0012-tests-never-touch-live-data.md), [0016](./0016-cli-control-plane-parity.md), [0037](./0037-decision-pages-publish-items-as-data.md), [0040](./0040-judgment-in-skills-mechanics-in-crowd.md)
 - Guide: [`docs/releases.md`](../releases.md)
 - Skill: `skills/crow-release/`
-- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `ReleaseApprovals.swift`, `ReleaseRPCApprovals.swift`, `ReleaseTagger.swift`, `ReleaseRecovery.swift`, `ReleaseRecoveryOffers.swift`, `ReleaseRPCRecovery.swift`, `ReleaseRunner.swift`, `ReleaseLane.swift`, `ReleaseHandOn.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `ReleaseMessenger.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`, `release-approve.js`
+- Code: `Packages/CrowCore/Sources/CrowCore/Release/`, `Packages/CrowEngine/Sources/CrowEngine/ReleaseRecipe.swift`, `ReleaseStore.swift`, `ReleasePlanner.swift`, `ReleaseRPCSupport.swift`, `ReleaseWatcher.swift`, `ReleaseWatchJudge.swift`, `ReleaseCard.swift`, `ReleaseApprovals.swift`, `ReleaseRPCApprovals.swift`, `ReleaseTagger.swift`, `ReleaseRecovery.swift`, `ReleaseRecoveryOffers.swift`, `ReleaseRPCRecovery.swift`, `ReleaseRunner.swift`, `ReleaseLane.swift`, `ReleaseHandOn.swift`, `ReleaseLaterChecks.swift`, `ReleaseRPCLater.swift`, `ReleaseSchedule.swift`, `ReleaseOldJobs.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/ReleaseRPCHandlers.swift`, `ReleaseMessenger.swift`, `ReleaseScheduleHost.swift`, `Packages/CrowDaemon/Sources/CrowDaemon/Resources/web/release-card.js`, `release-approve.js`

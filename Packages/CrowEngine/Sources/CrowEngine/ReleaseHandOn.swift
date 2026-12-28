@@ -10,6 +10,10 @@ import Foundation
 /// - A later version was tagged: it is marked replaced, and its open tests go
 ///   to that one. Not while it still deploys.
 ///
+/// A check that waits for a date goes with its test, and its time counts from
+/// when that release is live. One whose test stays is no longer needed
+/// (crow#2021).
+///
 /// Each thing keeps where it went, and the new one where it came from, so
 /// doing it again moves nothing twice. When there is no next release yet, the
 /// next plan takes it. It is done in the transaction of what caused it.
@@ -27,7 +31,7 @@ enum ReleaseHandOn {
                         && ($0.createdAt > source.createdAt || $0.plannedAt > stopped.at)
                 }
                 if let next { try moveStopped(source.id, to: next.id, among: series, in: store, now: now) }
-            } else if source.closed != nil, !source.openTests.isEmpty {
+            } else if source.closed != nil, source.leavesTests {
                 let next = series.first {
                     $0.id != source.id && $0.createdAt > source.createdAt && $0.stopped == nil && $0.closed == nil && $0.replaced == nil
                 }
@@ -105,7 +109,7 @@ enum ReleaseHandOn {
             next.questions.append(copy)
             moved.append("Question: \(place.text)")
         }
-        moved += tests(&old, to: &next)
+        moved += tests(&old, to: &next, because: "\(old.id) was stopped", now: now)
         old.stopped?.movedTo = next.id
         if !moved.isEmpty {
             next.tell("\(old.id) was stopped, and this moved to \(next.id):\n" + moved.map { "- \($0)" }.joined(separator: "\n"), at: now)
@@ -118,9 +122,9 @@ enum ReleaseHandOn {
     private static func moveTests(
         _ from: String, to: String, because why: String, in store: ReleaseStore.Transaction, now: Date
     ) throws {
-        guard var old = try store.record(ReleaseID(from)), !old.openTests.isEmpty,
+        guard var old = try store.record(ReleaseID(from)), old.leavesTests,
               var next = try store.record(ReleaseID(to)) else { return }
-        let moved = tests(&old, to: &next)
+        let moved = tests(&old, to: &next, because: why, now: now)
         if !moved.isEmpty {
             next.tell("\(why), and its open tests moved to \(next.id):\n" + moved.map { "- \($0)" }.joined(separator: "\n"), at: now)
         }
@@ -129,8 +133,8 @@ enum ReleaseHandOn {
     }
 
     /// Moves the open tests. One the next release has by the same name is the
-    /// same test.
-    private static func tests(_ old: inout ReleaseRecord, to next: inout ReleaseRecord) -> [String] {
+    /// same test, and so is a check that waits for a date.
+    private static func tests(_ old: inout ReleaseRecord, to next: inout ReleaseRecord, because why: String, now: Date) -> [String] {
         var moved: [String] = []
         for index in old.tests.indices where old.tests[index].isOpen {
             let test = old.tests[index]
@@ -145,6 +149,34 @@ enum ReleaseHandOn {
             next.tests.append(copy)
             moved.append("Test: \(test.title)")
         }
+        guard var checks = old.later else { return moved }
+        var later = next.later ?? []
+        for index in checks.indices where checks[index].isOpen {
+            let check = checks[index]
+            checks[index].endRuns(at: now)
+            guard old.tests.contains(where: { $0.title == check.test && $0.movedTo == next.id }) else {
+                checks[index].result = .notNeeded
+                checks[index].at = now
+                checks[index].note = "\(why), and the test it belongs to is no longer open"
+                continue
+            }
+            checks[index].movedTo = next.id
+            guard !later.contains(where: { $0.name == check.name }) else { continue }
+            let number = later.compactMap { Int($0.id.dropFirst()) }.max() ?? 0
+            var copy = ReleaseLater(id: "l\(number + 1)", name: check.name, test: check.test, days: check.days)
+            copy.what = check.what
+            copy.byPerson = check.byPerson
+            copy.from = old.id
+            later.append(copy)
+            moved.append("Check, \(ReleaseApprovals.count(check.days, "day")) after \(next.id) is live: \(check.label)")
+        }
+        old.later = checks
+        next.later = later.isEmpty ? next.later : later
         return moved
     }
+}
+
+extension ReleaseRecord {
+    /// It has tests, or checks that wait for a date, for the next release.
+    fileprivate var leavesTests: Bool { !openTests.isEmpty || !openLater.isEmpty }
 }

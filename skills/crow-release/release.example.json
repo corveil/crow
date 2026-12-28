@@ -31,8 +31,7 @@
   },
   "ops": {
     "runner": ["bash", ".claude/skills/crow-release/profiles/acme-api/ops_query.sh"],
-    "signin": "the operator signs in to the read-only cloud profile in their own terminal",
-    "job": {"id": "", "name": "", "workspace": "", "at": "", "lead_session": ""}
+    "signin": "the operator signs in to the read-only cloud profile in their own terminal"
   },
   "env": {
     "missing": [],

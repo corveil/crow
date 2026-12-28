@@ -84,7 +84,8 @@ public struct ReleaseWait: Sendable, Equatable {
     /// Its `ids` tell this release and what it waits for from another.
     public var need: SessionNeed
     /// Other releases may wait for this one, and only its card frees them
-    /// (crow#2019).
+    /// (crow#2019), or a check days after its deploy needs the operator
+    /// (crow#2021). It is shown also when its session is over or gone.
     public var holdsLane: Bool
 
     public init(session: UUID?, need: SessionNeed, holdsLane: Bool = false) {
