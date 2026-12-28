@@ -7,8 +7,10 @@ import Foundation
 ///   `{devRoot}/{workspace}/` — cloning it on demand if it isn't checked out
 ///   yet — then creates a fresh worktree + session + agent terminal there and
 ///   sends `prompts` in order.
-/// - `.manager`: the prompts go to an existing Manager's agent terminal,
-///   looked up on each run. No repo, worktree, branch or session is created.
+/// - `.manager`: the prompts go to an existing Manager, looked up on each run:
+///   typed into its agent terminal, or one turn each when it runs on the SDK
+///   runtime (crow#1980). No repo, worktree, branch or session is created. A
+///   run whose Manager is gone opens another and points the job at it.
 /// - `.newManager`: each run opens a fresh Manager tagged with `workspace`
 ///   (`create-manager` semantics), seeded with the first prompt.
 ///
@@ -22,7 +24,9 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// Workspace name (matches `WorkspaceInfo.name`). For a `.repo` job, the
     /// repo's parent folder under the dev root and the source of its
     /// provider/host; for a `.newManager` job, the new Manager's workspace tag.
-    /// Unused by a `.manager` job.
+    /// For a `.manager` job, the workspace its Manager was tagged with at the
+    /// last run: where a run opens another one once that Manager is gone
+    /// (crow#1980). Empty until a run recorded it.
     public var workspace: String
     /// The repo as an `owner/repo` slug (chosen from the workspace's provider).
     /// Its last path component is the local folder name under the workspace.
@@ -60,7 +64,8 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// on the SDK runtime, one turn per prompt. `nil` follows the per-kind
     /// default, `sdkRuntime.byKind.job`. A run uses the SDK only while the
     /// global flag is on and the job agent is Claude Code; otherwise it runs
-    /// in a terminal. A Manager job always types into a Manager's terminal.
+    /// in a terminal. A Manager job runs on its Manager's runtime; `terminal`
+    /// here keeps a fresh one off the SDK (crow#1980).
     /// Missing in older files, and an unknown value reads as `nil`.
     public var agentRuntime: AgentRuntime?
 
@@ -165,18 +170,39 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// scheduler tick (a repo job whose clone keeps failing). While it repeats
     /// the same failure, the streak keeps its first record instead of pushing
     /// every useful one out of the history.
+    /// Its second failure marks that record `repeated`.
     @discardableResult
     public mutating func recordRun(_ record: JobRunRecord, advancesSchedule: Bool) -> Bool {
-        if advancesSchedule {
-            lastRunAt = record.at
-        } else if record.outcome == .failed, let newest = runs.first,
-                  newest.outcome == .failed, newest.detail == record.detail,
-                  newest.manual == record.manual, newest.sessionID == record.sessionID {
-            return false
-        }
-        runs.insert(record, at: 0)
-        if runs.count > Self.maxRunRecords { runs.removeLast(runs.count - Self.maxRunRecords) }
+        if advancesSchedule { lastRunAt = record.at }
+        return runs.record(record, retried: !advancesSchedule)
+    }
+
+    /// The failures this job has had in a row, while it is one the operator
+    /// should see (crow#1980): it is on, and failed at least twice since it
+    /// last succeeded. Nil otherwise.
+    public var failing: JobFailureStreak? { enabled ? runs.failureStreak.flatMap { $0.count >= 2 ? $0 : nil } : nil }
+
+    /// Note the workspace of the Manager job `id` ran in (crow#1980). Returns
+    /// whether anything changed.
+    public static func noteManagerWorkspace(_ workspace: String, job id: UUID, in jobs: inout [JobConfig]) -> Bool {
+        guard let index = jobs.firstIndex(where: { $0.id == id }), case .manager = jobs[index].target,
+              jobs[index].workspace != workspace else { return false }
+        jobs[index].workspace = workspace
         return true
+    }
+
+    /// Point every job aimed at the Manager `gone` at `new` (crow#1980).
+    /// Returns whether anything changed.
+    public static func replaceManager(
+        _ gone: UUID, with new: UUID, workspace: String, in jobs: inout [JobConfig]
+    ) -> Bool {
+        var changed = false
+        for index in jobs.indices where jobs[index].target == .manager(sessionID: gone) {
+            jobs[index].target = .manager(sessionID: new)
+            jobs[index].workspace = workspace
+            changed = true
+        }
+        return changed
     }
 
     /// `incoming` with each job's run state (`lastRunAt`, `runs`) taken from
@@ -186,7 +212,14 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
     /// run recorded while it was open would otherwise be rolled back: the
     /// history lost, and an older `lastRunAt` making the job due again.
     /// `lastRunAt` keeps the later of the two; `runs` is the scheduler's alone.
-    public static func preservingRunState(_ incoming: [JobConfig], current: [JobConfig]) -> [JobConfig] {
+    ///
+    /// The scheduler also moves a job off a Manager that is gone
+    /// (``replaceManager(_:with:workspace:in:)``, crow#1980). A job sent back
+    /// to one that doesn't exist (`managerExists`) keeps the Manager it was
+    /// moved to, and one sent without its Manager's noted workspace keeps that.
+    public static func preservingRunState(
+        _ incoming: [JobConfig], current: [JobConfig], managerExists: (UUID) -> Bool
+    ) -> [JobConfig] {
         let byID = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return incoming.map { job in
             guard let stored = byID[job.id] else { return job }
@@ -196,6 +229,14 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
             case let (mine?, theirs?): merged.lastRunAt = max(mine, theirs)
             case (nil, let theirs): merged.lastRunAt = theirs
             default: break
+            }
+            if case .manager(let mine) = job.target, case .manager(let theirs) = stored.target {
+                if mine != theirs, !managerExists(mine) {
+                    merged.target = stored.target
+                    merged.workspace = stored.workspace
+                } else if mine == theirs, job.workspace.isEmpty {
+                    merged.workspace = stored.workspace
+                }
             }
             return merged
         }
@@ -286,8 +327,8 @@ public struct JobConfig: Identifiable, Codable, Sendable, Equatable {
 public enum JobTarget: Sendable, Equatable, Hashable {
     /// A fresh worktree + session in the job's `repo` (the original shape).
     case repo
-    /// An existing Manager session. Each run sends the prompts to its agent
-    /// terminal, waiting for it to be idle first.
+    /// An existing Manager session. Each run sends the prompts to its agent,
+    /// waiting for it to be idle first.
     case manager(sessionID: UUID)
     /// A fresh Manager tagged with the job's `workspace`, opened by each run.
     case newManager
@@ -331,7 +372,8 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         case launched
         /// A Manager job sent its prompts (or opened its fresh Manager).
         case sent
-        /// The Manager stayed busy, so nothing was sent this time.
+        /// Nothing was sent this time: the Manager stayed busy, or the job was
+        /// changed first.
         case skipped
         /// The run could not start; `detail` says why.
         case failed
@@ -348,10 +390,22 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
     public var detail: String?
     /// Started by `crow job run` / Run now rather than by the schedule.
     public var manual: Bool
+    /// An SDK run (crow#1980) whose last turn hasn't ended: whether it works
+    /// isn't known yet. Always false for a terminal run, which Crow can't tell.
+    public var running: Bool
+    /// When an SDK run's last turn ended.
+    public var finishedAt: Date?
+    /// For a record added after its run's own (a later prompt that never went
+    /// in), that run's `at`.
+    public var runStartedAt: Date?
+    /// The run failed, and its retries since failed the same way. They aren't
+    /// recorded one by one.
+    public var repeated: Bool
 
     public init(
         at: Date, outcome: Outcome, sessionID: UUID? = nil,
-        waitedSeconds: Int? = nil, detail: String? = nil, manual: Bool = false
+        waitedSeconds: Int? = nil, detail: String? = nil, manual: Bool = false,
+        running: Bool = false, finishedAt: Date? = nil, runStartedAt: Date? = nil, repeated: Bool = false
     ) {
         self.at = at
         self.outcome = outcome
@@ -359,6 +413,10 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         self.waitedSeconds = waitedSeconds
         self.detail = detail
         self.manual = manual
+        self.running = running
+        self.finishedAt = finishedAt
+        self.runStartedAt = runStartedAt
+        self.repeated = repeated
     }
 
     public init(from decoder: Decoder) throws {
@@ -370,10 +428,133 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         waitedSeconds = try container.decodeIfPresent(Int.self, forKey: .waitedSeconds)
         detail = try container.decodeIfPresent(String.self, forKey: .detail)
         manual = try container.decodeIfPresent(Bool.self, forKey: .manual) ?? false
+        running = try container.decodeIfPresent(Bool.self, forKey: .running) ?? false
+        finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
+        runStartedAt = try container.decodeIfPresent(Date.self, forKey: .runStartedAt)
+        repeated = try container.decodeIfPresent(Bool.self, forKey: .repeated) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(at, forKey: .at)
+        try container.encode(outcome, forKey: .outcome)
+        try container.encodeIfPresent(sessionID, forKey: .sessionID)
+        try container.encodeIfPresent(waitedSeconds, forKey: .waitedSeconds)
+        try container.encodeIfPresent(detail, forKey: .detail)
+        try container.encode(manual, forKey: .manual)
+        if running { try container.encode(running, forKey: .running) }
+        try container.encodeIfPresent(finishedAt, forKey: .finishedAt)
+        try container.encodeIfPresent(runStartedAt, forKey: .runStartedAt)
+        if repeated { try container.encode(repeated, forKey: .repeated) }
     }
 
     private enum CodingKeys: String, CodingKey {
         case at, outcome, sessionID = "sessionId", waitedSeconds, detail, manual
+        case running, finishedAt, runStartedAt, repeated
+    }
+}
+
+/// How an SDK run ended (crow#1980): what `[JobRunRecord].end` writes into the
+/// run's own record.
+public struct JobRunEnd: Sendable, Equatable {
+    public var at: Date
+    /// Whether the run failed: its record's outcome becomes `failed`.
+    public var failed: Bool
+    /// Whether it ended before anything was sent, without failing: its
+    /// record's outcome becomes `skipped`, so it doesn't read as a success.
+    public var skipped: Bool
+    /// Why it failed, or why it ended early without failing.
+    public var detail: String?
+
+    public init(at: Date, failed: Bool = false, skipped: Bool = false, detail: String? = nil) {
+        self.at = at
+        self.failed = failed
+        self.skipped = skipped
+        self.detail = detail
+    }
+}
+
+/// The failures a job has had since it last succeeded (crow#1980).
+public struct JobFailureStreak: Sendable, Equatable {
+    /// Failed runs in a row. A run retried every tick counts twice, however
+    /// often it was retried (`repeated`).
+    public var count: Int
+    /// When the first of them started.
+    public var since: Date
+    /// The latest failure's reason and session.
+    public var error: String?
+    public var sessionID: UUID?
+    /// Whether some of them stand for more retries than `count` says.
+    public var repeated: Bool
+
+    public init(count: Int, since: Date, error: String? = nil, sessionID: UUID? = nil, repeated: Bool = false) {
+        self.count = count
+        self.since = since
+        self.error = error
+        self.sessionID = sessionID
+        self.repeated = repeated
+    }
+}
+
+/// A job's run history, newest first: `JobConfig.runs`, and crowd's own log of
+/// a shared job's runs on this machine.
+extension Array where Element == JobRunRecord {
+    /// Add `record` to the front, keeping at most `JobConfig.maxRunRecords`.
+    /// `retried`: the run is tried again on the next tick, so while it repeats
+    /// the newest record's failure it only marks that record `repeated`, once.
+    /// Returns whether anything changed.
+    @discardableResult
+    public mutating func record(_ record: JobRunRecord, retried: Bool) -> Bool {
+        if retried, record.outcome == .failed, let newest = first,
+           newest.outcome == .failed, newest.detail == record.detail,
+           newest.manual == record.manual, newest.sessionID == record.sessionID {
+            guard !newest.repeated else { return false }
+            self[0].repeated = true
+            return true
+        }
+        insert(record, at: 0)
+        while count > JobConfig.maxRunRecords {
+            // While the job is failing, skips make room first: enough of them
+            // would otherwise push its failures out, and it would read as fine.
+            let skip = failureStreak == nil ? nil : lastIndex { $0.outcome == .skipped }
+            remove(at: skip ?? count - 1)
+        }
+        return true
+    }
+
+    /// Write how the SDK run that started at `startedAt` in `sessionID` ended.
+    /// Returns false when no such run is still running.
+    @discardableResult
+    public mutating func end(startedAt: Date, sessionID: UUID, _ end: JobRunEnd) -> Bool {
+        guard let index = firstIndex(where: {
+            $0.running && $0.sessionID == sessionID && abs($0.at.timeIntervalSince(startedAt)) < 1
+        }) else { return false }
+        self[index].running = false
+        self[index].finishedAt = end.at
+        if end.failed { self[index].outcome = .failed } else if end.skipped { self[index].outcome = .skipped }
+        if let detail = end.detail { self[index].detail = detail }
+        return true
+    }
+
+    /// The failures since the last success. A skipped run, and one still
+    /// running, are neither, so they don't end the streak.
+    public var failureStreak: JobFailureStreak? {
+        var streak: JobFailureStreak?
+        // Runs already counted by a record added after their own.
+        var counted: Set<Date> = []
+        for record in self {
+            let run = record.runStartedAt ?? record.at
+            if counted.contains(run) || record.running || record.outcome == .skipped { continue }
+            guard record.outcome == .failed else { break }
+            counted.insert(run)
+            var next = streak ?? JobFailureStreak(
+                count: 0, since: run, error: record.detail, sessionID: record.sessionID)
+            next.count += record.repeated ? 2 : 1
+            next.since = run
+            next.repeated = next.repeated || record.repeated
+            streak = next
+        }
+        return streak
     }
 }
 

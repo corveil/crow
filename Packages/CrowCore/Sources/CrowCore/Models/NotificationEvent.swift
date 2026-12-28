@@ -59,6 +59,9 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
     /// have labeled by hand. Its frame carries buttons, each one a
     /// `crow ci-queue` verb too.
     case ciQueueDecision
+    /// A review ended without a verdict because its clone was deleted under
+    /// it (crow#1921). Crow completes the session, so a new round can start.
+    case reviewFailed
     case configReloaded
 
     public var id: String { rawValue }
@@ -71,7 +74,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .changesRequested: "Changes Requested"
         case .checksFailing: "CI Failing"
         case .autoWorkspaceCreated: "Auto-Workspace Created"
-        case .autoMergeEnabled: "Auto-Merge Enabled"
+        case .autoMergeEnabled: "PR Merged by Crow"
         case .autoMergeBlocked: "Auto-Merge Blocked"
         case .autoRebasePushed: "Branch Rebased"
         case .autoRebaseConflicts: "Rebase Conflicts"
@@ -80,6 +83,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .agentExited: "Agent Exited"
         case .agentRuntimeFallback: "SDK Runtime Fell Back"
         case .ciQueueDecision: "CI Queue Needs You"
+        case .reviewFailed: "Review Failed"
         case .configReloaded: "Config Reloaded"
         }
     }
@@ -92,15 +96,16 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .changesRequested: "A reviewer requested changes on your PR"
         case .checksFailing: "CI checks started failing on your PR"
         case .autoWorkspaceCreated: "Crow auto-created a workspace for an assigned issue"
-        case .autoMergeEnabled: "Crow enabled auto-merge on a PR"
-        case .autoMergeBlocked: "Crow can't auto-merge a crow:merge PR and has stopped trying"
-        case .autoRebasePushed: "Crow rebased a PR branch onto its base and pushed"
+        case .autoMergeEnabled: "Crow merged a PR that was set to Ship"
+        case .autoMergeBlocked: "Crow can't merge a PR that is set to Ship and has stopped trying"
+        case .autoRebasePushed: "Crow updated a PR branch from its base (rebase or merge) and pushed"
         case .autoRebaseConflicts: "An auto-rebase hit conflicts that need attention"
         case .autoRebaseStuck: "An auto-rebase can't proceed and needs you"
         case .claudeOutsideReadsBlocked: "A Claude auto-mode session will wait for approval on outside-path commands"
         case .agentExited: "A session's agent exited and its terminal is back at a shell"
         case .agentRuntimeFallback: "An SDK session kept crashing, so Crow moved it back to the terminal"
         case .ciQueueDecision: "The CI queue is waiting on a decision only you can make"
+        case .reviewFailed: "A review stopped before it posted a verdict"
         case .configReloaded: "Crow reloaded its configuration"
         }
     }
@@ -126,7 +131,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         // `agentRuntimeFallback` as well: the session is stopped until a human
         // relaunches it.
         case .autoRebaseConflicts, .autoMergeBlocked, .autoRebaseStuck, .agentExited,
-             .agentRuntimeFallback: "Basso"
+             .agentRuntimeFallback, .reviewFailed: "Basso"
         // The "may need you later" sound, same as `agentWaiting`: the stall it
         // warns about is an approval dialog.
         case .claudeOutsideReadsBlocked: "Funk"
@@ -158,15 +163,16 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         case .changesRequested: "Changes requested on {session}"
         case .checksFailing: "CI failing on {session}"
         case .autoWorkspaceCreated: "{title}"
-        case .autoMergeEnabled: "Auto-merge enabled on {session}"
+        case .autoMergeEnabled: "Crow merged {session}"
         case .autoMergeBlocked: "Auto-merge blocked on {session}"
-        case .autoRebasePushed: "{session} was rebased"
-        case .autoRebaseConflicts: "Rebase conflicts on {session}"
+        case .autoRebasePushed: "{session} was updated from its base"
+        case .autoRebaseConflicts: "Conflicts on {session}"
         case .autoRebaseStuck: "Rebase stuck on {session}"
         case .claudeOutsideReadsBlocked: "{session} may stall on approvals"
         case .agentExited: "Agent exited on {session}"
         case .agentRuntimeFallback: "{session} fell back to the terminal"
         case .ciQueueDecision: "The CI queue needs you"
+        case .reviewFailed: "{session} failed"
         case .configReloaded: "Config reloaded"
         }
     }
@@ -178,7 +184,7 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
         switch self {
         case .autoWorkspaceCreated, .autoMergeEnabled, .autoMergeBlocked, .autoRebasePushed,
              .autoRebaseConflicts, .autoRebaseStuck, .claudeOutsideReadsBlocked, .agentExited,
-             .agentRuntimeFallback, .ciQueueDecision, .configReloaded:
+             .agentRuntimeFallback, .ciQueueDecision, .reviewFailed, .configReloaded:
             true
         case .taskComplete, .agentWaiting, .reviewRequested, .changesRequested, .checksFailing:
             false

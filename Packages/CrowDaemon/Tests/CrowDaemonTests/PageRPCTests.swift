@@ -117,7 +117,7 @@ import CrowEngine
             PageRegistration(url: "https://claude.ai/artifact/new", surface: "crow-backlog-brief"),
             now: t0.addingTimeInterval(60))
         try registry.register(
-            PageRegistration(url: "https://claude.ai/artifact/rel", surface: "crow-release-review", title: "v1.4"),
+            PageRegistration(url: "https://claude.ai/artifact/rel", surface: "crow-release", title: "v1.4"),
             now: t0.addingTimeInterval(30))
 
         func urls(_ resp: JSONRPCResponse) -> [String] {
@@ -131,7 +131,7 @@ import CrowEngine
         #expect(urls(await call("page-list", ["session": .string(session.lowercased())], devRoot: devRoot))
             == ["https://claude.ai/artifact/old"])
 
-        let release = (await call("page-list", ["surface": .string("crow-release-review")], devRoot: devRoot))
+        let release = (await call("page-list", ["surface": .string("crow-release")], devRoot: devRoot))
             .result?["pages"]?.arrayValue?.first?.objectValue
         #expect(release?["title"] == .string("v1.4"))
         #expect(release?["waiting"] == .null, "no items.json: nothing to count")
@@ -233,7 +233,7 @@ import CrowEngine
         defer { try? FileManager.default.removeItem(atPath: devRoot) }
         let url = "https://claude.ai/artifact/rel"
         try PageRegistry(devRoot: devRoot).register(
-            PageRegistration(url: url, surface: "crow-release-review", title: "v1.4"))
+            PageRegistration(url: url, surface: "crow-release", title: "v1.4"))
 
         let bare = await call("page-get", ["url": .string(url)], devRoot: devRoot)
         #expect(bare.error == nil)

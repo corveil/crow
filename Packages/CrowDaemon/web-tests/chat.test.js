@@ -755,9 +755,11 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
     const cold = doc.querySelector('[id="chat-cold"]');
     const composer = doc.querySelector('[id="chat-composer"]');
     check('notice sits right above the composer', cold && cold.nextElementSibling === composer);
+    // As the browser gets it: no `idle_seconds`, which crowd leaves out of a
+    // digested `list-sessions` (RPCReplyDigest.swift).
+    const lastRequest = new Date(Date.now() - (3 * 3600 + 130) * 1000).toISOString();
     const ctxOf = (over) => Object.assign({ tokens: 704312, max_tokens: 1000000, large: true,
-      cache_expired: true, idle_seconds: 3 * 3600 + 120, cache_ttl_seconds: 3600,
-      last_request_at: '2026-11-25T10:00:00Z' }, over);
+      cache_expired: true, cache_ttl_seconds: 3600, last_request_at: lastRequest }, over);
     const stc = T.newChatState('COLD-1');
     T.chatState = stc;
     const page = (n) => T.applyChatPage(stc, { supported: true, reset: n === 1, cursor: n, path: '/c.jsonl',

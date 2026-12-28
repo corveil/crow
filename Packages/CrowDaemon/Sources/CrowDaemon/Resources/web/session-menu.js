@@ -142,197 +142,106 @@ function mcpWritesMenuItem(s) {
 }
 
 // Menu items mirror the desktop sessionContextMenu, gated by kind/status/provider/PR.
-// The session's merge mode (crow#1817), while the session.autonomy trial flag
-// is on for it: full-send (Crow labels the ready PR and merges it once the
-// merge gate passes) or full-stop (only a person merges it). The mode in force
-// carries a check mark; `autonomy` is null when the crow:merge label decides.
-// "default" clears a mode set on the session, so it follows the ticketless
-// default again (or the label, for a session with a ticket).
-function autonomyMenuItems(s) {
-  if (!s.autonomy_enabled) return [];
-  const mark = (mode) => (s.autonomy === mode ? '  ✓' : '');
-  const items = [
-    { label: 'Merge mode: full-send' + mark('send'), action: () => sessionAction('set-autonomy', s.id, { autonomy: 'send' }) },
-    { label: 'Merge mode: full-stop' + mark('stop'), action: () => sessionAction('set-autonomy', s.id, { autonomy: 'stop' }) },
-  ];
-  if (s.autonomy_set) {
-    items.push({ label: 'Merge mode: default', action: () => sessionAction('set-autonomy', s.id, { autonomy: null }) });
+// Mount `menu` at (x, y), kept on screen, and arm its outside-click close.
+function placeContextMenu(menu, x, y) {
+  document.body.appendChild(menu);
+  const left = Math.min(x || 16, window.innerWidth - menu.offsetWidth - 8);
+  const top = Math.min(y || 80, window.innerHeight - menu.offsetHeight - 8);
+  menu.style.left = Math.max(4, left) + 'px';
+  menu.style.top = Math.max(4, top) + 'px';
+  armContextMenuClose();
+}
+
+// The one way to finish a session (crow#1987), null for a Manager, which has
+// no end but Delete, and for one that is finished already. A review that failed
+// is completed, and finishing it says you have seen that.
+function canFinishSession(s) {
+  return !!s && s.kind !== 'manager' && (!isTerminal(s) || hasNeed(s, 'review_failed'));
+}
+
+// Whether finishing it can close its issue too: it has one that isn't known to
+// be closed. A review's ticket isn't its own.
+function finishClosesTicket(s) {
+  return !!s.ticket_url && s.kind !== 'review' && s.ticket_state !== 'closed' && !isTerminal(s);
+}
+
+// Finish a session. With an open issue it asks whether to close that too, so
+// there is one Finish and not two. Reopen undoes the session's half of it.
+async function finishSession(s) {
+  if (!finishClosesTicket(s)) { await sessionAction('complete-session', s.id); await refreshSessions(); return; }
+  const closes = s.provider === 'github' || s.provider === 'gitlab';
+  const body = el('div', 'finish-dialog');
+  const label = el('label', 'finish-close-ticket');
+  const cb = el('input');
+  cb.type = 'checkbox';
+  label.append(cb, document.createTextNode((closes ? ' Close ' : ' Mark done: ') + (s.ticket_badge || 'its issue') + ' too'));
+  body.append(el('div', 'finish-what', 'It moves to Done. Its worktree and terminals stay until it is deleted.'), label);
+  if (!await modalDialog({ title: 'Finish ' + s.name, body, okLabel: 'Finish' })) return;
+  await sessionAction(cb.checked ? 'mark-issue-done' : 'complete-session', s.id);
+  await refreshSessions();
+}
+
+// What finishes a session or brings it back, and what sets it aside: the
+// header's buttons and the menu's first items are these same ones.
+function sessionStateItems(s) {
+  const items = [];
+  if (canFinishSession(s)) items.push({ label: 'Finish', icon: 'check', action: () => finishSession(latestSession(s)) });
+  else if (s.kind !== 'manager' && isTerminal(s)) {
+    items.push({ label: 'Reopen', icon: 'uturn', action: async () => { await sessionAction('set-session-active', s.id); await refreshSessions(); } });
   }
+  for (const it of snoozeMenuItems(s)) items.push(Object.assign({ icon: 'clock' }, it));
   return items;
 }
 
-// Settle (crow#1827), while the threads.settle trial flag is on: set the
-// session aside as done for now, or bring it back, and keep auto-settle off
-// it. Never for the primary Manager, a job run, or a finished session.
-function settleMenuItems(s) {
-  if (!settleOffered(s)) return [];
-  const items = [s.settled_at
-    ? { label: 'Unsettle', action: () => unsettleSession(s.id) }
-    : { label: 'Settle (done for now)', action: () => settleSession(s) }];
-  const auto = s.auto_settle !== false;
-  items.push({
-    label: auto ? 'Never auto-settle' : 'Allow auto-settle',
-    action: () => sessionAction('set-auto-settle', s.id, { enabled: !auto }),
-  });
-  return items;
-}
-
-// What a settle RPC answered, onto the local row, so the sidebar moves it now
-// rather than on the next poll.
-function applySettleFields(id, res) {
-  const s = sessions.find((x) => x.id === id);
-  if (!s || !res) return;
-  for (const key of ['settled_at', 'unsettled_at', 'auto_settle']) {
-    if (key in res) s[key] = res[key];
-  }
-}
-
-// Settle the session, then offer an Undo for 5 s.
-async function settleSession(s) {
-  let res;
-  try {
-    res = await rpc('settle-session', { session_id: s.id });
-  } catch (e) {
-    alertModal('settle-session failed: ' + (e.message || e));
-    return;
-  }
-  applySettleFields(s.id, res);
-  renderSidebar();
-  showSettleToast(s);
-  refreshSessions();
-}
-
-async function unsettleSession(id) {
-  let res;
-  try {
-    res = await rpc('unsettle-session', { session_id: id });
-  } catch (e) {
-    alertModal('unsettle-session failed: ' + (e.message || e));
-    return;
-  }
-  applySettleFields(id, res);
-  renderSidebar();
-  refreshSessions();
-}
-
-// The Undo toast after a settle (crow#1827): one at a time, gone after
-// SETTLE_UNDO_MS or once Undo is clicked, which unsettles the session.
-const SETTLE_UNDO_MS = 5000;
-let settleToast = null; // { node, timer, id }
-
-function dismissSettleToast() {
-  if (!settleToast) return;
-  clearTimeout(settleToast.timer);
-  settleToast.node.remove();
-  settleToast = null;
-}
-
-function showSettleToast(s) {
-  dismissSettleToast();
-  const node = el('div', 'settle-toast');
-  node.setAttribute('role', 'status');
-  node.appendChild(el('span', 'settle-toast-text', 'Settled ' + s.name));
-  const undo = el('button', 'settle-toast-undo', 'Undo');
-  undo.type = 'button';
-  undo.onclick = (e) => {
-    e.stopPropagation();
-    dismissSettleToast();
-    unsettleSession(s.id);
-  };
-  node.appendChild(undo);
-  document.body.appendChild(node);
-  settleToast = { node, timer: setTimeout(dismissSettleToast, SETTLE_UNDO_MS), id: s.id };
-}
+// Delete is for a finished session, and for a Manager, which never finishes.
+// Finish an open one first; the sidebar's select mode deletes any.
+function canDeleteSession(s) { return s.kind === 'manager' || isTerminal(s); }
 
 function sessionMenuItems(s) {
   const items = [];
+  const manager = s.kind === 'manager';
   const prUrl = prUrlForSession(s);
   // Copy-link items first — available for any session with an issue and/or PR.
   if (s.ticket_url) items.push({ label: 'Copy issue link', action: () => copyToClipboard(s.ticket_url) });
   if (prUrl) items.push({ label: 'Copy PR link', action: () => copyToClipboard(prUrl) });
   if (s.ticket_url || prUrl) items.push({ sep: true });
-  // Snooze or unsnooze it (crow#1828), behind the threads.snooze trial flag.
-  const snooze = typeof snoozeMenuItems === 'function' ? snoozeMenuItems(s) : [];
-  if (snooze.length) items.push(...snooze, { sep: true });
+  const state = sessionStateItems(s);
+  if (state.length) items.push(...state, { sep: true });
+  // In the menu, not only behind the header's double-click, so it works on
+  // touch (crow#1987).
+  items.push({ label: 'Rename', action: () => renameSession(s.id, latestSession(s).name) });
   // Org-goal tagging (#723) — any non-manager session can ladder its work up to
   // an org KPI/goal. Managers are excluded from PR/issue tracking, so no goal.
-  if (s.kind !== 'manager') {
+  if (!manager) {
     items.push({ label: s.org_goal ? 'Edit org goal…' : 'Set org goal…', action: () => setSessionGoal(s.id, s.org_goal) });
     if (s.org_goal) items.push({ label: 'Clear org goal', action: () => clearSessionGoal(s.id) });
-    // Sidebar groups (crow#1826), while the threads.groups flag is on.
-    if (typeof groupMenuItems === 'function') items.push(...groupMenuItems(s));
-    items.push({ sep: true });
   }
-  const hasPR = (s.links || []).some((l) => l.type === 'pr');
-  if (s.kind === 'manager') {
-    // Maintenance actions (restart manager / reload tmux) live in Settings → About;
-    // the manager row menu stays minimal: rename and delete.
-    items.push({ label: 'Rename', action: () => renameSession(s.id, s.name) });
-    // Extra Managers can switch coding agents mid-flight (CROW-1283); the
-    // primary Manager stays on Settings + restart, so it never gets this item.
-    if (!s.is_primary_manager) {
-      items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-    }
-    // An extra Manager can be settled (crow#1827); settleMenuItems leaves
-    // the primary out.
-    items.push(...settleMenuItems(s));
-    // Every Manager gets the MCP opt-out (CROW-1562). send_prompt never
-    // reaches the primary, but answer_question can, so it needs the switch too.
-    items.push(mcpWritesMenuItem(s));
-    // Move the Manager's conversation between the terminal and the SDK
-    // runtime (crow#1634), the primary included.
-    const managerRuntime = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
-    if (managerRuntime) items.push(managerRuntime);
-    items.push({ sep: true });
-    items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
-    return items;
+  items.push({ sep: true });
+  // The ticket's board column. The session stays where it is in the sidebar.
+  if (!manager && s.kind !== 'review' && s.status === 'active' && s.ticket_url && s.can_set_project_status) {
+    items.push({ label: 'Move ticket to In Review', action: () => sessionAction('mark-in-review', s.id) });
   }
-  if (s.kind === 'review') {
-    if (hasPR) items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
-    // Retention deletes completed and archived sessions. Offer the same
-    // Lock/Unlock a work session gets, so a finished review can outlive
-    // cleanup.retentionHours (CROW-1304). An in-progress review keeps this
-    // shorter menu — it is not eligible until it completes or is archived.
-    if (s.status === 'completed' || s.status === 'archived') {
-      items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
-    }
-    items.push(...settleMenuItems(s));
-    items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-    // A review moves between the terminal and the SDK runtime too (crow#1635).
-    const reviewRuntimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
-    if (reviewRuntimeItem) items.push(reviewRuntimeItem);
-    items.push(mcpWritesMenuItem(s));
-    items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
-    return items;
+  // Retention deletes completed and archived sessions, and Lock keeps one. A
+  // review can be locked once it is finished (CROW-1304).
+  if (!manager && (s.kind !== 'review' || isTerminal(s))) {
+    items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
   }
-  if (s.status === 'active' && s.ticket_url && s.can_set_project_status) {
-    items.push({ label: 'Mark as In Review', action: () => sessionAction('mark-in-review', s.id) });
-  }
-  if ((s.status === 'active' || s.status === 'inReview') && s.ticket_url) {
-    const closes = s.provider === 'github' || s.provider === 'gitlab';
-    items.push({ label: closes ? 'Close Issue' : 'Mark Issue Done', action: () => sessionAction('mark-issue-done', s.id) });
-  }
-  if (s.status === 'active' || s.status === 'inReview') {
-    items.push({ label: 'Mark as Completed', action: () => sessionAction('complete-session', s.id) });
-  }
-  // A full-stop session's PR never gets crow:merge: crowd refuses it (crow#1817).
-  if (hasPR && s.autonomy !== 'stop') {
-    items.push({ label: 'Add label crow:merge to PR', action: () => sessionAction('add-merge-label', s.id) });
-  }
-  items.push(...autonomyMenuItems(s));
-  items.push(...settleMenuItems(s));
-  // Catch up (crow#1829), behind the skills.catchUp trial flag: a Manager
-  // checks whether this session's work still matters, without messaging it.
-  if (typeof catchUpMenuItems === 'function') items.push(...catchUpMenuItems(s));
-  items.push({ label: s.locked ? 'Unlock' : 'Lock', action: () => sessionAction('set-locked', s.id, { locked: !s.locked }) });
+  // Every session gets the MCP opt-out (CROW-1562), the primary Manager too:
+  // send_prompt never reaches it, but answer_question can.
   items.push(mcpWritesMenuItem(s));
-  // Mid-session agent switch when credits run out (CROW-627).
-  items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
-  // Move the conversation between the terminal and the SDK runtime (crow#1624).
+  // Mid-session agent switch when credits run out (CROW-627, CROW-1283). The
+  // primary Manager stays on Settings + restart, so it never gets this item.
+  if (!(manager && s.is_primary_manager)) {
+    items.push({ label: 'Switch agent…', action: () => openHandoffAgentMenu(s, null) });
+  }
+  // Move the conversation between the terminal and the SDK runtime (crow#1624,
+  // crow#1634, crow#1635), the primary Manager's included.
   const runtimeItem = typeof runtimeSwitchMenuItem === 'function' ? runtimeSwitchMenuItem(s) : null;
   if (runtimeItem) items.push(runtimeItem);
-  items.push({ sep: true });
-  items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
+  if (canDeleteSession(s)) {
+    items.push({ sep: true });
+    items.push({ label: 'Delete', danger: true, action: () => deleteSession(s.id, s.name) });
+  }
   return items;
 }
 
@@ -392,7 +301,7 @@ async function openHandoffAgentMenu(session, anchorEl) {
 
 // Fire a session RPC from the row menu. A verb can succeed and still not have
 // done the whole job: the RPC returns `ok:true` plus an additive `warning`
-// (e.g. the crow:merge label landed but the auto-merge watcher is off). That's
+// (e.g. the PR is set to Ship but the auto-merge watcher is off). That's
 // not an error — but staying quiet about it is exactly how #888 happened, so
 // surface it. Read generically rather than per-verb: any of these verbs may
 // grow a warning, and a special case for one is how the next one gets missed.
@@ -432,7 +341,7 @@ async function sessionAction(method, id, extra) {
     if (e && e.rpcTimeout) {
       // NOT "failed": we stopped waiting, the daemon did not stop working.
       // Saying otherwise invites the user to retry an action that is already in
-      // flight — which for `add-merge-label` or `complete-session` is a
+      // flight — which for `set-autonomy` or `complete-session` is a
       // duplicate write, and for all of them is a lie (#931).
       advisoryUp = true;
       alertModal(
@@ -442,29 +351,5 @@ async function sessionAction(method, id, extra) {
     } else {
       alertModal(method + ' failed: ' + (e.message || e));
     }
-  }
-}
-
-// "In Review" with an in-flight spinner — mirrors native's ProgressView swap
-// while `isMarkingInReview` (CROW-749). On success the status transition pushes
-// a re-render that drops the button (status leaves `active`); on error we
-// restore the button and surface the failure.
-async function markInReviewAction(btn, id) {
-  if (!btn || btn.disabled) return;
-  btn.disabled = true;
-  const saved = btn.innerHTML;
-  btn.innerHTML = '';
-  btn.appendChild(el('span', 'action-spinner'));
-  try {
-    const res = await rpc('mark-in-review', { session_id: id });
-    // The session moved but the board didn't — e.g. GitLab, or a board with no
-    // column mapping to In Review (#876). Not an error, but the button's name
-    // promises a board move, so say so rather than looking like a clean success.
-    if (res && typeof res.warning === 'string' && res.warning) alertModal(res.warning);
-    // Leave the button disabled: the ensuing state push re-renders the header.
-  } catch (e) {
-    btn.disabled = false;
-    btn.innerHTML = saved;
-    alertModal('mark-in-review failed: ' + (e.message || e));
   }
 }

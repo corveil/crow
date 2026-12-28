@@ -14,17 +14,22 @@ const { loadClientSource } = require('./load-client');
 // top-level lexical scope exposes the module-scope bindings the menu reads.
 const epilogue = `
 ;globalThis.__t = {
+  get board(){ return selectedBoard; },
   set term(v){ term = v; },
   set activeTerminal(v){ activeTerminal = v; },
+  set rpc(v){ rpc = v; },
+  renderSidebar(){ sessions = []; sessionsLoaded = true; lastSidebarSig = null; renderSidebar(); },
 };
 `;
 const appjs = loadClientSource() + epilogue;
 
 const dom = new JSDOM(
   `<!doctype html><html><body>
+     <div id="sidebar"></div>
      <div id="app">
        <div id="terminal-wrap"><div id="terminal"></div></div>
      </div>
+     <div id="board"></div>
    </body></html>`,
   { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' }
 );
@@ -232,5 +237,56 @@ console.log('\nDesktop right-click is unchanged:');
   check('positioned at the cursor', menu().style.left === '42px' && menu().style.top === '84px');
 }
 
-console.log('\n' + (fail ? `FAIL — ${fail} failed, ${pass} passed` : `OK — ${pass} passed`));
-process.exit(fail ? 1 : 0);
+// The sidebar's "+" uses the same bridge: a hold opens New for a Manager,
+// a tap opens it for a session. It had its own attachLongPress, which
+// session-menu.js's (loaded later) silently replaced; a flag only the swallowed
+// click could clear then ate the next tap.
+async function plusButton() {
+  const rpcCalls = [];
+  const answers = {
+    'workspace-list': { workspaces: [{ id: 'ws-1', name: 'Corveil' }] },
+    'defaults-get': { defaults: { manager_workspace: 'Corveil' } },
+    'list-sessions': { sessions: [], flags: {} },
+    'list-agents': { agents: [{ kind: 'claude-code', name: 'Claude Code', default: true, available: true }] },
+    'agents-get': { agents: { effective: { manager: 'claude-code' } } },
+  };
+  T.rpc = (method) => { rpcCalls.push(method); return Promise.resolve(answers[method] || {}); };
+  const drain = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+  const created = () => rpcCalls.filter((m) => m === 'create-manager').length;
+  const box = () => window.document.querySelector('#board .quick-spawn');
+  const repo = () => box().querySelector('.qs-repo').value;
+  const send = (plus, type, points) => {
+    const e = new window.Event(type, { bubbles: true, cancelable: true });
+    e.touches = points.map(([clientX, clientY]) => ({ clientX, clientY }));
+    plus.dispatchEvent(e);
+    return e;
+  };
+
+  // After a hold, some browsers send a click unless touchend was cancelled,
+  // and others never send one. The next tap must work on both.
+  for (const clickAfterHold of [true, false]) {
+    console.log(`\nSidebar "+" on a browser that sends ${clickAfterHold ? 'a' : 'no'} click after a hold:`);
+    setup();
+    T.renderSidebar();
+    rpcCalls.length = 0;
+    const plus = realGet('sidebar').querySelector('.nav-plus');
+
+    send(plus, 'touchstart', [[20, 20]]);
+    fireLongPressTimers();
+    const end = send(plus, 'touchend', []);
+    if (clickAfterHold && !end.defaultPrevented) plus.click();
+    await drain();
+    check('the hold opens New for a Manager', !!box() && repo() === '/manager');
+    check('and creates no Manager by itself', created() === 0);
+
+    send(plus, 'touchstart', [[20, 20]]);
+    if (!send(plus, 'touchend', []).defaultPrevented) plus.click();
+    await drain();
+    check('the next tap opens New for a session', T.board === 'new-session' && repo() !== '/manager' && created() === 0);
+  }
+}
+
+plusButton().catch((e) => { fail++; console.log('  ✗ threw: ' + (e && e.stack || e)); }).then(() => {
+  console.log('\n' + (fail ? `FAIL — ${fail} failed, ${pass} passed` : `OK — ${pass} passed`));
+  process.exit(fail ? 1 : 0);
+});

@@ -21,7 +21,7 @@
 # A flag read that fails (an older crowd has no `crow flag`) never fails the
 # build: it reports flags_problem and the page has no flags. Flags past their
 # expiry with no verdict, or within 2 days of it, show on the page and count
-# as waiting on a person. --recorded is /crow-record-decisions' mark file for
+# as waiting on a person. --recorded is the Corveil record step's mark file for
 # trial-flag verdicts (default .claude/crow-flags/recorded.json): each verdict
 # with no mark there, on a flag's current trial or in its earlier_verdicts (a
 # trial a restart or `crow flag off` replaced), counts in flags_to_record, and
@@ -138,7 +138,7 @@ else . end
 # registered, the ones waiting on a person (past expiry with no verdict, or
 # within 2 days of it) with only the fields the page shows, needs a verdict
 # first and then soonest to expire, and each verdict (current trial or
-# earlier_verdicts) that /crow-record-decisions would record now, as
+# earlier_verdicts) that the Corveil record step would record now, as
 # <key>:<started_at>: no mark in $rec (its mark file), a mark for another
 # verdict or with no id, or links still pending within 7 days of the mark's
 # since (else recorded_at), as `record.sh flags-plan` decides at $now.
@@ -185,7 +185,7 @@ def pending_retry($t):
   | sort_by((if .state == "needs_verdict" then 0 else 1 end), (.expires_at // "")) as $shown
 | ( [ $all[] | . as $f
     # Each verdict: the current trial and every earlier one that a new trial
-    # or `crow flag off` replaced, which /crow-record-decisions records too.
+    # or `crow flag off` replaced, which the Corveil record step records too.
     | ($f, ($f.earlier_verdicts | if type == "array" then .[] else empty end))
     | select(type == "object" and (.verdict == "keep" or .verdict == "kill") and (.started_at | type) == "string")
     | . as $v

@@ -124,6 +124,11 @@ struct MCPSessionSpawnTests {
             ("https://github.com/corveil/crow/issues/1#issuecomment-9", .issue, "https://github.com/corveil/crow/issues/1"),
             ("  https://github.com/corveil/crow/pull/1570  ", .pullRequest, "https://github.com/corveil/crow/pull/1570"),
             ("https://github.com/corveil/crow/pull/1570/files", .pullRequest, "https://github.com/corveil/crow/pull/1570"),
+            ("https://github.com/corveil/crow/pull/1570/changes", .pullRequest, "https://github.com/corveil/crow/pull/1570"),
+            ("https://github.com/corveil/crow/pull/1570/changes/abc..def", .pullRequest,
+             "https://github.com/corveil/crow/pull/1570"),
+            ("https://github.com/corveil/crow/pull/1570/commits/abc123/", .pullRequest,
+             "https://github.com/corveil/crow/pull/1570"),
             ("https://gitlab.example.com/platform/infra/api/-/issues/7", .issue,
              "https://gitlab.example.com/platform/infra/api/-/issues/7"),
             ("https://acme.atlassian.net/browse/PROPS-42?focused=1", .issue, "https://acme.atlassian.net/browse/PROPS-42"),
@@ -165,6 +170,10 @@ struct MCPSessionSpawnTests {
         let pulls = [
             "https://github.com/corveil/crow/issues/1",
             "https://github.com/corveil/crow/pull/1/settings",
+            "https://github.com/corveil/crow/pull/1/commits/abc/def",
+            "https://github.com/corveil/crow/pull/1/commits/..",
+            "https://github.com/corveil/crow/pull/1/changes/$(id)",
+            "https://github.com/corveil/crow/issues/1/changes",
             "https://gitlab.example.com/platform/api/-/merge_requests/1",
         ]
         for raw in pulls {
@@ -456,19 +465,6 @@ struct MCPSpawnLineageTests {
         let result = try await MCPToolCatalog.listSessions.run([:], recorder.invoke)
         let row = try #require(result.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
         #expect(row["parent_session_id"] == .string(Self.session.uuidString))
-    }
-
-    @Test("list_sessions keeps settled_at and auto_settle (crow#1827)")
-    func listSessionsCarriesSettle() async throws {
-        let recorder = SpawnInvokeRecorder(reply: ["sessions": .array([
-            .object(["id": .string(UUID().uuidString), "name": .string("w"), "status": .string("active"),
-                     "kind": .string("work"), "settled_at": .string("2026-12-21T10:00:00.000Z"),
-                     "unsettled_at": .null, "auto_settle": .bool(false)]),
-        ])])
-        let result = try await MCPToolCatalog.listSessions.run([:], recorder.invoke)
-        let row = try #require(result.objectValue?["sessions"]?.arrayValue?.first?.objectValue)
-        #expect(row["settled_at"] == .string("2026-12-21T10:00:00.000Z"))
-        #expect(row["auto_settle"] == .bool(false))
     }
 
     @Test("list_sessions keeps the snooze fields (crow#1828)")

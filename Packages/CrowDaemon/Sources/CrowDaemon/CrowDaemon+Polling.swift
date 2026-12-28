@@ -38,6 +38,13 @@ extension CrowDaemon {
                 await MainActor.run { applyConfigToAppState(appState, devRoot: devRoot) }
                 if let sessionService {
                     if !didTakeOver {
+                        // A primary Manager created now picks its runtime
+                        // from the host check. Where that decides it (a Codex
+                        // Manager whose default is the SDK), wait for crowd's
+                        // first check, up to 20 s, rather than read "not
+                        // checked yet" as "can't start" (crow#1875). Nil at
+                        // once when the primary exists or nothing waits.
+                        let primaryHost = await sessionService.sdkHostForNewPrimaryManager()
                         await MainActor.run {
                             // CROW-747: on a genuine cold start (machine reboot
                             // or `tmux kill-server`) the cockpit session and
@@ -52,7 +59,7 @@ extension CrowDaemon {
                             // gated on the cockpit-alive probe so a live pane is
                             // never re-registered or double-launched.
                             sessionService.takeOverTerminalSurfaces()
-                            sessionService.ensureManagerSession(devRoot: devRoot)
+                            sessionService.ensureManagerSession(devRoot: devRoot, sdkHost: primaryHost)
                         }
                         didTakeOver = true
                         // Skip reconcile on the takeover tick: the per-terminal

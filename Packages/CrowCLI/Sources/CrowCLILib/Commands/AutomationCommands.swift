@@ -157,7 +157,7 @@ struct AutomationWatcherArgs: ParsableArguments {
 
     @Option(
         name: .customLong("review-in-progress-label"),
-        help: "Label PRs crow:reviewing while a Crow review is in progress (true or false)")
+        help: "Set a crow/reviewing commit status on PRs while a Crow review is in progress (true or false)")
     var reviewInProgressLabel: Bool?
 
     var isEmpty: Bool {
@@ -206,17 +206,17 @@ struct AutomationRespondArgs: ParsableArguments {
 
     @Option(
         name: .customLong("auto-re-request-review"),
-        help: "Re-request review once a changes-requested PR's findings are addressed (true or false)")
+        help: "Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a PR set to Ship (true or false)")
     var autoReRequestReview: Bool?
 
     @Option(
         name: .customLong("pr-update-strategy"),
-        help: "How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins")
+        help: "How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default; the prompt merges once a PR has a review) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins")
     var prUpdateStrategy: PRUpdateStrategy?
 
     @Option(
         name: .customLong("modernize-after-days"),
-        help: "Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-modernize (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7)")
+        help: "Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-catch-up (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7)")
     var modernizeAfterDays: Int?
 
     var isEmpty: Bool {
@@ -299,23 +299,6 @@ struct AutomationKickoffArgs: ParsableArguments {
     }
 }
 
-/// Experimental switches. Deterministic dispatch (crow#1804):
-/// `AppConfig.deterministicDispatch`.
-struct AutomationExperimentalArgs: ParsableArguments {
-    @Option(
-        name: .customLong("deterministic-dispatch"),
-        help: "Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false)")
-    var deterministicDispatch: Bool?
-
-    var isEmpty: Bool { deterministicDispatch == nil }
-
-    var params: [String: JSONValue] {
-        var params: [String: JSONValue] = [:]
-        if let deterministicDispatch { params["deterministic_dispatch"] = .bool(deterministicDispatch) }
-        return params
-    }
-}
-
 // MARK: - crow automation set
 
 public struct AutomationSet: ParsableCommand {
@@ -346,7 +329,7 @@ public struct AutomationSet: ParsableCommand {
         --modernize-after-days applies while --auto-rebase-and-resolve-conflicts \
         is on. A Crow PR that has gone longer than that without its base's newer \
         commits is not rebased or merged: Crow asks the session's agent once per \
-        head to run /crow-modernize, which decides MODERNIZE, REWORK or CLOSE \
+        head to run /crow-catch-up, which decides MODERNIZE, REWORK or CLOSE \
         first. 0 turns the check off. See docs/automation.md.
 
         --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on \
@@ -354,15 +337,6 @@ public struct AutomationSet: ParsableCommand {
         brief's written litmus. The crow:auto watcher \
         (--auto-create-watcher-enabled) starts their work sessions; while it is \
         off the brief labels nothing. Off by default. See docs/automation.md.
-
-        --deterministic-dispatch is experimental and off by default. While it is \
-        on, every ticket URL dispatch (the board's Start Working and Start \
-        Exploring, single and batch; Scratch Work; MCP start_work; the crow:auto \
-        and crow:explore watcher) runs crowd's `crow start-work` instead of \
-        typing /crow-workspace into the primary Manager. The call answers once \
-        the dispatch has started; each one writes a line to \
-        crowd-automation.log, and a created session sends the Auto-Workspace \
-        Created notification. Label dispatches run --unattended.
 
         The tab's three board-filter lists (excluded review repos, ignored review \
         labels, excluded ticket repos) are `AppConfig.defaults` fields, so they \
@@ -386,14 +360,11 @@ public struct AutomationSet: ParsableCommand {
     @OptionGroup(title: "Auto kick-off")
     var kickoff: AutomationKickoffArgs
 
-    @OptionGroup(title: "Experimental")
-    var experimental: AutomationExperimentalArgs
-
     public init() {}
 
     public func validate() throws {
         guard !permissions.isEmpty || !watchers.isEmpty || !respond.isEmpty || !compaction.isEmpty
-            || !kickoff.isEmpty || !experimental.isEmpty else {
+            || !kickoff.isEmpty else {
             throw ValidationError(
                 "Nothing to set — provide at least one flag. See `crow automation set --help`.")
         }
@@ -411,7 +382,6 @@ public struct AutomationSet: ParsableCommand {
         params.merge(respond.params) { current, _ in current }
         params.merge(compaction.params) { current, _ in current }
         params.merge(kickoff.params) { current, _ in current }
-        params.merge(experimental.params) { current, _ in current }
         return params
     }
 

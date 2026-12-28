@@ -21,24 +21,12 @@ extension SessionService {
     /// (crow#1863), for `start-review`'s RPC error.
     public func startReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime: AgentRuntime? = nil,
-        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) async -> Result<UUID, ReviewKickoffFailure> {
         await review.startReviewSession(
             prURL: prURL, selectAfterCreate: selectAfterCreate, runtime: runtime, origin: origin,
-            parentSessionID: parentSessionID)
-    }
-
-    /// Whether an automatic review kickoff of `prURL` can be dropped without
-    /// a fetch: its review round budget is spent, and Crow has said so on the
-    /// PR or is waiting to try a failed notice again (crow#1816). `labels`
-    /// are the PR's label names as the caller already holds them, and
-    /// `limits` the budgets of the workspace that claims its repo
-    /// (``AppConfig/reviewRoundLimits(forRepoSlug:)``, crow#1885), nil when the
-    /// budget is off.
-    public func automaticReviewHeld(
-        prURL: String, labels: [String], limits: ReviewRoundBudget.Limits? = .default
-    ) -> Bool {
-        review.automaticReviewHeld(prURL: prURL, labels: labels, limits: limits)
+            parentSessionID: parentSessionID, choice: choice)
     }
 
     /// Filename of the launcher's initial prompt file for a session kind

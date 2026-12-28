@@ -10,15 +10,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Which of the jobs below this PR needs (scripts/ci-changes.sh). Every job's
+  # `if` tests for the one value that skips it, so when this job fails or prints
+  # nothing, they all run. GitHub reports a job skipped by its own `if` as
+  # Success, so it satisfies the branch ruleset's required checks. (A workflow
+  # skipped by a `paths:` filter would leave them pending forever.)
+  changes:
+    name: Changed Areas
+    runs-on: ubuntu-latest
+    outputs:
+      swift: ${{ steps.areas.outputs.swift }}
+      universal: ${{ steps.areas.outputs.universal }}
+      desktop: ${{ steps.areas.outputs.desktop }}
+      skills: ${{ steps.areas.outputs.skills }}
+    steps:
+      # Depth 2: the PR's merge commit and its first parent, the base branch.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      - name: Decide which jobs run
+        id: areas
+        run: bash scripts/ci-changes.sh HEAD^1 HEAD | tee -a "$GITHUB_OUTPUT"
+
   # PR Swift build/test runs on Linux to avoid burning macOS Actions minutes
   # for the Foundation-only tree (ADR 0007). Swift is provided by the official
   # swift:6.1 container (no Xcode). The macOS-only CrowTelemetry suite still
   # compiles only in release.yml. The `universal-build` job below is the
   # exception (CROW-1192): a tag-shaped `package-release.sh` dry-run so dual-arch
-  # packaging is not first exercised on a v* tag. CrowTerminal + CrowDaemon +
+  # packaging is not first exercised on a v* tag (both slices only when the PR
+  # touches packaging, scripts/ci-changes.sh). CrowTerminal + CrowDaemon +
   # `crowd` now build here too (CROW-645).
   test:
     name: Build & Test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.swift != 'false' }}
     runs-on: ubuntu-latest
     container: swift:6.1
     # Inside a container, Actions defaults the shell to `sh` (dash); force bash
@@ -50,12 +76,20 @@ jobs:
       - name: Generate build info
         run: bash scripts/generate-build-info.sh
 
+      # Restore only: cache-warm.yml saves it from main. A cache a PR saves can't
+      # be read by any other PR, and the copies pushed the repo past GitHub's
+      # 10 GB limit, which evicts the shared one.
       - name: Restore SwiftPM cache
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ~/.cache/org.swift.swiftpm
-          key: swift-build-Linux-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
-          restore-keys: swift-build-Linux-
+          key: swiftpm-deps-v2-Linux-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
+          restore-keys: swiftpm-deps-v2-Linux-
+
+      # Before the packages: their results mean nothing if a shared build folder
+      # lets one package's run stand in for another's.
+      - name: swift-pkg.sh builds the package it is given
+        run: bash scripts/swift-pkg_real_test.sh
 
       # Explicit allow-list of packages that compile on Linux. A new package
       # must be added here consciously; do NOT loop over Packages/*/ — that
@@ -82,23 +116,31 @@ jobs:
             # instrumented `swift test` below. That is a full second compile of
             # all 13 packages on a lane that keeps no compiled products between
             # runs (ADR 0007) — sharing the flag makes the build reusable.
-            swift build --enable-code-coverage --package-path "Packages/$pkg"
+            # swift-pkg.sh gives all the packages one build folder, so CrowCore
+            # compiles once here instead of once per package.
+            bash scripts/swift-pkg.sh build "$pkg" --enable-code-coverage
             # --no-parallel: the CrowIPC socket tests spin up real servers with
             # blocking I/O; running them in parallel starves each other on the
             # constrained CI runner and intermittently hits the read timeout.
-            # The export lands at Packages/$pkg/.build/<triple>/debug/codecov/.
-            swift test --no-parallel --enable-code-coverage --package-path "Packages/$pkg"
+            # The export lands at Packages/$pkg/.build/shared/debug/codecov/.
+            bash scripts/swift-pkg.sh test "$pkg" --no-parallel --enable-code-coverage
           done
 
       # CrowTerminal + the root `crowd`/`crow` binaries (CROW-645). Tmux
       # integration tests need a real server and run on macOS in release.yml;
       # SmartDetect is pure and runs here on Linux.
       - name: Build crowd daemon + CLI on Linux (CROW-645)
+        # Same build folder and coverage flag as the step above, so the modules
+        # it compiled are reused. Plain `swift`, not swift-pkg.sh: a filtered run
+        # must not add a CrowTerminal row to the coverage summary. These
+        # binaries are only linked here, never run or shipped. Without manifest
+        # caching, for the reason swift-pkg.sh gives.
         run: |
-          swift build --package-path Packages/CrowTerminal
-          swift test --no-parallel --package-path Packages/CrowTerminal --filter SmartDetect
-          swift build --product crowd
-          swift build --product crow
+          SHARED=(--enable-code-coverage --scratch-path .build/packages --disable-build-manifest-caching)
+          swift build "${SHARED[@]}" --package-path Packages/CrowTerminal
+          swift test --no-parallel "${SHARED[@]}" --package-path Packages/CrowTerminal --filter SmartDetect
+          swift build "${SHARED[@]}" --product crowd
+          swift build "${SHARED[@]}" --product crow
 
       # Measurement only — no gate, no ratchet, no third-party upload (CROW-928).
       # This lane measures only what LINUX_PACKAGES lists; the rest of the tree is
@@ -133,6 +175,8 @@ jobs:
   # needs node, which the container does not ship.
   parity:
     name: Catalog & Parity Gates
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -152,11 +196,41 @@ jobs:
       - name: setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)
         run: bash skills/crow-workspace/setup_session_test.sh
 
+      # Both copies: release builds scaffold setup.sh from the Resources/ twin.
+      - name: setup.sh recovers a new-session whose reply was lost (crow#1935)
+        run: |
+          bash skills/crow-workspace/setup_lost_reply_test.sh
+          SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_lost_reply_test.sh
+
+      # Both copies: release builds scaffold setup.sh from the Resources/ twin.
+      - name: setup.sh gives a terminal session Crow's skills (crow#1989)
+        run: |
+          bash skills/crow-workspace/setup_session_skills_test.sh
+          SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_session_skills_test.sh
+
       - name: setup.sh runtime choice / SDK launch via start-agent (#1622)
         run: bash skills/crow-workspace/setup_runtime_test.sh
 
       - name: setup.sh worktree-path placement (CROW-1396)
         run: bash skills/crow-workspace/setup_worktree_path_test.sh
+
+      # Both copies: release builds scaffold setup.sh from the Resources/ twin.
+      - name: setup.sh one fetch per clone, one retry (crow#1934)
+        run: |
+          bash skills/crow-workspace/setup_fetch_test.sh
+          SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_fetch_test.sh
+
+      # Both copies: release builds scaffold setup.sh from the Resources/ twin.
+      - name: setup.sh assigns the ticket beside the agent's launch, and --fetch-only / --origin-fetched
+        run: |
+          bash skills/crow-workspace/setup_housekeeping_test.sh
+          SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_housekeeping_test.sh
+
+      - name: setup.sh Grok Build 2.x ask-mode pin (CROW-1572)
+        run: bash skills/crow-workspace/setup_grok_launch_test.sh
+
+      - name: "my-follow-ups page: collect / build / readback / state (#1711)"
+        run: bash skills/my-follow-ups/intake_test.sh
 
       - name: crow-cascade-epic wave planner / merge-gate watcher (CROW-1312)
         run: bash skills/crow-cascade-epic/cascade_test.sh
@@ -164,14 +238,11 @@ jobs:
       - name: crow-triage page build / decisions readback (CROW-1325)
         run: bash skills/crow-triage/triage_test.sh
 
-      - name: crow-ci-queue holder / update-before-label / watcher (CROW-1365)
-        run: bash skills/crow-ci-queue/queue_test.sh
-
       - name: crow-backlog-brief scope / compose / card format / publish guards (CROW-1367)
         run: bash skills/crow-backlog-brief/brief_test.sh
 
-      - name: crow-release-review scope / ids / build / readback / extract (CROW-1371)
-        run: bash skills/crow-release-review/release_test.sh
+      - name: crow-release facts / write-ups / build / read-back / adopt / state (crow#2020)
+        run: bash skills/crow-release/release_test.sh
 
       - name: crow-control-room page build from the page registry (CROW-1712)
         run: bash skills/crow-control-room/control_room_test.sh
@@ -179,11 +250,11 @@ jobs:
       - name: crow-diagnose source / dupes / ticket-standard check / filing (CROW-1415)
         run: bash skills/crow-diagnose/diagnose_test.sh
 
-      - name: crow-release-test scope / check-cases / build / tally (CROW-1724)
-        run: bash skills/crow-release-test/release_test_test.sh
+      - name: crow-release cases / card / merge / tally / ops checks (crow#2020)
+        run: bash skills/crow-release/tests_test.sh
 
-      - name: crow-record-decisions plan (#1713)
-        run: bash skills/crow-record-decisions/record_test.sh
+      - name: decision-page record plan (#1713)
+        run: bash skills/crow-decision-pages/record_test.sh
 
       # The skill evals (docs/skill-evals.md) need a Claude credential CI doesn't
       # have, but their fixtures don't: this drives the real setup.sh and
@@ -192,11 +263,18 @@ jobs:
       - name: Skill-eval fakes drive setup.sh and diagnose.sh offline (#1822)
         run: bash evals/_fakes/fakes_test.sh
 
+      # The field evals (docs/field-evals.md) run real agents, so CI can't score
+      # them. This builds every case from the prompts and skills in this
+      # checkout and checks that an agent that does nothing doesn't pass.
+      - name: Field-eval cases build offline
+        run: python3 evals/field/run.py selftest
+
       # jq 1.6 is still what some Macs resolve first (Homebrew), and it rejects
       # 1.7-only syntax such as a keyword used as an object key — which once
       # made `watch` release an unmerged wave. The runner's jq is newer, so run
       # the suite again under a pinned, checksum-verified 1.6.
-      - name: crow-cascade-epic, crow-triage, crow-ci-queue, crow-backlog-brief, crow-release-review, crow-control-room, crow-diagnose, crow-release-test and crow-record-decisions under jq 1.6 (CROW-1312 / CROW-1325 / CROW-1365 / CROW-1367 / CROW-1371 / CROW-1712 / CROW-1415 / CROW-1724 / #1713)
+      - name: crow-cascade-epic, crow-triage, crow-backlog-brief, crow-release, crow-control-room, crow-diagnose and crow-decision-pages under jq 1.6 (CROW-1312 / CROW-1325 / CROW-1367 / CROW-1712 / CROW-1415 / #1713 / crow#2020)
+        if: ${{ needs.changes.outputs.skills != 'false' }}
         run: |
           mkdir -p "$RUNNER_TEMP/jq16"
           curl -fsSL -o "$RUNNER_TEMP/jq16/jq" https://github.com/jqlang/jq/releases/download/jq-1.6/jq-linux64
@@ -205,15 +283,14 @@ jobs:
           PATH="$RUNNER_TEMP/jq16:$PATH" jq --version
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-cascade-epic/cascade_test.sh
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-triage/triage_test.sh
-          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-ci-queue/queue_test.sh
           # A DST zone: jq 1.6's fromdateiso8601 reads DST dates through local
           # time on some hosts, so brief.sh parses times itself (PR #1368).
           TZ=America/New_York PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-backlog-brief/brief_test.sh
-          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-release-review/release_test.sh
+          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-release/release_test.sh
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-control-room/control_room_test.sh
           PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-diagnose/diagnose_test.sh
-          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-release-test/release_test_test.sh
-          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-record-decisions/record_test.sh
+          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-release/tests_test.sh
+          PATH="$RUNNER_TEMP/jq16:$PATH" bash skills/crow-decision-pages/record_test.sh
 
       - name: NSLog ban (CROW-874)
         run: bash scripts/check-no-nslog.sh
@@ -272,6 +349,8 @@ jobs:
 
   desktop:
     name: Desktop (Tauri) Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.desktop != 'false' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -290,6 +369,8 @@ jobs:
   # not the first time we lipo. Same Xcode pin as release.yml.
   universal-build:
     name: Universal macOS Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.universal != 'none' }}
     runs-on: macos-15
     timeout-minutes: 60
     steps:
@@ -299,12 +380,13 @@ jobs:
         with:
           xcode-version: "16"
 
+      # Restore only, as in the Linux job above.
       - name: Restore SwiftPM cache
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: ~/Library/Caches/org.swift.swiftpm
-          key: swift-build-macOS-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
-          restore-keys: swift-build-macOS-
+          key: swiftpm-deps-v2-macOS-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
+          restore-keys: swiftpm-deps-v2-macOS-
 
       # package-release.sh bundles the Agent SDK runtime sidecar with
       # `build-agent-runtime.sh --require`, which fails without npm (crow#1615).
@@ -312,9 +394,14 @@ jobs:
         with:
           node-version: '22'
 
+      # Both slices when the PR changes a package manifest, VERSION, the
+      # packaging scripts or a file with `#if arch`. Otherwise only arm64: it
+      # still compiles the macOS-only code and smoke-tests crowd, and the x86_64
+      # slice is the same source again (ADR 0007).
       - name: Package release binaries (per-arch + lipo)
         env:
           CROW_VERSION: ci-smoke
+          CROW_RELEASE_ARCHS: ${{ needs.changes.outputs.universal == 'arm64' && 'arm64' || 'arm64 x86_64' }}
         run: bash scripts/package-release.sh
 
   # Cheap cross-cutting invariants that no compiler enforces. These live in
@@ -329,6 +416,9 @@ jobs:
       - name: Check scripts
         run: shellcheck scripts/*.sh
 
+      - name: swift-pkg unit tests
+        run: bash scripts/swift-pkg_test.sh
+
       - name: macos-sign-notarize unit tests
         run: bash scripts/macos-sign-notarize_test.sh
 
@@ -338,5 +428,13 @@ jobs:
       - name: package-release unit tests
         run: bash scripts/package-release_test.sh
 
+      - name: ci-changes unit tests
+        run: bash scripts/ci-changes_test.sh
+
       - name: write-release-notes unit tests
         run: bash scripts/write-release-notes_test.sh
+
+      # `make parity` skips suites that already passed; this checks that it skips
+      # only those. The suites themselves run in the jobs above, never skipped.
+      - name: parity runner unit tests
+        run: bash scripts/parity_test.sh

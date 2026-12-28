@@ -1,0 +1,551 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-28T22:21:59.211Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "ses_d4140fbd8ffec258k2uCMkI2Fi",
+      "harness": "opencode",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "mock/gpt-5-mock",
+      "permission_mode": "default",
+      "cwd": "/Users/jane/project",
+      "harness_version": "2.6.7"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-28T22:21:59.274Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-28T22:21:59.211Z",
+      "text": "Tidy up.",
+      "delivery": "start",
+      "completed_at": "2026-12-28T22:21:59.274Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-28T22:21:59.274Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-28T22:21:59.399Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:21:59.399Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "patchText": "*** Begin Patch\n*** Update File: README.md\n@@\n-A small URL shortener.\n+A small URL shortener, with slugs.\n*** Delete File: NOTES.old\n*** End Patch"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-28T22:21:59.401Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:21:59.399Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/README.md",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/README.md",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 7,
+            "new_start": 1,
+            "new_lines": 7,
+            "lines": [
+              " # acme-api",
+              " ",
+              "-A small URL shortener.",
+              "+A small URL shortener, with slugs.",
+              " ",
+              " ## Setup",
+              " ",
+              "     npm install"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-28T22:21:59.401Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0#1",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:21:59.401Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/NOTES.old",
+        "kind": "delete"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/NOTES.old",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 2,
+            "new_start": 0,
+            "new_lines": 0,
+            "lines": [
+              "-Old notes.",
+              "-Nothing here."
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-28T22:21:59.401Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-28T22:21:59.399Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/README.md",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/README.md",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 7,
+            "new_start": 1,
+            "new_lines": 7,
+            "lines": [
+              " # acme-api",
+              " ",
+              "-A small URL shortener.",
+              "+A small URL shortener, with slugs.",
+              " ",
+              " ## Setup",
+              " ",
+              "     npm install"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-28T22:21:59.401Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0#1",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-28T22:21:59.401Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/NOTES.old",
+        "kind": "delete"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/NOTES.old",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 2,
+            "new_start": 0,
+            "new_lines": 0,
+            "lines": [
+              "-Old notes.",
+              "-Nothing here."
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-28T22:21:59.401Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:opencode:per_2bebf04e80017EuqJphuhDELBW",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T22:21:59.401Z",
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "tool_name": "patch",
+      "reason": "Files: README.md, NOTES.old\nFor the session, it would allow every file edit.",
+      "blocked_path": "README.md",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-28T22:21:59.404Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:opencode:per_2bebf04e80017EuqJphuhDELBW",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T22:21:59.401Z",
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "tool_name": "patch",
+      "reason": "Files: README.md, NOTES.old\nFor the session, it would allow every file edit.",
+      "blocked_path": "README.md",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-28T22:21:59.404Z",
+      "decision": "accept_for_session"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-28T22:21:59.404Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:21:59.399Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/README.md",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/README.md",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 7,
+            "new_start": 1,
+            "new_lines": 7,
+            "lines": [
+              " # acme-api",
+              " ",
+              "-A small URL shortener.",
+              "+A small URL shortener, with slugs.",
+              " ",
+              " ## Setup",
+              " ",
+              "     npm install"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-28T22:21:59.404Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0#1",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:21:59.401Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/NOTES.old",
+        "kind": "delete"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/NOTES.old",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 2,
+            "new_start": 0,
+            "new_lines": 0,
+            "lines": [
+              "-Old notes.",
+              "-Nothing here."
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-28T22:21:59.409Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T22:21:59.399Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/README.md",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/README.md",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 7,
+            "new_start": 1,
+            "new_lines": 7,
+            "lines": [
+              " # acme-api",
+              " ",
+              "-A small URL shortener.",
+              "+A small URL shortener, with slugs.",
+              " ",
+              " ## Setup",
+              " ",
+              "     npm install"
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-28T22:21:59.409Z",
+      "is_error": false,
+      "output_text": "Success. Updated the following files:\nM README.md\nD NOTES.old"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-28T22:21:59.409Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0#1",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T22:21:59.401Z",
+      "tool_name": "patch",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/NOTES.old",
+        "kind": "delete"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/NOTES.old",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 2,
+            "new_start": 0,
+            "new_lines": 0,
+            "lines": [
+              "-Old notes.",
+              "-Nothing here."
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-28T22:21:59.409Z",
+      "is_error": false,
+      "output_text": "Success. Updated the following files:\nM README.md\nD NOTES.old"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-28T22:21:59.511Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 120,
+        "window_tokens": 200000
+      },
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-28T22:21:59.533Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf055400142gA8N1XQq3XQs#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "Both are done."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-28T22:21:59.533Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf055400142gA8N1XQq3XQs#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T22:21:59.533Z",
+      "text": "Both are done.",
+      "completed_at": "2026-12-28T22:21:59.533Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-28T22:21:59.555Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 200,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 60
+      },
+      "duration_ms": 281
+    }
+  }
+]

@@ -52,9 +52,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// A completed session's runner is stopped once it has been idle this
         /// long, with no turn running and no approval or question open
         /// (crow#1685). Until then the operator's next message goes straight
-        /// to it; after, that message starts a new one. With the
-        /// `threads.idlePark` trial on, an open session's runner is parked
-        /// after as long (crow#1818).
+        /// to it; after, that message starts a new one. An open session's
+        /// runner is parked after as long (crow#1818).
         var completedIdle: TimeInterval = 600
         /// How long a runner whose SDK view is open in a browser may sit idle
         /// before it is parked anyway (crow#1818): someone looking at the
@@ -109,8 +108,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
         /// the runner as they are.
         var startOptions: @Sendable (UUID) async -> [String: JSONValue] = { _ in [:] }
-        /// Persist the SDK conversation id, as a SessionStart hook does.
-        var recordConversationID: @Sendable (UUID, String) async -> Void
+        /// Persist the SDK conversation id a runner of `harness` reports, as
+        /// a SessionStart hook does. Nothing when the session runs another
+        /// agent now: a runner can outlive the primary Manager's agent change,
+        /// and the next start would resume its id with the wrong harness
+        /// (crow#1875). Checked where it is written, so the change can't land
+        /// between a check and the write.
+        var recordConversationID: @Sendable (UUID, String, AgentRuntimeHarness) async -> Void
         var setPermissionMode: @Sendable (UUID, String) async -> Void
         /// Persist the model and effort the session runs with (crow#1631).
         /// Nil leaves a field as it is.
@@ -121,22 +125,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var turnCompleted: @Sendable (UUID, _ status: String) async -> Void = { _, _ in }
         /// Put the session back on the terminal runtime. Called once its
         /// runner has stopped: crowd opens a terminal that resumes the same
-        /// conversation (crow#1624). Returns why the session stayed on the
-        /// SDK runtime instead (a review whose clone can't be made safe for a
-        /// terminal agent, crow#1635), nil when it moved.
+        /// conversation (crow#1624). Returns what happened instead, for the
+        /// notice, nil when it moved so: a review whose clone can't be made
+        /// safe for a terminal agent stays on the SDK runtime (crow#1635), and
+        /// a Codex thread a terminal Codex can't take back moves with no
+        /// terminal, or for a Manager onto a terminal that doesn't continue
+        /// it (crow#1874).
         var fallBackToTerminal: @Sendable (UUID) async -> String?
         /// Push an `agentRuntimeFallback` notification.
         var notifyFallback: @Sendable (_ session: UUID, _ body: String) async -> Void
         /// A runner's visible state changed (its turn, open requests or
         /// lifecycle). The flag-off reconciler waits on it (crow#1624).
         var statusChanged: @Sendable (UUID) async -> Void = { _ in }
-        /// Whether the `threads.idlePark` trial (crow#1818) is on for the
-        /// session, read afresh at each reap: its runner is parked once idle.
-        var idlePark: @Sendable (Session) async -> Bool = { _ in false }
-        /// Whether the session is snoozed with the `threads.snooze` trial on
-        /// (crow#1828): its runner parks as soon as the park guards allow,
-        /// without waiting out the idle window, whatever `idlePark` says.
-        var snoozed: @Sendable (Session) async -> Bool = { _ in false }
         /// Whether auto-respond has a prompt in flight for the session, or
         /// holds one for a reason other than its runner
         /// (`AutoRespondCoordinator.keepsRunnerUp`): a park would only delay it.
@@ -144,10 +144,6 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// How many browsers follow the session's SDK view
         /// (`AgentEventHub.subscriberCount`).
         var viewers: @Sendable (UUID) async -> Int = { _ in 0 }
-        /// Whether the `threads.settle` trial (crow#1827) is on, read afresh at
-        /// each reap of a settled session: its runner is parked as soon as
-        /// nothing holds it.
-        var settlePark: @Sendable (Session) async -> Bool = { _ in false }
         /// Record when the session's runner was parked, or clear it (nil):
         /// `Session.agentParkedAt`, persisted (crow#1818).
         var setParked: @Sendable (UUID, Date?) async -> Void = { _, _ in }
@@ -206,6 +202,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var exitHandled = false
         var expectedExit = false
         var replaceAfterExit = false
+        /// It runs another agent than the session's now (crow#1875): a
+        /// refused replacement moves the session to the terminal runtime, as
+        /// a refused Manager launch does, instead of leaving it with neither.
+        var replacesAnotherAgent = false
         var sawEnded = false
         var conversationID: String?
         var turnState: String?
@@ -230,11 +230,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var model: String?
         /// The models Claude Code offers, once read from this runner.
         var catalog: AgentRuntimeCatalog?
+        /// Model and effort changes so far: a catalog read across one is old.
+        var optionChanges = 0
         /// When this runner last did anything: it was started or adopted, it
         /// sent an event, or crowd sent it a message or an answer. A
         /// completed session's runner idle since long enough is retired
-        /// (crow#1685), and an open one's parked under `threads.idlePark`
-        /// (crow#1818).
+        /// (crow#1685), and an open one's parked (crow#1818).
         var lastActivity: Date
 
         init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool, at: Date) {
@@ -366,6 +367,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private let tools: @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>
     private let timing: Timing
     private let crowdVersion: String
+    /// Where a Codex session's plan windows go (crow#1875): the host's
+    /// runtime status reads them. Nil records nothing.
+    private let codexUsage: CodexUsageLedger?
     private let log: @Sendable (String) -> Void
     private let now: @Sendable () -> Date
 
@@ -386,9 +390,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         tools: @escaping @Sendable (AgentRuntimeHarness) async -> Result<Tools, AgentRuntimeError>,
         timing: Timing = Timing(),
         crowdVersion: String,
+        codexUsage: CodexUsageLedger? = nil,
         log: @escaping @Sendable (String) -> Void,
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.codexUsage = codexUsage
         self.directory = directory
         self.host = host
         self.sink = sink
@@ -515,6 +521,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         try await inOrder(session) { try await self.catalogNow(session) }
     }
 
+    /// Not in the session's order: this read may take Claude Code's start, and
+    /// a message sent meanwhile mustn't wait for it.
+    func refreshedCatalog(session: UUID) async throws -> AgentRuntimeCatalog {
+        try await readCatalog(session)
+    }
+
     nonisolated func latestCatalog(agent: AgentKind) -> AgentRuntimeCatalog? { board.latest(agent: agent) }
 
     nonisolated func cachedCatalog(session: UUID) -> AgentRuntimeCatalog? {
@@ -615,9 +627,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// Stop the runners of sessions that were deleted or archived, or moved
     /// back to the terminal runtime, and of completed sessions once they are
-    /// idle (crow#1685). With the `threads.idlePark` trial on, park the rest
-    /// once they are idle (crow#1818). Turning the global flag off stops
-    /// nothing.
+    /// idle (crow#1685). Park the rest once they are idle (crow#1818). Turning
+    /// the SDK runtime off stops nothing.
     private func startReaper() {
         guard reaper == nil else { return }
         let interval = timing.reaperInterval
@@ -633,33 +644,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     func reap() async {
         for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
             let session = await sessions.session(id)
-            // An open session's runner could only be parked once it is idle
-            // and nothing holds it, so the trial, read from disk, isn't read
-            // for a busy or held one (crow#1818). `retireIdle` checks again in
-            // order. A settled one (crow#1827) needs no idle window, and nor
-            // does a snoozed one (crow#1828).
-            var window = timing.completedIdle
-            if Self.retirement(session) == nil {
-                guard let session else { continue }
-                let settled = session.settledAt != nil
-                window = await parkWindow(session)
-                guard idleLongEnough(slot, for: settled ? 0 : window),
-                      await parkHold(session, slot, settled: settled) == nil else { continue }
-            }
-            switch await retirement(of: session) {
+            let retirement = Self.retirement(session)
+            switch retirement {
             case .now(let why)?:
                 log("agent runner for \(id.uuidString): \(why); stopping it")
                 Task { try? await self.stop(session: id, reason: "stopped") }
             case .whenIdle?, .park?:
-                // The shortest idle window: what holds a park is read in
-                // `retireIdle`.
-                guard idleLongEnough(slot, for: window) else { continue }
+                guard idleLongEnough(slot, for: idleWindow(session)) else { continue }
+                if retirement == .park, let session {
+                    guard await parkHold(session, slot) == nil else { continue }
+                }
                 // Checked again in the session's order, so a message sent
                 // since keeps it.
-                let token = slot.token
-                Task { _ = try? await self.inOrder(id) { await self.retireIdle(id, token: token) } }
-            case .settled?:
-                // At once: the check above found it idle and unheld.
                 let token = slot.token
                 Task { _ = try? await self.inOrder(id) { await self.retireIdle(id, token: token) } }
             case nil:
@@ -677,58 +673,30 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// the operator's messages, as a terminal session's does, until it
         /// has sat idle for ``Timing/completedIdle`` (crow#1685).
         case whenIdle(String)
-        /// Parked once it is idle (crow#1818): the `threads.idlePark` trial is
-        /// on and the session is open. Its runner and `claude` stop to free
-        /// their memory, the park is recorded on the session, and the next
-        /// input that must reach the agent starts a new runner on the same
-        /// conversation.
+        /// Parked once it is idle (crow#1818): the session is open. Its runner
+        /// and `claude` stop to free their memory, the park is recorded on the
+        /// session, and the next input that must reach the agent starts a new
+        /// runner on the same conversation.
         case park
-        /// Parked as soon as nothing holds it (crow#1827): the session is
-        /// settled and the `threads.settle` trial is on. A park like ``park``,
-        /// with no idle window, and an open SDK view doesn't hold it: the
-        /// operator set the session aside.
-        case settled
     }
 
-    /// When a session's runner must go, nil when it may stay. `idlePark`:
-    /// the `threads.idlePark` trial is on for the session. `settled`: the
-    /// session is settled and the `threads.settle` trial is on. `snoozed`:
-    /// the session is snoozed with the `threads.snooze` trial on (crow#1828),
-    /// which parks it whether or not `idlePark` is on.
-    static func retirement(
-        _ session: Session?, idlePark: Bool = false, settled: Bool = false, snoozed: Bool = false
-    ) -> Retirement? {
+    /// When a session's runner must go, nil when it may stay (the primary
+    /// Manager's).
+    static func retirement(_ session: Session?) -> Retirement? {
         guard let session else { return .now("the session was deleted") }
         if session.status == .archived { return .now("the session is archived") }
         if session.agentRuntime != .sdk { return .now("the session is on the terminal runtime") }
         if session.status == .completed { return .whenIdle("the session is completed") }
         // The primary Manager's agent is the one every other path types into,
         // and its "Manager process exited" flag follows its runner: never parked.
-        guard session.id != AppState.managerSessionID else { return nil }
-        if settled, session.isSettled { return .settled }
-        if idlePark || snoozed { return .park }
-        return nil
+        return session.id == AppState.managerSessionID ? nil : .park
     }
 
-    /// ``retirement(_:idlePark:settled:snoozed:)`` with the trials read for
-    /// the session, only when it could park: `threads.settle` only for a
-    /// settled one, and `threads.snooze` only for a snoozed one.
-    private func retirement(of session: Session?) async -> Retirement? {
-        guard let session, Self.retirement(session) == nil, session.id != AppState.managerSessionID else {
-            return Self.retirement(session)
-        }
-        if session.isSettled, await sessions.settlePark(session) {
-            return Self.retirement(session, settled: true)
-        }
-        if await sessions.snoozed(session) { return Self.retirement(session, snoozed: true) }
-        return Self.retirement(session, idlePark: await sessions.idlePark(session))
-    }
-
-    /// How long an open session's runner must sit idle before it parks: not
-    /// at all for a snoozed session (crow#1828), whose runner parks as soon
-    /// as the guards allow, else ``Timing/completedIdle``.
-    private func parkWindow(_ session: Session) async -> TimeInterval {
-        await sessions.snoozed(session) ? 0 : timing.completedIdle
+    /// How long a session's runner must sit idle before it goes: not at all
+    /// for an open snoozed session (crow#1828), whose runner parks as soon as
+    /// the guards allow, else ``Timing/completedIdle``.
+    private func idleWindow(_ session: Session?) -> TimeInterval {
+        Self.retirement(session) == .park && session?.isSnoozed == true ? 0 : timing.completedIdle
     }
 
     /// No turn runs, nothing waits on the operator, no Stop is in progress,
@@ -746,15 +714,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// prompt in flight or held for a reason other than the runner, or the
     /// session's SDK view open in a browser, until the runner has been idle
     /// for ``Timing/viewedIdle``. Nil when it may park; else why not, for the
-    /// log. A `settled` session (crow#1827) isn't held by an open view: the
-    /// operator set it aside, and its next message wakes it.
-    private func parkHold(_ session: Session, _ slot: Slot, settled: Bool = false) async -> String? {
+    /// log.
+    private func parkHold(_ session: Session, _ slot: Slot) async -> String? {
         if slot.schedules.isArmed(at: now()) { return "a wakeup or cron its agent scheduled is still armed" }
         if let queue = session.agentQueue, !queue.paused, !queue.entries.isEmpty {
             return "a queued message waits for the next turn"
         }
         if await sessions.autoRespondKeepsRunner(session.id) { return "an auto-respond prompt is on its way" }
-        if !settled, await sessions.viewers(session.id) > 0, !idleLongEnough(slot, for: timing.viewedIdle) {
+        if await sessions.viewers(session.id) > 0, !idleLongEnough(slot, for: timing.viewedIdle) {
             return "its SDK view is open"
         }
         return nil
@@ -774,32 +741,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     /// Stop a completed session's idle runner, or park an open one's
-    /// (crow#1818) or a settled one's (crow#1827), if it still is one. Runs in
-    /// the session's order: a message sent before it went out first, and one
+    /// (crow#1818), if it still is one. Runs in the session's order: a message sent before it went out first, and one
     /// sent while it stops waits for it, then starts a new runner.
     private func retireIdle(_ id: UUID, token: UUID) async {
         let session = await sessions.session(id)
-        let retirement = await retirement(of: session)
-        var why: String
-        var window = timing.completedIdle
-        var trial = "threads.idlePark"
+        let retirement = Self.retirement(session)
+        let window = idleWindow(session)
+        let why: String
         switch retirement {
         case .whenIdle(let reason)?: why = reason
         case .park?:
-            why = "the session is open and idle"
-            // A snoozed session parks without waiting out the window (crow#1828).
-            if let session, await sessions.snoozed(session) {
-                why = "the session is snoozed"
-                window = 0
-                trial = "threads.snooze"
-            }
-        case .settled?:
-            why = "the session is settled"
-            window = 0
-            trial = "threads.settle"
+            why = session?.isSnoozed == true ? "the session is snoozed" : "the session is open and idle"
         case .now?, nil: return
         }
-        let settled = retirement == .settled
         // Nothing suspends from this check to the stop's `stopping` state.
         func stillIdle() -> Bool {
             guard let slot = slots[id], slot.token == token, [.running, .reconnecting].contains(slot.state) else {
@@ -808,8 +762,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             return idleLongEnough(slot, for: window)
         }
         guard stillIdle(), let slot = slots[id] else { return }
-        if retirement == .park || settled, let session {
-            guard await parkHold(session, slot, settled: settled) == nil else { return }
+        if retirement == .park, let session {
+            guard await parkHold(session, slot) == nil else { return }
             // Recorded before the runner stops, so a message that finds it
             // gone knows it was parked and starts a new one. Checked again
             // after: a message that came in meanwhile keeps the runner.
@@ -819,7 +773,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 return
             }
             log("agent runner for \(id.uuidString): \(why), its agent idle for "
-                + "\(Int(now().timeIntervalSince(slot.lastActivity) / 60)) minutes; parking it (\(trial))")
+                + "\(Int(now().timeIntervalSince(slot.lastActivity) / 60)) minutes; parking it")
         } else {
             log("agent runner for \(id.uuidString): \(why) and its agent has been idle for "
                 + "\(Int(timing.completedIdle / 60)) minutes; stopping it")
@@ -849,7 +803,21 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func startNow(_ id: UUID) async throws -> AgentRunnerInfo {
         if let slot = slots[id] {
             switch slot.state {
-            case .starting, .running, .reconnecting, .replacing:
+            case .running, .replacing:
+                // A runner that outlived the session's agent change finishes
+                // its turn and goes; the next runner starts the agent the
+                // session runs now, or the session goes to a terminal if the
+                // SDK runtime refuses it (crow#1875). One already being
+                // replaced (another protocol) only needs the second part.
+                if let why = Self.agentChange(slot.record, session: await sessions.session(id)) {
+                    if slot.state == .running {
+                        log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+                        replaceWhenIdle(slot)
+                    }
+                    slot.replacesAnotherAgent = true
+                }
+                return info(slot)
+            case .starting, .reconnecting:
                 return info(slot)
             case .stopping, .stopped:
                 guard await waitExit(slot, timing.startWait) else {
@@ -1054,22 +1022,18 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
         let options = await startOptions(session, cwd: cwd, mode: mode, tools: tools)
         do {
-            // A review's runner loads user settings only, always: without
-            // those sources from crowd nothing keeps the clone's config out,
+            // A review's runner loads none of the clone's config, always:
+            // without the isolation option from crowd nothing keeps it out,
             // so the start goes no further.
-            if session.kind == .review, options["setting_sources"] != Self.reviewSettingSources {
-                throw AgentRuntimeError.refused(
-                    "Crow couldn't build this review's runner options, so it won't start a runner that could load "
-                        + "the pull request's own config.")
+            if session.kind == .review, let refusal = Self.reviewOptionsRefusal(tools.harness, options: options) {
+                throw AgentRuntimeError.refused(refusal)
             }
             let reply = try await command(id, "start", ["options": .object(options)], commandID: "start-\(record.runnerID)")
-            // A runner that doesn't report the sources it applied is older
+            // A runner that doesn't report the isolation it applied is older
             // than this crowd and would load the clone's config: never run a
             // review on it.
-            if let sources = options["setting_sources"], reply["setting_sources"] != sources {
-                throw AgentRuntimeError.refused(
-                    "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
-                        + "Rebuild it (make daemon) or reinstall Crow.")
+            if let refusal = Self.reviewReplyRefusal(options: options, reply: reply) {
+                throw AgentRuntimeError.refused(refusal)
             }
         } catch {
             await stopRunner(slot, reason: "stopped")
@@ -1081,6 +1045,62 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// The settings sources every review runner starts with (#1635).
     static let reviewSettingSources = JSONValue.array(ReviewSDKLaunch.settingSources.map { .string($0) })
+
+    /// Why a review's runner can't start on `options`, nil when they keep
+    /// the clone's config out: Claude Code's user-only settings sources
+    /// (#1635), Codex's `review_isolation` (crow#1875). Any other harness
+    /// has no isolation Crow knows, so its review never starts.
+    static func reviewOptionsRefusal(_ harness: AgentRuntimeHarness, options: [String: JSONValue]) -> String? {
+        let isolated: Bool
+        switch harness {
+        case .claude: isolated = options["setting_sources"] == reviewSettingSources
+        case .codex: isolated = options["review_isolation"] == .bool(true)
+        // Its runner refuses a review until it has an isolation (crow#2039).
+        case .opencode, .unknown: isolated = false
+        }
+        guard !isolated else { return nil }
+        return "Crow couldn't build this review's runner options, so it won't start a runner that could load "
+            + "the pull request's own config."
+    }
+
+    /// Why a runner's `start` reply can't run a review, nil when it reports
+    /// the isolation crowd asked for: the settings sources it applied
+    /// (Claude Code), or `review_isolation: true` (Codex). A runner that
+    /// doesn't say is older than this crowd and would load the clone's config.
+    static func reviewReplyRefusal(options: [String: JSONValue], reply: [String: JSONValue]) -> String? {
+        let sources = options["setting_sources"].map { reply["setting_sources"] == $0 } ?? true
+        let isolation = options["review_isolation"] == .bool(true) ? reply["review_isolation"] == .bool(true) : true
+        guard !sources || !isolation else { return nil }
+        return "The SDK runtime bundle is older than crowd and can't keep a review's clone config out. "
+            + "Rebuild it (make daemon) or reinstall Crow."
+    }
+
+    /// One `usage.updated` rate limit, as the contract carries it.
+    static func rateLimit(_ value: JSONValue) -> AgentRuntimeRateLimit? {
+        guard let o = value.objectValue, let window = o["window"]?.stringValue, !window.isEmpty else { return nil }
+        let status = o["status"]?.stringValue.map { AgentRateLimitStatus(rawValue: $0) } ?? .unknown("")
+        let used = o["used_percent"]?.doubleValue ?? o["used_percent"]?.intValue.map(Double.init)
+        return AgentRuntimeRateLimit(
+            window: window, status: status, usedPercent: used, resetsAt: o["resets_at"]?.stringValue,
+            observedAt: o["observed_at"]?.stringValue)
+    }
+
+    /// The harness a runner runs, from its record: a Codex runner's names
+    /// its `codex` (crow#1872), and every other one runs Claude Code.
+    static func harness(of record: AgentRunnerRecord) -> AgentRuntimeHarness {
+        record.codexVersion != nil ? .codex : .claude
+    }
+
+    /// Why a runner can't go on serving `session`, nil when it can: it runs
+    /// another harness than the session's agent now. Only the primary
+    /// Manager's agent changes under a live runner (its setting,
+    /// `reconcilePrimaryManagerAgentKind`); a handoff leaves the SDK first.
+    static func agentChange(_ record: AgentRunnerRecord, session: Session?) -> String? {
+        guard let session else { return nil }
+        let runs = harness(of: record)
+        guard session.sdkHarness != runs else { return nil }
+        return "it runs \(runs.rawValue), and session \(session.name) now runs \(session.agentKind.rawValue)"
+    }
 
     /// Why a runner that sent `welcome` can't start `harness`, nil when it
     /// can (crow#1872). A runner older than crow#1868 lists no harnesses and
@@ -1098,14 +1118,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///
     /// Both harnesses get `cwd`, `harness`, the permission mode, `resume`
     /// (the session's conversation id: Claude's SDK session id, Codex's
-    /// thread id), and the model and effort chosen for the session when its
-    /// harness takes them. Then each harness's own:
+    /// thread id), the model and effort chosen for the session when its
+    /// harness takes them, and `import_history` when the store holds nothing
+    /// of the conversation it resumes (crow#1686; Codex's since crow#1874).
+    /// Then each harness's own:
     ///
     /// - **Claude Code** (crow#1618): its executable as `claude`, which every
     ///   runner reads, so a bundle older than crow#1868 still starts;
-    ///   `import_history`, `prompt_suggestions` and `additional_directories`.
-    /// - **Codex** (crow#1872): its executable as `binary`, and what
-    ///   `sessions.startOptions` adds for it (`gateway`, ADR 0042 decision 3).
+    ///   `prompt_suggestions` and `additional_directories`.
+    /// - **Codex** (crow#1872): its executable as `binary`; an extra
+    ///   Manager's development root as `writable_roots` (crow#1875), Codex's
+    ///   form of `additional_directories`; and what `sessions.startOptions`
+    ///   adds for it (`gateway`, ADR 0042 decision 3; a review's
+    ///   `review_isolation`, crow#1875).
     ///
     /// What `sessions.startOptions` adds (a review's settings sources and
     /// flag settings, #1635; a Codex session's gateway route) never replaces
@@ -1130,17 +1155,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
            AgentComposerOptions.effortLevels(for: session.agentKind).contains(effort) {
             options["effort"] = .string(effort)
         }
+        // A conversation the store has nothing of (a session switched from
+        // the terminal): the runner reads its earlier turns back, Claude's
+        // from the transcript (crow#1686), Codex's from Codex with
+        // `thread/turns/list` (crow#1874), so the view starts with them.
+        // Never once the store has items: that would draw them twice.
+        if resume != nil, await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
         switch tools.harness {
         case .codex:
             options["binary"] = .string(tools.binaryPath)
+            let extra = await sessions.additionalDirectories(id)
+            if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
         default:
             options["claude"] = .string(tools.binaryPath)
-            // A conversation the store has nothing of (a session switched from
-            // the terminal, crow#1686): the runner reads its earlier turns
-            // back from the transcript, so the view starts with them. Never
-            // once the store has items: that would draw them twice. Claude
-            // only: reading a Codex rollout back is crow#1874's.
-            if resume != nil, await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
             // Suggested next messages (#1734), always sent so the runner never
             // guesses. Read per start: a change applies to runners started after it.
             options["prompt_suggestions"] = .bool(await sessions.promptSuggestions())
@@ -1183,7 +1210,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // (crowd exited first) runs on, so the session isn't parked
         // (crow#1818). One found shutting down finishes the park.
         if session?.agentParkedAt != nil, slot.state != .stopping { await sessions.setParked(id, nil) }
-        switch await retirement(of: session) {
+        switch Self.retirement(session) {
         case .now(let why)?:
             log("agent runner for \(id.uuidString): \(why); stopping it")
             await stopRunner(slot, reason: "stopped")
@@ -1192,10 +1219,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // another crowd version finishes its turn and goes, and isn't
             // replaced: the operator's next message starts a new one.
             if slot.state == .replacing { slot.replaceAfterExit = false }
-        case .park?, .settled?, nil:
+        case .park?, nil:
             // An open session's runner from another crowd version is
-            // replaced, and the reaper parks it once idle (crow#1818), or
-            // once nothing holds it when it is settled (crow#1827).
+            // replaced, and the reaper parks it once idle (crow#1818).
             break
         }
     }
@@ -1269,17 +1295,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             slot.record = record
             try? directory.replaceRecord(record)
         }
+        // Not recorded when the session runs another agent now
+        // (`recordConversationID`, crow#1875).
         if let conversation = welcome.sdkSessionID { await noteConversation(slot, conversation) }
+        let agentChange = Self.agentChange(record, session: await sessions.session(id))
 
         if !Self.runnerProtocols.contains(welcome.protocolVersion) {
             // A runner from another crowd version: it finishes what it is
-            // doing, then a fresh runner resumes the conversation by id.
+            // doing, then a fresh runner resumes the conversation by id. One
+            // that also outlived the session's agent change falls back to the
+            // terminal when the new agent's is refused, as below.
             log("agent runner for \(id.uuidString) speaks protocol \(welcome.protocolVersion), "
                 + "not \(Self.runnerProtocols); replacing it once idle")
-            slot.expectedExit = true
-            slot.replaceAfterExit = true
-            setState(slot, .replacing)
-            try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
+            replaceWhenIdle(slot)
+            slot.replacesAnotherAgent = agentChange != nil
             return slot
         }
         if !welcome.started {
@@ -1287,6 +1316,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) was never started; stopping it")
             await stopRunner(slot, reason: "stopped")
             return nil
+        }
+        if !welcome.closing, let why = agentChange {
+            // The primary Manager's agent changed while this runner lived
+            // (crow#1875): it finishes what it is doing, then a fresh runner
+            // starts the agent the session runs now, with its own conversation.
+            log("agent runner for \(id.uuidString): \(why); replacing it once idle")
+            replaceWhenIdle(slot)
+            slot.replacesAnotherAgent = true
+            return slot
         }
         setState(slot, welcome.closing ? .stopping : .running)
         if welcome.closing {
@@ -1525,6 +1563,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             }
             // Nothing rejected any more: the limit has lifted.
             let limits = payload["rate_limits"]?.arrayValue ?? []
+            // A Codex session's windows are its account's (crow#1875): the
+            // host's runtime status shows the newest of each. Each is dated
+            // when Codex reported it, not when this update came: the runner
+            // re-sends every window it has seen, and a re-sent one must not
+            // replace a newer reading from the probe or another session.
+            if slot.record.codexVersion != nil, let codexUsage, !limits.isEmpty {
+                let received = now()
+                for limit in limits.compactMap(Self.rateLimit) {
+                    codexUsage.record([limit], at: limit.observedAtDate ?? received)
+                }
+            }
             if slot.usageLimit != nil,
                !limits.contains(where: { $0.objectValue?["status"]?.stringValue == "rejected" }) {
                 slot.usageLimit = nil
@@ -1623,7 +1672,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func noteConversation(_ slot: Slot, _ id: String) async {
         guard !id.isEmpty, slot.conversationID != id else { return }
         slot.conversationID = id
-        await sessions.recordConversationID(slot.session, id)
+        await sessions.recordConversationID(slot.session, id, Self.harness(of: slot.record))
+    }
+
+    /// Let a runner finish what it is doing, then start a fresh one for the
+    /// session: one from another crowd version, or one that outlived the
+    /// session's agent change.
+    private func replaceWhenIdle(_ slot: Slot) {
+        slot.expectedExit = true
+        slot.replaceAfterExit = true
+        setState(slot, .replacing)
+        try? slot.connection?.send(["type": .string("shutdown"), "reason": .string("replaced"), "when": .string("idle")])
     }
 
     private func connectionClosed(session: UUID, token: UUID, epoch: Int) async {
@@ -1791,12 +1850,17 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if let model = options.model {
                 let fallback = catalog.model(AgentComposerOptions.defaultChoice)?.value
                 catalog.model = model.isEmpty ? fallback : model
+                // The old model's default, if none was chosen.
+                catalog.effort = nil
             }
             if let effort = options.effort { catalog.effort = effort.isEmpty ? nil : effort }
         }
-        if let slot = slots[id], var catalog = slot.catalog {
-            apply(&catalog)
-            slot.catalog = catalog
+        if let slot = slots[id] {
+            slot.optionChanges += 1
+            if var catalog = slot.catalog {
+                apply(&catalog)
+                slot.catalog = catalog
+            }
         }
         board.updateCatalog(id, apply)
     }
@@ -1807,13 +1871,25 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.notRunning
         }
         if let catalog = slot.catalog { return catalog }
+        return try await readCatalog(id)
+    }
+
+    private func readCatalog(_ id: UUID) async throws -> AgentRuntimeCatalog {
+        guard let slot = slots[id], [.running, .reconnecting].contains(slot.state) else {
+            throw AgentRuntimeError.notRunning
+        }
+        let changes = slot.optionChanges
         let answer = try await command(id, "options", [:], commandID: "options-\(UUID().uuidString.lowercased())")
         let catalog = AgentRuntimeCatalog(
             models: (answer["models"]?.arrayValue ?? []).compactMap(AgentModelInfo.init(json:)),
             model: answer["model"]?.stringValue, effort: answer["effort"]?.stringValue,
-            permissionMode: answer["permission_mode"]?.stringValue)
-        if slots[id] === slot { slot.catalog = catalog }
+            permissionMode: answer["permission_mode"]?.stringValue,
+            reportsDefaults: answer["defaults"]?.boolValue ?? false)
         let agent = await sessions.session(id)?.agentKind ?? .claudeCode
+        // An option changed, or the runner did, while this was read: what is
+        // kept is newer (`noteOptions`).
+        guard slots[id] === slot, slot.optionChanges == changes else { return slot.catalog ?? catalog }
+        slot.catalog = catalog
         board.setCatalog(id, catalog, agent: agent)
         return catalog
     }
@@ -1988,9 +2064,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) stopped")
         }
         if slot.replaceAfterExit, !detached {
+            let anotherAgent = slot.replacesAnotherAgent
             Task {
                 do {
                     _ = try await self.start(session: id)
+                } catch AgentRuntimeError.refused(let why) where anotherAgent {
+                    await self.fallBackAfterAgentChange(id, why: why)
                 } catch {
                     self.log("agent runner for \(id.uuidString): no replacement: \(error.localizedDescription)")
                 }
@@ -2089,6 +2168,26 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         await fallBack(id, why: why)
     }
 
+    /// The runner that outlived the session's agent change is gone, and the
+    /// SDK runtime refused the new agent's (one it doesn't run, or a Codex
+    /// this host can't start): the session goes to the terminal runtime, as a
+    /// Manager launch whose SDK start is refused does (crow#1875). The agent
+    /// change cleared its conversation, so the terminal starts a new one.
+    private func fallBackAfterAgentChange(_ id: UUID, why: String) async {
+        let name = await sessions.session(id)?.name ?? id.uuidString
+        log("agent runner for \(id.uuidString) (\(name)): the SDK runtime refused its new agent (\(why)); "
+            + "falling back to the terminal runtime")
+        let lead = "This session's agent changed, and the SDK runtime didn't start the new one (\(why))"
+        let text: String
+        if let stayed = await sessions.fallBackToTerminal(id) {
+            text = "\(lead). \(stayed)"
+        } else {
+            text = "\(lead), so Crow moved it to the terminal runtime."
+        }
+        await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
+        await sessions.notifyFallback(id, text)
+    }
+
     private func fallBack(_ id: UUID, why: String) async {
         let name = await sessions.session(id)?.name ?? id.uuidString
         let failed = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes"
@@ -2097,9 +2196,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // conversation never runs beside it (crow#1624).
         if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
         let text: String
-        if let stayed = await sessions.fallBackToTerminal(id) {
-            log("agent runner for \(id.uuidString) (\(name)): stays on the SDK runtime, stopped. \(stayed)")
-            text = "\(failed). \(stayed) Last failure: \(why)"
+        if let instead = await sessions.fallBackToTerminal(id) {
+            log("agent runner for \(id.uuidString) (\(name)): not resumed in a terminal. \(instead)")
+            text = "\(failed). \(instead) Last failure: \(why)"
         } else {
             text = "\(failed), so Crow moved this session back to the terminal runtime, where it resumes the same "
                 + "conversation. Last failure: \(why)"

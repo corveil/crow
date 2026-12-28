@@ -1,50 +1,64 @@
 name: Cache Warm
 
+# Fills the SwiftPM dependency caches that ci.yml's Swift jobs restore. It only
+# resolves: the cached path holds dependency clones, not build products, so
+# compiling here would change nothing.
+#
+# The cache key depends only on the package manifests, so a push that leaves them
+# alone has nothing to warm. GitHub drops a cache no run has read for 7 days; the
+# weekly run puts it back.
 on:
   push:
     branches: [main]
+    paths:
+      - Package.swift
+      - 'Packages/*/Package.swift'
+      - .github/workflows/cache-warm.yml
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
 
 concurrency:
   group: cache-warm-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  # Warms the Linux SwiftPM cache so PR CI (ci.yml, also Linux/swift:6) resolves
-  # dependencies from cache. Runs on Linux to avoid macOS Actions minutes; the
-  # package set mirrors ci.yml's Linux allow-list.
-  # See docs/adr/0007-linux-ci-swift.md.
-  warm-build:
-    name: Warm Swift Build Cache
+  # The root package, which pulls in every other one: ci.yml's `crowd` build
+  # needs Hummingbird and its dependencies, not just the few the Linux
+  # allow-list packages use. See docs/adr/0007-linux-ci-swift.md.
+  linux:
+    name: Warm Linux dependencies
     runs-on: ubuntu-latest
     container: swift:6.1
-    # Inside a container, Actions defaults the shell to `sh` (dash); force bash
-    # so the array-based package loop below works.
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@v5
 
-      - name: Trust workspace for git
-        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-
-      # CrowPersistence links the system SQLite (CROW-1619); the image has no
-      # headers for it. Mirrors ci.yml.
-      - name: Install SQLite headers
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends libsqlite3-dev
-
-      - name: Cache SwiftPM
+      # Bump v2 here and in ci.yml if a bad entry is ever saved: an existing key
+      # is never overwritten.
+      - name: Cache SwiftPM dependencies
         uses: actions/cache@v5
         with:
           path: ~/.cache/org.swift.swiftpm
-          key: swift-build-Linux-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
+          key: swiftpm-deps-v2-Linux-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
 
-      - name: Build
-        run: |
-          bash scripts/generate-build-info.sh
-          LINUX_PACKAGES=(CrowCore CrowIPC CrowClaude CrowCodex CrowCursor \
-                          CrowAntigravity CrowGit CrowOpenCode CrowGrok CrowMuse CrowPersistence CrowProvider CrowCLI CrowAutostart)
-          for pkg in "${LINUX_PACKAGES[@]}"; do
-            echo "==> Building $pkg on Linux..."
-            swift build --package-path "Packages/$pkg"
-          done
+      - name: Resolve
+        run: swift package resolve
+
+  macos:
+    name: Warm macOS dependencies
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "16"
+
+      - name: Cache SwiftPM dependencies
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-deps-v2-macOS-${{ hashFiles('Package.swift', 'Packages/*/Package.swift') }}
+
+      - name: Resolve
+        run: swift package resolve

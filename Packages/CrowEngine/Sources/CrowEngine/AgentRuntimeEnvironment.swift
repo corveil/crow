@@ -220,11 +220,17 @@ public enum AgentRuntimeEnvironment {
     /// environment, which the runner keeps out of every command Codex runs
     /// (ADR 0042, decision 3); and `gateway` (``codexGatewayOption(_:)``)
     /// when that gateway routes Codex. Pure: the key is never in them.
-    public static func codexStartOptions(gateway: WorkspaceGateway?) -> [String: JSONValue] {
+    ///
+    /// A review's (crow#1875) also carry `review_isolation: true`
+    /// (``ReviewSDKLaunch/codexIsolationOption``): its thread keeps the clone
+    /// an untrusted project with no project docs, so Codex loads none of the
+    /// PR's `.codex/`, hooks or `AGENTS.md`.
+    public static func codexStartOptions(gateway: WorkspaceGateway?, review: Bool = false) -> [String: JSONValue] {
         var options: [String: JSONValue] = ["exclude_env": .array(codexSecretVariables.map { .string($0) })]
         if case .success(let route) = CodexGatewayArgs.runtimeRoute(for: gateway) {
             options["gateway"] = codexGatewayOption(route)
         }
+        if review { options[ReviewSDKLaunch.codexIsolationOption] = .bool(true) }
         return options
     }
 

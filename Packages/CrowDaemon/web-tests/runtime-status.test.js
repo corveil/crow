@@ -6,9 +6,9 @@ const { loadClientSource } = require('./load-client');
 // runtime events, on the same `list-sessions` fields terminal sessions use, so
 // notifications and Follow need no SDK branch. This feeds the browser's
 // snapshot diff SDK-shaped rows and checks the same events fire. It also
-// checks that opening an SDK session (and a refresh that finds the open one
-// with an unseen completion) calls `mark-session-visited`, and that a terminal
-// session never does.
+// checks what calls `mark-session-visited`: opening a session of either kind
+// (crow#1987: its idle week restarts), a refresh that finds the open one with
+// an unseen completion, and an hour of staying open.
 const epilogue = `
 ;globalThis.__t = {
   setSessions(v){ sessions = v; },
@@ -120,7 +120,7 @@ const termRow = (over) => Object.assign({
   T.detectSessionSounds();
   check('an unchanged snapshot fires nothing more', ctx.__events.length === 2);
 
-  console.log('selectSession marks SDK sessions visited');
+  console.log('selectSession marks every session visited');
   T.setSessions([sdkRow(), termRow()]);
   ctx.__rpcs.length = 0;
   await T.selectSession(SDK);
@@ -132,7 +132,8 @@ const termRow = (over) => Object.assign({
   ctx.__rpcs.length = 0;
   await T.selectSession(TERM);
   await flush();
-  check('opening a terminal session does not', marks().length === 0);
+  check('opening a terminal session does too: its idle week restarts (crow#1987)',
+    marks().length === 1 && marks()[0][1].session_id === TERM);
 
   console.log('a refresh that finds the open SDK session unseen marks it');
   T.setSelectedBoard(null);
@@ -154,7 +155,21 @@ const termRow = (over) => Object.assign({
   ctx.__rpcs.length = 0;
   await T.refreshSessions();
   await flush();
-  check('an SDK session that is not open is not marked', marks().length === 0);
+  check('an SDK session that is not open is not marked', !marks().some(([, p]) => p.session_id === SDK));
+
+  console.log('a terminal session left open is visited again every hour');
+  ctx.__listRows = [sdkRow(), termRow()];
+  const refreshAt = async (ms) => {
+    ctx.__rpcs.length = 0;
+    vm.runInContext(`Date.now = () => ${ms}`, ctx);
+    await T.refreshSessions();
+    await flush();
+    return marks().length;
+  };
+  const t0 = Date.now();
+  check('not on every refresh', await refreshAt(t0 + 60 * 1000) === 0);
+  check('after an hour', await refreshAt(t0 + 3700 * 1000) === 1);
+  check('…and then not until the next', await refreshAt(t0 + 3800 * 1000) === 0);
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

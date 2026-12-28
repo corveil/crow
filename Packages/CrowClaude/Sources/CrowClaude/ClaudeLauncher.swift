@@ -103,32 +103,32 @@ public actor ClaudeLauncher {
         hasTicket: Bool
     ) {
         let suffix = hasTicket ? " linked to the ticket" : ""
+        // The same body the first prompt asks for (StartWorkPrompt, step 6).
+        // The file is named for the session, as there: a shared name can post
+        // another session's body (CROW-1543).
+        let file = "$TMPDIR/pr-body-$CROW_SESSION_ID.md"
+        let body = "Write its body to `\(file)` first (this session's own file: every session shares `$TMPDIR`): what changed and why, and how you verified it (the commands you ran and what they showed)."
+        let closing = ticketNumber.map {
+            " End it with `Closes #\($0)` if merging finishes everything the ticket asks for; if something is left for after the merge, with `Part of #\($0)` and what is left."
+        } ?? ""
         switch provider {
         case .github:
-            lines.append("6. Open a pull request\(suffix):")
+            lines.append("6. Open a pull request\(suffix). \(body)\(closing)")
             lines.append("")
             lines.append("```bash")
-            if let n = ticketNumber {
-                lines.append("gh pr create --title \"<summary>\" --body \"Closes #\(n)\" --base main")
-            } else {
-                lines.append("gh pr create --fill --base main")
-            }
+            lines.append("gh pr create --title \"<summary>\" --body-file \"\(file)\" --base main")
             lines.append("```")
         case .gitlab:
-            lines.append("6. Open a merge request\(suffix):")
+            lines.append("6. Open a merge request\(suffix). \(body)\(closing)")
             lines.append("")
             lines.append("```bash")
-            if let n = ticketNumber {
-                lines.append("glab mr create --title \"<summary>\" --description \"Closes #\(n)\" --target-branch main")
-            } else {
-                lines.append("glab mr create --fill --target-branch main")
-            }
+            lines.append("glab mr create --title \"<summary>\" --description \"$(cat \"\(file)\")\" --target-branch main")
             lines.append("```")
         case .jira, nil:
             // Task-only code providers shouldn't reach here — a Jira-tasked
             // session resolves its `codeProvider` to GitHub/GitLab. Fall back to
             // a generic instruction if it does.
-            lines.append("6. Open a pull request\(suffix)")
+            lines.append("6. Open a pull request\(suffix). \(body)")
         }
     }
 
@@ -138,8 +138,11 @@ public actor ClaudeLauncher {
     }
 
 
-    /// Write prompt to temp file and return the launch command.
-    public func launchCommand(sessionID: UUID, worktreePath: String, prompt: String) throws -> String {
+    /// Write prompt to temp file and return the launch command. `skillsPlugin`
+    /// is the folder of Crow's session skills (crow#1989), nil for none.
+    public func launchCommand(
+        sessionID: UUID, worktreePath: String, prompt: String, skillsPlugin: String? = nil
+    ) throws -> String {
         let tmpDir = FileManager.default.temporaryDirectory
         let promptPath = tmpDir.appendingPathComponent("rmide-\(sessionID.uuidString)-prompt.md")
         try prompt.write(to: promptPath, atomically: true, encoding: .utf8)
@@ -148,7 +151,7 @@ public actor ClaudeLauncher {
             [.posixPermissions: 0o600], ofItemAtPath: promptPath.path)
         return "cd \(Self.shellEscape(worktreePath)) && "
             + ShellLaunchArgs.evalPromptLaunch(
-                prefix: "claude",
+                prefix: "claude" + ClaudeLaunchArgs.skillsPluginSuffix(skillsPlugin),
                 promptPath: promptPath.path).trimmingCharacters(in: .newlines) + "\n"
     }
 

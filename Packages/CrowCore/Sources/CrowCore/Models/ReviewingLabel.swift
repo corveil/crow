@@ -1,17 +1,135 @@
 import Foundation
 
-/// The single `crow:reviewing` label Crow puts on a PR while one of its review
-/// sessions is in progress (CROW-1310).
+/// How Crow says on GitHub that one of its review sessions is running on a PR
+/// (CROW-1310).
 ///
-/// One label, not one per user. Who is reviewing is the actor on the latest
-/// `LabeledEvent` for this label — a later add (by hand, or by another
-/// reviewer's Crow) wins, and only that actor's Crow removes it. That is what
-/// stops reviewer A from clearing the label while reviewer B is still reviewing.
+/// The signal is a `crow/reviewing` commit status on the PR's head
+/// (crow#1975). It was the `crow:reviewing` label, but GitHub sends `labeled`
+/// and `unlabeled` for every label, so on a repo whose suite is gated on
+/// `ci:full` each review restarted that suite twice. A commit status starts no
+/// `pull_request` workflow. Crow still reads the label, because a reviewer's
+/// older Crow writes it, and takes off the ones this account left behind.
+///
+/// One signal, not one per user: whoever set the status last is reviewing. The
+/// status names its PR and the machine that set it (``Running``), and only that
+/// machine's Crow ends it, so no Crow ends a review it can't see. The label
+/// has only an account to go by.
 ///
 /// The decisions here are pure. The daemon applies them; the review clone never
 /// writes to the PR.
 public enum ReviewingLabel {
+    /// The label older builds write.
     public static let name = "crow:reviewing"
+
+    // MARK: The commit status
+
+    public static let statusContext = "crow/reviewing"
+
+    /// The status is always `success`, and its description says which of the
+    /// two it is. `pending` would turn the PR's rollup `PENDING` and its merge
+    /// state `UNSTABLE`, so a Crow that quit mid-review would hold the PR.
+    public static let inProgressDescription = "Review in progress"
+    public static let finishedDescription = "Review finished"
+
+    /// A review that a commit's `crow/reviewing` status says is running.
+    ///
+    /// The status sits on a commit, and the account that set it can run Crow on
+    /// two machines, so neither says which review it is. Its link does: the PR,
+    /// with the machine's tag after the `#`.
+    public struct Running: Codable, Sendable, Equatable {
+        public var reviewer: String
+        public var prURL: String
+        /// ``machineTag(machineID:)`` of the machine that set it.
+        public var machine: String
+
+        public init(reviewer: String, prURL: String, machine: String) {
+            self.reviewer = reviewer
+            self.prURL = prURL
+            self.machine = machine
+        }
+
+        /// Nil for another context, a finished review, or a status without a
+        /// creator or the link Crow writes.
+        public init?(context: String?, description: String?, creator: String?, link: String?) {
+            guard context == statusContext, description == inProgressDescription,
+                  let creator, !creator.isEmpty,
+                  let link, let mark = link.range(of: linkMark, options: .backwards) else { return nil }
+            let prURL = String(link[..<mark.lowerBound]), machine = String(link[mark.upperBound...])
+            guard !prURL.isEmpty, !machine.isEmpty else { return nil }
+            self.init(reviewer: creator, prURL: prURL, machine: machine)
+        }
+
+        /// Who is reviewing `url`. Nil when the status is another PR's: two
+        /// PRs can have the same head commit.
+        public func reviewer(of url: String) -> String? {
+            canonicalPRURL(url) == canonicalPRURL(prURL) ? reviewer : nil
+        }
+    }
+
+    private static let linkMark = "#crow-reviewing-"
+
+    /// The status's `target_url`, which ``Running`` reads back.
+    public static func statusLink(prURL: String, machine: String) -> String {
+        prURL + linkMark + machine
+    }
+
+    /// What names a machine in the status: a short hash of its id, because
+    /// anyone who can see the PR can read it.
+    public static func machineTag(machineID: String) -> String {
+        String(SHA256Digest.hex(Array("\(statusContext):\(machineID.lowercased())".utf8)).prefix(12))
+    }
+
+    /// Whether GitHub's answer to setting the status will be the same next
+    /// time: no write access (404, or 403), or a commit that can take no more
+    /// (422). A rate limit is also a 403, and passes.
+    public static func isRefusal(_ message: String) -> Bool {
+        if message.localizedCaseInsensitiveContains("rate limit") { return false }
+        return ["HTTP 403", "HTTP 404", "HTTP 422"].contains { message.contains($0) }
+    }
+
+    /// An open PR as the board poll read it.
+    public struct PolledPR: Sendable, Equatable {
+        public var url: String
+        public var headSHA: String
+        /// The review the head's status says is running, which can be another
+        /// PR's. Never from the label.
+        public var status: Running?
+
+        public init(url: String, headSHA: String, status: Running?) {
+            self.url = url
+            self.headSHA = headSHA
+            self.status = status
+        }
+    }
+
+    /// Which polled PRs' statuses are wrong. `start`: this Crow is reviewing
+    /// and the head says nobody is, because the author pushed (a status stays
+    /// on its commit) or the first write failed. `end`: this machine set the
+    /// status, and the review it names isn't live here (a crash, a failed
+    /// write). Any other running review is left alone either way, so two Crows
+    /// that share a head never undo each other.
+    public static func statusCorrections(
+        polled: [PolledPR], liveReviewPRURLs: Set<String>, machine: String
+    ) -> (start: [PolledPR], end: [PolledPR]) {
+        let live = Set(liveReviewPRURLs.map(canonicalPRURL))
+        // The searches overlap: a PR can be in two lists.
+        var byURL: [String: PolledPR] = [:]
+        var order: [String] = []
+        for pr in polled where !pr.headSHA.isEmpty {
+            let key = canonicalPRURL(pr.url)
+            if byURL[key] == nil { order.append(key) }
+            if byURL[key]?.status == nil { byURL[key] = pr }
+        }
+        let prs = order.compactMap { byURL[$0] }
+        return (
+            start: prs.filter { $0.status == nil && live.contains(canonicalPRURL($0.url)) },
+            end: prs.filter { pr in
+                pr.status.map { $0.machine == machine && !live.contains(canonicalPRURL($0.prURL)) } ?? false
+            }
+        )
+    }
+
+    // MARK: The label
 
     /// One `LabeledEvent` from a PR timeline. `createdAt` nil means the host
     /// didn't send a timestamp; callers still order those by their position.
@@ -31,15 +149,18 @@ public enum ReviewingLabel {
     public struct Candidate: Sendable, Equatable {
         public var url: String
         public var latestActor: String?
+        /// The PR also carries `ci:full`, so any label change restarts its suite.
+        public var hasFullSuiteLabel: Bool
 
-        public init(url: String, latestActor: String?) {
+        public init(url: String, latestActor: String?, hasFullSuiteLabel: Bool = false) {
             self.url = url
             self.latestActor = latestActor
+            self.hasFullSuiteLabel = hasFullSuiteLabel
         }
     }
 
     /// Why a review session is leaving the active set. `.reReviewHandoff` is
-    /// the one end that keeps the label: the next round starts immediately.
+    /// the one end that keeps the signal: the next round starts immediately.
     public enum SessionEnd: Sendable, Equatable {
         case completed
         case deleted
@@ -64,9 +185,9 @@ public enum ReviewingLabel {
         return actor.isEmpty ? nil : actor
     }
 
-    /// Remove only when the viewer is the latest actor who added the label.
-    /// An unknown actor or an unknown viewer keeps the label — clearing it
-    /// would guess, and the guess can erase someone else's in-progress review.
+    /// Take the label off only when the viewer is the latest actor who added it.
+    /// An unknown actor or an unknown viewer keeps it: removing it would guess,
+    /// and the guess can erase someone else's in-progress review.
     public static func shouldRemove(latestActor: String?, viewerLogin: String) -> Bool {
         let viewer = viewerLogin.trimmingCharacters(in: .whitespacesAndNewlines)
         let actor = latestActor?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -74,10 +195,10 @@ public enum ReviewingLabel {
         return actor.caseInsensitiveCompare(viewer) == .orderedSame
     }
 
-    /// Whether this end of a review session should take the label off, before
-    /// the actor check. The toggle gates every end. A re-review handoff does
-    /// not: the new round starts in the same call, and removing first would
-    /// flash the label off between rounds.
+    /// Whether this end of a review session should end the signal, before the
+    /// check of who set it. The toggle gates every end. A re-review handoff does not:
+    /// the new round starts in the same call, and ending first would flash the
+    /// signal off between rounds.
     public static func shouldClear(on end: SessionEnd, enabled: Bool) -> Bool {
         guard enabled else { return false }
         switch end {
@@ -86,8 +207,10 @@ public enum ReviewingLabel {
         }
     }
 
-    /// PRs whose `crow:reviewing` label the viewer added and that have no live
-    /// review session. The returned URLs are the originals (what `gh` was
+    /// PRs whose `crow:reviewing` label the viewer added, that have no live
+    /// review session and don't carry `ci:full`. With `ci:full` on, removing
+    /// any label restarts the suite, so those keep it until `ci:full` comes off
+    /// or the PR closes. The returned URLs are the originals (what `gh` was
     /// given); matching against live sessions is case-insensitive and ignores
     /// a trailing slash.
     public static func staleRemovals(
@@ -101,7 +224,7 @@ public enum ReviewingLabel {
         for candidate in candidates {
             let key = canonicalPRURL(candidate.url)
             guard !key.isEmpty, seen.insert(key).inserted else { continue }
-            guard !live.contains(key) else { continue }
+            guard !live.contains(key), !candidate.hasFullSuiteLabel else { continue }
             guard shouldRemove(latestActor: candidate.latestActor, viewerLogin: viewerLogin) else { continue }
             out.append(candidate.url)
         }

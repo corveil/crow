@@ -7,9 +7,8 @@
 // "Suggest your next message" (was General → Agent), and the Agent SDK host
 // check (was About). Debug mode stays in About: it is a diagnostic switch, not
 // an unfinished feature (operator decision on #1786). The CI queue controller's
-// toggle and its per-repo queue view joined them in crow#1787, the trial
-// flags (one-week trials with a keep-or-kill verdict) in crow#1810, and the
-// deterministic dispatch toggle (crow#1804, was Automation) in crow#1854.
+// toggle joined them in crow#1787 (its queue is on the Merge train page), and
+// the trial flags (one-week trials with a keep-or-kill verdict) in crow#1810.
 (function () {
   const T = window.CrowSettingsTabs = window.CrowSettingsTabs || {};
   const S = new Proxy({}, {
@@ -38,20 +37,6 @@
 
     body.appendChild(S.group('CI queue'));
     renderCIQueue(body);
-
-    // Deterministic dispatch (crow#1804): the same `deterministicDispatch.enabled`
-    // key `crow automation set --deterministic-dispatch` writes. Moved here from
-    // Automation in crow#1854; the CLI verb stayed put.
-    body.appendChild(S.group('Deterministic dispatch'));
-    S.cfg.deterministicDispatch = S.cfg.deterministicDispatch || { enabled: false };
-    const dd = S.toggleField('Set up sessions without the Manager', S.cfg.deterministicDispatch, 'enabled',
-      'Start Working, Start Exploring (single and batch), Scratch Work, MCP start_work and the crow:auto / crow:explore labels '
-      + 'run crowd\'s start-work instead of typing /crow-workspace into the primary Manager. No LLM sets the session up. '
-      + 'Each dispatch is logged to crowd-automation.log, and a created session sends Auto-Workspace Created. '
-      + 'While it is on, the primary Manager is locked and its tab shows the dispatch log. '
-      + 'CLI: crow automation set --deterministic-dispatch true|false.');
-    dd.querySelector('input').classList.add('st-deterministic-dispatch-toggle');
-    body.appendChild(dd);
 
     body.appendChild(S.group('Trials'));
     renderTrials(body);
@@ -97,16 +82,16 @@
     ], { help: 'Applies to new coding sessions by Claude Code or Codex while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new PR reviews by Claude Code while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own .claude/ settings, CLAUDE.md or .mcp.json. CLI: crow agents set --review-runtime terminal|sdk.' });
+    ], { help: 'Applies to new PR reviews by Claude Code, and by Codex where the host check says Codex starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, and no .codex/, hooks or AGENTS.md. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
     // Scheduled jobs (crow#1633): the default for jobs that don't pick their
     // own runtime in Settings → Jobs.
     const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
+    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code and Codex (where the host check says Codex starts) only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
     // Managers (crow#1634).
     const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new Managers (New Manager, Scratch, crow:auto) while the toggle above is on, with Claude Code only. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
+    ], { help: 'Applies to new Managers (New, Scratch, crow:auto) while the toggle above is on, with Claude Code, or Codex where the host check says Codex starts. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
     // The suggested next message (crow#1734). On unless stored as false, so
     // toggleField's own `!!value` is corrected below.
     const suggestions = S.toggleField('Suggest your next message', rt, 'promptSuggestions',
@@ -234,7 +219,17 @@
       const unusable = anyHarness
         ? harnesses.filter(([h, name]) => h.found && !usable(h, name)).map(([h, name]) => problemOf(h, name))
         : [];
-      const warnings = [n.warning, c.warning, x.warning].concat(unusable).filter(Boolean);
+      // Codex's sign-in (crow#1875), asked only of a Codex that runs here.
+      // Signed out is a warning, not a problem: Codex still starts, and says
+      // to sign in on its first turn.
+      const acct = s && s.codex_account;
+      let signIn = null;
+      if (acct && acct.state === 'signed_out') {
+        signIn = "Codex isn't signed in: run `codex login` in a terminal. Crow doesn't sign Codex in or read its credentials.";
+      } else if (acct && !acct.state) {
+        signIn = "Crow couldn't ask Codex whether it's signed in: " + (acct.problem || "it didn't answer.");
+      }
+      const warnings = [n.warning, c.warning, x.warning].concat(unusable, [signIn]).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
       // Red only when it is found but can't run, or when no harness runs.
@@ -250,6 +245,13 @@
         + (b.node_min ? ' (needs ' + b.node_min + ' or newer)' : ''), !!n.ok);
       rtRow('Claude Code', c.version || (c.found ? 'no version' : 'not found'), harnessOk(c, 'claude'));
       rtRow('Codex', x.version || (x.found ? 'no version' : 'not found'), harnessOk(x, 'codex'));
+      if (acct) {
+        const label = { signed_in: 'signed in', signed_out: 'not signed in', not_required: 'no sign-in needed' };
+        const method = { chatgpt: 'ChatGPT', apiKey: 'API key' }[acct.method] || acct.method;
+        const detail = [method, acct.plan_type].filter((v) => typeof v === 'string' && v).join(', ');
+        rtRow('Codex sign-in', (label[acct.state] || 'unknown') + (detail ? ' (' + detail + ')' : ''),
+          acct.state === 'signed_in' || acct.state === 'not_required' ? null : false);
+      }
     }
 
     function loadRuntime(refresh) {
@@ -272,155 +274,32 @@
     };
     body.appendChild(S.field(null, recheckBtn,
       'Whether this host can run the Agent SDK runtime, which "Run sessions on the Agent SDK" '
-      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code. '
-      + 'Recheck runs node --version and claude --version again (up to 20 seconds). '
+      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code or Codex. '
+      + 'Recheck runs node --version, claude --version and codex --version again (up to 20 seconds), '
+      + "and asks a Codex it can run whether it's signed in. "
       + 'CLI: crow agents runtime-status.'));
   }
 
   // ---- CI queue controller (crow#1787) -------------------------------------
   //
   // The toggle (ciQueue.enabled, saved with the rest through set-config;
-  // `crow ci-queue set --enabled` writes the same field), then each repo's
-  // queue as `get-ci-queue` reports it: the holder, the order and why a PR
-  // isn't ready, with Hold / Release / Move first / Let it run on each row and
-  // Stop or Start per repo. Every button is a `ci-queue-control` call, the RPC
-  // behind `crow ci-queue <action>`. Open decisions show with their buttons,
-  // as their notifications do.
+  // `crow ci-queue set --enabled` writes the same field). The queue itself is
+  // on the Merge train page (merge-train.js, crow#1978).
   function renderCIQueue(body) {
     S.cfg.ciQueue = (S.cfg.ciQueue && typeof S.cfg.ciQueue === 'object') ? S.cfg.ciQueue : { enabled: false };
     const toggle = S.toggleField('Serialize the ci:full suite across session PRs', S.cfg.ciQueue, 'enabled',
       'Off by default. In repos that follow the CI Gate convention, Crow keeps ci:full on one session PR '
-      + 'with crow:merge at a time, strips it from the rest, and labels the next ready PR (updated from '
+      + 'set to Ship at a time, strips it from the rest, and labels the next ready PR (updated from '
       + 'its base first) when the holder merges, with no agent in the loop. Decisions only you can make '
       + 'arrive as notifications with buttons. Turning it off stops every queue write and leaves each PR '
-      + 'as it is. Needs the auto-merge watcher (Automation). /crow-ci-queue refuses to run while this is on. '
+      + 'as it is. Needs the auto-merge watcher (Automation). It leaves the repos where the merge train acts alone. '
       + 'CLI: crow ci-queue set --enabled true|false; crow ci-queue status.');
     toggle.querySelector('input').classList.add('st-ci-queue-toggle');
     body.appendChild(toggle);
-
-    const view = el('div', 'st-ciq');
-    const state = el('div', 'st-help st-ciq-state', 'Loading the queue…');
-    const list = el('div', 'st-ciq-repos');
-    view.append(state, list);
-    body.appendChild(view);
-
-    const refresh = el('button', 'action-btn', 'Refresh');
-    refresh.type = 'button';
-    refresh.onclick = () => load();
-    body.appendChild(S.field(null, refresh,
-      'The queue as crowd last read it (every minute, sooner while a PR is being advanced). '
-      + 'Your hold, order and stop choices live in .claude/ci-queues/{owner}-{name}.json.'));
-
-    function control(repo, action, pr) {
-      const params = { repo, action };
-      if (pr != null) params.pr = pr;
-      return rpc('ci-queue-control', params).then(load, (e) => {
-        state.textContent = 'Failed: ' + ((e && e.message) || e);
-      });
-    }
-
-    function btn(label, onclick, title) {
-      const b = el('button', 'notif-action', label);
-      b.type = 'button';
-      if (title) b.title = title;
-      b.onclick = (ev) => { ev.stopPropagation(); b.disabled = true; Promise.resolve(onclick()).finally(() => { b.disabled = false; }); };
-      return b;
-    }
-
-    function runText(pr) {
-      const r = pr.run;
-      if (!r) return pr.full_label ? 'ci:full' : '';
-      return { pending: 'labeled, suite not reported yet', running: 'suite running', success: 'suite passed',
-        failure: 'suite failed' + (r.failed_checks && r.failed_checks.length ? ' (' + r.failed_checks.join(', ') + ')' : ''),
-        skipped: "suite didn't run" }[r.state] || r.state;
-    }
-
-    function row(repo, pr, kind, isNext) {
-      const r = el('div', 'st-ciq-row st-ciq-' + kind);
-      const text = el('div', 'st-ciq-text');
-      const link = el('a', 'st-ciq-pr', '#' + pr.number);
-      link.href = pr.url; link.target = '_blank'; link.rel = 'noopener';
-      text.appendChild(link);
-      let status;
-      if (kind === 'holder') status = runText(pr) + (pr.reason ? ' — ' + pr.reason : '');
-      else if (kind === 'manual') status = 'no crow:merge: merged by hand' + (pr.full_label ? ' · ' + runText(pr) : '');
-      else if (kind === 'letrun') status = 'let run outside the queue' + (pr.full_label ? ' · ' + runText(pr) : '');
-      else status = pr.ready ? (isNext ? 'next' : 'ready') : 'not ready: ' + (pr.reasons || []).join(', ');
-      text.appendChild(document.createTextNode(' ' + (pr.title || '') + ' · ' + status));
-      r.appendChild(text);
-      const acts = el('div', 'notif-actions');
-      if (kind === 'queue') {
-        if (pr.held) acts.appendChild(btn('Release', () => control(repo, 'release', pr.number)));
-        else acts.appendChild(btn('Hold', () => control(repo, 'hold', pr.number)));
-        if (pr.ready && !isNext) acts.appendChild(btn('Move first', () => control(repo, 'order', pr.number)));
-        if (!pr.held) acts.appendChild(btn('Let it run', () => control(repo, 'let-run', pr.number),
-          'Keep it outside the queue: never stripped, never labeled. For a PR you labeled by hand.'));
-      } else if (kind === 'holder') {
-        acts.appendChild(btn('Skip (hold it)', () => control(repo, 'hold', pr.number)));
-      } else if (kind === 'letrun') {
-        acts.appendChild(btn('Release', () => control(repo, 'release', pr.number)));
-      } else if (kind === 'manual' && pr.session && pr.session.id) {
-        acts.appendChild(btn('Queue it (add crow:merge)',
-          () => rpc('add-merge-label', { session_id: pr.session.id }).then(load)));
-        acts.appendChild(btn('Leave by hand', () => control(repo, 'leave', pr.number)));
-      }
-      if (acts.childNodes.length) r.appendChild(acts);
-      return r;
-    }
-
-    function renderRepo(q) {
-      const box = el('div', 'st-ciq-repo');
-      const head = el('div', 'st-ciq-repo-head');
-      head.appendChild(el('span', 'st-ciq-repo-name', q.repo + (q.stopped ? ' (stopped)' : '')));
-      head.appendChild(q.stopped
-        ? btn('Start', () => control(q.repo, 'start'))
-        : btn('Stop for this repo', () => control(q.repo, 'stop')));
-      box.appendChild(head);
-      if (q.error) box.appendChild(el('div', 'st-runtime-warn', q.error));
-      for (const d of q.decisions || []) {
-        const card = el('div', 'st-ciq-decision');
-        card.appendChild(el('div', 'st-ciq-decision-title', d.title));
-        card.appendChild(el('div', 'st-help', d.body));
-        const acts = el('div', 'notif-actions');
-        for (const a of (typeof notifActions === 'function' ? notifActions(d.actions) : [])) {
-          acts.appendChild(notifActionButton(a, () => load()));
-        }
-        card.appendChild(acts);
-        box.appendChild(card);
-      }
-      if (q.holder) box.appendChild(row(q.repo, q.holder, 'holder'));
-      else if (q.advancing) {
-        box.appendChild(el('div', 'st-help', 'Advancing #' + q.advancing.pr + ': '
-          + (q.advancing.phase === 'updating' ? 'updating it from its base' : "waiting for its head's own run to start")));
-      } else box.appendChild(el('div', 'st-help', 'Nothing holds ci:full.'));
-      for (const pr of q.queue || []) box.appendChild(row(q.repo, pr, 'queue', pr.number === q.next));
-      for (const pr of q.let_run || []) box.appendChild(row(q.repo, pr, 'letrun'));
-      for (const pr of q.manual_merge || []) box.appendChild(row(q.repo, pr, 'manual'));
-      const foreign = (q.foreign_labeled || []).map((p) => '#' + p.number + (p.author ? ' (' + p.author + ')' : ''));
-      if (foreign.length) box.appendChild(el('div', 'st-help', 'Also carry ci:full, outside the queue, not touched: ' + foreign.join(', ')));
-      const ev = (q.events || [])[0];
-      if (ev) box.appendChild(el('div', 'st-help', 'Last: ' + ev.text));
-      return box;
-    }
-
-    function load() {
-      return rpc('get-ci-queue', {}).then((s) => {
-        list.textContent = '';
-        const repos = (s && Array.isArray(s.repos)) ? s.repos : [];
-        if (!s || !s.enabled) {
-          state.textContent = 'The CI queue is off.';
-        } else if (!repos.length) {
-          state.textContent = 'On. No session PR with crow:merge is in a repo that follows the CI Gate convention.';
-        } else {
-          state.textContent = s.auto_merge_watcher_enabled ? ''
-            : "The auto-merge watcher is off (Automation), so holders won't merge.";
-        }
-        for (const q of repos) list.appendChild(renderRepo(q));
-      }, (e) => {
-        state.textContent = 'Queue unavailable: ' + ((e && e.message) || e);
-      });
-    }
-    load();
+    const open = el('a', 'st-ci-queue-open', 'Open the queue');
+    open.href = '#/merge-train';
+    body.appendChild(S.field(null, open,
+      'The order, why each PR waits, and Hold, Move first and Stop are on the Merge train page.'));
   }
 
   // ---- Trial flags (crow#1810) ----------------------------------------------

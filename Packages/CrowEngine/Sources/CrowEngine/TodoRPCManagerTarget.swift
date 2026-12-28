@@ -159,7 +159,7 @@ extension TodoRPC {
                 + "Draft the plan and pass `D check` as usual, search Jira for duplicates with the `jira` MCP as well as `D dupes`, "
                 + "then file each issue with the `jira` MCP's `jira_create_issue`"
                 + (key.map { " in project `\($0)`" } ?? "")
-                + ", the way `/crow-create-ticket` does. Link each Jira URL you filed with `--label \"<KEY-N>\"`.")
+                + ", the way `/crow-diagnose`'s quick mode does. Link each Jira URL you filed with `--label \"<KEY-N>\"`.")
         case "gitlab":
             lines.append(
                 "**File each issue with `glab issue create`, not `D file`** (it files GitHub issues), and link each URL you filed.")

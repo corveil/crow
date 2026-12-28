@@ -182,7 +182,11 @@
       },
       "output_text": "src/routes.ts:6:// TODO: cache\nsrc/cli.ts:3:// TODO: --verbose\nsrc/cli.ts:6:// TODO: exit codes\n",
       "is_error": false,
-      "completed_at": "2026-12-22T03:46:07.705Z"
+      "completed_at": "2026-12-22T03:46:07.705Z",
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
     }
   },
   {
@@ -205,7 +209,11 @@
       },
       "output_text": "# acme-api\n\nA small URL shortener.\n\n## Setup\n\n    npm install\n    npm start\n",
       "is_error": false,
-      "completed_at": "2026-12-22T03:46:07.705Z"
+      "completed_at": "2026-12-22T03:46:07.705Z",
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
     }
   },
   {

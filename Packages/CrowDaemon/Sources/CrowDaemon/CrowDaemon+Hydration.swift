@@ -20,6 +20,13 @@ extension CrowDaemon {
         return appState
     }
 
+    /// Turns on Crow's session skills for a terminal Codex launch when Codex's
+    /// plugin cache holds them (crow#1989). Read at each launch: the scaffold
+    /// writes them after the agents are registered.
+    static let codexSkillsOverride: @Sendable () -> String = {
+        CodexSessionSkills.launchOverride(codexHome: CodexHome.path())
+    }
+
     /// Register the coding agents in this process's `AgentRegistry`, mirroring
     /// the desktop app's registration (AppDelegate): Claude is always present
     /// and launchable; Codex/Cursor/OpenCode/Antigravity are all registered as
@@ -71,9 +78,10 @@ extension CrowDaemon {
         // case, and if `claude` were somehow off-PATH the Manager's own legacy-
         // `claude` fallback (`managerCommand`) still applies. This one exemption
         // to the honest-availability rule is intentional; don't "fix" it.
-        AgentRegistry.shared.registerKnown(ClaudeCodeAgent(), available: true)
+        AgentRegistry.shared.registerKnown(
+            ClaudeCodeAgent(skillsPlugin: { SessionSkills.installedPlugin(devRoot: devRoot) }), available: true)
 
-        await registerDiscovered(OpenAICodexAgent())
+        await registerDiscovered(OpenAICodexAgent(skillsOverride: codexSkillsOverride))
         await registerDiscovered(CursorAgent())
         await registerDiscovered(OpenCodeAgent())
         // Google Antigravity (`agy`) — Tier-2 / experimental (#860). Surfaced in

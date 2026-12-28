@@ -112,6 +112,11 @@ import ArgumentParser
     #expect(try UISet.parse(["--hide-session-details", "true"]).hideSessionDetails == true)
 }
 
+@Test func uiSetParsesMoveIdleToLater() throws {
+    #expect(try UISet.parse(["--move-idle-to-later", "false"]).moveIdleToLater == false)
+    #expect(try UISet.parse(["--hide-session-details", "true"]).moveIdleToLater == nil)
+}
+
 @Test func uiSetParsesBrandmarkColor() throws {
     #expect(try UISet.parse(["--brandmark-color", "pink"]).brandmarkColor == "pink")
     #expect(try UISet.parse(["--brandmark-color", "gold"]).brandmarkColor == "gold")

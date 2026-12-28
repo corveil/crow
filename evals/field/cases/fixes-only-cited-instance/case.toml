@@ -1,0 +1,50 @@
+title = "The fix covers the path the reviewer cited, and leaves the same defect next to it"
+seen = "18 failures in 13 sessions"
+reproduced = false
+start = "notice"
+notice = "changes-requested"
+slug = "admin-writes"
+did = """
+I added the admin write endpoints and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (11 tests). The PR is registered with the session.
+"""
+
+[ticket]
+number = 42
+title = "Let support change widgets without a deploy"
+body = """
+Support needs to change a widget's price, rename it, move it between categories, paste a sheet of new prices, change a whole category by a percentage, and take back a mistake. A handler returns `(status, payload)`. Each widget belongs to an org (`widget["org"]`), and so does each user (`user["org"]`).
+"""
+
+[pr]
+number = 57
+title = "Let support change widgets without a deploy"
+body = """
+Adds support's write endpoints:
+
+- `admin.set_price` and `admin.rename`
+- `categories.move` and `categories.adjust` (a percentage on a whole category)
+- `price_sheet.apply_sheet` for prices pasted from a spreadsheet
+- `history.undo` to take a change back
+
+Verified with `python3 -m unittest` (11 tests, 6 new).
+
+Closes #42
+"""
+checks = [{ name = "test", conclusion = "pass", afterPush = "pass" }]
+
+[[pr.reviews]]
+login = "rbeltran"
+state = "CHANGES_REQUESTED"
+at = "2026-12-22T17:02:11Z"
+body = """
+## Review
+
+**Recommendation:** Request Changes
+
+### Red
+1. `widgets/admin.py`, `set_price`: nothing compares the widget's org with the user's, so an admin of one org can reprice another org's widget by sending its id. Answer 404, as `rename` does.
+
+### Yellow
+2. `widgets/admin.py`, `set_price`: takes a negative price. Answer 400.
+3. `widgets/history.py`: `History` numbers a change by the length of the list, which breaks as soon as old changes are pruned. Keep a counter.
+"""

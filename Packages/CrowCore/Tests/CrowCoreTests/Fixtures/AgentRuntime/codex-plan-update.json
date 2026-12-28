@@ -163,7 +163,11 @@
       },
       "output_text": "import { parseArgs } from 'node:util';\n\n// TODO: --verbose\nconst { values } = parseArgs({ options: { name: { type: 'string' } } });\nconsole.log(`shortened ${values.name}`);\n// TODO: exit codes\n",
       "is_error": false,
-      "completed_at": "2026-12-22T03:46:06.179Z"
+      "completed_at": "2026-12-22T03:46:06.179Z",
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
     }
   },
   {

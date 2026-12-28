@@ -156,3 +156,71 @@ final class LogLines: @unchecked Sendable {
     var lines: [String] { lock.withLock { _lines } }
     func append(_ line: String) { lock.withLock { _lines.append(line) } }
 }
+
+/// crow#1832: the always-on override, this crowd's weights, and the live
+/// host sample on whichever platform the tests run on (macOS here, Linux in CI).
+@Suite("Machine picker store and host sample (crow#1832)")
+struct MachinePickerStoreTests {
+    private func tempURL() -> URL {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("crow-machine-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent(MachineIdentityStore.fileName)
+    }
+
+    @Test func alwaysOnAndWeightsAreKeptInMachineJSONAcrossRestarts() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let store = MachineIdentityStore(url: url, platformUUID: { "hw" }, log: { _ in })
+        let id = store.current().machineID
+        try store.setAlwaysOn(true)
+        try store.setWeight(.prefer, for: "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE")
+        try store.setWeight(.manual, for: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+
+        let again = MachineIdentityStore(url: url, platformUUID: { "hw" }, log: { _ in }).current()
+        #expect(again.machineID == id)
+        #expect(again.alwaysOn == true)
+        // Keyed in lowercase, so either case finds it.
+        #expect(again.weight(for: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee") == .prefer)
+        #expect(again.weight(for: "BBBBBBBB-BBBB-4CCC-8DDD-EEEEEEEEEEEE") == .manual)
+
+        // Normal (or nil) removes the entry; the last one gone drops the map.
+        try store.setWeight(.normal, for: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        try store.setWeight(nil, for: "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        try store.setAlwaysOn(nil)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        #expect(!text.contains("weights") && !text.contains("always_on"))
+        #expect(store.current().weights == nil)
+
+        // A copy on other hardware keeps neither.
+        try store.setAlwaysOn(false)
+        try store.setWeight(.less, for: "cccccccc-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        let copied = MachineIdentityStore(url: url, platformUUID: { "other" }, log: { _ in }).current()
+        #expect(copied.alwaysOn == nil && copied.weights == nil)
+    }
+
+    @Test func theLiveSampleReadsCoresCPUAndMemory() {
+        #expect(MachineHost.cores() > 0)
+        let ticks = MachineHost.cpuTicks()
+        #expect(ticks != nil)
+        if let ticks { #expect(ticks.total >= ticks.busy && ticks.total > 0) }
+        let memory = MachineHost.memory()
+        #expect(memory != nil)
+        if let memory {
+            #expect(memory.total > 0)
+            #expect(memory.available >= 0 && memory.available <= memory.total)
+        }
+        // As crowd does: a reading at start, so the sample averages over a
+        // span the counters have certainly moved in.
+        let sampler = HostResourceSampler.live()
+        sampler.prime()
+        Thread.sleep(forTimeInterval: 1.1)
+        let s = sampler.sample()
+        #expect((s.cores ?? 0) > 0)
+        #expect(s.cpuUtilization.map { (0...1).contains($0) } == true)
+        #expect((s.memoryTotalBytes ?? 0) > 0)
+        #expect(s.freeMemoryFraction != nil)
+        #expect(s.sampledAt != nil)
+        // Corveil accepts it as it is.
+        #expect(s.clampedForCorveil() == s)
+    }
+}

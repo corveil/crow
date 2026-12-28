@@ -38,6 +38,11 @@ const { loadClientSource, WEB } = require('./load-client');
 //     on Esc without the key going further, doesn't send on Enter while open,
 //     stays closed when the list fails or isn't supported, in an approval,
 //     and after a send; a session switch reads the new session's list;
+//   - Stop on a parent whose children are working (crow#1831): the parent stops at once, then "Also stop
+//     its N children?" with Stop all (the same interrupt again with
+//     `with_children`) and Only this one (nothing more); no question
+//     with no child working, on a repeat Stop, or for a session
+//     that only records its parent (`notify_parent` null);
 //   - isolation: agent-composer.js and agent-slash.js call none of chat.js's
 //     functions.
 const epilogue = `
@@ -281,6 +286,101 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     eq('closing from 10 s', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 10000), 'closing');
     eq('unresponsive from 20 s', T.agentComposerStopPhase({ requested_at: at(0) }, BASE + 20000), 'unresponsive');
     eq('force_stopping once forced', T.agentComposerStopPhase({ requested_at: at(0), force_requested_at: at(1) }, BASE), 'force_stopping');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nStop on a parent with working children (crow#1831):');
+  {
+    const child = (id, name, extra) => Object.assign({ id, name, status: 'active', kind: 'work',
+      agent_kind: 'claude-code', agent_runtime: 'sdk', parent_session_id: SDK_ID, notify_parent: true,
+      agent_runner: { state: 'running', connected: true, runner_id: 'r-' + id, turn_state: 'running', pending_requests: [] },
+      agent_queue: { paused: false, pause_reason: null, entries: [] } }, extra || {});
+    const family = () => [
+      child('c1', 'api-retry-backoff'),
+      child('c2', 'infra-terraform'),
+      child('c3', 'idle-one', { agent_runner: { state: 'running', connected: true, runner_id: 'r3', turn_state: 'idle', pending_requests: [] } }),
+      child('c4', 'done-one', { status: 'completed' }),
+      child('c5', 'in-a-terminal', { agent_runtime: 'terminal', agent_runner: null }),
+      child('c6', 'not-mine', { parent_session_id: 'someone-else' }),
+      // A session that only records its parent: not a spawn-child child.
+      child('c7', 'lineage-only', { notify_parent: null }),
+      // A spawn-child child with notices off still counts.
+      child('c8', 'quiet-child', { notify_parent: false }),
+    ];
+    const dialog = (T) => T.doc.querySelector('.modal-dialog-backdrop');
+    const button = (T, label) => [...T.doc.querySelectorAll('.modal-dialog-backdrop button')]
+      .find((b) => b.textContent === label);
+    const setUp = async () => {
+      const T = load();
+      T.server.sessions.push(...family());
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      return T;
+    };
+
+    {
+      const T = await setUp();
+      eq('the parent stops at once, before any question', T.called('interrupt').length, 1);
+      const first = T.called('interrupt')[0].params;
+      check('as a plain Stop', first.session_id === SDK_ID && !first.with_children && !first.force);
+      const d = dialog(T);
+      check('then it asks', !!d);
+      eq('"Also stop its 3 children?": the spawn-child SDK children whose turn runs, nobody else\'s',
+        d && d.querySelector('.text-prompt-title').textContent, 'Also stop its 3 children?');
+      check('naming them, and not a lineage-only session',
+        !!d && d.textContent.includes('Still working: api-retry-backoff, infra-terraform, quiet-child.'));
+      check('with Stop all and Only this one', !!button(T, 'Stop all') && !!button(T, 'Only this one'));
+      T.server.interrupt = () => ({ outcome: 'interrupted', children: [
+        { session_id: 'c1', name: 'api-retry-backoff', outcome: 'interrupted' },
+        { session_id: 'c2', name: 'infra-terraform', outcome: 'error', error: 'the runner is gone' }] });
+      click(T, button(T, 'Stop all'));
+      await settle();
+      eq('Stop all asks once more', T.called('interrupt').length, 2);
+      const again = T.called('interrupt')[1].params;
+      check('with with_children, for the parent, under the first stop\'s command id',
+        again.with_children === true && again.session_id === SDK_ID && again.command_id === first.command_id);
+      check('the dialog goes', !dialog(T));
+      eq('a child that didn\'t stop is said', T.agentView && T.agentView.sendError,
+        'Couldn’t stop infra-terraform: the runner is gone');
+      T.setNow(BASE + 600);
+      click(T, T.$('agent-stop'));
+      await settle();
+      check('a repeat Stop asks nothing', !dialog(T) && T.called('interrupt').length === 3
+        && !T.called('interrupt')[2].params.with_children);
+    }
+    {
+      const T = await setUp();
+      click(T, button(T, 'Only this one'));
+      await settle();
+      eq('Only this one: the parent alone', T.called('interrupt').length, 1);
+      check('and the dialog goes', !dialog(T));
+    }
+    {
+      const T = load();
+      T.server.sessions.push(child('c9', 'only-child'));
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      eq('one child: "Also stop its 1 child?"', dialog(T) && dialog(T).querySelector('.text-prompt-title').textContent,
+        'Also stop its 1 child?');
+    }
+    {
+      const T = load();
+      T.server.sessions.push(child('c10', 'resting', { agent_runner: { state: 'stopped', connected: false, turn_state: 'idle', pending_requests: [] } }));
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      check('no child working: no question', !dialog(T) && T.called('interrupt').length === 1);
+    }
+    {
+      const T = load();
+      T.server.sessions.push(child('c11', 'started-by-start-work', { notify_parent: null }));
+      await open(T, [started('turn:a', 0)]);
+      click(T, T.$('agent-stop'));
+      await settle();
+      check('only a lineage-only session working: no question', !dialog(T) && T.called('interrupt').length === 1);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -545,6 +645,73 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     eq('Claude Code\'s default row is the only Default', labels3(T3), ['Default (recommended)', 'Opus']);
     eq('and is chosen', T3.$('agent-model').value, 'default');
     eq('the default effort is chosen', T3.$('agent-effort').value, '');
+
+    // What the default is: crowd names the model and effort in effect.
+    const inEffect = (over) => Object.assign({
+      session_id: SDK_ID, model: 'claude-opus-5-6', model_display_name: 'Default (recommended)', model_default: true,
+      effort: 'high', effort_default: true, effort_levels: ['low', 'high', 'xhigh'], permission_mode: 'default',
+      permission_modes: modes, catalog: 'live',
+      models: [
+        { value: 'default', display_name: 'Default (recommended)', description: 'Opus 5.6 · For complex work', resolved_model: 'claude-opus-5-6', supported_effort_levels: ['low', 'high', 'xhigh'], supports_auto_mode: true },
+        { value: 'sonnet', display_name: 'Sonnet', resolved_model: 'claude-sonnet-5-6', supported_effort_levels: ['low', 'high'], supports_auto_mode: true },
+      ],
+    }, over);
+    const labelsOf = (T, id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.textContent);
+    const T5 = load();
+    let answer5 = inEffect();
+    T5.server['get-agent-options'] = () => answer5;
+    T5.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model && p.model !== 'default' ? p.model : null,
+      effort: null, permission_mode: 'default', applied: 'after_turn' });
+    await open(T5, []);
+    eq('Default says which model it is', labelsOf(T5, 'agent-model'), ['Default (Opus 5.6)', 'Sonnet']);
+    eq('and stays the choice', T5.$('agent-model').value, 'default');
+    eq('Default says which effort it is', labelsOf(T5, 'agent-effort'), ['Default (High)', 'Low', 'High', 'Extra high']);
+    eq('and stays the choice', T5.$('agent-effort').value, '');
+    T5.$('agent-mode').value = 'acceptEdits';
+    T5.$('agent-mode').dispatchEvent(new T5.window.Event('change'));
+    await settle();
+    eq('a mode change keeps the default effort\'s name', labelsOf(T5, 'agent-effort')[0], 'Default (High)');
+    T5.$('agent-model').value = 'sonnet';
+    T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
+    await settle();
+    eq('with another model chosen, Default names none', labelsOf(T5, 'agent-model'), ['Default (recommended)', 'Sonnet']);
+    eq('the old model\'s default effort isn\'t taken for the new one\'s', labelsOf(T5, 'agent-effort')[0], 'Default effort');
+    // Back to the default mid-turn: crowd can't name it until the turn ends.
+    T5.$('agent-model').value = 'default';
+    T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
+    await settle();
+    answer5 = inEffect({ model: null, effort: null });
+    T5.row().agent_runner.turn_state = 'running';
+    T5.agentComposerOnSessions();
+    await settle();
+    eq('a default not in effect yet is unnamed', labelsOf(T5, 'agent-model')[0], 'Default (recommended)');
+    eq('and keeps its effort picker', labelsOf(T5, 'agent-effort'), ['Default effort', 'Low', 'High', 'Extra high']);
+    answer5 = inEffect();
+    T5.row().agent_runner.turn_state = 'idle';
+    T5.agentComposerOnSessions();
+    await settle();
+    eq('the turn\'s end asks again and names it', [labelsOf(T5, 'agent-model')[0], labelsOf(T5, 'agent-effort')[0]],
+      ['Default (Opus 5.6)', 'Default (High)']);
+    const asked5 = T5.called('get-agent-options').length;
+    T5.row().agent_runner.turn_state = 'running';
+    T5.agentComposerOnSessions();
+    await settle();
+    eq('a named default isn\'t asked for on every turn', T5.called('get-agent-options').length, asked5);
+
+    // The operator's settings name another model than the list's default row.
+    const T6 = load();
+    T6.server['get-agent-options'] = () => inEffect({ model: 'claude-haiku-4-5-20251001[1m]' });
+    await open(T6, []);
+    eq('the model in effect, not the default row\'s', labelsOf(T6, 'agent-model')[0], 'Default (Haiku 4.5 (1M))');
+    eq('nor its description', T6.$('agent-model').options[0].title, '');
+
+    // Codex: no list of models, but the model and effort it loaded.
+    const T7 = load();
+    T7.server['get-agent-options'] = () => inEffect({ model: 'gpt-5.5', model_display_name: null, effort: 'medium',
+      effort_levels: ['low', 'medium'], models: [], auto_per_model: false });
+    await open(T7, []);
+    eq('Codex: Default says which model it is', labelsOf(T7, 'agent-model'), ['Default (gpt-5.5)']);
+    eq('Codex: and which effort', labelsOf(T7, 'agent-effort')[0], 'Default (Medium)');
 
     // Codex's Auto is its own reviewer (crow#1872): crowd says it doesn't
     // follow the model, so a model without supports_auto_mode keeps it.

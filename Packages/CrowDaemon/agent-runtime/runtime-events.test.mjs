@@ -5,9 +5,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
-  CONTRACT_VERSION, CAPABILITIES, CLAUDE_CAPABILITIES, CODEX_CAPABILITIES, COALESCE_MS, HARNESSES, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
+  CONTRACT_VERSION, CAPABILITIES, CLAUDE_CAPABILITIES, CODEX_CAPABILITIES, OPENCODE_CAPABILITIES, COALESCE_MS, HARNESSES, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   apiRetryUsageLimit, capToolInput, capOutputText, classifyResult, normalizeTurnUsage, usageResponseRateLimits, toolKind, requestKind, ids, utf8Prefix, oneLine,
-  structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES,
+  structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES, MAX_TOOL_PROGRESS_CHARS,
   TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram, MAX_SUGGESTION_CHARS,
 } from './runtime-events.mjs';
 import { PROTOCOL_VERSION } from './bridge.mjs';
@@ -31,10 +31,12 @@ test('every golden scenario of #1613 has an SDK input fixture', () => {
   // A transcript's earlier turns have one in fixtures/transcripts/ instead (runtime-history.test.mjs).
   const fromTranscripts = readdirSync(TRANSCRIPT_FIXTURES).filter((f) => f.endsWith('.jsonl')).map((f) => `${f.replace(/\.jsonl$/, '')}.json`);
   const goldens = readdirSync(new URL('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/', import.meta.url))
-    .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'capabilities-codex.json', 'status-row.json', 'unknown-event.json'].includes(f))
+    .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'capabilities-codex.json', 'capabilities-opencode.json', 'status-row.json', 'unknown-event.json'].includes(f))
     .filter((f) => !fromTranscripts.includes(f))
     // Codex's goldens pair with its runner transcripts instead (codex-runner.test.mjs).
     .filter((f) => !f.startsWith('codex-'))
+    // And OpenCode's with its own (opencode-runner.test.mjs).
+    .filter((f) => !f.startsWith('opencode-'))
     .map((f) => f.replace(/\.json$/, '')).sort();
   assert.deepEqual(SCENARIOS, goldens);
 });
@@ -99,9 +101,10 @@ test('the capabilities and the contract version are #1613\'s', () => {
   assert.equal(CONTRACT_VERSION, PROTOCOL_VERSION);
 });
 
-// crow#1868: Codex is a known harness, with its own set, on the same contract.
-test('codex is a known harness, and its capabilities are the golden set', () => {
+// Codex (crow#1868) and OpenCode (crow#2036) are known harnesses, each with its own set, on the same contract.
+test('codex and opencode are known harnesses, and their capabilities are the golden sets', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(CODEX_CAPABILITIES)), readContractFixture('capabilities-codex.json'));
+  assert.deepEqual(JSON.parse(JSON.stringify(OPENCODE_CAPABILITIES)), readContractFixture('capabilities-opencode.json'));
   assert.deepEqual(HARNESSES, readContractFixture('schema.json').$defs.harness.enum);
   // One set per known harness, and each one valid where the schema puts it.
   assert.deepEqual(Object.keys(CAPABILITIES), [...HARNESSES]);
@@ -115,7 +118,7 @@ test('codex is a known harness, and its capabilities are the golden set', () => 
   // A harness the schema doesn't name is refused: producers are strict.
   const unknown = {
     v: CONTRACT_VERSION, session_id: '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21', at: '2026-12-08T19:00:00.000Z',
-    type: 'session.started', payload: { conversation_id: 'c', harness: 'opencode', capabilities: CLAUDE_CAPABILITIES },
+    type: 'session.started', payload: { conversation_id: 'c', harness: 'later', capabilities: CLAUDE_CAPABILITIES },
   };
   assert.notEqual(schemaErrors(unknown), null);
 });
@@ -555,6 +558,7 @@ test('structuredToolResult ignores what it does not know', () => {
   assert.deepEqual(structuredToolResult('Bash', { stdout: 'a' }), { type: 'command', stdout: 'a', stderr: '', interrupted: false });
   assert.equal(MAX_TOOL_RESULT_BYTES, 262_144);
   assert.equal(MAX_TOOL_ITEM_BYTES, 917_504);
+  assert.equal(MAX_TOOL_PROGRESS_CHARS, 1_000);
 });
 
 test('subagent frames wait for their task, then land in its thread', async () => {
@@ -1077,6 +1081,21 @@ test('results are classified into the contract\'s failure classes', () => {
   // Failure text never carries a credential.
   assert.equal(oneLine('bad key sk-ant-api03-SECRETSECRET\nretry'), 'bad key [redacted] retry');
   assert.equal(oneLine('Authorization: Bearer abcdefghijkl'), 'Authorization: [redacted]');
+});
+
+test('a turn in which Claude ended the conversation fails and says so (Agent SDK 0.3.357)', async () => {
+  const failure = { class: 'unknown', code: 'conversation_ended', retryable: false,
+    message: 'Claude ended this conversation. Start a new session, or send /clear, to continue.' };
+  const runner = createRunner();
+  await startTurn(runner);
+  await runner.fake.push(sdk.result({ subtype: 'success', is_error: false, terminal_reason: 'conversation_ended', result: 'Goodbye.' }));
+  const [done] = payloads(runner.events, 'turn.completed');
+  assert.deepEqual([done.status, done.failure], ['failed', failure]);
+  assertValid(runner.events);
+  // The same however Claude Code flags it, and when an interrupt was on its way.
+  const ended = { subtype: 'success', is_error: true, terminal_reason: 'conversation_ended', result: '' };
+  assert.deepEqual(classifyResult(ended), { status: 'failed', failure });
+  assert.deepEqual(classifyResult(ended, { interruptRequested: true }), { status: 'failed', failure });
 });
 
 test('a turn auto mode ended because it could not check an action fails as a permission error that says so (Claude Code 2.1.337)', () => {

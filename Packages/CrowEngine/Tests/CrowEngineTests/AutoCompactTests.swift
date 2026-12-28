@@ -196,7 +196,7 @@ struct AutoCompactControllerTests {
 
     func fixture(
         tokens: Int = 500_000, idleMinutes: Double = 55, autoCompact: Bool = true,
-        id: UUID = UUID(), primaryLocked: Bool = false
+        id: UUID = UUID()
     ) -> (AppState, Session, AutoCompactController, Recorder) {
         let appState = AppState()
         var session = Session(id: id, name: "big", agentKind: .claudeCode)
@@ -213,7 +213,6 @@ struct AutoCompactControllerTests {
         let controller = AutoCompactController(
             appState: appState,
             settingsProvider: { ContextCompactionSettings(autoCompact: autoCompact) },
-            primaryLocked: { primaryLocked },
             io: AutoCompactController.IO(
                 captureComposer: { _ in recorder.composer },
                 send: { terminal, text in
@@ -240,19 +239,12 @@ struct AutoCompactControllerTests {
 
     /// crow#1805: no `/compact` paste into the primary while deterministic
     /// dispatch locks it; with the flag off it is compacted like any session.
-    @Test func theLockedPrimaryIsLeftOut() async {
-        let (_, _, locked, lockedRecorder) = fixture(id: AppState.managerSessionID, primaryLocked: true)
-        #expect(await locked.tick(now: now).isEmpty)
-        #expect(lockedRecorder.sent.isEmpty)
-
-        let (_, _, open, openRecorder) = fixture(id: AppState.managerSessionID, primaryLocked: false)
-        #expect(await open.tick(now: now).map(\.sent) == [true])
-        #expect(openRecorder.sent.map(\.1) == ["/compact\n"])
-
-        // The lock is the primary's only: another session is still compacted.
-        let (_, _, other, otherRecorder) = fixture(primaryLocked: true)
-        #expect(await other.tick(now: now).map(\.sent) == [true])
-        #expect(otherRecorder.sent.count == 1)
+    /// Nothing locks the primary (crow#1988): its conversation is open, so it
+    /// is compacted like any other.
+    @Test func thePrimaryManagerIsCompactedToo() async {
+        let (_, _, controller, recorder) = fixture(id: AppState.managerSessionID)
+        #expect(await controller.tick(now: now).count == 1)
+        #expect(recorder.sent.map(\.1) == ["/compact\n"])
     }
 
     @Test func aDraftInTheComposerBlocksTheSend() async {

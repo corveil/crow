@@ -7,9 +7,10 @@ import Foundation
 //
 // A Manager runs on the SDK when the global flag is on, its `agentRuntime` is
 // `sdk` (a new one takes `sdkRuntime.byKind.manager`) and its agent is Claude
-// Code. It then has no tmux terminal: its agent runs in a detached runner,
-// started at crowd start and on demand, resumed by its conversation id. Its
-// first message is its brief, and `seeded` means the runner acknowledged it.
+// Code, or Codex on a host that can start it (crow#1875). It then has no tmux
+// terminal: its agent runs in a detached runner, started at crowd start and on
+// demand, resumed by its conversation id. Its first message is its brief, and
+// `seeded` means the runner acknowledged it.
 // Every Crow-generated input reaches it as a queued turn through
 // `AgentInputRouter`, never as keystrokes. Nothing starts a runner before
 // crowd has reattached the ones a previous crowd left. If a runner still can't
@@ -118,13 +119,46 @@ extension ManagerSessionController {
         "seed:\(sessionID.uuidString.lowercased())"
     }
 
-    /// The runtime a new Manager gets: `sdkRuntime.byKind.manager` for Claude
-    /// Code while the flag is on, a terminal otherwise. Only where crowd runs
-    /// the SDK runtime: without a supervisor nothing could start the runner.
-    func newManagerRuntime(agentKind: AgentKind, requested: AgentRuntime? = nil) -> AgentRuntime {
-        guard owner.agentRuntime != nil, agentKind == .claudeCode else { return .terminal }
+    /// The runtime a new Manager gets: `sdkRuntime.byKind.manager` while the
+    /// flag is on, for an agent the SDK runs Managers on (Claude Code, and
+    /// Codex since crow#1875 on a host whose check says Codex starts there,
+    /// `host`, else ``SessionService/sdkHostStatus``), a terminal otherwise.
+    /// Only where crowd runs the SDK runtime: without a supervisor nothing
+    /// could start the runner. An explicit `requested` was checked by its RPC.
+    /// A default the host check holds back is logged, with the check's reason.
+    func newManagerRuntime(
+        agentKind: AgentKind, requested: AgentRuntime? = nil, host: AgentRuntimeStatus? = nil
+    ) -> AgentRuntime {
+        guard owner.agentRuntime != nil, SDKRuntimeSettings.supports(agent: agentKind, kind: .manager) else {
+            return .terminal
+        }
         if let requested { return requested }
-        return (try? sdkSettings().newSessionRuntime(requested: nil, kind: .manager, agent: agentKind)) ?? .terminal
+        let settings = sdkSettings()
+        let host = host ?? owner.sdkHostStatus()
+        if let why = settings.heldBackDefaultReason(kind: .manager, agent: agentKind, host: host) {
+            CrowLog.info("[Manager] WARNING: a new \(agentKind.rawValue) Manager: \(why)")
+        }
+        return (try? settings.newSessionRuntime(
+            requested: nil, kind: .manager, agent: agentKind, host: host)) ?? .terminal
+    }
+
+    /// The host check a new Manager on `agentKind` with no `--runtime`
+    /// reads (``SessionService/sdkHost(forDefault:agent:)``): it waits for
+    /// crowd's first check only where the Manager default wants the SDK for
+    /// an agent the check holds back (crow#1875 review round 3).
+    func sdkHostForNewManager(agentKind: AgentKind) async -> AgentRuntimeStatus? {
+        guard owner.agentRuntime != nil, SDKRuntimeSettings.supports(agent: agentKind, kind: .manager) else {
+            return nil
+        }
+        return await owner.sdkHost(forDefault: sdkSettings().runtime(for: .manager), agent: agentKind)
+    }
+
+    /// The same, for the primary Manager `ensureManagerSession` would create:
+    /// nil at once when the primary already exists, so a crowd restart never
+    /// waits on the check.
+    func sdkHostForNewPrimaryManager() async -> AgentRuntimeStatus? {
+        guard !appState.sessions.contains(where: { $0.id == AppState.managerSessionID }) else { return nil }
+        return await sdkHostForNewManager(agentKind: appState.agentKind(for: .manager))
     }
 
     func usesSDK(_ sessionID: UUID) -> Bool {
@@ -264,14 +298,23 @@ extension ManagerSessionController {
     }
 
     private func reportRefusedStart(_ id: UUID, why: String) -> ManagerSDKLaunchOutcome {
-        let text = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
-            + "running, so it stays on the SDK runtime. Send it a message to try again, or move it to a terminal "
-            + "with crow set-runtime --session \(id.uuidString) terminal."
+        let agent = appState.sessions.first(where: { $0.id == id })?.agentKind ?? .claudeCode
+        let text = Self.refusedStartText(id, why: why, agent: agent)
         CrowLog.info("[Manager] \(text)")
         if let session = appState.sessions.first(where: { $0.id == id }) {
             owner.onRuntimeSwitchProblem?(session, text)
         }
         return .failed(text)
+    }
+
+    /// What a refused start says. Only an agent `crow set-runtime` can move
+    /// is offered the move (crow#1875 review): Claude Code and Codex
+    /// (crow#1874).
+    nonisolated static func refusedStartText(_ id: UUID, why: String, agent: AgentKind) -> String {
+        let lead = "The SDK runtime didn't start this Manager (\(why)), and its previous runner may still be "
+            + "running, so it stays on the SDK runtime. Send it a message to try again"
+        guard RuntimeSwitchController.switchableAgents.contains(agent) else { return lead + "." }
+        return lead + ", or move it to a terminal with crow set-runtime --session \(id.uuidString) terminal."
     }
 
     /// Send the brief once, as the Manager's first message, and record that
@@ -313,11 +356,14 @@ extension ManagerSessionController {
 
     /// The Manager can't run on the SDK: put it on the terminal runtime and
     /// open its terminal, seeded with `brief` as a terminal Manager is. The
-    /// operator is told.
+    /// operator is told, and told when its terminal Codex can't resume its
+    /// thread (crow#1874), so that terminal doesn't continue the conversation
+    /// (`RuntimeSwitchController.codexManagerNotice(for:)`).
     private func moveToTerminal(_ id: UUID, why: String, brief: String?) -> ManagerSDKLaunchOutcome {
         guard let session = appState.sessions.first(where: { $0.id == id }) else { return .failed(why) }
         guard session.agentRuntime == .sdk else { return .movedToTerminal(why) }
         CrowLog.info("[Manager] \(session.name) can't run on the SDK runtime (\(why)); moving it to a terminal")
+        let notice = owner.runtimeSwitch.codexManagerNotice(for: session)
         do {
             try owner.runtimeSwitch.finishOnTerminal(id, openTerminal: false)
             if session.status != .completed, session.status != .archived {
@@ -328,6 +374,12 @@ extension ManagerSessionController {
                 + "either: \(error.localizedDescription)"
             owner.onRuntimeSwitchProblem?(session, text)
             return .failed(text)
+        }
+        if let notice {
+            owner.onRuntimeSwitchProblem?(
+                session, "The SDK runtime didn't start for this Manager (\(why)), so it runs in a terminal again, but "
+                    + notice)
+            return .movedToTerminal(why)
         }
         owner.onRuntimeSwitchProblem?(
             session, "The SDK runtime didn't start for this Manager, so it runs in a terminal again, resuming its "
@@ -476,6 +528,34 @@ extension SessionService {
     /// reports as `seeded`. Nil when no launch runs.
     public func awaitManagerLaunch(sessionID: UUID) async -> ManagerSDKLaunchOutcome? {
         await manager.awaitLaunch(sessionID)
+    }
+
+    /// Why a Manager that was just created didn't take its first prompt, once
+    /// its launch is done (waited for, bounded); nil when it did. In a terminal
+    /// it did when its brief was written and its pane opened: a terminal that
+    /// tmux refused keeps its row, without a binding. Ask right after
+    /// `createManagerSession`, without a suspension in between: a launch that
+    /// is over has no outcome any more.
+    public func managerSeedProblem(sessionID: UUID) async -> String? {
+        for _ in 0..<ManagerJobRunner.launchWaits {
+            switch await manager.awaitLaunch(sessionID) {
+            case .running(seeded: true)?: return nil
+            case .running?: return "The Manager's SDK runner didn't acknowledge its first prompt"
+            case .failed(let why)?: return why
+            case .movedToTerminal?: break
+            case nil:
+                if await agentRecords?.isAccepted(commandID: ManagerSessionController.seedCommandID(sessionID)) == true { return nil }
+            }
+            guard isSDKManager(sessionID) else {
+                let pane = appState.sessions.first { $0.id == sessionID }
+                    .flatMap { AgentStateReport.agentTerminal(for: $0, appState: appState) }
+                return ManagerCreation.seeded(
+                    promptGiven: true, briefWritten: FileManager.default.fileExists(atPath: TodoRPC.explorePromptPath(sessionID: sessionID)),
+                    paneUp: pane?.tmuxBinding != nil)
+                    ? nil : "The Manager's first prompt wasn't written, or its terminal never came up"
+            }
+        }
+        return "The Manager's SDK runner hadn't acknowledged its first prompt in time"
     }
 
     /// For a Manager on the SDK runtime: once its launch is done (waited for,

@@ -9,6 +9,10 @@ xcuserdata/
 # Coverage summaries (`make coverage`) — uploaded as a CI artifact, never committed
 coverage/
 
+# Python bytecode (evals, skill helpers)
+__pycache__/
+*.pyc
+
 # Generated sources
 Sources/Crow/Generated/
 Sources/CrowCLI/Generated/

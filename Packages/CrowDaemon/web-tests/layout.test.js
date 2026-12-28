@@ -1,0 +1,710 @@
+'use strict';
+const path = require('path');
+const { findChrome, launch } = require('./browser');
+
+// crow#1979: what the session view looks like once it is laid out, in a real
+// Chrome (browser.js), since jsdom has no layout. For a Claude and a Codex
+// session with invented work, at desktop and phone size:
+//   - an opened diff or command pushes the rows after it down, alone and
+//     inside a group, and nothing in the log covers its neighbor;
+//   - the message box stays at least 200 px wide during a question and an
+//     approval at 390 px, and every control stays on the screen;
+//   - Fix Checks says on screen, not in the hidden terminal, that it was sent,
+//     is held, was refused or failed, with the reason;
+//   - the Scorecard's Pipeline and Evals cards (crow#1982), every table open,
+//     fit a phone with no sideways scroll and no number cut off;
+//   - New (crow#1988), with a request, a Manager, an issue link, a pull request
+//     link and a failed start, its options open: every control on the screen,
+//     and none covering another;
+//   - the release card (crow#2017) stays on screen while an SDK session's log
+//     scrolls and above a terminal, fits both widths, leaves the session most
+//     of the screen, and can be read in both themes and worked by keyboard.
+//
+// Needs a Chrome. Without one it is skipped, except in CI, where that fails.
+// CROW_WEB_TEST_SHOTS=<dir> also saves a screenshot of each state.
+const SHOTS = process.env.CROW_WEB_TEST_SHOTS || null;
+const DESKTOP = { width: 1280, height: 800 };
+const PHONE = { width: 390, height: 844, touch: true };
+const SESSION = '5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21';
+
+let failed = 0;
+function check(name, ok, detail) {
+  if (ok) console.log('  ok  ' + name);
+  else { failed++; console.log('  FAIL ' + name + (detail ? '\n       ' + detail : '')); }
+}
+
+// ---------------------------------------------------------------------------
+// An invented session: a running turn with edits and commands between replies.
+// ---------------------------------------------------------------------------
+const CAPABILITIES = {
+  claude: require('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/capabilities-claude.json'),
+  codex: require('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/capabilities-codex.json'),
+};
+const TURN = 'turn:demo:1';
+const AT = '2026-12-26T15:00:00.000Z';
+
+function numbered(events) {
+  return events.map(([type, payload], i) => ({ v: 1, session_id: SESSION, session_seq: i + 1, at: AT, type, payload }));
+}
+const item = (id, fields) => ['item.upserted', Object.assign({ item_id: 'item:demo:' + id, turn_id: TURN,
+  status: 'completed', started_at: AT, completed_at: AT }, fields)];
+const reply = (id, text) => item(id, { kind: 'assistant_message', text });
+
+const OLD_LINES = Array.from({ length: 14 }, (_, i) => `  retry(${i}, { delay: ${i * 100} });`);
+const NEW_LINES = OLD_LINES.map((l) => l.replace('delay', 'backoff'));
+const OUTPUT = Array.from({ length: 16 }, (_, i) => `ok   test ${i + 1}: retries after ${i * 100} ms`).join('\n');
+
+function edit(harness, id, file) {
+  const input = harness === 'codex' ? { file_path: '/work/acme-api/' + file, kind: 'update' }
+    : { file_path: '/work/acme-api/' + file, old_string: OLD_LINES.join('\n'), new_string: NEW_LINES.join('\n') };
+  const hunk = { old_start: 1, old_lines: 14, new_start: 1, new_lines: 14,
+    lines: OLD_LINES.map((l) => '-' + l).concat(NEW_LINES.map((l) => '+' + l)) };
+  return item(id, { kind: 'tool_call', tool_name: harness === 'codex' ? 'apply_patch' : 'Edit', tool_kind: 'file_change',
+    input, output_text: 'Updated.', is_error: false,
+    result: { type: 'file_change', change: 'update', file_path: '/work/acme-api/' + file, hunks: [hunk] } });
+}
+function command(harness, id, text) {
+  return item(id, { kind: 'tool_call', tool_name: harness === 'codex' ? 'shell' : 'Bash', tool_kind: 'command',
+    input: { command: text }, output_text: OUTPUT, is_error: false, result: { type: 'command', exit_code: 0 } });
+}
+
+function work(harness) {
+  return [
+    ['session.started', { conversation_id: 'c1', harness, model: harness === 'codex' ? 'gpt-6.2-astra' : 'claude-opus-5-6',
+      permission_mode: 'default', cwd: '/work/acme-api', capabilities: CAPABILITIES[harness] }],
+    item('u1', { kind: 'user_message', text: 'Make the API client back off between retries.', delivery: 'start' }),
+    ['turn.started', { turn_id: TURN, status: 'running', user_item_id: 'item:demo:u1' }],
+    reply('a1', 'The client retries at a fixed delay. I’ll change it to back off.'),
+    edit(harness, 'e1', 'src/client.ts'),
+    reply('a2', 'Now the tests.'),
+    command(harness, 'c1', 'npm test -- client'),
+    reply('a3', 'They pass. The other two callers need the same change.'),
+    edit(harness, 'e2', 'src/billing.ts'),
+    edit(harness, 'e3', 'src/search.ts'),
+    command(harness, 'c2', 'npm test'),
+    reply('a4', 'All three callers back off now, and every test passes.'),
+  ];
+}
+
+const QUESTIONS = [
+  { id: 'q1', header: 'Limit', question: 'How many times should it retry?', multi_select: false,
+    options: [{ label: 'Three times', description: 'What it does today.' }, { label: 'Five times' }] },
+  { id: 'q2', header: 'Jitter', question: 'Add random jitter to the delay?', multi_select: false,
+    options: [{ label: 'Yes' }, { label: 'No' }] },
+];
+function question(harness, questions) {
+  return ['request.opened', { request_id: 'request:demo:q', turn_id: TURN, kind: 'user_input', status: 'pending',
+    response_capability: { type: 'live', supports_feedback: false }, created_at: AT,
+    tool_name: harness === 'codex' ? 'request_user_input' : 'AskUserQuestion', questions }];
+}
+function approval(harness) {
+  return [item('p1', { kind: 'tool_call', status: 'waiting', completed_at: undefined,
+    tool_name: harness === 'codex' ? 'shell' : 'Bash', tool_kind: 'command', input: { command: 'git push origin HEAD' } }),
+  ['request.opened', { request_id: 'request:demo:p', item_id: 'item:demo:p1', turn_id: TURN, kind: 'command', status: 'pending',
+    response_capability: { type: 'live', supports_feedback: harness !== 'codex' }, created_at: AT,
+    tool_name: harness === 'codex' ? 'shell' : 'Bash', command: 'git push origin HEAD',
+    offered_decisions: ['accept', 'decline', 'cancel'] }]];
+}
+
+// Opens the invented session in a fresh page.
+async function openSession(chrome, size, harness, extra = []) {
+  const page = await chrome.open(size);
+  const pending = extra.find(([type]) => type === 'request.opened');
+  const row = {
+    id: SESSION, name: 'api-retry-backoff', status: 'active', kind: 'work', agent_runtime: 'sdk',
+    agent_kind: harness === 'codex' ? 'codex' : 'claude-code', agent_display_name: harness === 'codex' ? 'Codex' : 'Claude Code',
+    repo: 'acme-api', branch: 'feature/retry-backoff', worktree_path: '/work/acme-api',
+    activity: pending ? 'waiting' : 'working', agent_state: pending ? 'waiting_permission' : 'working', working_since: AT,
+    pending_request: pending ? { id: pending[1].request_id, kind: pending[1].kind, tool_name: pending[1].tool_name } : null,
+    agent_runner: { context: { used_tokens: 84000, window_tokens: 200000 } },
+    links: [{ id: 'l1', label: 'PR #12', url: 'https://github.com/acme/api/pull/12', type: 'pr' }],
+  };
+  await page.run((session, events) => {
+    Object.assign(window.__server, {
+      'list-sessions': { sessions: [session] },
+      'list-sessions-live': { sessions: { [session.id]: { can_dispatch: true,
+        pr: { has_pr: true, is_open: true, checks: 'failing', review: 'reviewRequired', merge: 'mergeable', failed_checks: ['unit'] } } } },
+      'agent-events-subscribe': { mode: 'replay', events, high_water: events.length },
+      'list-terminals': { terminals: [] },
+      'get-config': { config: '{}' },
+    });
+  }, row, numbered(work(harness).concat(extra)));
+  await page.run(async (id) => { await refreshSessions(); await refreshLive(); await selectSession(id); }, SESSION);
+  await page.until('the log', () => document.querySelectorAll('#agent-log .agent-assistant').length === 4);
+  await page.frames();
+  return page;
+}
+
+async function shot(page, name) {
+  if (!SHOTS) return;
+  await new Promise((r) => setTimeout(r, 400)); // a dialog fades in
+  await page.screenshot(path.join(SHOTS, name + '.png'));
+}
+
+// ---------------------------------------------------------------------------
+// In-page measurements
+// ---------------------------------------------------------------------------
+
+// Every place in the log where something is drawn over what follows it.
+function overlaps() {
+  const out = [];
+  const name = (n) => (n.dataset.itemId || n.className) + '';
+  const lists = [document.getElementById('agent-log'), ...document.querySelectorAll('#agent-log .agent-group-body')];
+  for (const list of lists) {
+    const rows = [...list.children].filter((n) => n.getClientRects().length);
+    rows.forEach((row, i) => {
+      // The lowest thing the row draws, wherever its own box ends.
+      // A closed row's body still has a box in Chrome, but isn't drawn.
+      const inner = [row, ...(row.open ? row.querySelectorAll(':scope > .agent-row-body, :scope > .agent-row-body > *') : [])];
+      const bottom = Math.max(...inner.map((n) => n.getBoundingClientRect().bottom));
+      const next = rows[i + 1];
+      if (next && bottom > next.getBoundingClientRect().top + 0.5) {
+        out.push(name(row) + ' ends at ' + Math.round(bottom) + ', ' + name(next) + ' starts at '
+          + Math.round(next.getBoundingClientRect().top));
+      }
+    });
+  }
+  return out;
+}
+
+// The composer's box and the controls beside it.
+function composer() {
+  const rect = (n) => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
+  const form = document.getElementById('agent-composer');
+  const controls = [...form.children].filter((n) => n.tagName === 'BUTTON' && n.getClientRects().length);
+  const boxes = controls.concat(document.getElementById('agent-input')).map((n) => ({ id: n.id, r: rect(n) }));
+  const bad = [];
+  for (const { id, r } of boxes) {
+    if (r.left < 0 || r.right > innerWidth + 0.5 || r.bottom > innerHeight + 0.5) bad.push(id + ' is off the screen');
+  }
+  boxes.forEach((a, i) => boxes.slice(i + 1).forEach((b) => {
+    if (a.r.left < b.r.right - 0.5 && b.r.left < a.r.right - 0.5 && a.r.top < b.r.bottom - 0.5 && b.r.top < a.r.bottom - 0.5) {
+      bad.push(a.id + ' covers ' + b.id);
+    }
+  }));
+  return { width: Math.round(rect(document.getElementById('agent-input')).width), height: Math.round(form.getBoundingClientRect().height),
+    controls: controls.map((n) => n.id), bad };
+}
+
+// The message an operator can see: the topmost thing at its own center.
+function visibleMessage() {
+  for (const node of document.querySelectorAll('.notice-toast, .modal-dialog-backdrop .text-prompt-card')) {
+    const r = node.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight && top && node.contains(top)) return node.textContent;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+async function rows(chrome, where, size, harness) {
+  const page = await openSession(chrome, size, harness);
+  const tag = where + '-' + harness;
+  const open = (id) => page.run((itemId) => {
+    const row = document.querySelector('#agent-log details[data-item-id="' + itemId + '"]');
+    row.querySelector(':scope > summary').click();
+    return row.open;
+  }, 'item:demo:' + id);
+  const clean = async (name) => {
+    await page.frames();
+    const found = await page.run(overlaps);
+    check(tag + ': ' + name, !found.length, found.join('; '));
+  };
+  await clean('closed rows don’t overlap');
+  check(tag + ': the diff opens', await open('e1'));
+  await clean('an opened diff pushes the rows after it down');
+  await page.run(() => { document.getElementById('agent-log').scrollTop = 0; });
+  await page.frames();
+  await shot(page, tag + '-diff');
+  check(tag + ': the command opens', await open('c1'));
+  await clean('so does an opened command');
+  check(tag + ': the group opens', await page.run(() => {
+    const group = document.querySelector('#agent-log details.agent-group');
+    group.querySelector(':scope > summary').click();
+    return group.open;
+  }));
+  await page.until('the group’s calls', () => document.querySelectorAll('#agent-log .agent-group-body > *').length === 3);
+  await open('e2');
+  await open('c2');
+  await clean('a diff and a command opened inside a group do too');
+  await page.run(() => document.querySelector('#agent-log details.agent-group').scrollIntoView());
+  await page.frames();
+  await shot(page, tag + '-group');
+  await page.close();
+}
+
+async function composers(chrome, harness) {
+  const states = [
+    ['question', [question(harness, QUESTIONS.slice(0, 1))]],
+    ['first-of-two', [question(harness, QUESTIONS)]],
+    ['last-of-two', [question(harness, QUESTIONS)], () => document.querySelector('.agent-question-option').click()],
+    ['approval', approval(harness)],
+    // Codex takes no feedback with a decline, so what is typed queues.
+    ['approval-typed', approval(harness), () => {
+      const input = document.getElementById('agent-input');
+      input.value = 'Push to a branch instead';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }],
+  ];
+  for (const [name, extra, then] of states) {
+    for (const size of [PHONE, { width: 320, height: 640, touch: true }, { width: 820, height: 1180, touch: true }]) {
+      const page = await openSession(chrome, size, harness, extra);
+      await page.until('the request', () => agentView.requests.size === 1 && !!document.querySelector(
+        '#agent-question:not([hidden]), #agent-request-bar:not([hidden])'));
+      if (then) {
+        await page.run(then);
+        if (name === 'last-of-two') await page.until('the last question', () => !document.getElementById('agent-prev').hidden);
+      }
+      await page.frames();
+      const c = await page.run(composer);
+      const tag = harness + ' ' + name + ' at ' + size.width + ' px';
+      check(tag + ': the message box is at least 200 px wide', c.width >= 200, 'it is ' + c.width + ' px');
+      check(tag + ': every control is on screen and clear of the others', !c.bad.length, c.bad.join('; '));
+      const sends = harness === 'claude' || name !== 'approval';
+      check(tag + ': Stop is there' + (sends ? ', and Send' : ''), c.controls.includes('agent-stop')
+        && c.controls.includes('agent-send') === sends, c.controls.join(' '));
+      if (process.env.CROW_WEB_TEST_VERBOSE) console.log('       ' + JSON.stringify(c));
+      if (size === PHONE) await shot(page, 'phone-' + harness + '-' + name);
+      await page.close();
+    }
+  }
+}
+
+async function quickActions(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  const press = async (answer) => {
+    await page.run((a) => {
+      document.querySelectorAll('.notice-toast').forEach((n) => n.click());
+      const ok = document.querySelector('.modal-dialog-backdrop .text-prompt-btn');
+      if (ok) ok.click();
+      window.__server['quick-action'] = a.error ? () => { throw new Error(a.error); } : a;
+      const button = [...document.querySelectorAll('#detail-header .action-btn')].find((b) => b.textContent === 'Fix Checks');
+      button.click();
+    }, answer);
+    return page.until('a message', visibleMessage).catch(() => null);
+  };
+  const held = 'the agent is waiting on an approval or question; Crow will send this once it is answered';
+  const cases = [
+    ['sent', { dispatched: true }, 'Fix Checks sent'],
+    ['held', { dispatched: false, held: true, reason: held }, held],
+    ['refused', { dispatched: false, reason: 'this session has no linked PR' }, 'this session has no linked PR'],
+    ['failed', { error: 'Quick actions require tmux on the daemon host' }, 'Quick actions require tmux on the daemon host'],
+  ];
+  for (const [name, answer, want] of cases) {
+    const said = await press(answer);
+    check(where + ': Fix Checks ' + name + ' says so on screen', !!said && said.includes('Fix Checks') && said.includes(want),
+      'it said ' + JSON.stringify(said));
+    await shot(page, where + '-fix-checks-' + name);
+  }
+  await page.close();
+}
+
+// ---------------------------------------------------------------------------
+// The Scorecard's Pipeline and Evals cards, with the widest invented numbers.
+// ---------------------------------------------------------------------------
+async function scorecard(chrome, where, size) {
+  const page = await chrome.open(size);
+  const big = { suites_per_merged_pr: 128.4, unasked_suites: 12, branch_updates_per_merge: 104.2, approval_to_merge_minutes: 1091.3 };
+  const days = Array.from({ length: 30 }, (_, i) => Object.assign({ day: new Date(Date.UTC(2026, 11, 28 - i)).toISOString().slice(0, 10),
+    merged: 136, suites: 900, branch_updates: 700, unmatched_runs: i === 3 ? 2 : 0, complete: i > 0 },
+  i % 7 === 4 ? { merged: 0, suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, approval_to_merge_minutes: null } : big));
+  const repo = (name, gated) => ({ repo: name, read_at: AT, error: null, label_gated: gated, suite_workflows: ['.github/workflows/test.yml'],
+    recent: Object.assign({ from: '2026-12-27', to: '2026-12-28', merged: 272 }, big),
+    normal: Object.assign({}, big, { unasked_suites: null }),
+    alerts: [{ metric: 'suites_per_merged_pr', text: '128.4 full suites per merged PR. Normal here is 3.2.' }], days });
+  const cases = ['empty-pr-body', 'rebase-only-conflict-reviewed', 'reviewer-approves-while-held-and-the-label-comes-back']
+    .map((name) => ({ name, passed: 2, total: 3, errors: 1, expected_failure: false, delta: 0.67, change: 'worse', before: { passed: 3, total: 3, at: AT } }));
+  await page.run((numbers) => {
+    window.__server['get-merge-numbers'] = numbers;
+    window.__server['get-scorecard'] = { telemetryEnabled: false, telemetryCapturing: false, snapshotCount: 0,
+      currentWeek: { weekStartMillis: 1766966400000 }, priorWeeks: [], sessions: [] };
+  }, {
+    pipeline: { targets: { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, approval_to_merge_minutes: 30 },
+      repos: [repo('acme-industries/warehouse-inventory-api', true), repo('acme/site', false)], not_read: [] },
+    evals: [
+      { suite: 'field', title: 'Field evals', command: 'x', folder: '/x', unreadable_runs: 0, last: { at: AT, model: 'claude-haiku-4-5-20251001',
+        commit: '0123456789abcdef', uncommitted: true, partial: true, unreadable: 1, passed: 6, total: 9, cases } },
+      { suite: 'skills', title: 'Skill evals', command: 'bash evals/run-skills.sh', folder: '/x', unreadable_runs: 0, last: null },
+    ],
+  });
+  await page.run(() => { selectBoard('scorecard'); });
+  await page.until('the cards', () => document.querySelectorAll('.score-pipeline, .score-evals').length === 2);
+  await shot(page, where + '-scorecard');
+  await page.run(() => { document.querySelectorAll('.merge-details').forEach((d) => { d.open = true; }); });
+  await page.frames();
+  const wide = await page.run(() => {
+    const board = document.getElementById('board');
+    const right = Math.min(innerWidth, board.getBoundingClientRect().right);
+    const out = [...board.querySelectorAll('.score-pipeline *, .score-evals *')]
+      .filter((n) => n.getClientRects().length && (n.getBoundingClientRect().right > right + 0.5 || n.scrollWidth > n.clientWidth + 1 && n.clientWidth > 0))
+      .map((n) => n.tagName + '.' + n.className + ' ' + n.textContent.slice(0, 40));
+    if (board.scrollWidth > board.clientWidth) out.push('#board scrolls sideways');
+    if (document.documentElement.scrollWidth > innerWidth) out.push('the page scrolls sideways');
+    return out;
+  });
+  check(where + ': the Scorecard’s Pipeline and Evals cards fit', wide.length === 0, wide.slice(0, 6).join('\n       '));
+  await shot(page, where + '-scorecard-open');
+  await page.close();
+}
+
+// ---------------------------------------------------------------------------
+// New: one box that starts anything (crow#1988).
+// ---------------------------------------------------------------------------
+async function newBox(chrome, where, size) {
+  const page = await chrome.open(size);
+  const modes = [['plan', 'Plan'], ['default', 'Manual'], ['acceptEdits', 'Accept edits'], ['auto', 'Auto']]
+    .map(([value, label]) => ({ value, label, description: 'Claude edits files and runs commands on its own, and asks before the risky ones.' }));
+  const agent = (kind, name, models) => ({ kind, name, available: true, work_runtime: 'sdk', manager_runtime: 'sdk',
+    review_runtime: 'sdk', sdk_problem: null, effort_levels: ['low', 'medium', 'high'], permission_modes: modes,
+    models: models.map((m) => ({ value: m, display_name: m, supported_effort_levels: ['low', 'medium', 'high'], supports_auto_mode: true })) });
+  await page.run((agents) => {
+    localStorage.removeItem('crow.newBox.options');
+    window.__server['workspace-list'] = { workspaces: [{ id: 'w1', name: 'Acme Industries' }] };
+    window.__server['defaults-get'] = { defaults: { manager_workspace: 'Acme Industries' } };
+    window.__server['workspace-repos'] = { path: '/work', repos: [{ name: 'warehouse-inventory-api' }, { name: 'site' }] };
+    window.__server['start-options'] = { agents, defaults: { work: { agent: 'claude-code', permission_mode: 'plan' },
+      manager: { agent: 'claude-code', permission_mode: 'auto' }, review: { agent: 'claude-code', permission_mode: 'auto' } } };
+    window.__server['start-preview'] = (p) => ({ url: p.url, kind: /pull/.test(p.url) ? 'pull_request' : 'issue',
+      repo: 'acme-industries/warehouse-inventory-api', number: 1042, author: 'octocat', state: 'open', mine: true, self_review: true,
+      title: 'Counts go negative when two pickers scan the same shelf at once', workspace: 'Acme Industries', clones_repo: true,
+      session: null, problem: null });
+    window.__server['work-on-issue'] = { route: 'start-work', status: 'error', step: 'create_worktree',
+      message: 'fatal: a branch named feature/warehouse-inventory-api-1042-counts-go-negative already exists',
+      fallback_manager: { id: 'm1', name: 'setup warehouse-inventory-api-1042' } };
+    document.querySelector('.nav-plus').click();
+  }, [agent('claude-code', 'Claude Code', ['opus', 'sonnet']), agent('codex', 'Codex', ['gpt-5.5-codex'])]);
+  await page.until('the box', () => document.querySelectorAll('.nb-agent option').length === 3
+    && document.querySelectorAll('.qs-repo option').length >= 3);
+  // The phone's sidebar slides away over the box.
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const problems = () => page.run(() => {
+    const out = [];
+    const board = document.getElementById('board');
+    if (document.documentElement.scrollWidth > innerWidth || board.scrollWidth > board.clientWidth) out.push('it scrolls sideways');
+    const card = document.querySelector('.quick-spawn');
+    const all = [...card.querySelectorAll('textarea, select, button, summary, a, .nb-plan, .qs-note, .qs-error')]
+      .filter((n) => n.getClientRects().length && n.checkVisibility({ contentVisibilityAuto: true }));
+    for (const n of all) {
+      n.scrollIntoView({ block: 'nearest' });
+      const r = n.getBoundingClientRect();
+      const name = n.className || n.tagName;
+      if (r.left < 0 || r.right > innerWidth || r.top < -1 || r.bottom > innerHeight + 1) out.push(name + ' is off the screen: ' + [r.left, r.top, r.right, r.bottom].map(Math.round));
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (!top || !(n.contains(top) || top.contains(n) && top.closest('.quick-spawn'))) out.push(name + ' is covered');
+      for (const m of all) {
+        if (m === n || n.contains(m) || m.contains(n)) continue;
+        const b = m.getBoundingClientRect();
+        if (r.left < b.right - 1 && b.left < r.right - 1 && r.top < b.bottom - 1 && b.top < r.bottom - 1) out.push(name + ' covers ' + (m.className || m.tagName));
+      }
+    }
+    board.scrollTop = 0;
+    return out;
+  });
+  const type = (text) => page.run((t) => {
+    const box = document.querySelector('.qs-prompt');
+    box.value = t;
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+  }, text);
+  const pick = (sel, value) => page.run((s, v) => {
+    const n = document.querySelector(s);
+    n.value = v;
+    n.dispatchEvent(new Event('change', { bubbles: true }));
+  }, sel, value);
+  const URL_OF = 'https://github.com/acme-industries/warehouse-inventory-api/';
+  const states = [
+    ['request', async () => { await pick('.qs-repo', 'warehouse-inventory-api'); await type('Stop the counts going negative.'); },
+      'Starts a Claude session in warehouse-inventory-api'],
+    ['options', async () => { await page.run(() => { document.querySelector('.nb-options').open = true; }); await pick('.nb-agent', 'codex');
+      await pick('.nb-model', 'gpt-5.5-codex'); await pick('.nb-effort', 'high'); await pick('.nb-mode', 'auto'); }, 'Starts a Codex session'],
+    ['manager', () => pick('.qs-repo', '/manager'), 'Starts a Codex Manager'],
+    ['pull-request', () => type(URL_OF + 'pull/1042'), 'on its branch'],
+    ['issue', () => type(URL_OF + 'issues/1042'), 'It clones'],
+    ['failed', () => page.run(() => { document.querySelector('.qs-send').click(); }), null],
+  ];
+  for (const [name, act, want] of states) {
+    await act();
+    await page.until(name, (w) => (w ? document.querySelector('.nb-plan').textContent.includes(w)
+      : !document.querySelector('.qs-error').hidden), want);
+    await page.frames();
+    const wrong = await problems();
+    check(where + ': New, ' + name, wrong.length === 0, wrong.slice(0, 6).join('\n       '));
+    await shot(page, where + '-new-' + name);
+  }
+  await page.close();
+}
+
+// The CI chip (crow#2007) in the header and on the sidebar row: every state on
+// screen and clear of its neighbours, in the light and dark skins.
+const CI_CHIPS = [
+  ['waiting', 'Waiting for ci:full', { label: false, awaits_label: true, queue: { phase: 'waiting', reasons: ['not approved yet'] } }, 'unknown'],
+  ['next', 'CI queue: next', { label: false, awaits_label: true, queue: { phase: 'next', reasons: [] } }, 'unknown'],
+  ['updating', 'CI queue: updating', { label: false, awaits_label: true, queue: { phase: 'updating', reasons: [] } }, 'unknown'],
+  ['running', 'ci:full · running', { label: true, suite: 'running' }, 'pending'],
+  ['passed', 'ci:full · passed', { label: true, suite: 'passed' }, 'passing'],
+  ['failed', 'ci:full · failed', { label: true, suite: 'failed' }, 'failing'],
+  // The longest words the merge train gives it (crow#1978).
+  ['train', 'Train 12 of 15 · needs you: stale approval', { label: false, awaits_label: true, queue: { phase: 'waiting',
+    reasons: [], train: { place: 12, of: 15, state: 'needs_you', stop: 'stale_approval', shadow: true } } }, 'unknown'],
+  ['train-labeled', 'ci:full · running · train 12 of 15', { label: true, suite: 'running', queue: { phase: 'updating',
+    reasons: [], train: { place: 12, of: 15, state: 'testing', stop: null, shadow: true } } }, 'pending'],
+];
+
+// The Merge train page (crow#1978) with long titles, in the light and dark
+// skins, with the CI queue on it too.
+async function mergeTrain(chrome, where, size) {
+  const page = await chrome.open(size);
+  const car = (place, number, title, state, over) => Object.assign({ place, number, title,
+    url: 'https://github.com/acme-industries/warehouse-inventory-api/pull/' + number, state, stop: null, has_turn: place === 1,
+    next_step: null, reasons: [], session: { id: 'S' + number, name: 'warehouse-' + number } }, over);
+  await page.run((train, compared, queue) => {
+    Object.assign(window.__server, { 'get-merge-train': train, 'get-merge-train-comparison': compared, 'get-ci-queue': queue });
+  }, { enabled: true, shadow: true, repos: [{ repo: 'acme-industries/warehouse-inventory-api', cars: [
+    car(1, 4821, 'Count reserved stock once per order line, not once per warehouse', 'testing',
+      { next_step: 'add_ci_full', reasons: ['it needs its full suite'] }),
+    car(2, 4822, 'Paginate', 'ready', { reasons: ['1 PR ahead of it'] }),
+    car(3, 4823, 'RetryTheNightlySupplierImportWhenTheConnectionDropsHalfwayThroughAPage', 'needs_you',
+      { stop: 'red_checks', reasons: ['its checks failed (Test (PostgreSQL), Lint, Quick checks)'] }),
+    car(4, 4824, 'Add a dry run', 'queued', { reasons: ['not approved yet'] }),
+  ], merged: [{ number: 4810, url: 'https://github.com/a/b/pull/4810' }], unreadable: [] }] },
+  { repos: [{ repo: 'acme-industries/warehouse-inventory-api', target_suites_per_pr: 1.5,
+    planned: { suites_per_pr: 1.12, merges: 14, merges_refused: 0 }, happened: { suites_per_pr: 4.5 },
+    prs: [{ number: 4810, outcome: 'merged_before_the_plan', planned_suites: 1, suites: 5, merged_at: AT }] }] },
+  { enabled: true, auto_merge_watcher_enabled: true, repos: [{ repo: 'acme-industries/warehouse-inventory-api', next: 4822,
+    queue: [{ number: 4822, title: 'Paginate', url: 'https://github.com/a/b/pull/4822', ready: true, reasons: [] }],
+    let_run: [], manual_merge: [], foreign_labeled: [], decisions: [], events: [] }] });
+  await page.run(() => { selectBoard('merge-train'); });
+  await page.until('the train', () => document.querySelectorAll('.train-car').length === 4);
+  await page.run(() => { document.querySelectorAll('.merge-details').forEach((d) => { d.open = true; }); });
+  for (const theme of ['dark', 'light']) {
+    await page.run((t) => { document.documentElement.setAttribute('data-theme', t); }, theme);
+    await page.frames();
+    const wide = await page.run(() => {
+      const board = document.getElementById('board');
+      const right = Math.min(innerWidth, board.getBoundingClientRect().right);
+      const out = [...board.querySelectorAll('*')].filter((n) => n.getClientRects().length && n.getBoundingClientRect().right > right + 0.5)
+        .map((n) => n.tagName + '.' + n.className + ' ' + n.textContent.slice(0, 40));
+      if (board.scrollWidth > board.clientWidth) out.push('#board scrolls sideways');
+      return out;
+    });
+    check(where + ' ' + theme + ': the Merge train page fits', wide.length === 0, wide.slice(0, 6).join('\n       '));
+    await shot(page, where + '-merge-train-' + theme);
+  }
+  await page.close();
+}
+
+async function ciChips(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  for (const [name, label, ci, checks] of CI_CHIPS) {
+    await page.run(async (id, facts, state) => {
+      const live = window.__server['list-sessions-live'].sessions[id];
+      window.__server['list-sessions-live'] = { sessions: { [id]: Object.assign({}, live, { ci_full: facts,
+        pr: Object.assign({}, live.pr, { checks: state, has_merge_label: true }) }) } };
+      await refreshLive();
+    }, SESSION, ci, checks);
+    for (const theme of ['dark', 'light']) {
+      await page.run((t) => { document.documentElement.setAttribute('data-theme', t); }, theme);
+      await page.frames();
+      const seen = await page.run((want) => {
+        const parts = [...document.querySelectorAll('#detail-header .pr-stat')];
+        const boxes = parts.map((n) => n.getBoundingClientRect());
+        const at = parts.findIndex((n) => n.textContent === want);
+        if (at < 0) return 'it is missing: ' + parts.map((n) => n.textContent).join(', ');
+        const r = boxes[at];
+        if (!r.width || r.left < 0 || r.right > innerWidth) return 'it is off the screen';
+        if (r.height > 24) return 'it wraps: ' + r.height + ' px high';
+        const hit = boxes.some((b, i) => i !== at && r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom);
+        if (hit) return 'it covers another part';
+        const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return parts[at].contains(top) ? '' : 'something covers it';
+      }, label);
+      check(where + ' ' + theme + ': ' + label, !seen, seen);
+      await shot(page, where + '-ci-' + name + '-' + theme);
+    }
+  }
+  await page.close();
+}
+
+// ---------------------------------------------------------------------------
+// The release card, as crowd sends it in each state (release-card.test.js has
+// the words).
+// ---------------------------------------------------------------------------
+const RELEASES = require('./fixtures/release-cards.json');
+
+function releaseState(name) {
+  const shift = Date.now() - 60000 - Date.parse(RELEASES[name].now);
+  return JSON.parse(JSON.stringify(RELEASES[name]), (k, v) => (typeof v === 'string' && /^\d{4}-\d\d-\d\dT[\d:]+Z$/.test(v)
+    ? new Date(Date.parse(v) + shift).toISOString() : v));
+}
+
+// The dialog that tags (crow#2018): on the screen, readable, open on Cancel.
+function releaseDialogProblems() {
+  const card = document.querySelector('.modal-dialog-backdrop .text-prompt-card');
+  const box = card.getBoundingClientRect();
+  const bad = [];
+  if (box.left < 0 || box.right > innerWidth || box.top < 0 || box.bottom > innerHeight) bad.push('it leaves the screen');
+  if (card.scrollWidth > card.clientWidth) bad.push('it scrolls sideways');
+  const buttons = [...card.querySelectorAll('button')];
+  if (document.activeElement !== buttons[0] || buttons[0].textContent !== 'Cancel') bad.push('it doesn’t open on Cancel');
+  if (buttons.some((b) => b.getBoundingClientRect().bottom > box.bottom)) bad.push('a button is cut off');
+  if (!card.textContent.includes('a'.repeat(40))) bad.push('the commit isn’t whole');
+  return bad.join('; ');
+}
+
+// What is wrong with how the card is drawn: "" when nothing is.
+function releaseCardProblems(terminal) {
+  const card = document.getElementById('detail-release');
+  const box = card.getBoundingClientRect();
+  const under = document.getElementById(terminal ? 'terminal-wrap' : 'agent-log').getBoundingClientRect();
+  const bad = [];
+  if (box.left < 0 || box.right > innerWidth + 0.5) bad.push('it is wider than the screen');
+  if (card.scrollWidth > card.clientWidth) bad.push('it scrolls sideways');
+  if (box.top < document.getElementById('detail-header').getBoundingClientRect().bottom - 0.5) bad.push('it covers the header');
+  if (box.bottom > under.top + 0.5) bad.push('it covers the session');
+  if (under.height < 140) bad.push('the session is left ' + Math.round(under.height) + ' px');
+  // Contrast of every text on it, against the card (its panels are close to it).
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const rgb = (color, over) => {
+    canvas.clearRect(0, 0, 1, 1);
+    for (const c of [over, color]) { if (c) { canvas.fillStyle = c; canvas.fillRect(0, 0, 1, 1); } }
+    return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const light = (c) => {
+    const [r, g, b] = c.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  for (const node of card.querySelectorAll('*')) {
+    const own = [...node.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim());
+    if (!own || !node.getClientRects().length || node.matches('.release-sr, button:disabled')) continue;
+    let ground = getComputedStyle(card).backgroundColor;
+    for (let n = node; n !== card; n = n.parentElement) {
+      const c = getComputedStyle(n).backgroundColor;
+      if (c !== 'rgba(0, 0, 0, 0)') { ground = c; break; }
+    }
+    const [a, b] = [light(rgb(getComputedStyle(node).color, ground)), light(rgb(ground))];
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < 4.5) bad.push('"' + node.textContent.slice(0, 30) + '" has contrast ' + ratio.toFixed(1));
+  }
+  return bad.join('; ');
+}
+
+async function releaseCards(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  const show = async (name, waits) => {
+    await page.run(async (s, aws) => {
+      uiConfig.isLocal = true;
+      Object.assign(window.__server['list-sessions'], { releases: [s.row], aws_waits: aws });
+      window.__server['release-get'] = { release: s.release };
+      await refreshSessions();
+      await loadRelease(s.row.id);
+    }, releaseState(name), waits || []);
+    await page.until(name, (headline) => document.querySelector('#detail-release .release-steps')
+      && document.querySelector('#detail-release .release-headline').textContent === headline,
+    waits ? 'Sign in to AWS to go on' : RELEASES[name].release.card.headline);
+    await page.frames();
+  };
+  const wait = [{ profile: 'demo', state: 'signed_out', signed_in: false, message: 'AWS profile demo is signed out.', since: AT,
+    signing_in: null, sign_in_error: null, sessions: [{ session_id: SESSION, session_name: 'api-retry-backoff',
+      steps: ['Read the task count', 'Read the service log'], since: AT }] }];
+  for (const theme of ['dark', 'light']) {
+    await page.run((t) => {
+      if (t === 'light') document.documentElement.dataset.theme = 'light';
+      else delete document.documentElement.dataset.theme;
+    }, theme);
+    for (const name of Object.keys(RELEASES)) {
+      await show(name, name === 'testing' ? wait : null);
+      for (const open of [true, false]) {
+        await page.run((o) => { if (releaseIsOpen() !== o) toggleReleaseCard(); }, open);
+        await page.frames();
+        const bad = await page.run(releaseCardProblems, false);
+        check(where + ' ' + theme + ': the release card, ' + name + (open ? '' : ', closed') + ', fits and can be read', !bad, bad);
+        if (open === (where === 'desktop')) await shot(page, where + '-release-' + name + '-' + theme);
+      }
+    }
+    await show('approve_tag');
+    await page.run(() => document.querySelector('#detail-release [data-offer="tag-1"]').click());
+    await page.frames();
+    const bad = await page.run(releaseDialogProblems);
+    check(where + ' ' + theme + ': the dialog that tags fits, and opens on Cancel', !bad, bad);
+    await shot(page, where + '-release-dialog-' + theme);
+    await page.run(() => document.querySelector('.modal-dialog-backdrop .text-prompt-btn').click());
+  }
+  // Open, or on a desktop the short conversation fits and has nothing to scroll.
+  await page.run(() => { if (!releaseIsOpen()) toggleReleaseCard(); });
+  await page.frames();
+  const scrolled = await page.run(() => {
+    const card = document.getElementById('detail-release');
+    const log = document.getElementById('agent-log');
+    const top = card.getBoundingClientRect().top;
+    log.scrollTop = 0;
+    const from = log.scrollTop;
+    log.scrollTop = log.scrollHeight;
+    return { moved: log.scrollTop - from, card: card.getBoundingClientRect().top - top };
+  });
+  check(where + ': it stays while the conversation scrolls', scrolled.moved > 0 && scrolled.card === 0, JSON.stringify(scrolled));
+
+  // Tab reaches everything on it, in order.
+  await show('testing', wait);
+  await page.run(() => { if (!releaseIsOpen()) toggleReleaseCard(); });
+  const stops = await page.run(() => [...document.querySelectorAll('#detail-release a[href], #detail-release button, #release-body')]
+    .filter((n) => { n.focus(); return document.activeElement === n && n.tabIndex === 0 && getComputedStyle(n).outlineStyle !== 'none'; })
+    .map((n) => (n.id || n.textContent)));
+  check(where + ': the keyboard reaches its links, its buttons and its details, and shows where it is',
+    ['Less', 'Sign in on this Mac', 'Sign in from my phone', 'release-body', 'Release page', 'GitHub run', 'Tag v0.6.0']
+      .every((name) => stops.includes(name)), stops.join(', '));
+
+  // The same session in a terminal.
+  await page.run(async (id) => {
+    window.__server['list-sessions'].sessions[0].agent_runtime = 'terminal';
+    window.__server['list-sessions'].aws_waits = [];
+    await refreshSessions();
+    showHome();
+    await selectSession(id);
+  }, SESSION);
+  await show('deploying');
+  const bad = await page.run(releaseCardProblems, true);
+  check(where + ': a terminal session has the same card', !bad, bad);
+  await shot(page, where + '-release-terminal');
+  await page.close();
+}
+
+(async () => {
+  const bin = findChrome();
+  if (!bin) {
+    const why = 'no Chrome found (set CROW_WEB_TEST_CHROME to one)';
+    if (process.env.CI) { console.log('FAIL ' + why); process.exit(1); }
+    console.log('SKIPPED: ' + why);
+    return;
+  }
+  const chrome = await launch(bin);
+  try {
+    console.log('Opened tool rows:');
+    for (const harness of ['claude', 'codex']) {
+      await rows(chrome, 'desktop', DESKTOP, harness);
+      await rows(chrome, 'phone', PHONE, harness);
+    }
+    console.log('The message box during a request:');
+    for (const harness of ['claude', 'codex']) await composers(chrome, harness);
+    console.log('Quick actions:');
+    await quickActions(chrome, 'desktop', DESKTOP);
+    await quickActions(chrome, 'phone', PHONE);
+    console.log('The Scorecard’s Pipeline and Evals cards:');
+    await scorecard(chrome, 'desktop', DESKTOP);
+    await scorecard(chrome, 'phone', PHONE);
+    console.log('The Merge train page:');
+    await mergeTrain(chrome, 'desktop', DESKTOP);
+    await mergeTrain(chrome, 'phone', PHONE);
+    console.log('New:');
+    await newBox(chrome, 'desktop', DESKTOP);
+    await newBox(chrome, 'phone', PHONE);
+    console.log('The release card:');
+    await releaseCards(chrome, 'desktop', DESKTOP);
+    await releaseCards(chrome, 'phone', PHONE);
+    console.log('The CI chip:');
+    await ciChips(chrome, 'desktop', DESKTOP);
+    await ciChips(chrome, 'phone', PHONE);
+  } finally {
+    await chrome.close();
+  }
+  console.log(failed ? `\n${failed} FAILED` : '\nAll passed');
+  process.exitCode = failed ? 1 : 0;
+})().catch((e) => { console.log('FATAL ' + (e && e.stack || e)); process.exit(1); });

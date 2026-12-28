@@ -53,6 +53,7 @@
     <aside id="sidebar"></aside>
     <main id="detail">
       <header id="detail-header"></header>
+      <div id="detail-release"></div>
       <div id="detail-artifacts"></div>
       <div id="detail-recordings"></div>
       <div id="tabbar"></div>
@@ -101,7 +102,8 @@
   <!-- Session-expired scrim (#679): on a confirmed 401 (sessionDead) this blocks
        all interaction with #app until re-login. Opaque (CROW-1460) so nothing
        behind it can be read; #statusbar is lifted above it so its Log in stays
-       reachable. -->
+       reachable. On a 403 (no web password: remote access is off) sidebar-chrome.js
+       rewords it and offers a reload. -->
   <div id="session-scrim" class="app-cover" hidden>
     <div class="scrim-card" role="alertdialog" aria-label="Session expired">
       <div class="scrim-title">Session expired</div>
@@ -137,21 +139,24 @@
        boards.js. Settings tab bodies register on CrowSettingsTabs; the
        settings.js shell is last. -->
   <script src="/rpc.js"></script>
+  <script src="/motion.js"></script>
   <script src="/web-diag.js"></script>
   <script src="/notifications.js"></script>
   <script src="/session-modals.js"></script>
   <script src="/brand-points.js"></script>
   <script src="/brand-particles.js"></script>
   <script src="/dom-morph.js"></script>
+  <script src="/session-needs.js"></script>
   <script src="/sidebar.js"></script>
   <script src="/sidebar-chrome.js"></script>
+  <script src="/machine-picker.js"></script>
   <script src="/pr-glyphs.js"></script>
   <script src="/recording-glyphs.js"></script>
   <script src="/session-row.js"></script>
   <script src="/session-menu.js"></script>
-  <script src="/session-groups.js"></script>
+  <script src="/merge-setting.js"></script>
+  <script src="/session-nesting.js"></script>
   <script src="/session-snooze.js"></script>
-  <script src="/session-catch-up.js"></script>
   <script src="/switcher.js"></script>
   <script src="/session.js"></script>
   <script src="/session-header.js"></script>
@@ -159,10 +164,15 @@
   <script src="/session-tabs.js"></script>
   <script src="/boards.js"></script>
   <script src="/scorecard-board.js"></script>
+  <script src="/scorecard-merges.js"></script>
   <script src="/tickets-board.js"></script>
   <script src="/reviews-board.js"></script>
   <script src="/scratch-board.js"></script>
   <script src="/dispatch-log.js"></script>
+  <script src="/ci-queue-view.js"></script>
+  <script src="/merge-train.js"></script>
+  <script src="/new-box.js"></script>
+  <script src="/quick-spawn.js"></script>
   <script src="/terminal.js"></script>
   <script src="/message-copy.js"></script>
   <script src="/composer-viewport.js"></script>
@@ -181,6 +191,8 @@
   <script src="/agent-components.js"></script>
   <script src="/composer-focus.js"></script>
   <script src="/inbox.js"></script>
+  <script src="/release-card.js"></script>
+  <script src="/release-approve.js"></script>
   <script src="/tui-record.js"></script>
   <script src="/setup.js"></script>
   <script src="/router.js"></script>

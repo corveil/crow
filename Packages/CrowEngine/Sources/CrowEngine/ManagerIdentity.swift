@@ -77,6 +77,17 @@ public enum ManagerIdentity {
         for session: Session, cwd: String, devRoot: String?
     ) -> String? {
         guard session.agentKind == .claudeCode else { return nil }
+        return extraManagerRoot(for: session, cwd: cwd, devRoot: devRoot)
+    }
+
+    /// The development root an extra Manager running in its identity folder
+    /// is cut off from, whatever its agent: the SDK runtime gives it to a
+    /// Claude Code runner as `additional_directories` and to a Codex runner
+    /// as a writable root (crow#1875). Nil for the primary Manager and for an
+    /// extra Manager with a folder of its own.
+    static func extraManagerRoot(
+        for session: Session, cwd: String, devRoot: String?
+    ) -> String? {
         guard session.id != AppState.managerSessionID else { return nil }
         guard let root = devRoot else { return nil }
         let identity = (directory(devRoot: root, sessionID: session.id) as NSString)

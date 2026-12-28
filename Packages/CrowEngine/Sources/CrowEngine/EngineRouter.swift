@@ -97,10 +97,9 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
     ) { existing, _ in existing }
     handlers.merge(makeEngineLinkHandlers(appState: ctx.appState, store: ctx.store)
     ) { existing, _ in existing }
-    // Settle a session as done for now (crow#1827).
+    // Second-PR offers (crow#1833).
     handlers.merge(
-        makeEngineSettleHandlers(
-            appState: ctx.appState, sessionService: ctx.sessionService, loadConfig: ctx.loadConfig)
+        makeEnginePROfferHandlers(appState: ctx.appState, store: ctx.store)
     ) { existing, _ in existing }
     handlers.merge(
         makeEngineHookHandlers(
@@ -119,7 +118,9 @@ public func makeEngineRouter(_ ctx: EngineContext) -> CommandRouter {
         ctx.sessionService.agentQueue = queue
         return queue
     }()
-    handlers.merge(makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue)) { existing, _ in existing }
+    handlers.merge(
+        makeEngineAgentInputHandlers(inputRouter: inputRouter, queue: agentQueue)
+    ) { existing, _ in existing }
     handlers.merge(
         makeEngineAgentComposerHandlers(
             appState: ctx.appState, store: ctx.store, queue: agentQueue, runtime: ctx.agentRuntime)

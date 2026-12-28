@@ -310,12 +310,22 @@ function agentToolAction(item) {
         object: parts[0] + ': ' + parts.slice(1).join('__') };
     }
   }
+  // Any other harness's tools (Codex's `shell`, `apply_patch`, `web_search`,
+  // `view_image`, crow#1873), by kind, from the contract's input fields.
   switch (kind) {
-    case 'command': return { key: 'command', present: 'Running', past: 'Ran', base: 'Run', object: 'a command' };
-    case 'file_change': return file(EDIT, input.file_path);
-    case 'file_read': return file(READ, input.file_path);
+    case 'command':
+      return { key: 'command', present: 'Running', past: 'Ran', base: 'Run',
+        object: agentProgramName(input.command) || 'a command' };
+    case 'file_change': return file(held ? HELD : EDIT, input.file_path);
+    case 'file_read': return file(READ, input.file_path || input.path);
     case 'search': return { key: 'search', present: 'Searching', past: 'Searched', base: 'Search', object: '' };
-    case 'web': return { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
+    case 'web': {
+      let host = null;
+      try { host = input.url ? new URL(String(input.url)).host || null : null; } catch (_) { host = null; }
+      return host
+        ? { key: 'web', present: 'Opening', past: 'Opened', base: 'Open', object: host }
+        : { key: 'web', present: 'Searching', past: 'Searched', base: 'Search', object: 'the web' };
+    }
     case 'mcp': return { key: 'mcp', present: 'Calling', past: 'Called', base: 'Call', object: name || 'a tool' };
     case 'task': return { key: 'task', present: 'Running', past: 'Ran', base: 'Run', object: 'a subagent' };
     case 'question': return { key: 'question', present: 'Asking', past: 'Asked', base: 'Ask', object: 'a question' };
@@ -343,6 +353,13 @@ function agentToolLabel(item) {
   const state = agentToolState(item);
   const verb = state === 'in_progress' ? a.present : state === 'done' ? a.past : a.base;
   return [verb, a.object].filter(Boolean).join(' ');
+}
+
+// What a call still running says it is doing (the item's `progress`: a Codex
+// MCP task's status, crow#1931), as one line; '' for any other call.
+function agentToolProgress(item) {
+  if (!item || item.kind !== 'tool_call' || agentToolState(item) !== 'in_progress') return '';
+  return typeof item.progress === 'string' ? agentFirstLine(item.progress) : '';
 }
 
 const AGENT_TOOL_STATE_LABEL = {
@@ -530,14 +547,17 @@ function agentGroupRows(entries, ctx) {
       const live = ctx.live && group.some((i) => AGENT_OPEN_ITEM.has(i.status));
       const failed = group.some((i) => i.kind === 'tool_call' && agentToolState(i) === 'failed');
       let header;
+      let progress = '';
       if (live) {
         const current = group.filter((i) => AGENT_OPEN_ITEM.has(i.status)).pop();
-        header = ctx.doingNow || (current.kind === 'reasoning' ? 'Thinking' : agentToolLabel(current));
+        // Progress is this call's own, so the header names the call beside it.
+        progress = agentToolProgress(current);
+        header = (!progress && ctx.doingNow) || (current.kind === 'reasoning' ? 'Thinking' : agentToolLabel(current));
       } else {
         header = agentGroupSummary(group);
       }
       rows.push({
-        type: 'tool-group', key: 'group:' + group[0].item_id, items: group.slice(), live, failed, header,
+        type: 'tool-group', key: 'group:' + group[0].item_id, items: group.slice(), live, failed, header, progress,
         children: group.map((i) => (i.kind === 'reasoning'
           ? { type: 'reasoning', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) }
           : { type: 'call', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) })),
@@ -1001,6 +1021,7 @@ agentRowRenderers['tool-group'] = (row, ctx, extra) => {
   const d = agentDetails('agent-row agent-group' + (row.live ? ' live' : '') + (row.failed ? ' failed' : ''), ctx);
   const sum = el('summary', 'agent-row-summary');
   sum.appendChild(el('span', 'agent-row-label', row.header));
+  if (row.progress) sum.appendChild(el('span', 'agent-row-preview', row.progress));
   if (extra) sum.appendChild(extra);
   sum.appendChild(el('span', 'agent-row-count', String(row.items.length)));
   if (row.failed) sum.appendChild(el('span', 'agent-chip agent-chip-failed', 'Failed'));

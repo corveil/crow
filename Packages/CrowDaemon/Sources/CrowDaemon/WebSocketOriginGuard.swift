@@ -12,10 +12,11 @@ import Foundation
 ///   - a loopback host — the only origins that can legitimately have served the
 ///     bundled web UI in a default deployment.
 ///
-/// Remote browser access over a non-loopback bind is allowed for
-/// private-network origins (LAN/tailnet) but remains **unauthenticated** — a
-/// loud startup warning covers that, and real token auth is an explicit
-/// follow-up. Public cross-site origins are always rejected.
+/// This guard checks only where a page came from, not who is asking. Whether the
+/// peer may connect at all is `WebAuthGuard`'s decision, and both must pass: a
+/// peer that isn't local-direct is refused until a web password is set, and then
+/// gets in only through an HTTPS proxy on loopback, with a valid session. Public
+/// cross-site origins are always rejected.
 enum WebSocketOriginGuard {
     private static let loopbackHosts: Set<String> = ["127.0.0.1", "localhost", "::1"]
 
@@ -27,8 +28,8 @@ enum WebSocketOriginGuard {
     /// UI), or — when bound to a wildcard (`0.0.0.0`/`::`) — any private-network
     /// host (LAN/tailnet), since the browser may reach the daemon via any local
     /// interface. Public cross-site origins (e.g. `evil.com`, public IPs) are
-    /// always rejected. Non-loopback access stays unauthenticated (warned at
-    /// startup); real token auth is a follow-up.
+    /// always rejected. An allowed origin is not access: `WebAuthGuard` still has
+    /// to authorize the peer.
     static func isAllowedOrigin(
         _ origin: String?,
         boundHost: String = "127.0.0.1",

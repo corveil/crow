@@ -299,6 +299,8 @@ final class BoardPoller {
             // Same "empty means not fetched" rule (crow#1817): only the
             // viewer-PR query reads which commit each approval was for.
             approvedCommitOids: winner.approvedCommitOids.isEmpty ? loser.approvedCommitOids : winner.approvedCommitOids,
+            approvedReviewerLogins: winner.approvedReviewerLogins.isEmpty
+                ? loser.approvedReviewerLogins : winner.approvedReviewerLogins,
             lastChangesRequestedAt: winner.lastChangesRequestedAt ?? loser.lastChangesRequestedAt,
             lastSubstantiveCommitAt: winner.lastSubstantiveCommitAt ?? loser.lastSubstantiveCommitAt,
             // Same rule as `latestReviewStates` above, for the same reason:
@@ -347,9 +349,14 @@ final class BoardPoller {
             ciGatePresent: winner.ciGatePresent || loser.ciGatePresent,
             anyCheckPending: winner.anyCheckPending || loser.anyCheckPending,
             hasNonGateTerminalNonSuccess: winner.hasNonGateTerminalNonSuccess || loser.hasNonGateTerminalNonSuccess,
+            // A pass belongs to one commit, so the loser's counts only on the
+            // same head (crow#2007).
+            ciGatePassed: winner.ciGatePassed
+                || (loser.ciGatePassed && winner.headRefOid == loser.headRefOid),
             // Nil when the label didn't survive the union — a timeline actor
             // with no label is a review that already ended.
             reviewingBy: reviewingBy,
+            reviewingStatus: winner.reviewingStatus ?? loser.reviewingStatus,
             // OR, like `hasPendingReviewRequest`: `false` means "same repo or
             // not fetched", so a `true` from either record is the informative
             // one. Dropping it sends a fork PR back to `origin` for a branch
@@ -676,6 +683,7 @@ final class BoardPoller {
             failedCheckNames: pr.failedCheckNames,
             latestReviewStates: pr.latestReviewStates,
             approvedCommitOids: pr.approvedCommitOids,
+            approvedReviewerLogins: pr.approvedReviewerLogins,
             lastChangesRequestedAt: pr.lastChangesRequestedAt,
             lastSubstantiveCommitAt: pr.lastSubstantiveCommitAt,
             changesRequestedReviewerLogins: pr.changesRequestedReviewerLogins,
@@ -689,7 +697,9 @@ final class BoardPoller {
             ciGatePresent: pr.ciGatePresent,
             anyCheckPending: pr.anyCheckPending,
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
+            ciGatePassed: pr.ciGatePassed,
             reviewingBy: pr.reviewingBy,
+            reviewingStatus: pr.reviewingStatus,
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
             headRepoURL: pr.headRepoURL,
@@ -725,6 +735,7 @@ final class BoardPoller {
             failedCheckNames: pr.failedCheckNames,
             latestReviewStates: pr.latestReviewStates,
             approvedCommitOids: pr.approvedCommitOids,
+            approvedReviewerLogins: pr.approvedReviewerLogins,
             lastChangesRequestedAt: pr.lastChangesRequestedAt,
             lastSubstantiveCommitAt: pr.lastSubstantiveCommitAt,
             // These three were dropped here until CROW-945, contradicting the
@@ -743,13 +754,62 @@ final class BoardPoller {
             ciGatePresent: pr.ciGatePresent,
             anyCheckPending: pr.anyCheckPending,
             hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
+            ciGatePassed: pr.ciGatePassed,
             reviewingBy: labels.contains(where: {
                 $0.name.caseInsensitiveCompare(ReviewingLabel.name) == .orderedSame
             }) ? pr.reviewingBy : nil,
+            reviewingStatus: pr.reviewingStatus,
             isCrossRepository: pr.isCrossRepository,
             headRepoNameWithOwner: pr.headRepoNameWithOwner,
             headRepoURL: pr.headRepoURL,
             selfReviewState: pr.selfReviewState,
+            selfReviewAt: pr.selfReviewAt
+        )
+    }
+
+    /// Copy `pr` with everything the merge gate reads taken from `snapshot`,
+    /// a fresh read of that one PR with its reviews (crow#1977). Its labels
+    /// stay `pr`'s.
+    nonisolated static func withSnapshot(_ pr: ViewerPR, _ snapshot: PRMergeSnapshot) -> ViewerPR {
+        PRRecord(
+            number: pr.number,
+            url: pr.url,
+            state: snapshot.state,
+            mergeable: snapshot.mergeable,
+            mergeStateStatus: snapshot.mergeStateStatus,
+            reviewDecision: snapshot.reviewDecision,
+            isDraft: snapshot.isDraft,
+            headRefName: pr.headRefName,
+            headRefOid: snapshot.headRefOid,
+            baseRefName: pr.baseRefName,
+            repoNameWithOwner: pr.repoNameWithOwner,
+            labels: pr.labels,
+            linkedIssueReferences: pr.linkedIssueReferences,
+            checksState: snapshot.checksState,
+            failedCheckNames: pr.failedCheckNames,
+            latestReviewStates: snapshot.latestReviewStates,
+            approvedCommitOids: snapshot.approvedCommitOids,
+            approvedReviewerLogins: pr.approvedReviewerLogins,
+            lastChangesRequestedAt: pr.lastChangesRequestedAt,
+            lastSubstantiveCommitAt: pr.lastSubstantiveCommitAt,
+            changesRequestedReviewerLogins: snapshot.changesRequestedReviewerLogins,
+            pendingReviewerLogins: snapshot.pendingReviewerLogins,
+            hasPendingReviewRequest: snapshot.hasPendingReviewRequest,
+            reviewsFetched: snapshot.reviewsFetched,
+            viewerLastReviewedAt: pr.viewerLastReviewedAt,
+            updatedAt: pr.updatedAt,
+            mergeCommitOid: pr.mergeCommitOid,
+            repoAutoMergeAllowed: pr.repoAutoMergeAllowed,
+            ciGatePresent: pr.ciGatePresent,
+            anyCheckPending: pr.anyCheckPending,
+            hasNonGateTerminalNonSuccess: pr.hasNonGateTerminalNonSuccess,
+            ciGatePassed: pr.ciGatePassed,
+            reviewingBy: pr.reviewingBy,
+            reviewingStatus: pr.reviewingStatus,
+            isCrossRepository: pr.isCrossRepository,
+            headRepoNameWithOwner: pr.headRepoNameWithOwner,
+            headRepoURL: pr.headRepoURL,
+            selfReviewState: snapshot.selfReviewState,
             selfReviewAt: pr.selfReviewAt
         )
     }

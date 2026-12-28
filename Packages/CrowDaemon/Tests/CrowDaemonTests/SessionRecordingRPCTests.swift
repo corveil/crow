@@ -53,6 +53,31 @@ import CrowPersistence
         return ((resp.result?["sessions"]?.arrayValue ?? []).compactMap(\.objectValue), raw)
     }
 
+    /// crow#1980: what the Inbox's "Job failed" cards read.
+    @Test @MainActor func listSessionsNamesTheJobsThatKeepFailing() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        func job(_ name: String, _ outcomes: [JobRunRecord.Outcome], enabled: Bool = true) -> JobConfig {
+            JobConfig(
+                name: name, workspace: "", repo: "", prompts: ["p"], schedule: .interval(seconds: 60), enabled: enabled,
+                target: .manager(sessionID: UUID()),
+                runs: outcomes.enumerated().map { age, outcome in
+                    JobRunRecord(at: Date(timeIntervalSinceNow: -60 * Double(age)), outcome: outcome, detail: "gone")
+                })
+        }
+        var config = AppConfig()
+        config.jobs = [
+            job("fine", [.sent, .failed, .failed]), job("brief", [.failed, .failed]), job("off", [.failed, .failed], enabled: false),
+        ]
+        try ConfigStore.saveConfig(config, devRoot: devRoot)
+        let resp = await router(AppState(), devRoot: devRoot)
+            .handle(request: JSONRPCRequest(id: 1, method: "list-sessions"))
+        let failing = (resp.result?["failing_jobs"]?.arrayValue ?? []).compactMap(\.objectValue)
+        #expect(failing.map { $0["name"] } == [.string("brief")])
+        #expect(failing.first?["job_id"] == .string(config.jobs[1].id.uuidString))
+        #expect(failing.first?["error"] == .string("gone"))
+    }
+
     @Test @MainActor func noRecordingFieldWhileDebugModeIsOff() async throws {
         let (rows, _) = try await listSessions(debug: false)
         #expect(rows.count == 2)

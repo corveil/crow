@@ -20,6 +20,7 @@
   // machine's (CROW-1606).
   const SHARED_TARGETS = TARGETS.filter((t) => t[0] !== 'manager');
   const NEW_MANAGER_HELP = 'No repo or worktree. Each run opens a Manager tagged with this workspace, seeded with the first prompt. '
+    + 'On the Agent SDK when new Managers run there; the run ends with its last turn. '
     + 'Those Managers stay open until you close them, so a short interval piles them up: schedule this in hours or days.';
   // Where a repo job's runs run their agent (crow#1633). '' is the default:
   // follow Settings → Experimental "Scheduled jobs run in". Local jobs keep it as
@@ -41,7 +42,7 @@
   }
 
   // The job's Runtime select. Shown only while the SDK runtime flag is on and
-  // only for repo jobs: a Manager job types into a Manager's terminal.
+  // only for repo jobs: a Manager job runs on its Manager's runtime.
   function runtimeField(d, key) {
     const sel = el('select', 'st-select st-job-runtime');
     const options = [['', 'Default (' + jobRuntimeLabel(defaultJobRuntime()) + ')']].concat(RUNTIMES);
@@ -59,7 +60,7 @@
     };
     return S.field('Runtime', sel,
       'Agent SDK runs each prompt as one turn, the next sent once the last one finished, and opens the run in the SDK view. '
-        + 'Claude Code only: with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
+        + 'Claude Code and Codex only (Codex where the host check says it starts): with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
   }
 
   // Manager sessions from the sidebar's list (sidebar.js), for the picker.
@@ -305,7 +306,7 @@
       params.repo = d.repo;
       // Always present on a listed shared job (null = default), so this
       // restates the stored choice unless the Runtime select changed it. A
-      // Manager job types into a terminal, so it sends none.
+      // Manager job runs on its Manager's runtime, so it sends none.
       if ('agent_runtime' in d) params.agent_runtime = d.agent_runtime || 'default';
     }
     if (d.time_zone) params.time_zone = d.time_zone.trim();
@@ -347,6 +348,9 @@
     let text = run.outcome || '?';
     if (run.waitedSeconds) text += ' after ' + waitText(run.waitedSeconds);
     if (run.manual) text += ' (manual)';
+    // An SDK run says when its last turn ends (crow#1980).
+    if (run.running) text += ', still running';
+    else if (run.finishedAt && run.outcome !== 'failed') text += ', finished';
     return text;
   }
   function waitText(sec) { return sec < 60 ? sec + 's' : Math.round(sec / 60) + 'm'; }
@@ -381,7 +385,8 @@
       d.target = d.target || 'repo';
       body.appendChild(targetField(d, TARGETS,
         d.target === 'manager'
-          ? 'No repo or worktree. A scheduled run waits up to 30 minutes for a busy Manager (or one still taking another job\'s prompts, or with a draft in its prompt box), then skips; the run history says which.'
+          ? 'No repo or worktree. A scheduled run waits up to 30 minutes for a busy Manager (or one still taking another job\'s prompts, or with a draft in its prompt box), then skips; the run history says which. '
+            + 'If the Manager no longer exists, the run opens another in its workspace and the job uses that one from then on.'
           : d.target === 'newManager' ? NEW_MANAGER_HELP : null));
       if (d.target === 'manager') {
         const managers = managerSessions();
@@ -524,6 +529,17 @@
     }
     body.appendChild(f);
   }
+
+  // Settings → Jobs with one job's form open: the Inbox's Open job
+  // (crow#1980). A shared job isn't in config.json, so only the tab opens.
+  window.openJobSettings = async (id) => {
+    await window.openSettings('jobs');
+    if (!S.backdrop) return;
+    const job = ((S.cfg && S.cfg.jobs) || []).find((j) => String(j.id).toLowerCase() === String(id).toLowerCase());
+    if (!job) return;
+    S.subForm = { kind: 'job', draft: S.deepCopy(job), isNew: false };
+    S.render();
+  };
 
   T.jobs = renderJobs;
   T.jobForm = renderJobForm;

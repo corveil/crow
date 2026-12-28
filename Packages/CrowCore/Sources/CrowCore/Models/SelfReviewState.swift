@@ -15,8 +15,12 @@ public enum SelfReviewState: String, Codable, Sendable, Equatable {
     case pending
     /// The review approved the head (`SUCCESS`).
     case passing
-    /// The review requested changes (`FAILURE`), or the status errored (`ERROR`).
+    /// The review requested changes (`FAILURE`).
     case failing
+    /// The review stopped before a verdict (`ERROR`): crowd sets it when a
+    /// review's clone was deleted under it (crow#1921). It holds a merge like
+    /// `missing`, asks nobody for changes, and a new review may start.
+    case errored
 
     /// The state for a GitHub `StatusContext.state`, or `nil` for no status.
     /// An unknown state reads as `pending`: it is not a pass, so it holds a
@@ -25,7 +29,8 @@ public enum SelfReviewState: String, Codable, Sendable, Equatable {
         switch statusState?.uppercased() {
         case nil, "": return .missing
         case "SUCCESS": return .passing
-        case "FAILURE", "ERROR": return .failing
+        case "FAILURE": return .failing
+        case "ERROR": return .errored
         default: return .pending
         }
     }

@@ -35,30 +35,47 @@ public actor GitManager {
             guard !DevRootLayout.isReservedWorkspaceName(wsDir) else { continue }
 
             let wsConfig = config.workspaces[wsDir]
-            let provider = wsConfig?.provider ?? config.defaults.provider
-            let cli = wsConfig?.cli ?? config.defaults.cli
-            let host = wsConfig?.host
-
-            guard let repoDirs = try? fm.contentsOfDirectory(atPath: wsPath) else { continue }
-            for repoDir in repoDirs {
-                let repoPath = (wsPath as NSString).appendingPathComponent(repoDir)
-                let gitPath = (repoPath as NSString).appendingPathComponent(".git")
-                var gitIsDir: ObjCBool = false
-
-                // Only include actual repos (not worktrees — .git is a directory, not a file)
-                guard fm.fileExists(atPath: gitPath, isDirectory: &gitIsDir), gitIsDir.boolValue else { continue }
-
-                repos.append(RepoInfo(
-                    name: repoDir,
-                    path: repoPath,
-                    workspace: wsDir,
-                    provider: provider,
-                    cli: cli,
-                    host: host
-                ))
-            }
+            repos += Self.repos(
+                inWorkspaceFolder: wsPath, workspace: wsDir,
+                provider: wsConfig?.provider ?? config.defaults.provider,
+                cli: wsConfig?.cli ?? config.defaults.cli,
+                host: wsConfig?.host)
         }
         return repos
+    }
+
+    /// The repositories cloned directly in one workspace folder, sorted by
+    /// name: each child folder whose `.git` is a directory. A worktree (its
+    /// `.git` is a file) and anything else are skipped. ``discoverRepos()``
+    /// runs this for every workspace folder; `workspace-repos` (crow#1834)
+    /// for one. Empty when the folder can't be read.
+    public static func repos(
+        inWorkspaceFolder wsPath: String, workspace: String, provider: String, cli: String, host: String?
+    ) -> [RepoInfo] {
+        let fm = FileManager.default
+        guard let repoDirs = try? fm.contentsOfDirectory(atPath: wsPath) else { return [] }
+        var repos: [RepoInfo] = []
+        for repoDir in repoDirs {
+            let repoPath = (wsPath as NSString).appendingPathComponent(repoDir)
+            let gitPath = (repoPath as NSString).appendingPathComponent(".git")
+            var gitIsDir: ObjCBool = false
+
+            // Only include actual repos (not worktrees — .git is a directory, not a file)
+            guard fm.fileExists(atPath: gitPath, isDirectory: &gitIsDir), gitIsDir.boolValue else { continue }
+
+            repos.append(RepoInfo(
+                name: repoDir,
+                path: repoPath,
+                workspace: workspace,
+                provider: provider,
+                cli: cli,
+                host: host
+            ))
+        }
+        return repos.sorted {
+            let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+            return order == .orderedSame ? $0.name < $1.name : order == .orderedAscending
+        }
     }
 
     /// Create a worktree for a repo.
@@ -198,6 +215,50 @@ public actor GitManager {
         return .since(Date(timeIntervalSince1970: seconds))
     }
 
+    /// Whether merging `origin/<baseBranch>` into the PR head would conflict
+    /// (crow#1972), for when the host hasn't worked it out: GitHub answers
+    /// `UNKNOWN` just after the base moves, and GitLab's listing never says.
+    ///
+    /// Like ``baseBehindSince(worktreePath:branch:baseBranch:head:)``, reads
+    /// the refs `behindBase` just fetched. `git merge-tree --write-tree` merges
+    /// in memory, so no worktree or index is touched. It needs git 2.38; an
+    /// older git answers `.unknown`.
+    public func mergeConflictsWithBase(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        head: HeadRemote = .origin
+    ) async -> BaseConflictState {
+        let headRef: String
+        switch head {
+        case .origin: headRef = "origin/\(branch)"
+        case .fork: headRef = Self.forkHeadRef(branch: branch)
+        }
+        do {
+            // `merge-tree` exits 1 for a ref it can't resolve too, not only
+            // for conflicts. `merge-base` fails first on a missing ref.
+            _ = try await run(["git", "-C", worktreePath, "merge-base", "origin/\(baseBranch)", headRef])
+        } catch let error as GitError {
+            return .unknown(error.errorDescription ?? "git error")
+        } catch {
+            return .unknown(error.localizedDescription)
+        }
+        do {
+            _ = try await run([
+                "git", "-C", worktreePath, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                "origin/\(baseBranch)", headRef,
+            ], discardingOutput: true)
+            return .clean
+        } catch GitError.commandFailed(_, 1, _) {
+            // Exit 1 is "merged, with conflicts"; anything else is a failure.
+            return .conflicts
+        } catch let error as GitError {
+            return .unknown(error.errorDescription ?? "git error")
+        } catch {
+            return .unknown(error.localizedDescription)
+        }
+    }
+
     /// Rebase the worktree's current branch onto `origin/<baseBranch>` and
     /// force-push it with `--force-with-lease`.
     ///
@@ -223,6 +284,9 @@ public actor GitManager {
     /// - **Reports `.alreadyUpToDate` rather than pushing** when the branch
     ///   already contains the base, so a caller that can't tell in advance
     ///   (#944) gets a cheap, honest no-op instead of a phantom rebase.
+    /// - **Merges instead** (as `mergeBaseIntoBranch`, `.mergedAndPushed`) when
+    ///   the branch already has a merge of the base in it, such as an agent's
+    ///   conflict resolution on a reviewed PR: a rebase would drop it.
     /// - **`--force-with-lease`** (against the remote head of `branch` fetched
     ///   at the start) so a concurrent push to the PR branch fails the lease
     ///   rather than being overwritten.
@@ -273,6 +337,15 @@ public actor GitManager {
             ) {
             case .finished(let outcome): return outcome
             case .ready(let sha): remoteSha = sha
+            }
+
+            // `git rebase` drops merge commits, and with them any conflict
+            // resolved in one, so the same conflict would come back each time
+            // the base moves. Once the base was merged in, keep merging.
+            if try await hasMergedBase(worktreePath: worktreePath, baseBranch: baseBranch) {
+                return try await mergeAndPush(
+                    worktreePath: worktreePath, branch: branch, baseBranch: baseBranch,
+                    head: head, remoteSha: remoteSha, parked: &parked)
             }
 
             // `git rebase` refuses any unstaged change, and a hidden one it
@@ -392,56 +465,89 @@ public actor GitManager {
             case .ready(let sha): remoteSha = sha
             }
 
-            // A merge leaves an unstaged change alone unless it has to rewrite
-            // that file, so only park when the base changes it.
-            try await parkLocalSettingsIfNeeded(
-                worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
-                requireClean: false, parked: &parked)
-
-            // `--no-edit`: the default "Merge remote-tracking branch …" message,
-            // with no editor. `commit.gpgsign=false` for the same reason as the
-            // rebase: a signing prompt would hang an unattended merge.
-            do {
-                _ = try await run([
-                    "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
-                    "merge", "--no-edit", "origin/\(baseBranch)",
-                ])
-            } catch let error as GitError {
-                let unmerged = (try? await run([
-                    "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U",
-                ])) ?? ""
-                // Abort whatever state the merge left (conflicts, or a merge
-                // that stopped for another reason) so the tree is clean again.
-                _ = try? await run(["git", "-C", worktreePath, "merge", "--abort"])
-                guard unmerged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return .conflicts
-                }
-                if case .commandFailed(_, _, let stderr) = error {
-                    return .failed("merge failed: \(stderr.prefix(300))")
-                }
-                return .failed("merge failed")
-            }
-
-            do {
-                _ = try await run(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
-            } catch let error as GitError {
-                // Drop the merge commit nobody received. Safe: HEAD was
-                // `remoteSha` before the merge and the tree was clean.
-                _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
-                if case .commandFailed(_, _, let stderr) = error {
-                    if Self.isPushPermissionDenied(stderr: stderr) {
-                        return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
-                    }
-                    return .failed("push rejected: \(stderr.prefix(300))")
-                }
-                return .failed("push failed")
-            }
-            return .mergedAndPushed
+            return try await mergeAndPush(
+                worktreePath: worktreePath, branch: branch, baseBranch: baseBranch,
+                head: head, remoteSha: remoteSha, parked: &parked)
         } catch let error as GitError {
             return .failed(error.errorDescription ?? "git error")
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    /// Merge `origin/<baseBranch>` into a branch `prepareBranchForUpdate` found
+    /// ready, and push it without force. `head` must be resolved.
+    private func mergeAndPush(
+        worktreePath: String,
+        branch: String,
+        baseBranch: String,
+        head: HeadRemote,
+        remoteSha: String,
+        parked: inout ParkedLocalSettings?
+    ) async throws -> RebaseOutcome {
+        // A merge leaves an unstaged change alone unless it has to rewrite
+        // that file, so only park when the base changes it.
+        try await parkLocalSettingsIfNeeded(
+            worktreePath: worktreePath, compareRefs: ["HEAD", "origin/\(baseBranch)"],
+            requireClean: false, parked: &parked)
+
+        // `--no-edit`: the default "Merge remote-tracking branch …" message,
+        // with no editor. `commit.gpgsign=false` for the same reason as the
+        // rebase: a signing prompt would hang an unattended merge.
+        do {
+            _ = try await run([
+                "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
+                "merge", "--no-edit", "origin/\(baseBranch)",
+            ])
+        } catch let error as GitError {
+            let unmerged = (try? await run([
+                "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U",
+            ])) ?? ""
+            // Abort whatever state the merge left (conflicts, or a merge
+            // that stopped for another reason) so the tree is clean again.
+            _ = try? await run(["git", "-C", worktreePath, "merge", "--abort"])
+            guard unmerged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return .conflicts
+            }
+            if case .commandFailed(_, _, let stderr) = error {
+                return .failed("merge failed: \(stderr.prefix(300))")
+            }
+            return .failed("merge failed")
+        }
+
+        do {
+            _ = try await run(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
+        } catch let error as GitError {
+            // Drop the merge commit nobody received. Safe: HEAD was
+            // `remoteSha` before the merge and the tree was clean.
+            _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+            if case .commandFailed(_, _, let stderr) = error {
+                if Self.isPushPermissionDenied(stderr: stderr) {
+                    return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
+                }
+                return .failed("push rejected: \(stderr.prefix(300))")
+            }
+            return .failed("push failed")
+        }
+        return .mergedAndPushed
+    }
+
+    /// Whether a merge commit on this branch, not yet in the base, brought the
+    /// base in: `git merge origin/<base>`, or the host's "Update branch".
+    private func hasMergedBase(worktreePath: String, baseBranch: String) async throws -> Bool {
+        let merges = try await run([
+            "git", "-C", worktreePath, "rev-list", "--merges", "--parents", "origin/\(baseBranch)..HEAD",
+        ])
+        for line in merges.split(whereSeparator: \.isNewline) {
+            // "<merge> <first parent> <merged parent>…"
+            for merged in line.split(separator: " ").dropFirst(2)
+            where (try? await run([
+                "git", "-C", worktreePath, "merge-base", "--is-ancestor", String(merged), "origin/\(baseBranch)",
+            ])) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Shared update prelude
@@ -916,19 +1022,22 @@ public actor GitManager {
     }
 
     /// Run a git command, returning stdout on success.
-    private func run(_ args: [String]) async throws -> String {
+    /// `discardingOutput` sends stdout to `/dev/null` and returns `""`, for a
+    /// command whose exit code is the answer and whose output can be long: the
+    /// pipe is read only after git exits, so a full one would hang it.
+    private func run(_ args: [String], discardingOutput: Bool = false) async throws -> String {
         let process = Process()
         let stdoutPipe = Pipe()
         let stderrPipe = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = args
         process.environment = ShellEnvironment.shared.env
-        process.standardOutput = stdoutPipe
+        process.standardOutput = discardingOutput ? FileHandle.nullDevice : stdoutPipe
         process.standardError = stderrPipe
         try process.run()
         process.waitUntilExit()
 
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
+        let stdoutData = discardingOutput ? Data() : stdoutPipe.fileHandleForReading.readDataToEndOfFile()
         let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
         let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
         let stderr = String(data: stderrData, encoding: .utf8) ?? ""
@@ -1053,6 +1162,16 @@ public enum BaseBehindState: Sendable, Equatable {
     /// fork PR, the fork). Unlike `.unknown`, a rebase can't do better — it
     /// would run the same fetch — so callers skip rather than fall through.
     case headUnavailable(String)
+}
+
+/// Result of `GitManager.mergeConflictsWithBase` (crow#1972).
+public enum BaseConflictState: Sendable, Equatable {
+    /// The base merges into the PR head without conflicts.
+    case clean
+    case conflicts
+    /// git couldn't say. Never read this as `.clean`: a conflict would be
+    /// left alone.
+    case unknown(String)
 }
 
 /// Result of `GitManager.baseBehindSince` (crow#1811).

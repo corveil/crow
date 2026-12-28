@@ -5,14 +5,17 @@ import NIOCore
 
 /// Web-access authentication for the daemon's HTTP/WS surface (CROW-593).
 ///
-/// Model (see ADR/plan): auth is **opt-in** — with no web password configured the
-/// prior behavior stands (only `WebSocketOriginGuard` gates). Once a password is
-/// set:
-///   - **local** (loopback peer, no `X-Forwarded-For`) → allowed, no login;
+/// Model: remote web access is **off until a web password is set**.
+///   - **local** (loopback peer, no `X-Forwarded-For`) → always allowed, no login;
+///   - **no web password** → every other request is denied, proxied or direct
+///     (`Decision.remoteAccessOff`);
 ///   - **proxied** (loopback peer *with* `X-Forwarded-For`, i.e. a co-located TLS
 ///     proxy like `tailscale serve` / `ngrok`) → requires `X-Forwarded-Proto:
 ///     https` **and** a valid session cookie;
 ///   - anything else (a non-loopback direct peer, or proxied-not-https) → denied.
+///
+/// `/mcp` and its OAuth paths don't come through here: they take a scoped bearer
+/// token (`MCPRoutes`), with or without a web password.
 ///
 /// We trust `X-Forwarded-*` only from a loopback peer, so a direct client can't
 /// forge them (it can't forge a loopback TCP peer). NOTE: this requires the proxy
@@ -155,6 +158,18 @@ enum WebAuthGuard {
     struct Decision: Equatable {
         let isAuthorized: Bool
         let reason: String
+
+        /// A request that isn't local-direct, on a daemon with no web password.
+        /// The middleware answers it with "Remote access is off" instead of the
+        /// login page, which can't work without a password.
+        static let remoteAccessOff = Decision(
+            isAuthorized: false, reason: "no web password — remote access off")
+    }
+
+    /// Whether `config` holds a usable web password. A missing or unreadable
+    /// config counts as none.
+    static func hasPassword(_ config: AppConfig?) -> Bool {
+        !(config?.webAuth?.hashB64.isEmpty ?? true)
     }
 
     /// Authorize a request. `configProvider` is called lazily — only for the
@@ -175,11 +190,9 @@ enum WebAuthGuard {
             return Decision(isAuthorized: true, reason: "local")
         }
 
-        // Opt-in: with no web password set, the gate is inert (prior behavior —
-        // the Origin guard alone applies). Enforced once a password exists.
-        guard let webAuth = configProvider()?.webAuth, !webAuth.hashB64.isEmpty else {
-            return Decision(isAuthorized: true, reason: "no web password — auth disabled")
-        }
+        // Remote access is off until a web password exists: with none set there
+        // is nothing to log in with, so nobody but a local-direct peer gets in.
+        guard hasPassword(configProvider()) else { return .remoteAccessOff }
 
         // Password IS set. Only a loopback proxy (adds X-Forwarded-*) may reach
         // in; a direct non-loopback peer must go through the proxy.

@@ -56,8 +56,16 @@ public struct PRStatus: Codable, Sendable, Equatable {
     /// (ADR 0082, CROW-3716). `false` on every repo that doesn't run the
     /// convention, and on providers/paths that don't fetch checks.
     public var usesCIGate: Bool
-    /// Login of whoever last added `crow:reviewing`, when that label is on the
-    /// PR (CROW-1310). Nil when nobody's Crow has marked the PR in review.
+    /// The labeled suite's state on the PR's head, when the PR carries
+    /// `ci:full` (crow#2007). Nil without the label.
+    public var fullSuite: FullSuiteState?
+    /// Whether ``checksPass`` is `.unknown` only because the PR has no
+    /// `ci:full`: nothing is red but the expected fail-closed `CI Gate`
+    /// (crow#2007).
+    public var awaitsFullSuite: Bool
+    /// Whose Crow is reviewing the PR (CROW-1310), from the head's
+    /// `crow/reviewing` status or, from an older build, the `crow:reviewing`
+    /// label. Nil when nobody's is.
     public var reviewingBy: String?
     /// The head's `crow/review` self-review status (CROW-1767). `.missing`
     /// on every PR no self-review has run on, and on paths that don't fetch
@@ -76,6 +84,8 @@ public struct PRStatus: Codable, Sendable, Equatable {
         changesRequestedReviewerIsPending: Bool = false,
         hasMergeLabel: Bool = false,
         usesCIGate: Bool = false,
+        fullSuite: FullSuiteState? = nil,
+        awaitsFullSuite: Bool = false,
         reviewingBy: String? = nil,
         selfReviewState: SelfReviewState = .missing
     ) {
@@ -90,6 +100,8 @@ public struct PRStatus: Codable, Sendable, Equatable {
         self.changesRequestedReviewerIsPending = changesRequestedReviewerIsPending
         self.hasMergeLabel = hasMergeLabel
         self.usesCIGate = usesCIGate
+        self.fullSuite = fullSuite
+        self.awaitsFullSuite = awaitsFullSuite
         self.reviewingBy = reviewingBy
         self.selfReviewState = selfReviewState
     }
@@ -107,6 +119,8 @@ public struct PRStatus: Codable, Sendable, Equatable {
         changesRequestedReviewerIsPending = try c.decodeIfPresent(Bool.self, forKey: .changesRequestedReviewerIsPending) ?? false
         hasMergeLabel = try c.decodeIfPresent(Bool.self, forKey: .hasMergeLabel) ?? false
         usesCIGate = try c.decodeIfPresent(Bool.self, forKey: .usesCIGate) ?? false
+        fullSuite = (try? c.decodeIfPresent(FullSuiteState.self, forKey: .fullSuite)) ?? nil
+        awaitsFullSuite = try c.decodeIfPresent(Bool.self, forKey: .awaitsFullSuite) ?? false
         reviewingBy = try c.decodeIfPresent(String.self, forKey: .reviewingBy)
         selfReviewState = (try? c.decodeIfPresent(SelfReviewState.self, forKey: .selfReviewState)) ?? .missing
     }
@@ -114,7 +128,7 @@ public struct PRStatus: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case checksPass, reviewStatus, mergeable, failedCheckNames, headSha, isOpen
         case lastChangesRequestedAt, lastSubstantiveCommitAt, changesRequestedReviewerIsPending, hasMergeLabel
-        case usesCIGate, reviewingBy, selfReviewState
+        case usesCIGate, fullSuite, awaitsFullSuite, reviewingBy, selfReviewState
     }
 
     public enum CheckStatus: String, Codable, Sendable {
@@ -126,6 +140,15 @@ public struct PRStatus: Codable, Sendable, Equatable {
         case pending
         /// Check status could not be determined (e.g. no checks configured).
         case unknown
+    }
+
+    /// The full suite on a PR that carries `ci:full` (crow#2007).
+    public enum FullSuiteState: String, Codable, Sendable {
+        /// Labeled, but no result for the suite on this head yet.
+        case pending
+        case running
+        case passed
+        case failed
     }
 
     public enum ReviewStatus: String, Codable, Sendable {

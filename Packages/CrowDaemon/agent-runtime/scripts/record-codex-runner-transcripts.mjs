@@ -20,7 +20,8 @@
 // tools, one of which asks for a form, and one that writes). Nothing reads
 // ~/.codex. The resume scenario goes through the gateway (`options.gateway`,
 // a fake key) to a second mock, which checks the gateway's headers on every
-// request.
+// request. resume-history reads the earlier turns back (`import_history`,
+// crow#1874) after the load, as the runner does.
 //
 // A scenario that does more than send messages (crow#1871) has a `drive`:
 // it plays crowd, steering, answering Codex's requests, interrupting and
@@ -41,6 +42,13 @@
 // Codex runs as TZ=UTC: its usage-limit message prints the reset time in
 // the local zone.
 //
+// The `mcp-task*` scenarios (crow#1931) need Codex 0.180.0 or newer (their
+// `codexMin`), the first to follow an MCP call that returns a task; an older
+// Codex skips them. Record only those with a newer Codex
+// (`--scenario mcp-task --scenario mcp-task-interrupt`): the rest stay
+// recorded at the floor. They add a second stand-in server, `warehouse`,
+// which speaks MCP 2026-07-28, behind Codex's `mcp_2026_07_28` feature.
+//
 // With the code-mode host, Codex runs in code mode: the request carries no
 // `tools`, only an `additional_tools` input item, and the model reaches the
 // shell, apply_patch, update_plan and MCP tools from `exec`, a JavaScript
@@ -55,7 +63,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnCodexAppServer } from '../codex-app-server.mjs';
+import { compareVersions, spawnCodexAppServer } from '../codex-app-server.mjs';
 import { createCodexBridge } from '../codex-bridge.mjs';
 import { REPLAY_HOME, REPLAY_HOST, sanitizeFrames } from './record-codex-app-server.mjs';
 
@@ -163,6 +171,46 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     asking = null;
   } else if (m.id !== undefined && m.method) {
     send({ id: m.id, error: { code: -32601, message: 'method not found' } });
+  }
+});
+`;
+
+/**
+ * A stand-in MCP server whose tool returns a task (SEP-2663, MCP
+ * 2026-07-28): each `tasks/get` says how far it is. `export_rows` ends after
+ * its last status, unless it was asked for every table: that one runs until
+ * it is cancelled.
+ */
+const WAREHOUSE_MCP = `import readline from 'node:readline';
+const send = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+const TASKS = 'io.modelcontextprotocol/tasks';
+const STEPS = [undefined, 'Scanning 12 of 30 partitions', 'Scanning 30 of 30 partitions', 'Writing orders.csv'];
+let polls = 0;
+let endless = false;
+const task = (status, extra) => ({ resultType: 'complete', taskId: 'export-1', status,
+  createdAt: '2026-12-23T00:00:00Z', lastUpdatedAt: '2026-12-23T00:00:00Z', ttlMs: null, pollIntervalMs: 400, ...extra });
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  if (m.method === 'server/discover') {
+    send({ id: m.id, result: { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {}, extensions: { [TASKS]: {} } },
+      _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'warehouse', version: '0.0.0' } }, ttlMs: 0, cacheScope: 'private' } });
+  } else if (m.method === 'tools/list') {
+    send({ id: m.id, result: { resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools: [
+      { name: 'export_rows', description: 'Export a table to CSV.', inputSchema: { type: 'object', properties: { table: { type: 'string' } }, required: ['table'] }, annotations: { readOnlyHint: true } },
+    ] } });
+  } else if (m.method === 'tools/call') {
+    endless = m.params.arguments.table === '*';
+    send({ id: m.id, result: task('working', { resultType: 'task' }) });
+  } else if (m.method === 'tasks/get') {
+    polls += 1;
+    if (polls < STEPS.length || endless) {
+      send({ id: m.id, result: task('working', { statusMessage: STEPS[Math.min(polls, endless ? 1 : STEPS.length - 1)] }) });
+    } else {
+      send({ id: m.id, result: task('completed', { result: { content: [{ type: 'text', text: 'Exported 48,210 rows to orders.csv.' }], isError: false } }) });
+    }
+  } else if (m.id !== undefined && m.method) {
+    send({ id: m.id, result: { resultType: 'complete' } });
   }
 });
 `;
@@ -360,6 +408,21 @@ const MODEL_SCRIPTS = {
     ], { input: 5800, cached: 5120, output: 30 }) }),
   ][step](),
 
+  'mcp-task': ({ step }) => [
+    () => ({ events: responseEvents('resp_task_1', [cell('call_task_export',
+      "const done = await tools.mcp__warehouse__export_rows({ table: 'orders' });\ntext(done.content[0].text);")],
+    { input: 5400, cached: 4096, output: 30 }) }),
+    () => ({ events: responseEvents('resp_task_2', [
+      message('msg_task_done', 'Exported 48,210 rows to `orders.csv`.'),
+    ], { input: 5800, cached: 5120, output: 20 }) }),
+  ][step](),
+
+  'mcp-task-interrupt': ({ step }) => [
+    () => ({ events: responseEvents('resp_taski_1', [cell('call_taski_export',
+      "const done = await tools.mcp__warehouse__export_rows({ table: '*' });\ntext(done.content[0].text);")],
+    { input: 5400, cached: 4096, output: 30 }) }),
+  ][step](),
+
   'web-search': ({ step }) => [
     () => ({ events: responseEvents('resp_web_1', [
       webSearch('ws_web_lts', 'Node.js LTS release schedule', ['https://nodejs.org/en/about/previous-releases', 'https://github.com/nodejs/Release']),
@@ -457,16 +520,23 @@ const MODEL_SCRIPTS = {
   ][step](),
 
   question: ({ step, tools, input }) => {
-    const ask = findTool({ tools, input }, 'request_user_input');
+    const ask = (args) => {
+      // Codex with openai/codex#65952 offers the tool only through code mode's `exec`.
+      if (!JSON.stringify({ tools, input }).includes('"name":"request_user_input"')) {
+        return cell('call_q_ask', `text(await tools.message_user__request_user_input(${JSON.stringify(args)}));`);
+      }
+      const tool = findTool({ tools, input }, 'request_user_input');
+      return functionCall('call_q_ask', tool.name, args, tool.namespace);
+    };
     return [
-      () => ({ events: responseEvents('resp_q_1', [functionCall('call_q_ask', ask.name, { questions: [
+      () => ({ events: responseEvents('resp_q_1', [ask({ questions: [
         { id: 'store', header: 'Store', question: 'Where should short links be stored?', options: [
           { label: 'Postgres (Recommended)', description: 'What production runs.' }, { label: 'SQLite', description: 'One file, no server.' },
         ] },
         { id: 'expiry', header: 'Expiry', question: 'Should short links expire?', options: [
           { label: 'After 30 days', description: 'Old links stop working.' }, { label: 'Never', description: 'Links work for good.' },
         ] },
-      ] }, ask.namespace)], { input: 5600, cached: 4096, output: 90 }) }),
+      ] })], { input: 5600, cached: 4096, output: 90 }) }),
       () => ({ events: responseEvents('resp_q_2', [
         message('msg_q_done', 'Postgres it is, and links never expire. I will add the table next.'),
       ], { input: 6100, cached: 5120, output: 30 }) }),
@@ -499,6 +569,36 @@ const MODEL_SCRIPTS = {
     return { events: responseEvents(second ? 'resp_opt_2' : 'resp_opt_1', [second
       ? message('msg_opt_2', 'Plan: rename `slug` to `toSlug` in src/routes.ts, then update its one caller.')
       : message('msg_opt_1', 'It lowercases a name and joins its words with hyphens.')], { input: 5300, cached: 4096, output: 30 }) };
+  },
+
+  // Two earlier turns, then a new runner resumes the thread and reads them
+  // back (crow#1874) before a turn of its own.
+  'resume-history': ({ step, input }) => {
+    const text = JSON.stringify(input);
+    if (text.includes('Which test failed, and why?')) {
+      // The resumed thread carries both earlier turns, or the resume lost them.
+      if (!text.includes('redirects to /p/:slug') || !text.includes('assert.equal')) throw new Error('the resumed thread does not hold the earlier turns');
+      return { events: responseEvents('resp_hist_2', [
+        message('msg_hist_2', '"redirects to /p/:slug" fails: the test still expects the old `/s/` prefix.'),
+      ], { input: 9800, cached: 8192, output: 40 }) };
+    }
+    if (text.includes('Show me that test.')) {
+      return [
+        () => ({ events: responseEvents('resp_hist_1a', [run('call_hist_cat', 'cat test/routes.test.mjs')], { input: 7400, cached: 6144, output: 20 }) }),
+        () => ({ events: responseEvents('resp_hist_1b', [
+          message('msg_hist_1', 'It compares `/s/my-page` with `/p/my-page`, so it fails until the redirect uses `/p/`.'),
+        ], { input: 7900, cached: 7168, output: 30 }) }),
+      ][step]();
+    }
+    return [
+      () => ({ events: responseEvents('resp_hist_0a', [
+        reasoning('rs_hist_0', 'Run the suite first, then read what fails.'),
+        run('call_hist_test', 'node --test'),
+      ], { input: 5600, cached: 4096, output: 40 }) }),
+      () => ({ events: responseEvents('resp_hist_0b', [
+        message('msg_hist_0', 'One test fails: `test/routes.test.mjs` > "redirects to /p/:slug".'),
+      ], { input: 6900, cached: 5120, output: 30 }) }),
+    ][step]();
   },
 
   resume: ({ step, input }) => {
@@ -671,6 +771,27 @@ const SCENARIOS = {
       await d.turnsEnded(2);
     },
   },
+  'mcp-task': {
+    n: 18,
+    codexMin: '0.180.0',
+    description: 'An MCP call that returns a long-running task: its progress, then its result.',
+    features: ['mcp_2026_07_28'],
+    warehouse: true,
+    messages: ['Export the orders table.'],
+  },
+  'mcp-task-interrupt': {
+    n: 19,
+    codexMin: '0.180.0',
+    description: 'Stop while an MCP task reports progress: the turn ends interrupted with the call still open.',
+    features: ['mcp_2026_07_28'],
+    warehouse: true,
+    drive: async (d) => {
+      d.send('Export every table.');
+      await d.item((p) => p.tool_kind === 'mcp' && /^Scanning/.test(p.progress || ''));
+      d.interrupt();
+      await d.turnsEnded(1);
+    },
+  },
   resume: {
     n: 9,
     description: 'A new runner resumes a stored thread through the gateway (upstream auto) and runs a turn on it.',
@@ -679,9 +800,17 @@ const SCENARIOS = {
     before: ['Run the tests and tell me what fails.'],
     messages: ['Pick up where we left off: what was the last failing test?'],
   },
+  'resume-history': {
+    n: 18,
+    description: 'A thread with two earlier turns is resumed, and its turns are read back (thread/turns/list) before a turn on it.',
+    files: FAILING_TEST,
+    before: ['Run the tests and tell me what fails.', 'Show me that test.'],
+    importHistory: true,
+    messages: ['Which test failed, and why?'],
+  },
 };
 
-export function configToml({ ws, home, mockPort, features = [] }) {
+export function configToml({ ws, home, mockPort, features = [], warehouse = false }) {
   return `check_for_update_on_startup = false
 model = "${MODEL}"
 model_provider = "mock"
@@ -718,7 +847,12 @@ trust_level = "trusted"
 [mcp_servers.linear]
 command = "${process.execPath}"
 args = ["${home}/.local/bin/linear-mcp.mjs"]
-`;
+${warehouse ? `
+[mcp_servers.warehouse]
+command = "${process.execPath}"
+args = ["${home}/.local/bin/warehouse-mcp.mjs"]
+env = { CODEX_MCP_PROTOCOL_VERSION = "2026-07-28" }
+` : ''}`;
 }
 
 /**
@@ -815,6 +949,7 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
   git(ws, 'add', '-A');
   git(ws, 'commit', '-q', '-m', 'acme-api');
   fs.writeFileSync(path.join(home, '.local', 'bin', 'linear-mcp.mjs'), LINEAR_MCP);
+  if (plan.warehouse) fs.writeFileSync(path.join(home, '.local', 'bin', 'warehouse-mcp.mjs'), WAREHOUSE_MCP);
 
   const script = (ctx) => MODEL_SCRIPTS[name]({ ...ctx, home });
   const mock = await startMock(script);
@@ -828,7 +963,7 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
       if (!h['x-corveil-upstream']) throw new Error('the gateway request has no X-Corveil-Upstream');
     },
   });
-  fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml({ ws, home, mockPort: mock.port, features: plan.features }));
+  fs.writeFileSync(path.join(codexHome, 'config.toml'), configToml({ ws, home, mockPort: mock.port, features: plan.features, warehouse: plan.warehouse }));
 
   const env = {
     PATH: process.env.PATH, HOME: home, TMPDIR: `${tmp}/`, CODEX_HOME: codexHome, LANG: 'en_US.UTF-8', TZ: 'UTC', RUST_LOG: 'warn',
@@ -864,6 +999,11 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
     const bridge = bridgeFor({ resume, events, frames });
     const crowd = [];
     await bridge.load();
+    // As the runner does with `import_history` (runner-core.mjs `importOwnHistory`).
+    if (plan.importHistory) {
+      const history = await bridge.importHistory();
+      if (history.turnsShown !== plan.before.length) throw new Error(`thread/turns/list gave ${history.turnsShown} earlier turns, not ${plan.before.length}`);
+    }
     if (plan.drive) await plan.drive(crowdDriver({ bridge, events, frames, crowd, n: plan.n }));
     else await runMessages(bridge, events, plan.messages, plan.messages.map((_, i) => commandId(plan.n, i)));
     // What Codex says after the last turn (its thread going idle, a subagent's end).
@@ -884,6 +1024,7 @@ export async function recordScenario(name, { codexPath, keep = false, log = () =
     const clean = sanitizeFrames(scrubbed, { workspaces: [], home: os.homedir(), hostname: os.hostname() });
     const start = {
       cwd: REPLAY_PATHS.workspace, resume, permission_mode: 'default',
+      ...(plan.importHistory ? { import_history: true } : {}),
       ...(gatewayOption ? { gateway: { base_url: `${REPLAY_PATHS.gateway}/v1`, upstream: 'auto' }, env: { CROW_CORVEIL_GATEWAY_KEY: FAKE_GATEWAY_KEY } } : {}),
       at,
     };
@@ -949,7 +1090,13 @@ async function main() {
   }
   const log = args.verbose ? (m) => process.stderr.write(`${m}\n`) : () => {};
   fs.mkdirSync(OUT, { recursive: true });
+  const codexVersion = execFileSync(path.resolve(args.codex), ['--version'], { encoding: 'utf8' }).trim().split(/\s+/).at(-1);
   for (const name of args.scenarios.length ? args.scenarios : Object.keys(SCENARIOS)) {
+    const min = SCENARIOS[name] && SCENARIOS[name].codexMin;
+    if (min && compareVersions(codexVersion, min) < 0) {
+      process.stdout.write(`${name}: skipped, it needs Codex ${min} and this is ${codexVersion}\n`);
+      continue;
+    }
     const { records, root } = await recordScenario(name, { codexPath: path.resolve(args.codex), keep: args.keep, log });
     const out = path.join(OUT, `${name}.ndjson`);
     fs.writeFileSync(out, `${records.map((r) => JSON.stringify(r)).join('\n')}\n`);

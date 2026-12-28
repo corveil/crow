@@ -404,6 +404,11 @@
   padding: 8px 10px; max-height: 160px;
 }
 #agent-input:focus { outline: none; border-color: var(--accent-line); }
+/* An open question or approval adds Previous, "Submit answers" and Stop
+   (crow#1979). The buttons wrap under the box before it gets too narrow to
+   type in; a phone gives it a line of its own (below). */
+.agent-composer.request-open { flex-wrap: wrap; justify-content: flex-end; }
+.agent-composer.request-open #agent-input { flex-basis: 240px; min-width: min(240px, 100%); }
 /* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
    indicator's inset is under the keyboard, not under the box. */
 #agent-view.composer-keyboard .agent-composer { padding-bottom: 8px; }
@@ -620,9 +625,46 @@ div.agent-row.agent-row-flat { padding: 0; }
   max-height: 240px; overflow: auto;
 }
 .agent-request-desc { color: var(--text-secondary); overflow-wrap: anywhere; }
+/* One file of a change to several, each with its own diff (crow#1873). */
+.agent-request-file {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  border-top: 1px solid var(--border-subtle); padding-top: 6px;
+}
+/* An MCP server's form, filled in on the card (crow#1873). */
+.agent-request-form { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.agent-request-form-field {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  margin: 0; padding: 0; border: 0;
+}
+.agent-request-form-field > legend { padding: 0; margin-bottom: 2px; }
+/* A field the form can't be sent without. */
+.agent-request-form-required {
+  margin-left: 6px; font-weight: 500; text-transform: none; letter-spacing: 0; color: var(--text-secondary);
+}
+.agent-request-form-choice {
+  display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; min-width: 0; cursor: pointer;
+}
+.agent-request-form-choice > input { margin: 0; flex: 0 0 auto; }
+.agent-request-form-input {
+  font: inherit; font-size: 13px; color: var(--text-primary); background: var(--bg-deep);
+  border: 1px solid var(--border-strong); border-radius: 6px; padding: 6px 8px; min-width: 0; max-width: 100%;
+}
+.agent-request-form-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A default with a line break: a box that keeps them. */
+textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize: vertical; }
+/* Unpicks a field's radio button. */
+.agent-request-form-clear {
+  align-self: flex-start; font: inherit; font-size: 12px; color: var(--text-secondary);
+  background: none; border: 0; padding: 2px 0; cursor: pointer; text-decoration: underline;
+}
+.agent-request-form-clear:hover { color: var(--text-primary); }
+.agent-request-form-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.agent-request-form-clear[hidden] { display: none; }
 .agent-request-reason {
   font-size: 12px; color: var(--text-secondary);
   border-left: 3px solid var(--border-strong); padding-left: 8px;
+  /* A reason of several lines (Codex's) keeps them. */
+  white-space: pre-line; overflow-wrap: anywhere;
 }
 .agent-request-plan {
   max-height: min(50vh, 420px); overflow-y: auto; overscroll-behavior: contain;
@@ -707,11 +749,103 @@ div.agent-row.agent-row-flat { padding: 0; }
 .agent-prev[hidden] { display: none; }
 .agent-prev:disabled { opacity: 0.5; cursor: default; }
 
+/* ---- The release card (crow#2017, release-card.js) ----
+   Between the session's header and its conversation or terminal, so it stays
+   while those scroll. Each step has a sign and words, and its colour only
+   repeats them. A long card scrolls inside itself: first its details, then,
+   on a short screen, all of it. */
+#detail-release { display: none; }
+#detail-release.has-release {
+  display: flex; flex-direction: column; gap: 8px; flex: none; max-height: 55dvh; overflow-y: auto;
+  padding: 10px 16px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
+  font-size: 13px; color: var(--text-primary); min-width: 0;
+}
+#detail-release > * { flex: none; }
+.release-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.release-title { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 14px; min-width: 0; }
+.release-kind {
+  font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-secondary);
+}
+.release-name { font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.release-pick {
+  font: inherit; font-size: 12px; min-width: 0; max-width: 200px; flex: 0 1 200px; padding: 4px 6px;
+  color: var(--text-primary); background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 6px;
+}
+.release-toggle {
+  margin-left: auto; font: inherit; font-size: 12px; padding: 4px 10px; cursor: pointer; white-space: nowrap;
+  color: var(--text-primary); background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 6px;
+}
+#detail-release :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.release-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.release-step {
+  --step: var(--border-strong); border-top: 3px solid var(--step); padding: 6px 2px 0; min-width: 0; overflow-wrap: break-word;
+}
+.release-step[data-state="done"] { --step: var(--green); }
+.release-step[data-state="flawed"], .release-step[data-state="waits"], .release-step[data-state="held"] { --step: var(--orange); }
+.release-step[data-state="now"] { --step: var(--blue); }
+.release-step[data-state="problem"] { --step: var(--red); }
+.release-step-name { font-weight: 700; }
+.release-sign { display: inline-block; min-width: 1.2em; color: var(--step); }
+.release-step[data-state="later"] .release-sign, .release-step[data-state="unknown"] .release-sign { color: var(--text-secondary); }
+.release-step-text { font-size: 12px; }
+.release-step-at { font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.release-headline { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.release-age { font-size: 12px; color: var(--text-secondary); white-space: pre-line; overflow-wrap: anywhere; }
+.release-age.release-warn { color: var(--text-primary); border-left: 3px solid var(--orange); padding-left: 8px; }
+.release-aws, .release-aws-profile { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+/* What the operator does on it (crow#2018, release-approve.js). */
+.release-approvals { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.release-actions { flex-wrap: wrap; justify-content: flex-start; align-items: stretch; }
+.release-note { overflow-wrap: anywhere; }
+.release-countdown {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 10px;
+  border: 1px solid var(--border-strong); border-left: 3px solid var(--orange); border-radius: 6px;
+}
+.release-countdown-text { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.release-countdown-by { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
+.release-countdown .release-cancel { margin-left: auto; }
+.release-refused { border-left: 3px solid var(--red); padding-left: 8px; overflow-wrap: anywhere; }
+.release-refused ul { margin: 4px 0 0; padding-left: 18px; }
+.release-locks { border-left: 3px solid var(--orange); padding-left: 8px; overflow-wrap: anywhere; }
+.release-locks-title { font-weight: 600; }
+.release-hold { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.release-hold .agent-request-btn { padding: 3px 10px; font-size: 12px; }
+.release-later { display: flex; flex-direction: column; gap: 6px; white-space: pre-line; }
+.release-dialog { display: flex; flex-direction: column; gap: 8px; max-height: 60dvh; overflow-y: auto; overflow-wrap: anywhere; }
+.release-dialog-lead { font-weight: 600; }
+.release-dialog-items { margin: 0; padding-left: 18px; }
+/* A command is shown to the letter: its spaces and its whole length. */
+.release-commands code { white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: 12px; }
+.release-open-run { text-decoration: none; }
+.release-dialog .release-fact { grid-template-columns: 80px minmax(0, 1fr); }
+#detail-release > .release-body { flex: 0 1 auto; min-height: 96px; overflow-y: auto; }
+#detail-release > .release-body[hidden] { display: none; }
+.release-facts { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.release-fact { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 0 12px; }
+.release-fact dt { color: var(--text-secondary); }
+.release-fact dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.release-items { list-style: none; margin: 0; padding: 0; }
+.release-more { color: var(--text-secondary); }
+.release-link { color: var(--accent); }
+.release-commit { font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+.release-commit .release-link { font-family: var(--font-mono); }
+.release-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 4px; }
+/* Read, not seen. */
+.release-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 720px) {
+  #detail-release.has-release { padding: 8px 12px; max-height: 46dvh; }
+  .release-fact { grid-template-columns: minmax(0, 1fr); margin-bottom: 4px; }
+  .release-head { flex-wrap: wrap; }
+}
+@media (max-width: 720px), (pointer: coarse) {
+  .release-toggle, .release-pick { min-height: 36px; }
+}
+
 /* ---- The Inbox (crow#1714, inbox.js) ----
    Every open question and approval across SDK sessions, one card each. The
    cards reuse the request and question classes above; an approval's left
-   edge is the "needs you" orange of its session's row, a question's the
-   blue of its "Awaiting input" pill. */
+   edge is the "needs you" orange of its session's row, a question's is
+   blue. */
 .inbox-board { max-width: 860px; margin: 0 auto; }
 .inbox-intro { color: var(--text-muted); font-size: 12px; margin: -6px 0 12px; }
 .inbox-list { display: flex; flex-direction: column; gap: 12px; }
@@ -756,6 +890,36 @@ div.agent-row.agent-row-flat { padding: 0; }
   white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-elev);
   border: 1px solid var(--border-subtle); border-radius: 6px;
 }
+/* A second-PR offer (crow#1833): a PR the session opened that no session
+   watches. The line, the PR's URL, then why it counts. */
+.inbox-card-offer .inbox-kind { color: var(--accent); }
+.inbox-card-ask .inbox-kind { color: var(--orange); }
+.inbox-offer-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; }
+.inbox-offer-link { font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.inbox-offer-why { color: var(--text-muted); }
+.inbox-release-name { font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.inbox-card-needs .inbox-kind { color: var(--orange); }
+.inbox-need-text { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.inbox-card-needs .agent-request-actions { margin-top: 10px; }
+.inbox-card-job .inbox-kind { color: var(--red); }
+.inbox-card.inbox-card-job { border-left-color: var(--red); }
+.inbox-job-error { font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.inbox-job-streak { color: var(--text-muted); }
+.inbox-card-merges .inbox-kind { color: var(--orange); }
+.inbox-card.inbox-card-merges { border-left-color: var(--orange); }
+.inbox-merge-line { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+/* An AWS sign-in a session waits on (crow#2014): where the profile stands,
+   the steps that wait, then the running sign-in's link and code. */
+.inbox-aws-profile { font-weight: 700; overflow-wrap: anywhere; min-width: 0; }
+.inbox-aws-state { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.inbox-aws-wait { margin-top: 8px; overflow-wrap: anywhere; }
+.inbox-aws-steps { margin: 4px 0 0; padding-left: 20px; color: var(--text-secondary); }
+.inbox-aws-flow {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 10px 12px;
+  background: var(--bg-elev); border: 1px solid var(--border-subtle); border-radius: 8px; min-width: 0;
+}
+.inbox-aws-link { overflow-wrap: anywhere; color: var(--accent); }
+.inbox-aws-code { font-size: 20px; font-weight: 700; letter-spacing: 0.08em; font-variant-numeric: tabular-nums; user-select: all; }
 .inbox-question { display: flex; flex-direction: column; gap: 8px; }
 .inbox-question + .inbox-question { border-top: 1px solid var(--border-subtle); padding-top: 10px; }
 /* The agent's ten-second brief, then the question: kept as written. */
@@ -767,6 +931,7 @@ div.agent-row.agent-row-flat { padding: 0; }
 }
 .inbox-other:focus { outline: none; border-color: var(--accent); }
 .inbox-note { font-size: 12px; color: var(--orange); }
+.inbox-note.inbox-aws-release { color: var(--text-secondary); margin-top: 4px; }
 /* Open session on the left; the "…" menu joins Decline and Approve. */
 .inbox-card .agent-request-actions .inbox-open { margin-right: auto; }
 .inbox-card .agent-request-more { margin-right: 0; }
@@ -910,15 +1075,17 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-subagent-dot.status-running { animation: none; }
 }
 
-/* ---- Composer controls (crow#1631, agent-composer.js) ---- */
-.agent-tool {
+/* ---- Composer controls (crow#1631, agent-composer.js) ----
+   Not `.agent-tool`: that is a timeline tool row's class, and this rule's
+   min-height let the log squash an opened row to 36px (crow#1979). */
+.agent-composer-btn {
   font: inherit; font-size: 16px; line-height: 1;
   background: transparent; color: var(--text-secondary);
   border: 1px solid var(--border-subtle); border-radius: 10px;
   min-width: 36px; min-height: 36px; padding: 0 8px; cursor: pointer;
 }
-.agent-tool:hover { color: var(--text-primary); border-color: var(--border-strong); }
-.agent-tool[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-line); }
+.agent-composer-btn:hover { color: var(--text-primary); border-color: var(--border-strong); }
+.agent-composer-btn[aria-expanded="true"] { color: var(--accent); border-color: var(--accent-line); }
 /* Desktop shows the pickers inline; the options button is the phone's way in. */
 .agent-options { display: none; }
 .agent-send[hidden], .agent-stop[hidden] { display: none; }
@@ -1115,6 +1282,9 @@ div.agent-row.agent-row-flat { padding: 0; }
   .agent-jump { bottom: 84px; padding: 8px 14px; }
   /* Every approval button, menu item and answer is finger-sized. */
   .agent-request-btn, .agent-question-option, .agent-question-dismiss, .agent-prev { min-height: 44px; }
+  /* A form's Clear, and its text box, which doesn't zoom the page on iOS. */
+  .agent-request-form-clear { min-height: 44px; }
+  .agent-request-form-input { min-height: 44px; font-size: 16px; }
   .agent-request-btn { padding: 10px 16px; }
   .agent-request-btn.menu-item { padding: 12px 14px; }
   .agent-request-actions .agent-request-btn.primary,
@@ -1130,7 +1300,7 @@ div.agent-row.agent-row-flat { padding: 0; }
   /* Background work's Details, Stop and links (crow#1698). */
   .agent-status-btn { min-height: 44px; min-width: 44px; padding: 6px 12px; }
   .agent-background-open { min-height: 44px; }
-  .agent-tool { min-width: 44px; min-height: 44px; }
+  .agent-composer-btn { min-width: 44px; min-height: 44px; }
   /* The `/` menu's rows are finger-sized (crow#1684). */
   .agent-slash-item { min-height: 44px; padding: 10px 12px; }
   .agent-queue-btn { min-height: 36px; padding: 6px 12px; }
@@ -1163,6 +1333,11 @@ div.agent-row.agent-row-flat { padding: 0; }
   #agent-view.thread-open .agent-jump { bottom: 72px; }
 }
 @media (max-width: 720px) {
+  /* A request is open: the box on its own line, the buttons under it, with
+     attach and options at the left. */
+  .agent-composer.request-open #agent-input { order: -1; flex-basis: 100%; }
+  .agent-composer.request-open .agent-options { margin-right: auto; }
+  .agent-composer.request-open :is(.agent-prev, .agent-send, .agent-stop) { padding-left: 12px; padding-right: 12px; }
   /* The bar keeps the subagent's title; its status moves under it. */
   .agent-thread-bar { flex-wrap: wrap; row-gap: 0; }
   .agent-thread-crumb { max-width: 30%; }

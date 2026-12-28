@@ -4,7 +4,7 @@ This is the development root managed by Crow. The Manager tab runs a coding agen
 
 ## Naming this Manager session
 
-Additional Managers are created as `Manager 2`, `Manager 3`, … — a title that tells the operator nothing about the work. As soon as you know what this session is for, give it a name that reflects that, so the sidebar stays legible.
+Additional Managers are created as `Manager 2`, `Manager 3`, …, which tells the operator nothing. Give this session a name that says what it is for.
 
 **On the first real ask of this session** — the first user turn that hands you actual work, not a greeting — and before you start that work:
 
@@ -16,7 +16,7 @@ Additional Managers are created as `Manager 2`, `Manager 3`, … — a title tha
    crow rename-session --session "$CROW_SESSION_ID" "<derived-name>"
    ```
 
-Do this **once**. After step 4 the name is no longer `Manager <N>`, so step 2 keeps it from firing again on later turns. Never rename on every message, and never rename the primary Manager or a session the operator already named.
+Do this **once**: after step 4, step 2 stops it on later turns. Never rename the primary Manager or a session the operator already named.
 
 ## crow CLI
 
@@ -39,7 +39,7 @@ crow list-worktrees --session <uuid>
 crow list-terminals --session <uuid>
 crow send --session <uuid> --terminal <uuid> "text to send"
 crow list-tickets / crow list-reviews           → board payloads verbatim; filter with jq
-crow work-on-issue --url "..."                  → types /crow-workspace <url> into the Manager
+crow work-on-issue --url "..."                  → starts a session on the ticket in the background
 crow start-work --url "..." [--explore] [--unattended]  → setup.sh's JSON; one ticket URL to a session, no LLM
 crow start-review --url "<pr-url>"              → {"session_id":"<uuid>"}
 crow create-manager [--agent KIND] [--workspace NAME] [--name "..."] [--prompt "..." | --prompt-file PATH|-]
@@ -47,7 +47,7 @@ crow create-manager [--agent KIND] [--workspace NAME] [--name "..."] [--prompt "
 crow todo add "text" / crow todo list
 ```
 
-`crow send` writes text to the terminal as one bracketed paste; newlines become Enter, so end with a newline to submit. It errors instead of printing `"sent": true` when the text can't be delivered. `add-link --type pr` is idempotent: it skips when the session already has a PR link.
+`crow send` writes text to the terminal as one bracketed paste; newlines become Enter, so end with a newline to submit. It errors instead of printing `"sent": true` when the text can't be delivered. `add-link --type pr` is idempotent: it skips when the session already has a PR link. One session, one PR: hand a second PR to a child session with `crow spawn-child --pr <url>`, and never link it as `custom`. If `spawn-child` can't take it (the SDK runtime is off for work sessions, or it is a GitLab MR), link it as `custom` and say so in the session's summary.
 
 To hand work to a new Manager, do it in one call: `crow create-manager --workspace <ws> --name "<short-title>" --prompt-file <brief.md>`. The brief is its first prompt (argv, nothing pasted), `seeded: true` confirms it rode the launch, and the name means it skips the rename step above. Don't poll `list-terminals` and `crow send` the brief afterwards.
 
@@ -56,11 +56,10 @@ To hand work to a new Manager, do it in one call: `crow create-manager --workspa
 - `--session` always expects a full UUID (e.g., `a1b2c3d4-e5f6-7890-abcd-ef1234567890`), not a session name
 - Always capture the `session_id` from `new-session` output before using it in subsequent commands
 - The Manager session UUID is always `00000000-0000-0000-0000-000000000000` — do not delete it
-- Use `/crow-workspace` skill for full workspace setup (worktrees + session + Claude Code). For one ticket URL it runs `crow start-work` and stops on `ok`; on an error it runs its full flow, with `--session-id` from `partial.session_id`
-- With the experimental deterministic dispatch on (`crow automation set --deterministic-dispatch true`), board, Scratch, MCP and `crow:auto` URLs run `start-work` and never reach the primary Manager. A failure opens a workspace-tagged `setup <repo>-<n>` Manager whose brief holds the error JSON: finish with `/crow-workspace`'s full flow (ADR 0041)
 - **Worktree paths go DIRECTLY under the workspace folder**: `{devRoot}/{workspace}/{repo}-{number}-{slug}` — NOT in a subfolder
-- Use `$TMPDIR` (not `/tmp`) for temporary files
-- The `crow` CLI is safe to run concurrently, and parallel `setup.sh` runs share nothing (each gets its own worktree, session and terminal)
+- Use `$TMPDIR` (not `/tmp`) for temporary files. Every session shares it, so put `$CROW_SESSION_ID` in each file name
+- The `crow` CLI is safe to run concurrently. To start several sessions yourself, start them one at a time, in order
+- Set a PR to Ship, or add `crow:merge` (which does the same), only when the operator, or the prompt that started your session, says to for that PR
 
 ## Never print the gateway key
 
@@ -99,7 +98,17 @@ git worktree add /path -b feature/name --no-track origin/main
 
 ## Bundled skills
 
-Crow installs its skills in `.claude/skills/`, and each one's description says when to use it: `crow-workspace`, `crow-batch-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `crow-release-test`, `crow-control-room`, `crow-record-decisions`, `crow-diagnose`, `crow-ci-queue`, `crow-modernize`, `crow-catch-up`, `crow-review-pr`, `crow-create-ticket`, `my-follow-ups` and `crow-cli` (above). A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+Every session has `crow-cli` (above), `crow-catch-up` and `crow-show-image`; a review also has `crow-review-pr`. Each one's description says when to use it. In a work, review or job session, Claude Code and Codex list the first three as `crow:<name>`.
+
+### Managers only
+
+**A work, review or job session doesn't have these skills**, so don't call one there. A Manager has them in `.claude/skills/`: `crow-workspace`, `crow-cascade-epic`, `crow-triage`, `crow-backlog-brief`, `crow-release`, `crow-control-room`, `crow-diagnose` and `my-follow-ups`. A harness that doesn't load skills reads `.claude/skills/<name>/SKILL.md` and follows it.
+
+- `/crow-workspace` does the full workspace setup. For one ticket URL it runs `crow start-work`, and its full flow only on an error. It also holds **Several sessions** and **Who adds `crow:merge`**
+- An epic's cascade runs in a session of its own, never a Manager: `crow start-work --cascade --url <epic>`
+- Ticket links from New, the board, Scratch, MCP and `crow:auto` run `start-work` in `crowd`, not a Manager. One that fails opens a `setup <repo>-<n>` Manager whose brief holds the error: finish as it says (ADR 0048)
+- **Every release goes through `/crow-release`**, also when you are told to go ahead and tag it. Never create or push a release tag yourself: the operator approves it on the release's card, and Crow pushes it
+- Old names moved: `crow-batch-workspace` → `crow-workspace`; `crow-create-ticket` → `crow-diagnose` (quick mode); `crow-modernize` → `crow-catch-up` (PR mode); `crow-release-review` and `crow-release-test` → `crow-release` (it reads the old arguments); `crow-record-decisions` → `.claude/skills/crow-decision-pages/REFERENCE.md`; `crow-ci-queue` → `crowd` does it
 
 ## Fetching Ticket / PR Data
 
@@ -134,6 +143,7 @@ The same prefix rule defeats `find -exec`: the rule engine can't see what gets e
 | Delete matches | `find . -name X -delete` | `find . -name X -exec rm {} \;` |
 | Run a command per match | `find ... -print0 \| xargs -0 CMD` | `find ... -exec CMD {} \;` |
 
+- **The shell is zsh.** Quote each glob you pass to a program (`grep --include='*.py'`): unquoted, zsh drops the whole command line with `no matches found` and nothing runs. It doesn't split `$FLAGS` into words either: keep flags in an array (`f=(--profile x --region y); cmd "${f[@]}"`). The same goes for commands you give the user to paste.
 - **Memory files** (`~/.claude/projects/*/memory/`): read them with Read and change them with Write or Edit. Never with shell redirection (`cat >>`, `printf >>`, `tee`, `python … >>`) or `sed -i`: the sandbox denies writes there, so every such call fails.
 - **macOS has no `timeout`.** To bound a command, use the Bash tool's `timeout` parameter, or `run_in_background` and wait for the notification. Don't call `timeout` (or `gtimeout`, which may not be installed).
 

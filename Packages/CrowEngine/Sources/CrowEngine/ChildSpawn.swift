@@ -2,8 +2,7 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-/// A ticketless child session that owns one PR (crow#1823, behind the
-/// `threads.children` trial flag).
+/// A ticketless child session that owns one PR (crow#1823).
 ///
 /// A session that would open a second PR starts a child for it instead:
 /// `crow spawn-child --repo <repo> --task <text>` for new work, or `crow
@@ -44,16 +43,26 @@ public struct ChildSpawnRequest: Equatable, Sendable {
     /// The branch a task branches off. Nil: the repo's default branch. Never
     /// with a PR, whose branch already exists.
     public var baseBranch: String?
+    /// Whether the parent gets child notices when the child's run ends, its
+    /// PR merges or closes, or it needs a person (crow#1831). On by default;
+    /// `--no-notify` (`notify: false`) turns it off. Means nothing without a
+    /// parent.
+    public var notifyParent: Bool
+    /// The agent (Claude Code or Codex), model, effort and permission mode
+    /// (crow#1988). Whatever is left out is the parent's or the default's.
+    public var choice: AgentStartChoice
 
     public init(
         parentSessionID: UUID?, workspace: String? = nil, work: Work, name: String? = nil,
-        baseBranch: String? = nil
+        baseBranch: String? = nil, notifyParent: Bool = true, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.parentSessionID = parentSessionID
         self.workspace = workspace
         self.work = work
         self.name = name
         self.baseBranch = baseBranch
+        self.notifyParent = notifyParent
+        self.choice = choice
     }
 }
 
@@ -69,12 +78,6 @@ public struct ChildSpawnRefusal: Error, LocalizedError, Equatable, Sendable {
     }
 
     public var errorDescription: String? { message }
-
-    /// The flag is off. Names it, as the ticket requires.
-    public static let flagOff = ChildSpawnRefusal(
-        "flag_off",
-        "spawn-child is behind the threads.children trial flag, which is off. "
-            + "Turn it on with: crow flag on threads.children")
 }
 
 // MARK: - Live children and held PRs
@@ -85,19 +88,25 @@ extension ChildSpawn {
         session.status != .completed && session.status != .archived
     }
 
-    /// The parent's children that still count against the cap, oldest first.
-    public static func liveChildren(of parent: UUID, in sessions: [Session]) -> [Session] {
-        sessions.filter { $0.parentSessionID == parent && isLive($0) }.sorted { $0.createdAt < $1.createdAt }
+    /// The parent's live children `spawn-child` started
+    /// (``Session/isSpawnedChild``), oldest first: the ones that count against
+    /// its cap, that `--with-children` stops or archives with it (crow#1831),
+    /// and that the web's Stop asks about. A session that only records its
+    /// parent isn't one: every ticket a Manager starts does (crow#1986).
+    public static func spawnedLiveChildren(of parent: UUID, in sessions: [Session]) -> [Session] {
+        sessions.filter { $0.parentSessionID == parent && $0.isSpawnedChild && isLive($0) }
+            .sorted { $0.createdAt < $1.createdAt }
     }
 
-    /// The refusal for a parent at its cap, listing the live children, or nil.
+    /// The refusal for a parent at its cap, listing the live children that
+    /// count, or nil.
     public static func capRefusal(parent: Session, sessions: [Session], cap: Int) -> ChildSpawnRefusal? {
-        let live = liveChildren(of: parent.id, in: sessions)
+        let live = spawnedLiveChildren(of: parent.id, in: sessions)
         guard live.count >= cap else { return nil }
         let list = live.map { "\($0.name) (\($0.id.uuidString), \($0.status.rawValue))" }.joined(separator: "; ")
         return ChildSpawnRefusal(
             "child_cap",
-            "\(parent.name) already has \(live.count) live children, the most one session may have "
+            "\(parent.name) already has \(live.count) live children from spawn-child, the most one session may have "
                 + "(defaults.maxLiveChildren = \(cap)): \(list). Complete or archive one first, or raise the cap "
                 + "with crow defaults set --max-live-children N.")
     }
@@ -125,6 +134,39 @@ extension ChildSpawn {
     }
 }
 
+// MARK: - Stopping and archiving with children (crow#1831)
+
+extension ChildSpawn {
+    /// `with_children` on `interrupt` and `set-status`: absent or null reads
+    /// as false; anything but a boolean is refused.
+    public static func withChildren(_ params: [String: JSONValue]) throws -> Bool {
+        guard let raw = params["with_children"], raw != .null else { return false }
+        guard let value = raw.boolValue else {
+            throw ChildSpawnRefusal("bad_request", "with_children must be true or false")
+        }
+        return value
+    }
+
+    /// The live children by name and id, for a message.
+    static func childList(_ children: [Session]) -> String {
+        children.map { "\($0.name) (\($0.id.uuidString))" }.joined(separator: ", ")
+    }
+
+    /// "1 child", "3 children".
+    public static func childCount(_ count: Int) -> String {
+        count == 1 ? "1 child" : "\(count) children"
+    }
+
+    /// What archiving a parent says when it leaves live children running:
+    /// the question the web would ask, and the command that answers yes.
+    public static func archiveWarning(parent: Session, children: [Session]) -> String {
+        "Session \(parent.name) is archived, and its \(childCount(children.count)) still "
+            + (children.count == 1 ? "runs" : "run") + ": \(childList(children)). "
+            + "Also archive its \(childCount(children.count))? Run: crow set-status --session "
+            + "\(parent.id.uuidString) archived --with-children"
+    }
+}
+
 // MARK: - Permission mode, model and effort
 
 extension ChildSpawn {
@@ -137,6 +179,24 @@ extension ChildSpawn {
             for: .work, coderViewAutoPermissionMode: config.coderViewAutoPermissionMode)
         guard work == "auto", let parent else { return work }
         return parentPermissionMode(parent, config: config) == "auto" ? "auto" : "plan"
+    }
+
+    /// ``permissionMode(parent:config:)``, or the mode asked for (crow#1988).
+    /// A child may ask for less than its parent has, never for more.
+    public static func permissionMode(
+        asked: String?, parent: Session?, config: AppConfig
+    ) throws -> String {
+        guard let asked else { return permissionMode(parent: parent, config: config) }
+        if let parent {
+            let own = parentPermissionMode(parent, config: config)
+            guard AgentStartChoice.autonomy(of: asked) <= AgentStartChoice.autonomy(of: own) else {
+                throw ChildSpawnRefusal(
+                    "permission_mode",
+                    "A child can't start with more autonomy than its parent: \(parent.name) is in \(own) mode, so "
+                        + "its child can't start in \(asked).")
+            }
+        }
+        return asked
     }
 
     /// The parent's permission mode: the one its SDK runtime holds, or for a
@@ -152,11 +212,17 @@ extension ChildSpawn {
     }
 
     /// The model and effort the child inherits: the parent's, when the parent
-    /// runs Claude Code and chose them for it (not for Codex before a
-    /// handoff, crow#1872); nil (the work session default) otherwise.
-    public static func inheritedOptions(parent: Session?) -> (model: String?, effort: String?) {
-        guard let parent, parent.agentKind == .claudeCode else { return (nil, nil) }
-        return (parent.currentAgentModel, parent.currentAgentEffort)
+    /// runs the child's agent and chose them for it (not for another before a
+    /// handoff, crow#1872); nil (the work session default) otherwise. A model
+    /// or effort asked for wins, and a model asked for brings no effort along:
+    /// the parent's may be one that model lacks (crow#1988).
+    public static func inheritedOptions(
+        parent: Session?, agent: AgentKind = .claudeCode, choice: AgentStartChoice = AgentStartChoice()
+    ) -> (model: String?, effort: String?) {
+        guard let parent, parent.agentKind == agent else { return (choice.model, choice.effort) }
+        return (
+            choice.model ?? parent.currentAgentModel,
+            choice.effort ?? (choice.model == nil ? parent.currentAgentEffort : nil))
     }
 }
 
@@ -308,9 +374,10 @@ extension ChildSpawn {
 
 extension ChildSpawn {
     /// The `spawn-child` params as a request: `parent_session_id` (optional),
-    /// `workspace`, exactly one of `task` (with `repo`) or `pr_url`, `name`
-    /// and `base_branch`. A malformed request is a refusal with code
-    /// `bad_request`.
+    /// `workspace`, exactly one of `task` (with `repo`) or `pr_url`, `name`,
+    /// `base_branch`, `notify` (a boolean, default true), and the agent,
+    /// model, effort and permission mode of ``AgentStartChoice``. A malformed
+    /// request is a refusal with code `bad_request`.
     public static func request(from params: [String: JSONValue]) throws -> ChildSpawnRequest {
         func text(_ key: String) throws -> String? {
             guard let raw = params[key], raw != .null else { return nil }
@@ -345,8 +412,17 @@ extension ChildSpawn {
         case (.some, .some):
             throw ChildSpawnRefusal("bad_request", "Pass task or pr_url, not both: a child owns one PR")
         }
+        var notify = true
+        if let raw = params["notify"], raw != .null {
+            guard let value = raw.boolValue else { throw ChildSpawnRefusal("bad_request", "notify must be true or false") }
+            notify = value
+        }
+        let choice: AgentStartChoice
+        do { choice = try AgentStartChoice(params: params) } catch let invalid as AgentStartChoice.Invalid {
+            throw ChildSpawnRefusal("bad_request", invalid.message)
+        }
         return ChildSpawnRequest(
             parentSessionID: parent, workspace: try text("workspace"), work: work, name: try text("name"),
-            baseBranch: try text("base_branch"))
+            baseBranch: try text("base_branch"), notifyParent: notify, choice: choice)
     }
 }

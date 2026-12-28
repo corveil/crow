@@ -33,34 +33,23 @@ public struct PRRevertRecord: Codable, Equatable, Sendable {
     }
 }
 
-/// A detected post-merge fix: another attributed PR that landed shortly
-/// after this one merged and touched the same files (#694, ADR 0008
-/// follow-up 6). A rework signal for this PR's sessions — the PR that
-/// needed fixing, not the one that fixed it.
+/// A landed commit that names this PR as the cause of a regression, e.g.
+/// `Regression from #1490` (crow#1981). A rework signal for this PR's
+/// sessions: the PR that needed fixing, not the one that fixed it.
 ///
-/// Heuristic (all conditions required; see
-/// `PRAttributionRecorder.postMergeFixDetections`):
-/// 1. the fix PR was first seen only after this PR merged;
-/// 2. the fix PR itself merged, within `postMergeFixWindow` (48h) of
-///    this PR's merge — only landed fixes count;
-/// 3. the two PRs share at least one changed file path;
-/// 4. the fix PR is not a revert of this PR (a revert counts exactly
-///    once, as a revert);
-/// 5. same-session follow-ups DO count — a fix to your own just-merged
-///    PR is rework regardless of author.
-/// PRs merged before file capture existed have `changedFiles == nil` and
-/// never gain fix records (no retroactive detection).
-public struct PostMergeFixRecord: Codable, Equatable, Sendable {
-    /// URL of the attributed PR that fixed this one. Dedupe key.
-    public var fixPRURL: String
-    /// How many changed file paths the two PRs share.
-    public var overlappingFileCount: Int
-    /// When Crow detected the fix (Crow-observed, poll-bounded).
+/// The author has to say so. Crow used to infer a fix from one shared file path
+/// within 48 hours (#694), which in a busy repo is most PRs. Changing the same
+/// lines, or referring to the PR, is mostly stacked feature work too. So this
+/// undercounts: a fix that doesn't name the PR it repairs isn't recorded.
+/// `PRAttributionRecorder.regressionFixDetections` has the exact rule.
+public struct RegressionFixRecord: Codable, Equatable, Sendable {
+    /// The commit on the default branch that names this PR. Dedupe key.
+    public var fixCommitSHA: String
+    /// When Crow detected it (Crow-observed, scan-bounded).
     public var detectedAt: Date
 
-    public init(fixPRURL: String, overlappingFileCount: Int, detectedAt: Date) {
-        self.fixPRURL = fixPRURL
-        self.overlappingFileCount = overlappingFileCount
+    public init(fixCommitSHA: String, detectedAt: Date) {
+        self.fixCommitSHA = fixCommitSHA
         self.detectedAt = detectedAt
     }
 }
@@ -112,15 +101,13 @@ public struct PRSessionAttribution: Codable, Equatable, Sendable {
     /// counts a PR closed-without-merge only while its *current* state is
     /// CLOSED, so a reopened-then-merged PR counts as merged.
     public var closedAt: Date?
-    /// File paths the PR changed, fetched once at the first MERGED
-    /// observation, capped at `PRAttributionRecorder.maxStoredChangedFiles`.
-    /// Post-merge-fix overlap input; nil when never fetched (pre-#694
-    /// records, fetch failure, or provider without file listing).
-    public var changedFiles: [String]?
     /// Detected reverts of this PR's commits, deduped by `revertedCommitSHA`.
     public var reverts: [PRRevertRecord]?
-    /// Detected post-merge fixes to this PR, deduped by `fixPRURL`.
-    public var postMergeFixes: [PostMergeFixRecord]?
+    /// Landed commits that name this PR as a regression's cause, deduped by
+    /// `fixCommitSHA`. Stores written before crow#1981 hold `postMergeFixes`
+    /// and `changedFiles` instead. Those keys are ignored on decode and gone
+    /// at the next write, so the old file-overlap guesses are never shown.
+    public var regressionFixes: [RegressionFixRecord]?
 
     public init(
         prURL: String,
@@ -134,9 +121,8 @@ public struct PRSessionAttribution: Codable, Equatable, Sendable {
         commitSHAs: [String]? = nil,
         mergeCommitSHA: String? = nil,
         closedAt: Date? = nil,
-        changedFiles: [String]? = nil,
         reverts: [PRRevertRecord]? = nil,
-        postMergeFixes: [PostMergeFixRecord]? = nil
+        regressionFixes: [RegressionFixRecord]? = nil
     ) {
         self.prURL = prURL
         self.repoNameWithOwner = repoNameWithOwner
@@ -149,8 +135,7 @@ public struct PRSessionAttribution: Codable, Equatable, Sendable {
         self.commitSHAs = commitSHAs
         self.mergeCommitSHA = mergeCommitSHA
         self.closedAt = closedAt
-        self.changedFiles = changedFiles
         self.reverts = reverts
-        self.postMergeFixes = postMergeFixes
+        self.regressionFixes = regressionFixes
     }
 }

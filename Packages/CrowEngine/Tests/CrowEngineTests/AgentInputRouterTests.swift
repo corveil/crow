@@ -503,13 +503,13 @@ struct AgentInputRouterTests {
         f.runtime.attach(f.sdk.id)
         try await f.router.respond(
             sessionID: f.sdk.id, requestID: "request:claude:a",
-            response: AgentRuntimeResponse(decision: .decline, feedback: "not that"), origin: .operatorSend)
+            response: AgentRuntimeResponse(decision: .decline, feedback: "not that"), touch: .approval, origin: .operatorSend)
         #expect(f.runtime.responded == [FakeAgentRuntime.Responded(
             session: f.sdk.id, requestID: "request:claude:a",
             response: AgentRuntimeResponse(decision: .decline, feedback: "not that"))])
         await #expect(throws: AgentInputError.terminalSession(name: "term-work", verb: "answering a request")) {
             try await f.router.respond(
-                sessionID: f.term.id, requestID: "x", response: .init(decision: .accept), origin: .operatorSend)
+                sessionID: f.term.id, requestID: "x", response: .init(decision: .accept), touch: .approval, origin: .operatorSend)
         }
     }
 
@@ -521,7 +521,7 @@ struct AgentInputRouterTests {
             await #expect(throws: AgentInputError.unsupportedDecision(decision.rawValue)) {
                 try await f.router.respond(
                     sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
-                    origin: .operatorSend)
+                    touch: .approval, origin: .operatorSend)
             }
         }
         #expect(AgentInputError.unsupportedDecision("allow").localizedDescription
@@ -530,7 +530,7 @@ struct AgentInputRouterTests {
         for decision in AgentRequestDecision.runtimeDecisions {
             try await f.router.respond(
                 sessionID: f.sdk.id, requestID: "request:claude:a", response: .init(decision: decision),
-                origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
+                touch: .approval, origin: .operatorSend, commandID: "cmd-\(decision.rawValue)")
         }
         #expect(f.runtime.responded.map(\.response.decision) == AgentRequestDecision.runtimeDecisions)
         #expect(f.runtime.respondCommandIDs == ["cmd-accept", "cmd-accept_for_session", "cmd-decline", "cmd-cancel"])
@@ -1101,6 +1101,55 @@ struct AgentInputRouterRPCTests {
                           containing: "command_id must be a UUID")
     }
 
+    @Test("approve fills in an MCP server's form: answers by question id, with accept only (crow#1873)")
+    func approveFillsAForm() async throws {
+        let f = Self.fixture()
+        // A form that needs answers offers no one-click accept; accept with them is taken.
+        var form = RuntimeFixtures.approval(
+            "request:codex:th:call_m#elicitation-1", kind: .mcpElicitation, offered: [.decline, .cancel])
+        form.questions = [
+            AgentRuntimeQuestion(id: "team", question: "Which team?", multiSelect: false,
+                                 options: [AgentRuntimeQuestionOption(label: "Platform"), AgentRuntimeQuestionOption(label: "Web")]),
+            AgentRuntimeQuestion(id: "count", question: "How many", multiSelect: false, options: []),
+            AgentRuntimeQuestion(id: "labels", question: "labels", multiSelect: true,
+                                 options: [AgentRuntimeQuestionOption(label: "bug"), AgentRuntimeQuestionOption(label: "chore")]),
+        ]
+        let plain = RuntimeFixtures.approval("request:claude:plain")
+        f.requests.set(f.sdk.id, [form, plain])
+        f.runtime.attach(f.sdk.id, turn: "running", pending: [form.requestID, plain.requestID])
+        // A string or a list of strings, trimmed. A field left blank is sent
+        // empty, not dropped: the operator emptied it, so it doesn't get its
+        // default (crow#1873 review).
+        _ = try await call(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"),
+            "answers": .object([
+                "team": .string(" Web "), "count": .string("  "),
+                "labels": .array([.string("bug"), .string("chore")]),
+            ]),
+        ])
+        #expect(f.runtime.responded.last?.response == AgentRuntimeResponse(
+            decision: .accept, answers: ["team": ["Web"], "count": [], "labels": ["bug", "chore"]]))
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"), "answers": .object(["skip": .string("  ")]),
+        ], containing: "has no question skip")
+
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("decline"), "answers": .object(["team": .string("Web")]),
+        ], containing: "answers go only with decision accept")
+        await expectError(f, "approve", [
+            "request_id": .string(form.requestID), "decision": .string("accept"), "answers": .object(["owner": .string("me")]),
+        ], containing: "has no question owner. Its questions: team, count, labels.")
+        await expectError(f, "approve", [
+            "request_id": .string(plain.requestID), "decision": .string("accept"), "answers": .object(["team": .string("Web")]),
+        ], containing: "has no form to fill in")
+        for bad: JSONValue in [.string("Web"), .object(["team": .int(2)]), .object(["team": .array([.bool(true)])])] {
+            await expectError(f, "approve", [
+                "request_id": .string(form.requestID), "decision": .string("accept"), "answers": bad,
+            ], containing: "answers maps each question id to a string or a list of strings")
+        }
+        #expect(f.runtime.responded.count == 1)
+    }
+
     @Test("approve refuses none, several, a question, a terminal session, a dead request and an unoffered Always allow")
     func approveRefusals() async throws {
         let f = Self.fixture()
@@ -1224,6 +1273,116 @@ struct AgentInputRouterRPCTests {
         #expect(f.runtime.forceStops.isEmpty)
         let result = try await call(f, "interrupt", [:], mcp: "interrupt_session")
         #expect(result["outcome"] == .string("interrupt_requested"))
+    }
+
+    // MARK: interrupt --with-children (crow#1831)
+
+    struct Family {
+        let base: AgentInputRouterTests.Fixture
+        let handlers: [String: CommandRouter.Handler]
+        let working: Session
+        let idle: Session
+        let terminal: Session
+        let done: Session
+        let stranger: Session
+        let lineageOnly: Session
+        var parent: Session { base.sdk }
+        var runtime: FakeAgentRuntime { base.runtime }
+    }
+
+    static func family() -> Family {
+        let base = AgentInputRouterTests.fixture()
+        let handlers = makeEngineAgentInputHandlers(
+            inputRouter: base.router, mcpRateLimiter: MCPRateLimiter())
+        let parent = base.sdk.id
+        // `spawn-child` children store notifyParent, true or false.
+        let working = Session(name: "working", agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
+        let idle = Session(name: "resting", agentRuntime: .sdk, parentSessionID: parent, notifyParent: false)
+        let terminal = Session(name: "in-a-terminal", agentRuntime: .terminal, parentSessionID: parent, notifyParent: true)
+        let done = Session(name: "done", status: .completed, agentRuntime: .sdk, parentSessionID: parent, notifyParent: true)
+        let stranger = Session(name: "stranger", agentRuntime: .sdk)
+        // Only recorded its parent: not a spawn-child child.
+        let lineageOnly = Session(name: "started-by-start-work", agentRuntime: .sdk, parentSessionID: parent)
+        base.appState.sessions += [working, idle, terminal, done, stranger, lineageOnly]
+        base.runtime.attach(parent, turn: "running")
+        base.runtime.attach(working.id, turn: "running")
+        base.runtime.attach(idle.id, turn: "idle")
+        base.runtime.attach(done.id, turn: "running")
+        base.runtime.attach(stranger.id, turn: "running")
+        base.runtime.attach(lineageOnly.id, turn: "running")
+        return Family(base: base, handlers: handlers, working: working, idle: idle, terminal: terminal, done: done,
+                      stranger: stranger, lineageOnly: lineageOnly)
+    }
+
+    @Test("interrupt --with-children stops the parent and each live spawn-child child whose turn runs, and says so per child")
+    func interruptWithChildren() async throws {
+        let f = Self.family()
+        let result = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "with_children": .bool(true),
+        ])
+        #expect(result["outcome"] == .string("interrupt_requested"))
+        #expect(Set(f.runtime.interrupts) == [f.parent.id, f.working.id],
+                "nobody else's turn, no finished child's, and no session that only records the parent")
+        let rows = try #require(result["children"]?.arrayValue).compactMap(\.objectValue)
+        func outcome(_ s: Session) -> String? {
+            rows.first { $0["session_id"]?.stringValue == s.id.uuidString }?["outcome"]?.stringValue
+        }
+        #expect(rows.count == 3, "the live children: \(rows)")
+        #expect(outcome(f.working) == "interrupt_requested")
+        #expect(outcome(f.idle) == "idle")
+        #expect(outcome(f.terminal) == "skipped")
+        #expect(outcome(f.done) == nil)
+        #expect(outcome(f.stranger) == nil)
+        #expect(outcome(f.lineageOnly) == nil)
+    }
+
+    @Test("Stop all: the parent's Stop sent again under its id stops the children, not the parent's newer turn")
+    func stopAllRepeatsTheParentsStop() async throws {
+        let f = Self.family()
+        let stopID = "6f1d3c2a-9b8e-4c7d-a6f5-e4d3c2b1a098"
+        _ = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "command_id": .string(stopID),
+        ])
+        f.runtime.attach(f.parent.id, turn: "running")  // a turn someone started while the prompt was open
+        f.base.appState.agentStoppedAt[f.parent.id] = nil  // their message ended the Stop
+        let result = try await f.handlers["interrupt"]!([
+            "session_id": .string(f.parent.id.uuidString), "command_id": .string(stopID), "with_children": .bool(true),
+        ])
+        #expect(result["outcome"] == .string("interrupt_requested"))
+        #expect(f.runtime.interrupts == [f.parent.id, f.working.id], "the parent once, then its working child")
+        #expect(f.base.appState.agentStoppedAt[f.parent.id] == nil)
+    }
+
+    @Test("Without --with-children, interrupt stops the parent alone")
+    func interruptParentOnly() async throws {
+        let f = Self.family()
+        let result = try await f.handlers["interrupt"]!(["session_id": .string(f.parent.id.uuidString)])
+        #expect(result["children"] == nil)
+        #expect(f.runtime.interrupts == [f.parent.id])
+    }
+
+    @Test("interrupt --with-children is refused for a non-boolean, and over MCP")
+    func interruptWithChildrenRefused() async throws {
+        let f = Self.family()
+        do {
+            _ = try await f.handlers["interrupt"]!([
+                "session_id": .string(f.parent.id.uuidString), "with_children": .string("yes"),
+            ])
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.contains("with_children must be true or false"))
+        }
+        var mcp: [String: JSONValue] = [
+            "session_id": .string(f.parent.id.uuidString), "with_children": .bool(true),
+        ]
+        mcp[MCPWriteOrigin.paramKey] = MCPWriteOrigin(caller: Self.caller, tool: "interrupt_session").json
+        do {
+            _ = try await f.handlers["interrupt"]!(mcp)
+            Issue.record("expected a refusal")
+        } catch {
+            #expect(error.localizedDescription.contains("stays with the operator"))
+        }
+        #expect(f.runtime.interrupts.isEmpty, "a refused stop stops nothing, the parent included")
     }
 
     // MARK: stop-agent-task (crow#1697)

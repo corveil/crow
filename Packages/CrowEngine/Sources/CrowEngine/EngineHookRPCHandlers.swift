@@ -354,13 +354,16 @@ func makeEngineHookHandlers(
                 // replaced (CROW-1382) and any session's conversations map back
                 // to it (`agent_conversations`, `find-session`, CROW-1476).
                 // Repeat hooks for the same id persist only when its
-                // `lastActiveAt` is a minute stale.
+                // `lastActiveAt` is a minute stale. An SDK session's hooks only
+                // refresh the conversation its runner reported, and a hook that
+                // names another agent records nothing: a runner that outlived
+                // the session's agent change still fires them (crow#1875).
                 if sessionIsLive,
                    let hid = HarnessConversationID.extract(
                         fields: payload.compactMapValues { $0.stringValue },
                         crowSessionID: sessionID),
                    let idx = capturedAppState.sessions.firstIndex(where: { $0.id == sessionID }),
-                   capturedAppState.sessions[idx].recordHarnessConversationID(hid) {
+                   capturedAppState.sessions[idx].recordHookConversationID(hid, agent: requestedAgentKind) {
                     let updated = capturedAppState.sessions[idx]
                     capturedStore.mutate { data in
                         if let i = data.sessions.firstIndex(where: { $0.id == sessionID }) {
@@ -393,8 +396,8 @@ func makeEngineHookHandlers(
                 let state = capturedAppState.hookState(for: sessionID)
                 // An SDK-runtime session's status comes from its runtime
                 // events (#1621): its hooks still arrive (#1618 keeps Crow's
-                // hooks on) and still feed the ring buffer, the conversation
-                // id, compactions and `last_prompt_at`, but they don't move
+                // hooks on) and still feed the ring buffer, the conversation's
+                // activity, compactions and `last_prompt_at`, but they don't move
                 // its activity, attention or usage limit. If both sources
                 // wrote them, they would fight.
                 let runtimeOwnsState = session?.agentRuntime == .sdk
@@ -467,29 +470,7 @@ func makeEngineHookHandlers(
                     case .set(let activity):
                         state.lastToolActivity = activity
                     }
-                    switch transition.lastTopLevelStopAt {
-                    case .leave:
-                        break
-                    case .clear:
-                        state.lastTopLevelStopAt = nil
-                    case .set(let date):
-                        state.lastTopLevelStopAt = date
-                    }
-                }
-
-                // A settled session comes back when a new turn starts or an
-                // approval or question opens (crow#1827). An SDK session's
-                // turns and requests also come from its runtime events
-                // (`SessionSettlement.follow`); its hooks still carry the
-                // prompt. `unsettleSession` writes nothing unless it was
-                // settled.
-                if sessionIsLive {
-                    if eventName == SessionHookState.promptSubmitEventName {
-                        capturedService.unsettleSession(id: sessionID, why: "a new turn started")
-                    } else if !runtimeOwnsState, let opened = state.pendingNotification,
-                              opened != snapshotBefore.pendingNotification {
-                        capturedService.unsettleSession(id: sessionID, why: "an approval or question opened")
-                    }
+                    state.applyTurnEnd(transition)
                 }
 
                 // Trigger notification/sound for this event

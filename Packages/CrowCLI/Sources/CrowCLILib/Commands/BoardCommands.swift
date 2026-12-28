@@ -20,42 +20,73 @@ import Foundation
 private let boardTimeout = 60
 
 /// The help line the four dispatch verbs share (crow#1804).
-private let deterministicDispatchNote = """
-With `crow automation set --deterministic-dispatch true` (experimental), crowd \
-runs `crow start-work` for each URL instead of typing into the Manager, and \
-answers once the dispatch has started: "route":"start-work" and a status of \
-dispatched or already_dispatching. The setup's result goes to \
-crowd-automation.log.
+private let dispatchNote = """
+crowd runs `crow start-work` for each URL, with no LLM and no Manager, and \
+answers once the start is under way: "route":"start-work" and a status of \
+dispatched or already_dispatching. What came of it goes to the dispatch log \
+(`crow dispatch-log`). A setup that fails opens a Manager to finish it.
 """
 
-/// `crow work-on-issue` — types `/crow-workspace <url>` into the primary
-/// Manager terminal and lets that agent do the worktree/session setup. Same
-/// behavior as the board's "Start Working" button.
+/// `crow work-on-issue` — crowd sets up a session for the ticket. Same behavior
+/// as the board's "Start Working" button and an issue link pasted in New.
 public struct WorkOnIssue: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "work-on-issue",
-        abstract: "Start working on a ticket (types /crow-workspace into the Manager)",
-        discussion: deterministicDispatchNote
+        abstract: "Start a session on a ticket",
+        discussion: """
+        \(dispatchNote)
+
+        --cascade starts an epic's cascade session, as the board's Cascade \
+        does (crow start-work --cascade).
+
+        --wait answers when the setup has finished: status ok with session_id \
+        and session_name, or status error with step, message and the \
+        fallback_manager finishing it (exit 1). When the ticket is already \
+        being set up there is nothing to wait for: status already_dispatching, \
+        and exit 1 too.
+
+        \(AgentStartOptions.note)
+        """
     )
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
+    @Flag(name: .long, help: "Wait for the setup to finish and print what it did") var wait = false
+    @OptionGroup var cascadeOptions: CascadeOptions
+    @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
     public func validate() throws {
         try validateIssueURL(url)
+        try cascadeOptions.check()
+        try agentOptions.check()
+    }
+
+    /// The `work-on-issue` payload, split out so the wire shape is assertable.
+    func sentParams() -> [String: JSONValue] {
+        var params: [String: JSONValue] = ["url": .string(url)]
+        if wait { params["wait"] = .bool(true) }
+        cascadeOptions.add(to: &params)
+        agentOptions.add(to: &params)
+        return params
     }
 
     public func run() throws {
-        let result = try rpc("work-on-issue", params: ["url": .string(url)],
-                             timeoutSeconds: boardTimeout)
+        // With --wait, as long as `start-work`: a fetch, maybe a clone, a
+        // worktree and an agent launch.
+        let result = try rpc("work-on-issue", params: sentParams(), timeoutSeconds: wait ? 600 : boardTimeout)
         printJSON(result)
+        if Self.failed(result, wait: wait) { throw ExitCode.failure }
+    }
+
+    /// With `--wait`, anything but a finished setup is a failure.
+    static func failed(_ result: [String: JSONValue], wait: Bool) -> Bool {
+        let status = result["status"]?.stringValue
+        return wait ? status != "ok" : status == "error"
     }
 }
 
-/// `crow batch-work-on-issues` — types ONE `/crow-batch-workspace <url…>` line
-/// so the Manager runs the parallel batch skill once instead of N sequential
-/// submissions. Same behavior as the board's "Start Working (N)" button.
+/// `crow batch-work-on-issues` — one start per URL, at most three at once. Same behavior as the board's "Start Working (N)" button.
 public struct BatchWorkOnIssues: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "batch-work-on-issues",
@@ -65,7 +96,7 @@ public struct BatchWorkOnIssues: ParsableCommand {
         Malformed URLs are not rejected locally — the daemon drops them into the \
         `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
-        \(deterministicDispatchNote) A batch gets one `results` row per URL; at \
+        \(dispatchNote) A batch gets one `results` row per URL; at \
         most three run at once.
         """
     )
@@ -102,15 +133,14 @@ public struct BatchWorkOnIssues: ParsableCommand {
     }
 }
 
-/// `crow explore-issue` — types `/crow-workspace --explore <url>` into the
-/// primary Manager terminal. Same worktree/session bootstrap as
+/// `crow explore-issue`: crowd sets up an exploration session. Same worktree/session bootstrap as
 /// `work-on-issue`, but seeded with a read/explain-only prompt (CROW-1149).
 /// Same behavior as the board's "Start Exploring" action.
 public struct ExploreIssue: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "explore-issue",
-        abstract: "Start exploring a ticket (types /crow-workspace --explore into the Manager)",
-        discussion: deterministicDispatchNote
+        abstract: "Start exploring a ticket (read-only)",
+        discussion: dispatchNote
     )
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
@@ -130,8 +160,7 @@ public struct ExploreIssue: ParsableCommand {
     }
 }
 
-/// `crow batch-explore-issues` — types ONE `/crow-batch-workspace --explore <url…>`
-/// line so the Manager runs the parallel batch skill once in explore mode.
+/// `crow batch-explore-issues` — one exploration per URL.
 /// Same behavior as the board's "Start Exploring (N)" action.
 public struct BatchExploreIssues: ParsableCommand {
     public static let configuration = CommandConfiguration(
@@ -142,7 +171,7 @@ public struct BatchExploreIssues: ParsableCommand {
         Malformed URLs are not rejected locally — the daemon drops them into the \
         `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
-        \(deterministicDispatchNote) A batch gets one `results` row per URL; at \
+        \(dispatchNote) A batch gets one `results` row per URL; at \
         most three run at once.
         """
     )
@@ -186,12 +215,22 @@ public struct StartReview: ParsableCommand {
         commandName: "start-review",
         abstract: "Start a review session for a pull request",
         discussion: """
+        Refuses a pull request the gh account wrote unless a workspace lists its \
+        repo as a self-review repo: nothing is cloned, no session is created, and \
+        it exits non-zero with the reason.
+
         --runtime picks where the review agent runs: terminal (a tmux pane) or sdk \
         (Crow's SDK runtime, whose agent loads none of the pull request's own \
-        .claude/ config, CLAUDE.md or .mcp.json). Without it, the review gets the \
-        runtime set for reviews (crow agents set --review-runtime). sdk needs the \
-        SDK runtime on (crow agents set --sdk-runtime true) and Claude Code as the \
-        review agent; otherwise it is refused and nothing is cloned.
+        .claude/ config, CLAUDE.md or .mcp.json, nor its .codex/, AGENTS.md or \
+        .agents/ skills, which Crow strips; a PR's skills can come back only \
+        between gh pr checkout and crow review restrip). \
+        Without it, the review gets the runtime set for reviews (crow agents set \
+        --review-runtime). sdk needs the SDK runtime on (crow agents set \
+        --sdk-runtime true) and Claude Code or Codex as the review agent, Codex \
+        only where this host can start it on the SDK; otherwise it is refused \
+        and nothing is cloned.
+
+        \(AgentStartOptions.note)
         """
     )
 
@@ -199,6 +238,7 @@ public struct StartReview: ParsableCommand {
 
     @Option(name: .long, help: "How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews.")
     var runtime: String?
+    @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
@@ -218,6 +258,7 @@ public struct StartReview: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        try agentOptions.check()
     }
 
     /// The `start-review` payload. Split out so the wire shape is assertable
@@ -226,6 +267,7 @@ public struct StartReview: ParsableCommand {
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["url": .string(trimmedURL)]
         if let runtime { params["runtime"] = .string(runtime) }
+        agentOptions.add(to: &params)
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
@@ -234,6 +276,29 @@ public struct StartReview: ParsableCommand {
         // Cloning a repo can run well past the default 30s (cf. `crow job run`).
         let result = try rpc("start-review", params: sentParams(), timeoutSeconds: 120)
         printJSON(result)
+    }
+}
+
+/// `--cascade` and its flags, for `start-work` and `work-on-issue`. crowd
+/// checks the flags.
+struct CascadeOptions: ParsableArguments {
+    @Flag(name: .long, help: "Start the epic's cascade session, which starts a child session per sub-ticket")
+    var cascade = false
+    @Option(name: .customLong("cascade-flags"), parsing: .unconditional, help: ArgumentHelp(
+        "What /crow-cascade-epic takes after the URL, as one argument, e.g. \"--gate auto --wave 2\"",
+        valueName: "flags"))
+    var cascadeFlags: String?
+
+    init() {}
+
+    func check() throws {
+        if cascadeFlags != nil, !cascade { throw ValidationError("--cascade-flags needs --cascade.") }
+    }
+
+    func add(to params: inout [String: JSONValue]) {
+        guard cascade else { return }
+        params["cascade"] = .bool(true)
+        if let cascadeFlags { params["cascade_flags"] = .string(cascadeFlags) }
     }
 }
 
@@ -249,21 +314,32 @@ public struct StartWork: ParsableCommand {
         clone, fetches the ticket, its default branch and any open PR, renders \
         the skill's prompt, and runs the crow-workspace setup.sh. Names are \
         fixed: {repo}-{number}-{slug}, the slug being the title's first four \
-        non-stopwords; an existing PR's branch is used as is. --explore starts \
+        non-stopwords; an existing PR's branch is used as is. A GitHub repo \
+        with no clone here is cloned into the one workspace that claims it, \
+        unless a clone's origin has the repo's old name: then that clone is \
+        used. --cascade starts an epic's cascade session: it orders the epic's \
+        sub-tickets into waves, starts one child session per sub-ticket and \
+        opens no PR of its own. --cascade-flags is what /crow-cascade-epic \
+        takes after the URL. --explore starts \
         an exploration session. --unattended embeds only comments from the \
         repo's owners, members and collaborators, the ticket's author and you. \
         --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's \
         JSON (status ok with session_id, terminal_id, runtime, worktree_path \
         and branch; or status error with step, message and partial), plus \
-        retries, the known errors retried on the way. Exits 1 on status error.
+        retries, the known errors retried on the way, and cloned_path, the \
+        clone it made, if any. Exits 1 on status error.
+
+        \(AgentStartOptions.note)
         """
     )
 
     @Option(name: .long, help: "Ticket / issue URL (GitHub, GitLab or Jira)") var url: String
     @Flag(name: .long, help: "Start an exploration session (maps the ticket, no edits)") var explore = false
+    @OptionGroup var cascadeOptions: CascadeOptions
     @Flag(name: .long, help: "Embed only trusted comments, as a label-started session does") var unattended = false
     @Option(name: .long, help: "How the agent runs: terminal or sdk. Defaults to the configured runtime.")
     var runtime: String?
+    @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
@@ -274,6 +350,12 @@ public struct StartWork: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        if explore, cascadeOptions.cascade {
+            throw ValidationError(
+                "--explore can't be combined with --cascade; to explore a wave, use --cascade-flags \"--explore\".")
+        }
+        try cascadeOptions.check()
+        try agentOptions.check()
     }
 
     /// The `start-work` payload, split out so the wire shape is assertable.
@@ -284,14 +366,17 @@ public struct StartWork: ParsableCommand {
             "url": .string(trimmedURL), "explore": .bool(explore), "unattended": .bool(unattended),
         ]
         if let runtime { params["runtime"] = .string(runtime) }
+        cascadeOptions.add(to: &params)
+        agentOptions.add(to: &params)
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
 
     public func run() throws {
         // It fetches the ticket, runs setup.sh (git fetch, worktree, session,
-        // agent launch) and may retry it: well past the board's 60 s.
-        let result = try rpc("start-work", params: sentParams(), timeoutSeconds: 300)
+        // agent launch) and may retry it: well past the board's 60 s. It may
+        // clone the repo first, which alone gets 5 minutes.
+        let result = try rpc("start-work", params: sentParams(), timeoutSeconds: 600)
         printJSON(result)
         if result["status"]?.stringValue == "error" { throw ExitCode.failure }
     }
@@ -304,6 +389,15 @@ public struct StartWork: ParsableCommand {
 /// Longer than `create-manager`'s own 40 s wait for an SDK Manager's runner
 /// to take its prompt (crow#1634).
 let createManagerTimeout = 75
+
+/// `create-manager`'s wait with `--host`: a host other than this machine asks
+/// the workspace's gateway first, for its key (up to 15 s) and its machines
+/// (15 s), before the start's own wait (crow#1832).
+func createManagerTimeout(host: String?) -> Int {
+    guard let host = host?.trimmingCharacters(in: .whitespaces).lowercased(), !host.isEmpty,
+          host != "this", host != "local" else { return createManagerTimeout }
+    return createManagerTimeout + 30
+}
 
 public struct CreateManager: ParsableCommand {
     public static let configuration = CommandConfiguration(
@@ -332,10 +426,27 @@ public struct CreateManager: ParsableCommand {
         --runtime terminal|sdk picks how the Manager's agent runs; omitted, it is \
         the configured runtime for new Managers (`crow agents set \
         --manager-runtime`). sdk needs the SDK runtime on (`crow agents set \
-        --sdk-runtime true`) and Claude Code; an explicit sdk the Manager can't \
-        use is refused, and no Manager is created. An SDK Manager has no \
+        --sdk-runtime true`) and Claude Code or Codex (Codex where this host \
+        can start it on the SDK); an explicit sdk the Manager can't use is \
+        refused, and no Manager is created. An SDK Manager has no \
         terminal: it opens in the session view, its prompt is its first \
-        message, and `seeded` says whether the agent acknowledged it.
+        message, and `seeded` says whether the agent acknowledged it. --model, \
+        --effort and --permission-mode pick how it runs, need the SDK runtime \
+        and go only to a Manager on this machine; `crow start-options` lists \
+        what each agent takes.
+
+        --host (the machines.picker trial) picks the machine it runs on: \
+        this (here, as without it), another of your machines by id or label, \
+        or auto for the least-loaded one that can take it (crow machines \
+        list --workspace shows the scores). Another machine gets it through \
+        Corveil dispatch, pinned to it, and must have taken dispatch for the \
+        workspace (crow machine dispatch enable there); it needs --prompt \
+        (up to 16 KB), which becomes its first message, and it names and \
+        runs the Manager by its own defaults. Automatic never picks a \
+        machine whose opt-in Corveil doesn't report; picked by hand, the \
+        reply's warning says so. The reply then has dispatched, run_id and \
+        host (crow dispatch-status <run_id> follows it). Every pick is \
+        logged (crow machines picks). Local-only for another machine or auto.
         """
     )
 
@@ -358,6 +469,13 @@ public struct CreateManager: ParsableCommand {
 
     @Option(name: .customLong("prompt-file"), help: "Read the first prompt from a file ('-' for stdin)")
     var promptFile: String?
+
+    @Option(name: .long, help: ArgumentHelp(
+        "The machine it runs on: this, a machine id or label, or auto (machines.picker trial)",
+        valueName: "machine|auto"))
+    var host: String?
+
+    @OptionGroup var tuning: AgentTuningOptions
 
     public init() {}
 
@@ -386,8 +504,12 @@ public struct CreateManager: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        try tuning.check()
         if let promptFile, promptFile.isEmpty {
             throw ValidationError("--prompt-file must not be empty — pass a path, or '-' for stdin.")
+        }
+        if let host, host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw ValidationError("--host must not be blank: this, a machine id or label, or auto.")
         }
     }
 
@@ -409,6 +531,8 @@ public struct CreateManager: ParsableCommand {
         if let name { params["name"] = .string(name) }
         if let runtime { params["runtime"] = .string(runtime) }
         if let text = try resolvedPrompt() { params["prompt"] = .string(text) }
+        if let host { params["host"] = .string(host) }
+        tuning.add(to: &params)
         // Context for an omitted --workspace (CROW-1386): run from inside a
         // tagged Manager, the new one inherits its workspace. The daemon
         // ignores any session that isn't a tagged extra Manager.
@@ -417,7 +541,7 @@ public struct CreateManager: ParsableCommand {
         }
         // Spawns a tmux window and launches the agent in it, or (SDK) starts
         // its runner and waits up to 40 s for it to take the prompt.
-        let result = try rpc("create-manager", params: params, timeoutSeconds: createManagerTimeout)
+        let result = try rpc("create-manager", params: params, timeoutSeconds: createManagerTimeout(host: host))
         printJSON(result)
     }
 }
@@ -453,9 +577,12 @@ public struct QuickActionCmd: ParsableCommand {
         send to (or no linked PR). Check `dispatched` rather than the exit code. \
         On a GitHub session, mergePR merges through the daemon after re-checking \
         the PR, with no agent involved, and prints {"direct": true, "result": \
-        "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the \
-        merge prompt instead. Run inside a Crow session ($CROW_SESSION_ID set), \
-        the action names that session as its sender (from_session), so the target's \
+        "merged|refused|branch_updating|on_train|merge_failed", …}. Check `result` \
+        there: `dispatched` is true only for "merged". --via-agent sends the merge \
+        prompt instead. Where the merge train acts (crow merge-train set), mergePR \
+        sets the PR to Ship and puts it at the front of the train, which merges it: \
+        "on_train", also with --via-agent. Run inside a Crow session \
+        ($CROW_SESSION_ID set), the action names that session as its sender (from_session), so the target's \
         attention record counts it under session, not as the operator's.
         """
     )
@@ -535,21 +662,21 @@ public struct ListReviews: ParsableCommand {
 
 // MARK: - crow dispatch-log
 
-/// `crow dispatch-log` (crow#1805): the deterministic dispatch log the locked
-/// primary Manager's view shows.
+/// `crow dispatch-log` (crow#1805): every start from a ticket link, the web UI's
+/// Dispatch log page.
 public struct DispatchLogCommand: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "dispatch-log",
-        abstract: "List recent deterministic dispatches (start-work runs), newest first",
+        abstract: "List recent starts from ticket links, newest first",
         discussion: """
-        Each entry is one URL that the board, crow:auto / crow:explore, Scratch \
-        or MCP sent through start-work while deterministic dispatch was on: url, \
+        Each entry is one URL that New, the board, crow:auto / crow:explore, \
+        Scratch or MCP sent through start-work: url, \
         at, origin, explore, status (ok or error), session_id and session_name \
         when it worked, step and message when it didn't, and \
         fallback_session_id / fallback_session_name (or no_fallback_reason) for \
-        the fallback Manager a failure was handed to. crowd keeps the \
-        last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. \
-        locked says whether the flag is on, which locks the primary Manager.
+        the fallback Manager a failure was handed to, and cloned_path, the clone \
+        start-work made when the repo had none. crowd keeps the \
+        last 200 in ~/.local/share/crow/dispatch-log.json, across restarts.
         """
     )
 

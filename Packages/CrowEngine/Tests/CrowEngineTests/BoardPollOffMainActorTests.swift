@@ -70,10 +70,6 @@ struct BoardPollOffMainActorTests {
             "fetchOffActor still inherited MainActor isolation (CROW-1179)"
         )
 
-        let hopStart = Date()
-        await MainActor.run {}
-        #expect(Date().timeIntervalSince(hopStart) < 0.1)
-
         let result = await fetch
         #expect(result.ghResult == nil)
         #expect(result.issues.isEmpty)

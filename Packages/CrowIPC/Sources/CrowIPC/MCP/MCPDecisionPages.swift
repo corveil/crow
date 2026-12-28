@@ -67,7 +67,7 @@ extension MCPToolCatalog {
                 "surface": .object([
                     "type": .string("string"),
                     "description": .string(
-                        "Only pages from this skill, e.g. crow-triage, crow-backlog-brief, crow-release-review, my-follow-ups."),
+                        "Only pages from this skill, e.g. crow-triage, crow-backlog-brief, crow-release, my-follow-ups."),
                 ]),
                 "session_id": .object([
                     "type": .string("string"),

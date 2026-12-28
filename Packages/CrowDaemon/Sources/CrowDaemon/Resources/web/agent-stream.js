@@ -18,6 +18,14 @@
 //   - when the /rpc socket reopens, every stream subscribes again from its
 //     cursor (rpc.js's setWsConnected calls `onAgentStreamsReopened`).
 //
+// The first subscribe asks for a small page (`max_bytes`), so a slow link
+// shows the newest messages soon; the view fetches the rest as it needs it
+// (agent-history.js). Only a stream that never opened asks for one, and what
+// says so is `cursor == null`. A missing `after_session_seq` doesn't: a
+// `too_large` reset sends none either, with a view full of items. A small
+// page then would share an item with that view, and so join it, while a call
+// that finished in between and sits below the page stayed drawn as running.
+//
 // Handlers, all optional:
 //   onSnapshot(snapshot, stream) — crowd answered with a snapshot: `items` now
 //     holds its items, and events continue from `snapshot_session_seq`.
@@ -37,6 +45,9 @@
 
 // session id → stream
 const agentStreams = new Map();
+// How much of items the first page of a session, or of a subagent's thread,
+// asks for: a phone's first few screens, in under two seconds at 50 KB/s.
+const AGENT_FIRST_PAGE_BYTES = 64 * 1024;
 // Waits between retries of a failed subscribe; the last one repeats.
 const AGENT_STREAM_RETRY_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 
@@ -87,6 +98,8 @@ function agentStreamSubscribe(stream, fresh) {
   stream.queue = [];
   const params = { session_id: stream.sessionId };
   if (!fresh && stream.cursor != null) params.after_session_seq = stream.cursor;
+  // Nothing held: a crowd that doesn't know `max_bytes` sends a full page.
+  if (stream.cursor == null) params.max_bytes = AGENT_FIRST_PAGE_BYTES;
   rpc('agent-events-subscribe', params).then((result) => {
     if (stream.closed || generation !== stream.generation) return;
     stream.retries = 0;

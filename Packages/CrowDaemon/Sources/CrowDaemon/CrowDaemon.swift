@@ -63,6 +63,13 @@ public enum CrowDaemon {
     /// on whether it arrived over the Unix socket or over `/rpc`.
     static let maxWebSocketFrameSize = 1 << 20
 
+    /// The one WebSocket configuration, shared by `/rpc` and `/terminal`: the
+    /// ceiling above (CROW-956), and permessage-deflate, which holds a
+    /// compressed message to that same ceiling once inflated.
+    static let webSocketConfiguration = WebSocketServerConfiguration(
+        maxFrameSize: maxWebSocketFrameSize,
+        extensions: [WebSocketDeflate.factory(maxMessageSize: maxWebSocketFrameSize)])
+
     public static func run(arguments: [String] = CommandLine.arguments) async throws {
         let options = DaemonOptions.parse(arguments)
 
@@ -81,15 +88,10 @@ public enum CrowDaemon {
         let machineIdentity = MachineIdentityStore.shared.current()
         log("machine id \(machineIdentity.machineID)")
 
-        // The WS endpoints are unauthenticated; the Origin guard blocks
-        // cross-site browser hijacking but not same-origin/native clients on the
-        // network. Binding beyond loopback exposes git + a shell — warn loudly
-        // (CROW-581 review). Token auth for remote access is a follow-up.
-        if !WebSocketOriginGuard.isLoopbackHost(options.host) {
-            log("WARNING: binding to non-loopback host \(options.host) — /rpc and /terminal are UNAUTHENTICATED. "
-                + "Cross-origin browser requests are rejected, but any same-origin page or native client that can "
-                + "reach this address can run git and open a shell. Use only on trusted networks.")
-        }
+        // A non-loopback bind doesn't open the web UI to other hosts:
+        // `WebAuthGuard` refuses a direct non-loopback peer, password or not. Say
+        // so, since whoever chose that bind probably expects it to work.
+        if let warning = webAccessBindWarning(host: options.host) { log(warning) }
 
         // Single-instance guard: refuse to start a SECOND crowd on this socket. A
         // duplicate would skip the unix bind and orphan `crow.sock` when the first
@@ -125,12 +127,7 @@ public enum CrowDaemon {
         // rebuilds the Manager terminal from `remoteControlEnabled` (CROW-581).
         await applyConfigToAppState(appState, devRoot: options.devRoot)
 
-        // Loud warning: a set web password is bypassed by any loopback forwarder
-        // that omits X-Forwarded-For (ssh -L / socat / cloud port-forward), which
-        // presents as a trusted local peer (review #1; WebAuthGuard.authorize).
-        if ConfigStore.loadConfig(devRoot: options.devRoot)?.webAuth != nil {
-            log("WARNING: a web password is set, but a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, cloud port-forward) is trusted as local and bypasses it — make sure your proxy sets X-Forwarded-For.")
-        }
+        log(webAccessStartupLine(config: ConfigStore.loadConfig(devRoot: options.devRoot)))
 
         // Register coding agents in the daemon's own AgentRegistry so
         // `list-agents` (and future launch gating) answer locally, with the
@@ -166,7 +163,8 @@ public enum CrowDaemon {
                 OpenAICodexAgent(
                     hookConfigWriter: CodexHookConfigWriter(
                         asyncHooksSupported: codexAsyncHooks.supported),
-                    autoReviewSupported: codexAutoReview),
+                    autoReviewSupported: codexAutoReview,
+                    skillsOverride: codexSkillsOverride),
                 available: true)
         }
 
@@ -222,7 +220,11 @@ public enum CrowDaemon {
         // run, so we drive it with an explicit async tick (`startBoardPoll`)
         // instead of `tracker.start()`.
         let tracker: IssueTracker = await MainActor.run {
-            IssueTracker(appState: appState, providerManager: providerManager, store: store)
+            let tracker = IssueTracker(appState: appState, providerManager: providerManager, store: store)
+            // Once per store, and before the first poll reads a PR's label
+            // (crow#1977).
+            tracker.migrateMergeSettings(config: ConfigStore.loadConfig(devRoot: options.devRoot))
+            return tracker
         }
         // Fan-out hub for server-initiated `changed` nudges over `/rpc`, so
         // connected clients re-fetch on state change instead of polling
@@ -440,9 +442,14 @@ public enum CrowDaemon {
                         forSessionID: sessionID, appState: appState,
                         config: ConfigStore.loadConfig(devRoot: options.devRoot), devRoot: options.devRoot)
                 },
-                // The modernize prompt names /crow-modernize's SKILL.md by its
+                // The modernize prompt names /crow-catch-up's SKILL.md by its
                 // absolute path (crow#1811).
                 devRoot: options.devRoot)
+            // Each verdict the agent is prompted to fix is a fix round of its
+            // PR (crow#1911).
+            coordinator.onFixPrompted = { [prRounds = service.prRounds] prURL, verdict in
+                prRounds.recordFix(prURL: prURL, verdict: verdict)
+            }
             return (service, coordinator)
         }
 
@@ -477,13 +484,19 @@ public enum CrowDaemon {
         // hourly poll keeps the current week's Manager rollup and the capture line
         // moving — the app refreshed only at launch, fine for a process restarted
         // daily but not for a daemon that runs for weeks (#767).
-        if let telemetry, let rebuildScorecard {
+        //
+        // The index build comes first so the rebuild reads through it. Nothing on
+        // the startup path awaits this task: the first launch on an existing
+        // database holds the telemetry actor for as long as the build takes.
+        if let telemetry {
             let retentionDays = telemetryConfig.retentionDays
             Task {
+                await telemetry.buildQueryIndexes()
+                guard let rebuildScorecard else { return }
                 await rebuildScorecard()
                 await telemetry.pruneOldData(retentionDays: retentionDays)
             }
-            startScorecardPoll(rebuild: rebuildScorecard)
+            if let rebuildScorecard { startScorecardPoll(rebuild: rebuildScorecard) }
         }
         #else
         rebuildScorecard = nil
@@ -541,6 +554,8 @@ public enum CrowDaemon {
                 agentEventStore: agentEventStore.store),
             tools: { await AgentRuntimeSupervisor.liveTools(status: agentRuntimeStatus, harness: $0) },
             crowdVersion: buildInfo.version,
+            // Codex sessions' plan windows, for the runtime status (crow#1875).
+            codexUsage: agentRuntimeStatus.codexUsage,
             log: { CrowLog.info("[crowd] \($0)") })
         // Restart recovery (crow#1625): a session whose runner is gone has what
         // it left open settled, is resumed by id, and its cut turn continued.
@@ -575,10 +590,13 @@ public enum CrowDaemon {
         if let attention = await MainActor.run(body: { sessionService?.attention }) {
             Task.detached { await SessionAttentionRecorder.follow(runtimeEventStore, recorder: attention) }
         }
-        // A settled SDK session comes back on a new turn or request
-        // (crow#1827), from the same batches.
-        if let sessionService {
-            Task.detached { await SessionSettlement.follow(runtimeEventStore, service: sessionService) }
+        // Each PR's agent turns per side (crow#1911), from the same batches,
+        // and once more when a session is deleted.
+        if let prRounds = await MainActor.run(body: { () -> PRRoundHistoryRecorder? in
+            sessionService?.prRounds.events = runtimeEventStore
+            return sessionService?.prRounds
+        }) {
+            Task.detached { await PRRoundHistoryRecorder.follow(runtimeEventStore, recorder: prRounds) }
         }
         // Reattach to the runners a previous crowd left, then recover the
         // sessions whose runner didn't survive. Off the startup path (a runner
@@ -592,6 +610,11 @@ public enum CrowDaemon {
         await MainActor.run {
             sessionService?.agentRuntime = agentRuntimeSupervisor
             sessionService?.agentRecords = runtimeEventStore
+            // A new Codex Manager, job or review takes the SDK only where the
+            // host check says Codex starts (crow#1875): its last answer, and
+            // before the first one, a default that wants the SDK waits for it.
+            sessionService?.sdkHostStatus = { agentRuntimeStatus.latest }
+            sessionService?.sdkHostCheck = { await agentRuntimeStatus.status() }
         }
         // Scheduled jobs on the SDK runtime (crow#1633): one turn per prompt,
         // read from the event store's turns and receipts. It needs the store
@@ -658,6 +681,48 @@ public enum CrowDaemon {
             autoRespond.startRuntimeReleaseLoop()
         }
 
+        // Child notices (crow#1831): a child's run ending or request opening
+        // (from the committed batches) and its PR merging or closing (from the
+        // board poll's completion) become one coalesced message to its parent,
+        // sent through the same input route once the parent can take it. The
+        // per-child cap is read from config.json at each use, and only while
+        // news waits.
+        let childNoticeDevRoot = options.devRoot
+        let childNotices = await MainActor.run { () -> ChildNoticeController in
+            let config: @MainActor () -> AppConfig? = {
+                ConfigStore.loadConfig(devRoot: ConfigStore.loadDevRoot() ?? childNoticeDevRoot)
+            }
+            let controller = ChildNoticeController(
+                appState: appState,
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention),
+                intervalMinutes: { config()?.defaults.childNoticeMinutes ?? ConfigDefaults.defaultChildNoticeMinutes })
+            tracker.onSessionPRFinished = { [weak controller] id, merged, number in
+                controller?.notePRFinished(childID: id, merged: merged, prNumber: number)
+            }
+            controller.start()
+            return controller
+        }
+        Task.detached { await ChildNoticeController.follow(runtimeEventStore, controller: childNotices) }
+
+        // Noticing an AWS sign-in (crow#2014): asks the AWS CLI about the
+        // profiles the operator added while a session waits on one, and sends
+        // that session one message once it is signed in, under the same holds
+        // as a child notice. It never reads a credential.
+        let awsSignIn = await MainActor.run { () -> AWSSignInService in
+            let service = AWSSignInService(
+                appState: appState,
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention),
+                readiness: { childNotices.readiness(parentID: $0) },
+                host: .live(),
+                changed: { await eventHub.broadcast() })
+            service.start()
+            return service
+        }
+
         // Write-actions that mutate session state run locally on the daemon's
         // own SessionService / store — the sole authority (ADR 0007).
 
@@ -696,20 +761,17 @@ public enum CrowDaemon {
             }
         }
 
-        // Session snoozes (crow#1828): the `threads.snooze` trial, read afresh
-        // at each use; a push, so open browsers move a row the moment it is
-        // snoozed or wakes; and the 30 s check, so a snooze ends on time, or on
-        // a wake event, with every browser closed.
+        // Session snoozes (crow#1828): a push, so open browsers move a row the
+        // moment it is snoozed or wakes; and the 30 s check, so a snooze ends on
+        // time, or on a wake event, and a session idle for a week moves to Later
+        // (crow#1987), with every browser closed.
         if let sessionService {
-            let snoozeDevRoot = options.devRoot
             await MainActor.run {
                 let snooze = sessionService.snooze
-                snooze.isEnabled = {
-                    let root = ConfigStore.loadDevRoot() ?? snoozeDevRoot
-                    guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                    return ExperimentFlags.isOn(.threadsSnooze, in: config)
-                }
+                snooze.config = { ConfigStore.loadConfig(devRoot: options.devRoot) }
+                snooze.paneCommands = { TerminalRouter.paneCurrentCommands() }
                 snooze.onChange = { Task { await eventHub.broadcast() } }
+                snooze.unsettledNeeds = { [weak tracker] in tracker?.unsettledNeeds(for: $0) ?? [:] }
                 snooze.start()
             }
         }
@@ -733,7 +795,14 @@ public enum CrowDaemon {
         // The machine heartbeat (crow#1821). Idle until `machines.identity` is
         // on; then it registers this machine with each Corveil destination log
         // sync uploads to, every 30 s.
-        let machineHeartbeat = MachineHeartbeatService(devRoot: options.devRoot)
+        // This machine's cores, CPU and memory (crow#1832): sent with the
+        // heartbeat while `machines.picker` is on, and read by the picker when
+        // it scores this machine. Primed now, so the first sample has a span
+        // to average CPU over.
+        let hostSampler = HostResourceSampler.live()
+        hostSampler.prime()
+        let machineHeartbeat = MachineHeartbeatService(
+            devRoot: options.devRoot, resources: { hostSampler.sample() })
         _ = machineHeartbeat.start()
 
         // The live-state push (crow#1825). Idle until `machines.fleet` and
@@ -760,13 +829,21 @@ public enum CrowDaemon {
 
         // Wire the IssueTracker's config-flag providers and its notification-only
         // outcome hooks. Terminal-INDEPENDENT, so this runs whenever `crowd` runs —
-        // enabling GitHub native auto-merge is a pure gh/GraphQL call and
+        // merging a Ship PR is a pure gh/GraphQL call and
         // auto-rebase is pure git; neither needs tmux, and a broadcast needs only
         // the event hub. Bundling these behind the cockpit is what silently killed
         // every automation on a daemon started without tmux (CROW-782): the
         // providers stayed at their `{ false }` defaults and `applyAutoMerge`
         // bailed on its first guard, every poll, with no log line. The retired
         // AppDelegate wired them unconditionally; this restores that.
+        //
+        // The merge train first (crow#1983): where it acts, these leave merges,
+        // branch updates and `ci:full` to it.
+        let mergeTrain = await MainActor.run {
+            startMergeTrain(
+                appState: appState, tracker: tracker, autoRespond: autoRespond, storeURL: store.storeURL,
+                devRoot: options.devRoot)
+        }
         await MainActor.run {
             wireTrackerAutomations(
                 tracker: tracker, appState: appState, devRoot: options.devRoot,
@@ -784,12 +861,11 @@ public enum CrowDaemon {
         let reviewSerializer = ReviewKickoffSerializer()
         // Deterministic dispatch (crow#1804): one dispatcher for the label
         // watchers and the board / Scratch / MCP RPCs, so its concurrency cap
-        // covers every entry point. Idle while the flag is off.
-        // Each finished dispatch lands in the dispatch log the locked primary
-        // Manager's view reads (crow#1805), made above.
+        // covers every entry point. Each finished dispatch lands in the
+        // dispatch log (crow#1805), made above.
         let dispatcher = makeLiveDispatcher(
             appState: appState, devRoot: options.devRoot, eventHub: eventHub, sessionService: sessionService,
-            log: dispatchLog)
+            log: dispatchLog, sdkHost: { await agentRuntimeStatus.status() })
         if let sessionService {
             await MainActor.run {
                 wireTerminalAutomations(
@@ -803,7 +879,56 @@ public enum CrowDaemon {
         // `ciQueue.enabled`; terminal-independent, so it runs on any crowd.
         let ciQueue = await MainActor.run {
             startCIQueueController(
-                appState: appState, devRoot: options.devRoot, autoRespond: autoRespond, eventHub: eventHub)
+                appState: appState, tracker: tracker, devRoot: options.devRoot, autoRespond: autoRespond,
+                eventHub: eventHub, train: mergeTrain)
+        }
+
+        // What each merge costs (crow#1982): reads GitHub every quarter of an
+        // hour, and never writes to it.
+        let mergeNumbers = await MainActor.run {
+            startMergeNumbers(
+                appState: appState, storeURL: store.storeURL, devRoot: options.devRoot, eventHub: eventHub)
+        }
+
+        // Release records, and following each planned release from its tag to
+        // what is live (crow#2016). Asks GitHub only while one is under way.
+        // It writes to GitHub only what the operator approved on the release's
+        // card, with the trial `release.approvals` on: the tag (crow#2018), and
+        // running its failed jobs again or cancelling its run (crow#2019).
+        let releaseMessages = ReleaseMessengerBox()
+        let releases = ReleaseRPC.live(devRoot: options.devRoot, changed: {
+            // Open pages draw a release's card again (crow#2017).
+            Task { await eventHub.broadcast() }
+            Task { @MainActor in releaseMessages.messenger?.kick() }
+        })
+        await MainActor.run {
+            releaseMessages.messenger = ReleaseMessenger(
+                releases: releases,
+                router: AgentInputRouter(
+                    appState: appState, runtime: agentRuntimeSupervisor, requests: agentRequests,
+                    attention: sessionService?.attention),
+                readiness: { childNotices.readiness(parentID: $0) })
+            releaseMessages.messenger?.kick()
+        }
+        await releases.watcher?.start()
+        await releases.tagger?.start()
+        await releases.runner?.start()
+        // The checks of a release that wait for a date (crow#2021): one Manager
+        // for all that are due, with the same trial on.
+        let releaseSchedule = releases.schedule(ReleaseScheduleHost(
+            devRoot: options.devRoot, appState: appState, sessionService: sessionService,
+            waitsForAWS: { id in awsSignIn.waits.contains { $0.sessionID == id } },
+            clone: { await releases.clone(of: $0) }).io)
+        await releaseSchedule.start()
+        startOldReleaseJobsPoll(devRoot: options.devRoot, releases: releases)
+        // For the snooze check, with every browser closed: `list-sessions`
+        // reads them too (crow#1987). A wait can start with time alone.
+        Task {
+            while !Task.isCancelled {
+                let waits = ReleaseRPC.waits(in: releases.sessionsJSON())
+                await MainActor.run { appState.releaseWaits = waits }
+                try? await Task.sleep(for: .seconds(SessionSnooze.checkInterval))
+            }
         }
 
         // One durable startup line so "were automations even armed?" is
@@ -820,7 +945,8 @@ public enum CrowDaemon {
             + "\(Self.workspacePRUpdateStrategyOverrides(cfg)) "
             + "modernizeAfterDays=\(cfg?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays) "
             + "autoCompact=\(cfg?.contextCompaction.autoCompact ?? false) "
-            + "ciQueue=\(cfg?.ciQueue.enabled ?? false)")
+            + "ciQueue=\(cfg?.ciQueue.enabled ?? false) "
+            + "mergeTrainActs=\(cfg?.mergeTrain.actingRepos.joined(separator: ",") ?? "")")
 
         // Scheduled jobs (CROW-317) — run them headless too. `JobScheduler.start()`
         // uses a `RunLoop.main` Timer the daemon lacks, so build it here and drive
@@ -866,6 +992,27 @@ public enum CrowDaemon {
                     try? ConfigStore.saveConfig(config, devRoot: options.devRoot)
                 }
             }
+            // How an SDK run ended (crow#1980), and what a Manager job's run
+            // learned about its Manager. Same lock.
+            let changeJobs: @MainActor (_ body: (inout [JobConfig]) -> Bool) -> Void = { body in
+                ConfigStore.withConfigLock {
+                    guard var config = ConfigStore.loadConfig(devRoot: options.devRoot), body(&config.jobs) else { return }
+                    try? ConfigStore.saveConfig(config, devRoot: options.devRoot)
+                }
+            }
+            scheduler.onJobRunEnded = { jobID, startedAt, sessionID, end in
+                changeJobs { jobs in
+                    guard let idx = jobs.firstIndex(where: { $0.id == jobID }) else { return false }
+                    return jobs[idx].runs.end(startedAt: startedAt, sessionID: sessionID, end)
+                }
+            }
+            scheduler.onManagerWorkspace = { jobID, workspace in
+                changeJobs { JobConfig.noteManagerWorkspace(workspace, job: jobID, in: &$0) }
+            }
+            scheduler.onManagerReplaced = { gone, new, workspace in
+                changeJobs { JobConfig.replaceManager(gone, with: new, workspace: workspace, in: &$0) }
+            }
+            sharedJobs.runLog = scheduler.sharedRuns
             return scheduler
         }
         if let jobScheduler { startJobPoll(scheduler: jobScheduler) }
@@ -882,9 +1029,7 @@ public enum CrowDaemon {
                     settingsProvider: {
                         ConfigStore.loadConfig(devRoot: options.devRoot)?.contextCompaction
                             ?? ContextCompactionSettings()
-                    },
-                    // crow#1805: no `/compact` paste into the locked primary.
-                    primaryLocked: { PrimaryManagerLock.isOn(devRoot: options.devRoot) })
+                    })
             }
             startAutoCompactPoll(controller: autoCompact)
         }
@@ -959,6 +1104,7 @@ public enum CrowDaemon {
             tuiRecorder: tuiRecorder,
             agentRuntimeStatus: agentRuntimeStatus,
             claudeAuth: claudeAuth,
+            awsSignIn: awsSignIn,
             agentRuntime: agentRuntimeSupervisor,
             agentEventStore: agentEventStore.store,
             reviewSerializer: reviewSerializer,
@@ -966,12 +1112,16 @@ public enum CrowDaemon {
             httpPort: options.httpPort,
             seenOrigin: .shared,
             ciQueue: ciQueue,
+            mergeTrain: mergeTrain,
+            mergeNumbers: mergeNumbers,
             webDiag: .live,
             dispatcher: dispatcher,
             dispatchLog: dispatchLog,
             machineHeartbeat: machineHeartbeat,
             fleetPush: fleetPush,
             machineDispatch: machineDispatch,
+            hostSampler: hostSampler,
+            releases: releases,
             fallback: engineFallback)
         dispatchRouter.router = commandRouter
         _ = machineDispatch.start()
@@ -1137,9 +1287,8 @@ public enum CrowDaemon {
                 // `HTTP1WebSocketUpgradeChannel.Configuration`, not a bare
                 // `WebSocketServerConfiguration` — the latter binds to a
                 // deprecated overload. Leaving `http1:` at its defaults
-                // reproduces exactly what the no-configuration form built, so
-                // `maxFrameSize` is the only thing that moves (CROW-956).
-                configuration: .init(ws: .init(maxFrameSize: maxWebSocketFrameSize))),
+                // reproduces exactly what the no-configuration form built.
+                configuration: .init(ws: webSocketConfiguration)),
             configuration: .init(
                 address: .hostname(options.host, port: options.httpPort),
                 serverName: "crowd"))
@@ -1154,6 +1303,11 @@ public enum CrowDaemon {
         await agentEventStore.stop()
         // A sign-in still running stops with crowd (its whole process group).
         await claudeAuth.shutdown()
+        await awsSignIn.shutdown()
+        await releaseSchedule.stop()
+        await releases.tagger?.stop()
+        await releases.runner?.stop()
+        await releases.watcher?.stop()
         #if canImport(Network)
         // Close the OTLP listener and the SQLite handle before we exit or re-exec —
         // the re-exec'd image binds the same port and opens the same db file (#772).
@@ -1291,6 +1445,30 @@ public enum CrowDaemon {
 }
 
 extension CrowDaemon {
+    /// The startup warning for a `--host` other hosts could reach, or nil for a
+    /// loopback bind.
+    static func webAccessBindWarning(host: String) -> String? {
+        guard !WebSocketOriginGuard.isLoopbackHost(host) else { return nil }
+        return "WARNING: binding to non-loopback host \(host) — the web UI, /rpc and /terminal refuse requests "
+            + "that come directly from other hosts, with or without a web password. For remote access, set a web "
+            + "password and put an HTTPS proxy (such as tailscale serve) in front of crowd on loopback."
+    }
+
+    /// The startup line on remote web access: off with no web password, or on with
+    /// one. Either way it warns that a loopback forwarder which omits
+    /// X-Forwarded-For (ssh -L / socat / cloud port-forward) presents as a trusted
+    /// local peer and gets in (review #1; `WebAuthGuard.authorize`).
+    static func webAccessStartupLine(config: AppConfig?) -> String {
+        let forwarder = "a loopback forwarder that omits X-Forwarded-For (ssh -L, socat, cloud port-forward) "
+            + "is trusted as local and bypasses"
+        guard WebAuthGuard.hasPassword(config) else {
+            return "remote web access is off: no web password is set (to turn it on, run `crow web-password set` "
+                + "and put an HTTPS proxy in front of crowd on this machine). "
+                + "Note: \(forwarder) this."
+        }
+        return "WARNING: a web password is set, but \(forwarder) it — make sure your proxy sets X-Forwarded-For."
+    }
+
     /// `" (workspace overrides: A=merge, B=rebase)"` for the startup line, or
     /// `""` when no workspace overrides the global PR update strategy
     /// (CROW-1544). Sorted so the line is stable between restarts.

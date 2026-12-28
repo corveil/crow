@@ -14,7 +14,8 @@ func makeLifecycleHandlers(
     jobScheduler: JobScheduler?,
     sharedJobs: SharedJobsService? = nil,
     tracker: IssueTracker?,
-    devRoot: String
+    devRoot: String,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) -> [String: CommandRouter.Handler] {
     // `create-manager`'s body, shared by the local verb and its MCP mode.
     //
@@ -54,6 +55,8 @@ func makeLifecycleHandlers(
             }
             requestedRuntime = runtime
         }
+        // Model, effort and permission mode (crow#1988).
+        let choice = try agentStartChoice(params)
         // Workspace tag (CROW-1382). Every new extra Manager has one
         // (CROW-1386): explicit `workspace`, else the tagged Manager the
         // request came from (`from_session`), else
@@ -71,15 +74,31 @@ func makeLifecycleHandlers(
         let tag = try await mapRPCError {
             try ManagerWorkspaceTag.resolve(requested: requestedWorkspace, context: context, config: config)
         }
+        // Whether this host can start a Codex Manager on the SDK (crow#1875),
+        // asked before the Manager is created, as `new-session` asks. With no
+        // `runtime`, the Manager default decides, and where it wants the SDK
+        // for Codex it waits for crowd's first host check rather than read
+        // "not checked yet" as "can't start".
+        let host: AgentRuntimeStatus?
+        switch requestedRuntime {
+        case .sdk?: host = await sdkHost()
+        case .terminal?: host = nil
+        case nil:
+            let agentKind = await MainActor.run {
+                AgentRegistry.shared.registeredKind(requestedAgentKind) ?? appState.agentKind(for: .manager)
+            }
+            host = await sessionService.sdkHostForNewManager(agentKind: agentKind)
+        }
         let created = try await MainActor.run { () throws -> (id: UUID, name: String, sdk: Bool) in
             // An explicit `sdk` the Manager can't run on is refused before
             // anything is created, as `new-session` refuses it (crow#1634).
-            if let requestedRuntime {
+            if requestedRuntime != nil || choice.setsRuntimeOptions {
                 let agentKind = AgentRegistry.shared.registeredKind(requestedAgentKind)
                     ?? appState.agentKind(for: .manager)
                 do {
-                    _ = try config.sdkRuntime.newSessionRuntime(
-                        requested: requestedRuntime, kind: .manager, agent: agentKind)
+                    let runtime = try config.sdkRuntime.newSessionRuntime(
+                        requested: requestedRuntime, kind: .manager, agent: agentKind, host: host)
+                    try choice.check(agent: agentKind, runtime: runtime)
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
@@ -95,7 +114,8 @@ func makeLifecycleHandlers(
             let id = sessionService.createManagerSession(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
                 initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime,
-                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions, config: config))
+                parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions),
+                sdkHost: host, choice: choice)
             return (id, name, sessionService.isSDKManager(id))
         }
         let id = created.id
@@ -268,8 +288,9 @@ func makeLifecycleHandlers(
                 }
             }
         },
-        // Add the `crow:merge` label to the session's PR, on the daemon's own
-        // IssueTracker — a pure provider CLI call, fully headless (CROW-581, M-E).
+        // Set the session's PR to Ship by adding `crow:merge` to it (crow#1977),
+        // on the daemon's own IssueTracker, fully headless (CROW-581, M-E). The
+        // session's own agent can't: `from_session` is `$CROW_SESSION_ID`.
         "add-merge-label": { params in
             guard let tracker else {
                 throw DaemonRPCError.applicationError("Adding the merge label requires a provider-configured daemon")
@@ -279,7 +300,8 @@ func makeLifecycleHandlers(
                 // The label really did land (a failure throws above), so `ok`
                 // stays true — but a label the watcher will never act on is
                 // exactly #888's silent failure, hence the additive warning.
-                let warning = try await tracker.addMergeLabel(sessionID: id)
+                let warning = try await tracker.addMergeLabel(
+                    sessionID: id, caller: SessionLineage.callerID(params["from_session"]?.stringValue))
                 return SessionLifecycleRPC.okResult(id: id, warning: warning)
             }
         },
@@ -644,8 +666,8 @@ private struct JobEdits: Sendable {
             guard !job.shared || target.canBeShared else { throw RPCError.invalidParams(sharedManagerJobRefusal) }
             (job.target, job.workspace) = (target, workspace)
             job.repo = ""
-            // A Manager job types into a Manager's terminal (crow#1633): a
-            // runtime pinned for its repo runs no longer applies.
+            // A Manager job runs on its Manager's runtime (crow#1980): the
+            // SDK pinned for its repo runs no longer applies.
             if job.agentRuntime == .sdk { job.agentRuntime = nil }
         } else if let repo = params["repo"]?.stringValue {
             if let workspace = params["workspace"]?.stringValue {
@@ -653,8 +675,8 @@ private struct JobEdits: Sendable {
                 job.workspace = workspace
             } else if job.target.isManager {
                 // A Manager job becoming a repo job again needs a workspace:
-                // the one it names (a fresh-Manager job's), or one passed
-                // with it.
+                // the one it has (a fresh-Manager job's, or the one its
+                // Manager was in at the last run), or one passed with it.
                 guard !job.workspace.isEmpty else {
                     throw RPCError.invalidParams("workspace required to make this a repo job")
                 }

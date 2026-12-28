@@ -183,3 +183,37 @@ private func makeConfig(
 
     #expect(repos.isEmpty)
 }
+
+// MARK: - repos(inWorkspaceFolder:) (crow#1834)
+
+/// `workspace-repos` lists one workspace's clones: the clones in that folder
+/// only, sorted by name, never its worktrees or another workspace's clones.
+@Test func reposInOneWorkspaceFolderListsItsClonesSortedAndNoWorktrees() throws {
+    let root = makeTempDevRoot()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    createFakeRepo(at: root, workspace: "Org", repo: "widgets")
+    createFakeRepo(at: root, workspace: "Org", repo: "api")
+    createFakeRepo(at: root, workspace: "Other", repo: "elsewhere")
+    let worktree = root.appendingPathComponent("Org").appendingPathComponent("widgets-fix-font")
+    try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+    try "gitdir: \(root.path)/Org/widgets/.git/worktrees/widgets-fix-font"
+        .write(to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+    try FileManager.default.createDirectory(
+        at: root.appendingPathComponent("Org").appendingPathComponent("notes"), withIntermediateDirectories: true)
+
+    let repos = GitManager.repos(
+        inWorkspaceFolder: root.appendingPathComponent("Org").path, workspace: "Org",
+        provider: "github", cli: "gh", host: nil)
+
+    #expect(repos.map(\.name) == ["api", "widgets"])
+    #expect(repos.allSatisfy { $0.workspace == "Org" })
+    #expect(repos.first?.path == root.appendingPathComponent("Org").appendingPathComponent("api").path)
+}
+
+@Test func reposInAMissingWorkspaceFolderIsEmpty() {
+    let repos = GitManager.repos(
+        inWorkspaceFolder: "/nonexistent/\(UUID().uuidString)", workspace: "Org",
+        provider: "github", cli: "gh", host: nil)
+    #expect(repos.isEmpty)
+}

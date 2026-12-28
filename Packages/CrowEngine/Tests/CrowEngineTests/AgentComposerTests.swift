@@ -555,6 +555,36 @@ struct AgentComposerRPCTests {
         #expect(try await call(f, "queue-send-now", ["id": .string(Self.id1)])["sent"] == .bool(false))
     }
 
+    @Test("A Stop sent again under its id (Stop all) leaves the holds as later input left them")
+    func repeatedStopChangesNothing() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "running")
+        _ = try await call(f, "send", ["text": .string("next"), "mode": .string("queue"), "command_id": .string(Self.id1)])
+        let stopID = "6F1D3C2A-9B8E-4C7D-A6F5-E4D3C2B1A098"
+        _ = try await call(f, "interrupt", ["command_id": .string(stopID)])
+        #expect(try await call(f, "queue-list")["paused"] == .bool(true))
+        #expect(f.base.appState.agentStoppedAt[f.sdk.id] != nil)
+
+        // Someone moves on: the queued message goes now, and the operator steers the new turn.
+        _ = try await call(f, "queue-send-now")
+        f.runtime.attach(f.sdk.id, turn: "running")
+        _ = try await call(f, "send", ["text": .string("carry on"), "command_id": .string(Self.id2)])
+        _ = try await call(f, "send", ["text": .string("then this"), "mode": .string("queue"),
+                                       "command_id": .string("aaaaaaaa-0000-0000-0000-000000000003")])
+        #expect(f.base.appState.agentStoppedAt[f.sdk.id] == nil)
+
+        let again = try await call(f, "interrupt", ["command_id": .string(stopID)])
+        #expect(again["outcome"] == .string("interrupt_requested"), "what the stop came to")
+        #expect(f.runtime.interruptIDs == [stopID.lowercased()], "the runtime isn't asked again")
+        #expect(try await call(f, "queue-list")["paused"] == .bool(false), "the queue isn't held again")
+        #expect(f.base.appState.agentStoppedAt[f.sdk.id] == nil, "the turn running now isn't marked stopped")
+
+        // A new Stop is a new id: it applies.
+        _ = try await call(f, "interrupt", ["command_id": .string("7A1D3C2A-9B8E-4C7D-A6F5-E4D3C2B1A098")])
+        #expect(f.runtime.interruptIDs.count == 2)
+        #expect(try await call(f, "queue-list")["paused"] == .bool(true))
+    }
+
     @Test("queue-remove returns the entry for the composer; a repeat says removed false")
     func queueRemove() async throws {
         let f = try Self.fixture()
@@ -855,6 +885,69 @@ struct AgentComposerRPCTests {
         let haikuModes = try #require(opus["permission_modes"]?.arrayValue).compactMap { $0.objectValue?["value"] }
         #expect(haikuModes == [.string("default"), .string("acceptEdits")])
         #expect(opus["permission_mode"] == .string("default"))
+    }
+}
+
+/// The model and effort in effect when the session chose none.
+extension AgentComposerRPCTests {
+    @Test("get-agent-options names the default model and effort in effect, read again each time")
+    func defaultsInEffect() async throws {
+        let f = try Self.fixture()
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        var list = AgentRuntimeCatalog(models: [
+            AgentModelInfo(value: "default", displayName: "Default (recommended)",
+                           supportedEffortLevels: ["low", "high"], resolvedModel: "claude-opus-5-6"),
+            AgentModelInfo(value: "sonnet", displayName: "Sonnet",
+                           supportedEffortLevels: ["low"], resolvedModel: "claude-sonnet-5-6"),
+        ], model: "claude-opus-5-6", effort: "high", reportsDefaults: true)
+        f.runtime.catalogValue = list
+        let opus = try await call(f, "get-agent-options")
+        #expect(opus["model"] == .string("claude-opus-5-6"))
+        #expect(opus["model_default"] == .bool(true))
+        #expect(opus["effort"] == .string("high"))
+        #expect(opus["effort_default"] == .bool(true))
+        #expect(opus["effort_levels"] == .array([.string("low"), .string("high")]))
+
+        // The settings name another model now.
+        list.model = "claude-sonnet-5-6"
+        list.effort = "low"
+        f.runtime.catalogValue = list
+        #expect(try await call(f, "get-agent-options")["model"] == .string("claude-sonnet-5-6"))
+
+        // A change back to the default waits for the turn to end: unnamed,
+        // but the pickers keep its effort levels and Auto, and a change is
+        // checked against the same row.
+        list.model = nil
+        list.effort = nil
+        list.models[0].supportsAutoMode = true
+        f.runtime.catalogValue = list
+        let unnamed = try await call(f, "get-agent-options")
+        #expect(unnamed["model"] == .null)
+        #expect(unnamed["model_default"] == .bool(true))
+        #expect(unnamed["effort"] == .null)
+        #expect(unnamed["effort_levels"] == .array([.string("low"), .string("high")]))
+        let modes = try #require(unnamed["permission_modes"]?.arrayValue).compactMap { $0.objectValue?["value"] }
+        #expect(modes == [.string("default"), .string("acceptEdits"), .string("auto")])
+        await expectError(f, "set-agent-options", ["effort": .string("max")], containing: "doesn't support effort max")
+        list.model = "claude-sonnet-5-6"
+        list.effort = "low"
+        f.runtime.catalogValue = list
+        _ = try await call(f, "get-agent-options")
+
+        // The runner can't say: what it said last.
+        f.runtime.catalogValue = nil
+        let kept = try await call(f, "get-agent-options")
+        #expect(kept["model"] == .string("claude-sonnet-5-6"))
+        #expect(kept["catalog"] == .string("live"))
+
+        // A runner from an older bundle is read once.
+        list.reportsDefaults = false
+        f.runtime.catalogValue = list
+        f.runtime.forgetCatalogs()
+        _ = try await call(f, "get-agent-options")
+        list.model = "claude-opus-5-6"
+        f.runtime.catalogValue = list
+        #expect(try await call(f, "get-agent-options")["model"] == .string("claude-sonnet-5-6"))
     }
 }
 

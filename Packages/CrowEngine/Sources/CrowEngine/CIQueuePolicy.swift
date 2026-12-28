@@ -3,10 +3,10 @@ import CrowProvider
 import Foundation
 
 // The CI queue controller's policy (crow#1787), ported from the
-// `/crow-ci-queue` skill's `queue.sh` (CROW-1365). Pure: GitHub JSON in,
+// retired `crow-ci-queue` skill (CROW-1365, crow#1983). Pure: GitHub JSON in,
 // decisions out. `CIQueueController` does the reads and writes.
 //
-// The policy is the skill's, unchanged:
+// The policy is the skill's:
 // - One holder per repo carries `ci:full`; every other queued PR is stripped.
 // - Queued = open PRs of live work sessions, on the session's own branch,
 //   carrying `crow:merge`, in repos that follow the CI Gate convention.
@@ -52,7 +52,7 @@ public struct CIQueueRun: Sendable, Equatable {
     }
 }
 
-/// One PR as the queue reads it: `queue.sh`'s `FACTS_JQ`.
+/// One PR as the queue and the merge train read it.
 public struct CIQueuePR: Sendable, Equatable {
     public var number: Int
     public var url: String
@@ -101,10 +101,13 @@ public struct CIQueuePR: Sendable, Equatable {
     public var reviewsFetched: Bool
     public var selfReviewState: SelfReviewState
     /// The review rule the queue applies to this PR: `reviewDecision ==
-    /// APPROVED` unless the controller sets the repo's merge-without-review
-    /// rule, which it does while `session.autonomy` is on for the PR's
-    /// session (crow#1817). Policy, not a fact read from GitHub.
+    /// APPROVED` until the controller sets the repo's own rule, from its
+    /// merge-without-review and self-review lists (crow#1817, crow#1909).
+    /// Policy, not a fact read from GitHub.
     public var gate: MergeGateRules = .approvedOnly
+    /// The operator pressed Merge PR for it, where the merge train acts
+    /// (crow#1983). Not read from GitHub either.
+    public var mergeAsked = false
 
     public init(
         number: Int, url: String = "", title: String = "", state: String = "OPEN",
@@ -164,8 +167,11 @@ public struct CIQueuePR: Sendable, Equatable {
 
     public var fullLabel: Bool { fullLabelName != nil }
 
+    /// Set to Ship as far as the queue can tell: it carries `crow:merge`, or
+    /// crowd left the label off because of `ci:full`.
     public var mergeLabel: Bool {
-        labels.contains { $0.caseInsensitiveCompare(AutoMergeController.autoMergeLabel) == .orderedSame }
+        gate.shipsUnlabeled
+            || labels.contains { $0.caseInsensitiveCompare(AutoMergeController.autoMergeLabel) == .orderedSame }
     }
 
     /// Whether the label read is backed by the PR's own label events: the
@@ -186,7 +192,7 @@ public struct CIQueuePR: Sendable, Equatable {
         if !isOpen { out.append(state.lowercased()) }
         if draft { out.append("draft") }
         out += reviewReasons
-        if !mergeLabel { out.append("no crow:merge") }
+        if !mergeLabel { out.append(CIQueuePolicy.noMergeLabelReason) }
         if mergeable == "CONFLICTING" { out.append("merge conflict") }
         return out
     }
@@ -236,8 +242,8 @@ public struct CIQueuePR: Sendable, Equatable {
 
 public enum CIQueueGitHubParse {
     /// One PR, its `ci:full` label events and its head's check suites. `lbl:`
-    /// aliases `label`, as in `queue.sh`. `autoMergeRequest` is the controller's
-    /// own addition: "green but not merging" names the reason.
+    /// aliases `label`. `autoMergeRequest` is there so that "green but not
+    /// merging" names the reason.
     public static let prQuery = """
     query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
@@ -260,7 +266,10 @@ public enum CIQueueGitHubParse {
             }
           }
           commits(last: 1) { nodes { commit {
-            statusCheckRollup { state contexts(first: 100) { nodes { ... on CheckRun { name } ... on StatusContext { context state } } } }
+            statusCheckRollup { state contexts(first: 100) { nodes {
+              ... on CheckRun { name status conclusion startedAt completedAt checkSuite { workflowRun { workflow { name } } } }
+              ... on StatusContext { context state createdAt }
+            } } }
             checkSuites(last: 50) { nodes {
               status conclusion createdAt updatedAt
               workflowRun { url workflow { name } }
@@ -383,7 +392,9 @@ public enum CIQueueGitHubParse {
             headWorkflows: Array(Set(suites.compactMap(workflow))).sorted(),
             gatedWorkflows: gated,
             run: run,
-            checksState: rollup?["state"] as? String ?? "",
+            // The latest run of each check: the reds from before `ci:full` keep
+            // GitHub's own rollup at FAILURE after the suite passed.
+            checksState: GitHubCodeBackend.effectiveChecksState(rollup: rollup),
             latestReviewStates: nodes(p["latestReviews"]).compactMap { $0["state"] as? String },
             approvedCommitOids: GitHubCodeBackend.approvedCommitOids(nodes(p["latestReviews"])),
             changesRequestedReviewerLogins: changesRequestedLogins,
@@ -461,12 +472,15 @@ public struct CIQueueSessionRef: Sendable, Equatable {
     public var status: String
     /// The session's branch; nil when unknown (no worktree recorded).
     public var branch: String?
+    /// Its PR's merge setting (crow#1977).
+    public var mergeSetting: SessionAutonomy?
 
-    public init(id: UUID, name: String, status: String, branch: String?) {
+    public init(id: UUID, name: String, status: String, branch: String?, mergeSetting: SessionAutonomy? = nil) {
         self.id = id
         self.name = name
         self.status = status
         self.branch = branch
+        self.mergeSetting = mergeSetting
     }
 }
 
@@ -514,7 +528,7 @@ public struct CIQueueEntry: Sendable, Equatable {
     }
 
     /// The PR belongs to its session: its head branch is the session's
-    /// branch. Unknown on either side counts as its own, as in `queue.sh`: an
+    /// branch. Unknown on either side counts as its own: an
     /// unreadable PR must still block writes.
     public var own: Bool {
         guard let facts, let branch = tracked.session.branch else { return true }
@@ -546,8 +560,9 @@ public struct CIQueueControls: Sendable, Equatable, Codable {
     /// "Let it run": never stripped, never labeled, never the holder — the
     /// rule for a PR the operator labeled by hand (crow#1787).
     public var run: [Int]
-    /// Session PRs without `crow:merge` the operator chose to merge by hand:
-    /// never asked about again.
+    /// Session PRs the operator chose to merge by hand before a PR had a merge
+    /// setting: never asked about. Read, not written, since crow#1977: that
+    /// choice is Hold now.
     public var manual: [Int]
     /// No queue writes in this repo.
     public var stopped: Bool
@@ -585,7 +600,7 @@ public struct CIQueueControls: Sendable, Equatable, Codable {
     enum CodingKeys: String, CodingKey { case repo, add, order, hold, run, manual, stopped, holder }
 }
 
-/// One repo's queue: `queue.sh`'s `STATUS_JQ` `build`.
+/// One repo's queue.
 public struct CIQueueRepoState: Sendable, Equatable {
     public var repo: String
     public var holder: CIQueueItem?
@@ -597,7 +612,8 @@ public struct CIQueueRepoState: Sendable, Equatable {
     /// Queued PRs whose label list shows `ci:full` but whose label events
     /// say it came off: a stale read, not contention.
     public var unconfirmed: [Int]
-    /// Open session PRs without `crow:merge`: merged by hand, never touched.
+    /// Open session PRs that aren't set to Ship, so without `crow:merge`:
+    /// never touched. A person decides those.
     public var manualMerge: [CIQueueItem]
     /// Session PRs the operator lets run outside the queue.
     public var letRun: [CIQueueItem]
@@ -609,6 +625,9 @@ public struct CIQueueRepoState: Sendable, Equatable {
 }
 
 public enum CIQueuePolicy {
+    /// The readiness reason of a PR without `crow:merge`.
+    static let noMergeLabelReason = "no crow:merge"
+
     /// The holder rank: passed and not behind (it's merging) > running or
     /// pending > failed (the failure policy keeps it) > the suite didn't run.
     static func rank(_ pr: CIQueuePR) -> Int {
@@ -654,8 +673,10 @@ public enum CIQueuePolicy {
             guard let pr = e.facts, seen.insert(pr.number).inserted else { return nil }
             return CIQueueItem(pr: pr, session: e.tracked.session, held: hold.contains(pr.number))
         }
-        let open = items.filter { $0.pr.isOpen && $0.pr.mergeLabel && !letRunSet.contains($0.number) }
-        let manual = items.filter { $0.pr.isOpen && !$0.pr.mergeLabel && !letRunSet.contains($0.number) }
+        // A PR on Hold is never queued, whatever label it still carries.
+        let queueable: (CIQueueItem) -> Bool = { $0.pr.mergeLabel && $0.session.mergeSetting != .hold }
+        let open = items.filter { $0.pr.isOpen && queueable($0) && !letRunSet.contains($0.number) }
+        let manual = items.filter { $0.pr.isOpen && !queueable($0) && !letRunSet.contains($0.number) }
         let letRun = items.filter { $0.pr.isOpen && letRunSet.contains($0.number) }
 
         var holder: CIQueueItem?
@@ -692,7 +713,7 @@ public enum CIQueuePolicy {
 
     // MARK: Holder events
 
-    /// What the holder needs: `queue.sh`'s `WATCH_JQ`, less the events the
+    /// What the holder needs: the retired skill's watcher, less the events the
     /// controller handles by re-building the queue (merged, closed,
     /// contention) and the one it detects from its own memory (label removed).
     public enum HolderEvent: Equatable, Sendable {

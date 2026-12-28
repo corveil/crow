@@ -6,14 +6,14 @@ import CrowProvider
 @testable import CrowEngine
 
 /// CROW-1767: in a repo a workspace lists in `selfReviewRepos`, Crow reviews
-/// the PRs its own work sessions open and holds the direct merge until that
+/// the PRs its own work sessions open and holds the merge until that
 /// review's `crow/review` status passes on the head.
 ///
 /// Before this, a repo on a merge-without-review list (CROW-1763) merged a
 /// green PR with nothing reviewing it, and a PR whose self-review hadn't
 /// started had no `crow/review` status at all, so `checksState == "SUCCESS"`
 /// couldn't hold it.
-@Suite("Self-review gates the direct merge (CROW-1767)")
+@Suite("Self-review gates the merge (CROW-1767)")
 struct SelfReviewMergeGatePolicyTests {
 
     static func makePR(
@@ -34,7 +34,8 @@ struct SelfReviewMergeGatePolicyTests {
             isDraft: base.isDraft, headRefName: base.headRefName, headRefOid: headRefOid,
             baseRefName: base.baseRefName, repoNameWithOwner: base.repoNameWithOwner,
             labels: base.labels, checksState: base.checksState,
-            latestReviewStates: base.latestReviewStates, reviewsFetched: base.reviewsFetched,
+            latestReviewStates: base.latestReviewStates,
+            approvedCommitOids: base.latestReviewStates.contains("APPROVED") ? [headRefOid] : [], reviewsFetched: base.reviewsFetched,
             repoAutoMergeAllowed: base.repoAutoMergeAllowed, selfReviewState: selfReviewState,
             selfReviewAt: selfReviewAt)
     }
@@ -46,7 +47,7 @@ struct SelfReviewMergeGatePolicyTests {
     @Test func aMissingSelfReviewHoldsAGreenPR() {
         // The race the ticket names: CI went green before the review started.
         let pr = Self.makePR(selfReviewState: .missing)
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: pr, session: session, mergeWithoutReview: true, selfReview: true))
     }
 
@@ -55,7 +56,7 @@ struct SelfReviewMergeGatePolicyTests {
         // refuses on the status itself too, so it doesn't lean on that.
         for checks in ["PENDING", "SUCCESS"] {
             let pr = Self.makePR(checksState: checks, selfReviewState: .pending)
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: pr, session: session, mergeWithoutReview: true, selfReview: true))
         }
     }
@@ -63,28 +64,28 @@ struct SelfReviewMergeGatePolicyTests {
     @Test func aFailingSelfReviewHolds() {
         for checks in ["FAILURE", "SUCCESS"] {
             let pr = Self.makePR(checksState: checks, selfReviewState: .failing)
-            #expect(!IssueTracker.shouldDirectMerge(
+            #expect(!shipMerges(
                 pr: pr, session: session, mergeWithoutReview: true, selfReview: true))
         }
     }
 
     @Test func aPassingSelfReviewMerges() {
         let pr = Self.makePR(selfReviewState: .passing)
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: pr, session: session, mergeWithoutReview: true, selfReview: true))
-        #expect(IssueTracker.directMergeGatesPass(
+        #expect(shipMerges(
             pr: pr, session: session, mergeWithoutReview: true, selfReview: true))
     }
 
     @Test func aPassingSelfReviewKeepsEveryOtherGate() {
         // It replaces the missing human review, nothing else.
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(checksState: "PENDING", selfReviewState: .passing),
             session: session, mergeWithoutReview: true, selfReview: true))
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(reviewDecision: "CHANGES_REQUESTED", selfReviewState: .passing),
             session: session, mergeWithoutReview: true, selfReview: true))
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(selfReviewState: .passing),
             session: session, mergeWithoutReview: false, selfReview: true),
             "without merge-without-review, an approval is still required")
@@ -92,13 +93,13 @@ struct SelfReviewMergeGatePolicyTests {
 
     @Test func aRepoThatDoesNotSelfReviewIsUnchanged() {
         // CROW-1763's gate: no `crow/review` exists or is expected.
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: Self.makePR(selfReviewState: .missing),
             session: session, mergeWithoutReview: true, selfReview: false))
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: Self.makePR(selfReviewState: .missing),
             session: session, mergeWithoutReview: true))
-        #expect(!IssueTracker.shouldDirectMerge(
+        #expect(!shipMerges(
             pr: Self.makePR(selfReviewState: .missing),
             session: session, mergeWithoutReview: false, selfReview: false))
     }
@@ -106,53 +107,30 @@ struct SelfReviewMergeGatePolicyTests {
     @Test func theApprovedPathIsUnchanged() {
         let approved = Self.makePR(
             reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"], selfReviewState: .missing)
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: approved, session: session, mergeWithoutReview: true, selfReview: true))
-        #expect(IssueTracker.shouldDirectMerge(
+        #expect(shipMerges(
             pr: approved, session: session, mergeWithoutReview: false, selfReview: true))
     }
 
-    // MARK: - The pending message
+    // MARK: - What the hold says
 
-    @Test func theHoldIsNamedOnlyWhereTheGateApplies() {
-        let missing = Self.makePR(selfReviewState: .missing)
-        #expect(AutoMergeController.pendingSelfReviewHold(
-            pr: missing, mergeWithoutReview: true, selfReview: true) == .missing)
-        #expect(AutoMergeController.pendingSelfReviewHold(
-            pr: missing, mergeWithoutReview: false, selfReview: true) == nil)
-        #expect(AutoMergeController.pendingSelfReviewHold(
-            pr: missing, mergeWithoutReview: true, selfReview: false) == nil)
-        #expect(AutoMergeController.pendingSelfReviewHold(
-            pr: Self.makePR(selfReviewState: .passing), mergeWithoutReview: true, selfReview: true) == nil)
-        #expect(AutoMergeController.pendingSelfReviewHold(
-            pr: Self.makePR(reviewDecision: "APPROVED", selfReviewState: .failing),
-            mergeWithoutReview: true, selfReview: true) == nil)
-    }
-
-    @Test func thePendingMessageSaysWhichSelfReviewStateHolds() {
-        let reason = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending
-        let expected: [(SelfReviewState, String)] = [
-            (.missing, "no self-review has reported on this commit yet"),
-            (.pending, "the self-review of this commit is still running"),
-            (.failing, "the self-review requested changes"),
+    @Test func theHoldSaysWhichSelfReviewStateHolds() {
+        let rules = MergeGateRules(approval: .unattended, mergeWithoutReview: true, selfReview: true)
+        let expected: [(SelfReviewState, MergeGateReason, String)] = [
+            (.missing, .selfReviewMissing, "no self-review"),
+            (.pending, .selfReviewPending, "still running"),
+            (.failing, .selfReviewFailing, "requested changes"),
         ]
-        for (hold, phrase) in expected {
-            let state = reason.state(repo: "acme/tools", mergesWithoutReview: true, selfReviewHold: hold)
-            let message = state?.message ?? ""
-            #expect(message.contains("Held on crow/review"))
-            #expect(message.contains(phrase))
-            #expect(message.contains("once checks pass and Crow's self-review passes"))
-            #expect(!message.contains("\n"))
-            #expect(state?.phase == .stalled)
-            #expect(state?.permanent == false)
+        for (state, reason, phrase) in expected {
+            let facts = MergeGateFacts(Self.makePR(selfReviewState: state))
+            #expect(MergeGate.evaluate(facts, rules: rules, setting: .ship).reasons == [reason])
+            #expect(reason.sentence(facts).contains(phrase))
         }
-    }
-
-    @Test func thePendingMessageWithoutAHoldIsCROW1763s() {
-        let state = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending
-            .state(repo: "acme/tools", mergesWithoutReview: true)
-        #expect(state?.message.contains("crow/review") == false)
-        #expect(state?.message.contains("without a review") == true)
+        // An approval doesn't need it, and neither does a repo off the list.
+        let approved = MergeGateFacts(Self.makePR(
+            reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"], selfReviewState: .failing))
+        #expect(!MergeGate.evaluate(approved, rules: rules, setting: .ship).reasons.contains(.selfReviewFailing))
     }
 
     // MARK: - Review sessions never merge
@@ -248,8 +226,8 @@ struct SelfReviewMergeGateWatcherTests {
         let pr = SelfReviewMergeGatePolicyTests.makePR(selfReviewState: .missing)
         let (outcome, message, tracker) = evaluate(pr, config: Self.selfReviewing)
         #expect(outcome.dispatch == .none)
-        #expect(outcome.skip == "#365:repo-disallows-auto-merge-not-yet-mergeable")
-        #expect(message?.contains("no self-review has reported on this commit yet") == true)
+        #expect(outcome.skip == "#365:merge-gate-hold(self-review-missing)")
+        #expect(message?.contains("no self-review") == true)
         #expect(!tracker.autoMergeInFlight.contains(pr.url))
     }
 
@@ -257,7 +235,7 @@ struct SelfReviewMergeGateWatcherTests {
         let pr = SelfReviewMergeGatePolicyTests.makePR(checksState: "FAILURE", selfReviewState: .failing)
         let (outcome, message, _) = evaluate(pr, config: Self.selfReviewing)
         #expect(outcome.dispatch == .none)
-        #expect(message?.contains("the self-review requested changes") == true)
+        #expect(message?.contains("requested changes") == true)
     }
 
     @Test func aRepoThatOnlyMergesWithoutReviewSaysNothingAboutCrowReview() {
@@ -419,7 +397,6 @@ private struct SelfReviewFakeGitHub: CodeBackend {
     func prStates(refs: [PRRef], viewerLogin: String?) async throws -> [PRRef: PRRecord] { [:] }
     func fetchCrowAuthoredCommits(prURL: String, repoSlug: String, prNumber: Int) async throws -> [CommitInfo] { [] }
     func findRecentPRsForBranches(_ candidates: [BranchCandidate]) async throws -> [BranchPRMatch] { [] }
-    func enableAutoMerge(prURL: String) async throws {}
     func updateBranch(prURL: String) async throws {}
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         PRMetadata(title: "", number: 0, headRefName: "", headRefOid: "", baseRefName: "")
@@ -486,7 +463,7 @@ struct SelfReviewAutoRespondTests {
             codeBackend: SelfReviewFakeGitHub())
         #expect(prompt.contains("Crow's self-review of PR #365"))
         #expect(prompt.contains("`crow/review` status is failing on abc1234def56"))
-        #expect(prompt.contains("gh pr view \(SelfReviewKickoffTests.url) --json reviews"))
+        #expect(prompt.contains("gh pr view \(SelfReviewKickoffTests.url) --json state,body,reviews"))
         #expect(prompt.contains("**Recommendation:** Request Changes"))
         #expect(prompt.contains("Address every finding in code"))
         #expect(prompt.contains("reply on the PR with evidence"))

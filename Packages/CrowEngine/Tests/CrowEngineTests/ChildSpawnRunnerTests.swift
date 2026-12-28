@@ -71,24 +71,25 @@ final class ChildSpawnRunnerTests {
     }
 
     private func config(
-        flag: Bool = true, sdk: Bool = true, autoWork: Bool = false, cap: Int = 5
+        sdk: Bool = true, autoWork: Bool = false, cap: Int = 5
     ) -> AppConfig {
         var config = AppConfig(workspaces: [WorkspaceInfo(name: "Corveil", alwaysInclude: ["acme/widgets"])])
-        if flag {
-            config.experiments[ExperimentSpec.threadsChildren.key] = ExperimentState(
-                enabled: true, startedAt: Date(), expiresAt: Date().addingTimeInterval(7 * 86_400))
-        }
         config.sdkRuntime = SDKRuntimeSettings(enabled: sdk, byKind: ["work": .sdk])
         config.coderViewAutoPermissionMode = autoWork
         config.defaults.maxLiveChildren = cap
         return config
     }
 
-    private func runner(_ config: AppConfig, promptWriteFails: Bool = false) -> ChildSpawnRunner {
+    private func runner(
+        _ config: AppConfig, promptWriteFails: Bool = false, git: WorktreeSessionSettings.Git? = nil,
+        fetchGate: ChildSpawnFetchGate = ChildSpawnFetchGate(retryDelayNanoseconds: 0),
+        host: AgentRuntimeStatus? = nil
+    ) -> ChildSpawnRunner {
         let clonePath = clone
         let prs = self.prs
+        let realGit: WorktreeSessionSettings.Git = { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) }
         let io = ChildSpawnIO(
-            git: { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) },
+            git: git ?? realGit,
             fetchPR: { slug, number in
                 guard slug.lowercased() == "acme/widgets", let pr = prs[number] else {
                     return .failure(StartWorkIOError("no PR \(slug)#\(number)"))
@@ -108,7 +109,19 @@ final class ChildSpawnRunnerTests {
                     atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
                 try contents.write(toFile: path, atomically: true, encoding: .utf8)
             })
-        return ChildSpawnRunner(devRoot: devRoot, config: config, io: io, claims: StartWorkClaims())
+        return ChildSpawnRunner(
+            devRoot: devRoot, config: config, io: io, claims: StartWorkClaims(), fetchGate: fetchGate,
+            sdkHost: { host })
+    }
+
+    /// A new commit on origin's main, so the clone's next fetch moves
+    /// `refs/remotes/origin/main`: what makes two overlapping fetches fail.
+    private func moveOriginMain() async throws {
+        let seed = "\(root)/seed"
+        try "\(UUID().uuidString)\n".write(toFile: "\(seed)/moved.txt", atomically: true, encoding: .utf8)
+        try await git(["add", "-A"], seed)
+        try await git(["commit", "-q", "-m", "moved"], seed)
+        try await git(["push", "-q", origin, "main"], seed)
     }
 
     /// A parent work session whose primary worktree is the clone itself.
@@ -137,6 +150,12 @@ final class ChildSpawnRunnerTests {
         }
     }
 
+    /// A task with no parent, as the web UI's New sends
+    /// it (crow#1834): the workspace named, since there is no parent's.
+    private func topLevelTask(_ text: String = "Split the settings migration") -> ChildSpawnRequest {
+        ChildSpawnRequest(parentSessionID: nil, workspace: "Corveil", work: .task(repo: "widgets", text: text))
+    }
+
     private func pr(_ number: Int, head: String, state: String = "OPEN", fork: Bool = false) -> ChildSpawnPR {
         ChildSpawnPR(
             number: number, state: state, title: "Fix the flaky upload", headRefName: head, isCrossRepository: fork,
@@ -149,14 +168,6 @@ final class ChildSpawnRunnerTests {
     }
 
     // MARK: Refusals
-
-    @Test func theFlagOffRefusesNamingTheFlag() async {
-        let parent = addParent()
-        let refusal = await refusal(task(parent), config: config(flag: false))
-        #expect(refusal?.code == "flag_off")
-        #expect(refusal?.message.contains("threads.children") == true)
-        #expect(appState.sessions.count == 1)
-    }
 
     @Test func theSDKRuntimeOffRefusesNamingTheSetting() async {
         let parent = addParent()
@@ -206,11 +217,21 @@ final class ChildSpawnRunnerTests {
 
     @Test func theSixthLiveChildIsRefused() async {
         let parent = addParent()
-        for i in 0..<2 { appState.sessions.append(Session(name: "child-\(i)", parentSessionID: parent.id)) }
+        for i in 0..<2 { appState.sessions.append(Session(name: "child-\(i)", parentSessionID: parent.id, notifyParent: true)) }
         let refusal = await refusal(task(parent), config: config(cap: 2))
         #expect(refusal?.code == "child_cap")
         #expect(refusal?.message.contains("child-0") == true)
         #expect(refusal?.message.contains("child-1") == true)
+    }
+
+    /// Review of #2012: tickets a Manager started leave its cap alone.
+    @Test func ticketSessionsLeaveRoomForAChild() async throws {
+        let parent = addParent()
+        for i in 0..<5 { appState.sessions.append(Session(name: "ticket-\(i)", parentSessionID: parent.id)) }
+        let spawned = try await runner(config(cap: 1)).run(task(parent), appState: appState, store: store)
+        #expect(appState.sessions.first { $0.id == spawned.sessionID }?.isSpawnedChild == true)
+        // The one it started fills a cap of 1.
+        #expect(await refusal(task(parent), config: config(cap: 1))?.code == "child_cap")
     }
 
     @Test func aPathOutsideTheWorkspaceIsRefused() throws {
@@ -243,6 +264,56 @@ final class ChildSpawnRunnerTests {
             ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
             config: config())
         #expect(refusal?.code == "parent_primary")
+        #expect(refusal?.message.contains("it is the parent's own PR") == true)
+    }
+
+    /// crow#1833: a parent that already holds a PR opened a second one on a
+    /// new branch in its primary worktree. The refusal says what blocks it
+    /// and how to clear it, and once cleared the child gets its own worktree.
+    @Test func aSecondPROnTheParentsPrimaryWorktreeSaysHowToFreeIt() async throws {
+        let parent = addParent()
+        appState.links[parent.id] = [SessionLink(
+            sessionID: parent.id, label: "PR #3", url: "https://github.com/acme/widgets/pull/3", linkType: .pr)]
+        try await pushBranch("fix-upload")
+        try await git(["checkout", "-q", "fix-upload"], clone)
+        prs[7] = pr(7, head: "fix-upload")
+        let request = ChildSpawnRequest(
+            parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7"))
+        let refusal = await refusal(request, config: config())
+        #expect(refusal?.code == "parent_primary")
+        let message = try #require(refusal?.message)
+        #expect(!message.contains("it is the parent's own PR"))
+        #expect(message.contains("whose own PR is https://github.com/acme/widgets/pull/3"))
+        #expect(message.contains("`git -C \(clone) switch main`"))
+        #expect(message.contains("spawn again"))
+
+        // Switched back, as the message says: the child gets its own worktree.
+        try await git(["checkout", "-q", "main"], clone)
+        let spawned = try await runner(config()).run(request, appState: appState, store: store)
+        #expect(spawned.result["took_over_worktree"] == .bool(false))
+        let path = "\(workspaceDir)/\(ChildSpawn.prDirectory(repo: "widgets", number: 7, title: "Fix the flaky upload"))"
+        #expect(spawned.result["worktree_path"] == .string(path))
+    }
+
+    /// The switch-back command can be pasted as it is: a path with a space,
+    /// or a quote, is single-quoted; a plain one stays bare.
+    @Test func theSwitchBackCommandQuotesAPathThatNeedsIt() {
+        let parent = Session(name: "app-work", kind: .work)
+        let links = [parent.id: [SessionLink(
+            sessionID: parent.id, label: "PR #3", url: "https://github.com/acme/widgets/pull/3", linkType: .pr)]]
+        let pr = ChildSpawnPR(
+            number: 7, state: "OPEN", title: "Fix", headRefName: "fix-upload", isCrossRepository: false,
+            url: "https://github.com/acme/widgets/pull/7")
+        func message(_ path: String) -> String {
+            let worktree = SessionWorktree(
+                sessionID: parent.id, repoName: "widgets", repoPath: path, worktreePath: path, branch: "main",
+                isPrimary: true)
+            return ChildSpawnRunner.parentPrimaryMessage(
+                pr: pr, worktree: worktree, parent: parent, links: links, prKey: ChildSpawn.prKey(pr.url) ?? "")
+        }
+        #expect(message("/Users/me/Dev/Corveil/widgets").contains("`git -C /Users/me/Dev/Corveil/widgets switch main`"))
+        #expect(message("/Users/me/My Projects/widgets").contains("`git -C '/Users/me/My Projects/widgets' switch main`"))
+        #expect(message("/Users/me/it's/widgets").contains("`git -C '/Users/me/it'\\''s/widgets' switch main`"))
     }
 
     // MARK: Task
@@ -257,17 +328,21 @@ final class ChildSpawnRunnerTests {
         #expect(spawned.result["branch"] == .string("feature/\(slug)"))
         #expect(spawned.result["parent_session_id"] == .string(parent.id.uuidString))
         #expect(spawned.result["took_over_worktree"] == .bool(false))
+        #expect(spawned.result["notify_parent"] == .bool(true), "child notices are on by default (crow#1831)")
         #expect(spawned.result["warning"] == nil)
         #expect(spawned.result["pr_link_id"] == nil)
         // The work default is auto, but the parent is in plan.
         #expect(spawned.result["permission_mode"] == .string("plan"))
         #expect(spawned.prompt.hasPrefix("Split the settings migration"))
-        #expect(spawned.prompt.contains("One session, one PR."))
+        // The rule offers a child for a second PR.
+        #expect(spawned.prompt.hasSuffix(ChildSpawn.onePRRule(repo: "widgets")))
 
         let child = try #require(appState.sessions.first { $0.id == spawned.sessionID })
         #expect(child.kind == .work)
         #expect(child.ticketURL == nil)
         #expect(child.parentSessionID == parent.id)
+        #expect(child.notifyParent == true)
+        #expect(child.notifiesParent)
         #expect(child.agentKind == .claudeCode)
         #expect(child.agentRuntime == .sdk)
         #expect(child.agentPermissionMode == "plan")
@@ -288,6 +363,200 @@ final class ChildSpawnRunnerTests {
         #expect(env?["CROW_SESSION_ID"] == child.id.uuidString)
         let prompt = try String(contentsOfFile: try #require(spawned.result["prompt_path"]?.stringValue), encoding: .utf8)
         #expect(prompt == spawned.prompt)
+    }
+
+    /// crow#1834: a task with no parent is a top-level ticketless session named
+    /// after its worktree, briefed with the prompt as typed and the one-PR
+    /// rule.
+    @Test func aTaskWithNoParentStartsATopLevelTicketlessSession() async throws {
+        let spawned = try await runner(config())
+            .run(topLevelTask("Fix the font on the login page"), appState: appState, store: store)
+
+        let slug = ChildSpawn.taskSlug("Fix the font on the login page")
+        #expect(spawned.result["worktree_path"] == .string("\(workspaceDir)/widgets-\(slug)"))
+        #expect(spawned.result["parent_session_id"] == .null)
+        #expect(spawned.result["name"] == .string("widgets-\(slug)"))
+        #expect(spawned.prompt.hasPrefix("Fix the font on the login page\n"))
+        #expect(spawned.prompt.hasSuffix(ChildSpawn.onePRRule(repo: "widgets")))
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.kind == .work)
+        #expect(session.ticketURL == nil)
+        #expect(session.parentSessionID == nil)
+        #expect(session.name == "widgets-\(slug)")
+    }
+
+    /// crow#1988: New's choice of model, effort and mode is the session's.
+    @Test func theChosenOptionsAreTheSessions() async throws {
+        var request = topLevelTask()
+        request.choice = AgentStartChoice(agent: .claudeCode, model: "opus", effort: "high", permissionMode: "acceptEdits")
+        let spawned = try await runner(config(autoWork: true)).run(request, appState: appState, store: store)
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.currentAgentModel == "opus")
+        #expect(session.currentAgentEffort == "high")
+        #expect(session.agentPermissionMode == "acceptEdits")
+        #expect(spawned.result["agent_kind"] == .string("claude-code"))
+    }
+
+    @Test func codexIsStartedWhereThisHostRunsIt() async throws {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok, codex: AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true))
+        var request = topLevelTask()
+        request.choice = AgentStartChoice(agent: .codex, effort: "high")
+        let spawned = try await runner(config(), host: host).run(request, appState: appState, store: store)
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.agentKind == .codex)
+        #expect(session.agentRuntime == .sdk)
+        #expect(session.currentAgentEffort == "high")
+        #expect(spawned.result["agent_kind"] == .string("codex"))
+    }
+
+    /// Refused before anything is created: a Codex this host can't start, an
+    /// effort there is none of, and more autonomy than the parent has.
+    @Test func aChoiceItCantUseIsRefused() async throws {
+        let parent = addParent(mode: "plan")
+        var codex = topLevelTask()
+        codex.choice = AgentStartChoice(agent: .codex)
+        #expect(await refusal(codex, config: config())?.code == "agent")
+        var effort = topLevelTask()
+        effort.choice = AgentStartChoice(effort: "enormous")
+        #expect(await refusal(effort, config: config())?.code == "agent")
+        var mode = task(parent)
+        mode.choice = AgentStartChoice(permissionMode: "auto")
+        #expect(await refusal(mode, config: config())?.code == "permission_mode")
+        #expect(appState.sessions.count == 1)
+    }
+
+    // MARK: Overlapping starts (crow#1834)
+
+    /// The sidebar's ⌘/Ctrl+Enter sends starts in one repo back to back, and
+    /// a spawn with no parent takes no RPC lane. Both must start, after origin
+    /// moved, and their fetches in the shared clone must never overlap.
+    @Test func twoStartsInOneRepoSentTogetherBothStartAndNeverFetchAtOnce() async throws {
+        try await moveOriginMain()
+        let fetches = FetchOverlap()
+        let r = runner(config(), git: { args, cwd in
+            guard args.first == "fetch" else { return await StartWorkProcess.output(["git"] + args, cwd: cwd) }
+            fetches.begin()
+            // Long enough that, unqueued, the other start's fetch would begin
+            // before this one ends.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let result = await StartWorkProcess.output(["git"] + args, cwd: cwd)
+            fetches.end()
+            return result
+        })
+        let appState = self.appState
+        let store = self.store
+        let first = Task { try await r.run(self.topLevelTask("Fix the font on the login page"), appState: appState, store: store) }
+        let second = Task { try await r.run(self.topLevelTask("Add a dark mode toggle"), appState: appState, store: store) }
+        let a = try await first.value
+        let b = try await second.value
+
+        #expect(a.sessionID != b.sessionID)
+        #expect(fetches.started == 2)
+        #expect(fetches.mostAtOnce == 1)
+        let branches = try await git(["branch", "--format=%(refname:short)"], clone)
+        #expect(branches.contains("feature/\(ChildSpawn.taskSlug("Fix the font on the login page"))"))
+        #expect(branches.contains("feature/\(ChildSpawn.taskSlug("Add a dark mode toggle"))"))
+    }
+
+    /// A fetch that meets a ref lock a git outside crowd holds is tried once
+    /// more, and the start goes on. The second message is what's left of
+    /// git's when the 300-character tail cuts off `cannot lock ref`.
+    @Test(arguments: [
+        "git exited 1: error: cannot lock ref 'refs/remotes/origin/main': is at 1111 but expected 2222",
+        "git exited 1: s at 1111 but expected 2222\nFrom /tmp/origin/widgets\n ! 2222..1111  main       -> "
+            + "origin/main  (unable to update local ref)",
+    ])
+    func aFetchThatMeetsARefLockIsTriedOnceMore(_ lockError: String) async throws {
+        let fetches = FetchOverlap()
+        let r = runner(config(), git: { args, cwd in
+            if args.first == "fetch" {
+                fetches.begin()
+                defer { fetches.end() }
+                if fetches.started == 1 { return .failure(StartWorkIOError(lockError)) }
+            }
+            return await StartWorkProcess.output(["git"] + args, cwd: cwd)
+        })
+        let spawned = try await r.run(topLevelTask(), appState: appState, store: store)
+        #expect(fetches.started == 2)
+        #expect(appState.sessions.contains { $0.id == spawned.sessionID })
+    }
+
+    /// A fetch stuck on a dead connection is stopped at the gate's limit: its
+    /// spawn is refused saying so, and the next start in the clone isn't held.
+    @Test func aStuckFetchIsRefusedAndDoesNotHoldTheNextStart() async throws {
+        let fetches = FetchOverlap()
+        let r = runner(
+            config(),
+            git: { args, cwd in
+                if args.first == "fetch" {
+                    fetches.begin()
+                    defer { fetches.end() }
+                    if fetches.started == 1 {
+                        try? await Task.sleep(nanoseconds: 30_000_000_000)
+                        return .success("")
+                    }
+                }
+                return await StartWorkProcess.output(["git"] + args, cwd: cwd)
+            },
+            // Five seconds: well short of the stuck fetch's thirty, and long
+            // enough for the next start's real fetch even under a loaded build.
+            fetchGate: ChildSpawnFetchGate(retryDelayNanoseconds: 0, limitNanoseconds: 5_000_000_000))
+        let appState = self.appState
+        let store = self.store
+        let started = Date()
+        let stuck = Task { try await r.run(self.topLevelTask("Fix the font on the login page"), appState: appState, store: store) }
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let next = Task { try await r.run(self.topLevelTask("Add a dark mode toggle"), appState: appState, store: store) }
+
+        do {
+            _ = try await stuck.value
+            Issue.record("expected the stuck fetch's spawn to be refused")
+        } catch let refusal as ChildSpawnRefusal {
+            #expect(refusal.code == "git")
+            #expect(refusal.message.contains("didn't finish within 5s, so it was stopped"))
+        }
+        let spawned = try await next.value
+        #expect(appState.sessions.contains { $0.id == spawned.sessionID })
+        #expect(Date().timeIntervalSince(started) < 20)
+    }
+
+    /// Any other fetch failure is a refusal at once, not tried again.
+    @Test func aFetchThatFailsForAnotherReasonIsRefusedWithoutARetry() async {
+        let before = appState.sessions.count
+        let fetches = FetchOverlap()
+        let r = runner(config(), git: { args, cwd in
+            if args.first == "fetch" {
+                fetches.begin()
+                defer { fetches.end() }
+                return .failure(StartWorkIOError("git exited 128: fatal: Could not read from remote repository."))
+            }
+            return await StartWorkProcess.output(["git"] + args, cwd: cwd)
+        })
+        do {
+            _ = try await r.run(topLevelTask(), appState: appState, store: store)
+            Issue.record("expected a refusal")
+        } catch let refusal as ChildSpawnRefusal {
+            #expect(refusal.code == "git")
+        } catch {
+            Issue.record("unexpected error \(error)")
+        }
+        #expect(fetches.started == 1)
+        #expect(appState.sessions.count == before)
+    }
+
+    // crow#1831: `--no-notify` (`notify: false`) is stored on the child, which then sends its parent no notices.
+    @Test func noNotifyIsStoredOnTheChild() async throws {
+        let parent = addParent()
+        var request = task(parent, "Regenerate the fixtures")
+        request.notifyParent = false
+        let spawned = try await runner(config(autoWork: true)).run(request, appState: appState, store: store)
+        #expect(spawned.result["notify_parent"] == .bool(false))
+        let child = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(child.notifyParent == false)
+        #expect(!child.notifiesParent)
     }
 
     @Test func aTakenNameStepsToTheNextSuffix() async throws {
@@ -495,7 +764,7 @@ final class ChildSpawnRunnerTests {
         let runner = runner(config(cap: 1))
         let plan = try await runner.prepare(task(parent), snapshot: ChildSpawnSnapshot.read(appState, parent: parent.id))
         // Another spawn landed first.
-        appState.sessions.append(Session(name: "raced", parentSessionID: parent.id))
+        appState.sessions.append(Session(name: "raced", parentSessionID: parent.id, notifyParent: true))
         #expect(throws: ChildSpawnRefusal.self) {
             _ = try ChildSpawnRunner.commit(plan, appState: self.appState, store: self.store, cap: 1)
         }
@@ -510,5 +779,28 @@ final class ChildSpawnRunnerTests {
         #expect(throws: ChildSpawnRefusal.self) {
             _ = try ChildSpawnRunner.commit(plan, appState: self.appState, store: self.store, cap: 5)
         }
+    }
+}
+
+/// How many fetches ran, and the most that ran at once.
+private final class FetchOverlap: @unchecked Sendable {
+    private let lock = NSLock()
+    private var now = 0
+    private var startedCount = 0
+    private var most = 0
+
+    var started: Int { lock.lock(); defer { lock.unlock() }; return startedCount }
+    var mostAtOnce: Int { lock.lock(); defer { lock.unlock() }; return most }
+
+    func begin() {
+        lock.lock(); defer { lock.unlock() }
+        now += 1
+        startedCount += 1
+        most = max(most, now)
+    }
+
+    func end() {
+        lock.lock(); defer { lock.unlock() }
+        now -= 1
     }
 }

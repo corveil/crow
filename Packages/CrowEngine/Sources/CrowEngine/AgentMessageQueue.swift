@@ -100,7 +100,7 @@ public final class AgentMessageQueue {
 
     /// The queue as `crow queue list` and the session rows show it.
     public nonisolated static func json(_ state: AgentMessageQueueState, sessionID: UUID? = nil) -> [String: JSONValue] {
-        let fmt = ISO8601DateFormatter()
+        let fmt = SharedISO8601.plain
         var o: [String: JSONValue] = [
             "paused": .bool(state.paused),
             "pause_reason": state.pauseReason.map { .string($0) } ?? .null,

@@ -107,6 +107,25 @@ struct SDKSessionLaunchTests {
         #expect(terminal.result?["agent_runtime"] == .string("terminal"))
     }
 
+    @Test("the model, effort and mode are kept with an SDK session, and refused for a terminal one (crow#1988)")
+    func startChoice() async throws {
+        let options: [String: JSONValue] = [
+            "model": .string("opus"), "effort": .string("high"), "permission_mode": .string("acceptEdits"),
+        ]
+        let h = try await harness(Self.on)
+        let made = await h.create(options)
+        #expect(made.error == nil, "\(made.error?.message ?? "")")
+        let id = try #require(made.result?["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)))
+        let session = try #require(h.stored.first { $0.id == id })
+        #expect(session.currentAgentModel == "opus")
+        #expect(session.currentAgentEffort == "high")
+        #expect(session.agentPermissionMode == "acceptEdits")
+
+        let refused = await h.create(options.merging(["runtime": .string("terminal")]) { a, _ in a })
+        #expect(refused.error?.message.contains("need the SDK runtime") == true)
+        #expect(h.stored.count == 1)
+    }
+
     @Test("with no runtime, the config default applies to Claude Code and Codex only, and never fails a create")
     func configDefault() async throws {
         let claude = try await harness(Self.on)
@@ -257,10 +276,24 @@ struct SDKSessionLaunchTests {
         let off = await refusal(.string("sdk"), SDKRuntimeSettings(enabled: false))
         #expect(off?.code == RPCErrorCode.applicationError)
         #expect(off?.message == "The SDK runtime is off: crow agents set --sdk-runtime true")
-        // Codex runs work sessions only on the SDK in this release (crow#1872).
+        // A Codex review takes the SDK where the host check says Codex starts
+        // (crow#1875), and is refused, naming why, where it hasn't said so.
         let codex = await refusal(.string("sdk"), on, reviewAgent: .codex)
         #expect(codex?.code == RPCErrorCode.applicationError)
-        #expect(codex?.message.hasPrefix("The SDK runtime runs codex for work sessions only") == true)
+        #expect(codex?.message.hasPrefix("The SDK runtime can't start codex here") == true)
+        let codexService = await MainActor.run { () -> SessionService in
+            let appState = AppState()
+            appState.agentsByKind = [SessionKind.review.rawValue: .codex]
+            return SessionService(store: JSONStore.temporary(), appState: appState)
+        }
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let codexHost = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "codex"]),
+            node: ok, claude: ok,
+            codex: AgentRuntimeComponentStatus(found: true, version: "0.171.0", ok: true))
+        #expect(try await reviewRuntimeParam(
+            ["url": .string("https://github.com/acme/widgets/pull/7"), "runtime": .string("sdk")],
+            sessionService: codexService, devRoot: try devRoot(on), sdkHost: { codexHost }) == .sdk)
         let cursor = await refusal(.string("sdk"), on, reviewAgent: .cursor)
         #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code and Codex only") == true)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {

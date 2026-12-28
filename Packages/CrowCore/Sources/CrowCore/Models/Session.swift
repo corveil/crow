@@ -54,6 +54,13 @@ public struct Session: Identifiable, Codable, Sendable {
     // and for terminal job runs. Decoded tolerantly: a wrong-typed value
     // reads as nil.
     public var jobPrompts: [String]?
+    // The prompts a scheduled job's terminal run still has to send, after the
+    // first, which launches the agent (crow#1987). Each leaves the list as it is
+    // sent, so what waits survives a snooze with no end time and a crowd
+    // restart, and a run with prompts left never reads as finished. Nil once all
+    // are sent or the session is finished, and for every other session. Decoded
+    // tolerantly.
+    public var jobPromptsToSend: [String]?
     // Set by every runtime switch (crow#1624): the conversation moved between
     // the terminal and the SDK runtime, so a later terminal launch must resume
     // it by `harnessConversationID`, never with `--continue` (which skips
@@ -160,6 +167,12 @@ public struct Session: Identifiable, Codable, Sendable {
     // `false`; legacy sessions decode as not-explore.
     public var isExplore: Bool
 
+    // Whether this work session runs an epic's cascade: it starts one child
+    // session per sub-ticket, wave by wave, and opens no PR of its own. Crow
+    // never links a PR to it by its ticket or branch, since a sub-ticket's PR
+    // can name the epic. Defaults to `false`; legacy sessions decode as not.
+    public var isCascade: Bool
+
     // Harness-native conversation id (Claude session UUID, Cursor chatId,
     // Codex thread id, …) captured from hook payloads when the agent starts
     // (CROW-1281). Cold-start Manager relaunch uses resume-by-id rather than
@@ -206,80 +219,102 @@ public struct Session: Identifiable, Codable, Sendable {
     // written before it existed, and a wrong-typed value reads as nil.
     public var experimentOverrides: [String: Bool]?
 
-    // The session's merge mode (crow#1817): full-send or full-stop, set by
-    // `crow set-autonomy`, `new-session --autonomy` or the web menu. Read only
-    // through `SessionAutonomy.resolve`, which applies it while the
-    // `session.autonomy` trial flag is on and derives a default for a
-    // ticketless session that has none. Nil on every row written before it
-    // existed; a wrong-typed or unknown value reads as nil.
-    public var autonomy: SessionAutonomy?
+    // Who merges the session's PR: Ship, Ask me or Hold (crow#1977), where that
+    // came from, and what crowd last knew of the PR's `crow:merge` label. Read
+    // it through `SessionAutonomy.resolve`, which falls back to the setting a
+    // session starts with. Nil until someone sets it or crowd first sees the
+    // session's PR.
+    public var mergeSetting: StoredMergeSetting? {
+        didSet { autonomy = mergeSetting.map { LegacyMergeMode($0.mode) } }
+    }
 
-    // The mode whose contract (its seed) crowd last gave this session's agent
-    // (crow#1817). crowd delivers the seed when the resolved mode first
-    // applies or no longer matches this, so the agent hears each mode once,
-    // however the mode came about: `set-autonomy`, the web menu, or a
-    // ticketless session's default. Nil on every row written before it
-    // existed; a wrong-typed or unknown value reads as nil.
-    public var autonomySeeded: SessionAutonomy?
+    // The setting whose contract (its seed) crowd last gave this session's
+    // agent. crowd delivers the seed when the setting first applies or no
+    // longer matches this, so the agent hears each one once.
+    public var mergeSettingSeeded: SessionAutonomy? {
+        didSet { autonomySeeded = mergeSettingSeeded.map(LegacyMergeMode.init) }
+    }
 
-    // When crowd parked this SDK session's idle runner (crow#1818, the
-    // `threads.idlePark` trial): it stopped the runner and its `claude` to
-    // free their memory, and the next input that must reach the agent starts
-    // a new runner on the same conversation. Kept here so a parked session
-    // still reads as parked after a crowd restart; cleared once a runner
-    // starts. Read it through ``isAgentParked``. Nil on every row written
-    // before it existed, and a wrong-typed value reads as nil.
+    // crow#1817's keys for the two above, which builds before crow#1977 read.
+    // Written so an older build that opens this store treats Ask me and Hold
+    // as full-stop; read only when the new key is absent.
+    private(set) var autonomy: LegacyMergeMode?
+    private(set) var autonomySeeded: LegacyMergeMode?
+
+    // When crowd parked this SDK session's idle runner (crow#1818): it stopped
+    // the runner and its `claude` to free their memory, and the next input that
+    // must reach the agent starts a new runner on the same conversation. Kept
+    // here so a parked session still reads as parked after a crowd restart;
+    // cleared once a runner starts. Read it through ``isAgentParked``. Nil on
+    // every row written before it existed, and a wrong-typed value reads as
+    // nil.
     public var agentParkedAt: Date?
 
-    // When the session was settled: set aside as done for now (crow#1827, the
-    // `threads.settle` trial), by `crow settle-session`, the web row's Settle
-    // or auto-settle. An attention state beside `status`, not a status: the
-    // session stays active, paused or in review, keeps its worktree, branch,
-    // terminals and links, and leaves the sidebar's Active, In Review and
-    // Reviews for a collapsed Settled section. Its SDK runner is parked once
-    // nothing holds it. Cleared by any new turn, a new approval or question,
-    // or `crow unsettle-session`. Read it through ``isSettled``. Nil on every
-    // row written before it existed, and a wrong-typed value reads as nil.
-    public var settledAt: Date?
-
-    // When the session last came back from settled (crow#1827): a new turn,
-    // a new approval or question, or `crow unsettle-session`. Auto-settle
-    // counts the session's 7 idle days from it too, so a session that just
-    // came back isn't settled again at once. Nil when it never came back.
-    public var unsettledAt: Date?
-
-    // Auto-settle leaves this session alone (crow#1827): `crow set-auto-settle
-    // --session <uuid> off`, or "Never auto-settle" in the session menu. It
-    // can still be settled by hand. False on every row written before it
-    // existed, and a wrong-typed value reads as false.
-    public var autoSettleDisabled: Bool
-    // The session's snooze (crow#1828, the `threads.snooze` trial): hidden
-    // from the sidebar's sections until `snoozedUntil`, or until something
-    // that needs the operator happens after `snoozedAt` (an approval, a
-    // question, a failed run, their own message, or a PR event named in
-    // `snoozeWakeOn`). "Indefinitely" is `SessionSnooze.indefiniteUntil`.
-    // When a snooze ends on its own, `snoozedUntil` clears and
-    // `lastSnoozeWakeAt` / `lastSnoozeWakeReason` record it; an operator's
-    // unsnooze records neither. Read through ``isSnoozed``. All nil (and
-    // `snoozeWakeOn` empty) on every row written before they existed; a
-    // wrong-typed value reads as unset, and an unknown wake event is dropped.
+    // The session's snooze (crow#1828): hidden from the sidebar's sections
+    // until `snoozedUntil`, or until something that needs the operator happens
+    // after `snoozedAt` (an approval, a question, a failed run, their own
+    // message, or a PR event named in `snoozeWakeOn`). "Indefinitely" is
+    // `SessionSnooze.indefiniteUntil`. When a snooze ends on its own,
+    // `snoozedUntil` clears and `lastSnoozeWakeAt` / `lastSnoozeWakeReason`
+    // record it; an operator's unsnooze records neither. Read through
+    // ``isSnoozed``. All nil (and `snoozeWakeOn` empty) on every row written
+    // before they existed; a wrong-typed value reads as unset, and an unknown
+    // wake event is dropped.
     public var snoozedUntil: Date?
     public var snoozedAt: Date?
     public var snoozeWakeOn: [SnoozePRWake]
     public var lastSnoozeWakeAt: Date?
     public var lastSnoozeWakeReason: SnoozeWakeReason?
+    // crow#1987. What already needed the operator when the session was
+    // snoozed, each kind with its `SessionNeed.ids`, so only something new
+    // wakes it (`SessionSnooze.newNeed`): nil on a snooze from before Crow kept
+    // it. `snoozedForIdle` marks the snooze
+    // Crow started itself after a week idle, which also ends when the session
+    // works again. `snoozeEndedAt` is when the last snooze ended, however it
+    // did: the week counts from there too. `snoozeHoldEndedAt` is the same for
+    // a snooze that held the session (``isHeld``): a job run's time limit
+    // counts from there. All tolerant, like the rest.
+    public var snoozeKnownNeeds: [SessionNeedKind: [String]]?
+    public var snoozedForIdle: Bool = false
+    public var snoozeEndedAt: Date?
+    public var snoozeHoldEndedAt: Date?
 
     // The session whose agent created this one (crow#1820): the Manager whose
     // `/crow-workspace` made a work session, the session that ran `crow
     // create-manager` or `crow start-review`, a stdio MCP caller's session.
-    // Set once at creation, only while the `threads.lineage` trial flag is on
-    // and only when the caller names a session that exists then
+    // Set once at creation, when the caller names a session that exists then
     // (`SessionLineage.parent`); never changed afterwards. Nil for sessions
     // the operator, the web UI or crowd's automations made, for every row
     // written before it existed, and for any read as a wrong type. Deleting
     // the parent leaves it in place: readers treat a parent that no longer
     // exists as none.
     public let parentSessionID: UUID?
+
+    // Where the sidebar goes on from this session once its parent is deleted
+    // (crow#2032): the nearest session above it that still exists.
+    // `SessionLineage.remove` sets it as it takes the parent out, and again when
+    // that one goes. For display only: child notices, the spawn cap and what a
+    // parent waits for read ``parentSessionID``, and must not move to a
+    // grandparent. Nil while the parent exists, when nothing above it does, for
+    // every row written before it existed, and for any read as a wrong type.
+    // Read it through ``nestingParentID``.
+    public var familyParentID: UUID?
+
+    // The key `new-session` was called with (crow#1935): one per setup.sh
+    // attempt, so a repeat after a lost reply gets this session instead of a
+    // second one. Stored, so it also holds when crowd restarted in between.
+    // Set once at creation. Nil for every session created without one, for
+    // every row written before it existed, and for any read as a wrong type.
+    public let creationKey: UUID?
+
+    // Whether crowd tells the parent about this child (crow#1831): a child
+    // notice when its run ends, its PR merges or closes, or it opens a question
+    // or an approval. Set once by `spawn-child` for a child it starts with a
+    // parent: true by default, false with `--no-notify` (`notify: false`). Nil
+    // for every other session, one that only records its parent included, for
+    // every row written before it existed, and for any read as a wrong type:
+    // those send no notices. Read it through ``notifiesParent``.
+    public var notifyParent: Bool?
 
     // The Corveil dispatch run that started this session (crow#1824): the
     // `crow-session` worker run's id, and the Corveil user who asked for it
@@ -290,6 +325,22 @@ public struct Session: Identifiable, Codable, Sendable {
     // read as a wrong type.
     public var dispatchRunID: String?
     public var dispatchRequestedBy: String?
+
+    // Second PRs (crow#1833). `prLinkSkips`: the URLs `add-link --type pr`
+    // skipped because the session already had a PR, so the PR-link pass can
+    // offer each one a child. `prOfferDismissals`: the PRs
+    // (`owner/repo#number`, lowercased) the operator said aren't separate work,
+    // never offered again for this session. Both bounded by
+    // ``prOfferListLimit``; empty on every row written before they existed, and
+    // a wrong-typed value reads as empty.
+    public var prLinkSkips: [String]
+    public var prOfferDismissals: [String]
+
+    // Why this review ended without a verdict (crow#1921): its clone was
+    // deleted under it. Crow completes the session when it sets this, so a new
+    // round can start, and the row shows it as failed. Cleared when the
+    // session is made active again. Nil on every other session.
+    public var reviewFailure: String?
     /// Most conversations `harnessConversationHistory` keeps. Older entries
     /// drop off the front; a Manager that clears this often has long since
     /// shipped (or given up on) the early ones.
@@ -310,6 +361,22 @@ public struct Session: Identifiable, Codable, Sendable {
         return workspaceID
     }
 
+    /// Whether crowd sends this session's parent child notices (crow#1831): a
+    /// child `spawn-child` started with a parent, and without `--no-notify`.
+    public var notifiesParent: Bool { parentSessionID != nil && notifyParent == true }
+
+    /// Whether `spawn-child` started this session under a parent (crow#1831):
+    /// it stored `notifyParent`, true or false. Stopping or archiving a parent
+    /// `--with-children` reaches these only, not a session that only records
+    /// its parent (`start-work`, `new-session`, `create-manager` …), nor a
+    /// child spawned before notices existed.
+    public var isSpawnedChild: Bool { parentSessionID != nil && notifyParent != nil }
+
+    /// The next session up in the sidebar's nesting (crow#2032): the parent, or
+    /// once that is deleted, the nearest session above it that still exists.
+    /// Names a deleted session when none does.
+    public var nestingParentID: UUID? { familyParentID ?? parentSessionID }
+
     /// Whether this session is a Manager (orchestration) session. Managers run
     /// Claude Code in the devRoot and are excluded from PR/issue tracking.
     public var isManager: Bool { kind == .manager }
@@ -324,19 +391,20 @@ public struct Session: Identifiable, Codable, Sendable {
         agentParkedAt != nil && agentRuntime == .sdk && status != .completed && status != .archived
     }
 
-    /// Whether the session is settled (crow#1827): set aside as done for now
-    /// and still open. A completed or archived session is out of the open
-    /// sections already, whatever ``settledAt`` says, and the primary Manager
-    /// is never settled.
-    public var isSettled: Bool {
-        settledAt != nil && (status == .active || status == .paused || status == .inReview)
-            && id != AppState.managerSessionID
-    }
-
     /// Whether the session is snoozed (crow#1828): hidden until
-    /// ``snoozedUntil`` or a wake event. Read with the `threads.snooze` trial
-    /// on; crowd ends every snooze when it is off.
+    /// ``snoozedUntil`` or a wake event.
     public var isSnoozed: Bool { snoozedUntil != nil }
+
+    /// Whether the operator set the session aside with no end time, which
+    /// `paused` used to say (crow#1987). Crow then starts no work in it by
+    /// itself: it doesn't continue a turn a runner's exit cut short, doesn't
+    /// drive its job run, and leaves its PR off the CI queue and the merge
+    /// train. A snooze until a time, and the one Crow makes after a week idle,
+    /// only move the session to Later.
+    public var isHeld: Bool {
+        guard let snoozedUntil, !snoozedForIdle, SessionSnooze.isOpen(self) else { return false }
+        return SessionSnooze.isIndefinite(snoozedUntil)
+    }
 
     /// Whether a snooze ended on its own (``lastSnoozeWakeAt``) after the
     /// operator last opened the session: the sidebar's Woke pill (crow#1828).
@@ -461,6 +529,41 @@ public struct Session: Identifiable, Codable, Sendable {
         return changed
     }
 
+    /// ``recordHarnessConversationID(_:at:)`` for an id an SDK runner of
+    /// `harness` reports. Nothing, and false, when this session runs another
+    /// agent now (``sdkHarness``): the runner outlived an agent change, and
+    /// the next start would resume its id with the wrong harness (crow#1875).
+    @discardableResult
+    public mutating func recordHarnessConversationID(
+        _ raw: String, from harness: AgentRuntimeHarness, at now: Date = Date()
+    ) -> Bool {
+        guard sdkHarness == harness else { return false }
+        return recordHarnessConversationID(raw, at: now)
+    }
+
+    /// ``recordHarnessConversationID(_:at:)`` for an id a hook reports
+    /// (`hook-event`, CROW-1281). Nothing, and false:
+    /// - when the hook names an agent (`agent`, as Codex's do) the session
+    ///   doesn't run now;
+    /// - on the SDK runtime, for any id but the session's current one. There
+    ///   the runner's `session.started` sets the conversation, again after a
+    ///   `/clear` (``recordHarnessConversationID(_:from:at:)``, checked
+    ///   against the runner's agent), so a hook only refreshes its activity.
+    ///   A runner that outlived the session's agent change keeps firing
+    ///   Crow's hooks until it is replaced, and its id must never come back
+    ///   (crow#1875).
+    @discardableResult
+    public mutating func recordHookConversationID(
+        _ raw: String, agent: AgentKind? = nil, at now: Date = Date()
+    ) -> Bool {
+        if let agent, agent != agentKind { return false }
+        if agentRuntime == .sdk {
+            guard let current = harnessConversationID,
+                  HarnessConversationID.sanitize(raw, rejecting: id) == current else { return false }
+        }
+        return recordHarnessConversationID(raw, at: now)
+    }
+
     /// Every agent conversation this session has run, oldest first: the
     /// recorded history plus the current id when the history predates it (a
     /// session whose last hook fired before its kind recorded history). The
@@ -484,6 +587,12 @@ public struct Session: Identifiable, Codable, Sendable {
         harnessConversationID = nil
         return true
     }
+
+    /// The SDK runtime harness this session's agent runs on, nil for an
+    /// agent the SDK runtime doesn't run. A runner of another harness is one
+    /// that outlived an agent change (the primary Manager's setting,
+    /// crow#1875): its conversation id isn't this session's to resume.
+    public var sdkHarness: AgentRuntimeHarness? { AgentRuntimeHarness(agent: agentKind) }
 
     /// Whether ``agentModel`` and ``agentEffort`` were chosen for the agent
     /// this session runs now (crow#1872): not after a handoff to another.
@@ -562,25 +671,29 @@ public struct Session: Identifiable, Codable, Sendable {
         ticketPriority: TicketPriority? = nil,
         reviewAuthor: String? = nil,
         isExplore: Bool = false,
+        isCascade: Bool = false,
         harnessConversationID: String? = nil,
         workspaceID: UUID? = nil,
         harnessConversationHistory: [HarnessConversationRef] = [],
         launchedGateway: LaunchedGateway? = nil,
         experimentOverrides: [String: Bool]? = nil,
-        autonomy: SessionAutonomy? = nil,
-        autonomySeeded: SessionAutonomy? = nil,
+        mergeSetting: StoredMergeSetting? = nil,
+        mergeSettingSeeded: SessionAutonomy? = nil,
         agentParkedAt: Date? = nil,
-        settledAt: Date? = nil,
-        unsettledAt: Date? = nil,
-        autoSettleDisabled: Bool = false,
         snoozedUntil: Date? = nil,
         snoozedAt: Date? = nil,
         snoozeWakeOn: [SnoozePRWake] = [],
         lastSnoozeWakeAt: Date? = nil,
         lastSnoozeWakeReason: SnoozeWakeReason? = nil,
         parentSessionID: UUID? = nil,
+        familyParentID: UUID? = nil,
+        creationKey: UUID? = nil,
+        notifyParent: Bool? = nil,
         dispatchRunID: String? = nil,
-        dispatchRequestedBy: String? = nil
+        dispatchRequestedBy: String? = nil,
+        prLinkSkips: [String] = [],
+        prOfferDismissals: [String] = [],
+        reviewFailure: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -615,25 +728,31 @@ public struct Session: Identifiable, Codable, Sendable {
         self.ticketPriority = ticketPriority
         self.reviewAuthor = reviewAuthor
         self.isExplore = isExplore
+        self.isCascade = isCascade
         self.harnessConversationID = harnessConversationID
         self.workspaceID = workspaceID
         self.harnessConversationHistory = harnessConversationHistory
         self.launchedGateway = launchedGateway
         self.experimentOverrides = experimentOverrides
-        self.autonomy = autonomy
-        self.autonomySeeded = autonomySeeded
+        self.mergeSetting = mergeSetting
+        self.mergeSettingSeeded = mergeSettingSeeded
+        self.autonomy = mergeSetting.map { LegacyMergeMode($0.mode) }
+        self.autonomySeeded = mergeSettingSeeded.map(LegacyMergeMode.init)
         self.agentParkedAt = agentParkedAt
-        self.settledAt = settledAt
-        self.unsettledAt = unsettledAt
-        self.autoSettleDisabled = autoSettleDisabled
         self.snoozedUntil = snoozedUntil
         self.snoozedAt = snoozedAt
         self.snoozeWakeOn = snoozeWakeOn
         self.lastSnoozeWakeAt = lastSnoozeWakeAt
         self.lastSnoozeWakeReason = lastSnoozeWakeReason
         self.parentSessionID = parentSessionID
+        self.familyParentID = familyParentID
+        self.creationKey = creationKey
+        self.notifyParent = notifyParent
         self.dispatchRunID = dispatchRunID
         self.dispatchRequestedBy = dispatchRequestedBy
+        self.prLinkSkips = prLinkSkips
+        self.prOfferDismissals = prOfferDismissals
+        self.reviewFailure = reviewFailure
     }
 
     /// Parse a GitHub PR URL (`https://github.com/<owner>/<repo>/pull/<number>`)
@@ -672,6 +791,7 @@ public struct Session: Identifiable, Codable, Sendable {
         lastVisitedAt = (try? container.decodeIfPresent(Date.self, forKey: .lastVisitedAt)) ?? nil
         attention = (try? container.decodeIfPresent(SessionAttention.self, forKey: .attention)) ?? nil
         jobPrompts = (try? container.decodeIfPresent([String].self, forKey: .jobPrompts)) ?? nil
+        jobPromptsToSend = (try? container.decodeIfPresent([String].self, forKey: .jobPromptsToSend)) ?? nil
 
         resumeByID = (try? container.decodeIfPresent(Bool.self, forKey: .resumeByID)) ?? nil ?? false
         ticketURL = try container.decodeIfPresent(String.self, forKey: .ticketURL)
@@ -691,19 +811,26 @@ public struct Session: Identifiable, Codable, Sendable {
         ticketPriority = try container.decodeIfPresent(TicketPriority.self, forKey: .ticketPriority)
         reviewAuthor = try container.decodeIfPresent(String.self, forKey: .reviewAuthor)
         isExplore = try container.decodeIfPresent(Bool.self, forKey: .isExplore) ?? false
+        isCascade = try container.decodeIfPresent(Bool.self, forKey: .isCascade) ?? false
         harnessConversationID = try container.decodeIfPresent(String.self, forKey: .harnessConversationID)
         workspaceID = try container.decodeIfPresent(UUID.self, forKey: .workspaceID)
         harnessConversationHistory = try container.decodeIfPresent(
             [HarnessConversationRef].self, forKey: .harnessConversationHistory) ?? []
         launchedGateway = try container.decodeIfPresent(LaunchedGateway.self, forKey: .launchedGateway)
         experimentOverrides = (try? container.decodeIfPresent([String: Bool].self, forKey: .experimentOverrides)) ?? nil
-        autonomy = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomy)) ?? nil
-        autonomySeeded = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .autonomySeeded)) ?? nil
+        // The setting, else crow#1817's mode, which someone chose (crow#1977).
+        // Tolerant: an unknown value reads as unset, not as a lost session.
+        let legacyMode = (try? container.decodeIfPresent(LegacyMergeMode.self, forKey: .autonomy)) ?? nil
+        let setting = (try? container.decodeIfPresent(StoredMergeSetting.self, forKey: .mergeSetting)) ?? nil
+            ?? legacyMode.map { StoredMergeSetting(mode: $0.setting, source: .set) }
+        mergeSetting = setting
+        autonomy = setting.map { LegacyMergeMode($0.mode) }
+        let legacySeed = (try? container.decodeIfPresent(LegacyMergeMode.self, forKey: .autonomySeeded)) ?? nil
+        let seeded = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .mergeSettingSeeded)) ?? nil
+            ?? legacySeed?.setting
+        mergeSettingSeeded = seeded
+        autonomySeeded = seeded.map(LegacyMergeMode.init)
         agentParkedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentParkedAt)) ?? nil
-        // Tolerant (crow#1827): absent or a wrong type reads as never settled.
-        settledAt = (try? container.decodeIfPresent(Date.self, forKey: .settledAt)) ?? nil
-        unsettledAt = (try? container.decodeIfPresent(Date.self, forKey: .unsettledAt)) ?? nil
-        autoSettleDisabled = (try? container.decodeIfPresent(Bool.self, forKey: .autoSettleDisabled)) ?? nil ?? false
         // Tolerant (crow#1828): a wrong type reads as unset, and an unknown
         // wake event (one a later build added) is dropped.
         snoozedUntil = (try? container.decodeIfPresent(Date.self, forKey: .snoozedUntil)) ?? nil
@@ -713,11 +840,31 @@ public struct Session: Identifiable, Codable, Sendable {
         lastSnoozeWakeAt = (try? container.decodeIfPresent(Date.self, forKey: .lastSnoozeWakeAt)) ?? nil
         lastSnoozeWakeReason = ((try? container.decodeIfPresent(String.self, forKey: .lastSnoozeWakeReason)) ?? nil)
             .flatMap(SnoozeWakeReason.init(rawValue:))
+        snoozeKnownNeeds = ((try? container.decodeIfPresent([String: [String]].self, forKey: .snoozeKnownNeeds)) ?? nil)
+            .map { known in
+                Dictionary(uniqueKeysWithValues: known.compactMap { word, ids in
+                    SessionNeedKind(rawValue: word).map { ($0, ids) }
+                })
+            }
+        snoozedForIdle = (try? container.decodeIfPresent(Bool.self, forKey: .snoozedForIdle)) ?? nil ?? false
+        snoozeEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeEndedAt)) ?? nil
+        snoozeHoldEndedAt = (try? container.decodeIfPresent(Date.self, forKey: .snoozeHoldEndedAt)) ?? nil
         // Tolerant: absent or a wrong type reads as no parent (crow#1820).
         parentSessionID = (try? container.decodeIfPresent(UUID.self, forKey: .parentSessionID)) ?? nil
+        // Tolerant: absent or a wrong type reads as none (crow#2032).
+        familyParentID = (try? container.decodeIfPresent(UUID.self, forKey: .familyParentID)) ?? nil
+        // Tolerant: absent or a wrong type reads as no key (crow#1935).
+        creationKey = (try? container.decodeIfPresent(UUID.self, forKey: .creationKey)) ?? nil
+        // Tolerant: absent or a wrong type reads as no notices (crow#1831).
+        notifyParent = (try? container.decodeIfPresent(Bool.self, forKey: .notifyParent)) ?? nil
         // Tolerant: absent or a wrong type reads as not dispatched (crow#1824).
         dispatchRunID = (try? container.decodeIfPresent(String.self, forKey: .dispatchRunID)) ?? nil
         dispatchRequestedBy = (try? container.decodeIfPresent(String.self, forKey: .dispatchRequestedBy)) ?? nil
+        // Tolerant: absent or a wrong type reads as empty (crow#1833).
+        prLinkSkips = ((try? container.decodeIfPresent([String].self, forKey: .prLinkSkips)) ?? nil) ?? []
+        prOfferDismissals = ((try? container.decodeIfPresent([String].self, forKey: .prOfferDismissals)) ?? nil) ?? []
+        // Tolerant: absent or a wrong type reads as not failed (crow#1921).
+        reviewFailure = (try? container.decodeIfPresent(String.self, forKey: .reviewFailure)) ?? nil
         mcpWritesBlocked = try container.decodeIfPresent(Bool.self, forKey: .mcpWritesBlocked) ?? false
         // CROW-573 renamed `pinned` → `locked`. Prefer the new key, but fall
         // back to the legacy `pinned` key so sessions locked under CROW-569

@@ -27,6 +27,9 @@ Where to connect depends on where the client runs:
 | Another device: a laptop on your tailnet, a bot on a server | `<public-url>/mcp` and a token, through the HTTPS proxy in front of `crowd` | [Remote client (HTTP)](#remote-client-http) |
 | Claude on the web, Desktop or mobile | `<public-url>/mcp` as a custom connector, over OAuth and the web password | [Claude connectors](#claude-connectors-desktop-mobile-web) |
 
+To have one Crow start work on another of your machines, follow
+[Send work to another machine](#send-work-to-another-machine).
+
 `localhost:8787` is the right answer for only one of these. You don't have to work it
 out by hand:
 
@@ -105,8 +108,7 @@ below. They limit how much a holder can do and how invisibly; none of them stops
 first prompt from a valid token. Who gets the scope does.
 
 **Starting an agent is the other one.** `create_manager` starts a new Manager briefed
-with the caller's prompt, `start_work` has the primary Manager set up a work session
-on an issue, `start_review` starts a review of a pull request, `explore_todo` and
+with the caller's prompt, `start_work` sets up a work session on an issue, `start_review` starts a review of a pull request, `explore_todo` and
 `ticket_todo` open a Manager on a Scratch item, and `spawn_child` starts a session's
 child that owns one PR. Each new agent runs
 with your permissions, and each is a session you didn't start. `sessions:spawn` has
@@ -114,7 +116,7 @@ the same credential rules as `sessions:prompt`, a tighter rate limit, and URL ru
 its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-ticket_todo-and-spawn_child).
 
 **Moving a session along the board runs no agent.** `set_session_status` sets a work
-session to `active`, `paused` or `inReview`, and with `move_ticket` also moves its
+session to `active`, `paused` (set aside: snoozed with no end time) or `inReview`, and with `move_ticket` also moves its
 ticket to In Review on GitHub, GitLab or Jira. It needs `sessions:status`, which the
 consent page never ticks for you. It can't complete, archive or delete a session, or
 touch a Manager. Under the same scope, `retry_auto_merge` has Crow's auto-merge
@@ -214,11 +216,11 @@ deny-after-call would still teach the model that they do.
 | `set_session_status` | `sessions:status` | Sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket |
 | `retry_auto_merge` | `sessions:status` | Clears the auto-merge watcher's latches on a session's PR and re-evaluates it |
 | `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
-| `start_work` | `sessions:spawn` | Has the primary Manager start a work (or explore) session on an issue |
+| `start_work` | `sessions:spawn` | Starts a work (or explore) session on an issue |
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
 | `explore_todo` | `sessions:spawn` | Opens a Manager that explores a Scratch item, or points the item's running Manager at a new brief |
 | `ticket_todo` | `sessions:spawn` | Opens a Manager that runs `/crow-diagnose` on a Scratch item and links what it files |
-| `spawn_child` | `sessions:spawn` | Starts a ticketless child session that owns one PR (`threads.children` trial) and returns its id |
+| `spawn_child` | `sessions:spawn` | Starts a ticketless child session that owns one PR and returns its id |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -228,20 +230,33 @@ watcher verdicts — and reports each reason with its underlying message:
 `waiting_on_input` · `idle_too_long` · `checks_failing` · `auto_merge_stuck` ·
 `auto_rebase_stuck`
 
+It is about stuck work, so it isn't the same list as `needs_you` on `list_sessions` rows, which
+is what the sidebar shows under **Needs you**. Failing checks are stuck but wait on the agent, not
+on you. An agent that exited, a second PR, a release that waits on you and a review that ended without a
+verdict need you and are only in `needs_you`.
+
 Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#retry_auto_merge)
 (`sessions:status`) has Crow try the merge again without waiting for a `crowd` restart.
 
 `list_sessions` keeps each row's activity and readiness fields,
-`parent_session_id`: the session that spawned it, or `null` (crow#1820), `settled_at`
-and `auto_settle`: when the operator or auto-settle set the session aside as done for now,
-or `null`, and whether auto-settle may (crow#1827, [Settling sessions](automation.md#settling-sessions-trial)),
-and the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
-`last_snooze_wake_reason` and `snooze_woke` (crow#1828; see
-[Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)). There is no MCP tool
+`parent_session_id`: the session that spawned it, or `null` (crow#1820),
+`is_cascade`: whether it runs an [epic's cascade](automation.md#cascading-an-epic),
+the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
+`last_snooze_wake_reason`, `snooze_woke` and `snoozed_for_idle` (crow#1828; see
+[Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)),
+`state` (`needs_you`, `working`, `later` or `done`) and `needs_you`, what it waits on you for
+(crow#1987; see [the four sections](automation.md#the-sidebars-four-sections)), and
+`review_failure`: why a review ended without a verdict, or `null` (crow#1921), and
+`review_prompt_stop`: `{message, since}` when Crow stopped prompting the agent about a
+"changes requested" review, or `null` (crow#1919). It also has the PR's
+[merge setting](automation.md#the-merge-setting): `autonomy` (`ship`, `ask` or `hold`),
+`autonomy_source`, and `merge_ask` (`{message, since, pr_url, pr_number}` while an approved PR
+on Ask me waits for a person, or `null`), which `list_stuck_sessions` reports as
+`waiting_on_input`. No MCP tool changes the setting. There is no MCP tool
 to snooze a session. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
-`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`,
-`unseen_completion` and `parked_at`; a terminal session's row never does. Their meaning is in
+`background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`
+and `unseen_completion`; a terminal session's row never does. Their meaning is in
 [`crow get-session`](cli-reference.md#crow-get-session). `doing_now`,
 `pending_request` and each `background_tasks` description carry text the agent wrote
 (a todo's wording, a file or tool name, a subagent's progress), so `list_sessions`,
@@ -290,7 +305,7 @@ registry through `page-list` and `page-get`, the RPCs behind `crow page list` an
 
 | Argument | |
 | --- | --- |
-| `surface` | Only pages from this skill: `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `my-follow-ups`. |
+| `surface` | Only pages from this skill: `crow-triage`, `crow-backlog-brief`, `crow-release`, `my-follow-ups`. |
 | `session_id` | Only pages this session owns. |
 | `waiting_only` | Only pages with at least one item waiting on a person. |
 | `limit` | 1–200, default 50. |
@@ -548,7 +563,8 @@ request that isn't pending or isn't live, a blocked session, and a detached runn
 It asks the session's runner to stop the running turn and returns `{session_id,
 outcome, interrupted}`; `outcome` is `interrupt_requested`, or `idle` when no turn
 was running. There is no force stop over MCP: killing the runner's agent stays with the
-operator (`crow interrupt --force`). Like `send_prompt`, it refuses the primary
+operator (`crow interrupt --force`), and so is stopping a session's children with it
+(`with_children`, `crow interrupt --with-children`): it is refused. Like `send_prompt`, it refuses the primary
 Manager and a `completed` or `archived` session; it also refuses a terminal session and
 a blocked one.
 
@@ -575,11 +591,11 @@ also lets the holder prompt a session.
 | Argument | |
 | --- | --- |
 | `session_id` | Required. The session's UUID. |
-| `status` | Required. `active`, `paused` or `inReview`. |
+| `status` | Required. `active`, `paused` or `inReview`. `paused` snoozes the session with no end time and leaves its status `active`; `active` ends a snooze. |
 | `move_ticket` | Only with `inReview`. `true` also moves the session's ticket to In Review on its GitHub, GitLab or Jira board. Defaults to `false`. |
 
 With `move_ticket: true` it calls `mark-in-review`, the RPC behind `crow
-mark-in-review` and the web menu's **Mark In Review**, which moves the ticket first and
+mark-in-review` and the web menu's **Move ticket to In Review**, which moves the ticket first and
 then the session. People outside Crow see that change. Otherwise it calls `set-status`,
 which changes only the Crow session. It returns `{session_id, status, ticket_moved,
 warning?}`. `warning` means the session moved and the ticket didn't, because that
@@ -605,8 +621,8 @@ serves the scope by default.
 ### `retry_auto_merge`
 
 Crow's auto-merge watcher stops trying a PR it can't merge and remembers that, in
-memory, until `crowd` restarts: a failed direct merge, a repo with GitHub's "Allow
-auto-merge" off, no `Crow-Session` trailer, an `update-branch` it already ran at this
+memory, until `crowd` restarts: a failed merge, no
+`Crow-Session` trailer, an `update-branch` it already ran at this
 commit. `list_stuck_sessions` reports those as `auto_merge_stuck`. Once you've fixed
 the blocker, `retry_auto_merge` clears what the watcher remembers about the session's
 PR and re-evaluates it at once, the same way `crow retry-auto-merge` does
@@ -620,13 +636,13 @@ It returns `{session_id, pr_url, cleared, dispatch, previous_state?,
 auto_merge_state?, warning?}`. `cleared` lists what was cleared
 (`permanent-skip:<reason>`, `in-flight`, `update-branch-attempted`,
 `update-branch-failures`); `dispatch` is the attempt the re-evaluation started
-(`none`, `enable`, `updateBranch` or `directMerge`); the two states are the watcher's
+(`none`, `updateBranch` or `directMerge`); the two states are the watcher's
 verdict before and after, in `list-sessions-live`'s `auto_merge_state` shape. A
 `warning` means nothing will merge the PR: the watcher is off, or the same block came
 back.
 
-It merges nothing the watcher wouldn't. The PR must still carry `crow:merge` (the
-retry reads the label as GitHub reports it, and never adds it), and every gate runs
+It merges nothing the watcher wouldn't. The PR must still be set to Ship and carry
+`crow:merge` (the retry reads the label as GitHub reports it, and never adds it), and every gate runs
 again on fresh PR data. It doesn't touch a PR whose auto-merge GitHub already
 accepted.
 
@@ -666,14 +682,14 @@ behind `[via MCP: <label> <id>] `.
 | `url` | Required. An issue: `https://github.com/<owner>/<repo>/issues/<n>`, `https://<host>/<group>/<project>/-/issues/<n>` (GitLab) or `https://<site>/browse/<KEY>-<n>` (Jira). |
 | `explore` | Optional. `true` starts a read-only exploration session instead. |
 
-It types `/crow-workspace [--explore] <url>` into the **primary** Manager, as the
-board's Work button does, and returns `{ok, url, explore}`. The new session appears in
-`list_sessions` once the Manager has set it up. The primary doesn't have to be idle:
-like `work-on-issue`, a line typed while its agent is working is queued for the next
-turn. It refuses when you blocked the primary from MCP writes, and when the primary's
-agent isn't in its pane (at a shell, still starting, or waiting on a permission
-prompt or question), the same check `send_prompt` makes, because on a shell the line
-would run as a command.
+`crowd` sets the session up itself with [`crow start-work`](cli-reference.md#crow-start-work),
+as the board's Start Working does: no Manager runs it and nothing is typed anywhere. It
+returns `{ok, url, explore, route: "start-work", status}` once the setup is under way,
+`status` being `dispatched`, or `already_dispatching` when the same issue is already being
+set up. The new session appears in `list_sessions` when the setup has finished. A setup
+that fails opens a Manager to finish it ([Starting from a ticket
+link](automation.md#starting-from-a-ticket-link)). It refuses when you blocked the primary
+Manager from MCP writes.
 
 ### `start_review`
 
@@ -686,13 +702,9 @@ It clones the pull request and starts a review session, like `crow start-review`
 returns `{session_id, url}`. If a review of that pull request is already open, it
 returns that session's id.
 
-Unlike `crow start-review`, it is bound by the pull request's review round budget,
-when its workspace has one turned on (off by default;
-crow#1816; [Review round budget](automation.md#review-round-budget)): an agent asking
-for a review is not the operator deciding to have one. Past the budget it starts
-nothing, says so on the pull request the way an automatic round does, and the call is
-refused. A round it starts doesn't reset the growth stop's baseline either; only the
-operator's own round does.
+A pull request the operator's own `gh` account wrote is refused unless a workspace lists
+its repo as a self-review repo (crow#1916;
+[Reviewing your own PRs](automation.md#reviewing-your-own-prs)).
 
 ### `explore_todo` and `ticket_todo`
 
@@ -742,11 +754,6 @@ and `send_prompt`.
 
 ### `spawn_child`
 
-Behind the `threads.children` trial flag (crow#1823): with the flag off, it is refused
-and the message names the flag. The flag is checked before the rate limit, so a call
-refused for it doesn't use one of the grant's starts. The tool is still listed while
-the flag is off: a client's tool list depends on its scopes, not on Crow's settings.
-
 | Argument | |
 | --- | --- |
 | `task` | The child's first message: what to do. Goes with `repo`. Checked like `create_manager`'s prompt. |
@@ -756,15 +763,19 @@ the flag is off: a client's tool list depends on its scopes, not on Crow's setti
 | `name` | Optional. The sidebar name. Default: the worktree folder's. |
 | `base_branch` | Optional, with `task`. The branch to start from. Default: the repo's default branch. |
 | `parent_session_id` | Optional. The parent. Default: over `crow mcp serve`, the Crow session it runs in; a token or OAuth caller that names none starts a top-level session. |
+| `notify` | Optional boolean, default `true`. `false` sends the parent no [child notices](automation.md#child-notices) about this child (`crow spawn-child --no-notify`). |
 
 Pass exactly one of `task` or `pr_url`. It is `crow spawn-child`
 ([Child sessions](automation.md#child-sessions)) and returns
 `{session_id, name, worktree_path, branch, workspace, repo, parent_session_id,
-permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
+notify_parent, permission_mode, took_over_worktree, agent_started, marked_as}`, plus `pr_url`,
 `pr_number` and `pr_link_id` for a pull request, and `warning` when the session was
 created but its agent didn't start, or when the child took over one of the parent's
-worktrees (the parent should stop working there). The `pr` link and `pr_url` hold the
-URL GitHub gives the pull request. `name` must be no other session's.
+worktrees (the parent should stop working there). When the parent isn't the calling
+session (another session's, or a token or OAuth caller, which is no session), its agent
+never reads that answer, so on a takeover crowd tells it itself, as for the Inbox's
+Spawn a child, and adds `parent_notice`: `sent`, `queued` or `not_sent` (crow#1833).
+The `pr` link and `pr_url` hold the URL GitHub gives the pull request. `name` must be no other session's.
 
 `task` is caller text, so the child's first message carries it behind
 `[via MCP: <label> <id>] `. `pr_url` takes the [URL rules](#urls) below, and on top of
@@ -796,11 +807,11 @@ pane.
 | Guard | What it does |
 | --- | --- |
 | Rate limit | 3 starts an hour per grant, across the six tools, counted like `sessions:prompt`'s limit: per approved credential, in memory, every call that reaches crowd. stdio is not limited. |
-| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256; `spawn_child` logs the new session, the task's length and SHA-256, the rebuilt URL and the parent. Outcomes are `created`, `typed`, `started`, `already_dispatched` or `refused: <why>`. |
+| Audit | One `[MCP write]` line per call. `create_manager` logs the new session and the prompt's length and SHA-256; `start_work` and `start_review` log the rebuilt URL; `explore_todo` and `ticket_todo` log the item id and its text's length and SHA-256; `spawn_child` logs the new session, the task's length and SHA-256, the rebuilt URL and the parent. Outcomes are `created`, `dispatched`, `already_dispatching`, `started`, `already_dispatched` or `refused: <why>`. |
 | Marker | `create_manager`'s prompt, `spawn_child`'s task, and the item's text, note and tags in an `explore_todo` or `ticket_todo` brief. `start_work` and `start_review` carry no caller text. |
 | Opt-out | **Block MCP writes** on the primary Manager also stops `start_work`; on an item's running Manager it stops `explore_todo` and `ticket_todo` from pointing it at a new brief; on a parent it stops `spawn_child` from starting a child of it. |
 | Credentials | As for `sessions:prompt`: never ticked for you, a minted token must expire, and `crow mcp serve` serves it only when named. |
-| Lineage | While the `threads.lineage` trial flag is on (crow#1820), a session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records the primary Manager, whose `/crow-workspace` sets it up, or none when crowd's `start-work` does; never you. `spawn_child` records its parent whether or not that flag is on: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
+| Lineage | A session that `create_manager`, `start_review`, `explore_todo` or `ticket_todo` creates records its caller as `parent_session_id` (crow#1820; shown by `list_sessions`). Only `crow mcp serve` has a caller: the Crow session it runs in, read from its own `$CROW_SESSION_ID`, never from a tool argument. It is used for nothing else. A token or OAuth caller isn't a Crow session and records none. `start_work`'s session records none, because crowd's `start-work` makes it; never you. `spawn_child` records its parent: the one named in `parent_session_id`, else the `crow mcp serve` caller's session. |
 
 ## Local client (stdio)
 
@@ -895,6 +906,239 @@ crow mcp token revoke --name grok-bot
 
 Settings → Web access has the same controls, local browser only.
 
+## Send work to another machine
+
+If you run Crow on two machines, an agent on one can start work on the other over
+MCP: the Manager on your laptop (the **source**) calls the spawn tools of the Crow on
+your desktop (the **target**). Nothing sits between the two but your tailnet. This is
+the direct path, with no queue. [Direct or queued](#direct-or-queued) says when to use
+the host picker or `crow dispatch` instead.
+
+In the commands below, replace `<target>.<tailnet>.ts.net` with the target's MagicDNS
+name and `{devRoot}` with the source's development root.
+
+### 1. On the target
+
+Do these in order. The password comes first because `crowd` refuses remote requests to
+the web UI until one is set, and the check in step 2 would show "Remote access is off"
+instead of a login.
+
+1. **Set a web password.** `/mcp` never asks for it, since the token replaces it there.
+
+   ```bash
+   crow web-password set
+   ```
+
+2. **Put `tailscale serve` in front of `crowd`**, and leave `crowd` on its loopback bind
+   (the default, `127.0.0.1:8787`). Use `serve`, which only your tailnet can reach, not
+   `funnel`, which is public. `--bg` keeps it running after a reboot.
+
+   ```bash
+   tailscale serve --bg 8787
+   tailscale serve status      # should say "tailnet only"
+   ```
+
+   Then open `https://<target>.<tailnet>.ts.net` on the source. It should ask for the
+   web password.
+3. **Tell Crow that address**, so `crow mcp connect` prints it:
+
+   ```bash
+   crow mcp public-url set https://<target>.<tailnet>.ts.net
+   ```
+
+4. **Check that its workspaces track the repos you will send**, under Settings →
+   Workspaces. The URL tools open only [what the target's own workspaces
+   track](#urls). What the source tracks doesn't count.
+5. **Keep it awake.** Turn off automatic sleep in its energy settings, and leave
+   `crowd` running.
+6. **Mint a token for the source**, named after it. The name is what the target's
+   sessions and log show as the caller (`[via MCP: <name> <id>]`).
+
+   ```bash
+   crow mcp token mint --name <source-machine> --scope sessions:spawn --scope sessions:read
+   ```
+
+   The token is printed once. `sessions:spawn` starts agents with your permissions on
+   the target, so a token carrying it always expires: in 90 days, or sooner with
+   `--expires-in 30d`. Move it to the source through a password manager, not a chat or a
+   ticket.
+
+### 2. On the source
+
+Pick the one Manager that will send work, and register the target in **that Manager's own
+folder**. Claude Code loads a server added this way only in the folder it was added in,
+and each Manager has a different one:
+
+| Manager | Its folder |
+| --- | --- |
+| An extra Manager | `{devRoot}/.crow/managers/<session-id>` |
+| The primary Manager | `{devRoot}` |
+
+Either works. To make an extra one, which prints its `session_id`:
+
+```bash
+crow create-manager --workspace <workspace> --name "send to <target>" \
+  --prompt "You will send work to the Crow on <target>. Reply ready, and wait."
+```
+
+On the target, this prints the line to register it with:
+
+```bash
+crow mcp connect | jq -r '.cases[] | select(.id=="remote_token") | .claude_add'
+```
+
+Change two things in it: name the server after the target (`crow` is the name the
+source's own Crow goes by), and read the token from a variable. Run it in your own
+terminal, not through an agent, so that the token stays out of the transcript as well as
+the shell history:
+
+```bash
+cd {devRoot}/.crow/managers/<session-id>      # or {devRoot}, for the primary
+read -rs TARGET_CROW_MCP_TOKEN      # paste the token, press Enter; nothing is shown
+claude mcp add --transport http crow-<target> https://<target>.<tailnet>.ts.net/mcp \
+  --header "Authorization: Bearer $TARGET_CROW_MCP_TOKEN"
+```
+
+Check it before you clear the variable:
+
+```bash
+curl -s https://<target>.<tailnet>.ts.net/mcp \
+  -H "Authorization: Bearer $TARGET_CROW_MCP_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | jq -r '.result.tools[].name'
+# → create_manager, start_work, start_review, list_sessions, …
+unset TARGET_CROW_MCP_TOKEN
+claude mcp list                     # from the same folder: crow-<target> should be connected
+```
+
+Then restart that Manager's agent, because a running agent doesn't see a new server. Wait
+until it is idle: for a new one, until it has answered "ready". The conversation carries
+over.
+
+```bash
+# the primary
+crow restart-manager
+
+# an extra Manager on the SDK runtime ("agent_runtime": "sdk" in crow get-session)
+crow set-runtime --session <session-id> terminal &&
+  crow wait --session <session-id> --until idle --timeout 120 &&
+  crow set-runtime --session <session-id> sdk
+
+# an extra Manager in a terminal
+crow recreate-terminal --session <session-id> \
+  --terminal "$(crow get-session --session <session-id> | jq -r .agent_terminal_id)"
+```
+
+The `crow wait` matters: the switch back to `sdk` is refused while the terminal agent is
+still starting. If a step fails, the Manager stays on the runtime it had reached, and you
+can run the rest again.
+
+Ask it to call `list_sessions` on `crow-<target>`. It should name the target's sessions,
+not the source's.
+
+- **Who gets it.** Only the Manager whose folder you registered it in. Another Manager,
+  a new one included, needs the same steps in its own folder. `--scope user` would reach
+  every Manager at once, but also every work session and review on the source, and any of
+  them could then start agents on the target. Don't use it for this token.
+- **If `{devRoot}` is itself a git repository**, Claude Code files the server under the
+  repository's root whichever of these folders you add it from, so the primary and every
+  extra Manager share it. Crow doesn't make the root a repository.
+- **Where the token is.** Claude Code keeps it as plain text in `~/.claude.json`. Don't
+  print that file in a session.
+- **Another agent** (Codex, Cursor) needs the server in its own MCP configuration, with
+  the same URL and header. Crow doesn't copy this one across.
+
+### 3. Send work
+
+Ask that Manager in plain words, and name the server: "on `crow-<target>`,
+start work on https://github.com/acme/widgets/issues/42".
+
+| To send | Tool | Example arguments |
+| --- | --- | --- |
+| A question or task with no ticket | [`create_manager`](#create_manager) | `{"prompt": "Find out why the nightly build is slow and report", "workspace": "Acme", "name": "slow nightly build"}` |
+| A ticket | [`start_work`](#start_work) | `{"url": "https://github.com/acme/widgets/issues/42"}` |
+| A pull request to review | [`start_review`](#start_review) | `{"url": "https://github.com/acme/widgets/pull/43"}` |
+| One pull request's worth of work with no ticket | [`spawn_child`](#spawn_child) | `{"workspace": "Acme", "repo": "acme/widgets", "task": "Make the upload test deterministic"}` |
+
+- `workspace` is a workspace on the target. `create_manager` falls back to the target's
+  `defaults.managerWorkspace`, and fails if that isn't set either. `spawn_child` needs it
+  named here, since a session on another machine can't be the parent.
+- `start_work` is set up by the target's `crowd`, with no Manager. The call returns before
+  the session exists.
+- `start_review` refuses a pull request written by the `gh` account the **target** is
+  signed in to, unless a workspace there lists the repo for
+  [self-review](automation.md#reviewing-your-own-prs).
+- `spawn_child` needs two things on the target: the SDK runtime for work sessions
+  (`crow agents set --sdk-runtime true --work-runtime sdk`), and a clone of the repo in
+  the workspace's folder.
+
+Follow up with `list_sessions` for what is running, `get_session` for one session's pull
+request and checks, and `list_stuck_sessions` for what is waiting on you. This token
+can't answer a session that waits on a question or an approval. Do that in the target's
+web UI, at `https://<target>.<tailnet>.ts.net`.
+
+### 4. Limits
+
+- **No queue.** If the target is asleep, offline or not running `crowd`, the call fails,
+  or the tools aren't there at all because the server never connected. Nothing sends it
+  again later. Once the target is back:
+  1. Get the tools back, if the Manager has lost them. Claude Code retries the connection
+     by itself for a while, then gives up. After that, restart the Manager with its command
+     in [step 2](#2-on-the-source), which works for every kind. In a terminal Manager you
+     can reconnect the server from `/mcp` instead; an SDK Manager has no such panel.
+  2. Send the work again.
+- **A lost answer isn't a refusal.** If a call timed out, or the connection dropped while
+  it ran, the target may have started the session. Check `list_sessions` before you send
+  it again.
+- **3 starts an hour per token**, across all the spawn tools together. Refused calls
+  count too. See [the guards](#the-guards-1).
+- **Each machine uses its own accounts.** The target's sessions run on the agent
+  subscription and the `gh` or `glab` login set up there. They spend that account's
+  usage, and its pull requests and reviews carry that name.
+- **You pick the machine.** Nothing here compares load.
+
+#### Direct or queued
+
+[Dispatch](dispatch.md) also sends sessions to your other machines, through a queue in
+Corveil. The host picker uses it whenever you pick another machine. The picker is the
+**Host** select in [New](automation.md#new-one-box-that-starts-anything), and `--host` on
+`crow create-manager` and `crow spawn-child`. `crow spawn-child --host` is the queued
+counterpart of `spawn_child` above.
+
+| | Direct, over MCP (this section) | Queued: host picker, `crow dispatch` |
+| --- | --- | --- |
+| Needs | A tailnet or another HTTPS proxy, and a token | The workspace on both machines, with a Corveil gateway and session-log upload on, the `machines.identity` and `machines.dispatch` trials, and the target opted in with `crow machine dispatch enable`. The picker also needs `machines.picker`. |
+| Who can send | Any MCP client that can set a header, through the target Crow's own MCP server | The picker and `crow dispatch` on the source, an MCP client signed in to **Corveil** as you, or a Corveil decision. Crow's own MCP server has no tool that queues a run. |
+| Asks you first | No | Not for runs sent as you, that MCP client's included, unless the target opted in with `--require-approval`. A Corveil decision's run always [waits in the target's Inbox](dispatch.md#approval). |
+| Target asleep | The call fails | A run sent with `crow dispatch --host <machine>` waits in the queue until the target takes it or it expires. The picker won't offer a machine that is offline. |
+| Which machine | The one whose server you call | One you name, or the least loaded with `auto` |
+| Follow up | `list_sessions`, `get_session`, `list_stuck_sessions` | `crow dispatch-status <run id>` |
+| Limit | 3 starts an hour per token | 6 an hour by default, set on the target with `--per-hour` |
+
+Use the queue when both machines are on Corveil and the work can wait, or when you want
+Crow to choose the machine. Go direct when you don't use Corveil, when the agent that sends
+the work should also follow the target's sessions with the same tools, or when you want to
+know at once that it didn't start.
+
+### 5. Revoke
+
+On the target:
+
+```bash
+crow mcp token revoke --name <source-machine>
+```
+
+The next call with that token gets a `401`. Sessions it already started keep running.
+Then remove the server on the source, in the folder you registered it in:
+
+```bash
+cd {devRoot}/.crow/managers/<session-id>      # or {devRoot}, for the primary
+claude mcp remove crow-<target>
+```
+
+To take the target off your tailnet's HTTPS as well, run `tailscale serve --https=443
+off` there.
+
 ## Claude connectors (Desktop, mobile, web)
 
 Claude's custom connectors run in Anthropic's cloud, not on your machine, and they
@@ -923,9 +1167,10 @@ What happens when you add the connector:
 ### Set a web password first
 
 Once these endpoints are public, the consent page is the only thing between a
-stranger and a token. Web auth is opt-in, so the consent page does not rely on it:
-it **always** asks for the web password, from localhost too. If no web password is
-set, it says "Set a web password first" and issues nothing.
+stranger and a token. It does not rely on the web UI's own gate, which trusts
+requests from the machine itself: it **always** asks for the web password, from
+localhost too. If no web password is set, it says "Set a web password first" and
+issues nothing.
 
 ```bash
 crow web-password set

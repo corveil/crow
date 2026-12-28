@@ -426,6 +426,142 @@ async function flush() {
     raceTitle.textContent === 'during refresh');
   listResolve({ todos: [{ ...raceItem, text: 'during refresh' }] });
   await saveP;
+
+  // crow#1947: Edit opens every field, and Save sends only what changed.
+  const doc = window.document;
+  const editCard = () => doc.querySelector('.scratch-edit-card');
+  const button = (root, label) => [...root.querySelectorAll('button')].find((b) => b.textContent === label);
+  const press = (key) => {
+    const e = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    (doc.activeElement || doc.body).dispatchEvent(e);
+    return e;
+  };
+  const full = {
+    id: 'dddddddd-dddd-dddd-dddd-dddddddddddd',
+    text: 'line one\r\nline two', note: 'first\n\nsecond', tags: ['crow', 'web'],
+    priority: 'p2', agent_kind: 'cursor', workspace: 'Corveil', state: 'captured', links: [],
+  };
+  let edits = [];
+  let editError = null;
+  T.rpc = async (method, params) => {
+    if (pickerReplies[method]) return pickerReplies[method];
+    if (method === 'todo-edit') { edits.push(params); if (editError) throw editError; return {}; }
+    if (method === 'todo-list') return T.boardData.scratch;
+    return {};
+  };
+  T.resetScratchPickers();
+  async function openEdit(it) {
+    edits = [];
+    T.boardData.scratch = { todos: [it] };
+    T.renderBoard();
+    await flush();
+    button(board.querySelector('.scratch-row'), 'Edit').click();
+    await flush();
+    const [text, note] = editCard().querySelectorAll('textarea');
+    const [agent, workspace, priority] = editCard().querySelectorAll('select');
+    return { text, note, agent, workspace, priority, tags: editCard().querySelector('input') };
+  }
+  async function saveEdit() { button(editCard(), 'Save').click(); await flush(); }
+
+  T.scratchShowClosed = true;
+  T.boardData.scratch = { todos: ['captured', 'exploring', 'ticketed', 'working', 'done', 'parked', 'dropped']
+    .map((state) => ({ ...full, id: state, state })) };
+  T.renderBoard();
+  const allRows = [...board.querySelectorAll('.scratch-row')];
+  check('every state has Edit', allRows.length === 7 && allRows.every((r) => button(r, 'Edit')));
+  T.scratchShowClosed = false;
+
+  let f = await openEdit(full);
+  check('Edit is filled in from the item', f.text.value === 'line one\nline two' && f.note.value === full.note
+    && f.agent.value === 'cursor' && f.workspace.value === 'Corveil' && f.priority.value === 'p2'
+    && f.tags.value === 'crow, web');
+  await saveEdit();
+  check('saving with no changes sends nothing and closes', edits.length === 0 && !editCard());
+
+  f = await openEdit(full);
+  f.priority.value = 'p1';
+  await saveEdit();
+  check('only the changed field is sent',
+    JSON.stringify(edits) === JSON.stringify([{ todo_id: full.id, priority: 'p1' }]));
+  check('a save closes the dialog', !editCard());
+
+  f = await openEdit(full);
+  f.text.value = ' new\ntext ';
+  f.agent.value = 'claude-code';
+  f.workspace.value = 'Acme';
+  f.tags.value = 'crow, , ui ';
+  await saveEdit();
+  check('several changes go in one todo-edit', JSON.stringify(edits) === JSON.stringify([{
+    todo_id: full.id, text: 'new\ntext', agent_kind: 'claude-code', workspace: 'Acme', tags: ['crow', 'ui'] }]));
+
+  f = await openEdit(full);
+  f.note.value = '';
+  f.priority.value = '';
+  f.tags.value = '';
+  await saveEdit();
+  check('note, priority and tags can be cleared', JSON.stringify(edits) === JSON.stringify([{
+    todo_id: full.id, note: '', priority: '', tags: [] }]));
+
+  f = await openEdit(full);
+  f.text.value = ' \n ';
+  await saveEdit();
+  check('blank text is refused in the dialog',
+    edits.length === 0 && !!editCard() && /blank/.test(editCard().textContent));
+  press('Escape');
+  await flush();
+  check('Escape closes without saving', edits.length === 0 && !editCard());
+
+  f = await openEdit(full);
+  f.note.value = 'typed';
+  f.note.focus();
+  check('Enter is left to the field', !press('Enter').defaultPrevented && !!editCard() && edits.length === 0);
+  T.boardData.scratch = { todos: [{ ...full, note: 'appended by a Manager' }] };
+  T.renderBoard();
+  check('a board refresh keeps what was typed', editCard() && f.note.isConnected && f.note.value === 'typed');
+  editError = new Error('app down');
+  await saveEdit();
+  check('a failed save shows the error and keeps the contents',
+    !!editCard() && /app down/.test(editCard().textContent) && f.note.value === 'typed' && !f.note.disabled);
+  editError = null;
+  await saveEdit();
+  check('it can be saved again', edits.length === 2 && edits[1].note === 'typed' && !editCard());
+
+  // An alert that opens meanwhile sits on top, and Escape closes it alone.
+  f = await openEdit(full);
+  const alerted = vm.runInContext(`modalDialog({ body: 'elsewhere', cancelLabel: null })`, ctx);
+  check('an alert does not close the dialog', !!editCard());
+  press('Escape');
+  await alerted;
+  check('Escape closes only the alert', !!editCard() && !doc.querySelector('.modal-dialog-backdrop'));
+  button(editCard(), 'Cancel').click();
+  await flush();
+  check('Cancel closes without saving', edits.length === 0 && !editCard());
+
+  // No workspace or agent: nothing is assigned by opening or saving.
+  pickerReplies['defaults-get'] = { defaults: { manager_workspace: 'Acme' } };
+  T.resetScratchPickers();
+  f = await openEdit({ ...full, workspace: undefined, agent_kind: undefined });
+  check('an unset agent and workspace show as unset',
+    f.agent.value === '' && f.workspace.value === '' && /No workspace/.test(f.workspace.textContent));
+  f.note.value = 'n';
+  await saveEdit();
+  check('saving leaves them unset', JSON.stringify(edits) === JSON.stringify([{ todo_id: full.id, note: 'n' }]));
+
+  f = await openEdit({ ...full, workspace: 'Gone', agent_kind: 'gone-agent' });
+  check('a removed agent and workspace are kept and marked',
+    f.agent.value === 'gone-agent' && f.workspace.value === 'Gone' && /Gone \(not found\)/.test(f.workspace.textContent));
+  f.note.value = 'n';
+  await saveEdit();
+  check('saving leaves them unchanged', JSON.stringify(edits) === JSON.stringify([{ todo_id: full.id, note: 'n' }]));
+
+  // Double-click on a multi-line text: the input drops its line breaks.
+  edits = [];
+  T.boardData.scratch = { todos: [{ ...full, text: 'a\nb' }] };
+  T.renderBoard();
+  const multi = board.querySelector('.scratch-row .card-title');
+  multi.ondblclick({ preventDefault() {}, stopPropagation() {} });
+  await multi.querySelector('input').onblur();
+  check('an untouched multi-line title is not renamed', edits.length === 0 && multi.textContent === 'a\nb');
   T.rpc = prevRpc;
 
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }

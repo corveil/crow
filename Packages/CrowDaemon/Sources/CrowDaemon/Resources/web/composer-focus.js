@@ -302,8 +302,11 @@ function composerFocusOnPaste(e) {
   const types = [...(data.types || [])];
   const text = typeof data.getData === 'function' ? data.getData('text/plain') || '' : '';
   if (c.kind === 'agent' && typeof agentComposerClipboardFiles === 'function' && typeof agentComposerAddFiles === 'function') {
-    // The composer's own rule: files attach, whatever else came with them.
-    const files = agentComposerClipboardFiles(data);
+    // The composer's own rule: files attach, whatever else came with them,
+    // when the session's harness takes them (crow#1873). Else the text, if
+    // any, goes in as a paste there would.
+    const files = typeof agentComposerTakesFiles !== 'function' || agentComposerTakesFiles(agentView)
+      ? agentComposerClipboardFiles(data) : [];
     if (files.length) {
       e.preventDefault();
       composerFocusInput(c.input);

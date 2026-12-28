@@ -6,7 +6,9 @@ An observation (a meeting remark captured as a Corveil FollowUp, a Slack thread,
 
 A thread, a work session started from a prompt with no ticket, is not an observation, and it needs no ticket until rule 4 of [ADR 0039](adr/0039-a-thread-needs-no-ticket.md) says so.
 
-This standard is for the session doing the diagnosis, whether that is [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md), the Scratch **Ticket** brief, [`/my-follow-ups`](my-follow-ups.md#triage) Triage, or someone filing by hand with `/crow-create-ticket`. `/crow-diagnose` checks its own drafts against it with `diagnose.sh check` before filing. Nothing enforces it on a ticket filed any other way.
+This standard is for the session doing the diagnosis, whether that is [`/crow-diagnose`](../skills/crow-diagnose/SKILL.md), the Scratch **Ticket** brief, [`/my-follow-ups`](my-follow-ups.md#triage) Triage, or someone filing by hand. `/crow-diagnose` checks its own drafts against it with `diagnose.sh check` before filing. Its [quick mode](../skills/crow-diagnose/SKILL.md#quick-mode-file-a-plain-ticket), for something the operator has already worked out, files a plain ticket that needn't meet this standard. Nothing enforces it on a ticket filed any other way.
+
+Which labels a ticket gets, and who it is assigned to, is one rule for every Crow skill: [Labels and assignee](../skills/crow-diagnose/SKILL.md#labels-and-assignee).
 
 - [Outcomes](#outcomes)
 - [The sections of a diagnosed ticket](#the-sections-of-a-diagnosed-ticket)
@@ -89,7 +91,7 @@ This section has two parts.
 
 **Done when:** a checklist of what must be true when the PR merges. Each item is checkable from the code, the tests or the running app.
 
-**Verify after release:** checks to run once the release is live. Each check uses the fields of a `/crow-release-review` test step, so the release review can reuse it unchanged:
+**Verify after release:** checks to run once the release is live. `/crow-release` reads them when it writes a release's tests. Each check has these fields:
 
 | Field | Required | What |
 |---|---|---|
@@ -188,7 +190,7 @@ One ticket: one function in one repo, plus its tests.
 
 - **Brief tests pass at the tag**
   - needs: `agent`
-  - how: `swift test --package-path Packages/CrowEngine --filter TodoRPCSupportTests`, in a checkout of the release tag
+  - how: `bash scripts/swift-pkg.sh test CrowEngine --filter TodoRPCSupportTests`, in a checkout of the release tag
   - expect: the suite passes, including the two new link cases
 - **Explore carries the link**
   - needs: `human`
@@ -217,6 +219,6 @@ Before you file, check that:
 - [ ] **Observation** quotes the source verbatim and links to it.
 - [ ] **Diagnosis** names the repos, cites `file:line`, states the cause or hypothesis, and gives a confidence level.
 - [ ] **Shape** says one ticket or an epic. An epic has a task list, and every sub-ticket has a `Part of` line and, if it has dependencies, a `Depends on` line. Neither the epic nor any sub-ticket in wave 2 or later carries `crow:auto`.
-- [ ] **Acceptance and verification** has **Done when** and **Verify after release**, with every check using the release-review fields and every agent check read-only against production.
+- [ ] **Acceptance and verification** has **Done when** and **Verify after release**, with every check using the fields above and every agent check read-only against production.
 - [ ] **Out of scope** draws the line with sibling tickets.
 - [ ] The **Provenance** footer is above the attribution line, and the source will link back to the ticket.

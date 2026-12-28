@@ -19,6 +19,21 @@
 //   sandbox), with the user's own `[sandbox_workspace_write]` settings in a
 //   `workspaceWrite` policy, an explicit model and effort, and Crow's brief as
 //   `additionalContext` when it is new or has changed.
+// - A Manager's extra folders (`options.writableRoots`, crowd's
+//   `writable_roots`: an extra Manager's development root, crow#1875) join
+//   the turn's `workspaceWrite` roots, Codex's form of Claude's `--add-dir`.
+// - A review (`options.reviewIsolation`, crowd's `review_isolation`,
+//   crow#1875) loads none of the clone's own config: the thread's `config`
+//   marks the clone untrusted, so Codex loads no project `.codex/` layer, no
+//   project hooks and no exec policies, even in a clone the operator once
+//   trusted, and sets `project_doc_max_bytes = 0`, so the PR's `AGENTS.md`
+//   never reaches the model. Every load first asks `config/read` for the
+//   clone's layers and refuses one that would load a project layer anyway.
+// - Crow's own skills for the session (`options.skillsPlugin`, crowd's
+//   `skills_plugin`, crow#1989) are one extra skills root of the app-server
+//   (`skills/extraRoots/set`), set before the thread loads. The root belongs
+//   to the process and is never saved. One Codex refuses is logged, and the
+//   session starts without them.
 //
 // What Codex asks (crow#1871): every server request it waits on, an
 // approval, a permission, an MCP elicitation or a question, opens a live
@@ -40,9 +55,11 @@
 // its process group on purpose: the turn ends interrupted, and the next
 // message starts a new app-server that resumes the thread.
 
+import { realpathSync } from 'node:fs';
 import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
 import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs';
 import { createCodexTranslator } from './codex-events.mjs';
+import { importCodexHistory } from './codex-history.mjs';
 import { CODEX_DECISIONS, describeCodexRequest, normalizeCodexDecision } from './codex-requests.mjs';
 import { codexBrief } from './question-brief.mjs';
 import { oneLine } from './runtime-events.mjs';
@@ -68,6 +85,54 @@ const MAX_LOAD_FRAMES = 256;
 const LOAD_WARNINGS = new Set(['configWarning', 'deprecationNotice', 'mcpServer/startupStatus/updated', 'warning']);
 /** Each `additionalContext` entry's cap, in UTF-8 bytes (ADR 0042, decision 5). */
 export const BRIEF_ENTRY_MAX_BYTES = 4000;
+/**
+ * How long a resume waits for a thread Codex is still closing to close
+ * (`thread/closed`) before it tries again, as T3 Code waits
+ * (CodexAdapter.ts at 92faad2271).
+ */
+export const CLOSING_WAIT_MS = 10_000;
+
+/**
+ * What Codex says when it won't resume a thread (crow#1874), from 0.171.0
+ * (probed) and T3 Code's handling of the same messages. An archived thread
+ * is unarchived and resumed again, and one Codex is still closing is resumed
+ * once it has closed. Another process holding the thread, or a thread
+ * recorded under another model provider, fails the load with what to do.
+ */
+export const RESUME_REFUSALS = Object.freeze({
+  archived: /\bsession \S+ is archived\b|\bcodex unarchive\b/i,
+  closing: /\bthread \S+ is closing\b/i,
+  activeWriter: /already has an active writer/i,
+  provider: /change this thread's model provider|modelProviderNotConfigured|model provider \S+ is not configured/i,
+});
+
+/** `text` ending as a sentence does, so what follows it reads as the next one. */
+function asSentence(text) {
+  return !text || /[.!?]$/.test(text) ? text : `${text}.`;
+}
+
+/**
+ * The load's error for a resume Codex refused: Codex's own words, then what
+ * the operator can do. Never a new thread in its place: the conversation is
+ * the session's (ADR 0042, decision 3). "Try again" covers both ways a load
+ * fails: a message to an SDK session, and a switch from the terminal
+ * (`set-runtime`), which leaves the session on its terminal.
+ */
+export function resumeRefusal(threadId, why) {
+  const said = asSentence(oneLine(String(why || ''), 600) || 'Codex refused it');
+  let next = '';
+  if (RESUME_REFUSALS.activeWriter.test(said)) {
+    next = ' Another Codex process has this conversation open: a codex in a terminal, the Codex app or an IDE.'
+      + ' Codex lets one process write to a conversation at a time. Quit it, then try again.';
+  } else if (RESUME_REFUSALS.provider.test(said)) {
+    next = ' Codex resumes a conversation only under the model provider it was recorded under, and this session\'s'
+      + ' gateway routing for Codex has changed since. Route that gateway for Codex as it was (a Manager\'s is its'
+      + ' workspace\'s if it is tagged with one, else the Manager gateway), or start a new session.';
+  } else if (RESUME_REFUSALS.closing.test(said)) {
+    next = ' Codex was still closing it. Try again in a moment.';
+  }
+  return `Codex couldn't resume conversation ${threadId}: ${said}${next}`;
+}
 
 /** The per-thread model provider for a gateway (ADR 0030's, as `CodexGatewayArgs` builds it for a terminal). */
 export const GATEWAY_PROVIDER = 'crow-corveil';
@@ -100,6 +165,8 @@ const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** An HTTP header's name (a gateway's `env_http_headers`). */
 const HEADER_NAME_RE = /^[A-Za-z0-9-]{1,64}$/;
+/** How many extra writable roots a start may name: crowd sends one (an extra Manager's development root). */
+const MAX_WRITABLE_ROOTS = 16;
 
 const realClock = {
   now: () => Date.now(),
@@ -109,6 +176,9 @@ const realClock = {
 
 function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function isAbsolutePath(p) { return typeof p === 'string' && p.startsWith('/'); }
+function defaultRealpath(p) {
+  try { return realpathSync(p); } catch { return p; }
+}
 
 /**
  * What is wrong with a Codex `start`'s own options, or null: the effort's
@@ -157,24 +227,75 @@ export function codexStartProblem(o, env = process.env) {
       }
     }
   }
-  for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'import_history', 'prompt_suggestions']) {
+  if (o.writable_roots != null) {
+    const roots = o.writable_roots;
+    if (!Array.isArray(roots) || roots.length > MAX_WRITABLE_ROOTS || !roots.every(isAbsolutePath)) {
+      return 'options.writable_roots must be a list of absolute folders';
+    }
+  }
+  if (o.review_isolation != null && typeof o.review_isolation !== 'boolean') {
+    return 'options.review_isolation must be true or false';
+  }
+  if (o.skills_plugin != null && !isAbsolutePath(o.skills_plugin)) return 'options.skills_plugin must be an absolute folder';
+  // `import_history` is both harnesses' (crow#1874): Codex reads the earlier turns back with `thread/turns/list`.
+  for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'prompt_suggestions']) {
     if (o[key] != null) return `options.${key} is Claude Code's; Codex doesn't take it`;
   }
   return null;
 }
 
-/** The turn's sandbox for `mode`: a `workspaceWrite` one carries the user's `[sandbox_workspace_write]`. */
-export function codexSandboxPolicy(mode, workspaceWrite = {}) {
+/**
+ * The turn's sandbox for `mode`: a `workspaceWrite` one carries the user's
+ * `[sandbox_workspace_write]`, with crowd's `extraRoots` (a Manager's
+ * development root, crow#1875) after the user's own. A `readOnly` one has
+ * no roots to add.
+ */
+export function codexSandboxPolicy(mode, workspaceWrite = {}, extraRoots = []) {
   const row = CODEX_MODE_POLICIES[mode] || CODEX_MODE_POLICIES.default;
   if (row.sandbox === 'readOnly') return { type: 'readOnly' };
   const w = isRecord(workspaceWrite) ? workspaceWrite : {};
+  const roots = Array.isArray(w.writable_roots) ? w.writable_roots.filter(isAbsolutePath) : [];
+  for (const root of Array.isArray(extraRoots) ? extraRoots : []) {
+    if (isAbsolutePath(root) && !roots.includes(root)) roots.push(root);
+  }
   return {
     type: 'workspaceWrite',
-    writableRoots: Array.isArray(w.writable_roots) ? w.writable_roots.filter(isAbsolutePath) : [],
+    writableRoots: roots,
     networkAccess: w.network_access === true,
     excludeSlashTmp: w.exclude_slash_tmp === true,
     excludeTmpdirEnvVar: w.exclude_tmpdir_env_var === true,
   };
+}
+
+/**
+ * What a review's thread `config` adds (crow#1875): the clone, under each
+ * name Codex may know it by (`folders`: the cwd and its real path), marked
+ * untrusted, so Codex loads none of its project `.codex/` (config, hooks,
+ * exec policies) even when the operator's config.toml trusts it; and no
+ * project docs, so the PR's `AGENTS.md` isn't the reviewer's instructions.
+ * Probed on 0.171.0: a trusted clone's `.codex/config.toml` model and
+ * developer instructions didn't apply, its hooks didn't run, and the PR's
+ * `AGENTS.md` didn't reach the model; `$CODEX_HOME/AGENTS.md` still did.
+ */
+export function reviewIsolationConfig(folders) {
+  const projects = {};
+  for (const folder of folders) {
+    if (isAbsolutePath(folder)) projects[folder] = { trust_level: 'untrusted' };
+  }
+  return { projects, project_doc_max_bytes: 0 };
+}
+
+/**
+ * The project layers `config/read` (with `includeLayers`) says Codex would
+ * load for the cwd: a `project` layer with no `disabledReason`. Codex lists
+ * an untrusted folder's `.codex/` with the reason it isn't loaded. Null when
+ * the answer lists no layers at all: Codex didn't say, so a review can't
+ * tell, and fails closed (crow#1875 review). 0.171.0 lists them (probed).
+ */
+export function enabledProjectLayers(read) {
+  if (!isRecord(read) || !Array.isArray(read.layers)) return null;
+  return read.layers.filter((l) => isRecord(l) && isRecord(l.name) && l.name.type === 'project' && !l.disabledReason)
+    .map((l) => (typeof l.name.dotCodexFolder === 'string' ? l.name.dotCodexFolder : '.codex'));
 }
 
 /** `account/read`'s answer as the gateway's upstream, for `auto` (ADR 0042, decision 3). */
@@ -194,7 +315,7 @@ export function upstreamForAccount(answer) {
  * environment. The user's own MCP servers load from config.toml, as in a
  * terminal session (ADR 0042): Crow offers Codex none of its own yet.
  */
-export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], excludeEnv = [], mcpServers = null } = {}) {
+export function codexThreadConfig({ gateway = null, upstream = null, exclude = [], excludeEnv = [], mcpServers = null, isolate = null } = {}) {
   const list = (Array.isArray(exclude) ? exclude : []).filter((v) => typeof v === 'string' && v);
   for (const name of [...(Array.isArray(excludeEnv) ? excludeEnv : []), GATEWAY_KEY_ENV]) {
     if (typeof name === 'string' && name && !list.includes(name)) list.push(name);
@@ -205,6 +326,7 @@ export function codexThreadConfig({ gateway = null, upstream = null, exclude = [
       if (isRecord(server)) config[`mcp_servers.${name}`] = server;
     }
   }
+  if (Array.isArray(isolate)) Object.assign(config, reviewIsolationConfig(isolate));
   if (gateway) {
     config.model_provider = GATEWAY_PROVIDER;
     config[`model_providers.${GATEWAY_PROVIDER}`] = {
@@ -273,7 +395,8 @@ export function codexUserInput(blocks) {
  * @param {object} deps
  * @param {string}   deps.sessionId
  * @param {Function} deps.emit            One contract envelope per event.
- * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers}`.
+ * @param {object}   deps.options         `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers,
+ *                                         writableRoots, reviewIsolation, skillsPlugin}`.
  * @param {Function} deps.spawnAppServer  codex-app-server.mjs `spawnCodexAppServer`.
  * @param {object}   [deps.env]           The runner's environment: the app-server's, less what names another session.
  * @param {Function} [deps.onFatal]       `(message) => void`: the app-server died on its own.
@@ -281,6 +404,7 @@ export function codexUserInput(blocks) {
  * @param {object}   [deps.clock]
  * @param {Function} [deps.log]
  * @param {object}   [deps.files]         attachmentContent's file access, for tests.
+ * @param {Function} [deps.realpath]      The cwd's real path, for a review's untrusted entry (fs.realpathSync).
  * @param {object}   [deps.limits]        The translator's caps.
  * @param {number}   [deps.loadTimeoutMs]
  * @param {number}   [deps.interruptTimeoutMs]  How long an interrupted turn may run on before `interrupt_unresponsive`.
@@ -289,10 +413,17 @@ export function createCodexBridge(deps) {
   const {
     sessionId, emit, options, spawnAppServer, env = process.env, onFatal = () => {}, crowVersion = null,
     clock = realClock, log = () => {}, files = undefined, limits = undefined, loadTimeoutMs = LOAD_TIMEOUT_MS,
-    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS,
+    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, realpath = defaultRealpath,
   } = deps;
   const cwd = options.cwd;
   const gateway = options.gateway || null;
+  const writableRoots = Array.isArray(options.writableRoots) ? options.writableRoots.filter(isAbsolutePath) : [];
+  /** A review's clone, under each name Codex may know it by: marked untrusted on every load (crow#1875). */
+  const reviewIsolation = options.reviewIsolation === true;
+  const isolatedFolders = reviewIsolation ? [...new Set([cwd, realpath(cwd)].filter(isAbsolutePath))] : null;
+
+  /** Crow's own skills for the session (crow#1989), or null. */
+  const skillsPlugin = isAbsolutePath(options.skillsPlugin) ? options.skillsPlugin : null;
 
   /** The live app-server's client, or null between a force stop and the next message. */
   let client = null;
@@ -387,7 +518,9 @@ export function createCodexBridge(deps) {
   }
 
   function threadConfig() {
-    return codexThreadConfig({ gateway, upstream, exclude, excludeEnv: options.excludeEnv, mcpServers: options.mcpServers });
+    return codexThreadConfig({
+      gateway, upstream, exclude, excludeEnv: options.excludeEnv, mcpServers: options.mcpServers, isolate: isolatedFolders,
+    });
   }
 
   function policy() {
@@ -443,8 +576,21 @@ export function createCodexBridge(deps) {
     const step = (p) => Promise.race([p, deadline]);
     /** What Codex says while it loads (config warnings come with `initialize`), kept for when the load ends. */
     const early = [];
+    /** A resume waiting for Codex to close the thread (resumeThread), and whether it said so already. */
+    let onClosed = null;
+    let closedSeen = false;
+    const closed = (waitMs) => new Promise((resolve) => {
+      if (closedSeen) { resolve(); return; }
+      const done = () => { clock.clearTimeout(timer); onClosed = null; resolve(); };
+      const timer = clock.setTimeout(done, waitMs);
+      onClosed = done;
+    });
     c.onNotification('*', (params, message) => {
       const method = message && message.method;
+      if (method === 'thread/closed' && isRecord(params) && params.threadId === threadId) {
+        closedSeen = true;
+        if (onClosed) onClosed();
+      }
       if (c === client) translator.notification(method, params);
       else if (c === loadingClient) {
         if (early.length < MAX_LOAD_FRAMES) early.push([method, params]);
@@ -455,7 +601,31 @@ export function createCodexBridge(deps) {
     try {
       const init = await step(c.initialize({ clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0.0.0' } }));
       harnessVersion = init.codexVersion || null;
-      const read = await step(c.request('config/read', { cwd, includeLayers: false }, { timeoutMs: left() }));
+      const read = await step(c.request('config/read', { cwd, includeLayers: reviewIsolation }, { timeoutMs: left() }));
+      if (reviewIsolation) {
+        // The thread's config keeps a project layer out (reviewIsolationConfig);
+        // one Codex would load anyway means a clone the operator trusted holds a
+        // `.codex/` again, so fail closed rather than trust the override alone.
+        // An answer that lists no layers can't show that, so it fails closed too.
+        const loaded = enabledProjectLayers(read);
+        if (loaded === null) {
+          throw new Error(`Crow won't run this review: Codex didn't list the config layers it loads for ${cwd}, `
+            + 'so Crow can\'t confirm the pull request\'s own config stays out. Update Codex, then start the review again.');
+        }
+        if (loaded.length) {
+          throw new Error(`Crow won't run this review: Codex would load the pull request's own config from ${loaded.join(', ')}, `
+            + `because your Codex config trusts ${cwd}. Remove that folder's [projects] entry from config.toml, then start the review again.`);
+        }
+      }
+      if (skillsPlugin) {
+        try {
+          await step(c.request('skills/extraRoots/set', { extraRoots: [`${skillsPlugin}/skills`] }, { timeoutMs: left() }));
+        } catch (e) {
+          // Only a refusal: a process that died or ran out of time fails the load.
+          if (e?.kind !== 'rpc') throw e;
+          log(`codex: the session starts without Crow's skills: ${oneLine(e.message, 300)}`);
+        }
+      }
       const config = isRecord(read) && isRecord(read.config) ? read.config : {};
       defaults.model = typeof config.model === 'string' && config.model ? config.model : null;
       defaults.effort = typeof config.model_reasoning_effort === 'string' && config.model_reasoning_effort ? config.model_reasoning_effort : null;
@@ -478,12 +648,7 @@ export function createCodexBridge(deps) {
       if (model) params.model = model;
       let result;
       if (resuming) {
-        try {
-          result = await step(c.request('thread/resume', { threadId, ...params, excludeTurns: true }, { timeoutMs: left() }));
-        } catch (e) {
-          // Never a new thread in its place: the conversation is the session's (ADR 0042, decision 3).
-          throw new Error(`Codex couldn't resume conversation ${threadId}: ${(e && e.message) || e}`);
-        }
+        result = await resumeThread(c, { threadId, ...params, excludeTurns: true }, { step, left, closed });
       } else {
         result = await step(c.request('thread/start', params, { timeoutMs: left() }));
       }
@@ -521,6 +686,46 @@ export function createCodexBridge(deps) {
         loadFrames(early, { warningsOnly: true });
       }
       throw new Error(oneLine(String((e && e.message) || e), 1000));
+    }
+  }
+
+  /**
+   * `thread/resume`, with what Codex refuses handled as T3 Code handles it
+   * (CodexAdapter.ts at 92faad2271; crow#1874): an archived thread is
+   * unarchived (`thread/unarchive`) and resumed again, and one Codex is still
+   * closing is resumed again once `thread/closed` says it closed, or
+   * CLOSING_WAIT_MS later. Each happens once. Anything else fails the load
+   * with Codex's words and what to do (resumeRefusal): never a new thread in
+   * its place, since the conversation is the session's (ADR 0042, decision 3).
+   */
+  async function resumeThread(c, params, { step, left, closed }) {
+    let unarchived = false;
+    let waited = false;
+    for (;;) {
+      let why;
+      try {
+        return await step(c.request('thread/resume', params, { timeoutMs: left() }));
+      } catch (e) {
+        why = (e && e.message) || String(e);
+      }
+      if (!unarchived && RESUME_REFUSALS.archived.test(why)) {
+        unarchived = true;
+        log(`codex: conversation ${params.threadId} is archived; unarchiving it to resume it`);
+        try {
+          await step(c.request('thread/unarchive', { threadId: params.threadId }, { timeoutMs: left() }));
+        } catch (e) {
+          throw new Error(`Codex couldn't resume conversation ${params.threadId}: it is archived, and Codex didn't unarchive it: `
+            + `${asSentence(oneLine(String((e && e.message) || e), 600))} Run codex unarchive ${params.threadId}, then try again.`);
+        }
+        continue;
+      }
+      if (!waited && RESUME_REFUSALS.closing.test(why)) {
+        waited = true;
+        log(`codex: conversation ${params.threadId} is closing; resuming it once it has closed`);
+        await step(closed(Math.min(CLOSING_WAIT_MS, left())));
+        continue;
+      }
+      throw new Error(resumeRefusal(params.threadId, why));
     }
   }
 
@@ -689,7 +894,7 @@ export function createCodexBridge(deps) {
       input: message.input,
       approvalPolicy: row.approvalPolicy,
       approvalsReviewer: row.approvalsReviewer,
-      sandboxPolicy: codexSandboxPolicy(mode, workspaceWrite),
+      sandboxPolicy: codexSandboxPolicy(mode, workspaceWrite, writableRoots),
     };
     if (model || fallback.model) params.model = model || fallback.model;
     if (effort || fallback.effort) params.effort = effort || fallback.effort;
@@ -745,6 +950,23 @@ export function createCodexBridge(deps) {
       }
       return;
     }
+  }
+
+  /**
+   * The model and effort the next turn names, defaults looked up but not
+   * taken: what `options` shows. Null for one Codex can't name now.
+   */
+  async function optionsInEffect() {
+    let pick = pickDefaults(catalog, sent.model);
+    if (pick.needsCatalog && client) {
+      try {
+        const entries = await modelCatalog(client);
+        pick = pickDefaults(entries, sent.model);
+      } catch (e) {
+        log(`codex: model/list failed: ${(e && e.message) || e}`);
+      }
+    }
+    return { model: pick.model, effort: pick.model ? pick.effort : null };
   }
 
   /**
@@ -1108,12 +1330,27 @@ export function createCodexBridge(deps) {
     return closing;
   }
 
+  /**
+   * The loaded thread's earlier turns as events (crow#1874,
+   * codex-history.mjs), read from this app-server with `thread/turns/list`. The
+   * runner sends them when crowd's store holds nothing of the conversation
+   * (`import_history`). Throws when no resumed thread is loaded, or Codex
+   * can't read its turns.
+   */
+  async function importHistory() {
+    const c = client;
+    if (!c || !threadId || threadId !== resumeId) throw new Error('no resumed conversation is loaded');
+    return importCodexHistory({ client: c, sessionId, threadId, limits, clock });
+  }
+
   return {
     translator,
     handle,
     load,
+    importHistory,
     forceStop,
     setOptions,
+    optionsInEffect,
     close,
     /** Settles once `close` has ended the app-server. */
     done,
@@ -1140,6 +1377,8 @@ export function createCodexBridge(deps) {
     get model() { return model; },
     get effort() { return effort; },
     get permissionMode() { return mode; },
+    /** Whether every load keeps the clone's own config out (a review, crow#1875): the start reports it to crowd. */
+    get reviewIsolation() { return reviewIsolation; },
     get harnessVersion() { return harnessVersion; },
     get running() { return !!client; },
   };

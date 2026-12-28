@@ -16,7 +16,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | Command | Summary |
 | --- | --- |
 | [`crow add-link`](#crow-add-link) | Add a link to a session (idempotent for --type pr) |
-| [`crow add-merge-label`](#crow-add-merge-label) | Add the crow:merge label to the session's PR |
+| [`crow add-merge-label`](#crow-add-merge-label) | Set the session's PR to Ship and add crow:merge, unless it has ci:full |
 | [`crow add-worktree`](#crow-add-worktree) | Register a worktree for a session |
 | [`crow agent-events`](#crow-agent-events) | Print an SDK session's runtime events after a cursor |
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
@@ -34,6 +34,11 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow autostart install`](#crow-autostart-install) | Register crowd to start at login (idempotent; re-points after an upgrade) |
 | [`crow autostart status`](#crow-autostart-status) | Report whether crowd is set to start at login, and whether it's running |
 | [`crow autostart uninstall`](#crow-autostart-uninstall) | Remove the login item (leaves a running crowd alone) |
+| [`crow aws`](#crow-aws) | Wait for an AWS sign-in: Crow notices it and tells the session |
+| [`crow aws cancel-wait`](#crow-aws-cancel-wait) | Withdraw a session's wait: it no longer needs the sign-in |
+| [`crow aws check`](#crow-aws-check) | Ask now whether an AWS profile is signed in to the expected account |
+| [`crow aws status`](#crow-aws-status) | List the AWS profiles Crow knows and the sessions that wait on one |
+| [`crow aws wait`](#crow-aws-wait) | Say that a session waits on an AWS profile, and which steps wait |
 | [`crow backfill`](#crow-backfill) | Reconcile and upload historical on-disk session transcripts |
 | [`crow backfill scan`](#crow-backfill-scan) | List on-disk sessions with reconstructed metadata and upload status |
 | [`crow backfill upload`](#crow-backfill-upload) | Upload selected historical sessions (idempotent) |
@@ -42,7 +47,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ci-queue`](#crow-ci-queue) | Serialize the ci:full suite across session PRs (experimental) |
 | [`crow ci-queue ack`](#crow-ci-queue-ack) | Keep waiting on the holder's failed suite for another 45 minutes |
 | [`crow ci-queue hold`](#crow-ci-queue-hold) | Hold a PR: never labeled, and stripped if it carries ci:full |
-| [`crow ci-queue leave`](#crow-ci-queue-leave) | Leave a session PR without crow:merge to be merged by hand; don't ask again |
+| [`crow ci-queue leave`](#crow-ci-queue-leave) | Put a session's PR on Hold: the queue and the rest of Crow leave it alone |
 | [`crow ci-queue let-run`](#crow-ci-queue-let-run) | Let a PR run outside the queue: ci:full back on, never stripped, never labeled |
 | [`crow ci-queue order`](#crow-ci-queue-order) | Move a PR to the front of its repo's queue |
 | [`crow ci-queue relabel`](#crow-ci-queue-relabel) | Re-add ci:full to a PR and make it the holder |
@@ -74,11 +79,11 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow defaults set`](#crow-defaults-set) | Change workspace and automation defaults |
 | [`crow delete-session`](#crow-delete-session) | Delete a session |
 | [`crow dispatch`](#crow-dispatch) | Send a session to another of your machines through Corveil |
-| [`crow dispatch-log`](#crow-dispatch-log) | List recent deterministic dispatches (start-work runs), newest first |
+| [`crow dispatch-log`](#crow-dispatch-log) | List recent starts from ticket links, newest first |
 | [`crow dispatch-status`](#crow-dispatch-status) | Show a dispatched run's state, and its session once started |
 | [`crow edit-link`](#crow-edit-link) | Edit a link's label, URL, type, pin or visibility in place |
-| [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (types /crow-workspace --explore into the Manager) |
-| [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation |
+| [`crow explore-issue`](#crow-explore-issue) | Start exploring a ticket (read-only) |
+| [`crow find-session`](#crow-find-session) | Find the Crow session that ran an agent conversation, or that a request key created |
 | [`crow flag`](#crow-flag) | Trial flags: one-week trials with an owner, a metric and a keep-or-kill verdict |
 | [`crow flag clear`](#crow-flag-clear) | Remove one session's override, so it follows the global state again |
 | [`crow flag list`](#crow-flag-list) | List every trial flag: owner, metric, scope, state, dates, days left, verdict |
@@ -91,16 +96,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow gateway set`](#crow-gateway-set) | Set a gateway's base URL and headers |
 | [`crow generate-docs`](#crow-generate-docs) | Regenerate the generated CLI reference from ArgumentParser metadata |
 | [`crow get-agent-options`](#crow-get-agent-options) | Show the model, effort and permission mode an SDK session runs with |
+| [`crow get-merge-numbers`](#crow-get-merge-numbers) | Print what each merge costs, and the last eval results, as JSON |
 | [`crow get-scorecard`](#crow-get-scorecard) | Print the efficiency scorecard as JSON |
 | [`crow get-session`](#crow-get-session) | Get session details |
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
-| [`crow group`](#crow-group) | Group sessions in the sidebar: list, create, rename, delete, add, remove |
-| [`crow group add`](#crow-group-add) | Put sessions in a group, moving any that are in another |
-| [`crow group create`](#crow-group-create) | Make an empty group (crow group add puts sessions in it) |
-| [`crow group delete`](#crow-group-delete) | Delete a group; its sessions are ungrouped and stay out of groups |
-| [`crow group list`](#crow-group-list) | List every group with its members |
-| [`crow group remove`](#crow-group-remove) | Take sessions out of their groups; they stay out |
-| [`crow group rename`](#crow-group-rename) | Rename a group |
 | [`crow handoff-agent`](#crow-handoff-agent) | Switch a session to a different coding agent (e.g. when credits run out) |
 | [`crow hook-event`](#crow-hook-event) | Forward an agent hook event to the app (reads JSON from stdin) |
 | [`crow interrupt`](#crow-interrupt) | Stop an SDK session's running turn |
@@ -140,9 +139,12 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow machine dispatch show`](#crow-machine-dispatch-show) | Show the opt-in, the poller's state, runs waiting for approval and recent runs |
 | [`crow machine fleet-preview`](#crow-machine-fleet-preview) | Print exactly what the next live-state push to Corveil would send, without sending it |
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
+| [`crow machine set`](#crow-machine-set) | Say whether this machine stays up, for the machine picker |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
-| [`crow machines`](#crow-machines) | Your machines registered in Corveil |
+| [`crow machines`](#crow-machines) | Your machines registered in Corveil, and how the machine picker weighs them |
 | [`crow machines list`](#crow-machines-list) | List your registered machines: online, workspaces, agents and whether each takes dispatch |
+| [`crow machines picks`](#crow-machines-picks) | Sum the machine picks of the last few days: each machine's share |
+| [`crow machines weight`](#crow-machines-weight) | Set how much this machine's picker likes sending work to a machine |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
 | [`crow mark-issue-done`](#crow-mark-issue-done) | Close the session's linked issue and complete the session |
 | [`crow mark-session-visited`](#crow-mark-session-visited) | Record that a session was opened (clears an SDK session's unseen_completion) |
@@ -158,6 +160,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow mcp token mint`](#crow-mcp-token-mint) | Mint a scoped MCP bearer token |
 | [`crow mcp token revoke`](#crow-mcp-token-revoke) | Revoke an MCP bearer token or an OAuth grant |
 | [`crow merge-gate`](#crow-merge-gate) | Say whether Crow's automation may merge a PR now, and if not, why |
+| [`crow merge-train`](#crow-merge-train) | Merge each repo's Ship PRs as one train, or only plan it |
+| [`crow merge-train compare`](#crow-merge-train-compare) | Compare what the merge train planned with what happened, per PR |
+| [`crow merge-train set`](#crow-merge-train-set) | Turn the merge train on for a repo, or back to only planning |
+| [`crow merge-train status`](#crow-merge-train-status) | Show each repo's train: every PR's place, state, next step and why it waits |
 | [`crow new-session`](#crow-new-session) | Create a new session |
 | [`crow new-terminal`](#crow-new-terminal) | Create a terminal tab inside Crow (tmux) |
 | [`crow notifications`](#crow-notifications) | Read and write notification settings |
@@ -172,6 +178,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow page list`](#crow-page-list) | List the registered decision pages, newest run first |
 | [`crow page register`](#crow-page-register) | Record a decision page, or update the one at the same URL |
 | [`crow page remove`](#crow-page-remove) | Forget a registered page |
+| [`crow pr-offer`](#crow-pr-offer) | Second PRs a session opened that no session watches |
+| [`crow pr-offer dismiss`](#crow-pr-offer-dismiss) | Say a second PR isn't separate work: never offer it to this session again |
+| [`crow pr-offer list`](#crow-pr-offer-list) | List the open second-PR offers, oldest first |
 | [`crow queue`](#crow-queue) | List, remove or send an SDK session's queued messages |
 | [`crow queue list`](#crow-queue-list) | List an SDK session's queued messages, in the order they go |
 | [`crow queue remove`](#crow-queue-remove) | Take a message out of an SDK session's queue |
@@ -181,6 +190,23 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow recreate-terminal`](#crow-recreate-terminal) | Recreate a terminal to restore full scrollback (CROW-804) |
 | [`crow refresh-tickets`](#crow-refresh-tickets) | Re-poll the ticket provider now |
 | [`crow relaunch-agent`](#crow-relaunch-agent) | Relaunch a session's agent into a new terminal (CROW-1295) |
+| [`crow release`](#crow-release) | Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys |
+| [`crow release add-read`](#crow-release-add-read) | Note a read-only check a planned release turned out to need |
+| [`crow release ask`](#crow-release-ask) | Record a question that blocks a release until it is answered |
+| [`crow release changes`](#crow-release-changes) | List what a release of a repo would ship, and record nothing |
+| [`crow release clear`](#crow-release-clear) | End a hold, or answer a question |
+| [`crow release hold`](#crow-release-hold) | Say a release must not be tagged, and why |
+| [`crow release list`](#crow-release-list) | List the releases, newest first |
+| [`crow release note`](#crow-release-note) | Note a risky change, a check, a baseline, a test, a check for later, a finding or a test object, for the release's card |
+| [`crow release order`](#crow-release-order) | Make a release wait until another one is live |
+| [`crow release plan`](#crow-release-plan) | Record a release: pin its commit and list the changes since the last tag |
+| [`crow release recipe`](#crow-release-recipe) | Read and write how a repo releases |
+| [`crow release recipe set`](#crow-release-recipe-set) | Save a repo's recipe as a draft |
+| [`crow release recipe show`](#crow-release-recipe-show) | Show a repo's recipe, and whether it is a draft |
+| [`crow release rollback`](#crow-release-rollback) | Write down the commands that roll a release back, or how running them went. Runs nothing |
+| [`crow release show`](#crow-release-show) | Show one release's whole record |
+| [`crow release urls`](#crow-release-urls) | List the version URLs in the recipes, and which of them Crow may read |
+| [`crow release watch`](#crow-release-watch) | Look at a release on GitHub now, and go on following it |
 | [`crow reload-tmux-config`](#crow-reload-tmux-config) | Reload the bundled tmux config into the running server |
 | [`crow remove-link`](#crow-remove-link) | Remove a link from a session |
 | [`crow rename-session`](#crow-rename-session) | Rename a session |
@@ -200,8 +226,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow select-session`](#crow-select-session) | Switch to a session |
 | [`crow send`](#crow-send) | Send text to a session's agent, or to a terminal |
 | [`crow set-agent-options`](#crow-set-agent-options) | Change an SDK session's model, effort or permission mode |
-| [`crow set-auto-settle`](#crow-set-auto-settle) | Let auto-settle act on a session (on), or keep it off it (off) |
-| [`crow set-autonomy`](#crow-set-autonomy) | Set a session's merge mode: full-send, full-stop, or clear |
+| [`crow set-autonomy`](#crow-set-autonomy) | Set who merges a session's PR: ship, ask or hold |
 | [`crow set-goal`](#crow-set-goal) | Set or clear the org-goal tag on a session |
 | [`crow set-locked`](#crow-set-locked) | Lock/unlock a session to protect it from auto-cleanup |
 | [`crow set-mcp-writes-blocked`](#crow-set-mcp-writes-blocked) | Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, start_work, explore_todo, ticket_todo) for a session |
@@ -210,7 +235,6 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow set-session-active`](#crow-set-session-active) | Return a session to active |
 | [`crow set-status`](#crow-set-status) | Set session status |
 | [`crow set-ticket`](#crow-set-ticket) | Set ticket metadata |
-| [`crow settle-session`](#crow-settle-session) | Settle a session as done for now: it leaves Active for Settled, and its SDK runner is parked |
 | [`crow setup`](#crow-setup) | First-time setup for Crow |
 | [`crow skin`](#crow-skin) | List, make, install and remove web UI skins |
 | [`crow skin add`](#crow-skin-add) | Validate a skin file and install it as a custom skin |
@@ -222,9 +246,11 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow skin get`](#crow-skin-get) | Show one skin with every token resolved |
 | [`crow skin list`](#crow-skin-list) | List the skins crowd serves, built in and custom, and the default |
 | [`crow skin remove`](#crow-skin-remove) | Remove a custom skin (built-ins cannot be removed) |
-| [`crow snooze-session`](#crow-snooze-session) | Hide a session until a time; it wakes early only when it needs you |
-| [`crow spawn-child`](#crow-spawn-child) | Start a ticketless child session that owns one PR (threads.children trial) |
+| [`crow snooze-session`](#crow-snooze-session) | Set a session aside until a time; it wakes early only when it needs you |
+| [`crow spawn-child`](#crow-spawn-child) | Start a ticketless child session that owns one PR |
 | [`crow start-agent`](#crow-start-agent) | Start an SDK session's agent with its first prompt |
+| [`crow start-options`](#crow-start-options) | List the agents a session can start with, and their models, efforts and modes |
+| [`crow start-preview`](#crow-start-preview) | Say what an issue or pull request link would start |
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow start-work`](#crow-start-work) | Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace) |
 | [`crow stop-agent-task`](#crow-stop-agent-task) | Stop one background task of an SDK session (a command, Monitor or subagent), or all of them |
@@ -264,7 +290,6 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ui`](#crow-ui) | View or change UI display preferences |
 | [`crow ui get`](#crow-ui-get) | Show the current UI display preferences |
 | [`crow ui set`](#crow-ui-set) | Change UI display preferences |
-| [`crow unsettle-session`](#crow-unsettle-session) | Bring a settled session back to its section |
 | [`crow unsnooze-session`](#crow-unsnooze-session) | End a session's snooze now |
 | [`crow version`](#crow-version) | Show the local build and check for upstream updates |
 | [`crow version check`](#crow-version-check) | Compare this build against corveil/crow main |
@@ -277,13 +302,14 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow web-password clear`](#crow-web-password-clear) | Remove the web-access password |
 | [`crow web-password set`](#crow-web-password-set) | Set or change the web-access password |
 | [`crow web-password status`](#crow-web-password-status) | Report whether a web-access password is set |
-| [`crow work-on-issue`](#crow-work-on-issue) | Start working on a ticket (types /crow-workspace into the Manager) |
+| [`crow work-on-issue`](#crow-work-on-issue) | Start a session on a ticket |
 | [`crow workspace`](#crow-workspace) | Manage workspaces (Settings → Workspaces) |
 | [`crow workspace add`](#crow-workspace-add) | Create a workspace |
 | [`crow workspace edit`](#crow-workspace-edit) | Change fields on an existing workspace |
 | [`crow workspace get`](#crow-workspace-get) | Show one workspace's full configuration |
 | [`crow workspace list`](#crow-workspace-list) | List every configured workspace |
 | [`crow workspace remove`](#crow-workspace-remove) | Delete a workspace from the configuration |
+| [`crow workspace repos`](#crow-workspace-repos) | List the repos cloned in a workspace's folder |
 
 ---
 
@@ -307,15 +333,17 @@ crow add-link --session <session> --label <label> --url <url> [--type <type>] [-
 
 ## `crow add-merge-label`
 
-Add the crow:merge label to the session's PR.
+Set the session's PR to Ship and add crow:merge, unless it has ci:full.
 
 ```
 crow add-merge-label --session <session>
 ```
 
-Requires a linked PR (attach one with `crow add-link --type pr --url …`) and a provider whose backend supports auto-merge labels.
+The same setting as `crow set-autonomy --session <uuid> ship`, with the label put on the PR right away. Requires a linked PR (attach one with `crow add-link --type pr --url …`) and a provider whose backend supports labels.
 
-The label is applied even when Crow's auto-merge watcher can't act on it (the watcher is off, or the repo has GitHub "Allow auto-merge" disabled). In that case the response carries an additional `warning` field explaining why nothing will merge; `ok` is still true, because the label did land.
+The setting is stored even when the auto-merge watcher is off. In that case the response carries an additional `warning` field explaining why nothing will merge; `ok` is still true, because the label did land.
+
+Run inside a session, it is refused for that session's own PR unless the PR is already set to Ship: loosening the setting is the operator's call.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -428,7 +456,9 @@ crow agents runtime-status [--refresh]
 
 `bundle` is the Agent SDK runtime crowd ships: whether it is present, its protocol, the SDK and Claude Code versions it was built with, and the oldest Codex its client accepts (`codex_min`). `node`, `claude` and `codex` are what crowd found on this host (versions only, never paths). `harnesses` says which agents this host can start on it, and `ready` is true when the bundle and Node can run at least one. Node must be 18.14.0 or newer and Codex 0.171.0 or newer. A Claude Code older than the SDK's version is a warning, not a failure.
 
-crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version` and `codex --version` can take up to 20 seconds).
+`codex_account` is Codex's sign-in (signed_in, signed_out or not_required) and its 5-hour and weekly usage, asked of Codex itself (`account/read`); Crow never reads Codex's credential files. Signed out, run `codex login`.
+
+crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version` and `codex --version` can take up to 20 seconds, and Codex's sign-in up to 15 more). Whether a session can start never waits on the sign-in.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -446,7 +476,7 @@ crow agents set [--default <default>] [--work <work>] [--review <review>] [--job
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release with Claude Code, and coding sessions with Codex too; anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message. --sdk-prompt-suggestions true|false decides whether an SDK session suggests your next message after each reply, shown grayed out in its message box (on by default; each suggestion is a small extra model call). It applies to runners started after the change.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release with Claude Code or Codex (Codex where `crow agents runtime-status` says this host can start it); anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message. --sdk-prompt-suggestions true|false decides whether an SDK session suggests your next message after each reply, shown grayed out in its message box (on by default; each suggestion is a small extra model call). It applies to runners started after the change.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -494,10 +524,10 @@ crow answer-question --session <session> [--tool-id <tool-id>] [--request <reque
 Answer an approval an SDK session's agent is waiting on.
 
 ```
-crow approve --session <session> [--request <request>] --decision <decision> [--feedback|--message <feedback>]
+crow approve --session <session> [--request <request>] --decision <decision> [--feedback|--message <feedback>] [--answer <answer> ...]
 ```
 
-For a session on the SDK runtime. --decision accept lets this one tool call run; always also allows calls like it for the rest of the session ("Always allow this session", only where the request offers it; accept-for-session is the same decision); decline refuses it and the turn goes on, with --feedback telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
+For a session on the SDK runtime. --decision accept lets this one tool call run; always also allows calls like it for the rest of the session ("Always allow this session", only where the request offers it; accept-for-session is the same decision); decline refuses it and the turn goes on, with --feedback telling the agent what to do instead; cancel refuses it and stops the turn. --request names it (pending_request.id in get-session, or any id in agent_runner.pending_requests); without it, it answers the session's one open approval, and fails when there is none or several (listing their ids). An MCP server's form is filled in with --answer <question id>=<answer> and --decision accept: a choice by its label, anything else as typed, and the flag again for another field or another choice of a multi-select one; a field left out gets its default, and <question id>= sends it empty. get-session lists a pending form's fields as pending_request.questions (id, question, options, default, required) beside its reason. Refused for terminal sessions and for a request that is no longer pending or live. Prints {session_id, request_id, decision}.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -505,6 +535,7 @@ For a session on the SDK runtime. --decision accept lets this one tool call run;
 | `--request` | `<request>` | no | The approval's request id (pending_request.id in get-session) |
 | `--decision` | `<decision>` | yes | accept, always, decline or cancel |
 | `--feedback`, `--message` | `<feedback>` | no | With --decision decline: what the agent should do instead (--message is the same) |
+| `--answer` | `<answer>` _(repeatable)_ | no | With --decision accept: <question id>=<answer> for an MCP server's form (ids in get-session's pending_request.questions), or <question id>= to send it empty; repeat it for more |
 
 ---
 
@@ -575,7 +606,7 @@ config_readable is false when config.json exists but could not be decoded — th
 Change the automation settings.
 
 ```
-crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--modernize-after-days <modernize-after-days>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>] [--deterministic-dispatch <deterministic-dispatch>]
+crow automation set [--remote-control-enabled <remote-control-enabled>] [--manager-auto-permission-mode <manager-auto-permission-mode>] [--review-auto-permission-mode <review-auto-permission-mode>] [--coder-view-auto-permission-mode <coder-view-auto-permission-mode>] [--jobs-auto-permission-mode <jobs-auto-permission-mode>] [--attribution-trailers <attribution-trailers>] [--attribution-model <attribution-model>] [--auto-create-watcher-enabled <auto-create-watcher-enabled>] [--auto-merge-watcher-enabled <auto-merge-watcher-enabled>] [--review-in-progress-label <review-in-progress-label>] [--respond-to-changes-requested <respond-to-changes-requested>] [--respond-to-failed-checks <respond-to-failed-checks>] [--auto-rebase-and-resolve-conflicts <auto-rebase-and-resolve-conflicts>] [--auto-re-request-review <auto-re-request-review>] [--pr-update-strategy <pr-update-strategy>] [--modernize-after-days <modernize-after-days>] [--auto-compact <auto-compact>] [--auto-compact-min-context-tokens <auto-compact-min-context-tokens>] [--auto-compact-idle-minutes <auto-compact-idle-minutes>] [--auto-kickoff-enabled <auto-kickoff-enabled>] [--auto-kickoff-daily-limit <auto-kickoff-daily-limit>]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -586,11 +617,9 @@ Everything here is live within about one board poll (~60s) — the daemon re-rea
 
 --auto-compact sends /compact into idle Claude Code sessions whose context is at least --auto-compact-min-context-tokens, once they have been idle --auto-compact-idle-minutes and while their prompt cache is still warm. Compaction keeps a summary, not the conversation: the agent loses detail. See docs/context-compaction.md.
 
---modernize-after-days applies while --auto-rebase-and-resolve-conflicts is on. A Crow PR that has gone longer than that without its base's newer commits is not rebased or merged: Crow asks the session's agent once per head to run /crow-modernize, which decides MODERNIZE, REWORK or CLOSE first. 0 turns the check off. See docs/automation.md.
+--modernize-after-days applies while --auto-rebase-and-resolve-conflicts is on. A Crow PR that has gone longer than that without its base's newer commits is not rebased or merged: Crow asks the session's agent once per head to run /crow-catch-up, which decides MODERNIZE, REWORK or CLOSE first. 0 turns the check off. See docs/automation.md.
 
 --auto-kickoff-enabled lets a /crow-backlog-brief round label crow:auto on up to --auto-kickoff-daily-limit tickets in any 24 hours that pass the brief's written litmus. The crow:auto watcher (--auto-create-watcher-enabled) starts their work sessions; while it is off the brief labels nothing. Off by default. See docs/automation.md.
-
---deterministic-dispatch is experimental and off by default. While it is on, every ticket URL dispatch (the board's Start Working and Start Exploring, single and batch; Scratch Work; MCP start_work; the crow:auto and crow:explore watcher) runs crowd's `crow start-work` instead of typing /crow-workspace into the primary Manager. The call answers once the dispatch has started; each one writes a line to crowd-automation.log, and a created session sends the Auto-Workspace Created notification. Label dispatches run --unattended.
 
 The tab's three board-filter lists (excluded review repos, ignored review labels, excluded ticket repos) are `AppConfig.defaults` fields, so they belong to `crow defaults set` — one writer, one set of semantics. `crow automation get` echoes them read-only for context.
 
@@ -605,19 +634,18 @@ The tab's three board-filter lists (excluded review repos, ignored review labels
 | `--attribution-model` | `<attribution-model>` | no | Include the model in Crow footers printed by `crow attribution` (true or false) |
 | `--auto-create-watcher-enabled` | `<auto-create-watcher-enabled>` | no | Auto-launch a workspace for crow:auto / crow:explore labeled issues (true or false) |
 | `--auto-merge-watcher-enabled` | `<auto-merge-watcher-enabled>` | no | Auto-merge Crow-authored PRs labeled crow:merge (true or false) |
-| `--review-in-progress-label` | `<review-in-progress-label>` | no | Label PRs crow:reviewing while a Crow review is in progress (true or false) |
+| `--review-in-progress-label` | `<review-in-progress-label>` | no | Set a crow/reviewing commit status on PRs while a Crow review is in progress (true or false) |
 | `--respond-to-changes-requested` | `<respond-to-changes-requested>` | no | Type a fix-it instruction into the session on a changes-requested review (true or false) |
 | `--respond-to-failed-checks` | `<respond-to-failed-checks>` | no | Type a fix-it instruction into the session when CI checks fail (true or false) |
 | `--auto-rebase-and-resolve-conflicts` | `<auto-rebase-and-resolve-conflicts>` | no | Bring behind or conflicting Crow PRs up to date with the base, per --pr-update-strategy, and hand conflicts to the agent (true or false) |
-| `--auto-re-request-review` | `<auto-re-request-review>` | no | Re-request review once a changes-requested PR's findings are addressed (true or false) |
-| `--pr-update-strategy` | `<pr-update-strategy>` | no | How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins. Values: `rebase`, `merge`. |
-| `--modernize-after-days` | `<modernize-after-days>` | no | Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-modernize (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7) |
+| `--auto-re-request-review` | `<auto-re-request-review>` | no | Re-request review once a changes-requested PR's findings are addressed, or when only a stale approval holds a PR set to Ship (true or false) |
+| `--pr-update-strategy` | `<pr-update-strategy>` | no | How behind or conflicting PRs are updated, by auto-rebase and in the conflict prompt: rebase (rebase + force-with-lease, the default; the prompt merges once a PR has a review) or merge (merge the base in and push without force; never rewrites history). A workspace's own setting wins. Values: `rebase`, `merge`. |
+| `--modernize-after-days` | `<modernize-after-days>` | no | Days a Crow PR may go without its base's newer commits before auto-rebase stops updating it and asks the agent to run /crow-catch-up (MODERNIZE, REWORK or CLOSE) instead. 0 turns this off (0-365, default 7) |
 | `--auto-compact` | `<auto-compact>` | no | Type /compact into large, idle Claude Code sessions before their prompt cache expires. Compaction loses detail (true or false) |
 | `--auto-compact-min-context-tokens` | `<auto-compact-min-context-tokens>` | no | Context size, in tokens, that counts as large (10000-10000000) |
 | `--auto-compact-idle-minutes` | `<auto-compact-idle-minutes>` | no | Minutes since the session's last model call before it is compacted (1-1440) |
 | `--auto-kickoff-enabled` | `<auto-kickoff-enabled>` | no | Let /crow-backlog-brief label crow:auto on tickets that pass its litmus. Needs --auto-create-watcher-enabled to start them (true or false) |
 | `--auto-kickoff-daily-limit` | `<auto-kickoff-daily-limit>` | no | Most tickets the brief labels crow:auto in any 24 hours, across every brief (1-25) |
-| `--deterministic-dispatch` | `<deterministic-dispatch>` | no | Experimental. Set up work sessions for ticket URLs with crowd's start-work, not by typing /crow-workspace into the primary Manager (true or false) |
 
 ---
 
@@ -681,6 +709,91 @@ crow autostart uninstall [--json]
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--json` | — | no | Print the status as JSON |
+
+---
+
+## `crow aws`
+
+Wait for an AWS sign-in: Crow notices it and tells the session.
+
+```
+crow aws <wait|cancel-wait|check|status>
+```
+
+A session whose next steps need AWS says so with crow aws wait, then ends its turn. The Inbox shows what it waits on, with buttons to sign in on this Mac or from a phone. When the profile is signed in to the expected account, wherever that was done, the session gets one message naming the steps it can now run. Nobody has to type that they signed in.
+
+The operator adds each profile once, with the account number it should reach, in Settings → Integrations → AWS. There is no verb for that. Until then Crow runs no AWS command for it.
+
+Crow asks with aws sts get-caller-identity and keeps only the account number and whether it worked. It opens no file under ~/.aws. It asks only while a session waits (when a sign-in is written there, and once a minute), and for crow aws check and crow aws wait.
+
+Subcommands: [`wait`](#crow-aws-wait), [`cancel-wait`](#crow-aws-cancel-wait), [`check`](#crow-aws-check), [`status`](#crow-aws-status).
+
+---
+
+## `crow aws cancel-wait`
+
+Withdraw a session's wait: it no longer needs the sign-in.
+
+```
+crow aws cancel-wait --session <session> [--profile <profile>]
+```
+
+Without --profile, every wait of the session goes. cancelled lists the profiles it no longer waits on.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--profile` | `<profile>` | no | Only the wait on this AWS profile |
+
+---
+
+## `crow aws check`
+
+Ask now whether an AWS profile is signed in to the expected account.
+
+```
+crow aws check --profile <profile>
+```
+
+For just before a step that needs AWS. Go on only with signed_in: true. Anything else: crow aws wait. It exits 0 either way.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--profile` | `<profile>` | yes | AWS profile name |
+
+---
+
+## `crow aws status`
+
+List the AWS profiles Crow knows and the sessions that wait on one.
+
+```
+crow aws status
+```
+
+Reads what Crow has stored and last heard. It runs no AWS command.
+
+---
+
+## `crow aws wait`
+
+Say that a session waits on an AWS profile, and which steps wait.
+
+```
+crow aws wait --session <session> --profile <profile> [--step <step> ...]
+```
+
+Asks AWS first. With waiting: false the profile is signed in to the expected account, so run the steps now: no message follows. With waiting: true, do what needs no AWS and end the turn: Crow sends the session one message when it can go on, after its turn if it is busy.
+
+state says where the profile stands: signed_in, signed_out, other_account (found_account is the one it reached), not_added (the operator adds it in Settings → Integrations → AWS), no_profile, no_cli, no_answer or failed. message says it in words.
+
+Waiting again on the same profile adds steps to the wait. The wait survives a crowd restart, and ends when the session is completed, archived or deleted.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | Session UUID |
+| `--profile` | `<profile>` | yes | AWS profile name |
+| `--step` | `<step>` _(repeatable)_ | no | A step that waits on the sign-in, in a few words (repeatable) |
 
 ---
 
@@ -753,7 +866,7 @@ crow batch-explore-issues [--url <url> ...] [--urls-file <urls-file>]
 
 URLs are sent in order: every --url first, then the lines of --urls-file. Malformed URLs are not rejected locally — the daemon drops them into the `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
-With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log. A batch gets one `results` row per URL; at most three run at once.
+crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answers once the start is under way: "route":"start-work" and a status of dispatched or already_dispatching. What came of it goes to the dispatch log (`crow dispatch-log`). A setup that fails opens a Manager to finish it. A batch gets one `results` row per URL; at most three run at once.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -772,7 +885,7 @@ crow batch-work-on-issues [--url <url> ...] [--urls-file <urls-file>]
 
 URLs are sent in order: every --url first, then the lines of --urls-file. Malformed URLs are not rejected locally — the daemon drops them into the `rejected` array and starts the rest, so one bad ticket can't block the batch.
 
-With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log. A batch gets one `results` row per URL; at most three run at once.
+crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answers once the start is under way: "route":"start-work" and a status of dispatched or already_dispatching. What came of it goes to the dispatch log (`crow dispatch-log`). A setup that fails opens a Manager to finish it. A batch gets one `results` row per URL; at most three run at once.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -833,13 +946,13 @@ The "Skip" answer to a holder whose ci:full was removed or whose failure got no 
 
 ## `crow ci-queue leave`
 
-Leave a session PR without crow:merge to be merged by hand; don't ask again.
+Put a session's PR on Hold: the queue and the rest of Crow leave it alone.
 
 ```
 crow ci-queue leave --repo <repo> --pr <pr>
 ```
 
-The "Leave by hand" answer. To queue it instead, add crow:merge: crow add-merge-label --session <uuid>.
+The same as crow set-autonomy --session <uuid> hold. To queue the PR instead, set it to ship.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1271,14 +1384,16 @@ Prints `{"ok": true|false, "message": "…", "path": "…"}`. Branch on `ok`, no
 Create an additional Manager session.
 
 ```
-crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <workspace>] [--name <name>] [--prompt <prompt>] [--prompt-file <prompt-file>]
+crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <workspace>] [--name <name>] [--prompt <prompt>] [--prompt-file <prompt-file>] [--host <machine|auto>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
 --workspace tags the new Manager with a workspace for its whole life: it launches with that workspace's AI gateway (and with none when the workspace has none; it never uses the Manager gateway), ships its transcripts when the workspace has session-log upload on, and starts with the workspace's provider, repos and custom instructions. Every extra Manager needs one. Omitted, it comes from the tagged Manager this runs in ($CROW_SESSION_ID), then `defaults.managerWorkspace` (`crow defaults set --manager-workspace`); if neither resolves, the command fails rather than guess. The tag cannot be changed later, and the primary Manager is never tagged.
 
 --prompt / --prompt-file hand the new Manager a brief in the same call: the text is written to a brief file and passed to the agent as its first prompt on launch (argv, nothing pasted), after the workspace brief. --prompt-file - reads stdin. The response's `seeded` says whether it rode the launch. --name names the Manager at creation (same rules as rename-session), so it never comes up as "Manager N" and skips the Manager context's rename step.
 
---runtime terminal|sdk picks how the Manager's agent runs; omitted, it is the configured runtime for new Managers (`crow agents set --manager-runtime`). sdk needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code; an explicit sdk the Manager can't use is refused, and no Manager is created. An SDK Manager has no terminal: it opens in the session view, its prompt is its first message, and `seeded` says whether the agent acknowledged it.
+--runtime terminal|sdk picks how the Manager's agent runs; omitted, it is the configured runtime for new Managers (`crow agents set --manager-runtime`). sdk needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code or Codex (Codex where this host can start it on the SDK); an explicit sdk the Manager can't use is refused, and no Manager is created. An SDK Manager has no terminal: it opens in the session view, its prompt is its first message, and `seeded` says whether the agent acknowledged it. --model, --effort and --permission-mode pick how it runs, need the SDK runtime and go only to a Manager on this machine; `crow start-options` lists what each agent takes.
+
+--host (the machines.picker trial) picks the machine it runs on: this (here, as without it), another of your machines by id or label, or auto for the least-loaded one that can take it (crow machines list --workspace shows the scores). Another machine gets it through Corveil dispatch, pinned to it, and must have taken dispatch for the workspace (crow machine dispatch enable there); it needs --prompt (up to 16 KB), which becomes its first message, and it names and runs the Manager by its own defaults. Automatic never picks a machine whose opt-in Corveil doesn't report; picked by hand, the reply's warning says so. The reply then has dispatched, run_id and host (crow dispatch-status <run_id> follows it). Every pick is logged (crow machines picks). Local-only for another machine or auto.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1288,6 +1403,10 @@ crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <w
 | `--name` | `<name>` | no | Session name (same rules as rename-session); the lowest unused "Manager N" when omitted |
 | `--prompt` | `<prompt>` | no | First prompt for the new Manager, passed as argv on launch |
 | `--prompt-file` | `<prompt-file>` | no | Read the first prompt from a file ('-' for stdin) |
+| `--host` | `<machine\|auto>` | no | The machine it runs on: this, a machine id or label, or auto (machines.picker trial) |
+| `--model` | `<model>` | no | The SDK session's model |
+| `--effort` | `<effort>` | no | The SDK session's effort level |
+| `--permission-mode` | `<plan\|default\|acceptEdits\|auto>` | no | The SDK session's permission mode |
 
 ---
 
@@ -1324,7 +1443,7 @@ Echoes the whole defaults block, including `exclude_dirs` and `mirror_claude_mcp
 Change workspace and automation defaults.
 
 ```
-crow defaults set [--provider <provider>] [--cli <cli>] [--branch-prefix <branch-prefix>] [--binary <binary> ...] [--corveil-auto-update <corveil-auto-update>] [--corveil-version <corveil-version>] [--manager-workspace <manager-workspace>] [--max-live-children <max-live-children>] [--add-exclude-review-repo <add-exclude-review-repo> ...] [--remove-exclude-review-repo <remove-exclude-review-repo> ...] [--clear-exclude-review-repos] [--add-exclude-ticket-repo <add-exclude-ticket-repo> ...] [--remove-exclude-ticket-repo <remove-exclude-ticket-repo> ...] [--clear-exclude-ticket-repos] [--add-ignore-review-label <add-ignore-review-label> ...] [--remove-ignore-review-label <remove-ignore-review-label> ...] [--clear-ignore-review-labels]
+crow defaults set [--provider <provider>] [--cli <cli>] [--branch-prefix <branch-prefix>] [--binary <binary> ...] [--corveil-auto-update <corveil-auto-update>] [--corveil-version <corveil-version>] [--manager-workspace <manager-workspace>] [--max-live-children <max-live-children>] [--child-notice-minutes <child-notice-minutes>] [--add-exclude-review-repo <add-exclude-review-repo> ...] [--remove-exclude-review-repo <remove-exclude-review-repo> ...] [--clear-exclude-review-repos] [--add-exclude-ticket-repo <add-exclude-ticket-repo> ...] [--remove-exclude-ticket-repo <remove-exclude-ticket-repo> ...] [--clear-exclude-ticket-repos] [--add-ignore-review-label <add-ignore-review-label> ...] [--remove-ignore-review-label <remove-ignore-review-label> ...] [--clear-ignore-review-labels]
 ```
 
 Only the flags you pass change; at least one is required.
@@ -1333,9 +1452,11 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 
 --provider and --cli are stored independently and neither implies the other, matching how GitManager reads them; setting only one warns if the resulting pair is crossed. --corveil-auto-update is live and on by default: Crow downloads from corveil/corveil-releases, verifies checksums, and hot-swaps the symlink. When it is on, Crow owns binaries[corveil] (a previous source-build path is adopted, not skipped). Pass false to leave an operator path, including out/, alone.
 
---manager-workspace is the workspace `crow create-manager` and the web "+" button tag a new extra Manager with when they name none. Every extra Manager needs a workspace, so with this unset, `create-manager` without --workspace fails and "+" opens the workspace dialog. It is stored by name, follows a workspace rename, is cleared when that workspace is removed, and never applies to the primary Manager; pass '' to clear it.
+--manager-workspace is the workspace `crow create-manager` tags a new extra Manager with when it names none, and the one the web's New starts on. Every extra Manager needs a workspace, so with this unset, `create-manager` without --workspace fails. It is stored by name, follows a workspace rename, is cleared when that workspace is removed, and never applies to the primary Manager; pass '' to clear it.
 
---max-live-children is how many live children (not completed or archived) one session may have at once through `crow spawn-child` (crow#1823, behind the threads.children trial flag): 1 to 50, default 5. The next spawn is refused and lists the live ones.
+--max-live-children is how many live children (not completed or archived) one session may have at once through `crow spawn-child` (crow#1823): 1 to 50, default 5. The next spawn is refused and lists the live ones. Other sessions that record it as parent, such as a Manager's tickets, don't count.
+
+--child-notice-minutes is the fewest minutes between two lines about one child in its parent's child notices (crow#1831): 1 to 1440, default 10. Newer news from that child waits for the next notice after it.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1347,6 +1468,7 @@ Most of these are live. The provider and CLI are re-read on each repo scan, the 
 | `--corveil-version` | `<corveil-version>` | no | corveil-releases tag to keep linked: 'latest' or a pin like v0.4.32 |
 | `--manager-workspace` | `<manager-workspace>` | no | Workspace new extra Managers are tagged with when create-manager names none (name or UUID; '' clears) |
 | `--max-live-children` | `<max-live-children>` | no | Live children one session may have at once through spawn-child (1-50; default 5) |
+| `--child-notice-minutes` | `<child-notice-minutes>` | no | Fewest minutes between two lines about one child in its parent's notices (1-1440; default 10) |
 | `--add-exclude-review-repo` | `<add-exclude-review-repo>` _(repeatable)_ | no | Repo to hide from the review board; supports one wildcard, e.g. 'owner/*' (repeatable) |
 | `--remove-exclude-review-repo` | `<remove-exclude-review-repo>` _(repeatable)_ | no | Repo to stop hiding from the review board (repeatable) |
 | `--clear-exclude-review-repos` | — | no | Empty the review-board repo exclusions |
@@ -1381,7 +1503,7 @@ Send a session to another of your machines through Corveil.
 crow dispatch [--host <host>] --workspace <workspace> [--url <url>] [--prompt <prompt>] [--repo <repo>] [--mode <mode>] [--agent <agent>] [--autonomy <autonomy>] [--expires-in <expires-in>] [--no-wait] [--wait-seconds <wait-seconds>]
 ```
 
-Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the threads.children trial on). --mode defaults from the URL. --autonomy (full-send or full-stop) is for work sessions; a mode the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
+Queues a crow-session run in Corveil for the machine --host names (its machine id or label, or auto for any of your machines that has the workspace and is online), then waits for that machine to start it and prints the session id. With the machines.picker trial on, auto runs the picker (crow machines list --workspace --mode work shows the scores): the run is pinned to the best machine that can take it and has confirmed it takes dispatch (this one only if its own dispatch policy would take the run as sent). When the best one is a machine whose opt-in Corveil doesn't report, or such a machine sends no load sample and so might be the best, the run isn't pinned: it is left to Corveil's routing, as with the trial off (routing: corveil, best_unconfirmed and a warning name the machine passed over). When none fits, the error says why each was skipped and nothing is sent. --url takes an issue (work, explore) or a pull request (review); --prompt starts a Manager, or with --repo a ticketless work session on that repo (the receiving machine needs the SDK runtime on for work sessions). --mode defaults from the URL. --autonomy (ship, ask or hold) is for work sessions; a setting the machine couldn't put in force comes back as output.autonomy_error, and a session whose agent didn't start or a Manager that didn't get its prompt as output.start_warning, both printed as a warning. The run goes only through --workspace's own Corveil gateway, so the workspace must be configured here. The receiving machine checks the run against its own allowlist (crow machine dispatch enable). Local-only.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1392,7 +1514,7 @@ Queues a crow-session run in Corveil for the machine --host names (its machine i
 | `--repo` | `<repo>` | no | The repository a prompt is for (owner/repo) |
 | `--mode` | `<mode>` | no | work, explore, review or manager |
 | `--agent` | `<agent>` | no | The agent kind (manager runs only) |
-| `--autonomy` | `<autonomy>` | no | full-send or full-stop for a work session |
+| `--autonomy` | `<autonomy>` | no | The merge setting of a work session: ship, ask or hold |
 | `--expires-in` | `<expires-in>` | no | How long the run may wait: seconds or a duration (24h) |
 | `--no-wait` | — | no | Print the queued run and return without waiting |
 | `--wait-seconds` | `<wait-seconds>` | no | How long to wait for the session (default 900). Default: `900`. |
@@ -1401,13 +1523,13 @@ Queues a crow-session run in Corveil for the machine --host names (its machine i
 
 ## `crow dispatch-log`
 
-List recent deterministic dispatches (start-work runs), newest first.
+List recent starts from ticket links, newest first.
 
 ```
 crow dispatch-log [--limit <limit>]
 ```
 
-Each entry is one URL that the board, crow:auto / crow:explore, Scratch or MCP sent through start-work while deterministic dispatch was on: url, at, origin, explore, status (ok or error), session_id and session_name when it worked, step and message when it didn't, and fallback_session_id / fallback_session_name (or no_fallback_reason) for the fallback Manager a failure was handed to. crowd keeps the last 200 in ~/.local/share/crow/dispatch-log.json, across restarts. locked says whether the flag is on, which locks the primary Manager.
+Each entry is one URL that New, the board, crow:auto / crow:explore, Scratch or MCP sent through start-work: url, at, origin, explore, status (ok or error), session_id and session_name when it worked, step and message when it didn't, and fallback_session_id / fallback_session_name (or no_fallback_reason) for the fallback Manager a failure was handed to, and cloned_path, the clone start-work made when the repo had none. crowd keeps the last 200 in ~/.local/share/crow/dispatch-log.json, across restarts.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1454,13 +1576,13 @@ crow edit-link --session <session> [--id <id>] [--url <url>] [--label <label>] [
 
 ## `crow explore-issue`
 
-Start exploring a ticket (types /crow-workspace --explore into the Manager).
+Start exploring a ticket (read-only).
 
 ```
 crow explore-issue --url <url>
 ```
 
-With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log.
+crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answers once the start is under way: "route":"start-work" and a status of dispatched or already_dispatching. What came of it goes to the dispatch log (`crow dispatch-log`). A setup that fails opens a Manager to finish it.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1470,17 +1592,20 @@ With `crow automation set --deterministic-dispatch true` (experimental), crowd r
 
 ## `crow find-session`
 
-Find the Crow session that ran an agent conversation.
+Find the Crow session that ran an agent conversation, or that a request key created.
 
 ```
-crow find-session --agent-session <agent-session>
+crow find-session [--agent-session <agent-session>] [--request-key <uuid>]
 ```
 
 --agent-session takes the agent's own conversation id (a Claude Code session id, a Codex thread id, a Cursor chat id, …): the full id, a unique prefix of at least 4 characters, or a transcript path such as ~/.claude/projects/<dir>/<id>.jsonl. Prints {session_id, name, status, kind, agent_kind, conversation}. Fails when nothing matches or the prefix matches more than one conversation.
 
+--request-key takes the key a crow new-session was given and prints {request_key, session_id, name}, the last two null when no session has it. Exits 75 when crowd didn't answer.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--agent-session` | `<agent-session>` | yes | Agent conversation id, unique prefix, or transcript path |
+| `--agent-session` | `<agent-session>` | no | Agent conversation id, unique prefix, or transcript path |
+| `--request-key` | `<uuid>` | no | The key crow new-session was given |
 
 ---
 
@@ -1554,7 +1679,7 @@ Without --session: starts a trial now, for 7 days unless --days says otherwise (
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| _(positional)_ | `<key>` | yes | The flag's key, such as threads.idlePark (crow flag list) |
+| _(positional)_ | `<key>` | yes | The flag's key, such as ci.fullChip (crow flag list) |
 | `--days` | `<days>` | no | How long the trial runs, in days (1 to 30, default 7) |
 | `--session` | `<session>` | no | Turn it on for this session only (session UUID) |
 
@@ -1568,7 +1693,7 @@ Record a trial's verdict: keep (leave it on) or kill (turn it off).
 crow flag verdict <key> <verdict> [--note <note>] [--by <by>]
 ```
 
-The flag must have a trial (crow flag on). A later verdict on the same trial replaces this one. --by defaults to the connected Corveil user's name, else this machine's user. /crow-record-decisions copies each verdict into Corveil as a Decision (the control room runs it).
+The flag must have a trial (crow flag on). A later verdict on the same trial replaces this one. --by defaults to the connected Corveil user's name, else this machine's user. /crow-control-room copies each verdict into Corveil as a Decision.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1684,11 +1809,27 @@ Show the model, effort and permission mode an SDK session runs with.
 crow get-agent-options --session <session>
 ```
 
-Also lists what it can change to: "models" (each with its effort levels and whether it has Auto mode), "effort_levels" for the current model, and "permission_modes". The models are the ones this session's Claude Code offers ("catalog": "live"), read from its runner while Claude Code runs: reading never starts it. Until this session's list is known, another session's is shown ("cached"); with neither the list is empty ("none"). "model_default" and "effort_default" are true when none was chosen (Claude Code's default model, the model's default effort). "auto_per_model" is false when Auto doesn't depend on the model (Codex, whose Auto is its own reviewer). "context_window" is the current model's window in tokens.
+Also lists what it can change to: "models" (each with its effort levels and whether it has Auto mode), "effort_levels" for the current model, and "permission_modes". The models are the ones this session's Claude Code offers ("catalog": "live"), read from its runner: reading never starts the session's Claude Code. Until this session's list is known, another session's is shown ("cached"); with neither the list is empty ("none"). "model_default" and "effort_default" are true when none was chosen: "model" and "effort" are then the defaults in effect, null when not known. "auto_per_model" is false when Auto doesn't depend on the model (Codex, whose Auto is its own reviewer). "context_window" is the current model's window in tokens.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow get-merge-numbers`
+
+Print what each merge costs, and the last eval results, as JSON.
+
+```
+crow get-merge-numbers [--repo <repo>]
+```
+
+pipeline: per repo and UTC day for 30 days, full suites and branch updates per merged PR, unasked suites on held PRs, and minutes from approval to merge, with targets and each repo's own normal. evals: per suite, its last run on this machine, or a null last and the command that runs it. A number that can't be given is null. Reading never starts an eval.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Only this repo, as owner/name |
 
 ---
 
@@ -1712,9 +1853,9 @@ Get session details.
 crow get-session --session <session>
 ```
 
-Prints the session as JSON: its status, agent, ticket and timestamps, and whether its agent takes input (agent_state, last_prompt_at, agent_terminal_id). A session on the SDK runtime also carries its runtime fields (pending_request, doing_now, background_tasks, ...) and parked_at: when Crow parked the session's idle runner to free its memory (the threads.idlePark trial), or null when it isn't parked. A parked session reads agent_state idle, and the next input that must reach its agent starts a runner that resumes the conversation. docs/cli-reference.md describes every field.
+Prints the session as JSON: its status, agent, ticket and timestamps, and whether its agent takes input (agent_state, last_prompt_at, agent_terminal_id). A session on the SDK runtime also carries its runtime fields (pending_request, doing_now, background_tasks, ...). docs/cli-reference.md describes every field.
 
-parent_session_id is the session that spawned this one, or null. While the threads.lineage trial flag is on, crowd records it once at creation: the session whose $CROW_SESSION_ID new-session, create-manager, start-review, start-work or todo explore|ticket sent as from_session, or the session crow mcp serve runs in for an MCP spawn, when that session exists. The web UI, token and OAuth MCP callers, and crowd's own automations record none. It never changes afterwards, and stays when the parent is deleted.
+parent_session_id is the session that spawned this one, or null. crowd records it once at creation: the session whose $CROW_SESSION_ID new-session, create-manager, start-review, start-work or todo explore|ticket sent as from_session, or the session crow mcp serve runs in for an MCP spawn, when that session exists. The web UI, token and OAuth MCP callers, and crowd's own automations record none. It never changes afterwards, and stays when the parent is deleted.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -1731,112 +1872,6 @@ crow get-state
 ```
 
 Sessions, terminals, worktrees, links, PR status, review requests, assigned issues, and config (credentials stripped). This is the whole snapshot in one call and it is large — prefer list-sessions / get-session / list-links when you want one slice.
-
----
-
-## `crow group`
-
-Group sessions in the sidebar: list, create, rename, delete, add, remove.
-
-```
-crow group <list|create|rename|delete|add|remove>
-```
-
-A session is in at most one group. While the threads.groups trial flag is on, crowd also places sessions itself, once each, the first time one qualifies: a session whose parent session is recorded joins its parent's group (made and named after the parent if needed; a work parent joins it too, a Manager parent doesn't, and the primary Manager doesn't count as a parent), and a session whose ticket has an epic joins that epic's group. A session you move out of a group stays out. Managers are never grouped. The verbs work with the flag off too; the sidebar draws the groups only while it is on. list-sessions rows carry group_id.
-
-Subcommands: [`list`](#crow-group-list), [`create`](#crow-group-create), [`rename`](#crow-group-rename), [`delete`](#crow-group-delete), [`add`](#crow-group-add), [`remove`](#crow-group-remove).
-
----
-
-## `crow group add`
-
-Put sessions in a group, moving any that are in another.
-
-```
-crow group add --group <group> [--session <session> ...]
-```
-
-A session is in at most one group, so adding one that is in another group moves it. All or nothing: an unknown session, or a Manager, refuses the whole change.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--group` | `<group>` | yes | The group's id (crow group list) |
-| `--session` | `<session>` _(repeatable)_ | no | Session UUIDs (--session A B or --session A --session B) |
-
----
-
-## `crow group create`
-
-Make an empty group (crow group add puts sessions in it).
-
-```
-crow group create --name <name>
-```
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--name` | `<name>` | yes | The group's name (1 to 120 characters) |
-
----
-
-## `crow group delete`
-
-Delete a group; its sessions are ungrouped and stay out of groups.
-
-```
-crow group delete --group <group>
-```
-
-The sessions themselves are untouched. Each is out of every group, as if moved out by hand, so crowd won't place it again. ungrouped lists them.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--group` | `<group>` | yes | The group's id (crow group list) |
-
----
-
-## `crow group list`
-
-List every group with its members.
-
-```
-crow group list
-```
-
-Each group has id, name, origin (parent, epic or manual), parent_session_id (parent groups), epic_key (epic groups), created_at and member_ids. enabled says whether the threads.groups trial flag is on: whether crowd places sessions and the sidebar draws the groups.
-
----
-
-## `crow group remove`
-
-Take sessions out of their groups; they stay out.
-
-```
-crow group remove [--session <session> ...]
-```
-
-crowd won't place a removed session in a group again; only crow group add (or the sidebar) puts it back. removed lists the sessions that were in a group.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` _(repeatable)_ | no | Session UUIDs (--session A B or --session A --session B) |
-
----
-
-## `crow group rename`
-
-Rename a group.
-
-```
-crow group rename --group <group> <name>
-```
-
-Any group can be renamed. It keeps its origin, so a renamed epic group is still the one that epic's sessions join.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--group` | `<group>` | yes | The group's id (crow group list) |
-| _(positional)_ | `<name>` | yes | The new name (1 to 120 characters) |
 
 ---
 
@@ -1877,15 +1912,16 @@ crow hook-event [--session <session>] --event <event> [--agent <agent>]
 Stop an SDK session's running turn.
 
 ```
-crow interrupt --session <session> [--force]
+crow interrupt --session <session> [--force] [--with-children]
 ```
 
-For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0. --force kills the agent whenever a runner is attached, turn or no turn: it is the way out when the agent is stuck whatever state it reports.
+For a session on the SDK runtime. Asks the agent to stop its turn, then waits (polling get-session) up to 20 seconds for it to stop working, and prints "stopped". If it still runs, it says so and exits non-zero: use --force, which kills the agent's process group at once (the runner stays, and the next message starts it again). Interrupting a session with no turn running does nothing and exits 0. --force kills the agent whenever a runner is attached, turn or no turn: it is the way out when the agent is stuck whatever state it reports. --with-children also stops the running turn of each of the session's live children, the sessions crow spawn-child started from it, and lists them under children; it waits for the session itself only. Without it, only the session stops.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | `--force` | — | no | Kill the agent's process group now instead of asking it to stop |
+| `--with-children` | — | no | Also stop the running turns of the session's live children |
 
 ---
 
@@ -1909,11 +1945,11 @@ Create a job.
 crow job add --name <name> [--workspace <workspace>] [--repo <repo>] [--manager <manager>] [--new-manager] [--prompt <prompt> ...] [--prompt-file <prompt-file> ...] [--interval-seconds <interval-seconds>] [--daily-at <daily-at>] [--weekdays <weekdays>] [--disabled] [--shared] [--time-zone <time-zone>] [--runtime <runtime>]
 ```
 
-A job runs in a repo (--workspace and --repo: each run makes a fresh worktree and session) or in a Manager (--manager: no repo, no worktree). --manager takes a Manager's session id, whose agent terminal gets the prompts once it is idle (a scheduled run waits for a busy Manager, then skips), or a workspace name, which opens a fresh Manager there each run. --new-manager --workspace W says the latter outright. Those Managers stay open until you close them, so give such a job a schedule measured in hours or days.
+A job runs in a repo (--workspace and --repo: each run makes a fresh worktree and session) or in a Manager (--manager: no repo, no worktree). --manager takes a Manager's session id, which gets the prompts once it is idle (a scheduled run waits for a busy Manager, then skips; if the Manager no longer exists, the run opens another in its workspace and the job uses that one from then on), or a workspace name, which opens a fresh Manager there each run. --new-manager --workspace W says the latter outright. Those Managers stay open until you close them, so give such a job a schedule measured in hours or days.
 
 Prompts are sent in order: every --prompt first, then the contents of every --prompt-file. Exactly one schedule is required: --interval-seconds or --daily-at HH:MM (optionally restricted with --weekdays). --shared publishes the job to the shared jobs repo (`crow job shared-repo set`) instead of this machine's config: every machine that uses the repo sees it, and one of them fires it per period. A shared job runs in a repo or in a fresh Manager, never in an existing Manager, which is one machine's. A shared fresh-Manager run gets $CROW_JOB_STATE_DIR: Crow restores it from the shared repo before the first prompt and saves it back when the run ends, so the next run, on either machine, starts from it (1 MiB a file, 4 MiB in all; no symlinks).
 
---runtime terminal|sdk|default picks where a repo job's runs run their agent. sdk runs each prompt as one turn on the Agent SDK runtime, the next one sent once the last one finished. A run uses it only while the SDK runtime flag is on (`crow agents set --sdk-runtime true`) and the job agent is Claude Code; otherwise it runs in a terminal. default (the default) follows `crow agents set --job-runtime`. A Manager job always types into its Manager's terminal, so it takes no sdk.
+--runtime terminal|sdk|default picks where a repo job's runs run their agent. sdk runs each prompt as one turn on the Agent SDK runtime, the next one sent once the last one finished. A run uses it only while the SDK runtime flag is on (`crow agents set --sdk-runtime true`) and the job agent is Claude Code; otherwise it runs in a terminal. default (the default) follows `crow agents set --job-runtime`. A Manager job runs on its Manager's runtime, so it takes no sdk; terminal keeps the fresh Managers it opens off the SDK (else `crow agents set --manager-runtime`).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2300,12 +2336,12 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 This machine's identity: its machine id, its label and its Corveil heartbeat.
 
 ```
-crow machine <show|label|fleet-preview|dispatch>
+crow machine <show|label|set|fleet-preview|dispatch>
 ```
 
 crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
 
-Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`set`](#crow-machine-set), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
 
 ---
 
@@ -2430,6 +2466,22 @@ The label is what Corveil shows for this machine; it rides on the next heartbeat
 
 ---
 
+## `crow machine set`
+
+Say whether this machine stays up, for the machine picker.
+
+```
+crow machine set --always-on <true|false|auto>
+```
+
+--always-on true or false overrides the rule the heartbeat follows (a machine with no battery stays up); auto goes back to it. The machine picker (the machines.picker trial) prefers a machine that stays up over one that doesn't, whatever their load: a laptop can leave in the middle of the work it is given. Prints what crow machine show prints. Local-only: run it on the machine itself.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--always-on` | `<true\|false\|auto>` | yes | Whether this machine stays up: true, false, or auto for the battery rule |
+
+---
+
 ## `crow machine show`
 
 Show the machine id, the label and each heartbeat destination's last result.
@@ -2438,19 +2490,19 @@ Show the machine id, the label and each heartbeat destination's last result.
 crow machine show
 ```
 
-Prints {machine_id, label, label_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
+Prints {machine_id, label, label_source, always_on, always_on_source, flag, interval_seconds, destinations}. label_source is host_name until crow machine label sets one. always_on is what the heartbeat says: true for a machine with no battery, unless crow machine set --always-on overrides it (always_on_source custom). destinations is empty while machines.identity is off; each entry has base_url, workspaces, last_ok_at, last_attempt_at, last_error, consecutive_failures, next_attempt_at and paused (feature_disabled when the organization doesn't have machine registration, conflict when another member registered this id). A paused destination waits until the flag or its own workspaces' config changes, or crowd restarts; a feature_disabled one is also checked once an hour.
 
 ---
 
 ## `crow machines`
 
-Your machines registered in Corveil.
+Your machines registered in Corveil, and how the machine picker weighs them.
 
 ```
-crow machines <list>
+crow machines <list|weight|picks>
 ```
 
-Subcommands: [`list`](#crow-machines-list).
+Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [`picks`](#crow-machines-picks).
 
 ---
 
@@ -2459,10 +2511,51 @@ Subcommands: [`list`](#crow-machines-list).
 List your registered machines: online, workspaces, agents and whether each takes dispatch.
 
 ```
-crow machines list
+crow machines list [--workspace <workspace>] [--agent <agent>] [--mode <mode>]
 ```
 
 Prints {machines, errors}. Each machine has id, machine_uid, label, os, arch, crow_version, always_on, online, last_seen_at, workspaces, agent_kinds, dispatch (null when Corveil doesn't report it), this_machine and base_url. Asks each Corveil destination of the workspaces that upload session logs; one that fails is listed in errors.
+
+With the machines.picker trial on, each machine also has its score inputs (cores, cpu, free_memory, sampled_at, weight, always_on) and its score, or skip with the reason the picker passes it over (offline, busy, low_memory, stale_sample, manual_only, dispatch_unconfirmed, …), pickable (whether you can still pick it by hand) and dispatch_confirmed. Automatic never picks a machine whose dispatch opt-in Corveil doesn't report (dispatch_confirmed false); you still can. This machine is listed from its own sample, even when no gateway answers. --workspace asks only that workspace's gateway, scores each machine for a session there (--agent and --mode narrow it), and adds auto: the machine Automatic would pick now, or auto_error when none fits, and best_unconfirmed when it passed over a better machine whose opt-in is unknown. --mode work, explore or review scores this machine as crow dispatch does, through its own opt-in, so auto is what crow dispatch --host auto picks; auto_routing corveil means it would leave the run to Corveil's routing.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` | no | Score for a session in this workspace (machines.picker) |
+| `--agent` | `<agent>` | no | Score for a session with this agent kind (machines.picker) |
+| `--mode` | `<mode>` | no | work, explore, review or manager (machines.picker) |
+
+---
+
+## `crow machines picks`
+
+Sum the machine picks of the last few days: each machine's share.
+
+```
+crow machines picks [--days <days>]
+```
+
+Reads {devRoot}/.claude/machine-picks.jsonl, where crowd logs every pick (crow create-manager --host and spawn-child --host, New's Host, crow dispatch with machines.picker on): when, manual or automatic, the machine chosen and every candidate's score or skip reason. Prints {days, since, total, landed, automatic, manual, no_fit, corveil_routed, failed, others_unasked, machines: [{machine_uid, label, this_machine, picks, automatic, manual, share}], log}. share is each machine's part of the landed picks; no_fit counts picks no machine could take, and failed those whose start or send failed; corveil_routed counts crow dispatch --host auto runs left to Corveil's routing; others_unasked counts picks made among this machine alone because the workspace's gateway couldn't be asked. A Manager started without a host isn't a pick.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--days` | `<days>` | no | How many days back (1–365, default 7). Default: `7`. |
+
+---
+
+## `crow machines weight`
+
+Set how much this machine's picker likes sending work to a machine.
+
+```
+crow machines weight <machine> <weight>
+```
+
+prefer (100), normal (50, a machine with none set), less (25) or manual (0: Automatic never picks it, but you still can). The picker's score is weight × cores × (1 − CPU) × free memory. A run crow dispatch --host auto leaves to Corveil's routing (when the best machine's opt-in is unknown) isn't scored: the first opted-in machine to poll takes it, whatever its weight or load. The weights are this crowd's own, kept in machine.json, so each of your machines weighs the others its own way. <machine> is a machine id, a label (looked up among your registered machines) or this. Prints {machine_uid, label, weight, weight_value, weights}.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<machine>` | yes | A machine id or label, or this |
+| _(positional)_ | `<weight>` | yes | prefer, normal, less or manual |
 
 ---
 
@@ -2522,7 +2615,7 @@ Turn the session's PR into a draft titled "WIP: …" (on pushback).
 crow mark-wip --session <session>
 ```
 
-Behind the session.autonomy trial flag (crow#1817). The agent decides what counts as pushback and runs this once; crowd does the rest: the PR becomes a draft and its title gets "WIP: " in front. A PR already a draft, or already titled "WIP:", is left as it is, so running it again changes nothing (made_draft and retitled are then false).
+The agent decides what counts as pushback and runs this once; crowd does the rest: the PR becomes a draft and its title gets "WIP: " in front. A PR already a draft, or already titled "WIP:", is left as it is, so running it again changes nothing (made_draft and retitled are then false).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2634,7 +2727,7 @@ Speaks MCP on stdin/stdout and forwards each tool call to the running `crowd` ov
 
 No token is needed. The socket is 0600 and reachable only from this machine, so a caller that can run this command could already run every other `crow` verb — a token would gate nothing. Remote clients use `POST /mcp` with a token from `crow mcp token mint` instead.
 
-The surface is identical either way: eleven read tools over twelve read RPCs, plus thirteen writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. spawn_child (sessions:spawn) starts a session's child that owns one PR, behind the threads.children trial flag. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
+The surface is identical either way: eleven read tools over twelve read RPCs, plus thirteen writes. list_pages and get_page (sessions:read) list the decision pages and what waits on each. add_todo (todos:write) adds a Scratch item and nothing else. set_session_status (sessions:status) sets a work session to active, paused or inReview, and can move its ticket to In Review; it refuses completed, archived and Manager sessions. retry_auto_merge (sessions:status) has the auto-merge watcher look again at a stuck PR. send_prompt, answer_question, approve_request and interrupt_session (sessions:prompt) reach a running session's agent, behind crowd's MCP write guards: a [via MCP: …] marker on the text, a crowd.log audit line, the session's MCP opt-out (`crow set-mcp-writes-blocked`), and an agent-in-pane check (an attached runner for an SDK session). create_manager, start_work, start_review, explore_todo and ticket_todo (sessions:spawn) start a new agent, behind the same guards. start_work and start_review also have a URL rule: only issues and pull requests in repositories a workspace tracks. explore_todo and ticket_todo take a Scratch item's id and open a Manager on it. spawn_child (sessions:spawn) starts a session's child that owns one PR. get_session_activity reads agent transcripts and needs transcripts:read, which no other scope implies. This command cannot delete, complete or archive sessions, or touch config.
 
 sessions:prompt and sessions:spawn are not served by default: a stdio client is an LLM application that may be reading untrusted mail or web pages when it decides to call a tool. Name them with --scope to serve them.
 
@@ -2723,13 +2816,77 @@ Say whether Crow's automation may merge a PR now, and if not, why.
 crow merge-gate --pr <pr>
 ```
 
-Reads the PR fresh and writes nothing. This is the gate the auto-merge watcher, Merge PR and the CI queue share (crow#1817): open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval, or, in a repo on a merge-without-review list (and with the session.autonomy flag on, or the repo's GitHub auto-merge off), an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR whose session is full-stop never passes.
+Reads the PR fresh and writes nothing. This is the gate Crow's own merges, Merge PR and the CI queue share: open, not a draft, crow:merge, MERGEABLE, checks passing, CLEAN, and the review rule. The review rule is an approval of the current head, or, in a repo on a merge-without-review list, an empty review decision with at least one check, no standing change request and, in a self-review repo, a passing crow/review. A PR set to Ask me or Hold never passes.
 
-Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its session and that session's merge mode (autonomy, autonomy_source).
+Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its session and that session's merge setting (autonomy, autonomy_source).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--pr` | `<pr>` | yes | The PR URL |
+
+---
+
+## `crow merge-train`
+
+Merge each repo's Ship PRs as one train, or only plan it.
+
+```
+crow merge-train <status|compare|set>
+```
+
+One train per repo takes every branch update, ci:full and merge of its Ship PRs, approved ones first, one at a time where the base takes only up-to-date branches. It does this only in the repos you turn on with crow merge-train set, and nothing else in crowd takes these steps there. Elsewhere it can only plan: with the trial flag merge.trainShadow on, it logs what it would do and changes nothing on GitHub. See docs/merge-train.md.
+
+Subcommands: [`status`](#crow-merge-train-status), [`compare`](#crow-merge-train-compare), [`set`](#crow-merge-train-set).
+
+---
+
+## `crow merge-train compare`
+
+Compare what the merge train planned with what happened, per PR.
+
+```
+crow merge-train compare [--repo <repo>] [--days <days>]
+```
+
+planned and happened have the suites per merged PR for the PRs both sides have numbers for (compared). merges_refused counts merges the gate stopped right before the train would have planned them. forced_suites are ones another PR's merge out of turn cost, which the train would not have made. What happened is read every minute, so a suite that started and was replaced within one can be missed: crow get-merge-numbers has the exact counts.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Compare one repo only (owner/name) |
+| `--days` | `<days>` | no | How far back to look, 1 to 14 days. Default: `7`. |
+
+---
+
+## `crow merge-train set`
+
+Turn the merge train on for a repo, or back to only planning.
+
+```
+crow merge-train set --repo <repo> --acting <acting>
+```
+
+With --acting true the train updates, labels (ci:full) and merges the repo's Ship PRs. The auto-merge watcher, auto-rebase (but for conflicts) and the CI queue then leave the repo to it, and Merge PR puts a PR at its front. With --acting false they take over again, and the train at most plans. Writes mergeTrain.actingRepos in config.json and takes effect at once, without a restart. If several people run Crow on one repo, each train sees only its own Crow's PRs.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo (owner/name) |
+| `--acting` | `<acting>` | yes | Whether the train acts in the repo (true or false) |
+
+---
+
+## `crow merge-train status`
+
+Show each repo's train: every PR's place, state, next step and why it waits.
+
+```
+crow merge-train status [--repo <repo>]
+```
+
+Reads crowd's last pass (every minute). state is queued, ready, updating, testing, merging or needs_you, and stop says what needs you: conflict, red_checks or stale_approval. next_step is what the train does next, or would do where it only plans. acting_repos are the repos where it acts, and each repo's acting says the same. merged lists the last 24 hours. A repo where the train doesn't act is in repos only while the trial is on.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Show one repo only (owner/name) |
 
 ---
 
@@ -2738,10 +2895,14 @@ Prints {pass, reasons, codes, review: {pass, rule, reasons}} plus the PR, its se
 Create a new session.
 
 ```
-crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--runtime <terminal|sdk>] [--autonomy <send|stop>]
+crow new-session --name <name> [--kind <kind>] [--agent <agent>] [--explore] [--cascade] [--runtime <terminal|sdk>] [--autonomy <ship|ask|hold>] [--request-key <uuid>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
-Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while the threads.lineage trial flag is on the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
+Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and the new session records that session as its parent_session_id (crow get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow start-work passes it on), so a work session a Manager sets up records that Manager. A missing, stale or unknown $CROW_SESSION_ID records none and is never an error.
+
+Exits 75 when crowd didn't answer (no connection, a timeout, or a connection closed before the reply): the session may exist. Run it again with the same --request-key to get that session, or to create it if the first request never arrived.
+
+--model, --effort and --permission-mode are kept with the session and used when crow start-agent starts it. They need the SDK runtime.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -2749,8 +2910,13 @@ Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and while 
 | `--kind` | `<kind>` | no | Session kind: work (default) or manager |
 | `--agent` | `<agent>` | no | Agent kind (e.g. claude-code). Defaults to the configured default agent. |
 | `--explore` | — | no | Mark this as an exploration session (read/explain only; no build) |
+| `--cascade` | — | no | Mark this as the session that runs an epic's cascade (crow start-work --cascade) |
 | `--runtime` | `<terminal\|sdk>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions. |
-| `--autonomy` | `<send\|stop>` | no | The session's merge mode (crow#1817): send (full-send) or stop (full-stop). |
+| `--autonomy` | `<ship\|ask\|hold>` | no | The session's merge setting: ship, ask (Ask me) or hold. |
+| `--request-key` | `<uuid>` | no | A UUID you generate for this session, so the command can be repeated safely. |
+| `--model` | `<model>` | no | The SDK session's model |
+| `--effort` | `<effort>` | no | The SDK session's effort level |
+| `--permission-mode` | `<plan\|default\|acceptEdits\|auto>` | no | The SDK session's permission mode |
 
 ---
 
@@ -2815,7 +2981,7 @@ Lists the global toggles, every event's effective settings, the built-in sound n
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
-| `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `configReloaded`. |
+| `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `reviewFailed`, `configReloaded`. |
 
 ---
 
@@ -2857,7 +3023,7 @@ Spoken notifications: --voice-enabled turns on speech globally (off by default);
 | `--voice-rate` | `<voice-rate>` | no | Speech rate, 0.5–2 (1 = normal) |
 | `--voice-volume` | `<voice-volume>` | no | Speech volume, 0–1 |
 | `--chime-before-voice`, `--no-chime-before-voice` | — | no | Play the event's chime before speaking (otherwise the voice replaces it) |
-| `--event` | `<event>` | no | Event to change (required by every --event-* flag). Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `configReloaded`. |
+| `--event` | `<event>` | no | Event to change (required by every --event-* flag). Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `reviewFailed`, `configReloaded`. |
 | `--event-enabled`, `--no-event-enabled` | — | no | Whether this event notifies at all |
 | `--event-sound-enabled`, `--no-event-sound-enabled` | — | no | Whether this event plays a sound |
 | `--event-system-notification-enabled`, `--no-event-system-notification-enabled` | — | no | Whether this event posts a system notification |
@@ -2985,6 +3151,55 @@ Removes the page from the registry only. The claude.ai page, its decisions and t
 
 ---
 
+## `crow pr-offer`
+
+Second PRs a session opened that no session watches.
+
+```
+crow pr-offer <list|dismiss>
+```
+
+One session, one PR: Crow's automation watches one PR per session. Crow looks at your open PRs on each poll and offers each one that a live work session opened but no session holds as its pr link: the session links it as custom, its branch is checked out in one of the session's worktrees other than the primary, or the session's add-link --type pr was skipped for it. A link the agent only mentioned (a secondary link) doesn't count, nor does a fork's PR.
+
+Each offer shows in the Inbox as "PR #N in owner/repo isn't watched". Accept one with crow spawn-child --parent <session> --pr <url>: a child session takes the PR (and the worktree it is checked out in) and watches it, and crowd tells the session's agent if its worktree was taken over. Dismiss one with crow pr-offer dismiss when it isn't separate work; that PR is never offered to that session again. Crow only offers: it never spawns the child by itself.
+
+Subcommands: [`list`](#crow-pr-offer-list), [`dismiss`](#crow-pr-offer-dismiss).
+
+---
+
+## `crow pr-offer dismiss`
+
+Say a second PR isn't separate work: never offer it to this session again.
+
+```
+crow pr-offer dismiss --session <session> --url <url>
+```
+
+Records the PR (by owner/repo and number, so another spelling of the URL matches) on the session, and its offer goes at once. Dismissing a PR twice changes nothing (already_dismissed). To give the PR its own session instead, run crow spawn-child --parent <session> --pr <url>.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | yes | The session the offer is for (session UUID) |
+| `--url` | `<url>` | yes | The pull request's URL |
+
+---
+
+## `crow pr-offer list`
+
+List the open second-PR offers, oldest first.
+
+```
+crow pr-offer list [--session <session>]
+```
+
+Each offer has session_id, session_name, url, number, repo, branch, since and reasons: custom_link (the session links it as custom), worktree (its branch is checked out in a non-primary worktree of the session) and add_link_skip (add-link --type pr skipped it). The same offers ride on each list-sessions row as pr_offers.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | no | Only this session's offers (session UUID) |
+
+---
+
 ## `crow queue`
 
 List, remove or send an SDK session's queued messages.
@@ -3055,7 +3270,7 @@ Dispatch a PR quick action into a session's agent terminal.
 crow quick-action --session <session> --action <action> [--head-sha <head-sha>] [--via-agent]
 ```
 
-A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a zero exit code — the RPC succeeded, the session just had no terminal to send to (or no linked PR). Check `dispatched` rather than the exit code. On a GitHub session, mergePR merges through the daemon after re-checking the PR, with no agent involved, and prints {"direct": true, "result": "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the merge prompt instead. Run inside a Crow session ($CROW_SESSION_ID set), the action names that session as its sender (from_session), so the target's attention record counts it under session, not as the operator's.
+A skipped dispatch is reported as {"dispatched": false, "reason": "…"} with a zero exit code — the RPC succeeded, the session just had no terminal to send to (or no linked PR). Check `dispatched` rather than the exit code. On a GitHub session, mergePR merges through the daemon after re-checking the PR, with no agent involved, and prints {"direct": true, "result": "merged|refused|branch_updating|on_train|merge_failed", …}. Check `result` there: `dispatched` is true only for "merged". --via-agent sends the merge prompt instead. Where the merge train acts (crow merge-train set), mergePR sets the PR to Ship and puts it at the front of the train, which merges it: "on_train", also with --via-agent. Run inside a Crow session ($CROW_SESSION_ID set), the action names that session as its sender (from_session), so the target's attention record counts it under session, not as the operator's.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3114,6 +3329,320 @@ crow relaunch-agent --session <session>
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow release`
+
+Plan releases, follow them, and record how each repo releases. Never tags, approves or deploys.
+
+```
+crow release <plan|changes|hold|ask|clear|order|add-read|note|rollback|watch|list|show|urls|recipe>
+```
+
+Subcommands: [`plan`](#crow-release-plan), [`changes`](#crow-release-changes), [`hold`](#crow-release-hold), [`ask`](#crow-release-ask), [`clear`](#crow-release-clear), [`order`](#crow-release-order), [`add-read`](#crow-release-add-read), [`note`](#crow-release-note), [`rollback`](#crow-release-rollback), [`watch`](#crow-release-watch), [`list`](#crow-release-list), [`show`](#crow-release-show), [`urls`](#crow-release-urls), [`recipe`](#crow-release-recipe).
+
+---
+
+## `crow release add-read`
+
+Note a read-only check a planned release turned out to need.
+
+```
+crow release add-read --release <release> --check <check>
+```
+
+Crow only lists it, marked as added after the plan. It runs none of them. Checks known in time go in the plan: `crow release plan --read`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--check` | `<check>` | yes | The check, in words or as the command |
+
+---
+
+## `crow release ask`
+
+Record a question that blocks a release until it is answered.
+
+```
+crow release ask --release <release> --question <question> [--change <change>]
+```
+
+Answer it with `crow release clear --id q1 --note "<answer>"`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--question` | `<question>` | yes | The question |
+| `--change` | `<change>` | no | The change it is about: a pull request (123 or #123) or a commit in the list |
+
+---
+
+## `crow release changes`
+
+List what a release of a repo would ship, and record nothing.
+
+```
+crow release changes --repo <repo> [--commit <commit>] [--since <since>]
+```
+
+The last tag is the nearest v* tag of origin before the commit. For other tag names, pass --since.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo: owner/name |
+| `--commit` | `<commit>` | no | The end of the range: a SHA, or a tag or branch of origin (default: origin's default branch) |
+| `--since` | `<since>` | no | The start of the range: a SHA, or a tag or branch of origin (default: the last tag) |
+
+---
+
+## `crow release clear`
+
+End a hold, or answer a question.
+
+```
+crow release clear --release <release> --id <id> [--note <note>]
+```
+
+It stays in the record, with when it ended and the note.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--id` | `<id>` | yes | The hold or question, e.g. h1 or q1, as `crow release show` lists them |
+| `--note` | `<note>` | no | Why the hold ended, or the answer. A question needs one |
+
+---
+
+## `crow release hold`
+
+Say a release must not be tagged, and why.
+
+```
+crow release hold --release <release> --reason <reason> [--change <change>]
+```
+
+A hold blocks the whole release, also when it names one change: a pinned commit can't leave a change out. End it with `crow release clear`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--reason` | `<reason>` | yes | Why it must wait |
+| `--change` | `<change>` | no | The change it is about: a pull request (123 or #123) or a commit in the list |
+
+---
+
+## `crow release list`
+
+List the releases, newest first.
+
+```
+crow release list [--repo <repo>]
+```
+
+blockers says what stands between each one and its tag. unreadable lists the records and recipes whose file is damaged, and where it is.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Only this repo: owner/name |
+
+---
+
+## `crow release note`
+
+Note a risky change, a check, a baseline, a test, a check for later, a finding or a test object, for the release's card.
+
+```
+crow release note --release <release> --kind <kind> --name <name> [--result <result>] [--note <note>] [--effect <effect> ...] [--does <does>] [--when <when>] [--test <test>] [--by <by>] [--remove]
+```
+
+The card in the release's session shows them. Crow runs none of them, and starts a session only for a later check. The same kind and name again replaces the note. A check counts only for the commit the release was pinned to when you noted it. A plan reads Ready to tag once it has a passed check for its commit, none that failed or is still to repeat from another commit, no missing baseline, and nothing that blocks it.
+
+risk      --name is a change (#123, 123 or a SHA), --note says why
+check     --result passed or failed
+baseline  --result taken or missing
+test      --result open, passed, failed or skipped
+later     --result open, passed, failed, skipped or not_needed: a check that waits for a date
+finding   --result open or filed: what the tests turned up
+object    --result left or cleaned: what a test made in production, with how to clean it up in --note
+
+While the trial release.approvals is on, say what a test does when you list it, with --does and one --effect for each thing it does. `--effect none` is for a test that only reads. The operator approves those words, and changed words need a new approval. A result leaves both as they are.
+
+List a check that has to wait, such as "no new errors after a day", as later: --when deploy+1d is one day after the version was live, --test names the test whose approval covers it, and --note says what to look at. With the trial on, Crow starts a session when it is due and covered. With --by person it asks the operator. A result other than passed needs a --note: the evidence, or why it isn't checked.
+
+Give a test that needs AWS the same name in `crow aws wait --step`, so the card can tell it from the tests that can run without it.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--kind` | `<kind>` | yes | What it is: risk, check, baseline, test, later, finding or object |
+| `--name` | `<name>` | yes | The change, or what was checked, measured, tested, found or left |
+| `--result` | `<result>` | no | How it went. What it can be depends on the kind |
+| `--note` | `<note>` | no | Why the change is risky, or a few words more |
+| `--effect` | `<effect>` _(repeatable)_ | no | What a test does besides reading: writes, spends or reaches_people, or none. Repeatable |
+| `--does` | `<does>` | no | What a test does, in words, for the operator to approve |
+| `--when` | `<when>` | no | When a later check is due: deploy+1d to deploy+99d, days after the version is live |
+| `--test` | `<test>` | no | The --name of the test a later check belongs to: its approval covers the check |
+| `--by` | `<by>` | no | Who does a later check: session (the default) or person |
+| `--remove` | — | no | Take the note away |
+
+---
+
+## `crow release order`
+
+Make a release wait until another one is live.
+
+```
+crow release order --release <release> --after <after> [--remove]
+```
+
+Both must be planned. A circle is refused.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--after` | `<after>` | yes | The release that must be live first: owner/name@version |
+| `--remove` | — | no | Stop waiting for it |
+
+---
+
+## `crow release plan`
+
+Record a release: pin its commit and list the changes since the last tag.
+
+```
+crow release plan --release <release> [--commit <commit>] [--since <since>] [--move] [--session <session>] [--page <page>] [--read <read> ...] [--no-tag <no-tag> ...]
+```
+
+Nothing is tagged. Run it again to list the changes again: the holds, questions and order stay, and so does the pinned commit unless --commit names another one and you pass --move. A start you chose with --since stays until you pass another. A version origin already has a tag for is refused. From then on Crow looks for the tag on GitHub and follows what it starts: see `crow release show`.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--commit` | `<commit>` | no | What to ship: a SHA, or a tag or branch of origin (default: origin's default branch) |
+| `--since` | `<since>` | no | Where the changes start: a SHA, or a tag or branch of origin (default: the last tag) |
+| `--move` | — | no | Pin an existing plan to another commit |
+| `--session` | `<session>` | no | The session that works on it (default for a new plan: $CROW_SESSION_ID) |
+| `--page` | `<page>` | no | The release's page on claude.ai |
+| `--read` | `<read>` _(repeatable)_ | no | A read-only check this release needs that isn't in the recipe, in words or as the command. Repeatable. Crow only lists it |
+| `--no-tag` | `<no-tag>` _(repeatable)_ | no | Hours in which it must not be tagged, in this Mac's time: 22:00-06:00, or with days 'fri 16:00-24:00'. Repeatable. 'none' ends them |
+
+---
+
+## `crow release recipe`
+
+Read and write how a repo releases.
+
+```
+crow release recipe <set|show>
+```
+
+Subcommands: [`set`](#crow-release-recipe-set), [`show`](#crow-release-recipe-show).
+
+---
+
+## `crow release recipe set`
+
+Save a repo's recipe as a draft.
+
+```
+crow release recipe set --repo <repo> --file <file>
+```
+
+The format is in docs/releases.md. A recipe holds three kinds of check: github_job, version_url and release_files. Anything else is refused with a reason, a shell command included. A changed recipe is a new version and a draft until the operator approves it. The same recipe again changes nothing.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo: owner/name |
+| `--file` | `<file>` | yes | The recipe, a JSON file, or - for stdin |
+
+---
+
+## `crow release recipe show`
+
+Show a repo's recipe, and whether it is a draft.
+
+```
+crow release recipe show --repo <repo> [--recipe-version <recipe-version>]
+```
+
+lane_shared_with lists the other repos whose recipe names the same lane.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | yes | The repo: owner/name |
+| `--recipe-version` | `<recipe-version>` | no | An earlier version, by number (default: the newest) |
+
+---
+
+## `crow release rollback`
+
+Write down the commands that roll a release back, or how running them went. Runs nothing.
+
+```
+crow release rollback --release <release> [--command <command> ...] [--result <result>] [--note <note>] [--remove]
+```
+
+The card shows the exact commands, and the operator approves those words. Run them only once rollback.approval in `crow release show` names an approval: those commands, in that order, once. Other commands end the approval, and need a new one. Then say how it went with --result. Until then no other release of the repo or its lane is tagged.
+
+It needs the trial release.approvals.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+| `--command` | `<command>` _(repeatable)_ | no | A command, as it will be run, on one line. Repeatable, in order |
+| `--result` | `<result>` | no | How running them went: done or failed |
+| `--note` | `<note>` | no | What the commands do, or what happened |
+| `--remove` | — | no | Take the commands away |
+
+---
+
+## `crow release show`
+
+Show one release's whole record.
+
+```
+crow release show --release <release>
+```
+
+watch.state says where it is: planned, tagged_elsewhere, tagged, running, failed_before_deploy, deploy_failed, live, live_with_failed_check, published, published_with_failed_check, publish_failed, nothing_to_deploy or cant_tell. watch.detail says it in words, watch.history has each change with its time, and watch.red_jobs lists the jobs that ended red. watching is false once Crow stopped looking.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
+
+---
+
+## `crow release urls`
+
+List the version URLs in the recipes, and which of them Crow may read.
+
+```
+crow release urls [--repo <repo>]
+```
+
+Only the operator allows one, in the web UI: Settings → Integrations → Releases.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--repo` | `<repo>` | no | Only this repo: owner/name |
+
+---
+
+## `crow release watch`
+
+Look at a release on GitHub now, and go on following it.
+
+```
+crow release watch --release <release>
+```
+
+Crow follows a planned release by itself. Use this for an answer right now, or to follow one again that Crow stopped looking at, such as a failed run someone re-ran days later. It only reads.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--release` | `<release>` | yes | The release: owner/name@version, e.g. acme/api@v0.6.0 |
 
 ---
 
@@ -3240,9 +3769,9 @@ Retry auto-merge on the session's PR after its blocker is fixed.
 crow retry-auto-merge --session <session>
 ```
 
-Crow's auto-merge watcher stops trying a PR it can't merge (a failed direct merge, a repo that forbids auto-merge, no Crow-Session trailer, an update-branch that already ran at this commit) and remembers that until crowd restarts. Once the blocker is fixed, this clears what the watcher remembers about the PR and re-evaluates it now, on a fresh fetch, with every merge gate applied again.
+Crow's auto-merge watcher stops trying a PR it can't merge (a failed merge, no Crow-Session trailer, an update-branch that already ran at this commit) and remembers that until crowd restarts. Once the blocker is fixed, this clears what the watcher remembers about the PR and re-evaluates it now, on a fresh fetch, with every merge gate applied again.
 
-The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, enable, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for Manager and review sessions, sessions without a linked PR, and while an attempt is running on the PR.
+The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for Manager and review sessions, sessions without a linked PR, and while an attempt is running on the PR.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3304,19 +3833,19 @@ Creates a new directory under $TMPDIR (mode 0700, random name) and records the P
 Write this round's review line into the PR body.
 
 ```
-crow review line --pr <pr> [--round <round>] [--baseline <baseline>] --approve --request-changes --growth-stop [--agent <agent>]
+crow review line --pr <pr> [--round <round>] [--baseline <baseline>] --approve --request-changes [--growth-note] [--agent <agent>]
 ```
 
-Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end), and saves the body with `gh pr edit --body-file`, changing nothing else. The line names the reviewing agent, the round and the PR's round budget (the M of --round N/M, which carries the workspace's budget; --round N, with no M, means the repo has no budget and the line says "round N"), the diff size, the growth stop's baseline and the verdict. Pass --round and --baseline exactly as Crow passed them to the review. Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
+Reads the PR with `gh pr view`, replaces the line that starts with `<!-- crow:review-line -->` (or adds one at the end), and saves the body with `gh pr edit --body-file`, changing nothing else. The line names the reviewing agent, the round, the diff size, the growth note's baseline and the verdict. Pass --round, --baseline and --growth-note exactly as Crow passed them to the review; --growth-note only adds "growth note" to the line. Nothing reads the line back: Crow keeps the round count and the baseline itself. Exits non-zero when gh can't read or save the PR.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--pr` | `<pr>` | yes | Pull request URL (https://<host>/<owner>/<repo>/pull/<N>) |
-| `--round` | `<round>` | no | The round Crow passed to the review: N/M with a round budget, N without one |
+| `--round` | `<round>` | no | The round Crow passed to the review, a number |
 | `--baseline` | `<baseline>` | no | The baseline Crow passed to the review, <lines>@<round> |
 | `--approve` | — | yes | The round's verdict |
 | `--request-changes` | — | yes | The round's verdict |
-| `--growth-stop` | — | yes | The round's verdict |
+| `--growth-note` | — | no | Crow passed --growth-note to the review: the diff has grown since the baseline. Doesn't affect the verdict |
 | `--agent` | `<agent>` | no | The reviewing agent's name (default: from CROW_AGENT_DISPLAY_NAME / CROW_AGENT_KIND) |
 
 ---
@@ -3373,7 +3902,7 @@ If this review is of your own PR in a self-review repo, set crow/review to pendi
 crow review self-start --pr <pr> --head-sha <head-sha>
 ```
 
-Run after `gh pr checkout` and `crow review restrip`, with --head-sha set to the commit the review will read (`git rev-parse HEAD`). When a workspace opts the repo in with --self-review-repo and the gh viewer wrote the PR, it sets the crow/review commit status to pending on that SHA and prints "self_review": true; post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and prints "self_review": false with the reason; post with --approve or --request-changes as usual. If gh or the daemon can't answer, or the status can't be set, it exits non-zero.
+Run after `gh pr checkout` and `crow review restrip`, with --head-sha set to the commit the review will read (`git rev-parse HEAD`). When a workspace opts the repo in with --self-review-repo and the gh viewer wrote the PR, it sets the crow/review commit status to pending on that SHA and prints "self_review": true; post the review later with `crow review post --self-review --head-sha <the same SHA>`. Otherwise it sets nothing and prints "self_review": false with the reason. With "own_pr": false, someone else wrote the PR: post with --approve or --request-changes as usual. With "own_pr": true, the viewer wrote it and self-review is off for the repo: stop the review. If gh or the daemon can't answer, or the status can't be set, it exits non-zero.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3438,49 +3967,34 @@ The session keeps the change, so every later start, restart or recovery of its r
 
 ---
 
-## `crow set-auto-settle`
-
-Let auto-settle act on a session (on), or keep it off it (off).
-
-```
-crow set-auto-settle --session <session> <on|off>
-```
-
-With the threads.settle trial flag on, an active, paused or in-review session settles itself once it has been idle for 7 days, counted from the latest of its creation, its last prompt, its latest run's end and its last unsettle. Never while an approval or question is open, a turn or background task runs, Crow holds a prompt for it, or its PR is open (crow#1827). off keeps auto-settle off this session; settling it by hand still works. Stored with the flag off too, with a warning.
-
-Prints {ok, session_id, settled_at, unsettled_at, auto_settle}.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` | yes | Session UUID |
-| _(positional)_ | `<on\|off>` | yes | Whether auto-settle may settle the session |
-
----
-
 ## `crow set-autonomy`
 
-Set a session's merge mode: full-send, full-stop, or clear.
+Set who merges a session's PR: ship, ask or hold.
 
 ```
-crow set-autonomy --session <session> <send|stop|clear>
+crow set-autonomy --session <session> <ship|ask|hold|clear>
 ```
 
-Behind the session.autonomy trial flag (crow#1817); the mode is stored either way, and a warning says when the flag is off for the session.
+The one merge setting per PR (crow#1977). The crow:merge label on the PR mirrors it: adding the label on GitHub sets ship, removing it sets ask.
 
-send (full-send): once the session's PR is ready for review (not a draft), Crow adds crow:merge itself, and merges it only when the merge gate passes (crow merge-gate).
+ship: Crow merges the PR once it is approved, its checks pass and the merge gate has nothing else against it (crow merge-gate). Crow puts crow:merge on it, except while it has ci:full, when the label would run its full suite again.
 
-stop (full-stop): Crow never merges the PR. add-merge-label is refused and the watcher skips it; a person merges it with Merge PR. Setting it takes crow:merge off the PR and turns off GitHub auto-merge Crow armed. On pushback, the agent runs crow mark-wip.
+ask (Ask me): Crow never merges it on its own. Once it is approved, the session shows as needing you, with Ship and Hold buttons.
 
-clear: no mode of its own. A session with no ticket is then full-stop (full-send in a repo its workspace lists with --full-send-repo); one with a ticket keeps the crow:merge label rule.
+hold: Crow leaves the PR alone: no merge, no branch update for being behind, no full test suite (ci:full comes off), and no place in the CI queue. You can still press Merge PR.
 
-The response carries the mode in force (autonomy, autonomy_source) and, when there is one, its seed: the text that tells the session's agent what the mode means for it. crowd gives the seed to the agent itself, so there is nothing to pass on; seed_delivery says what became of it (sent, held, pending, or given when the agent already has it).
+clear: back to the setting the session starts with. That is ask, unless the workspace sets another (crow workspace edit --default-merge), or lists the repo with --ship-repo and the session has no ticket.
 
-Run inside a session, it sets that session's own mode only to stop: loosening it is the operator's call.
+The older words still work: send and full-send mean ship, stop and full-stop mean hold.
+
+The response carries the setting in force (autonomy, autonomy_source) and its seed: the text that tells the session's agent what the setting means for it. crowd gives the seed to the agent itself, so there is nothing to pass on; seed_delivery says what became of it (sent, held, pending, or given when the agent already has it).
+
+Run inside a session, it can only tighten that session's own setting (ship to ask to hold): loosening it is the operator's call.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
-| _(positional)_ | `<send\|stop\|clear>` | yes | The mode |
+| _(positional)_ | `<ship\|ask\|hold\|clear>` | yes | The setting |
 
 ---
 
@@ -3523,7 +4037,7 @@ Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_
 crow set-mcp-writes-blocked --session <session> <blocked>
 ```
 
-With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status and retry_auto_merge (sessions:status) refuse it. On the primary Manager, start_work (sessions:spawn) refuses too, since it types its /crow-workspace line there. On a Manager a Scratch item is linked to, explore_todo and ticket_todo (sessions:spawn) refuse to point it at a new brief. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
+With true, no MCP client can type into the session or change its status: send_prompt and answer_question (sessions:prompt) and set_session_status and retry_auto_merge (sessions:status) refuse it. On the primary Manager, start_work (sessions:spawn) refuses too, though nothing is typed there: that is how you turn it off. On a Manager a Scratch item is linked to, explore_todo and ticket_todo (sessions:spawn) refuse to point it at a new brief. It doesn't touch `set-locked`, which only exempts a session from auto-cleanup.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3557,7 +4071,7 @@ Switch a work session between the terminal and the SDK runtime, keeping its conv
 crow set-runtime --session <session> <runtime> [--force]
 ```
 
-Stops the session's agent on one runtime and resumes the same conversation by id on the other. Refused (and nothing changes) for a session mid-turn unless --force is given, for sessions that aren't Claude Code work sessions, for a session with no conversation to resume, and for sdk while the SDK runtime flag is off. Switching to the runtime the session already uses prints changed:false.
+Stops the session's agent on one runtime and resumes the same conversation by id on the other. Refused (and nothing changes) for a session mid-turn unless --force is given, for sessions other than a Claude Code or Codex work session, review or Manager, for a session with no conversation to resume, for a Codex thread recorded in another folder or under another model provider, for terminal when Codex has archived the thread (run codex unarchive first), and for sdk while the SDK runtime flag is off. Switching to the runtime the session already uses prints changed:false.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3586,13 +4100,18 @@ crow set-session-active --session <session>
 Set session status.
 
 ```
-crow set-status --session <session> <status>
+crow set-status --session <session> <status> [--with-children]
 ```
+
+paused is an older name for setting a session aside: it snoozes the session with no end time, as crow snooze-session --indefinitely --wake-on review,checks,closed does. An open session keeps its status; a completed or archived one is reopened as active. active ends a snooze.
+
+Archiving a session that has live children (sessions crow spawn-child started from it, not completed or archived) leaves them running and says so in a warning. --with-children archives them too; it goes with archived only. Archiving a child never touches its parent.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
 | _(positional)_ | `<status>` | yes | Status: active, paused, inReview, completed, archived |
+| `--with-children` | — | no | With archived: archive the session's live children too |
 
 ---
 
@@ -3611,28 +4130,6 @@ crow set-ticket --session <session> [--url <url>] [--title <title>] [--number <n
 | `--title` | `<title>` | no | Ticket title |
 | `--number` | `<number>` | no | Ticket number |
 | `--priority` | `<priority>` | no | Ticket priority: highest, high, medium, low, or lowest |
-
----
-
-## `crow settle-session`
-
-Settle a session as done for now: it leaves Active for Settled, and its SDK runner is parked.
-
-```
-crow settle-session --session <session>
-```
-
-Behind the threads.settle trial flag (crow#1827), and refused while it is off. Settled is not a status: the session stays active, paused or in review, and keeps its worktree, branch, terminals and links. In the web sidebar it leaves Active, In Review or Reviews for the collapsed Settled section, and an SDK session's runner is parked as soon as no turn, request, background task, armed wakeup, queued message or Crow prompt holds it.
-
-Any new turn (your message, MCP send_prompt, a Crow prompt such as a failed check), a new approval or question, or crow unsettle-session brings it back, and sets unsettled_at.
-
-Refused for the primary Manager, a job run, a completed or archived session, and one waiting on an approval or question (answer it first). Settling a settled session changes nothing (already_settled: true).
-
-Prints {ok, session_id, settled_at, unsettled_at, auto_settle, already_settled}.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` | yes | Session UUID |
 
 ---
 
@@ -3802,17 +4299,21 @@ Browsers using it fall back to the default. If it was the default, the default i
 
 ## `crow snooze-session`
 
-Hide a session until a time; it wakes early only when it needs you.
+Set a session aside until a time; it wakes early only when it needs you.
 
 ```
 crow snooze-session --session <session> [--until <until>] [--for <for>] [--indefinitely] [--wake-on <wake-on>]
 ```
 
-Behind the threads.snooze trial flag (crow#1828); with it off, this refuses. The session moves to the sidebar's folded Snoozed section, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
+The session moves to Later in the sidebar, folded by default, and an SDK session's runner parks as soon as nothing holds it. It keeps working: Crow's own prompts (a failing check, a change request) still reach its agent and don't end the snooze.
 
-crowd checks every 30 s, browsers or not, and ends the snooze at its time, or earlier on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (not another session's, an MCP client's or Crow's), or a PR event named in --wake-on (review: a change request or a failing self-review; checks: a check newly failing; closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
+crowd checks every 30 s, browsers or not, and ends the snooze at its time, or earlier on the first of these that happens after it was snoozed: an approval, a question, a failed run, a message you send it (not another session's, an MCP client's or Crow's), its agent stopping, anything else that puts a session under Needs you (a merge or rebase Crow gave up on, an approved PR set to Ask me, a second PR, a release that waits on you), or a PR event named in --wake-on (review: a change request or a failing self-review; checks: a check newly failing; closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
 
 Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1h30m, 2d, 1w) or --indefinitely. It is refused while the agent waits on an approval; with a question open it is allowed, and the question stays open. The primary Manager and a completed or archived session can't be snoozed.
+
+With --indefinitely Crow also starts no work in the session by itself: it doesn't continue a turn a runner's exit cut short, a job run's remaining prompts wait until the snooze ends, and its PR isn't on the CI queue. A PR set to Ship still merges.
+
+Crow snoozes a session by itself, with no end time, once it has been idle for 7 days (snoozed_for_idle: true). Such a snooze also ends when the agent works again. Turn it off with crow ui set --move-idle-to-later false.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3826,21 +4327,25 @@ Give one of --until (ISO 8601; with no zone it is local time), --for (90m, 3h, 1
 
 ## `crow spawn-child`
 
-Start a ticketless child session that owns one PR (threads.children trial).
+Start a ticketless child session that owns one PR.
 
 ```
-crow spawn-child [--parent <parent>] [--repo <repo>] [--task <task>] [--pr <pr>] [--workspace <workspace>] [--name <name>] [--base-branch <base-branch>]
+crow spawn-child [--parent <parent>] [--repo <repo>] [--task <task>] [--pr <pr>] [--workspace <workspace>] [--name <name>] [--base-branch <base-branch>] [--host <host>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>] [--no-notify]
 ```
 
-One session, one PR: Crow's automation watches one PR per session. When the work needs a second PR, start a child for it instead of opening it in this session. The child is a work session with no ticket, running Claude Code on the SDK runtime, with this session as its parent.
+One session, one PR: Crow's automation watches one PR per session. When the work needs a second PR, start a child for it instead of opening it in this session. The child is a work session with no ticket, on the SDK runtime, with this session as its parent.
 
 --repo REPO --task TEXT starts new work: a worktree {devRoot}/{workspace}/{repo}-{slug} on feature/{slug} off the default branch (or --base-branch), the slug made from the task, -2, -3 on a collision. The repo must be cloned in the workspace. The PR the child opens is linked to it by its branch.
 
 --pr URL hands an open pull request to a child: the worktree {devRoot}/{workspace}/{repo}-pr-{number}-{slug} on the PR's branch, and the PR as the child's pr link from the start. If the branch is checked out in one of the parent's other worktrees, the child takes that worktree over. Refused for a fork, a closed PR, a PR another live session already holds, and a branch checked out anywhere else.
 
---parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. The child inherits the parent's model and effort, and never starts in auto permission mode unless the parent is in it. A parent may have defaults.maxLiveChildren live children (5; crow defaults set --max-live-children). Needs the trial on (crow flag on threads.children) and the SDK runtime on for work sessions.
+--parent defaults to $CROW_SESSION_ID, so a session's agent spawns its own child with no extra flags; --workspace defaults to the parent's. When --parent names a session other than the one this runs in (a Manager or the operator accepting a second-PR offer), crowd tells that session's agent when the child takes over one of its worktrees, and the output's parent_notice says whether it was told (sent, queued or not_sent). The child runs Claude Code, and inherits the parent's model and effort when the parent runs it too. --agent, --model, --effort and --permission-mode override them (crow start-options lists what each agent takes). A child's mode never allows more than its parent's. A parent may have defaults.maxLiveChildren live spawned children (5; crow defaults set --max-live-children). Needs the SDK runtime on for work sessions. Run outside a session with no --parent, it starts a top-level ticketless session (name its --workspace).
 
-The output is the new session: session_id, name, worktree_path, branch, parent_session_id, permission_mode, agent_started and, with --pr, pr_url and pr_link_id.
+--host (the machines.picker trial, crow#1941) picks the machine a session with no parent runs on: this, another of your machines by label or id, or auto. It needs --workspace, --repo and --task, and takes no --parent: run inside a session, --host doesn't make that session the parent. This machine starts it as without --host. Another machine gets a ticketless work run through Corveil dispatch, pinned to it, with the repo as owner/repo (from its clone's origin here, or as given) and the task as its prompt, which it starts with its own spawn-child; the output is the run (run_id, dispatched, host), and crow dispatch-status <run_id> follows it. That machine needs the SDK runtime on for work sessions, the repo tracked by the workspace, and a clone of it in the workspace's folder, which Crow can't see from here, so auto keeps the session on this machine. Every pick goes to the pick log (crow machines picks).
+
+Crow tells the parent about the child with one "[crow] Child ..." line in a message when the child's run ends, its PR merges or closes, or it opens a question or an approval, at most one line per child every defaults.childNoticeMinutes (10). A parent that is working gets it after its turn; one whose runner is stopped is resumed for it. --no-notify turns that off for this child.
+
+The output is the new session: session_id, name, worktree_path, branch, parent_session_id, notify_parent, permission_mode, agent_started and, with --pr, pr_url and pr_link_id.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -3851,6 +4356,12 @@ The output is the new session: session_id, name, worktree_path, branch, parent_s
 | `--workspace` | `<workspace>` | no | Workspace name or UUID (default: the parent's) |
 | `--name` | `<name>` | no | Session name (default: the worktree folder's) |
 | `--base-branch` | `<base-branch>` | no | Branch a --task starts from (default: the repo's default branch) |
+| `--host` | `<host>` | no | Machine a session with no parent runs on: this, a machine label or id, or auto (machines.picker trial) |
+| `--agent` | `<agent>` | no | Agent kind (e.g. claude-code, codex); the configured one when omitted |
+| `--model` | `<model>` | no | The SDK session's model |
+| `--effort` | `<effort>` | no | The SDK session's effort level |
+| `--permission-mode` | `<plan\|default\|acceptEdits\|auto>` | no | The SDK session's permission mode |
+| `--no-notify` | — | no | Don't tell the parent when this child's run ends, its PR merges or closes, or it needs a person |
 
 ---
 
@@ -3872,20 +4383,56 @@ For a session created with `crow new-session --runtime sdk` (or with the SDK run
 
 ---
 
+## `crow start-options`
+
+List the agents a session can start with, and their models, efforts and modes.
+
+```
+crow start-options
+```
+
+One row per agent New offers (Claude Code and Codex): whether it is installed (available), the runtime a work session, a Manager and a review would get, sdk_problem when this host can't start it on the SDK runtime, and its models, effort_levels and permission_modes. The models are the ones a running session last reported. defaults names the agent and mode each kind of session starts with.
+
+---
+
+## `crow start-preview`
+
+Say what an issue or pull request link would start.
+
+```
+crow start-preview --url <url>
+```
+
+Reads the link and creates nothing. kind is issue, pull_request or unsupported; repo, number, title, author and state come from the tracker; workspace is where the session would be set up, and clones_repo whether the repo would be cloned there first; mine says whether a pull request is yours, and self_review whether its workspace reviews your own; session is the live session that already has the link; problem says why it can't be started, or what couldn't be read.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--url` | `<url>` | yes | An issue or pull request URL, or a Jira key |
+
+---
+
 ## `crow start-review`
 
 Start a review session for a pull request.
 
 ```
-crow start-review --url <url> [--runtime <runtime>]
+crow start-review --url <url> [--runtime <runtime>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
---runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code as the review agent; otherwise it is refused and nothing is cloned.
+Refuses a pull request the gh account wrote unless a workspace lists its repo as a self-review repo: nothing is cloned, no session is created, and it exits non-zero with the reason.
+
+--runtime picks where the review agent runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, whose agent loads none of the pull request's own .claude/ config, CLAUDE.md or .mcp.json, nor its .codex/, AGENTS.md or .agents/ skills, which Crow strips; a PR's skills can come back only between gh pr checkout and crow review restrip). Without it, the review gets the runtime set for reviews (crow agents set --review-runtime). sdk needs the SDK runtime on (crow agents set --sdk-runtime true) and Claude Code or Codex as the review agent, Codex only where this host can start it on the SDK; otherwise it is refused and nothing is cloned.
+
+--agent, --model, --effort and --permission-mode pick how the session's agent runs; `crow start-options` lists what each agent takes. A model, an effort or a mode needs the SDK runtime: a session that would run in a terminal refuses them, and nothing is created.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Pull request URL |
 | `--runtime` | `<runtime>` | no | How the review agent runs: terminal or sdk. Defaults to the runtime set for reviews. |
+| `--agent` | `<agent>` | no | Agent kind (e.g. claude-code, codex); the configured one when omitted |
+| `--model` | `<model>` | no | The SDK session's model |
+| `--effort` | `<effort>` | no | The SDK session's effort level |
+| `--permission-mode` | `<plan\|default\|acceptEdits\|auto>` | no | The SDK session's permission mode |
 
 ---
 
@@ -3894,17 +4441,25 @@ crow start-review --url <url> [--runtime <runtime>]
 Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace).
 
 ```
-crow start-work --url <url> [--explore] [--unattended] [--runtime <runtime>]
+crow start-work --url <url> [--explore] [--cascade] [--cascade-flags <flags>] [--unattended] [--runtime <runtime>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
-Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way. Exits 1 on status error.
+Parses the GitHub, GitLab or Jira ticket URL, finds the workspace and clone, fetches the ticket, its default branch and any open PR, renders the skill's prompt, and runs the crow-workspace setup.sh. Names are fixed: {repo}-{number}-{slug}, the slug being the title's first four non-stopwords; an existing PR's branch is used as is. A GitHub repo with no clone here is cloned into the one workspace that claims it, unless a clone's origin has the repo's old name: then that clone is used. --cascade starts an epic's cascade session: it orders the epic's sub-tickets into waves, starts one child session per sub-ticket and opens no PR of its own. --cascade-flags is what /crow-cascade-epic takes after the URL. --explore starts an exploration session. --unattended embeds only comments from the repo's owners, members and collaborators, the ticket's author and you. --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's JSON (status ok with session_id, terminal_id, runtime, worktree_path and branch; or status error with step, message and partial), plus retries, the known errors retried on the way, and cloned_path, the clone it made, if any. Exits 1 on status error.
+
+--agent, --model, --effort and --permission-mode pick how the session's agent runs; `crow start-options` lists what each agent takes. A model, an effort or a mode needs the SDK runtime: a session that would run in a terminal refuses them, and nothing is created.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Ticket / issue URL (GitHub, GitLab or Jira) |
 | `--explore` | — | no | Start an exploration session (maps the ticket, no edits) |
+| `--cascade` | — | no | Start the epic's cascade session, which starts a child session per sub-ticket |
+| `--cascade-flags` | `<flags>` | no | What /crow-cascade-epic takes after the URL, as one argument, e.g. "--gate auto --wave 2" |
 | `--unattended` | — | no | Embed only trusted comments, as a label-started session does |
 | `--runtime` | `<runtime>` | no | How the agent runs: terminal or sdk. Defaults to the configured runtime. |
+| `--agent` | `<agent>` | no | Agent kind (e.g. claude-code, codex); the configured one when omitted |
+| `--model` | `<model>` | no | The SDK session's model |
+| `--effort` | `<effort>` | no | The SDK session's effort level |
+| `--permission-mode` | `<plan\|default\|acceptEdits\|auto>` | no | The SDK session's permission mode |
 
 ---
 
@@ -4459,7 +5014,7 @@ crow ui get
 Change UI display preferences.
 
 ```
-crow ui set [--hide-session-details <hide-session-details>] [--brandmark-color <brandmark-color>] [--switcher-enabled <switcher-enabled>] [--switcher-binding <switcher-binding>] [--switcher-capture-in-terminal <switcher-capture-in-terminal>] [--switcher-order <switcher-order>] [--switcher-preview <switcher-preview>] [--switcher-include <switcher-include> ...] [--chat-view <chat-view>] [--debug-mode <debug-mode>]
+crow ui set [--hide-session-details <hide-session-details>] [--brandmark-color <brandmark-color>] [--move-idle-to-later <move-idle-to-later>] [--switcher-enabled <switcher-enabled>] [--switcher-binding <switcher-binding>] [--switcher-capture-in-terminal <switcher-capture-in-terminal>] [--switcher-order <switcher-order>] [--switcher-preview <switcher-preview>] [--switcher-include <switcher-include> ...] [--chat-view <chat-view>] [--debug-mode <debug-mode>]
 ```
 
 Only the flags you pass change; at least one is required. Connected browsers pick the change up within a couple of seconds — no reload.
@@ -4472,6 +5027,7 @@ Only the flags you pass change; at least one is required. Connected browsers pic
 | --- | --- | --- | --- |
 | `--hide-session-details` | `<hide-session-details>` | no | Hide ticket title and repo/branch lines in sidebar rows (true or false) |
 | `--brandmark-color` | `<brandmark-color>` | no | Color of the particle crow brandmark: gold (default) or pink |
+| `--move-idle-to-later` | `<move-idle-to-later>` | no | Move a session to Later by itself after 7 days idle (true or false; default true) |
 | `--switcher-enabled` | `<switcher-enabled>` | no | Enable the session switcher overlay (true or false) |
 | `--switcher-binding` | `<switcher-binding>` | no | Session switcher key chord (default: cmd+/; shift+tab is reserved by agents) |
 | `--switcher-capture-in-terminal` | `<switcher-capture-in-terminal>` | no | Capture the switcher binding inside focused terminals (true or false) |
@@ -4483,24 +5039,6 @@ Only the flags you pass change; at least one is required. Connected browsers pic
 
 ---
 
-## `crow unsettle-session`
-
-Bring a settled session back to its section.
-
-```
-crow unsettle-session --session <session>
-```
-
-Clears settled_at and sets unsettled_at (crow#1827). Auto-settle counts the session's 7 idle days from then. Works with the threads.settle flag off, so a session settled during a trial can always come back. A session that isn't settled is left as it is (was_settled: false).
-
-Prints {ok, session_id, settled_at, unsettled_at, auto_settle, was_settled}.
-
-| Flag | Value | Required | Description |
-| --- | --- | --- | --- |
-| `--session` | `<session>` | yes | Session UUID |
-
----
-
 ## `crow unsnooze-session`
 
 End a session's snooze now.
@@ -4509,7 +5047,7 @@ End a session's snooze now.
 crow unsnooze-session --session <session>
 ```
 
-Behind the threads.snooze trial flag (crow#1828). The session goes back to its own sidebar section. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
+The session goes back to Needs you or Working in the sidebar. This is your choice, not a wake, so it shows no Woke pill and last_snooze_wake_at stays as it was. A session that isn't snoozed is left as it is (was_snoozed: false).
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4645,7 +5183,7 @@ Remove the web-access password.
 crow web-password clear
 ```
 
-With no password set, remote web clients are no longer challenged — check how the daemon is bound before clearing it.
+With no password set, remote web access is off: crowd refuses every new web request that doesn't come from the machine it runs on. A remote tab that is already connected keeps its connection until it drops; restart crowd to end it now. Set a password again to turn remote access back on.
 
 ---
 
@@ -4683,17 +5221,30 @@ crow web-password status
 
 ## `crow work-on-issue`
 
-Start working on a ticket (types /crow-workspace into the Manager).
+Start a session on a ticket.
 
 ```
-crow work-on-issue --url <url>
+crow work-on-issue --url <url> [--wait] [--cascade] [--cascade-flags <flags>] [--agent <agent>] [--model <model>] [--effort <effort>] [--permission-mode <plan|default|acceptEdits|auto>]
 ```
 
-With `crow automation set --deterministic-dispatch true` (experimental), crowd runs `crow start-work` for each URL instead of typing into the Manager, and answers once the dispatch has started: "route":"start-work" and a status of dispatched or already_dispatching. The setup's result goes to crowd-automation.log.
+crowd runs `crow start-work` for each URL, with no LLM and no Manager, and answers once the start is under way: "route":"start-work" and a status of dispatched or already_dispatching. What came of it goes to the dispatch log (`crow dispatch-log`). A setup that fails opens a Manager to finish it.
+
+--cascade starts an epic's cascade session, as the board's Cascade does (crow start-work --cascade).
+
+--wait answers when the setup has finished: status ok with session_id and session_name, or status error with step, message and the fallback_manager finishing it (exit 1). When the ticket is already being set up there is nothing to wait for: status already_dispatching, and exit 1 too.
+
+--agent, --model, --effort and --permission-mode pick how the session's agent runs; `crow start-options` lists what each agent takes. A model, an effort or a mode needs the SDK runtime: a session that would run in a terminal refuses them, and nothing is created.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--url` | `<url>` | yes | Ticket / issue URL |
+| `--wait` | — | no | Wait for the setup to finish and print what it did |
+| `--cascade` | — | no | Start the epic's cascade session, which starts a child session per sub-ticket |
+| `--cascade-flags` | `<flags>` | no | What /crow-cascade-epic takes after the URL, as one argument, e.g. "--gate auto --wave 2" |
+| `--agent` | `<agent>` | no | Agent kind (e.g. claude-code, codex); the configured one when omitted |
+| `--model` | `<model>` | no | The SDK session's model |
+| `--effort` | `<effort>` | no | The SDK session's effort level |
+| `--permission-mode` | `<plan\|default\|acceptEdits\|auto>` | no | The SDK session's permission mode |
 
 ---
 
@@ -4702,14 +5253,14 @@ With `crow automation set --deterministic-dispatch true` (experimental), crowd r
 Manage workspaces (Settings → Workspaces).
 
 ```
-crow workspace <list|get|add|edit|remove>
+crow workspace <list|get|repos|add|edit|remove>
 ```
 
 A workspace maps to a folder under the dev root and decides which forge its repos live on, where its tickets come from, and what extra context its sessions get. --workspace accepts a name (case-insensitive) or a workspace UUID.
 
 `add` and `edit` take the same field flags. On `edit` only the flags you pass change; an optional scalar clears with an empty string (--host ""), and a list or map clears with its --clear-* flag.
 
-Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`add`](#crow-workspace-add), [`edit`](#crow-workspace-edit), [`remove`](#crow-workspace-remove).
+Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`repos`](#crow-workspace-repos), [`add`](#crow-workspace-add), [`edit`](#crow-workspace-edit), [`remove`](#crow-workspace-remove).
 
 ---
 
@@ -4718,7 +5269,7 @@ Subcommands: [`list`](#crow-workspace-list), [`get`](#crow-workspace-get), [`add
 Create a workspace.
 
 ```
-crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--full-send-repo <full-send-repo> ...] [--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--review-round-budget-enabled <review-round-budget-enabled>] [--review-round-budget <review-round-budget>] [--clear-review-round-budget] [--review-high-risk-round-budget <review-high-risk-round-budget>] [--clear-review-high-risk-round-budget] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
+crow workspace add --name <name> [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--default-merge <default-merge>] [--clear-default-merge] [--ship-repo|--full-send-repo <ship-repo> ...] [--clear-ship-repos|--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy]
 ```
 
 Only --name is required; every other field takes its documented default and can be set later with `crow workspace edit`. The name becomes a directory under the dev root, so it cannot contain / or :, cannot be "." or "..", and must not collide with an existing workspace (case-insensitively).
@@ -4750,24 +5301,21 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 | `--clear-auto-review-repos` | — | no | Empty the auto-review list |
 | `--exclude-review-repo` | `<exclude-review-repo>` _(repeatable)_ | no | Repo hidden from the review board (repeatable; replaces the whole list) |
 | `--clear-exclude-review-repos` | — | no | Empty the exclude-from-reviews list |
-| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose crow:merge PRs Crow may merge without a review when GitHub auto-merge is off for it (repeatable; replaces the whole list) |
+| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose Ship PRs Crow may merge without a review (repeatable; replaces the whole list) |
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
-| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | Hold crow:merge in this workspace's self-review repos until the merge gate passes (checks and crow/review, or an approval), even when GitHub reports auto-merge allowed: true or false (default false) |
-| `--full-send-repo` | `<full-send-repo>` _(repeatable)_ | no | Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list) |
-| `--clear-full-send-repos` | — | no | Empty the full-send list |
+| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | No longer needed: every PR set to Ship waits for the merge gate. Accepted and stored, true or false, and does nothing |
+| `--default-merge` | `<default-merge>` | no | The merge setting this workspace's sessions start with: ship, ask or hold (unset means ask) |
+| `--clear-default-merge` | — | no | Go back to starting sessions as ask |
+| `--ship-repo`, `--full-send-repo` | `<ship-repo>` _(repeatable)_ | no | Repo whose ticketless sessions start as Ship (repeatable; replaces the whole list). --full-send-repo is its older name |
+| `--clear-ship-repos`, `--clear-full-send-repos` | — | no | Empty the Ship list |
 | `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |
 | `--upload-session-logs` | `<upload-session-logs>` | no | Upload this workspace's coding-session transcripts to Corveil, reusing its gateway credential: true or false (needs the local-only log-sync master switch on) |
 | `--review-blocking-severity` | `<review-blocking-severity>` _(repeatable)_ | no | Review finding severity that forces --request-changes (repeatable; replaces the whole list; default red + yellow). Values: `red`, `yellow`, `green`. |
 | `--clear-review-blocking-severities` | — | no | Restore the default review blocking set (red + yellow) |
-| `--review-round-budget-enabled` | `<review-round-budget-enabled>` | no | Cap the review rounds Crow starts by itself on a PR in this workspace's repos: true or false (default false, no cap) |
-| `--review-round-budget` | `<review-round-budget>` | no | Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3). Applies while --review-round-budget-enabled is true |
-| `--clear-review-round-budget` | — | no | Drop this workspace's review round budget so it uses Crow's default (3) |
-| `--review-high-risk-round-budget` | `<review-high-risk-round-budget>` | no | Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget). Applies while --review-round-budget-enabled is true |
-| `--clear-review-high-risk-round-budget` | — | no | Drop this workspace's high-risk review round budget so it uses Crow's default (5) |
 | `--pr-update-strategy` | `<pr-update-strategy>` | no | How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`. Values: `rebase`, `merge`. |
 | `--clear-pr-update-strategy` | — | no | Drop this workspace's PR update strategy so it follows the global setting |
 
@@ -4778,7 +5326,7 @@ Creating a workspace does not create its directory — the daemon scaffolds it o
 Change fields on an existing workspace.
 
 ```
-crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--full-send-repo <full-send-repo> ...] [--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--review-round-budget-enabled <review-round-budget-enabled>] [--review-round-budget <review-round-budget>] [--clear-review-round-budget] [--review-high-risk-round-budget <review-high-risk-round-budget>] [--clear-review-high-risk-round-budget] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
+crow workspace edit --workspace <workspace> [--name <name>] [--provider <provider>] [--host <host>] [--task-provider <task-provider>] [--jira-site <jira-site>] [--jira-project-key <jira-project-key>] [--jira-jql <jira-jql>] [--jira-status-backlog <jira-status-backlog>] [--jira-status-ready <jira-status-ready>] [--jira-status-in-progress <jira-status-in-progress>] [--jira-status-in-review <jira-status-in-review>] [--jira-status-done <jira-status-done>] [--clear-jira-status-map] [--custom-instructions <custom-instructions>] [--custom-instructions-file <custom-instructions-file>] [--review-instructions <review-instructions>] [--review-instructions-file <review-instructions-file>] [--always-include <always-include> ...] [--clear-always-include] [--auto-review-repo <auto-review-repo> ...] [--clear-auto-review-repos] [--exclude-review-repo <exclude-review-repo> ...] [--clear-exclude-review-repos] [--merge-without-review-repo <merge-without-review-repo> ...] [--clear-merge-without-review-repos] [--self-review-repo <self-review-repo> ...] [--clear-self-review-repos] [--hold-merge-for-self-review <hold-merge-for-self-review>] [--default-merge <default-merge>] [--clear-default-merge] [--ship-repo|--full-send-repo <ship-repo> ...] [--clear-ship-repos|--clear-full-send-repos] [--cross-model-review <cross-model-review>] [--session-env <session-env> ...] [--clear-session-env] [--upload-session-logs <upload-session-logs>] [--review-blocking-severity <review-blocking-severity> ...] [--clear-review-blocking-severities] [--pr-update-strategy <pr-update-strategy>] [--clear-pr-update-strategy] [--force]
 ```
 
 Only the provided flags change. A repeatable list flag replaces the whole list rather than appending, matching `crow job edit`; use the matching --clear-* flag to empty one. The --jira-status-* flags patch individually — each sets one mapping and leaves the other four alone.
@@ -4813,24 +5361,21 @@ An edit whose values already hold is reported as "saved": false and skips the wr
 | `--clear-auto-review-repos` | — | no | Empty the auto-review list |
 | `--exclude-review-repo` | `<exclude-review-repo>` _(repeatable)_ | no | Repo hidden from the review board (repeatable; replaces the whole list) |
 | `--clear-exclude-review-repos` | — | no | Empty the exclude-from-reviews list |
-| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose crow:merge PRs Crow may merge without a review when GitHub auto-merge is off for it (repeatable; replaces the whole list) |
+| `--merge-without-review-repo` | `<merge-without-review-repo>` _(repeatable)_ | no | Repo whose Ship PRs Crow may merge without a review (repeatable; replaces the whole list) |
 | `--clear-merge-without-review-repos` | — | no | Empty the merge-without-review list |
 | `--self-review-repo` | `<self-review-repo>` _(repeatable)_ | no | Repo where a review of your own PR posts a comment review and a crow/review status (repeatable; replaces the whole list) |
 | `--clear-self-review-repos` | — | no | Empty the self-review list |
-| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | Hold crow:merge in this workspace's self-review repos until the merge gate passes (checks and crow/review, or an approval), even when GitHub reports auto-merge allowed: true or false (default false) |
-| `--full-send-repo` | `<full-send-repo>` _(repeatable)_ | no | Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list) |
-| `--clear-full-send-repos` | — | no | Empty the full-send list |
+| `--hold-merge-for-self-review` | `<hold-merge-for-self-review>` | no | No longer needed: every PR set to Ship waits for the merge gate. Accepted and stored, true or false, and does nothing |
+| `--default-merge` | `<default-merge>` | no | The merge setting this workspace's sessions start with: ship, ask or hold (unset means ask) |
+| `--clear-default-merge` | — | no | Go back to starting sessions as ask |
+| `--ship-repo`, `--full-send-repo` | `<ship-repo>` _(repeatable)_ | no | Repo whose ticketless sessions start as Ship (repeatable; replaces the whole list). --full-send-repo is its older name |
+| `--clear-ship-repos`, `--clear-full-send-repos` | — | no | Empty the Ship list |
 | `--cross-model-review` | `<cross-model-review>` | no | Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false |
 | `--session-env` | `<session-env>` _(repeatable)_ | no | KEY=VALUE exported into agents in this workspace (repeatable; replaces the whole map) |
 | `--clear-session-env` | — | no | Drop every session env var |
 | `--upload-session-logs` | `<upload-session-logs>` | no | Upload this workspace's coding-session transcripts to Corveil, reusing its gateway credential: true or false (needs the local-only log-sync master switch on) |
 | `--review-blocking-severity` | `<review-blocking-severity>` _(repeatable)_ | no | Review finding severity that forces --request-changes (repeatable; replaces the whole list; default red + yellow). Values: `red`, `yellow`, `green`. |
 | `--clear-review-blocking-severities` | — | no | Restore the default review blocking set (red + yellow) |
-| `--review-round-budget-enabled` | `<review-round-budget-enabled>` | no | Cap the review rounds Crow starts by itself on a PR in this workspace's repos: true or false (default false, no cap) |
-| `--review-round-budget` | `<review-round-budget>` | no | Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3). Applies while --review-round-budget-enabled is true |
-| `--clear-review-round-budget` | — | no | Drop this workspace's review round budget so it uses Crow's default (3) |
-| `--review-high-risk-round-budget` | `<review-high-risk-round-budget>` | no | Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget). Applies while --review-round-budget-enabled is true |
-| `--clear-review-high-risk-round-budget` | — | no | Drop this workspace's high-risk review round budget so it uses Crow's default (5) |
 | `--pr-update-strategy` | `<pr-update-strategy>` | no | How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`. Values: `rebase`, `merge`. |
 | `--clear-pr-update-strategy` | — | no | Drop this workspace's PR update strategy so it follows the global setting |
 | `--force` | — | no | Rename even when sessions or jobs reference this workspace |
@@ -4877,6 +5422,22 @@ Refuses when sessions or jobs still reference the workspace; --force removes it 
 | --- | --- | --- | --- |
 | `--workspace` | `<workspace>` | yes | Workspace name or UUID |
 | `--force` | — | no | Remove even when sessions or jobs reference this workspace |
+
+---
+
+## `crow workspace repos`
+
+List the repos cloned in a workspace's folder.
+
+```
+crow workspace repos --workspace <workspace>
+```
+
+Lists each repository cloned directly in {devRoot}/{workspace}/, sorted by name, as {name, path}, as Crow's repo discovery finds them. Worktrees in the folder are not listed. `crow spawn-child --repo` takes any of these; it also finds a repo through a worktree in the folder whose clone lives elsewhere, which this list leaves out.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` | yes | Workspace name or UUID |
 
 ---
 

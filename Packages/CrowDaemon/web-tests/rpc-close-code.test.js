@@ -123,6 +123,9 @@ async function reset() {
   await pBare;
   check('no code → connection closed', bare && bare.message === 'rpc: connection closed');
   check('no code → untagged', bare && bare.rpcTooLarge === undefined);
+  // Tagged as closed, so a caller whose call may have landed can say so
+  // without matching on prose.
+  check('no code → tagged err.rpcClosed', bare && bare.rpcClosed === true && bare.rpcMethod === 'list-sessions');
 
   await reset();
   let abnormal = null;

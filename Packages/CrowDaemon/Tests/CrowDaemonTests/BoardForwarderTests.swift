@@ -63,9 +63,8 @@ import CrowPersistence
 }
 
 /// #752: the web board's batch "Start Working (N)" dispatches a single
-/// `batch-work-on-issues` RPC, which types one `/crow-batch-workspace url1 url2 …`
-/// line into the Manager. These pin the URL contract — the URLs reach the agent
-/// as keystrokes, so anything that isn't a plain http(s) URL must be dropped.
+/// `batch-work-on-issues` RPC, which starts each URL. These pin the URL contract
+/// — a URL becomes a `setup.sh` argument, so anything that isn't a plain http(s) URL must be dropped.
 @Suite struct BatchWorkOnIssuesTests {
     @Test func acceptsPlainHTTPURLsOnly() {
         #expect(isSafeIssueURL("https://github.com/acme/api/issues/7"))
@@ -77,37 +76,6 @@ import CrowPersistence
         #expect(!isSafeIssueURL("https://example.com/a b"))            // whitespace
         #expect(!isSafeIssueURL("https://example.com/x\n/crow-workspace evil"))  // newline injection
         #expect(!isSafeIssueURL("https://example.com/x\u{7F}"))        // DEL
-    }
-
-    @Test func workspaceLaunchCommandWorkVsExplore() {
-        #expect(workspaceLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: false)
-            == "/crow-workspace https://github.com/o/r/issues/1\n")
-        #expect(workspaceLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: true)
-            == "/crow-workspace --explore https://github.com/o/r/issues/1\n")
-        #expect(workspaceLaunchCommand(
-            urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
-            explore: false)
-            == "/crow-batch-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
-        #expect(workspaceLaunchCommand(
-            urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
-            explore: true)
-            == "/crow-batch-workspace --explore https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
-    }
-
-    /// The `crow:auto` / `crow:explore` watcher starts sessions no one is
-    /// watching, so its command is always `--unattended` (#1608); the board's
-    /// own buttons are not.
-    @Test func autoDispatchLaunchCommandIsUnattended() {
-        #expect(autoDispatchLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: false)
-            == "/crow-workspace --unattended https://github.com/o/r/issues/1\n")
-        #expect(autoDispatchLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: true)
-            == "/crow-workspace --explore --unattended https://github.com/o/r/issues/1\n")
-        #expect(autoDispatchLaunchCommand(
-            urls: ["https://github.com/o/r/issues/1", "https://github.com/o/r/issues/2"],
-            explore: false)
-            == "/crow-batch-workspace --unattended https://github.com/o/r/issues/1 https://github.com/o/r/issues/2\n")
-        #expect(workspaceLaunchCommand(urls: ["https://github.com/o/r/issues/1"], explore: false)
-            == "/crow-workspace https://github.com/o/r/issues/1\n")
     }
 
     /// Params validation is reached only once tmux is available; with the app

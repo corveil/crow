@@ -168,6 +168,10 @@ TICKET_URL="$saved_url"
 echo "== the PR's URL with a tab, fragment or other case is still the PR (crow#1823) =="
 check "a tab, a fragment and case are dropped" "https://github.com/corveil/crow/pull/747" \
   "$(link_url_key "https://github.com/Corveil/Crow/pull/747/files/#diff-1")"
+check "GitHub's Files changed address is dropped" "https://github.com/corveil/crow/pull/747" \
+  "$(link_url_key "https://github.com/corveil/crow/pull/747/changes")"
+check "one commit's tab is dropped" "https://github.com/corveil/crow/pull/747" \
+  "$(link_url_key "https://github.com/corveil/crow/pull/747/commits/abc123")"
 check "a query and trailing slashes are dropped" "https://github.com/corveil/crow/pull/747" \
   "$(link_url_key "https://github.com/corveil/crow/pull/747//?w=1")"
 check "an issue stays an issue" "https://github.com/corveil/crow/issues/747" \

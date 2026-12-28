@@ -62,7 +62,9 @@ To start `crowd` automatically at login, see `crow autostart install` in the [CL
 
 ### Remote access
 
-`crowd` binds `127.0.0.1:8787` by default, so it's reachable only from the machine it runs on. To reach it from another device, front it with an HTTPS reverse proxy (e.g. [`tailscale serve`](https://tailscale.com/kb/1242/tailscale-serve)) and set a **web password** under **Settings → Web Access** or with `crow web-password set`. Non-loopback requests are blocked until a password is set and the connection is HTTPS.
+`crowd` binds `127.0.0.1:8787` by default, so it's reachable only from the machine it runs on. To reach it from another device, front it with an HTTPS reverse proxy (e.g. [`tailscale serve`](https://tailscale.com/kb/1242/tailscale-serve)) and set a **web password** under **Settings → Web Access** or with `crow web-password set`. Until a password is set, `crowd` refuses every remote web request; once one is set, a remote request needs HTTPS and a login. Requests from the machine itself never need the password. `/mcp` takes a [bearer token](docs/mcp.md) instead of the password.
+
+To start work on one machine from another, such as a desktop from your laptop, see [Send work to another machine](docs/mcp.md#send-work-to-another-machine).
 
 The password and the AI gateways are **local-only** surfaces: they're settable from a local browser or the `crow` CLI (which talks over the Unix socket), and refused for remote web clients — a remote session must not be able to change the password gating remote access, or read gateway credentials. See [CLI Reference → Gateway Commands](docs/cli-reference.md#gateway-commands).
 
@@ -174,6 +176,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Ticket standard**](docs/ticket-standard.md) — What a diagnosed ticket contains, and the outcomes that aren't tickets
 - [**My follow-ups**](docs/my-follow-ups.md) — `/my-follow-ups`: file, triage or check off your Corveil follow-ups from a Manager, or decide them on a daily page
 - [**Decision pages**](docs/decision-pages.md) — The contract `/crow-triage`, `/crow-backlog-brief` and `/my-follow-ups page` pages share: items published as data, decisions, Claude's actions, and how each acted decision is recorded in Corveil; the page registry (`crow page`) and the `/crow-control-room` page that lists them
+- [**Releases**](docs/releases.md) — The record Crow keeps for each release, and the recipe that says how a repo releases
 - [**Web UI skins**](docs/web-skins.md) — The built-in color skins and how to make your own
 - [**Web Chat view**](docs/web-chat-view.md) — Read and drive an agent session as chat messages instead of a terminal
 - [**Agent runtime (SDK)**](docs/agent-runtime.md) — Run Claude Code work sessions on the Agent SDK instead of a tmux terminal (experimental, opt-in)
@@ -200,6 +203,9 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Architecture**](docs/architecture.md) — Packages, key components, data flow
 - [**Architecture Decision Records**](docs/adr/README.md) — Why Crow is built the way it is
 - [**Skill evals**](docs/skill-evals.md) — `claude plugin eval` on Haiku: does each bundled skill beat a no-skill baseline, and the rule for one that doesn't
+- [**The merge train**](docs/merge-train.md) — One train per repo updates, tests and merges your Ship PRs one at a time, in the repos you turn it on for
+- [**What each merge costs**](docs/merge-numbers.md) — The Scorecard's Pipeline and Evals cards: how each number is counted, and when it alerts
+- [**Field evals**](docs/field-evals.md) — Replays failures real sessions keep having, on Claude Code itself: did an edit to a prompt or skill help?
 - [**macOS release signing**](docs/macos-release-signing.md) — How release builds are signed and notarized
 - [**Harness gap audit**](docs/agent-harness-gap-audit.md) — Version-pinned audit behind the harness matrix
 - [**Terminal runtime research**](docs/terminal-runtime-research.md) — Archived: the original Ghostty-era terminal investigation
@@ -210,8 +216,9 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 
 The left rail groups your work:
 
+- **+ (New)** — One box that starts anything: type a request, or paste an issue or pull request link. It says what it will do before you press Start ([docs](docs/automation.md#new-one-box-that-starts-anything)).
 - **Tickets** — Assigned issues grouped by project board status (Backlog, Ready, In Progress, In Review, Done in last 24h). Click a status to filter.
-- **Manager** — A persistent Claude Code terminal for orchestrating work. Use `/crow-workspace` here to create new sessions; for one ticket URL it calls `crow start-work`, which sets the session up in `crowd` with no LLM. With the experimental [deterministic dispatch](docs/automation.md#deterministic-dispatch-experimental) on, the board, Scratch, MCP and `crow:auto` dispatches skip the Manager entirely, and a failed one opens its own workspace-tagged Manager ([ADR 0041](docs/adr/0041-deterministic-dispatch-primary-manager-not-a-target.md)). Launches in `--permission-mode auto` by default so orchestration commands (`crow`, `gh`, `git`) skip per-call approval (recent Claude Code versions can still prompt once for a file read outside your dev root); opt out via Settings → Automation → Manager Terminal.
+- **Manager** — A persistent Claude Code terminal for orchestrating work. Nothing you start from a link lands here: New, the board, Scratch, MCP and `crow:auto` have `crowd` set the session up with no LLM, and a setup that fails opens its own Manager ([ADR 0048](docs/adr/0048-one-new-box-and-one-path-for-ticket-links.md)). `/crow-workspace` in this conversation starts sessions too. Launches in `--permission-mode auto` by default so orchestration commands (`crow`, `gh`, `git`) skip per-call approval (recent Claude Code versions can still prompt once for a file read outside your dev root); opt out via Settings → Automation → Manager Terminal.
 - **Active Sessions** — One per work context. Shows repo, branch, issue/PR badges with pipeline and review status.
 - **Completed Sessions** — Sessions whose PRs have been merged or issues closed.
 
@@ -219,7 +226,9 @@ Right-click a session (or **long-press** / tap the **⋮** button on touch devic
 
 ### Creating a Session
 
-In the Manager tab, tell Claude Code what you want to work on:
+Press **+** and paste an issue link, or type what you want and pick a repo, then **Start**. Pick Claude or Codex, and the model, effort and permission mode, under the box.
+
+Or, in the Manager tab, tell Claude Code what you want to work on:
 
 ```
 /crow-workspace https://github.com/org/repo/issues/123
@@ -289,7 +298,7 @@ Backend (GitHub code ⇒ GitHub issues, as before).
 
 ### Auto-Complete
 
-- Sessions automatically move to "Completed" when their linked PR is merged or issue is closed
+- Sessions automatically move to "Completed" when their linked PR is merged or issue is closed. While the ticket is still open, as after a PR that says `Part of #N`, the session stays open too
 - Checked every 60 seconds during the issue polling cycle
 - Requires positive evidence the session was worked, so an unrelated PR merge can't flip an idle session
 
@@ -301,7 +310,7 @@ Crow can drive a ticket from assignment to merged with minimal manual steps. Tog
 - **Auto-suggest opening a PR** if a session completes with no PR linked
 - **Auto-start review sessions** for opted-in workspaces when a PR becomes reviewable
 - **Auto-respond** to changes-requested reviews and failed CI checks (off by default)
-- **Auto-merge** Crow-authored PRs labeled `crow:merge` via `gh pr merge --auto --squash` (off by default; only acts on PRs whose commits carry a `Crow-Session:` trailer matching a known session). Crow lazily creates the `crow:merge` label on first observation; to pre-seed it manually: `gh label create crow:merge --color 0E8A16 --description "Crow: enable auto-merge once mergeable"`
+- **One merge control per PR** — each session's PR is set to **Ship** (Crow merges it once it is approved, green and the merge gate passes), **Ask me** (it shows as needing you when it is approved; the default) or **Hold** (Crow leaves it alone). Change it from the word on the session's row or header, or by adding or removing the `crow:merge` label on GitHub. Ship needs **Merge PRs set to Ship** on (off by default), and only acts on PRs whose commits carry a `Crow-Session:` trailer matching a known session ([details](docs/automation.md#the-merge-setting))
 - **Scriptable** — `crow automation get|set` drives every toggle on the tab: the five auto-permission modes, remote control, commit attribution, both label watchers, and the auto-respond toggles. Same config as the UI, live within a board poll, no `crowd` restart. The tab's ticket/review board filters are global defaults and belong to `crow defaults set` ([CLI reference](docs/cli-reference.md#automation-commands))
 
 ### Review Board

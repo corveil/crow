@@ -14,8 +14,8 @@
     S.cfg.autoRespond = S.cfg.autoRespond || {};
 
     body.appendChild(S.group('Reviews'));
-    body.appendChild(S.toggleField('Label PRs crow:reviewing while a review is running', S.cfg, 'reviewInProgressLabelEnabled',
-      'Adds crow:reviewing when a Crow review starts and removes it when that review ends, so others can see a review is in progress. Off by default. Missing permission to label the repo is logged and does not fail the review.'));
+    body.appendChild(S.toggleField('Show on GitHub when a review is running', S.cfg, 'reviewInProgressLabelEnabled',
+      'Sets a crow/reviewing commit status on the PR while a Crow review runs, so others can see it. The status always passes and starts no CI. Off by default. Without write access to the repo there is no status, and the review still runs.'));
     body.appendChild(S.listField('Excluded repos', S.cfg.defaults, 'excludeReviewRepos',
       'One per line. Repos to hide from the review board. Supports wildcards (e.g. owner/*).'));
     body.appendChild(S.listField('Ignored labels', S.cfg.defaults, 'ignoreReviewLabels',
@@ -87,9 +87,7 @@
 
     body.appendChild(S.group('Auto-launch workspaces'));
     body.appendChild(S.toggleField('Auto-launch workspaces for crow:auto / crow:explore labeled issues', S.cfg, 'autoCreateWatcherEnabled',
-      'The Manager detects assigned issues tagged crow:auto or crow:explore and runs /crow-workspace (or --explore) automatically. Off by default.'));
-
-    // Deterministic dispatch (crow#1804) is in Settings → Experimental (crow#1854).
+      'Crow starts a session (or an exploration) on each issue assigned to you that carries crow:auto or crow:explore, and takes the label off. Off by default.'));
 
     // The backlog brief's auto kick-off (#1608).
     S.cfg.autoKickoff = S.cfg.autoKickoff || {};
@@ -105,8 +103,8 @@
     }));
 
     body.appendChild(S.group('Auto-merge'));
-    body.appendChild(S.toggleField('Enable crow:merge auto-merge for Crow-authored PRs', S.cfg, 'autoMergeWatcherEnabled',
-      'A crow:merge label on a Crow-authored PR enables GitHub native auto-merge (squash + delete branch). Off by default.'));
+    body.appendChild(S.toggleField('Merge PRs set to Ship', S.cfg, 'autoMergeWatcherEnabled',
+      'Crow merges a session\'s PR (squash, then deletes the branch) once it is approved, green and set to Ship. Pick Ship, Ask me or Hold on the session. The crow:merge label on GitHub mirrors it: adding the label sets Ship, removing it sets Ask me. A PR you ship while it has ci:full doesn\'t get the label, which would run its suite again. Off by default, and then Crow merges nothing on its own.'));
 
     body.appendChild(S.group('Auto-respond'));
     body.appendChild(S.toggleField("Respond to 'changes requested' reviews", S.cfg.autoRespond, 'respondToChangesRequested',
@@ -121,19 +119,21 @@
       ['rebase', 'Rebase and force-push (--force-with-lease)'],
       ['merge', 'Merge the base in, never force-push'],
     ], { help: 'How a behind or conflicting PR is updated, by auto-update and in the prompt that asks the agent to fix conflicts. '
+      + 'With Rebase, the agent merges the base in instead when a conflicting PR already has a review, and auto-update keeps merging that branch. '
       + 'Merge never rewrites history: a PR that is only behind is updated with GitHub\'s Update branch, and conflicts are merged '
       + 'and pushed normally. Use it where a reviewed branch must not be force-pushed. A workspace\'s own setting wins.' }));
-    // crow#1811: an old PR goes to /crow-modernize instead of being updated.
+    // crow#1811: an old PR goes to /crow-catch-up instead of being updated.
     if (S.cfg.autoRespond.modernizeAfterDays == null) S.cfg.autoRespond.modernizeAfterDays = 7;
     body.appendChild(S.textField('Modernize PRs behind their base for more than (days)', S.cfg.autoRespond, 'modernizeAfterDays', {
       type: 'number', number: true,
       help: 'When a Crow PR has gone this many days without its base\'s newer commits, auto-update doesn\'t update it. '
-        + 'Crow asks the agent once to run /crow-modernize, which decides whether the PR still belongs: MODERNIZE '
+        + 'Crow asks the agent once to run /crow-catch-up on it, which decides whether the PR still belongs: MODERNIZE '
         + '(update it with the strategy above), REWORK or CLOSE (push nothing, close nothing, report to you). A new '
         + 'commit on the branch resumes auto-update. 0 turns this off. 0 to 365, default 7.',
     }));
     body.appendChild(S.toggleField('Re-request review once changes are addressed', S.cfg.autoRespond, 'autoReRequestReview',
-      'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling.'));
+      'Re-adds the reviewers who requested changes once the fix lands, so the PR goes back on their queue instead of stalling. '
+        + 'Also asks the approvers of a PR set to Ship again when a push left their approval on an earlier commit and nothing else holds the merge.'));
 
     // Context size + pre-expiry compaction (CROW-1493).
     S.cfg.contextCompaction = S.cfg.contextCompaction || {};

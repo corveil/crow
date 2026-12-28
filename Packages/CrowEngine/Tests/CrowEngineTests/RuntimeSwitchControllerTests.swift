@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import CrowClaude
+import CrowCodex
 import CrowCore
 import CrowPersistence
 @testable import CrowEngine
@@ -194,6 +195,14 @@ struct RuntimeSwitchControllerTests {
         var problems: [(UUID, String)] = []
         /// The review clone prep fails with this (crow#1635).
         var reviewPrepFailure: String?
+        /// Each Codex thread's rollout `session_meta` (crow#1874), and the
+        /// provider the session's Codex runs under on either runtime.
+        var codexThreads: [String: CodexRolloutMeta] = [:]
+        /// Threads Codex archived: their rollout is in `archived_sessions`.
+        var codexArchived: [String: CodexRolloutMeta] = [:]
+        var codexProvider = "openai"
+        /// The harness each transcript lookup asked for.
+        var transcriptAgents: [AgentKind] = []
 
         func panePID(_ id: UUID) -> Int32? {
             if panePIDFailures > 0 { panePIDFailures -= 1; return nil }
@@ -250,6 +259,12 @@ struct RuntimeSwitchControllerTests {
                 worktreePath: worktree.path, branch: "feature/crow-1624", isPrimary: true),
         ]
         store.mutate { data in data.sessions = [session] }
+        if agent == .codex, let conversation {
+            // A root thread this worktree recorded under the session's provider.
+            host.codexThreads[conversation] = CodexRolloutMeta(
+                id: conversation, cwd: worktree.path, modelProvider: host.codexProvider, isSubagent: false, createdAt: nil)
+            host.transcripts.insert(conversation)
+        }
 
         service.terminalRegistrar = { registration in
             guard host.tmuxUp else { return nil }
@@ -263,7 +278,10 @@ struct RuntimeSwitchControllerTests {
         service.onRuntimeSwitchProblem = { session, body in host.problems.append((session.id, body)) }
         service.runtimeSwitch.ports = RuntimeSwitchController.Ports(
             sdkRuntimeEnabled: { host.flag },
-            transcriptExists: { id, _ in host.transcripts.contains(id) },
+            transcriptExists: { agent, id, _ in
+                host.transcriptAgents.append(agent)
+                return host.transcripts.contains(id)
+            },
             panePID: { host.panePID($0.id) },
             destroyTerminal: { terminal in
                 host.destroyed.append(terminal.id)
@@ -276,7 +294,10 @@ struct RuntimeSwitchControllerTests {
             prepareReviewTerminal: { session, worktree in
                 log.add("review prep \(worktree?.worktreePath == nil ? "none" : "clone")")
                 if let why = host.reviewPrepFailure { throw ReviewTerminalPrepError(why) }
-            })
+            },
+            codexRollout: { host.codexThreads[$0] },
+            codexArchivedRollout: { host.codexArchived[$0] },
+            codexProvider: { _, _ in host.codexProvider })
         return Fixture(
             service: service, appState: appState, store: store, runtime: fake, world: world, host: host,
             log: log, session: session, root: root)
@@ -828,17 +849,812 @@ struct RuntimeSwitchControllerTests {
         }
         let cursor = fixture(runtime: .terminal, agent: .cursor)
         defer { cleanUp(cursor) }
-        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "cursor")) {
+        await #expect(throws: RuntimeSwitchError.agentNotSwitchable(name: "switchy", agent: "cursor")) {
             try await cursor.service.setRuntime(sessionID: cursor.session.id, to: .sdk)
         }
         let cursorReview = fixture(runtime: .terminal, kind: .review, agent: .cursor)
         defer { cleanUp(cursorReview) }
-        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "cursor")) {
+        await #expect(throws: RuntimeSwitchError.agentNotSwitchable(name: "switchy", agent: "cursor")) {
             try await cursorReview.service.setRuntime(sessionID: cursorReview.session.id, to: .sdk)
         }
         #expect(job.current.agentRuntime == .terminal)
         #expect(cursor.current.agentRuntime == .terminal)
         #expect(cursorReview.current.agentRuntime == .terminal)
+    }
+
+    // MARK: - Codex (crow#1874)
+
+    /// A Codex thread id (`session_meta.payload.id`, a UUIDv7).
+    private let codexThread = "019f3b2a-0000-7000-8000-0000000000aa"
+
+    /// Write `id`'s rollout under `sessionsDir`, as Codex lays it out:
+    /// `YYYY/MM/DD/rollout-<ts>-<id>.jsonl`, its first line the `session_meta`.
+    /// `archived`: directly in `sessionsDir`, as Codex keeps an archived
+    /// thread's rollout in `archived_sessions` (0.171.0, probed).
+    private func writeCodexRollout(
+        _ id: String, sessionsDir: String, cwd: String, provider: String, source: String = "cli",
+        archived: Bool = false
+    ) throws {
+        let base = URL(fileURLWithPath: sessionsDir, isDirectory: true)
+        let day = archived ? base : base.appendingPathComponent("2026/12/22", isDirectory: true)
+        try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
+        let meta: [String: Any] = [
+            "type": "session_meta",
+            "payload": [
+                "id": id, "timestamp": "2026-12-22T10:00:00.000Z", "cwd": cwd, "originator": "codex_cli_rs",
+                "cli_version": "0.171.0", "source": source, "thread_source": "user", "model_provider": provider,
+            ],
+        ]
+        var line = try JSONSerialization.data(withJSONObject: meta)
+        line.append(contentsOf: Array("\n".utf8))
+        try line.write(to: day.appendingPathComponent("rollout-2026-12-22T10-00-00-\(id).jsonl"))
+    }
+
+    /// Terminal to SDK: the Codex TUI's pane closes and its processes exit
+    /// before the runner starts, which resumes the same thread by id.
+    @Test func aCodexWorkSessionMovesToTheSDKOnItsThread() async throws {
+        let f = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+        defer { cleanUp(f) }
+        let (agent, shell) = addTerminals(f, panePID: 200)
+        f.host.paneCommands?[agent.id] = "codex"
+        f.world.add(200, exitsAt: 0.2)
+        f.world.add(201, parent: 200, exitsAt: 0.4)
+        f.runtime.onStart = { [world = f.world] in
+            #expect(!world.anyAlive([200, 201]), "the runner starts once the TUI is gone")
+        }
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result == RuntimeSwitchResult(
+            sessionID: f.session.id, runtime: .sdk, conversationID: codexThread, changed: true))
+        #expect(f.host.transcriptAgents == [.codex, .codex], "Codex's rollout, not a Claude transcript")
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.current.resumeByID)
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.terminals.map(\.id) == [shell.id])
+        #expect(f.runtime.recorded == ["start"])
+        #expect(f.world.killed.isEmpty)
+    }
+
+    /// SDK to terminal: the runner stops first, then a managed terminal opens
+    /// whose Codex launch resumes the thread the switch checked, read from the
+    /// same rollout, unrouted and through the gateway.
+    @Test func aCodexSDKSessionMovesToATerminalThatResumesItsThread() async throws {
+        for routed in [false, true] {
+            let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread, mode: "default")
+            defer { cleanUp(f) }
+            let roots = transcriptRoots(f)
+            let worktree = try #require(f.appState.primaryWorktree(for: f.session.id)?.worktreePath)
+            let provider = routed ? CodexGatewayArgs.providerID : "openai"
+            f.host.transcripts = []
+            useRealTranscriptLookup(f, roots: roots)
+            f.service.runtimeSwitch.ports.codexRollout = { id in
+                CodexSessionThread.meta(conversationID: id, sessionsDir: roots.codexSessionsDir)
+            }
+            f.host.codexProvider = provider
+            try writeCodexRollout(codexThread, sessionsDir: roots.codexSessionsDir, cwd: worktree, provider: provider)
+
+            let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+
+            #expect(result.changed)
+            let terminalID = try #require(result.terminalID)
+            #expect(f.log.all == ["status", "stop flipped", "open"], "the runner stopped before the terminal opened")
+            #expect(f.current.agentRuntime == .terminal)
+            #expect(f.current.harnessConversationID == codexThread)
+            #expect(f.managed.map(\.id) == [terminalID])
+            #expect(f.appState.autoLaunchTerminals.contains(terminalID))
+            #expect(f.managed.first?.name == AgentKind.codex.displayName)
+            // What that terminal runs: `codex resume <the thread>`.
+            let codex = OpenAICodexAgent(threadProviders: CodexThreadProviders(
+                recorded: { _ in nil }, configured: { "openai" }, sessionsDir: { roots.codexSessionsDir }))
+            let route = routed ? CodexGatewayArgs.Route(baseURL: "https://gw.example.test/v1", upstream: "chatgpt_codex") : nil
+            let launch = try #require(codex.autoLaunchCommand(
+                session: f.current, worktreePath: worktree, remoteControlEnabled: false,
+                autoPermissionMode: false, telemetryPort: nil, gatewayRoute: route))
+            #expect(launch.contains("resume '\(codexThread)'"), "\(launch)")
+            #expect(!launch.contains("--last"))
+        }
+    }
+
+    /// The provider check, both ways (crow#1874): a thread recorded under
+    /// another `model_provider` than the session's Codex runs under now
+    /// (its workspace's gateway routing for Codex changed) is refused before
+    /// anything stops or closes.
+    @Test func aCodexThreadUnderAnotherProviderIsRefusedBeforeAnythingStops() async throws {
+        let sdk = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(sdk) }
+        sdk.host.codexProvider = "crow-corveil"
+        let expected = RuntimeSwitchError.codexProviderMismatch(
+            name: "switchy", conversationID: codexThread, recorded: "openai", current: "crow-corveil")
+        await #expect(throws: expected) {
+            try await sdk.service.setRuntime(sessionID: sdk.session.id, to: .terminal)
+        }
+        #expect(sdk.runtime.recorded.isEmpty, "the runner still runs")
+        #expect(sdk.current.agentRuntime == .sdk)
+        #expect(sdk.managed.isEmpty)
+
+        let terminal = fixture(runtime: .terminal, agent: .codex, conversation: codexThread)
+        defer { cleanUp(terminal) }
+        let (agent, _) = addTerminals(terminal, panePID: 300)
+        terminal.world.add(300, exitsAt: nil)
+        terminal.host.codexProvider = "crow-corveil"
+        await #expect(throws: RuntimeSwitchError.self) {
+            try await terminal.service.setRuntime(sessionID: terminal.session.id, to: .sdk)
+        }
+        #expect(terminal.host.destroyed.isEmpty, "the TUI keeps running")
+        #expect(terminal.terminals.contains { $0.id == agent.id })
+        #expect(terminal.runtime.recorded.isEmpty)
+        #expect(terminal.current.agentRuntime == .terminal)
+
+        let message = try #require(expected.errorDescription)
+        #expect(message.contains("recorded under the model provider 'openai'"))
+        #expect(message.contains("runs under 'crow-corveil' now"))
+        #expect(message.contains("Nothing changed."))
+    }
+
+    /// A thread Codex wouldn't resume in this worktree is refused too: one
+    /// recorded in another folder, a subagent's, or a rollout Crow can't read.
+    @Test func aCodexThreadTheOtherRuntimeCantResumeIsRefused() async throws {
+        let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        let cases: [(CodexRolloutMeta?, String)] = [
+            (CodexRolloutMeta(id: codexThread, cwd: "/elsewhere", modelProvider: "openai", isSubagent: false, createdAt: nil),
+             "recorded for another cwd"),
+            (CodexRolloutMeta(
+                id: codexThread, cwd: f.appState.primaryWorktree(for: f.session.id)?.worktreePath,
+                modelProvider: "openai", isSubagent: true, createdAt: nil),
+             "subagent thread"),
+            (nil, "its rollout has no session_meta line Crow can read"),
+            // Another folder under another provider: routing the gateway back
+            // wouldn't resume it, so the folder is what the refusal names.
+            (CodexRolloutMeta(id: codexThread, cwd: "/elsewhere", modelProvider: "crow-corveil", isSubagent: false, createdAt: nil),
+             "recorded for another cwd"),
+        ]
+        for (meta, why) in cases {
+            f.host.codexThreads[codexThread] = meta
+            await #expect(throws: RuntimeSwitchError.codexThreadUnresumable(
+                name: "switchy", conversationID: codexThread, why: why)) {
+                try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+            }
+        }
+        #expect(f.runtime.recorded.isEmpty)
+        #expect(f.current.agentRuntime == .sdk)
+        // With no rollout at all, it is the missing transcript.
+        f.host.transcripts = []
+        await #expect(throws: RuntimeSwitchError.noTranscript(name: "switchy", conversationID: codexThread)) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+    }
+
+    /// Move a Codex fixture's thread to `archived_sessions`, as `codex
+    /// archive` does: the transcript lookup no longer finds it.
+    private func archiveCodexThread(_ f: Fixture, cwd: String? = nil, provider: String? = nil) {
+        let worktree = f.appState.primaryWorktree(for: f.session.id)?.worktreePath
+        f.host.transcripts.remove(codexThread)
+        f.host.codexThreads[codexThread] = nil
+        f.host.codexArchived[codexThread] = CodexRolloutMeta(
+            id: codexThread, cwd: cwd ?? worktree, modelProvider: provider ?? f.host.codexProvider,
+            isSubagent: false, createdAt: nil)
+    }
+
+    /// An archived Codex thread (crow#1874): its rollout is in
+    /// `archived_sessions`, where the transcript lookup doesn't look. It moves
+    /// to the SDK, whose runner unarchives it before it resumes it
+    /// (`codex-bridge.mjs`, `resumeThread`), checked like any thread from
+    /// that rollout. Read from real files, as the live ports read them.
+    @Test func anArchivedCodexThreadMovesToTheSDK() async throws {
+        let f = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+        defer { cleanUp(f) }
+        let roots = transcriptRoots(f)
+        let archivedDir = f.root.appendingPathComponent("harness-logs/codex-archived").path
+        let worktree = try #require(f.appState.primaryWorktree(for: f.session.id)?.worktreePath)
+        useRealTranscriptLookup(f, roots: roots)
+        f.service.runtimeSwitch.ports.codexRollout = { id in
+            CodexSessionThread.meta(conversationID: id, sessionsDir: roots.codexSessionsDir)
+        }
+        f.service.runtimeSwitch.ports.codexArchivedRollout = { id in
+            CodexSessionThread.archivedMeta(conversationID: id, archivedDir: archivedDir)
+        }
+        try writeCodexRollout(codexThread, sessionsDir: archivedDir, cwd: worktree, provider: "openai", archived: true)
+        let (agent, shell) = addTerminals(f, panePID: 200)
+        f.host.paneCommands?[agent.id] = "codex"
+        f.world.add(200, exitsAt: 0.2)
+
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+
+        #expect(result == RuntimeSwitchResult(
+            sessionID: f.session.id, runtime: .sdk, conversationID: codexThread, changed: true))
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.runtime.recorded == ["start"])
+        #expect(f.terminals.map(\.id) == [shell.id])
+
+        // An archived thread under another provider, or from another folder,
+        // is refused as any thread is, before anything stops.
+        for (cwd, provider, expected) in [
+            (nil as String?, "crow-corveil", RuntimeSwitchError.codexProviderMismatch(
+                name: "switchy", conversationID: codexThread, recorded: "crow-corveil", current: "openai")),
+            ("/elsewhere", nil as String?, RuntimeSwitchError.codexThreadUnresumable(
+                name: "switchy", conversationID: codexThread, why: "recorded for another cwd")),
+        ] {
+            let refused = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+            defer { cleanUp(refused) }
+            archiveCodexThread(refused, cwd: cwd, provider: provider)
+            let (tui, _) = addTerminals(refused, panePID: 300)
+            refused.world.add(300, exitsAt: nil)
+            await #expect(throws: expected) {
+                try await refused.service.setRuntime(sessionID: refused.session.id, to: .sdk)
+            }
+            #expect(refused.host.destroyed.isEmpty, "the TUI keeps running")
+            #expect(refused.terminals.contains { $0.id == tui.id })
+            #expect(refused.runtime.recorded.isEmpty)
+        }
+    }
+
+    /// A failed start of an archived thread's move to the SDK (crow#1874
+    /// review): the runner failed before it unarchived the thread, so a
+    /// terminal would start or adopt another one. The session goes back on
+    /// the terminal runtime with no terminal, and the error says why and what
+    /// to run. Once the runner did unarchive it, the rollback opens the
+    /// terminal that resumes it, as for any thread. Read from real files, as
+    /// the live ports read them.
+    @Test func aFailedSwitchOfAnArchivedCodexThreadOpensNoTerminalThatWouldStartAnother() async throws {
+        for unarchivedFirst in [false, true] {
+            let f = fixture(runtime: .terminal, agent: .codex, conversation: codexThread, mode: nil)
+            defer { cleanUp(f) }
+            let roots = transcriptRoots(f)
+            let archivedDir = f.root.appendingPathComponent("harness-logs/codex-archived").path
+            let worktree = try #require(f.appState.primaryWorktree(for: f.session.id)?.worktreePath)
+            useRealTranscriptLookup(f, roots: roots)
+            f.service.runtimeSwitch.ports.codexRollout = { id in
+                CodexSessionThread.meta(conversationID: id, sessionsDir: roots.codexSessionsDir)
+            }
+            f.service.runtimeSwitch.ports.codexArchivedRollout = { id in
+                CodexSessionThread.archivedMeta(conversationID: id, archivedDir: archivedDir)
+            }
+            try writeCodexRollout(codexThread, sessionsDir: archivedDir, cwd: worktree, provider: "openai", archived: true)
+            addTerminals(f)
+            if unarchivedFirst {
+                // `thread/unarchive` moved the rollout back, then the resume failed.
+                let thread = codexThread
+                f.runtime.onStart = {
+                    await MainActor.run {
+                        try? FileManager.default.removeItem(atPath: archivedDir)
+                        try? self.writeCodexRollout(thread, sessionsDir: roots.codexSessionsDir, cwd: worktree, provider: "openai")
+                    }
+                }
+            }
+            f.runtime.failStart("Codex couldn't resume conversation \(codexThread): it is archived.")
+
+            do {
+                _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+                Issue.record("expected an error")
+            } catch let error as RuntimeSwitchError {
+                #expect(f.current.agentRuntime == .terminal)
+                #expect(f.current.harnessConversationID == codexThread)
+                if unarchivedFirst {
+                    #expect(error == .startFailed("Codex couldn't resume conversation \(codexThread): it is archived."))
+                    #expect(f.managed.count == 1, "the terminal resumes the unarchived thread")
+                } else {
+                    guard case .startFailedWithoutTerminal = error else { Issue.record("\(error)"); continue }
+                    #expect(f.managed.isEmpty, "no terminal to start another thread in")
+                    let message = error.localizedDescription
+                    #expect(message.contains("The SDK runtime didn't start: Codex couldn't resume conversation"))
+                    #expect(message.contains("without opening a terminal"))
+                    #expect(message.contains("Run codex unarchive \(codexThread), then crow relaunch-agent --session \(f.session.id.uuidString)"))
+                    #expect(!message.contains("resumes its conversation there"))
+                }
+            }
+        }
+    }
+
+    /// The crash-loop fallback asks the same (crow#1874 review): an archived
+    /// Codex thread moves to the terminal runtime without a terminal, and the
+    /// supervisor's notice says why instead of "resumes the same
+    /// conversation". A thread a terminal can take back gets its terminal.
+    @Test func theFallbackOfAnArchivedCodexThreadOpensNoTerminalAndSaysWhy() async throws {
+        let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        archiveCodexThread(f)
+        let note = try #require(f.service.fallBackToTerminalRuntime(sessionID: f.session.id))
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.managed.isEmpty)
+        #expect(note.hasPrefix("Crow moved this session to the terminal runtime without opening a terminal:"))
+        #expect(note.contains("Run codex unarchive \(codexThread)"))
+        #expect(!note.contains("model provider"))
+
+        // Archived under another provider as well: the notice names both.
+        let moved = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(moved) }
+        archiveCodexThread(moved, provider: "crow-corveil")
+        let both = try #require(moved.service.fallBackToTerminalRuntime(sessionID: moved.session.id))
+        #expect(moved.managed.isEmpty)
+        #expect(both.contains("recorded under the model provider 'crow-corveil'"))
+        #expect(both.contains("Run codex unarchive \(codexThread) and route the workspace's gateway for Codex as it was"))
+
+        let live = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(live) }
+        #expect(live.service.fallBackToTerminalRuntime(sessionID: live.session.id) == nil)
+        #expect(live.managed.count == 1)
+    }
+
+    /// The fallback asks the same of a Codex review and a Codex Manager, which
+    /// run on the SDK since crow#1875 (crow#1874 review), each in its own
+    /// folder. A review with an archived thread moves without a terminal, and
+    /// the notice says what to run. A Manager still gets its terminal, since
+    /// no verb would open one later, and the notice says that terminal
+    /// doesn't continue the conversation instead of "resumes" it.
+    @Test func theFallbackOfACodexReviewOrManagerSaysWhenATerminalCantResume() async throws {
+        let review = fixture(runtime: .sdk, kind: .review, agent: .codex, conversation: codexThread, mode: "auto")
+        defer { cleanUp(review) }
+        archiveCodexThread(review)
+        let reviewNote = try #require(review.service.fallBackToTerminalRuntime(sessionID: review.session.id))
+        #expect(review.current.agentRuntime == .terminal)
+        #expect(review.managed.isEmpty)
+        #expect(reviewNote.hasPrefix("Crow moved this session to the terminal runtime without opening a terminal:"))
+        #expect(reviewNote.contains("Run codex unarchive \(codexThread), then crow relaunch-agent --session \(review.session.id.uuidString)"))
+
+        let manager = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
+        defer { cleanUp(manager) }
+        manager.service.managerDevRoot = { manager.root.appendingPathComponent("devroot").path }
+        let folder = try #require(manager.service.managerRuntimeCwd(manager.current))
+        archiveCodexThread(manager, cwd: folder)
+        let managerNote = try #require(manager.service.fallBackToTerminalRuntime(sessionID: manager.session.id))
+        #expect(manager.current.agentRuntime == .terminal)
+        #expect(manager.log.all.contains("open"), "a Manager keeps its terminal: \(manager.log.all)")
+        #expect(managerNote.hasPrefix("Crow moved this Manager to the terminal runtime, but a terminal Codex can't resume"))
+        #expect(managerNote.contains("conversation \(codexThread) (Codex has archived it)"))
+        #expect(!managerNote.contains("relaunch-agent"))
+
+        // Live threads in their own folders: each resumes in its terminal, as before.
+        for kind in [SessionKind.review, .manager] {
+            let live = fixture(runtime: .sdk, kind: kind, agent: .codex, conversation: codexThread, mode: "auto")
+            defer { cleanUp(live) }
+            live.service.managerDevRoot = { live.root.appendingPathComponent("devroot").path }
+            if kind == .manager {
+                live.host.codexThreads[codexThread] = CodexRolloutMeta(
+                    id: codexThread, cwd: live.service.managerRuntimeCwd(live.current), modelProvider: "openai",
+                    isSubagent: false, createdAt: nil)
+            }
+            #expect(live.service.fallBackToTerminalRuntime(sessionID: live.session.id) == nil, "\(kind)")
+            #expect(live.log.all.contains("open"), "\(kind): \(live.log.all)")
+        }
+    }
+
+    /// To the terminal, an archived thread is refused with what to run: the
+    /// terminal restart (`CodexSessionThread.resumeID`) reads only `sessions`
+    /// and would start another thread in its place.
+    @Test func anArchivedCodexThreadIsRefusedForTheTerminalWithWhatToRun() async throws {
+        let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        archiveCodexThread(f)
+        let expected = RuntimeSwitchError.codexThreadArchived(name: "switchy", conversationID: codexThread)
+        await #expect(throws: expected) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.runtime.recorded.isEmpty, "the runner still runs")
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.managed.isEmpty)
+        let message = try #require(expected.errorDescription)
+        #expect(message.contains("is archived"))
+        #expect(message.contains("Nothing changed."))
+        #expect(message.contains("Run codex unarchive \(codexThread), then switch again."))
+
+        // Archived under another provider too (crow#1874 review): the refusal
+        // names both, since unarchiving alone wouldn't resume it. One from
+        // another folder is one no terminal resumes, archived or not.
+        archiveCodexThread(f, provider: "crow-corveil")
+        let moved = RuntimeSwitchError.codexThreadArchived(
+            name: "switchy", conversationID: codexThread,
+            providerChange: CodexProviderChange(recorded: "crow-corveil", current: "openai"))
+        await #expect(throws: moved) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        let both = try #require(moved.errorDescription)
+        #expect(both.contains("is archived"))
+        #expect(both.contains("recorded under the model provider 'crow-corveil'"))
+        #expect(both.contains("runs under 'openai' now"))
+        #expect(both.contains("Run codex unarchive \(codexThread) and route the workspace's gateway for Codex as it was"))
+        archiveCodexThread(f, cwd: "/elsewhere", provider: "crow-corveil")
+        await #expect(throws: RuntimeSwitchError.codexThreadUnresumable(
+            name: "switchy", conversationID: codexThread, why: "recorded for another cwd")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.runtime.recorded.isEmpty, "the runner still runs")
+        #expect(f.current.agentRuntime == .sdk)
+
+        // With no rollout in either folder, it is the missing transcript.
+        f.host.codexArchived = [:]
+        await #expect(throws: RuntimeSwitchError.noTranscript(name: "switchy", conversationID: codexThread)) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+    }
+
+    /// Codex reviews and Managers switch as Codex work sessions do
+    /// (crow#1874). To the terminal, a review's clone is made safe before its
+    /// runner stops and again before its terminal opens; back, that terminal
+    /// closes and its processes exit before the runner resumes the thread. A
+    /// Codex job still doesn't switch: its runner sends one prompt per turn.
+    @Test func aCodexReviewSwitchesBothWaysOnItsThread() async throws {
+        let f = fixture(runtime: .sdk, kind: .review, agent: .codex, conversation: codexThread, mode: "auto")
+        defer { cleanUp(f) }
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        #expect(result.changed)
+        #expect(result.conversationID == codexThread)
+        let terminalID = try #require(result.terminalID)
+        #expect(f.log.all == ["status", "review prep clone", "stop flipped", "review prep clone", "open"])
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.managed.map(\.id) == [terminalID])
+
+        let back = fixture(runtime: .terminal, kind: .review, agent: .codex, conversation: codexThread, mode: "auto")
+        defer { cleanUp(back) }
+        let (agent, shell) = addTerminals(back, panePID: 210)
+        back.host.paneCommands?[agent.id] = "codex"
+        back.world.add(210, exitsAt: 0.2)
+        back.runtime.onStart = { [world = back.world] in
+            #expect(!world.anyAlive([210]), "the runner starts once the TUI is gone")
+        }
+        let sdk = try await back.service.setRuntime(sessionID: back.session.id, to: .sdk)
+        #expect(sdk == RuntimeSwitchResult(
+            sessionID: back.session.id, runtime: .sdk, conversationID: codexThread, changed: true))
+        #expect(back.host.destroyed == [agent.id])
+        #expect(back.terminals.map(\.id) == [shell.id])
+        #expect(back.runtime.recorded == ["start"])
+        #expect(back.current.agentRuntime == .sdk)
+        #expect(back.current.harnessConversationID == codexThread)
+
+        let job = fixture(runtime: .terminal, kind: .job, agent: .codex, conversation: codexThread)
+        defer { cleanUp(job) }
+        await #expect(throws: RuntimeSwitchError.notWorkSession(name: "switchy", kind: "job")) {
+            try await job.service.setRuntime(sessionID: job.session.id, to: .sdk)
+        }
+    }
+
+    /// A Codex Manager switches both ways in its own folder (crow#1874). Its
+    /// runner starts once its agent pane has closed, in the folder
+    /// `managerRunnerCwd` names, and its terminal opens there when it comes
+    /// back. So a thread is checked against that folder, not one the pane had
+    /// of its own: one recorded there is refused before anything closes.
+    @Test func aCodexManagerSwitchesBothWaysInItsOwnFolder() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        let (agent, shell) = addManagerTerminals(f, panePID: 340)
+        f.world.add(340, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+        let folder = try #require(f.service.managerRunnerCwd(f.current))
+        #expect(folder != agent.cwd, "the pane had a folder of its own")
+        #expect(f.service.managerRuntimeCwd(f.current) == agent.cwd)
+
+        f.host.codexThreads[codexThread] = CodexRolloutMeta(
+            id: codexThread, cwd: agent.cwd, modelProvider: "openai", isSubagent: false, createdAt: nil)
+        await #expect(throws: RuntimeSwitchError.codexThreadUnresumable(
+            name: "switchy", conversationID: codexThread, why: "recorded for another cwd")) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        }
+        #expect(f.host.destroyed.isEmpty, "the TUI keeps running")
+        #expect(f.runtime.recorded.isEmpty)
+
+        f.host.codexThreads[codexThread] = CodexRolloutMeta(
+            id: codexThread, cwd: folder, modelProvider: "openai", isSubagent: false, createdAt: nil)
+        let result = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+        #expect(result == RuntimeSwitchResult(
+            sessionID: f.session.id, runtime: .sdk, conversationID: codexThread, changed: true))
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.terminals.map(\.id) == [shell.id], "its Shell tab stays")
+        #expect(f.runtime.recorded == ["start"])
+        #expect(f.current.agentRuntime == .sdk)
+
+        // And back: the runner stops, then the Manager's own terminal opens
+        // in that folder, on the same conversation.
+        let back = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        #expect(back.changed)
+        let terminalID = try #require(back.terminalID)
+        #expect(Array(f.log.all.suffix(2)) == ["stop flipped", "open"], "\(f.log.all)")
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.resumeByID)
+        #expect(f.current.harnessConversationID == codexThread)
+        let pane = try #require(f.terminals.first { $0.id == terminalID })
+        #expect(pane.cwd == folder)
+        #expect(f.terminals.contains { $0.id == shell.id })
+    }
+
+    /// A Codex Manager's refusals name the gateway that routes its Codex
+    /// (crow#1874): an untagged Manager's is the Manager gateway, a tagged
+    /// one's its workspace's (CROW-1478); a work session's or a review's, its
+    /// workspace's.
+    @Test func aCodexManagersProviderRefusalNamesItsGateway() async throws {
+        let f = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+        let folder = try #require(f.service.managerRunnerCwd(f.current))
+        f.host.codexThreads[codexThread] = CodexRolloutMeta(
+            id: codexThread, cwd: folder, modelProvider: "openai", isSubagent: false, createdAt: nil)
+        f.host.codexProvider = "crow-corveil"
+        let expected = RuntimeSwitchError.codexProviderMismatch(
+            name: "switchy", conversationID: codexThread, recorded: "openai", current: "crow-corveil",
+            gateway: "the Manager gateway (crow gateway set --manager)")
+        await #expect(throws: expected) {
+            try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.runtime.recorded.isEmpty, "the runner still runs")
+        let message = try #require(expected.errorDescription)
+        #expect(message.contains("Route the Manager gateway (crow gateway set --manager) for Codex as it was"))
+
+        var tagged = Session(name: "m", kind: .manager, agentKind: .codex)
+        tagged.workspaceID = UUID()
+        #expect(RuntimeSwitchController.codexGateway(of: tagged) == "its workspace's gateway")
+        for kind in [SessionKind.work, .review] {
+            #expect(RuntimeSwitchController.codexGateway(of: Session(name: "s", kind: kind, agentKind: .codex))
+                == "the workspace's gateway")
+        }
+    }
+
+    /// A Codex Manager whose move to the SDK fails while a terminal Codex
+    /// can't take its thread back (archived, the runner failed before it
+    /// unarchived it) still gets its terminal, since no verb would open one
+    /// later, and the error says that terminal doesn't continue the
+    /// conversation instead of naming `relaunch-agent`, which refuses
+    /// Managers (crow#1874).
+    @Test func aFailedSwitchOfACodexManagerStillOpensItsTerminalAndSaysItsANewConversation() async throws {
+        let f = fixture(runtime: .terminal, kind: .manager, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        let (agent, _) = addManagerTerminals(f, panePID: 350)
+        f.world.add(350, exitsAt: 0.3)
+        f.appState.hookState(for: f.session.id).activityState = .done
+        let folder = try #require(f.service.managerRunnerCwd(f.current))
+        f.host.codexThreads[codexThread] = CodexRolloutMeta(
+            id: codexThread, cwd: folder, modelProvider: "openai", isSubagent: false, createdAt: nil)
+        // The rollout moves to archived_sessions while the runner fails.
+        let thread = codexThread
+        nonisolated(unsafe) let host = f.host
+        f.runtime.onStart = {
+            await MainActor.run {
+                host.transcripts.remove(thread)
+                host.codexArchived[thread] = host.codexThreads.removeValue(forKey: thread)
+            }
+        }
+        f.runtime.failStart("Codex couldn't resume conversation \(codexThread): it is archived.")
+
+        do {
+            _ = try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
+            Issue.record("expected an error")
+        } catch let error as RuntimeSwitchError {
+            guard case .startFailedOnANewConversation = error else { Issue.record("\(error)"); return }
+            let message = error.localizedDescription
+            #expect(message.hasPrefix("The SDK runtime didn't start: Codex couldn't resume conversation"))
+            #expect(message.contains("Crow put the Manager back on the terminal runtime, but a terminal Codex can't "
+                + "resume its conversation \(codexThread) (Codex has archived it)"))
+            #expect(!message.contains("relaunch-agent"))
+        }
+        #expect(f.host.destroyed == [agent.id])
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.log.all.last == "open", "the Manager keeps a terminal: \(f.log.all)")
+    }
+
+    /// The flag-off move of a Codex review or Manager (crow#1874 review round
+    /// 8): each goes through the switch, as a work session does, never
+    /// stopped with only a log line. A live thread gets a terminal on it. One
+    /// a terminal Codex can't resume (archived here) leaves a review on the
+    /// terminal runtime without a terminal, with what to run; a Manager gets
+    /// its terminal (`moveToTerminalStopped`), and the notice says it doesn't
+    /// continue the conversation, naming no command.
+    @Test func flagOffMovesACodexReviewOrManagerThroughTheSwitch() async throws {
+        for archived in [false, true] {
+            let review = fixture(runtime: .sdk, kind: .review, agent: .codex, conversation: codexThread, mode: "auto")
+            defer { cleanUp(review) }
+            if archived { archiveCodexThread(review) }
+            review.host.flag = false
+            await review.service.reconcileSDKRuntimeFlag()
+            #expect(review.current.agentRuntime == .terminal)
+            #expect(review.runtime.recorded.contains("stop flipped"))
+            #expect(review.log.all.contains("review prep clone"), "made safe first: \(review.log.all)")
+            if archived {
+                #expect(review.managed.isEmpty, "no terminal to start another thread in")
+                let notice = try #require(review.host.problems.first?.1)
+                #expect(notice.hasPrefix("The SDK runtime is off, so Crow moved this session to the terminal runtime "
+                    + "without opening a terminal:"))
+                #expect(notice.contains("Run codex unarchive \(codexThread), then crow relaunch-agent --session "
+                    + review.session.id.uuidString))
+            } else {
+                #expect(review.managed.count == 1, "a terminal on its thread")
+                #expect(review.host.problems.isEmpty)
+            }
+
+            let f = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
+            defer { cleanUp(f) }
+            f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+            let folder = try #require(f.service.managerRunnerCwd(f.current))
+            f.host.codexThreads[codexThread] = CodexRolloutMeta(
+                id: codexThread, cwd: folder, modelProvider: "openai", isSubagent: false, createdAt: nil)
+            if archived { archiveCodexThread(f, cwd: folder) }
+            f.host.flag = false
+            await f.service.reconcileSDKRuntimeFlag()
+            #expect(f.current.agentRuntime == .terminal)
+            #expect(f.runtime.recorded.contains("stop flipped"))
+            #expect(f.log.all.last == "open", "\(archived): \(f.log.all)")
+            if archived {
+                let notice = try #require(f.host.problems.first?.1)
+                #expect(notice == "The SDK runtime is off, so Crow moved this Manager to the terminal runtime, but a "
+                    + "terminal Codex can't resume its conversation \(codexThread) (Codex has archived it), so the "
+                    + "agent in its terminal doesn't continue that conversation.")
+            } else {
+                #expect(f.host.problems.isEmpty)
+            }
+        }
+    }
+
+    /// A Codex Manager's notice follows its own launch (crow#1874 review round
+    /// 9). That launch resumes by id whenever the rollout in `sessions`
+    /// records the provider its Codex runs under now, whatever folder or
+    /// source it records (`OpenAICodexAgent.resumableThreadID`, CROW-1409). So
+    /// a thread `checkSwitch` refuses for its folder or source alone is
+    /// resumed in the Manager's terminal, and the operator isn't told it
+    /// wasn't. One refused for its folder whose terminal doesn't resume it is
+    /// named for the launch's reason, its provider or Codex's archive.
+    @Test func aCodexManagersNoticeSaysWhatItsTerminalDoes() async throws {
+        /// A Codex SDK Manager whose thread was recorded in another folder,
+        /// or in its own by a subagent.
+        func manager(provider: String = "openai", subagent: Bool = false) throws -> Fixture {
+            let f = fixture(runtime: .sdk, kind: .manager, agent: .codex, conversation: codexThread)
+            f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+            let folder = try #require(f.service.managerRunnerCwd(f.current))
+            f.host.codexThreads[codexThread] = CodexRolloutMeta(
+                id: codexThread, cwd: subagent ? folder : "/elsewhere", modelProvider: provider,
+                isSubagent: subagent, createdAt: nil)
+            return f
+        }
+
+        // Another folder, or a subagent's, under the provider it runs under:
+        // its terminal resumes it, so no path says otherwise.
+        for subagent in [false, true] {
+            let fallback = try manager(subagent: subagent)
+            defer { cleanUp(fallback) }
+            #expect(fallback.service.runtimeSwitch.codexTerminalRefusal(fallback.current) != nil,
+                    "checkSwitch still refuses it")
+            #expect(fallback.service.runtimeSwitch.codexManagerNotice(for: fallback.current) == nil)
+            #expect(fallback.service.fallBackToTerminalRuntime(sessionID: fallback.session.id) == nil)
+            #expect(fallback.log.all.last == "open", "\(fallback.log.all)")
+
+            let flagOff = try manager(subagent: subagent)
+            defer { cleanUp(flagOff) }
+            flagOff.host.flag = false
+            await flagOff.service.reconcileSDKRuntimeFlag()
+            #expect(flagOff.current.agentRuntime == .terminal)
+            #expect(flagOff.log.all.last == "open", "\(flagOff.log.all)")
+            #expect(flagOff.host.problems.isEmpty, "\(flagOff.host.problems)")
+        }
+
+        // Another folder under another provider: the provider is why.
+        let moved = try manager(provider: "crow-corveil")
+        defer { cleanUp(moved) }
+        let note = try #require(moved.service.fallBackToTerminalRuntime(sessionID: moved.session.id))
+        #expect(note == "Crow moved this Manager to the terminal runtime, but a terminal Codex can't resume its "
+            + "conversation \(codexThread) (it was recorded under the model provider 'crow-corveil', and its Codex "
+            + "runs under 'openai' now), so the agent in its terminal doesn't continue that conversation.")
+        #expect(moved.log.all.last == "open")
+
+        // Another folder, archived: the archive is why, with the provider
+        // change when there is one.
+        for provider in ["openai", "crow-corveil"] {
+            let archived = try manager()
+            defer { cleanUp(archived) }
+            archiveCodexThread(archived, cwd: "/elsewhere", provider: provider)
+            #expect(archived.service.runtimeSwitch.codexTerminalRefusal(archived.current)
+                == .codexThreadUnresumable(name: "switchy", conversationID: codexThread, why: "recorded for another cwd"))
+            let notice = try #require(archived.service.runtimeSwitch.codexManagerNotice(for: archived.current))
+            if provider == "openai" {
+                #expect(notice.contains("conversation \(codexThread) (Codex has archived it)"), "\(notice)")
+            } else {
+                #expect(notice.contains("(Codex has archived it, and it was recorded under the model provider "
+                    + "'crow-corveil' while its Codex runs under 'openai' now)"), "\(notice)")
+            }
+        }
+    }
+
+    /// The ticket's comment: turning the SDK runtime off moves a Codex SDK
+    /// work session through the same switch, onto a terminal that resumes its
+    /// thread, not stopped with no terminal.
+    @Test func flagOffMovesACodexSDKSessionToATerminalOnItsThread() async throws {
+        let f = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(f) }
+        f.host.flag = false
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.harnessConversationID == codexThread)
+        #expect(f.current.resumeByID)
+        #expect(f.managed.count == 1)
+        #expect(f.log.all == ["status", "status", "stop flipped", "open"])
+        #expect(f.host.problems.isEmpty)
+        #expect(f.service.runtimeSwitch.waitingForIdle.isEmpty)
+
+        // A busy one moves when its turn ends, as a Claude session does.
+        let busy = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(busy) }
+        busy.host.flag = false
+        busy.runtime.set(turnState: "running")
+        await busy.service.reconcileSDKRuntimeFlag()
+        #expect(busy.current.agentRuntime == .sdk)
+        busy.runtime.set(turnState: "idle")
+        await busy.service.agentRunnerStatusChanged(sessionID: busy.session.id)
+        #expect(busy.current.agentRuntime == .terminal)
+        #expect(busy.managed.count == 1)
+
+        // One whose thread the terminal can't resume still leaves the SDK,
+        // stopped, with no terminal to start a different thread in, and the
+        // operator hears how to get the conversation back.
+        let moved = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(moved) }
+        moved.host.flag = false
+        moved.host.codexProvider = "crow-corveil"
+        await moved.service.reconcileSDKRuntimeFlag()
+        #expect(moved.current.agentRuntime == .terminal)
+        #expect(moved.managed.isEmpty)
+        #expect(moved.runtime.recorded.contains("stop flipped"))
+        #expect(moved.host.problems.count == 1)
+        let notice = try #require(moved.host.problems.first?.1)
+        #expect(notice.contains("recorded under the model provider 'openai'"))
+        #expect(notice.contains("crow relaunch-agent --session \(moved.session.id.uuidString)"))
+
+        // So does one Codex archived, or one recorded in another folder, a
+        // subagent's or unreadable: each with why and what to run.
+        let unreadable: (Fixture) -> Void = { $0.host.codexThreads[self.codexThread] = nil }
+        let elsewhere: (Fixture) -> Void = {
+            $0.host.codexThreads[self.codexThread] = CodexRolloutMeta(
+                id: self.codexThread, cwd: "/elsewhere", modelProvider: "openai", isSubagent: false, createdAt: nil)
+        }
+        let cases: [((Fixture) -> Void, [String])] = [
+            ({ self.archiveCodexThread($0) }, ["Codex has archived its conversation", "Run codex unarchive \(codexThread), then crow relaunch-agent"]),
+            ({ self.archiveCodexThread($0, provider: "crow-corveil") }, [
+                "Codex has archived its conversation",
+                "recorded under the model provider 'crow-corveil', and its Codex runs under 'openai' now",
+                "Run codex unarchive \(codexThread) and route the workspace's gateway for Codex as it was, then run crow relaunch-agent",
+            ]),
+            (elsewhere, ["can't resume its conversation \(codexThread) (recorded for another cwd)", "to start its agent on a new conversation"]),
+            (unreadable, ["(its rollout has no session_meta line Crow can read)"]),
+        ]
+        for (setUp, says) in cases {
+            let other = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+            defer { cleanUp(other) }
+            other.host.flag = false
+            setUp(other)
+            await other.service.reconcileSDKRuntimeFlag()
+            #expect(other.current.agentRuntime == .terminal)
+            #expect(other.managed.isEmpty, "no terminal to start another thread in")
+            #expect(other.runtime.recorded.contains("stop flipped"))
+            #expect(other.host.problems.count == 1)
+            let body = try #require(other.host.problems.first?.1)
+            for text in says { #expect(body.contains(text), "\(body)") }
+            #expect(body.contains("crow relaunch-agent --session \(other.session.id.uuidString)"))
+        }
+
+        // A session with no rollout anywhere has nothing to bring back: it
+        // moves stopped, as a Claude session with no transcript does.
+        let gone = fixture(runtime: .sdk, agent: .codex, conversation: codexThread)
+        defer { cleanUp(gone) }
+        gone.host.flag = false
+        gone.host.transcripts = []
+        await gone.service.reconcileSDKRuntimeFlag()
+        #expect(gone.current.agentRuntime == .terminal)
+        #expect(gone.host.problems.isEmpty)
+    }
+
+    /// The pill follows `runtimeSwitchable` (crow#1873): Codex work sessions,
+    /// reviews and Managers have it now (crow#1874), as Claude Code's do; no
+    /// job does, and no other agent's session.
+    @Test func runtimeSwitchableCoversCodexAsClaudeCode() {
+        func row(_ kind: SessionKind, _ agent: AgentKind) -> Bool {
+            Session(name: "s", kind: kind, agentKind: agent).runtimeSwitchable
+        }
+        for agent in [AgentKind.claudeCode, .codex] {
+            #expect(row(.work, agent) && row(.review, agent) && row(.manager, agent), "\(agent)")
+            #expect(!row(.job, agent), "\(agent)")
+        }
+        #expect(!row(.work, .cursor))
+        #expect(!row(.manager, .cursor))
     }
 
     // MARK: - Reviews (crow#1635)
@@ -999,8 +1815,8 @@ struct RuntimeSwitchControllerTests {
 
     /// The switch's live port (`Ports.live`), over `roots`.
     private func useRealTranscriptLookup(_ f: Fixture, roots: HarnessTranscriptLocator.Roots) {
-        f.service.runtimeSwitch.ports.transcriptExists = { id, cwd in
-            HarnessTranscriptLocator.path(kind: .claudeCode, conversationID: id, cwd: cwd, roots: roots) != nil
+        f.service.runtimeSwitch.ports.transcriptExists = { agent, id, cwd in
+            HarnessTranscriptLocator.path(kind: agent, conversationID: id, cwd: cwd, roots: roots) != nil
         }
     }
 
@@ -1079,16 +1895,14 @@ struct RuntimeSwitchControllerTests {
     }
 
     @Test func aManagerOnAnotherAgentIsRefused() async throws {
-        let f = fixture(runtime: .terminal, kind: .manager, agent: .codex)
+        let f = fixture(runtime: .terminal, kind: .manager, agent: .cursor)
         defer { cleanUp(f) }
-        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "codex")) {
+        await #expect(throws: RuntimeSwitchError.agentNotSwitchable(name: "switchy", agent: "cursor")) {
             try await f.service.setRuntime(sessionID: f.session.id, to: .sdk)
         }
         #expect(f.current.agentRuntime == .terminal)
-        // A Codex work session can start on the SDK (crow#1872): the refusal
-        // is about switching, not about what the SDK runs.
-        #expect(RuntimeSwitchError.notClaude(name: "switchy", agent: "codex").errorDescription
-            == "Only Claude Code sessions switch runtimes in this release; switchy uses codex.")
+        #expect(RuntimeSwitchError.agentNotSwitchable(name: "switchy", agent: "cursor").errorDescription
+            == "Only Claude Code and Codex sessions switch runtimes in this release; switchy uses cursor.")
     }
 
     @Test func theFlagOffReconcilerCoversAClosedSDKManager() async throws {
@@ -1163,7 +1977,7 @@ struct RuntimeSwitchControllerTests {
         defer { cleanUp(handedOff) }
         let handedOffState = handedOff.appState
         handedOff.runtime.onStatus = { await MainActor.run { handedOffState.sessions[0].agentKind = .cursor } }
-        await #expect(throws: RuntimeSwitchError.notClaude(name: "switchy", agent: "cursor")) {
+        await #expect(throws: RuntimeSwitchError.agentNotSwitchable(name: "switchy", agent: "cursor")) {
             try await handedOff.service.setRuntime(sessionID: handedOff.session.id, to: .terminal)
         }
         #expect(handedOff.runtime.recorded == ["status"])

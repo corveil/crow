@@ -89,9 +89,7 @@ function buildHeader(root, s) {
   nameEl.ondblclick = () => renameSession(s.id, s.name);
   top.appendChild(nameEl);
   if (liveFor(s.id).remote_control_active) top.appendChild(rcGlyph());
-  const badge = el('span', 'status-badge', s.status);
-  badge.style.color = STATUS_COLOR[s.status] || 'var(--text-muted)';
-  top.appendChild(badge);
+  top.appendChild(sessionStateBadge(s));
   if (s.is_explore) top.appendChild(el('span', 'explore-badge', 'Exploring'));
   // Terminal | SDK runtime pill for work sessions and Managers (crow#1624,
   // crow#1634, runtime-switch.js).
@@ -195,14 +193,24 @@ function buildHeader(root, s) {
   }
   if (pr && pr.has_pr) {
     headerRow.appendChild(prStatusInline(pr, liveFor(s.id).auto_merge_state, s.auto_merge,
-                                         liveFor(s.id).auto_rebase_state));
+                                         liveFor(s.id).auto_rebase_state, liveFor(s.id).ci_full));
     const reviewing = reviewingBadge(pr.reviewing_by);
     if (reviewing) headerRow.appendChild(reviewing);
   }
+  // Who merges it (crow#1977), and the question an approved Ask me PR asks.
+  const merge = typeof mergeSettingHeaderView === 'function' ? mergeSettingHeaderView(s) : null;
+  if (merge) {
+    headerRow.appendChild(mergeSettingControl(s, merge));
+    if (merge.asked) headerRow.appendChild(mergeAskControl(s));
+  }
+  // Its children's chips, after its own PR (crow#1830): the same chips as its
+  // sidebar row, each opening its child.
+  const kids = childChips(s);
+  if (kids) headerRow.appendChild(kids);
 
   // Right-aligned action cluster. Managers lead with Mark Scratch Done (when a
-  // linked item is still open) and Delete, then Reload. Everyone else leads with
-  // Reload, then PR quick-actions and status transitions.
+  // linked item is still open) and Delete. Then Reload, the PR quick-actions,
+  // Finish and Snooze, and Delete last on a finished session.
   const actions = el('div', 'actions-cluster');
   // Terminal reload (CROW-979). `reloadTerminal()` was reachable only from the
   // terminal's right-click menu, which a touch device has no way to open — so on a
@@ -239,7 +247,7 @@ function buildHeader(root, s) {
   // same confirm + `deleteSession` path as the row menu — the primary Manager
   // is still offered it, and the daemon's "Cannot delete manager session"
   // comes back through that path. Work sessions linked by `todo work` stay
-  // out of this branch; they already have their own completion buttons.
+  // out of this branch; they have Finish.
   if (s.kind === 'manager') {
     const scratch = s.linked_scratch;
     const scratchBusy = scratchDoneBusy(s.id, scratch);
@@ -287,13 +295,16 @@ function buildHeader(root, s) {
       }
     }
     if (pr.checks === 'failing') actions.appendChild(qaButton('Fix Checks', 'fixChecks', s.id, 'danger', 'warning', qaOpts));
-    if (pr.ready_to_merge) {
+    // Where the merge train acts, Merge PR puts the PR at its front, and the
+    // train runs the suite: an approval is enough to offer it (crow#1983).
+    const onTrain = liveFor(s.id).on_merge_train === true;
+    if (pr.ready_to_merge || (onTrain && pr.review === 'approved' && pr.merge !== 'conflicting' && pr.is_open !== false)) {
       // GitHub merges through the daemon (CROW-1598): no agent turn, so no
       // terminal is needed and the button stays live with the agent exited.
       // The click carries the head this card was built from, so a push since
       // aborts the merge. GitLab (no `can_direct_merge`) keeps the prompt.
       if (liveFor(s.id).can_direct_merge === true) {
-        actions.appendChild(mergePRButton(s.id, pr.head_sha || null));
+        actions.appendChild(mergePRButton(s.id, pr.head_sha || null, onTrain));
       } else {
         actions.appendChild(qaButton('Merge PR', 'mergePR', s.id, 'primary', 'merge', qaOpts));
       }
@@ -310,20 +321,11 @@ function buildHeader(root, s) {
     if (uiConfig.isLocal && s.worktree_path) {
       actions.appendChild(actionBtn('Open Terminal', 'terminal', null, () => sessionAction('open-terminal', s.id)));
     }
-    // In Review — active + linked ticket + a project-board-capable provider
-    // (native `canSetProjectStatus`). In-flight: swap to a spinner until the
-    // status transition lands and the re-render drops the button (CROW-749).
-    if (s.status === 'active' && s.ticket_url && s.can_set_project_status) {
-      actions.appendChild(actionBtn('In Review', 'eye', null, (ev) => markInReviewAction(ev.currentTarget, s.id)));
-    }
-    if (s.status === 'active' || s.status === 'inReview') {
-      actions.appendChild(actionBtn('Mark as Completed', 'check', null, () => sessionAction('complete-session', s.id)));
-    }
-    if (s.status === 'completed') {
-      actions.appendChild(actionBtn('Move to Active', 'uturn', null, () => sessionAction('set-session-active', s.id)));
-    }
-    actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   }
+  // One way to finish it and one to set it aside (crow#1987), then Delete once
+  // it is finished.
+  for (const it of sessionStateItems(s)) actions.appendChild(actionBtn(it.label, it.icon, null, () => it.action()));
+  if (s.kind !== 'manager' && canDeleteSession(s)) actions.appendChild(actionBtn('Delete', 'trash', 'danger', () => deleteSession(s.id, s.name)));
   if (actions.children.length) headerRow.appendChild(actions);
   if (headerRow.children.length) root.appendChild(headerRow);
 }
@@ -336,10 +338,28 @@ function buildHeader(root, s) {
 // A Manager never ends, so its numbers are week-to-date — the same row as the
 // Scorecard's Manager Usage card — and carry `weekStartMillis`, which earns the
 // strip a `This week` label so it isn't read as a lifetime total (CROW-1439).
+//
+// An SDK session whose harness reports no cost (Codex's turns carry usage but
+// never `cost_usd`, crow#1873) shows no "Est. cost", from its first turn on:
+// its tokens, from what all its turns used when there's no analytics (none
+// when the view can't tell the whole session's), and its context window, as
+// the composer's meter reads it (agent-view.js agentSessionUsage). Claude's
+// keeps the chip, whatever its turns carry. The harness is known from the
+// session's agent kind before its view has synced, so the chip never shows
+// for a moment either (crow#1873 review).
 function renderSessionAnalyticsStrip(s, root) {
   const a = liveFor(s.id).analytics;
-  if (!a) return;
+  const usage = typeof agentSessionUsage === 'function' ? agentSessionUsage(s.id) : null;
+  const noCost = (!!usage && usage.noCost) || (s.agent_runtime === 'sdk'
+    && typeof agentHarnessReportsNoCost === 'function' && agentHarnessReportsNoCost(s.id));
+  if (!a && !noCost) return;
   const strip = el('div', 'analytics-strip');
+  if (!a) {
+    if (usage && typeof usage.tokens === 'number') strip.appendChild(statChipEl('Tokens', fmtCount(usage.tokens)));
+    appendContextChip(strip, usage && usage.context);
+    if (strip.children.length) root.appendChild(strip);
+    return;
+  }
   if (a.weekStartMillis != null) {
     const label = el('span', 'analytics-window', 'This week');
     label.title = 'Week of ' + new Date(a.weekStartMillis).toLocaleDateString()
@@ -347,8 +367,9 @@ function renderSessionAnalyticsStrip(s, root) {
     strip.appendChild(label);
   }
   // An API-list-price estimate, not a bill (CROW-1440) — see COST_ESTIMATE_LABEL.
-  strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
+  if (!noCost) strip.appendChild(statChipEl(COST_ESTIMATE_LABEL, fmtCost(a.totalCost), COST_ESTIMATE_TOOLTIP));
   strip.appendChild(statChipEl('Tokens', fmtCount(a.totalTokens)));
+  if (noCost) appendContextChip(strip, usage && usage.context);
   strip.appendChild(statChipEl('Tools', String(a.toolCallCount)));
   strip.appendChild(statChipEl('Active', fmtTime(a.activeTimeSeconds)));
   if (a.wallClockDurationSeconds != null) {
@@ -368,23 +389,27 @@ function renderSessionAnalyticsStrip(s, root) {
   root.appendChild(strip);
 }
 
+// "Context 12.3K / 258.4K": the window the conversation fills, when known.
+function appendContextChip(strip, context) {
+  if (!context || typeof context.used_tokens !== 'number') return;
+  const value = fmtCount(context.used_tokens) + (context.window_tokens ? ' / ' + fmtCount(context.window_tokens) : '');
+  strip.appendChild(statChipEl('Context', value));
+}
+
 // Inline PR status, mirroring the desktop PRStatusDetail. Same glyph/color
 // vocabulary as the sidebar row pill (`prBadgeParts`) — spelled out with labels
 // here, glyph-only there (CROW-773).
-function prStatusInline(pr, am, autoMergeEnabled, ar) {
+function prStatusInline(pr, am, autoMergeEnabled, ar, ci) {
   const wrap = el('div', 'pr-status-inline');
   if (pr.is_merged) {
     wrap.appendChild(prStatusPart(PR_MERGED_GLYPH));
     return wrap;
   }
-  for (const part of [prChecksGlyph(pr), prReviewGlyph(pr)]) {
+  for (const part of [...prChecksParts(pr, ci), prReviewGlyph(pr)]) {
     wrap.appendChild(prStatusPart(part));
   }
   if (pr.merge === 'conflicting') {
     wrap.appendChild(prStatusPart(PR_CONFLICT_GLYPH));
-  }
-  if (pr.has_merge_label) {
-    wrap.appendChild(prStatusPart(PR_MERGE_LABEL_GLYPH));
   }
   // Rebase before merge — same ordering rationale as `prBadgeParts`.
   const rebase = prAutoRebaseGlyph(ar);
@@ -398,7 +423,9 @@ function prStatusInline(pr, am, autoMergeEnabled, ar) {
 // tinted `part.color` — the SVG inherits it via currentColor so the checkmark
 // matches the text instead of rendering as a black emoji (CROW-802).
 function prStatusPart(part) {
-  const chip = el('span', 'pr-stat');
+  // The CI chip opens the page its place is on (merge-train.js).
+  const chip = el(part.href ? 'a' : 'span', 'pr-stat');
+  if (part.href) chip.href = part.href;
   chip.style.color = part.color;
   // The daemon's full sentence, when there is one — the chip label is a
   // two-word summary and the reason is the actionable half (#888).
@@ -508,28 +535,46 @@ function actionBtn(label, iconName, variant, onclick) {
   return btn;
 }
 
-// Dispatch a PR quick-action (forwarded to the app's agent terminal). Echo
-// "dispatched" ONLY when the prompt actually reached the agent: the daemon
-// returns `dispatched:false` + a reason when it silently skips (no managed
-// terminal / surface not ready / no PR link), so show that instead of a false
-// success. Genuine RPC failures (app/tmux down, bad action) hit the catch (#730).
+// Dispatch a PR quick action: crowd sends its prompt to the session's agent.
+// What came of it shows over the view, whichever runtime the session is on
+// (crow#1979): the SDK view hides the terminal these lines used to go to. Only
+// a prompt that reached the agent says "sent". crowd answers `dispatched:
+// false` with a reason when it didn't (#730): `held` when Crow sends it later
+// by itself, else refused (no agent terminal, no PR link).
 async function quickAction(id, action, label, extra) {
+  let res;
   try {
-    const res = await rpc('quick-action', Object.assign({ session_id: id, action }, extra || {}));
-    if (res && res.dispatched === false) {
-      const reason = res.reason || 'no active agent terminal for this session';
-      if (term) term.write('\r\n\x1b[33m[crow] ' + label + " couldn't run — " + reason + '\x1b[0m\r\n');
-      return;
-    }
-    if (term) term.write('\r\n\x1b[33m[crow] dispatched: ' + label + '\x1b[0m\r\n');
+    res = await rpc('quick-action', Object.assign({ session_id: id, action }, extra || {}));
   } catch (e) {
-    if (term) term.write('\r\n\x1b[31m[crow] ' + label + ' failed: ' + (e.message || e) + '\x1b[0m\r\n');
+    if (e && e.rpcTimeout) {
+      alertModal(label + ' is taking longer than expected. It may still reach the agent.', { title: 'Still running' });
+    } else {
+      alertModal(label + ' failed: ' + ((e && e.message) || e));
+    }
+    return;
   }
+  if (res && res.dispatched === false) {
+    const reason = res.reason || 'no active agent terminal for this session';
+    alertModal(label + (res.held ? ' is on hold: ' : " couldn't run: ") + reason + '.',
+      { title: res.held ? 'Not sent yet' : 'Not sent' });
+    return;
+  }
+  showNoticeToast(quickActionSentText(id, label));
+}
+
+// An SDK session's prompt is a queued message: with a turn running, the agent
+// reads it once that turn ends.
+function quickActionSentText(id, label) {
+  const s = currentSession(id, null);
+  const queued = !!s && s.agent_runtime === 'sdk' && s.agent_state === 'working';
+  const who = s && id !== selectedId ? s.name : 'the agent';
+  return queued ? label + ' sent. ' + (who === 'the agent' ? 'The agent' : who) + ' gets it when its current turn ends.'
+    : label + ' sent to ' + who + '.';
 }
 
 // The direct Merge PR button, in whichever state `mergePRState` holds for this
 // session: live, "Merging…" (disabled, spinner) or "Merged" (disabled).
-function mergePRButton(id, headSha) {
+function mergePRButton(id, headSha, onTrain) {
   const entry = mergePRState.get(id);
   if (entry && entry.state === 'merging') {
     const btn = busyActionBtn('Merging…', 'primary');
@@ -545,7 +590,9 @@ function mergePRButton(id, headSha) {
     return btn;
   }
   const btn = actionBtn('Merge PR', 'merge', 'primary', () => mergePRAction(id, headSha));
-  btn.title = 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
+  btn.title = onTrain
+    ? 'Set this PR to Ship and put it at the front of the merge train, which updates, tests and merges it.'
+    : 'Merge this PR now. Crow re-checks it on GitHub first; the agent isn\'t involved.';
   return btn;
 }
 
@@ -593,8 +640,8 @@ async function mergePRAction(id, headSha) {
     restore();
     if (res && res.dispatched === false) {
       alertModal("Merge PR couldn't run: " + (res.reason || 'no active agent terminal for this session'));
-    } else if (term) {
-      term.write('\r\n\x1b[33m[crow] dispatched: Merge PR\x1b[0m\r\n');
+    } else {
+      showNoticeToast(quickActionSentText(id, 'Merge PR'));
     }
     return;
   }
@@ -610,6 +657,11 @@ async function mergePRAction(id, headSha) {
   const reason = res.reason || "the merge didn't run";
   if (res.result === 'branch_updating') {
     alertModal(reason, { title: 'Updating the branch' });
+    return;
+  }
+  if (res.result === 'on_train') {
+    showNoticeToast(reason);
+    refreshSessions();
     return;
   }
   const title = res.gate === 'head-changed' ? 'PR changed since you looked' : "Crow didn't merge this PR";

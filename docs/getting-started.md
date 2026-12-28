@@ -123,30 +123,30 @@ Crow scaffolds the following under the dev root (see `Packages/CrowEngine/Source
 {devRoot}/
 ├── {workspace}/                      # one directory per workspace
 ├── crow-reviews/                     # temporary clones for PR reviews and /crow-diagnose
+├── crow-cascades/                    # an epic's cascade: its plan, prompts and comments
 └── .claude/
     ├── CLAUDE.md                     # Manager context, loaded by every session (kept under 12KB)
     ├── settings.local.json           # pre-approved permissions for crow/gh/git (settings.json is yours — untouched)
     ├── config.json                   # workspace config (workspaces + defaults)
     ├── pages.json                    # decision-page registry (`crow page register` / `crow page list`)
     ├── prompts/                      # prompt files for crow-workspace sessions
+    ├── session-plugin/               # the Crow skills work, review and job sessions get
     └── skills/
-        ├── crow-workspace/           # /crow-workspace skill + setup.sh
+        ├── crow-workspace/           # /crow-workspace skill (one ticket or several) + setup.sh
         ├── crow-review-pr/           # /crow-review-pr skill
-        ├── crow-batch-workspace/     # /crow-batch-workspace skill
         ├── crow-cascade-epic/        # /crow-cascade-epic skill + cascade.sh
         ├── crow-triage/              # /crow-triage skill + page.html + triage.sh
-        ├── crow-ci-queue/            # /crow-ci-queue skill + queue.sh
         ├── crow-backlog-brief/       # /crow-backlog-brief skill + page.html + brief.sh
-        ├── crow-release-review/      # /crow-release-review skill + page.html + release.sh
+        ├── crow-release/             # /crow-release skill + release.sh + tests.sh + page.html + briefs + references/ + profiles/
         ├── crow-control-room/        # /crow-control-room skill + page.html + control-room.sh
-        ├── crow-diagnose/            # /crow-diagnose skill + diagnose.sh
-        ├── crow-release-test/        # /crow-release-test skill + release-test.sh + page.html + briefs + profiles/
-        ├── crow-record-decisions/    # records decision-page decisions in Corveil + record.sh
-        ├── crow-modernize/           # /crow-modernize skill: MODERNIZE, REWORK or CLOSE an old PR
-        ├── crow-catch-up/            # /crow-catch-up skill: DROP or CONTINUE an idle session (asks before acting)
+        ├── crow-diagnose/            # /crow-diagnose skill (full, or --quick for a plain ticket) + diagnose.sh
+        ├── crow-decision-pages/      # not a skill: the decision-page steps the page skills share + record.sh
+        ├── crow-catch-up/            # /crow-catch-up skill: is an idle session, or an old PR, still worth it?
         ├── my-follow-ups/            # /my-follow-ups skill (Corveil follow-ups)
         └── crow-cli/                 # crow-cli skill: the per-verb CLI reference, read on demand
 ```
+
+`.claude/commands/` holds `/crow-image`, and a one-line command for each skill name that moved (`/crow-batch-workspace`, `/crow-create-ticket`, `/crow-modernize`, `/crow-record-decisions`, `/crow-release-review`, `/crow-release-test`): it says where the skill went and runs that one.
 
 ## 6. Install (Optional)
 
@@ -207,7 +207,7 @@ Install is idempotent, and re-running it after a rebuild re-points the login ite
 
 On macOS this writes `~/Library/LaunchAgents/com.corveil.crowd.plist` and logs to `~/Library/Logs/crow/crowd.log`. On Linux it writes `~/.config/systemd/user/com.corveil.crowd.service` (`systemctl --user enable`) and logs to `$XDG_STATE_HOME/crow/crowd.log`, falling back to `~/.local/state/crow/crowd.log`. The same toggle lives at Settings → General → Autostart, from a browser on the machine running `crowd`.
 
-Pass the daemon's flags through if you don't run it on the defaults — `crow autostart install --host 0.0.0.0 --port 8080 --dev-root ~/Dev`. Those flags are baked into the login item, so a non-loopback `--host` re-binds beyond loopback on every login; `crowd` still logs its usual unauthenticated-bind warning, so only do this on a trusted network.
+Pass the daemon's flags through if you don't run it on the defaults — `crow autostart install --host 0.0.0.0 --port 8080 --dev-root ~/Dev`. Those flags are baked into the login item, so a non-loopback `--host` re-binds beyond loopback on every login. That alone doesn't give other devices the web UI: `crowd` refuses web requests that come directly from another host, and logs a warning that says so.
 
 `crowd` binds `127.0.0.1:8787` by default; see [Remote access](../README.md#remote-access) to reach it from another device.
 

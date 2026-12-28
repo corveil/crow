@@ -68,17 +68,12 @@ enum RPCLanePolicy {
         "mark-issue-done": .on("session_id"),
         "add-merge-label": .on("session_id"),
         "retry-auto-merge": .on("session_id"),
-        // crow#1817: the merge mode, then (turning full-stop) provider calls
-        // that take the PR's label and auto-merge off; and full-stop's
-        // draft-and-retitle. A second write to the same session waits, so a
-        // `set-autonomy send` can't land between a `stop` and its disarm.
+        // The merge setting, then the provider calls that bring its PR's labels
+        // into line (crow#1977); and pushback's draft-and-retitle. A second
+        // write to the same session waits, so a Ship can't land between a Hold
+        // and its label coming off.
         "set-autonomy": .on("session_id"),
         "mark-wip": .on("session_id"),
-        // crow#1827: one MainActor write of the session's settle fields each.
-        // Laned so a row's Settle and its Undo land in the order clicked.
-        "settle-session": .on("session_id"),
-        "unsettle-session": .on("session_id"),
-        "set-auto-settle": .on("session_id"),
         // crow#1828: one MainActor write of the session's snooze fields each.
         // A snooze and an unsnooze of one session apply in the order sent.
         "snooze-session": .on("session_id"),
@@ -95,6 +90,9 @@ enum RPCLanePolicy {
         "add-link": .on("session_id"),
         "remove-link": .on("session_id"),
         "edit-link": .on("session_id"),
+        // "Not separate work" on a second-PR offer (crow#1833): a write to the
+        // session's dismissals, like a link edit.
+        "pr-offer-dismiss": .on("session_id"),
         "transition-ticket": .on("session_id"),
         // Walks every session and transitions its ticket; two at once would
         // double every provider call.
@@ -145,20 +143,32 @@ enum RPCLanePolicy {
         "claude-auth-logout": .on("account"),
         "claude-auth-login-code": .on("flow_id"),
         "claude-auth-login-cancel": .on("flow_id"),
+        // Noticing an AWS sign-in (crow#2014). A session's waits run in the
+        // order sent; a check only asks, and joins an ask on its way. The
+        // operator's profile and sign-in writes are ordered on the profile.
+        "aws-check": .concurrent,
+        "aws-wait": .on("session_id"),
+        "aws-wait-cancel": .on("session_id"),
+        "aws-profile-set": .on("name"),
+        "aws-profile-remove": .on("name"),
+        "aws-login-start": .on("profile"),
+        "aws-login-cancel": .on("flow_id"),
         // These two carry only a `terminal_id`.
         "launch-agent": .on("terminal_id"),
         "retry-readiness": .on("terminal_id"),
 
         // MARK: Manager window + the tmux server it lives in
-        // `work-on-issue` types into the Manager terminal; the restart verbs
-        // create or destroy it. Typing into a Manager being restarted is a lost
-        // prompt.
+        // These create or destroy Manager windows, one at a time.
         "create-manager": .fixed(.manager),
         "restart-manager": .fixed(.manager),
         "restart-tmux-server": .fixed(.manager),
         "reload-tmux-config": .fixed(.manager),
-        "work-on-issue": .fixed(.manager),
-        "batch-work-on-issues": .fixed(.manager),
+        // No Manager is involved since crow#1988: `DeterministicDispatcher`
+        // starts each ticket link once and answers `already_dispatching` for a
+        // repeat. `wait` holds the call for as long as the setup takes: see
+        // ``permit(for:)``.
+        "work-on-issue": .concurrent,
+        "batch-work-on-issues": .concurrent,
 
         // MARK: Host apps
         "open-in-vscode": .on("session_id"),
@@ -213,6 +223,28 @@ enum RPCLanePolicy {
         // two registers can't lose each other's page without a lane.
         "page-register": .concurrent,
         "page-remove": .concurrent,
+        // Release records (crow#2015): writes to one release apply in the
+        // order they were sent. A plan asks git and GitHub first, so it takes
+        // its release's lane and no other. `ReleaseStore`'s lock guards the
+        // files themselves.
+        "release-plan": .on("release"),
+        "release-hold": .on("release"),
+        "release-ask": .on("release"),
+        "release-clear": .on("release"),
+        "release-order": .on("release"),
+        // Reads GitHub first, as a plan does (crow#2016).
+        "release-watch": .on("release"),
+        "release-read-add": .on("release"),
+        "release-note": .on("release"),
+        "release-approve": .on("release"),
+        "release-tag-cancel": .on("release"),
+        "release-stop": .on("release"),
+        "release-choose": .on("release"),
+        "release-close": .on("release"),
+        "release-later-answer": .on("release"),
+        "release-rollback": .on("release"),
+        "release-recipe-set": .on("repo"),
+        "release-version-url-allow": .on("repo"),
         "workspace-add": .fixed(.config),
         "workspace-edit": .fixed(.config),
         "workspace-remove": .fixed(.config),
@@ -256,6 +288,10 @@ enum RPCLanePolicy {
         "machine-dispatch-approve": .on("run_id"),
         "machine-dispatch-decline": .on("run_id"),
         "dispatch-send": .concurrent,
+        // crow#1832: `machine.json` again, under the identity store's lock;
+        // the last write wins either way.
+        "machine-set": .concurrent,
+        "machines-weight-set": .concurrent,
         "job-add": .fixed(.config),
         "job-edit": .fixed(.config),
         "job-enable": .fixed(.config),
@@ -271,6 +307,8 @@ enum RPCLanePolicy {
         // The on/off flag is `ciQueue.enabled` in config.json, so it shares the
         // config lane with the other `*-set` writers.
         "ci-queue-set": .fixed(.config),
+        // Where the merge train acts (crow#1983): `mergeTrain.actingRepos`.
+        "merge-train-set": .fixed(.config),
         // Operator actions read-modify-write the repo's queue file
         // (`.claude/ci-queues/{owner}-{name}.json`) and may call GitHub (let-run
         // re-reads the PR and adds `ci:full`). Keyed on the repo: two actions on
@@ -334,16 +372,6 @@ enum RPCLanePolicy {
         "todo-work": .fixed(.manager),
         "todo-talk": .fixed(.manager),
 
-        // MARK: Sidebar session groups (crow#1826)
-        // Each one reads, changes and saves the groups in a single synchronous
-        // MainActor block (`SessionGroupService.change`), so two can't
-        // interleave and none waits on anything; a lane would only queue them.
-        "group-create": .concurrent,
-        "group-rename": .concurrent,
-        "group-delete": .concurrent,
-        "group-add": .concurrent,
-        "group-remove": .concurrent,
-
         // MARK: TUI form-factor recording (CROW-1255)
         "tui-record-start": .on("session_id"),
         "tui-record-hud": .on("session_id"),
@@ -357,6 +385,17 @@ enum RPCLanePolicy {
         // an exemption.
         "hook-event": .on("session_id"),
     ]
+
+    /// Session starts answer only when the setup has finished, so they take
+    /// their permit from a pool of their own. The rest of `work-on-issue`
+    /// answers at once.
+    static func permit(for request: JSONRPCRequest) -> RPCDispatcher.Permit {
+        switch request.method {
+        case "start-work", "spawn-child": .sessionStart
+        case "work-on-issue": request.params?["wait"]?.boolValue == true ? .sessionStart : .ordinary
+        default: .ordinary
+        }
+    }
 
     /// The lane for `request`, or `nil` when it may run concurrently with
     /// everything else on the connection.

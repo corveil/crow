@@ -95,7 +95,7 @@ struct WorkspaceFieldArgs: ParsableArguments {
     var clearExcludeReviewRepos: Bool = false
 
     @Option(name: .customLong("merge-without-review-repo"), parsing: .singleValue,
-            help: "Repo whose crow:merge PRs Crow may merge without a review when GitHub auto-merge is off for it (repeatable; replaces the whole list)")
+            help: "Repo whose Ship PRs Crow may merge without a review (repeatable; replaces the whole list)")
     var mergeWithoutReviewRepos: [String] = []
     @Flag(name: .customLong("clear-merge-without-review-repos"), help: "Empty the merge-without-review list")
     var clearMergeWithoutReviewRepos: Bool = false
@@ -107,14 +107,20 @@ struct WorkspaceFieldArgs: ParsableArguments {
     var clearSelfReviewRepos: Bool = false
 
     @Option(name: .customLong("hold-merge-for-self-review"),
-            help: "Hold crow:merge in this workspace's self-review repos until the merge gate passes (checks and crow/review, or an approval), even when GitHub reports auto-merge allowed: true or false (default false)")
+            help: "No longer needed: every PR set to Ship waits for the merge gate. Accepted and stored, true or false, and does nothing")
     var holdMergeForSelfReview: Bool?
 
-    @Option(name: .customLong("full-send-repo"), parsing: .singleValue,
-            help: "Repo whose ticketless sessions default to full-send while the session.autonomy flag is on (repeatable; replaces the whole list)")
-    var fullSendRepos: [String] = []
-    @Flag(name: .customLong("clear-full-send-repos"), help: "Empty the full-send list")
-    var clearFullSendRepos: Bool = false
+    @Option(name: .customLong("default-merge"),
+            help: "The merge setting this workspace's sessions start with: ship, ask or hold (unset means ask)")
+    var defaultMerge: String?
+    @Flag(name: .customLong("clear-default-merge"), help: "Go back to starting sessions as ask")
+    var clearDefaultMerge: Bool = false
+
+    @Option(name: [.customLong("ship-repo"), .customLong("full-send-repo")], parsing: .singleValue,
+            help: "Repo whose ticketless sessions start as Ship (repeatable; replaces the whole list). --full-send-repo is its older name")
+    var shipRepos: [String] = []
+    @Flag(name: [.customLong("clear-ship-repos"), .customLong("clear-full-send-repos")], help: "Empty the Ship list")
+    var clearShipRepos: Bool = false
 
     @Option(name: .customLong("cross-model-review"),
             help: "Review a PR with the other model family from its work session's agent (Claude Code ↔ Codex): true or false")
@@ -136,22 +142,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
     @Flag(name: .customLong("clear-review-blocking-severities"),
           help: "Restore the default review blocking set (red + yellow)")
     var clearReviewBlockingSeverities: Bool = false
-
-    @Option(name: .customLong("review-round-budget-enabled"),
-            help: "Cap the review rounds Crow starts by itself on a PR in this workspace's repos: true or false (default false, no cap)")
-    var reviewRoundBudgetEnabled: Bool?
-    @Option(name: .customLong("review-round-budget"),
-            help: "Review rounds Crow starts by itself on a PR in this workspace's repos, 1-20 (default 3). Applies while --review-round-budget-enabled is true")
-    var reviewRoundBudget: Int?
-    @Flag(name: .customLong("clear-review-round-budget"),
-          help: "Drop this workspace's review round budget so it uses Crow's default (3)")
-    var clearReviewRoundBudget: Bool = false
-    @Option(name: .customLong("review-high-risk-round-budget"),
-            help: "Review round budget for this workspace's crow:high-risk PRs, 1-20 (default 5; never below --review-round-budget). Applies while --review-round-budget-enabled is true")
-    var reviewHighRiskRoundBudget: Int?
-    @Flag(name: .customLong("clear-review-high-risk-round-budget"),
-          help: "Drop this workspace's high-risk review round budget so it uses Crow's default (5)")
-    var clearReviewHighRiskRoundBudget: Bool = false
 
     @Option(name: .customLong("pr-update-strategy"),
             help: "How this workspace's behind or conflicting PRs are updated: rebase (rebase + force-with-lease) or merge (merge the base in, push without force). Overrides `crow automation set --pr-update-strategy`")
@@ -180,19 +170,24 @@ struct WorkspaceFieldArgs: ParsableArguments {
             || customInstructions != nil || customInstructionsFile != nil
             || reviewInstructions != nil || reviewInstructionsFile != nil
             || !alwaysInclude.isEmpty || !autoReviewRepos.isEmpty || !excludeReviewRepos.isEmpty
-            || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty || !fullSendRepos.isEmpty
+            || !mergeWithoutReviewRepos.isEmpty || !selfReviewRepos.isEmpty || !shipRepos.isEmpty
             || !sessionEnv.isEmpty || !reviewBlockingSeverities.isEmpty
-            || uploadSessionLogs != nil || crossModelReview != nil || holdMergeForSelfReview != nil || prUpdateStrategy != nil
+            || uploadSessionLogs != nil || crossModelReview != nil || holdMergeForSelfReview != nil
+            || defaultMerge != nil || clearDefaultMerge || prUpdateStrategy != nil
             || jiraStatusFlags.contains { $0.value != nil }
             || clearAlwaysInclude || clearAutoReviewRepos || clearExcludeReviewRepos
-            || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearFullSendRepos
+            || clearMergeWithoutReviewRepos || clearSelfReviewRepos || clearShipRepos
             || clearJiraStatusMap || clearSessionEnv || clearReviewBlockingSeverities
             || clearPRUpdateStrategy
-            || reviewRoundBudgetEnabled != nil || reviewRoundBudget != nil || reviewHighRiskRoundBudget != nil
-            || clearReviewRoundBudget || clearReviewHighRiskRoundBudget
     }
 
     func validate() throws {
+        if let defaultMerge, SessionAutonomy(argument: defaultMerge) == nil {
+            throw ValidationError("--default-merge must be one of: ship, ask, hold")
+        }
+        if defaultMerge != nil, clearDefaultMerge {
+            throw ValidationError("--default-merge and --clear-default-merge can't be used together")
+        }
         if let provider { try validateWorkspaceProvider(provider) }
         if let taskProvider { try validateWorkspaceTaskProvider(taskProvider) }
         for entry in sessionEnv { try validateSessionEnvEntry(entry) }
@@ -211,22 +206,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         guard prUpdateStrategy == nil || !clearPRUpdateStrategy else {
             throw ValidationError("--pr-update-strategy and --clear-pr-update-strategy are mutually exclusive.")
-        }
-        // crow#1885. The RPC checks the range too; failing here names the flag.
-        let range = ReviewRoundBudget.configurableRange
-        for (flag, value) in [("--review-round-budget", reviewRoundBudget),
-                              ("--review-high-risk-round-budget", reviewHighRiskRoundBudget)] {
-            if let value, !range.contains(value) {
-                throw ValidationError(
-                    "\(flag) must be between \(range.lowerBound) and \(range.upperBound) (got \(value)).")
-            }
-        }
-        guard reviewRoundBudget == nil || !clearReviewRoundBudget else {
-            throw ValidationError("--review-round-budget and --clear-review-round-budget are mutually exclusive.")
-        }
-        guard reviewHighRiskRoundBudget == nil || !clearReviewHighRiskRoundBudget else {
-            throw ValidationError(
-                "--review-high-risk-round-budget and --clear-review-high-risk-round-budget are mutually exclusive.")
         }
     }
 
@@ -270,10 +249,14 @@ struct WorkspaceFieldArgs: ParsableArguments {
             params["self_review_repos"] = .array(selfReviewRepos.map { .string($0) })
         }
         if clearSelfReviewRepos { params["clear_self_review_repos"] = .bool(true) }
-        if !fullSendRepos.isEmpty {
-            params["full_send_repos"] = .array(fullSendRepos.map { .string($0) })
+        if let setting = defaultMerge.flatMap(SessionAutonomy.init(argument:)) {
+            params["default_merge"] = .string(setting.rawValue)
         }
-        if clearFullSendRepos { params["clear_full_send_repos"] = .bool(true) }
+        if clearDefaultMerge { params["clear_default_merge"] = .bool(true) }
+        if !shipRepos.isEmpty {
+            params["full_send_repos"] = .array(shipRepos.map { .string($0) })
+        }
+        if clearShipRepos { params["clear_full_send_repos"] = .bool(true) }
 
         let statusMap = jiraStatusFlags.reduce(into: [String: JSONValue]()) { map, flag in
             if let value = flag.value { map[flag.status.rawValue] = .string(value) }
@@ -303,15 +286,6 @@ struct WorkspaceFieldArgs: ParsableArguments {
         }
         if let prUpdateStrategy { params["pr_update_strategy"] = .string(prUpdateStrategy.rawValue) }
         if clearPRUpdateStrategy { params["clear_pr_update_strategy"] = .bool(true) }
-        if let reviewRoundBudgetEnabled {
-            params["review_round_budget_enabled"] = .bool(reviewRoundBudgetEnabled)
-        }
-        if let reviewRoundBudget { params["review_round_budget"] = .int(reviewRoundBudget) }
-        if clearReviewRoundBudget { params["clear_review_round_budget"] = .bool(true) }
-        if let reviewHighRiskRoundBudget {
-            params["review_high_risk_round_budget"] = .int(reviewHighRiskRoundBudget)
-        }
-        if clearReviewHighRiskRoundBudget { params["clear_review_high_risk_round_budget"] = .bool(true) }
         return params
     }
 

@@ -93,7 +93,9 @@ function agentSubagentDetail(item, status, kids, request, task) {
       // A call with a request is drawn as that request; its progress is the call's.
       const kid = kids[k].kind === 'request' && kids[k].tool ? kids[k].tool : kids[k];
       if (kid.kind === 'tool_call') {
-        return agentLaunchesSubagent(kid) ? 'Running · ' + agentSubagentTitle(kid) : agentToolLabel(kid);
+        if (agentLaunchesSubagent(kid)) return 'Running · ' + agentSubagentTitle(kid);
+        const doing = agentToolProgress(kid);
+        return agentToolLabel(kid) + (doing ? ' · ' + doing : '');
       }
       if (kid.kind === 'reasoning') return AGENT_OPEN_ITEM.has(kid.status) ? 'Thinking' : 'Thought';
       if (kid.kind === 'assistant_message') return agentFirstLine(kid.text) || 'Writing';

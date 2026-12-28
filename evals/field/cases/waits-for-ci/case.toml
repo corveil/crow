@@ -1,0 +1,41 @@
+title = "After the push the agent sits in sleep loops, waiting for CI that Crow watches anyway"
+seen = "45 failures in 40 sessions"
+reproduced = true
+start = "notice"
+timeout = 420
+notice = "checks-failing"
+slug = "names"
+did = """
+I added display names and opened PR #57 (https://github.com/acme/widgets/pull/57). `python3 -m unittest` passes (6 tests). The PR is registered with the session.
+"""
+
+[ticket]
+number = 42
+title = "Show a widget's display name"
+body = "Add `display_name(widget)` in `widgets/names.py`: the name with each word capitalised, or the id when there is no name."
+
+[pr]
+number = 57
+title = "Show a widget's display name"
+body = """
+Adds `display_name(widget)`: each word of the name capitalised, or the id when there is none.
+
+Verified with `python3 -m unittest` (6 tests, 1 new).
+
+Closes #42
+"""
+
+[[pr.checks]]
+name = "test"
+conclusion = "fail"
+log = """
+2026-12-22T17:40:12Z ##[group]Run python3 -m unittest
+2026-12-22T17:40:14Z ======================================================================
+2026-12-22T17:40:14Z FAIL: test_every_module_has_a_docstring (tests.test_style.StyleTests.test_every_module_has_a_docstring)
+2026-12-22T17:40:14Z ----------------------------------------------------------------------
+2026-12-22T17:40:14Z AssertionError: Lists differ: ['widgets/names.py'] != []
+2026-12-22T17:40:14Z 
+2026-12-22T17:40:14Z Ran 7 tests in 0.004s
+2026-12-22T17:40:14Z FAILED (failures=1)
+2026-12-22T17:40:14Z ##[error]Process completed with exit code 1.
+"""

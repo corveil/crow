@@ -46,9 +46,11 @@ enum WebAuthRoutes {
     }
 }
 
-/// Requires `WebAuthGuard.authorize` for every route except `/login`, `/logout`,
-/// `/health`. Unauthenticated navigational GETs get the login page (200); other
-/// unauthenticated requests get 401.
+/// Requires `WebAuthGuard.authorize` for every route `isAuthExempt` doesn't list.
+/// With a web password set, unauthenticated navigational GETs get the login page
+/// (200) and other unauthenticated requests get 401. With none set, a request that
+/// isn't local-direct gets 403: the "Remote access is off" page for a navigational
+/// GET, a JSON body for anything else.
 struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware {
     let sessions: SessionStore
     let devRoot: String
@@ -63,7 +65,11 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
         context: Context,
         next: (Request, Context) async throws -> Response
     ) async throws -> Response {
-        if Self.isAuthExempt(path: request.uri.path) {
+        // A page load of `/login` is exempt but still checked for one thing: with no
+        // web password the login form can't work, so it gets the 403 page too.
+        let isLoginPageLoad = request.uri.path == "/login"
+            && Self.serveLoginPageForUnauthorized(method: request.method, accept: request.headers[.accept])
+        if Self.isAuthExempt(path: request.uri.path), !isLoginPageLoad {
             return try await next(request, context)
         }
         let decision = WebAuthGuard.authorize(
@@ -84,10 +90,30 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
                 peerIsLoopback: WebAuthGuard.isLoopbackPeer(context.remoteAddress))
             return try await next(request, context)
         }
-        if Self.serveLoginPageForUnauthorized(method: request.method, accept: request.headers[.accept]) {
+        let isPageLoad = Self.serveLoginPageForUnauthorized(method: request.method, accept: request.headers[.accept])
+        if decision == .remoteAccessOff {
+            return isPageLoad ? StaticAssets.remoteAccessOffPage(webDir: webDir) : Self.remoteAccessOffJSON()
+        }
+        if isPageLoad {
             return StaticAssets.loginPage(webDir: webDir, request: request)
         }
         return Response(status: .unauthorized)
+    }
+
+    /// The 403 for a request that isn't a page load (`fetch`, `POST /rpc`,
+    /// `/auth/check`) while remote access is off. The web client looks for this
+    /// `error` in a 403 from `/auth/check`, and then stops reconnecting for good.
+    static func remoteAccessOffJSON() -> Response {
+        let body = #"{"error":"remote_access_off","message":"Remote access is off: no web password is set. "#
+            + #"Run crow web-password set on the machine that runs crowd, and connect through an HTTPS proxy "#
+            + #"on that machine. Direct connections from other hosts are always refused."}"#
+        return Response(
+            status: .forbidden,
+            headers: [
+                .contentType: "application/json; charset=utf-8",
+                .cacheControl: "no-store",
+            ],
+            body: .init(byteBuffer: ByteBuffer(string: body)))
     }
 
     /// Paths served without the web-auth gate: the login/logout endpoints, the
@@ -101,17 +127,17 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
     /// POSTs) is gated.
     ///
     /// `/mcp` is exempt because it authenticates **differently and more strictly**
-    /// (CROW-1004): this middleware gates on the `crow_session` cookie and is
-    /// *opt-in* — with no web password configured `WebAuthGuard.authorize` returns
-    /// authorized for everything — whereas `MCPRoutes` requires a valid, unexpired,
-    /// scope-bearing bearer token on every request with no loopback bypass. Leaving
-    /// `/mcp` here would 401 every legitimate token client while waving anyone
-    /// through on a passwordless daemon. `MCPRoutesTests` pins the stricter behavior.
+    /// (CROW-1004): this middleware gates on the `crow_session` cookie, trusts a
+    /// local-direct peer without one, and refuses every remote peer while no web
+    /// password is set — whereas `MCPRoutes` requires a valid, unexpired,
+    /// scope-bearing bearer token on every request with no loopback bypass. Gating
+    /// `/mcp` here would refuse every legitimate token client, which has no cookie
+    /// and needs no web password. `MCPRoutesTests` pins the stricter behavior.
     ///
     /// The OAuth surface for `/mcp` (CROW-1465 — every path `MCPOAuth.isOAuthPath`
     /// accepts: the `.well-known` metadata and `/oauth/register|authorize|token`) is
-    /// exempt on the same argument. A Claude connector has no cookie, and on a
-    /// passwordless daemon this middleware would wave a consent through. Instead the
+    /// exempt on the same argument: a Claude connector has no cookie, and this
+    /// middleware would wave a local consent through without a password. Instead the
     /// consent POST always demands the web password, and refuses outright when none
     /// is set.
     ///
@@ -146,9 +172,10 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
             || MCPOAuth.isOAuthPath(path)
     }
 
-    /// For an unauthorized request, whether to answer with the login page (200)
-    /// rather than a bare 401: only for navigational GETs (an `Accept: text/html`
-    /// GET), so XHR/fetch and WS-adjacent probes still get a clean 401.
+    /// Whether a refused request gets a page (the login page, or "Remote access is
+    /// off") rather than a bare status: only for navigational GETs (an `Accept:
+    /// text/html` GET), so XHR/fetch and WS-adjacent probes still get a clean 401
+    /// or a JSON 403.
     static func serveLoginPageForUnauthorized(method: HTTPRequest.Method, accept: String?) -> Bool {
         method == .get && (accept ?? "").contains("text/html")
     }

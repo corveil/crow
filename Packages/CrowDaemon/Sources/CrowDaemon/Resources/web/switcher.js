@@ -207,9 +207,11 @@ function switcherIncludesSession(s, include) {
   if (s.kind === 'manager' && !include.managers) return false;
   if (s.kind === 'job' && !include.jobs) return false;
   if (s.kind === 'review' && !include.reviews) return false;
+  // `paused` in the config is Later (crow#1987): a paused session is snoozed
+  // now. One that is finished goes by its status, a failed review included.
+  if (snoozedInSidebar(s) && !isTerminal(s)) return include.paused;
   switch (s.status) {
     case 'active': return include.active;
-    case 'paused': return include.paused;
     case 'inReview': return include.in_review;
     case 'completed': return include.completed;
     case 'archived': return include.archived;
@@ -218,21 +220,18 @@ function switcherIncludesSession(s, include) {
 }
 
 function switcherSidebarOrdered(list, include) {
-  const eligible = list.filter((s) => switcherIncludesSession(s, include));
-  const out = [];
-  // Same Manager order as the sidebar: the primary pill, then extra-Manager
-  // rows. Array position does not choose the primary (CROW-1294). A settled
-  // extra Manager comes with the Settled section instead (crow#1827), and a
-  // snoozed one with Snoozed (crow#1828).
-  for (const m of managersInSidebarOrder(eligible)) {
-    if (!isSettledRow(m) && !snoozedInSidebar(m)) out.push(m);
-  }
-  for (const g of groupSessions(eligible)) {
-    // Inside a section, the session groups' members come first, group by
-    // group, as the sidebar draws them (crow#1826).
-    for (const row of sectionRowsInGroupOrder(g.rows)) out.push(row);
-  }
-  return out;
+  // The whole sidebar's order, so a session keeps its place when the switcher
+  // leaves out the parent it is nested under (crow#1984). The primary Manager's
+  // pill comes first, then the extra Managers above the headings, each with its
+  // nested sessions, then the headings (crow#1987).
+  const ids = list.filter(isPrimaryManager).map((s) => s.id)
+    .concat(managersOnTop(list).flat().map((s) => s.id), groupSessions(list).flatMap((g) => g.allIds));
+  const order = [...new Set(ids)];
+  // Same-PR duplicates fold among the sessions the switcher lists, so one is
+  // never dropped for a row that isn't listed.
+  const eligible = new Map(list.filter((s) => switcherIncludesSession(s, include)).map((s) => [s.id, s]));
+  for (const id of collapsePRDuplicates([...eligible.values()]).collapsedIds) eligible.delete(id);
+  return order.filter((id) => eligible.has(id)).map((id) => eligible.get(id));
 }
 
 function switcherMruOrdered(list, include) {
@@ -367,9 +366,7 @@ function renderSwitcherCard(s, highlighted) {
   const top = el('div', 'switcher-card-top');
   const cat = el('span', 'switcher-cat', switcherCategoryLabel(s));
   top.appendChild(cat);
-  const badge = el('span', 'status-badge', s.status);
-  badge.style.color = STATUS_COLOR[s.status] || 'var(--text-muted)';
-  top.appendChild(badge);
+  top.appendChild(sessionStateBadge(s));
   if (liveFor(s.id).remote_control_active) top.appendChild(rcGlyph());
   card.appendChild(top);
 
@@ -581,12 +578,6 @@ document.addEventListener('keyup', onSwitcherKeyUp, true);
 // applying the bare entry re-pushed /t/T, truncating the forward entry so Back
 // could never move past it (review).
 async function selectSession(id, opts) {
-  // The locked primary Manager (crow#1805) opens its dispatch log, never its
-  // terminal, from the pill, a deep link, the switcher or a notification.
-  if (typeof primaryManagerLocked === 'function' && primaryManagerLocked(id)) {
-    selectBoard('dispatch-log');
-    return;
-  }
   const fromRoute = !!(opts && opts.fromRoute);
   touchSessionMRU(id);
   // Synchronous, before the first await: applyRoute relies on the hash being
@@ -613,8 +604,9 @@ async function selectSession(id, opts) {
   if (fromRoute && !pendingTerminalId) activeTerminal = null;
   const previousId = selectedId;
   selectedId = id;
-  // Opening an SDK session sees its finished turn (#1621).
-  markSessionVisitedIfSDK(sessions.find((x) => x.id === id));
+  // Opening a session sees its finished turn (#1621) and restarts its idle
+  // week (crow#1987).
+  markSessionVisited(sessions.find((x) => x.id === id));
   // #1594: swap the detail strips now, not after two round trips — the new
   // session's cached artifacts (or none), and no recordings or lightbox left
   // over from the session we just left.

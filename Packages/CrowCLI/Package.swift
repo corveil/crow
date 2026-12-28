@@ -28,6 +28,12 @@ let package = Package(
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),
+        // What `make docs` runs. No product is declared, so the root package
+        // never builds it.
+        .executableTarget(
+            name: "crow-docs",
+            dependencies: ["CrowCLILib"]
+        ),
         .testTarget(
             name: "CrowCLITests",
             dependencies: ["CrowCLILib"]

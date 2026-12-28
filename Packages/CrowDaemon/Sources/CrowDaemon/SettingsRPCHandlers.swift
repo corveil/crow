@@ -96,6 +96,7 @@ func makeSettingsHandlers(
             try await mapRPCError {
                 let hideSessionDetails = try SettingsRPC.patchBool(params, "hide_session_details")
                 let brandmarkColor = try SettingsRPC.patchBrandmarkColor(params)
+                let moveIdleToLater = try SettingsRPC.patchBool(params, "move_idle_to_later")
                 let switcherEnabled = try SettingsRPC.patchBool(params, "switcher_enabled")
                 let switcherBinding = try SettingsRPC.patchNonEmptyString(params, "switcher_binding")
                 let switcherCapture = try SettingsRPC.patchBool(params, "switcher_capture_in_terminal")
@@ -114,7 +115,7 @@ func makeSettingsHandlers(
                         + "every focused terminal. Pick another chord (default: "
                         + "\(SwitcherSettings.defaultBinding)).")
                 }
-                guard hideSessionDetails != nil || brandmarkColor != nil
+                guard hideSessionDetails != nil || brandmarkColor != nil || moveIdleToLater != nil
                     || switcherEnabled != nil || switcherBinding != nil
                     || switcherCapture != nil || switcherOrder != nil || switcherPreview != nil
                     || !includePatches.isEmpty || chatViewEnabled != nil || debugModeEnabled != nil else {
@@ -127,6 +128,7 @@ func makeSettingsHandlers(
                         config.sidebar.hideSessionDetails = hideSessionDetails
                     }
                     if let brandmarkColor { config.sidebar.brandmarkColor = brandmarkColor }
+                    if let moveIdleToLater { config.sidebar.moveIdleToLater = moveIdleToLater }
                     if let switcherEnabled { config.switcher.enabled = switcherEnabled }
                     if let switcherBinding { config.switcher.binding = switcherBinding }
                     if let switcherCapture {
@@ -211,13 +213,12 @@ func makeSettingsHandlers(
         // `RPCWebSocketHandler.localOnlyDenial`.
         //
         // Writes the automation booleans, the `contextCompaction` knobs
-        // (CROW-1493), the backlog brief's `autoKickoff` (#1608) and the
-        // experimental `deterministicDispatch` flag (crow#1804) only. The Automation tab also renders three
-        // board-filter lists, but those are `AppConfig.defaults` fields owned by
-        // `defaults-set` (CROW-810) — two writers for one field with two sets of
-        // list semantics is exactly the drift the parity work exists to prevent.
-        // `automation-get` echoes them read-only so the tab still reads as a
-        // whole from one call.
+        // (CROW-1493) and the backlog brief's `autoKickoff` (#1608) only. The
+        // Automation tab also renders three board-filter lists, but those are
+        // `AppConfig.defaults` fields owned by `defaults-set` (CROW-810) — two
+        // writers for one field with two sets of list semantics is exactly the
+        // drift the parity work exists to prevent. `automation-get` echoes them
+        // read-only so the tab still reads as a whole from one call.
         //
         // Writing config is the *whole* job here: flipping one of these in the
         // web Settings modal has no side effect either (`toggleField`'s onchange
@@ -262,13 +263,12 @@ func makeSettingsHandlers(
                 let autoKickoff = try SettingsRPC.patchBool(params, "auto_kickoff_enabled")
                 let autoKickoffLimit = try SettingsRPC.patchInt(
                     params, "auto_kickoff_daily_limit", in: AutoKickoffSettings.dailyLimitRange)
-                let deterministicDispatch = try SettingsRPC.patchBool(params, "deterministic_dispatch")
 
                 let booleans = [
                     remoteControl, managerMode, reviewMode, coderViewMode, jobsMode, trailers,
                     attributionModel,
                     autoCreate, autoMerge, reviewInProgress, changesRequested, failedChecks,
-                    autoRebase, autoReRequest, autoKickoff, deterministicDispatch,
+                    autoRebase, autoReRequest, autoKickoff,
                 ]
                 let numbers = [compactMinTokens, compactIdleMinutes, autoKickoffLimit, modernizeAfterDays]
                 guard booleans.contains(where: { $0 != nil }) || autoCompact != nil
@@ -308,7 +308,6 @@ func makeSettingsHandlers(
                     if let compactIdleMinutes { config.contextCompaction.idleMinutes = compactIdleMinutes }
                     if let autoKickoff { config.autoKickoff.enabled = autoKickoff }
                     if let autoKickoffLimit { config.autoKickoff.dailyLimit = autoKickoffLimit }
-                    if let deterministicDispatch { config.deterministicDispatch.enabled = deterministicDispatch }
                     return (config, managerModeBefore != config.managerAutoPermissionMode)
                 }
                 return [
@@ -521,16 +520,21 @@ func makeSettingsHandlers(
                 // crow#1823: how many live children one session may have.
                 let maxLiveChildren = try SettingsRPC.patchInt(
                     params, "max_live_children", in: ConfigDefaults.maxLiveChildrenRange)
+                // crow#1831: how often one child may add a line to its
+                // parent's child notices.
+                let childNoticeMinutes = try SettingsRPC.patchInt(
+                    params, "child_notice_minutes", in: ConfigDefaults.childNoticeMinutesRange)
 
                 guard provider != nil || cli != nil || branchPrefix != nil || binaries != nil
                         || excludeReviewRepos != nil || excludeTicketRepos != nil
                         || ignoreReviewLabels != nil
                         || corveilAutoUpdate != nil || corveilVersion != nil
-                        || managerWorkspace != nil || maxLiveChildren != nil else {
+                        || managerWorkspace != nil || maxLiveChildren != nil
+                        || childNoticeMinutes != nil else {
                     throw RPCError.invalidParams(
                         "Nothing to set — provide at least one of provider, cli, branch_prefix, "
                       + "binaries, corveil_auto_update, corveil_version, manager_workspace, max_live_children, "
-                      + "or an add_/remove_/clear_ param for a list.")
+                      + "child_notice_minutes, or an add_/remove_/clear_ param for a list.")
                 }
 
                 let (old, new) = try mutateConfig(devRoot: devRoot) {
@@ -569,6 +573,7 @@ func makeSettingsHandlers(
                             try DefaultsRPC.resolveManagerWorkspace(managerWorkspace, in: config)
                     }
                     if let maxLiveChildren { config.defaults.maxLiveChildren = maxLiveChildren }
+                    if let childNoticeMinutes { config.defaults.childNoticeMinutes = childNoticeMinutes }
                     return (before, config.defaults)
                 }
 

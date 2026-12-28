@@ -54,10 +54,19 @@ struct StartWorkPromptGoldenTests {
     ## Instructions
     1. Study the ticket above — it has been pre-fetched and embedded. Only re-run gh/glab if you need fresher data; those calls use dangerouslyDisableSandbox: true and will prompt for approval.
     2. Create an implementation plan
-    3. Implement the plan
+    3. Implement the plan. Then check it the way a reviewer will, before you commit:
+       - **Every way in.** Search for each other caller, writer and copy of what you changed, code that does the same thing without calling it included. Apply the change there too, or say in the PR body why not.
+       - **When it goes wrong.** Try it when it fails halfway, runs twice or at the same time, restarts, and finds its input missing, empty or damaged. Add a test for each case that can happen.
+       - **What CI runs.** Read the repo's CI config and run every check in it, with the environment variables it sets: a script can skip a check and still print "ok".
     4. Commit the changes with a descriptive message
     5. Push the branch to origin
-    6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543): `Closes #45`, a blank line, then the footer line exactly as printed:
+    6. Open a pull request linked to the ticket. Print Crow's footer, then write the PR body to `$TMPDIR/pr-body-$CROW_SESSION_ID.md` (this session's own file: every session shares `$TMPDIR`, so a fixed name can post another session's body, CROW-1543):
+       - What changed and why, in a few plain sentences.
+       - How you verified it: the commands you ran and what they showed. "All tests pass" is for a run of all of them; otherwise name what you ran and what you didn't.
+       - `Closes #45` on its own line, but only if merging finishes everything the ticket asks for. If anything is left for after the merge (a deploy step, a manual check, another PR), write `Part of #45` instead and list what is left: a closed ticket hides it.
+       - A blank line, then the footer line exactly as printed.
+
+       Before you post it, test each "always", "never", "every", "only" and "nothing" in the PR body and the docs you wrote: point to the code or test that makes it true, or name the exception.
 
     ```bash
     crow attribution --kind created
@@ -77,6 +86,12 @@ struct StartWorkPromptGoldenTests {
     gh pr view --json url,number
     crow add-link --session "$CROW_SESSION_ID" --label "PR #<number>" --url "<pr-url>" --type pr
     ```
+
+    Then end your turn. Don't sleep or poll for CI: Crow watches the PR's checks and shows the operator when one fails.
+
+    Being behind `main` needs nothing from you, even when the PR page calls the branch out of date: Crow updates the branch before it merges. Push only for real work, such as a review finding, a failing check or a conflict: every push starts CI again.
+
+    One session, one PR: Crow watches only this session's first `.pr`. If the work needs another PR (a second repo, a separate change), give it its own session: `crow spawn-child --pr <url>` for a PR you already opened (`add-link --type pr` skips it with `"reason": "session_has_pr"`), or `crow spawn-child --repo <repo> --task "<what it should do>"` before you start it. Never link a second PR as `custom`: nothing watches a `custom` link. If its branch is checked out in your primary worktree, switch that worktree back to your own branch first: `spawn-child` can't take the worktree you work in. If `spawn-child` can't take it at all (the SDK runtime is off for work sessions, or it is a GitLab merge request: `spawn-child` takes only GitHub PRs), link it as `custom` and say so in your final summary.
 
     ## Custom Instructions
 
@@ -223,6 +238,9 @@ struct StartWorkPromptGoldenTests {
         #expect(rendered.contains("glab mr create --title \"<summary>\" --description \"$(cat \"$TMPDIR/pr-body-$CROW_SESSION_ID.md\")\" --target-branch develop"))
         #expect(rendered.contains("6. Open a merge request linked to the ticket."))
         #expect(!rendered.contains("gh pr create"))
+        // crow#1976: Crow can't update a GitLab branch, so the line promises nothing.
+        #expect(rendered.contains("Being behind `develop` needs nothing from you, even when the MR page calls the branch out of date. Push only for real work"))
+        #expect(!rendered.contains("Crow updates the branch"))
     }
 
     @Test func jiraPromptNamesTheKeyNotAGitHubIssue() {
@@ -236,7 +254,7 @@ struct StartWorkPromptGoldenTests {
             rows: [], baseBranch: "main", explore: false, unattended: true)
         let rendered = prompt.render()
         #expect(!rendered.contains("Closes #6859"))
-        #expect(rendered.contains("the Jira key `MAXX-6859`, a blank line"))
+        #expect(rendered.contains("- The Jira key `MAXX-6859` on its own line."))
         #expect(rendered.contains("`jira_get_issue` for `MAXX-6859` with `comment_limit: 0`"))
     }
 }
@@ -435,6 +453,20 @@ struct StartWorkRunnerTests {
         #expect(prompt.contains("5. Push the branch — this updates the existing PR automatically; do NOT open a new one"))
     }
 
+    @Test func aLoneUnrelatedPRGetsTheTicketItsOwnBranch() async {
+        let fake = FakeStartWorkIO()
+        fake.prs = .success([StartWorkPR(
+            number: 50, title: "other", headRefName: "feature/acme-api-12-unrelated", url: "https://github.com/acme/api/pull/50")])
+        fake.setupResults = [Self.ok]
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url))
+        let args = fake.call(0)
+        #expect(Self.value(args, "--branch") == "feature/acme-api-45-fix-tab-url-hash")
+        #expect(!args.contains("--pr-number"))
+        let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-fix-tab-url-hash.md"] } ?? ""
+        #expect(!prompt.isEmpty)
+        #expect(!prompt.contains("## Existing Pull Request"))
+    }
+
     @Test func exploreNeverAttachesToThePRBranch() async {
         let fake = FakeStartWorkIO()
         fake.prs = .success([StartWorkPR(number: 46, title: "JWT", headRefName: "feature/acme-api-45-jwt", url: "https://github.com/acme/api/pull/46")])
@@ -447,6 +479,65 @@ struct StartWorkRunnerTests {
         let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-explore-fix-tab-url-hash.md"] } ?? ""
         #expect(prompt.contains("This is an **exploration** session."))
         #expect(prompt.contains("**not** checked out on the PR's branch"))
+    }
+
+    /// An epic's cascade session: names of its own, never a PR's branch (a
+    /// sub-ticket's PR can name the epic), and a prompt that has it run the
+    /// skill, not the ticket.
+    @Test func aCascadeCoordinatesTheEpic() async throws {
+        let fake = FakeStartWorkIO()
+        fake.prs = .success([StartWorkPR(number: 46, title: "JWT", headRefName: "feature/acme-api-45-jwt", url: "https://github.com/acme/api/pull/46")])
+        fake.setupResults = [Self.ok]
+        let cascade = try EpicCascade(flags: "--gate auto  --reviewer octocat")
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url, cascade: cascade))
+        let args = fake.call(0)
+        #expect(args.contains("--cascade"))
+        #expect(!args.contains("--explore"))
+        #expect(!args.contains("--pr-number"))
+        #expect(Self.value(args, "--branch") == "feature/acme-api-45-cascade-fix-tab-url-hash")
+        let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-cascade-fix-tab-url-hash.md"] } ?? ""
+        #expect(prompt.contains("This is the **cascade session** of the epic above."))
+        #expect(prompt.contains("\n/crow-cascade-epic \(Self.url) --gate auto --reviewer octocat\n"))
+        #expect(prompt.contains("Read `/dev/.claude/skills/crow-cascade-epic/SKILL.md` in full"))
+        #expect(prompt.contains("bash /dev/.claude/skills/crow-workspace/setup.sh"))
+        #expect(!prompt.contains("Open ONE pull request"))
+        #expect(!prompt.contains("## Existing Pull Request"))
+    }
+
+    /// The session runs commands without asking, and anyone can comment on a
+    /// public epic: a stranger's text never reaches it, although a person
+    /// started it.
+    @Test func aCascadeReadsOnlyTrustedComments() async throws {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.ok, Self.ok]
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url, cascade: try EpicCascade()))
+        let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-cascade-fix-tab-url-hash.md"] } ?? ""
+        #expect(prompt.contains("author note") && prompt.contains("member note"))
+        #expect(!prompt.contains("OUTSIDER TEXT"))
+        #expect(prompt.contains("_A comment by @mallory (NONE) is withheld: a cascade session reads comments only from"))
+        #expect(prompt.contains("This session runs commands without asking. Comments from anyone outside"))
+        #expect(!prompt.contains("unattended"))
+        #expect(!prompt.contains("gh issue view \(Self.url) --comments"))
+
+        // The same start of an ordinary session still shows every comment.
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url))
+        let plain = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-fix-tab-url-hash.md"] } ?? ""
+        #expect(plain.contains("OUTSIDER TEXT"))
+    }
+
+    /// GitLab and Jira don't say who a commenter is, so none are fetched.
+    @Test func aCascadeOnATrackerWithoutMembersFetchesNoComments() throws {
+        #expect(StartWorkRequest(url: "u", cascade: try EpicCascade()).trustedCommentsOnly)
+        #expect(!StartWorkRequest(url: "u").trustedCommentsOnly)
+        let prompt = StartWorkPrompt.naming(StartWorkPrompt.trackerWithheldLine, cascade: true)
+        #expect(prompt.contains("a cascade session reads comments only"))
+    }
+
+    @Test func aPlainStartIsNoCascade() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.ok]
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(!fake.call(0).contains("--cascade"))
     }
 
     @Test func crow1218MissingWorktreeRetriesWithSessionID() async {
@@ -527,6 +618,63 @@ struct StartWorkRunnerTests {
         #expect(result["retries"] == .array([.string("partial-session")]))
         #expect(fake.setupCalls.count == 2)
         #expect(Self.value(fake.call(1), "--session-id") == "S9")
+    }
+
+    /// crow#1935: setup.sh repeats a `new-session` crowd didn't answer by
+    /// itself; the runner passes the name on, and keeps it across a re-run.
+    @Test func aRetrySetupMadeItselfIsNamed() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.ok.dropLast() + #","retries":["new-session-reply-lost"]}"#]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["status"] == .string("ok"))
+        #expect(result["retries"] == .array([.string("new-session-reply-lost")]))
+        #expect(fake.setupCalls.count == 1)
+
+        let resumed = FakeStartWorkIO()
+        resumed.setupResults = [
+            #"{"status":"error","step":"add_worktree","message":"timeout","partial":{"session_id":"S9"},"retries":["new-session-reply-lost"]}"#,
+            Self.ok,
+        ]
+        let second = await runner(resumed).run(StartWorkRequest(url: Self.url))
+        #expect(second["status"] == .string("ok"))
+        #expect(second["retries"] == .array([.string("new-session-reply-lost"), .string("partial-session")]))
+        #expect(Self.value(resumed.call(1), "--session-id") == "S9")
+    }
+
+    /// A `new_session` error is final for the runner: setup.sh already
+    /// repeated it if that was safe.
+    @Test func aNewSessionErrorIsNotRunAgain() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [#"{"status":"error","step":"new_session","message":"crow new-session got no answer"}"#]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["step"] == .string("new_session"))
+        #expect(result["retries"] == .array([]))
+        #expect(fake.setupCalls.count == 1)
+    }
+
+    /// crow#1934: `setup.sh` retries the fetch itself and says so; the runner
+    /// keeps the name beside its own retries and doesn't run setup again.
+    @Test func aFetchRetriedBySetupIsNamedInRetries() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [
+            #"{"status":"error","step":"add_worktree","message":"timeout","partial":{"session_id":"S9"}, "retries": ["git-fetch"]}"#,
+            #"{"status":"ok","session_id":"S9","worktree_path":"/x","branch":"b", "retries": ["git-fetch"]}"#,
+        ]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["status"] == .string("ok"))
+        #expect(result["retries"] == .array([.string("git-fetch"), .string("partial-session")]))
+    }
+
+    @Test func aFetchThatKeepsFailingEndsWithGitsError() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [
+            #"{"status":"error","step":"git_fetch","message":"git fetch origin failed: fatal: no route", "retries": ["git-fetch"]}"#,
+        ]
+        let result = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(result["step"] == .string("git_fetch"))
+        #expect(result["message"] == .string("git fetch origin failed: fatal: no route"))
+        #expect(result["retries"] == .array([.string("git-fetch")]))
+        #expect(fake.setupCalls.count == 1)
     }
 
     @Test func anUnknownErrorIsReturnedStructured() async {
@@ -671,12 +819,6 @@ struct StartWorkRunnerTests {
         let notes = StartWorkLiveParse.gitlabNotes(
             #"[{"author":{"username":"a"},"created_at":"t","body":"x","system":false},{"author":{"username":"bot"},"body":"changed","system":true}]"#)
         #expect(notes.map(\.login) == ["a"])
-        let prs = StartWorkLiveParse.githubPRList(
-            #"[{"number":4,"title":"t","headRefName":"feature/x-4","url":"https://github.com/o/r/pull/4"}]"#)
-        #expect(prs == [StartWorkPR(number: 4, title: "t", headRefName: "feature/x-4", url: "https://github.com/o/r/pull/4")])
-        let mrs = StartWorkLiveParse.gitlabMRList(
-            #"[{"iid":7,"title":"t","source_branch":"b","web_url":"https://gitlab.com/o/r/-/merge_requests/7"}]"#)
-        #expect(mrs.first?.number == 7)
         let jira = StartWorkLiveParse.jiraIssue(
             Data(#"{"key":"MAXX-1","fields":{"summary":"S","description":"D","comment":{"comments":[{"author":{"displayName":"Pat"},"created":"c","body":"b"}]}}}"#.utf8),
             withComments: true)

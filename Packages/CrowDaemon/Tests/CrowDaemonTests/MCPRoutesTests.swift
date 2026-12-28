@@ -107,8 +107,8 @@ struct MCPRoutesTests {
     @Test("A tokenless request is refused even when no web password is set")
     func noTokenIsRefusedWithoutWebPassword() async throws {
         // ⚠️ The reason `/mcp` cannot simply sit behind `WebAuthMiddleware`: that
-        // gate is opt-in and inert on a daemon with no web password, so it would
-        // wave this request straight through. MCPRoutes must be stricter.
+        // gate trusts a local-direct peer without a token and knows nothing about
+        // bearer tokens. MCPRoutes must be stricter.
         let devRoot = try tempDevRoot(webPassword: nil)
         try await makeApp(devRoot: devRoot).test(.router) { client in
             try await client.execute(
@@ -185,6 +185,29 @@ struct MCPRoutesTests {
                 let object = try decode(response.body)
                 let tools = try #require(object["result"]?.objectValue?["tools"]?.arrayValue)
                 #expect(tools.count == 2)
+            }
+        }
+    }
+
+    /// Remote web access is off without a web password, but `/mcp` never needed
+    /// one: a bot reaching it through a proxy keeps working on its token alone.
+    @Test("With no web password, a proxied /mcp request still works on its token alone")
+    func proxiedTokenNeedsNoWebPassword() async throws {
+        let (record, plaintext) = mint([.boardRead])
+        let devRoot = try tempDevRoot(tokens: [record], webPassword: nil)
+        let proxied = ["x-forwarded-for": "203.0.113.9", "x-forwarded-proto": "https"]
+        let withToken = headers(token: plaintext, extra: proxied)
+        let withoutToken = headers(token: nil, extra: proxied)
+        try await makeApp(devRoot: devRoot).test(.live) { client in
+            try await client.execute(
+                uri: "/mcp", method: .post, headers: withToken, body: body("tools/list")
+            ) { response in
+                #expect(response.status == .ok)
+            }
+            try await client.execute(
+                uri: "/mcp", method: .post, headers: withoutToken, body: body("tools/list")
+            ) { response in
+                #expect(response.status == .unauthorized)
             }
         }
     }

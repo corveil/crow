@@ -7,8 +7,8 @@ import CrowPersistence
 @testable import CrowDaemon
 
 /// crow#1819: `list-sessions` carries `inbox_at` on every row, whatever the
-/// session's kind or runtime, and `flags` with the `threads.inbox` trial
-/// flag's state, which the web sidebar gates its Working shelf on.
+/// session's kind or runtime, and `flags` with each global trial flag's
+/// state, which the web UI gates its trial surfaces on.
 @Suite struct ListSessionsInboxTests {
     @MainActor
     private func router(_ appState: AppState, devRoot: String) -> CommandRouter {
@@ -68,7 +68,29 @@ import CrowPersistence
         #expect(listed[job.id.uuidString]?["inbox_at"] == .string("2026-12-11T14:40:00.000Z"))
     }
 
-    @Test @MainActor func flagsSayWhetherThreadsInboxIsOn() async throws {
+    /// crow#1987: every row says what it needs the operator for, and which of
+    /// the four sections that puts it in.
+    @Test @MainActor func everyRowCarriesNeedsYouAndState() async throws {
+        let appState = AppState()
+        let asking = Session(name: "asking")
+        let idle = Session(name: "idle")
+        var later = Session(name: "later")
+        later.snoozedUntil = SessionSnooze.indefiniteUntil
+        let done = Session(name: "done", status: .completed)
+        appState.sessions = [asking, idle, later, done]
+        appState.hookState(for: asking.id).pendingNotification = HookNotification(
+            message: "Which one?", notificationType: "question")
+        let listed = rows(try await listSessions(router(appState, devRoot: try tempDevRoot())))
+        for (session, state) in [(asking, "needs_you"), (idle, "working"), (later, "later"), (done, "done")] {
+            #expect(listed[session.id.uuidString]?["state"] == .string(state), "\(session.name)")
+        }
+        let need = listed[asking.id.uuidString]?["needs_you"]?.arrayValue?.first?.objectValue
+        #expect(need?["kind"] == .string("question"))
+        #expect(need?["message"]?.stringValue?.isEmpty == false && need?["since"]?.stringValue != nil)
+        #expect(listed[idle.id.uuidString]?["needs_you"] == .array([]))
+    }
+
+    @Test @MainActor func flagsSayWhetherAGlobalTrialIsOn() async throws {
         let devRoot = try tempDevRoot()
         let appState = AppState()
         appState.sessions = [Session(name: "work")]
@@ -76,18 +98,20 @@ import CrowPersistence
 
         // No config: off.
         var result = try await listSessions(router)
-        #expect(result["flags"]?.objectValue?["threads.inbox"] == .bool(false))
+        #expect(result["flags"]?.objectValue?["ci.fullChip"] == .bool(false))
 
         var config = AppConfig()
-        try ExperimentFlags.startTrial(.threadsInbox, now: Date(), in: &config)
+        try ExperimentFlags.startTrial(.ciFullChip, now: Date(), in: &config)
         try ConfigStore.saveConfig(config, devRoot: devRoot)
         result = try await listSessions(router)
-        #expect(result["flags"]?.objectValue?["threads.inbox"] == .bool(true))
+        #expect(result["flags"]?.objectValue?["ci.fullChip"] == .bool(true))
 
-        try ExperimentFlags.recordVerdict(.kill, on: .threadsInbox, by: "test", note: nil, now: Date(), in: &config)
+        try ExperimentFlags.recordVerdict(.kill, on: .ciFullChip, by: "test", note: nil, now: Date(), in: &config)
         try ConfigStore.saveConfig(config, devRoot: devRoot)
         result = try await listSessions(router)
-        #expect(result["flags"]?.objectValue?["threads.inbox"] == .bool(false), "a killed flag is off")
+        #expect(result["flags"]?.objectValue?["ci.fullChip"] == .bool(false), "a killed flag is off")
+        #expect(result["flags"]?.objectValue?.keys.contains { $0.hasPrefix("threads.") } == false,
+                "the kept trials are flags no more (crow#1986)")
     }
 
     @Test func onlyGlobalFlagsAreListed() {

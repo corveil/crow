@@ -208,6 +208,22 @@ public struct AgentSessionSnapshot: Sendable, Equatable {
     /// `beforeOrdinal`). Their turns are in `turns`, and the tasks they
     /// launched in `tasks`.
     public var requestItems: [AgentItemProjection] = []
+    /// How many files a change has, by its first call's item id, for each
+    /// open request about a change too large for `requestItems` to hold
+    /// every file of (crow#1873): a reader counts the files it can't show.
+    public var requestFileCounts: [String: Int] = [:]
+    /// The input and output tokens every turn of the session used, read from
+    /// all its turns, not just the page's (crow#1873): the SDK view's header
+    /// shows the session's tokens without paging back to its first turn.
+    /// Only on the newest page (no `beforeOrdinal`).
+    public var totalTokens: Int64? = nil
+    /// The main conversation's items older than the page that are still at
+    /// work, oldest first: the active turn's open items, and the calls that
+    /// launched a live task. A small first page leaves them out, and a reader
+    /// that doesn't hold one can't show it running, nor place its end when
+    /// that comes. Only when asked for (`carryOpen`), without those
+    /// `requestItems` holds; their turns are in `turns`.
+    public var openItems: [AgentItemProjection] = []
 }
 
 /// What restart recovery (crow#1625) reads about one session, in one read

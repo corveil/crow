@@ -43,7 +43,7 @@ const check = (name, cond) => {
 };
 
 const flag = (over) => Object.assign({
-  key: 'threads.idlePark', summary: 'Park idle threads.', owner: 'dgershman',
+  key: 'machines.fleet', summary: 'Park idle threads.', owner: 'dgershman',
   metric: 'Manager turns per merged PR', scope: 'global', issue: 1818,
   issue_url: 'https://github.com/corveil/crow/issues/1818', state: 'off', enabled: false,
   started_at: null, expires_at: null, days_left: null, expiring_soon: false, waiting: false,
@@ -59,13 +59,13 @@ const LIST = {
       { started_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-17T09:00:00Z', verdict: 'keep',
         verdict_at: '2026-12-17T10:00:00Z', verdict_by: null, note: 'kept' },
     ] }),
-    flag({ key: 'threads.inbox', summary: 'One inbox.', owner: 'dhilgaertner', scope: 'perSession',
+    flag({ key: 'ci.fullChip', summary: 'One inbox.', owner: 'dhilgaertner', scope: 'perSession',
       state: 'needs_verdict', enabled: true, started_at: '2026-12-10T09:00:00Z', expires_at: '2026-12-17T09:00:00Z',
       days_left: 0, waiting: true,
       overrides: [{ session_id: 'S1', session_name: 'crow-1819', on: false }] }),
-    flag({ key: 'session.autonomy', state: 'on', enabled: true, started_at: '2026-12-14T09:00:00Z',
+    flag({ key: 'machines.dispatch', state: 'on', enabled: true, started_at: '2026-12-14T09:00:00Z',
       expires_at: '2026-12-21T09:00:00Z', days_left: 1, expiring_soon: true, waiting: true }),
-    flag({ key: 'threads.lineage', state: 'killed', enabled: false, started_at: '2026-12-01T09:00:00Z',
+    flag({ key: 'machines.picker', state: 'killed', enabled: false, started_at: '2026-12-01T09:00:00Z',
       expires_at: '2026-12-08T09:00:00Z', verdict: 'kill', verdict_at: '2026-12-09T10:00:00Z',
       verdict_by: 'Ada Lovelace', note: 'no movement' }),
   ],
@@ -148,10 +148,10 @@ const facts = (box) => {
     check('flag-list was read', state.calls.some(([m]) => m === 'flag-list'));
     check('every flag is listed, in order',
       Array.from(doc.querySelectorAll('.st-trial')).map((b) => b.dataset.key).join(' ')
-        === 'threads.idlePark threads.inbox session.autonomy threads.lineage');
+        === 'machines.fleet ci.fullChip machines.dispatch machines.picker');
     check('the help names the CLI', /crow flag verdict <key> keep\|kill/.test(body(doc).textContent));
 
-    const off = trial(doc, 'threads.idlePark');
+    const off = trial(doc, 'machines.fleet');
     const offFacts = facts(off);
     check('an off flag: toggle off, owner, metric, no verdict',
       !off.querySelector('.st-trial-toggle').checked && offFacts.Owner === '@dgershman'
@@ -163,7 +163,7 @@ const facts = (box) => {
     check('…and the toggle says a verdict stays on record',
       /A verdict already given stays on record/.test(off.querySelector('.st-trial-toggle').title));
 
-    const due = trial(doc, 'threads.inbox');
+    const due = trial(doc, 'ci.fullChip');
     const dueFacts = facts(due);
     const badge = due.querySelector('.st-trial-badge');
     check('past expiry: a "Needs a verdict" badge', !!badge && badge.textContent === 'Needs a verdict');
@@ -174,11 +174,11 @@ const facts = (box) => {
     check('…and Keep / Kill', !!button(due, 'Keep') && !!button(due, 'Kill'));
     check('the state line counts it', /1 trial needs a verdict/.test(doc.querySelector('.st-trials-state').textContent));
 
-    const soon = trial(doc, 'session.autonomy');
+    const soon = trial(doc, 'machines.dispatch');
     check('within 2 days: "Expires soon"', !!soon.querySelector('.st-trial-badge-soon'));
     check('…with days left', /^1 /.test(facts(soon)['Days left']));
 
-    const killed = trial(doc, 'threads.lineage');
+    const killed = trial(doc, 'machines.picker');
     check('a killed flag: off, with its verdict, by and note',
       !killed.querySelector('.st-trial-toggle').checked
       && facts(killed).Verdict === 'Kill by Ada Lovelace on 2026-12-09: no movement' && facts(killed).State === 'Killed');
@@ -191,14 +191,14 @@ const facts = (box) => {
     await T.openSettings('experimental');
     await settle(); await settle();
     state.calls.length = 0;
-    const toggle = trial(doc, 'threads.idlePark').querySelector('.st-trial-toggle');
+    const toggle = trial(doc, 'machines.fleet').querySelector('.st-trial-toggle');
     toggle.checked = true;
     toggle.onchange();
     await settle(); await settle();
     const set = state.calls.find(([m]) => m === 'flag-set');
-    check('turning it on calls flag-set with the key', !!set && set[1].key === 'threads.idlePark' && set[1].enabled === true);
+    check('turning it on calls flag-set with the key', !!set && set[1].key === 'machines.fleet' && set[1].enabled === true);
     check('…then re-reads flag-list', state.calls.some(([m]) => m === 'flag-list'));
-    const after = trial(doc, 'threads.idlePark');
+    const after = trial(doc, 'machines.fleet');
     check('…and shows the new trial', after.querySelector('.st-trial-toggle').checked
       && facts(after).State === 'On' && facts(after).Started === '2026-12-20' && /^7 /.test(facts(after)['Days left']));
     check('…now with Keep / Kill', !!button(after, 'Keep'));
@@ -209,15 +209,15 @@ const facts = (box) => {
     again.onchange();
     await settle(); await settle();
     check('turning it off calls flag-set enabled false',
-      state.calls.some(([m, p]) => m === 'flag-set' && p.key === 'threads.idlePark' && p.enabled === false));
-    check('…and it reads off again', facts(trial(doc, 'threads.idlePark')).State === 'Off');
+      state.calls.some(([m, p]) => m === 'flag-set' && p.key === 'machines.fleet' && p.enabled === false));
+    check('…and it reads off again', facts(trial(doc, 'machines.fleet')).State === 'Off');
 
     // Turning a killed flag back on starts a new trial; the kill stays on record.
-    const killedToggle = trial(doc, 'threads.lineage').querySelector('.st-trial-toggle');
+    const killedToggle = trial(doc, 'machines.picker').querySelector('.st-trial-toggle');
     killedToggle.checked = true;
     killedToggle.onchange();
     await settle(); await settle();
-    const revived = facts(trial(doc, 'threads.lineage'));
+    const revived = facts(trial(doc, 'machines.picker'));
     check('a killed flag turned on starts a new trial', revived.State === 'On' && revived.Verdict === 'none yet');
     check('…and its kill is still listed', revived['Earlier verdicts'] === 'Kill (trial from 2026-12-01) by Ada Lovelace on 2026-12-09');
 
@@ -239,7 +239,7 @@ const facts = (box) => {
     await settle(); await settle();
     state.failSet = new Error('crowd says no');
     state.calls.length = 0;
-    const toggle = trial(doc, 'threads.idlePark').querySelector('.st-trial-toggle');
+    const toggle = trial(doc, 'machines.fleet').querySelector('.st-trial-toggle');
     toggle.checked = true;
     toggle.onchange();
     check('…while the call runs, the toggle is disabled', toggle.disabled);
@@ -249,7 +249,7 @@ const facts = (box) => {
     check('…is usable again', !toggle.disabled);
     check('…and the failure is shown', /Failed: crowd says no/.test(doc.querySelector('.st-trials-state').textContent));
     check('…with no reload in between', !state.calls.some(([m]) => m === 'flag-list'));
-    const on = trial(doc, 'threads.inbox').querySelector('.st-trial-toggle');
+    const on = trial(doc, 'ci.fullChip').querySelector('.st-trial-toggle');
     on.checked = false;
     on.onchange();
     await settle(); await settle();
@@ -262,17 +262,17 @@ const facts = (box) => {
     await T.openSettings('experimental');
     await settle(); await settle();
     state.calls.length = 0;
-    const due = trial(doc, 'threads.inbox');
+    const due = trial(doc, 'ci.fullChip');
     due.querySelector('.st-trial-note').value = '  moved the metric ';
     button(due, 'Keep').click();
     await settle(); await settle();
     const v = state.calls.find(([m]) => m === 'flag-verdict');
     check('Keep sends the key, keep and the trimmed note',
-      !!v && v[1].key === 'threads.inbox' && v[1].verdict === 'keep' && v[1].note === 'moved the metric');
+      !!v && v[1].key === 'ci.fullChip' && v[1].verdict === 'keep' && v[1].note === 'moved the metric');
     check('…then re-reads flag-list', state.calls.some(([m]) => m === 'flag-list'));
 
     state.calls.length = 0;
-    button(trial(doc, 'session.autonomy'), 'Kill').click();
+    button(trial(doc, 'machines.dispatch'), 'Kill').click();
     await settle();
     const k = state.calls.find(([m]) => m === 'flag-verdict');
     check('Kill with no note sends none', !!k && k[1].verdict === 'kill' && !('note' in k[1]));

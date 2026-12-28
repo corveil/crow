@@ -144,6 +144,8 @@
       "item_id": "item:codex:01a29cbb-a91a-7482-86be-dab67f6b6bca:exec-dcb1a7d6-0ef9-4828-88ca-2e4784b3936f",
       "tool_name": "shell",
       "reason": "Overwrite the remote branch with the rebased one.\nCommand: git push --force origin HEAD\nWorking directory: /home/replay-user/work/acme-api",
+      "command": "git push --force origin HEAD",
+      "cwd": "/home/replay-user/work/acme-api",
       "offered_decisions": [
         "accept",
         "decline",
@@ -184,6 +186,8 @@
       "item_id": "item:codex:01a29cbb-a91a-7482-86be-dab67f6b6bca:exec-dcb1a7d6-0ef9-4828-88ca-2e4784b3936f",
       "tool_name": "shell",
       "reason": "Overwrite the remote branch with the rebased one.\nCommand: git push --force origin HEAD\nWorking directory: /home/replay-user/work/acme-api",
+      "command": "git push --force origin HEAD",
+      "cwd": "/home/replay-user/work/acme-api",
       "offered_decisions": [
         "accept",
         "decline",

@@ -118,6 +118,7 @@ struct SettingsRPCSupportTests {
         #expect(json == .object([
             "sidebar": .object([
                 "hide_session_details": .bool(true), "brandmark_color": .string("gold"),
+                "move_idle_to_later": .bool(true),
             ]),
             "switcher": SettingsRPC.switcherJSON(SwitcherSettings()),
             "chat_view": .object(["enabled": .bool(true)]),
@@ -220,8 +221,8 @@ struct SettingsRPCSupportTests {
         #expect(json["auto_create_watcher_enabled"] == .bool(false))
         #expect(json["auto_merge_watcher_enabled"] == .bool(false))
         #expect(json["review_in_progress_label_enabled"] == .bool(false))
-        // Experimental and off by default (crow#1804).
-        #expect(json["deterministic_dispatch"] == .bool(false))
+        // crow#1988: the only way a ticket link starts, so no setting.
+        #expect(json["deterministic_dispatch"] == nil)
         #expect(json["config_readable"] == .bool(true))
 
         #expect(json["auto_respond"] == .object([

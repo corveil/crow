@@ -25,4 +25,13 @@ public enum CodexHome {
     ) -> String {
         (path(environment: environment) as NSString).appendingPathComponent("sessions")
     }
+
+    /// `<codexHome>/archived_sessions` — where an archived thread's rollout
+    /// sits, one flat folder, until `codex unarchive` moves it back under
+    /// `sessions` (crow#1874).
+    public static func archivedSessionsDir(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        (path(environment: environment) as NSString).appendingPathComponent("archived_sessions")
+    }
 }

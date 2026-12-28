@@ -70,6 +70,9 @@ public enum AgentRuntimeLimits {
     /// not even its structure fits. Adding a result never pushes an item
     /// over a frame; the gap is room for the event around the item.
     public static let maxToolItemBytes = 917_504
+    /// Most characters of a running call's `progress`. A longer one is cut
+    /// and ends in "…", with no flag: it is a status line, not a value.
+    public static let maxToolProgressCharacters = 1_000
 
     /// `input` cut to fit `maxBytes`, by the rule above. `input` is nil when
     /// even its structure does not fit.

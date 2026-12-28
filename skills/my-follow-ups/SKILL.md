@@ -116,8 +116,10 @@ Work through the items one at a time. File an item and check it off before you s
          "Corveil FollowUp `\(.id)`" + ((($p.source_meeting_id // "") | select(. != "") | " · meeting `\(.)`") // ""),
          "Filed with `/my-follow-ups` from the Corveil Follow-up Ledger."
        ] | join("\n")' |
-     gh issue create -R <owner/repo> --title "$(corveil entity <id> --no-capture | jq -r .canonical_name)" --body-file -
+     gh issue create -R <owner/repo> --title "$(corveil entity <id> --no-capture | jq -r .canonical_name)" --body-file - --assignee @me
    ```
+
+   It is assigned to me and carries no label: nobody has triaged it yet (`/crow-diagnose`'s **Labels and assignee**). If GitHub refuses the assignee, run it again without `--assignee @me`.
 
    The last line `gh` prints is the issue URL. Its `owner/repo#N` form is what goes into `reason`.
 3. **Check the item off in Corveil.** Call the Corveil MCP server's `ontology_update_entity` tool. Its name carries the server prefix, such as `mcp__corveil__ontology_update_entity` or `mcp__claude_ai_Corveil__ontology_update_entity`; if the tool is deferred, load it first. Send exactly:
@@ -174,7 +176,9 @@ For each item you checked off, in step 4 or step 5, run `corveil entity <id> --n
 
 `/my-follow-ups page` publishes one private claude.ai page with a card per follow-up of mine from the last few days: its title, quote, meeting, owner, and your recommendation. On each card I pick **File**, **Triage**, **Commitment** or **Drop**, and can leave a note. `/my-follow-ups page check` reads my picks back, acts on each one as steps 4 and 5 do, writes the result on its card, and refreshes the page with the day's new follow-ups. The page keeps Crow's [decision-page contract](https://github.com/corveil/crow/blob/main/docs/decision-pages.md): its cards are published as data next to it, in `items.json`.
 
-It needs everything the rest of this skill needs, plus Claude Code signed in to claude.ai with the **`Artifact`** and **`ArtifactData`** tools. Without them, say the page can't be published here and run steps 2 to 6 instead.
+The steps every Crow decision page shares (publish, hand over, read back, write back) are in the decision-page reference, `${CLAUDE_SKILL_DIR}/../crow-decision-pages/REFERENCE.md`. Read it before you publish or read back. Below is what is particular to this page. In the reference, "the operator" is me.
+
+It needs everything the rest of this skill needs, plus what the reference needs: Claude Code signed in to claude.ai with the `Artifact` and `ArtifactData` tools. Without them, say the page can't be published here and run steps 2 to 6 instead.
 
 The rules above all apply. Two more:
 
@@ -216,7 +220,7 @@ Skip this before the first publish. Otherwise clear the last read and list the p
 rm -rf .claude/my-follow-ups/run/raw && mkdir -p .claude/my-follow-ups/run/raw/decisions .claude/my-follow-ups/run/raw/seen
 ```
 
-Then `ArtifactData` `list` with `url` = the URL in `artifact-url`, `collection` = `decisions`, `query` = `{"limit": 1000}`, and `out_dir` = `{devRoot}/.claude/my-follow-ups/run/raw`. List `collection` = `seen` the same way, into the same `out_dir`. Keep each doc's **version** from both results: the write-back pins to them. If a result has a `next_cursor`, list the next page into the same `out_dir`.
+Then list `decisions` and `seen` into `{devRoot}/.claude/my-follow-ups/run/raw`, as the reference's **Read back** says. Keep each doc's **version** from both results: the write-back pins to them.
 
 If the `list` is refused (not found, no access), stop. Don't publish a new page in its place: give me the URL and say the account this runs as can't open it.
 
@@ -255,25 +259,22 @@ bash ${CLAUDE_SKILL_DIR}/intake.sh build --followups .claude/my-follow-ups/run/f
 
 On `"status":"ok"` it has written the page and `published/items.json`. Show any `warnings`. On exit 1, fix `recs.json` as its `errors` say and build again.
 
-**First publish.** Before the first publish in a conversation, the `Artifact` tool may need a `quickstart` call (intent `other`), or the `artifact-design` and `artifact-capabilities` skills: do what it asks, then publish the built page as it is. Call `Artifact` with:
+**Publish** as the reference's **Publish** says, with these values:
 
-- `file_path`: `{devRoot}/.claude/my-follow-ups/page.html`, absolute
-- `root`: `{devRoot}/.claude/my-follow-ups/published`, and `files`: one entry, `items.json`
-- `capabilities`: `{"db": {}, "user": {"scopes": ["profile"]}}`
-- `icon`: `checklist`
-- `description`: "My meeting follow-ups: File, Triage, Commitment or Drop each one, with notes Claude acts on."
+| Value | Here |
+|---|---|
+| `{page}` | `{devRoot}/.claude/my-follow-ups/page.html` |
+| `{published}` | `{devRoot}/.claude/my-follow-ups/published` |
+| `{url file}` | `{devRoot}/.claude/my-follow-ups/artifact-url` |
+| `{raw}` | `{devRoot}/.claude/my-follow-ups/run/raw` |
+| `{collections}` | `decisions` and `seen` |
+| `{description}` | "My meeting follow-ups: File, Triage, Commitment or Drop each one, with notes Claude acts on." |
 
-Write the returned URL to `artifact-url`, then run the same `build` again so the local `items.json` carries `page_url`. Don't publish again for it. Then `ArtifactData` `list` on `decisions` once: a new page has no documents.
-
-**Every later publish** goes to the same URL with the same `file_path`, `root` and `files`; a publish without `root` and `files` keeps yesterday's `items.json`. In this conversation, omit `icon` and `capabilities`. In a later one (every scheduled check), `Artifact` `read` the URL in `artifact-url` first, then publish with `url` set to it. If that `read` or the publish is refused, stop and say so. Never publish without `url` then: that makes a second page.
-
-**Register the page with Crow after every publish,** the first and every republish, so `/crow-control-room` lists it with the cards still waiting on me. `{page_url}` is the URL in `artifact-url`:
+Then register it, after every publish. `{page_url}` is the URL in `artifact-url`:
 
 ```bash
 crow page register --surface my-follow-ups --url {page_url} --items .claude/my-follow-ups/published/items.json --decisions .claude/my-follow-ups/run/raw/decisions
 ```
-
-The same URL updates its record in place. Step 7.2 reads the decisions into that folder, so the waiting count follows each read-back without another register. If `crow page register` fails (`crowd` isn't running), say so and carry on: the page is published either way.
 
 ### 7.6 Hand the page over
 

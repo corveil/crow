@@ -11,8 +11,8 @@ import CrowCore
 ///     respond-to-failed-checks dispatch) never fires on a pre-approval or
 ///     in-flight PR (point 4); and
 ///   * the auto-merge watcher must treat `CI Gate` like any required check —
-///     never direct-merging while it's red/pending, and never bailing on the
-///     native path (point 3).
+///     never direct-merging while it's red/pending, and never giving up on
+///     one that is only pending (point 3).
 @Suite("IssueTracker CI Gate awareness (CROW-3716)")
 struct IssueTrackerCIGateTests {
 
@@ -50,6 +50,8 @@ struct IssueTrackerCIGateTests {
             checksState: checksState,
             failedCheckNames: failedCheckNames,
             latestReviewStates: ["APPROVED"],
+            approvedCommitOids: ["abc1234"],
+            reviewsFetched: true,
             repoAutoMergeAllowed: repoAutoMergeAllowed,
             ciGatePresent: ciGatePresent,
             anyCheckPending: anyCheckPending,
@@ -197,7 +199,7 @@ struct IssueTrackerCIGateTests {
             checksState: "PENDING",
             labels: [Self.crowMergeLabel, Self.ciFullLabel],
             anyCheckPending: true)
-        #expect(!IssueTracker.shouldDirectMerge(pr: pr, session: makeSession()))
+        #expect(!shipMerges(pr: pr, session: makeSession()))
     }
 
     @Test func neverDirectMergesWhileCIGateIsRed() {
@@ -206,21 +208,19 @@ struct IssueTrackerCIGateTests {
             checksState: "FAILURE",
             failedCheckNames: ["CI Gate"],
             labels: [Self.crowMergeLabel, Self.ciFullLabel])
-        #expect(!IssueTracker.shouldDirectMerge(pr: pr, session: makeSession()))
+        #expect(!shipMerges(pr: pr, session: makeSession()))
     }
 
     @Test func directMergesOnceCIGateIsGreen() {
-        // SUCCESS + CLEAN + APPROVED on a repo that forbids GitHub auto-merge:
-        // the gate is green on the current tip, so Crow may merge.
+        // SUCCESS + CLEAN + APPROVED on the current tip: the
+        // gate is green there too, so Crow may merge.
         let pr = makePR(labels: [Self.crowMergeLabel, Self.ciFullLabel])
-        #expect(IssueTracker.shouldDirectMerge(pr: pr, session: makeSession()))
+        #expect(shipMerges(pr: pr, session: makeSession()))
     }
 
-    @Test func nativeAutoMergeEnablesWhileCIGatePendingRatherThanBailing() {
-        // The native path hands the PR to GitHub's queue and lets GitHub enforce
-        // `CI Gate` — so Crow stays eligible to enable auto-merge even while the
-        // gate is pending, instead of concluding "no required check / not
-        // passing" and bailing (CROW-3716 point 3a).
+    @Test func aPendingCIGateIsWaitedForNotGivenUpOn() {
+        // Still a candidate while the gate runs, held on the merge gate, not
+        // dropped (CROW-3716 point 3a).
         let pr = makePR(
             mergeStateStatus: "BLOCKED",
             checksState: "PENDING",
@@ -338,5 +338,50 @@ struct IssueTrackerCIGateTests {
         let status = IssueTracker.buildPRStatus(from: pr)
         #expect(status.checksPass == .failing)
         #expect(status.failedCheckNames == ["CI Gate", "Test (PostgreSQL)"])
+    }
+
+    // MARK: - The CI chip's facts (crow#2007)
+
+    @Test func anUnlabeledPRWaitsForTheLabelOnlyWhenNothingElseIsRed() throws {
+        let gateOnly = try parsedRollup([
+            ("Lint", "SKIPPED", "2026-12-08T17:35:02Z"), ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+        ], labels: [])
+        #expect(IssueTracker.buildPRStatus(from: gateOnly).awaitsFullSuite)
+        #expect(IssueTracker.buildPRStatus(from: gateOnly).fullSuite == nil)
+
+        let otherRed = try parsedRollup([
+            ("Quick checks", "FAILURE", "2026-12-08T17:35:02Z"), ("CI Gate", "FAILURE", "2026-12-08T17:35:10Z"),
+        ], labels: [])
+        #expect(!IssueTracker.buildPRStatus(from: otherRed).awaitsFullSuite)
+        #expect(IssueTracker.buildPRStatus(from: otherRed).checksPass == .failing)
+        // No checks at all isn't the label's doing.
+        #expect(!IssueTracker.buildPRStatus(from: makePR(checksState: "")).awaitsFullSuite)
+    }
+
+    @Test func aLabeledPRReportsItsSuite() throws {
+        func suite(_ runs: [(String, String, String)]) throws -> PRStatus.FullSuiteState? {
+            IssueTracker.buildPRStatus(from: try parsedRollup(runs)).fullSuite
+        }
+        let early = "2026-12-08T17:35:02Z", late = "2026-12-08T17:56:01Z"
+        #expect(try suite([("Test", "SUCCESS", early), ("CI Gate", "SUCCESS", late)]) == .passed)
+        #expect(try suite([("Test", "FAILURE", early), ("CI Gate", "FAILURE", late)]) == .failed)
+        // The red from before the label, with no run since.
+        #expect(try suite([("Test", "SKIPPED", early), ("CI Gate", "FAILURE", late)]) == .pending)
+        // A red check outside the suite doesn't fail it.
+        #expect(try suite([("Deploy preview", "FAILURE", early), ("CI Gate", "SUCCESS", late)]) == .passed)
+        // A cancelled run is no result, whatever its jobs say.
+        #expect(try suite([("Test", "FAILURE", early), ("CI Gate", "CANCELLED", late)]) == .pending)
+    }
+
+    @Test func aLabeledPRWithAPendingCheckIsRunning() {
+        let label = [LabelInfo(name: "CI:Full", color: nil)]
+        for state in ["PENDING", "FAILURE"] {
+            let pr = makePR(checksState: state, failedCheckNames: state == "FAILURE" ? ["CI Gate"] : [],
+                            labels: label, anyCheckPending: true)
+            #expect(IssueTracker.buildPRStatus(from: pr).fullSuite == .running)
+        }
+        // Labeled before any check exists.
+        let bare = makePR(checksState: "", labels: label, ciGatePresent: false)
+        #expect(IssueTracker.buildPRStatus(from: bare).fullSuite == .pending)
     }
 }

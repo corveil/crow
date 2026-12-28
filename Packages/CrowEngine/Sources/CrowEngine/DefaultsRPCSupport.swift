@@ -344,7 +344,7 @@ public enum DefaultsRPC {
     /// shape reviewable at a glance and free of any Bool-vs-number coercion
     /// difference between Darwin Foundation and swift-corelibs-foundation.
     ///
-    /// All thirteen fields are echoed even though `defaults-set` writes eleven —
+    /// All fourteen fields are echoed even though `defaults-set` writes twelve —
     /// `exclude_dirs` and `mirror_claude_mcp_to_codex` have no web editor either,
     /// and hiding them would make `get` a worse answer to "what is my config?".
     /// Carries no credentials, so unlike `get-config` this needs no
@@ -364,6 +364,7 @@ public enum DefaultsRPC {
             "corveil_version": .string(defaults.corveilVersion),
             "manager_workspace": defaults.managerWorkspace.map { .string($0) } ?? .null,
             "max_live_children": .int(defaults.maxLiveChildren),
+            "child_notice_minutes": .int(defaults.childNoticeMinutes),
         ])
     }
 

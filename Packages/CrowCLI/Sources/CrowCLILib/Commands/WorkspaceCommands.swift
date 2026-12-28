@@ -30,6 +30,7 @@ public struct Workspace: ParsableCommand {
         subcommands: [
             WorkspaceList.self,
             WorkspaceGet.self,
+            WorkspaceRepos.self,
             WorkspaceAdd.self,
             WorkspaceEdit.self,
             WorkspaceRemove.self,
@@ -77,6 +78,36 @@ public struct WorkspaceGet: ParsableCommand {
     }
 }
 
+/// `crow workspace repos` (crow#1834): the repos cloned directly in one
+/// workspace's folder, the list the web UI's New picks from.
+public struct WorkspaceRepos: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "repos",
+        abstract: "List the repos cloned in a workspace's folder",
+        discussion: """
+        Lists each repository cloned directly in {devRoot}/{workspace}/, sorted \
+        by name, as {name, path}, as Crow's repo discovery finds them. Worktrees \
+        in the folder are not listed. `crow spawn-child --repo` takes any of \
+        these; it also finds a repo through a worktree in the folder whose clone \
+        lives elsewhere, which this list leaves out.
+        """)
+
+    @Option(name: .long, help: "Workspace name or UUID") var workspace: String
+
+    public init() {}
+
+    public func validate() throws {
+        guard !workspace.trimmingCharacters(in: .whitespaces).isEmpty else {
+            throw ValidationError("--workspace must not be blank.")
+        }
+    }
+
+    public func run() throws {
+        let result = try rpc("workspace-repos", params: ["workspace": .string(workspace)])
+        printJSON(result)
+    }
+}
+
 public struct WorkspaceAdd: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "add",
@@ -108,10 +139,18 @@ public struct WorkspaceAdd: ParsableCommand {
         try fields.validate()
     }
 
-    public func run() throws {
+    /// The `workspace-add` payload. Run inside a Crow session, it names that
+    /// session as `from_session`: crowd refuses a self-review change from a
+    /// work, review or job session (crow#1916).
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> [String: JSONValue] {
         var params = try fields.paramsJSON()
         params["name"] = .string(name)
-        let result = try rpc("workspace-add", params: params)
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("workspace-add", params: sentParams())
         printJSON(result)
     }
 }
@@ -159,12 +198,19 @@ public struct WorkspaceEdit: ParsableCommand {
         try fields.validate()
     }
 
-    public func run() throws {
+    /// The `workspace-edit` payload, naming the calling session as
+    /// `workspace-add` does.
+    func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> [String: JSONValue] {
         var params = try fields.paramsJSON()
         params["workspace"] = .string(workspace)
         if let name { params["name"] = .string(name) }
         if force { params["force"] = .bool(true) }
-        let result = try rpc("workspace-edit", params: params)
+        if let caller = callerSession(environment) { params["from_session"] = caller }
+        return params
+    }
+
+    public func run() throws {
+        let result = try rpc("workspace-edit", params: sentParams())
         printJSON(result)
         if result["saved"]?.boolValue == false {
             warn("no field changed — config.json was left untouched.")

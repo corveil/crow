@@ -57,6 +57,27 @@ public struct GitHubTaskBackend: TaskBackend {
         )
     }
 
+    /// One issue's state by URL, `open` or `closed`, or nil when `gh` answers
+    /// with something else. Not part of `TaskBackend`: auto-complete reads it
+    /// for a GitHub ticket that has left `listAssigned`'s window of recently
+    /// closed issues while its session waited on its children (crow#1830).
+    public func issueState(url: String) async throws -> String? {
+        guard let parsed = ProviderManager.parseTicketURLComponents(url), !parsed.isMR else {
+            throw ProviderError.invalidURL(url)
+        }
+        let output = try await shellRunner.run("gh", "issue", "view", url, "--json", "state")
+        return Self.parseIssueState(output)
+    }
+
+    /// `{"state":"CLOSED"}` → `closed`.
+    static func parseIssueState(_ output: String) -> String? {
+        guard let data = output.data(using: .utf8),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let state = (json["state"] as? String)?.lowercased(),
+              state == "open" || state == "closed" else { return nil }
+        return state
+    }
+
     public func listAssigned(includeClosed: Bool) async throws -> AssignedListing {
         let openQuery = "assignee:@me state:open type:issue"
         let closedQuery = "assignee:@me state:closed closed:>=\(Self.closedSinceString()) type:issue"

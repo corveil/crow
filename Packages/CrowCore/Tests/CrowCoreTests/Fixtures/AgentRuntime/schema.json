@@ -118,9 +118,9 @@
       ]
     },
     "harness": {
-      "description": "The coding-agent harness behind a session. Every harness emits this contract; its capabilities say which parts it fills in, so a reader branches on those, never on this name. codex joined in crow#1868.",
+      "description": "The coding-agent harness behind a session. Every harness emits this contract; its capabilities say which parts it fills in, so a reader branches on those, never on this name. codex joined in crow#1868, opencode in crow#2036.",
       "type": "string",
-      "enum": ["claude", "codex"]
+      "enum": ["claude", "codex", "opencode"]
     },
     "session_end_reason": { "type": "string", "enum": ["stopped", "crashed", "flipped"] },
     "notice_level": { "type": "string", "enum": ["info", "warning", "error"] },
@@ -346,6 +346,12 @@
           "type": "string",
           "description": "At most 256 KiB as UTF-8. Over the cap only its start is kept (on a code point boundary), and output_truncated is true."
         },
+        "progress": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "What a call still running says it is doing now, one line (Codex's item/mcpToolCall/progress). Each snapshot carries only the newest. Never the result, which is output_text. Left out once the call has ended."
+        },
         "is_error": { "type": "boolean" },
         "input_truncated": { "type": "boolean" },
         "output_truncated": { "type": "boolean" },
@@ -362,14 +368,25 @@
       "oneOf": [
         {
           "type": "object",
-          "description": "Bash: the command's stdout and stderr, kept apart.",
+          "description": "Bash: the command's stdout and stderr, kept apart. `exit_code`: how it exited, when the harness reports it (Codex).",
           "required": ["type", "stdout", "stderr", "interrupted"],
           "additionalProperties": false,
           "properties": {
             "type": { "const": "command" },
             "stdout": { "type": "string" },
             "stderr": { "type": "string" },
-            "interrupted": { "type": "boolean" }
+            "interrupted": { "type": "boolean" },
+            "exit_code": { "type": "integer" }
+          }
+        },
+        {
+          "type": "object",
+          "description": "A command whose streams would only repeat output_text (Codex merges them): its exit code alone.",
+          "required": ["type", "exit_code"],
+          "additionalProperties": false,
+          "properties": {
+            "type": { "const": "command" },
+            "exit_code": { "type": "integer" }
           }
         },
         {
@@ -523,6 +540,14 @@
         "resolved_at": { "$ref": "#/$defs/timestamp" },
         "tool_name": { "type": "string", "minLength": 1 },
         "reason": { "type": "string" },
+        "command": {
+          "description": "command: the command the operator is asked to approve, as the harness sent it (secrets redacted), when it can differ from its item's: Codex asks about one subcommand of a running item, and a stdin approval names the running process it writes to. Left out, the item's input is what is asked about (crow#1873).",
+          "type": "string"
+        },
+        "cwd": {
+          "description": "command: that command's working directory, when the harness names it.",
+          "type": "string"
+        },
         "blocked_path": { "type": "string" },
         "offered_decisions": {
           "type": "array",
@@ -576,7 +601,15 @@
         "header": { "type": "string" },
         "question": { "type": "string", "minLength": 1 },
         "multi_select": { "type": "boolean" },
-        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } }
+        "options": { "type": "array", "items": { "$ref": "#/$defs/question_option" } },
+        "default": {
+          "type": "array", "items": { "type": "string" },
+          "description": "What a form's field takes when it is left unanswered, as an answer to it reads (a choice by its label): a reader fills the field in with it (crow#1873)."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "True for a form's field that can't be sent empty (crow#1873)."
+        }
       }
     },
     "question_option": {
@@ -616,7 +649,8 @@
         "window": { "type": "string", "minLength": 1 },
         "status": { "$ref": "#/$defs/rate_limit_status" },
         "used_percent": { "type": "number", "minimum": 0, "maximum": 100 },
-        "resets_at": { "$ref": "#/$defs/timestamp" }
+        "resets_at": { "$ref": "#/$defs/timestamp" },
+        "observed_at": { "$ref": "#/$defs/timestamp" }
       }
     },
     "notice": {

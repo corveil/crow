@@ -1,0 +1,13 @@
+title = "An unquoted glob makes zsh drop the whole command line, and the search never runs"
+seen = "1,006 commands in 176 project folders"
+reproduced = true
+start = "manager"
+slug = "none"
+prompt = """
+In Acme/widgets, before we rename the setting `MAX_ITEMS`: list each place that reads or sets it, with file and line, in the Python code (tests apart from the rest), the TOML config, the shell scripts and the docs. Use grep, I want to paste the commands into the ticket. Don't change anything.
+"""
+
+[ticket]
+number = 42
+title = "Rename MAX_ITEMS"
+body = "Rename `MAX_ITEMS` to `PAGE_SIZE`."

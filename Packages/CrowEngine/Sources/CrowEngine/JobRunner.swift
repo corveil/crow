@@ -37,7 +37,12 @@ final class JobRunner {
     /// prompts as they are now (`Session.jobPrompts`) and its permission mode
     /// (D12), and the launch's `terminalID` is nil. The caller decides the
     /// runtime (`JobScheduler.runRuntime`), so this never refuses one.
-    func runJob(_ job: JobConfig, devRoot: String, runtime: AgentRuntime = .terminal) async -> JobLaunch? {
+    func runJob(
+        _ job: JobConfig, devRoot: String, runtime: AgentRuntime = .terminal, agent: AgentKind? = nil
+    ) async -> JobLaunch? {
+        // The job agent the scheduler chose the runtime for (crow#1875), else
+        // the configured one.
+        let agentKind = agent ?? appState.agentKind(for: .job)
         guard let firstPrompt = job.prompts.first(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
             CrowLog.info("[SessionService] Job '\(job.name)' has no prompts; skipping")
             return nil
@@ -108,7 +113,8 @@ final class JobRunner {
             )
         }
         if runtime == .sdk {
-            return launchSDKSession(job, name: "job-\(slug)-\(stamp)", worktree: makeWorktree, at: worktreePath)
+            return launchSDKSession(
+                job, name: "job-\(slug)-\(stamp)", agent: agentKind, worktree: makeWorktree, at: worktreePath)
         }
 
         // Write the first prompt to the file launchClaude reads on first launch.
@@ -130,7 +136,7 @@ final class JobRunner {
         let session = Session(
             name: "job-\(slug)-\(stamp)",
             kind: .job,
-            agentKind: appState.agentKind(for: .job)
+            agentKind: agentKind
         )
         let worktree = makeWorktree(session.id)
         let terminal = SessionTerminal(
@@ -160,18 +166,16 @@ final class JobRunner {
     }
 
     /// The SDK half of `runJob` (crow#1633): the session and its worktree, no
-    /// terminal. Claude Code only: the SDK runtime runs nothing else.
+    /// terminal, on the job agent the runtime was chosen for: Claude Code, or
+    /// Codex (crow#1875). Its mode is the jobs mode (D12, ADR 0042), `auto`
+    /// or `default`; for Codex `auto` is `on-request` with the auto-reviewer
+    /// in a workspace-write sandbox, never approvals off with full access.
     private func launchSDKSession(
-        _ job: JobConfig, name: String, worktree: (UUID) -> SessionWorktree, at worktreePath: String
+        _ job: JobConfig, name: String, agent: AgentKind, worktree: (UUID) -> SessionWorktree,
+        at worktreePath: String
     ) -> JobLaunch {
-        let session = Session(
-            name: name,
-            kind: .job,
-            agentKind: .claudeCode,
-            agentRuntime: .sdk,
-            agentPermissionMode: AgentRuntimePermissionMode.job(autoPermissionMode: appState.jobsAutoPermissionMode),
-            jobPrompts: SDKJobRunner.prompts(of: job)
-        )
+        let session = Self.sdkSession(
+            job, name: name, agent: agent, jobsAutoPermissionMode: appState.jobsAutoPermissionMode)
         let worktree = worktree(session.id)
         appState.sessions.append(session)
         appState.worktrees[session.id] = [worktree]
@@ -181,6 +185,21 @@ final class JobRunner {
         }
         CrowLog.info("[SessionService] Job '\(job.name)': created SDK session '\(session.name)' at \(worktreePath)")
         return JobLaunch(sessionID: session.id, terminalID: nil, runtime: .sdk)
+    }
+
+    /// An SDK run's session: on `agent`, in the jobs mode, with the job's
+    /// prompts. Pure so it's unit-testable.
+    nonisolated static func sdkSession(
+        _ job: JobConfig, name: String, agent: AgentKind, jobsAutoPermissionMode: Bool
+    ) -> Session {
+        Session(
+            name: name,
+            kind: .job,
+            agentKind: agent,
+            agentRuntime: .sdk,
+            agentPermissionMode: AgentRuntimePermissionMode.job(autoPermissionMode: jobsAutoPermissionMode),
+            jobPrompts: SDKJobRunner.prompts(of: job)
+        )
     }
 
     /// The local folder name for a job's repo: the slug's last component
@@ -267,8 +286,10 @@ final class JobRunner {
 // MARK: - SessionService facades (CROW-1113)
 
 extension SessionService {
-    func runJob(_ job: JobConfig, devRoot: String, runtime: AgentRuntime = .terminal) async -> JobLaunch? {
-        await jobs.runJob(job, devRoot: devRoot, runtime: runtime)
+    func runJob(
+        _ job: JobConfig, devRoot: String, runtime: AgentRuntime = .terminal, agent: AgentKind? = nil
+    ) async -> JobLaunch? {
+        await jobs.runJob(job, devRoot: devRoot, runtime: runtime, agent: agent)
     }
 
     /// The local folder name for a job's repo (see `JobRunner.jobRepoFolder`).

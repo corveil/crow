@@ -47,6 +47,22 @@ public final class TelemetryService: Sendable {
         CrowLog.info("[TelemetryService] Stopped")
     }
 
+    /// Build the event index the analytics queries use, once per database. Call
+    /// it after startup and before the first bulk read: batches and queries wait
+    /// while it runs, seconds at worst on a database an older crowd filled.
+    public func buildQueryIndexes() async {
+        let start = ContinuousClock.now
+        guard await database.buildQueryIndexes() else {
+            CrowLog.info("[TelemetryService] Couldn't build the events index; analytics queries stay slower until the next launch")
+            return
+        }
+        let elapsed = ContinuousClock.now - start
+        // Silent on every launch after the first, when there is nothing to build.
+        if elapsed > .milliseconds(100) {
+            CrowLog.info("[TelemetryService] Events index ready after \(elapsed)")
+        }
+    }
+
     /// Get analytics for a Crow session.
     public func analytics(for crowSessionID: UUID) async -> SessionAnalytics {
         await database.sessionAnalytics(for: crowSessionID)

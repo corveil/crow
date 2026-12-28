@@ -3,8 +3,8 @@ import CrowIPC
 import Foundation
 
 // The CI queue controller (crow#1787, experimental) as CLI verbs: the
-// Settings → Experimental toggle and queue view, and every button on the
-// queue's notifications. `status` reads `get-ci-queue`, `set` writes
+// Settings → Experimental toggle, the queue view on the Merge train page, and
+// every button on the queue's notifications. `status` reads `get-ci-queue`, `set` writes
 // `ciQueue.enabled` through `ci-queue-set`, and the rest are one
 // `ci-queue-control` action each, so a button and its verb run the same code.
 
@@ -222,8 +222,8 @@ public struct CIQueueRelabel: ParsableCommand {
 public struct CIQueueLeave: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "leave",
-        abstract: "Leave a session PR without crow:merge to be merged by hand; don't ask again",
-        discussion: "The \"Leave by hand\" answer. To queue it instead, add crow:merge: crow add-merge-label --session <uuid>."
+        abstract: "Put a session's PR on Hold: the queue and the rest of Crow leave it alone",
+        discussion: "The same as crow set-autonomy --session <uuid> hold. To queue the PR instead, set it to ship."
     )
     @OptionGroup var args: CIQueuePRArgs
     public init() {}

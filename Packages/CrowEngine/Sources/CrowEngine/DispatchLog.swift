@@ -2,8 +2,7 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-/// One finished deterministic dispatch, as the primary Manager's locked view
-/// lists it (crow#1805).
+/// One finished dispatch, as the dispatch log page lists it (crow#1805).
 public struct DispatchLogEntry: Codable, Equatable, Sendable {
     public var id: UUID
     /// When the dispatch finished.
@@ -27,11 +26,14 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
     public var fallbackSessionName: String?
     /// Why a failure was handed to no Manager (crow#1806).
     public var noFallbackReason: String?
+    /// The clone the dispatch made first, when the repo had none.
+    public var clonedPath: String?
 
     public init(
         id: UUID = UUID(), at: Date, url: String, origin: String, explore: Bool, status: String,
         sessionID: UUID? = nil, sessionName: String? = nil, step: String? = nil, message: String? = nil,
-        fallbackSessionID: UUID? = nil, fallbackSessionName: String? = nil, noFallbackReason: String? = nil
+        fallbackSessionID: UUID? = nil, fallbackSessionName: String? = nil, noFallbackReason: String? = nil,
+        clonedPath: String? = nil
     ) {
         self.id = id
         self.at = at
@@ -46,6 +48,7 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
         self.fallbackSessionID = fallbackSessionID
         self.fallbackSessionName = fallbackSessionName
         self.noFallbackReason = noFallbackReason
+        self.clonedPath = clonedPath
     }
 
     /// The longest `message` kept.
@@ -69,7 +72,8 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
             message: outcome.ok ? nil : message,
             fallbackSessionID: outcome.fallbackManager?.id,
             fallbackSessionName: outcome.fallbackManager?.name,
-            noFallbackReason: outcome.ok ? nil : outcome.noFallbackReason)
+            noFallbackReason: outcome.ok ? nil : outcome.noFallbackReason,
+            clonedPath: result["cloned_path"]?.stringValue)
     }
 
     /// The wire shape `list-dispatch-log` answers with: snake_case keys, an
@@ -91,14 +95,15 @@ public struct DispatchLogEntry: Codable, Equatable, Sendable {
             "fallback_session_id": uuid(fallbackSessionID),
             "fallback_session_name": text(fallbackSessionName),
             "no_fallback_reason": text(noFallbackReason),
+            "cloned_path": text(clonedPath),
         ])
     }
 }
 
-/// The deterministic dispatch log (crow#1805): the last ``capacity``
+/// The dispatch log (crow#1805): the last ``capacity``
 /// dispatches, newest first, in one JSON file beside `crow.sock`
 /// (`~/.local/share/crow/dispatch-log.json`), so it survives a `crowd`
-/// restart. The primary Manager's locked view reads it through
+/// restart. The web client's dispatch log page reads it through
 /// `list-dispatch-log`, and so does `crow dispatch-log`.
 ///
 /// Each record rewrites the file whole (atomically, owner-only). At 200
@@ -177,17 +182,14 @@ public final class DispatchLog: @unchecked Sendable {
     }
 }
 
-/// `list-dispatch-log` (crow#1805): the dispatch log, newest first, and
-/// whether the primary Manager is locked right now.
+/// `list-dispatch-log` (crow#1805): the dispatch log, newest first.
 public enum DispatchLogRPC {
     /// Entries one call answers with, unless `limit` says otherwise.
     public static let defaultLimit = DispatchLog.defaultCapacity
 
-    /// The answer: `entries` (at most `limit`, default all), `locked` (the
-    /// flag), `capacity`, and the flag's name and how to turn it off, for the
-    /// locked view's note.
+    /// The answer: `entries` (at most `limit`, default all) and `capacity`.
     public static func list(
-        _ params: [String: JSONValue], log: DispatchLog, locked: Bool
+        _ params: [String: JSONValue], log: DispatchLog
     ) throws -> [String: JSONValue] {
         var limit = defaultLimit
         if let raw = params["limit"], raw != .null {
@@ -199,10 +201,7 @@ public enum DispatchLogRPC {
         let entries = log.entries().prefix(limit)
         return [
             "entries": .array(entries.map(\.json)),
-            "locked": .bool(locked),
             "capacity": .int(log.capacity),
-            "flag": .string(PrimaryManagerLock.flag),
-            "turn_off": .string(PrimaryManagerLock.howToTurnOff),
         ]
     }
 }

@@ -274,7 +274,7 @@ struct DefaultsRPCSupportTests {
 
     // MARK: - Response encoding
 
-    @Test func defaultsJSONEchoesAllThirteenFieldsSnakeCased() throws {
+    @Test func defaultsJSONEchoesAllFourteenFieldsSnakeCased() throws {
         var defaults = ConfigDefaults()
         defaults.excludeReviewRepos = ["acme/docs"]
         defaults.binaries = ["corveil": "/opt/corveil"]
@@ -294,6 +294,7 @@ struct DefaultsRPCSupportTests {
             "corveil_version": .string("latest"),
             "manager_workspace": .null,
             "max_live_children": .int(5),
+            "child_notice_minutes": .int(10),
         ]))
     }
 

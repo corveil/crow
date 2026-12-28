@@ -35,6 +35,7 @@ extension AgentRuntimeContractTests {
         let validator = try Self.validator()
         #expect(validator.errors(try Self.json(Self.fixture("capabilities-claude")), against: "capabilities").isEmpty)
         #expect(validator.errors(try Self.json(Self.fixture("capabilities-codex")), against: "capabilities").isEmpty)
+        #expect(validator.errors(try Self.json(Self.fixture("capabilities-opencode")), against: "capabilities").isEmpty)
         #expect(validator.errors(try Self.json(Self.fixture("status-row")), against: "session_status").isEmpty)
     }
 
@@ -119,18 +120,20 @@ extension AgentRuntimeContractTests {
             result: .object([
                 "type": .string("command"), "stdout": .string("o"), "stderr": .string(""), "interrupted": .bool(false),
             ]),
-            resultTruncated: true, todos: [todo], component: component
+            resultTruncated: true, todos: [todo], component: component, progress: "Scanning 12 of 30"
         )
         let option = AgentRuntimeQuestionOption(label: "Yes", description: "Do it")
-        let question = AgentRuntimeQuestion(id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option])
+        let question = AgentRuntimeQuestion(
+            id: "q1", header: "H", question: "Q?", multiSelect: true, options: [option], defaultAnswer: ["A"], required: true)
         let fullRequest = AgentRuntimeRequest(
             requestID: request, itemID: item, turnID: turn, kind: .userInput, status: .resolved,
             responseCapability: .live(supportsFeedback: true), createdAt: at, resolvedAt: at,
-            toolName: "AskUserQuestion", reason: "r", blockedPath: "/tmp/x",
+            toolName: "AskUserQuestion", reason: "r", command: "git push", cwd: "/w", blockedPath: "/tmp/x",
             offeredDecisions: [.accept, .decline], questions: [question], decision: .accept,
             feedback: "f", answers: ["q1": ["Yes"]]
         )
-        let rateLimit = AgentRuntimeRateLimit(window: "five_hour", status: .warning, usedPercent: 80, resetsAt: at)
+        let rateLimit = AgentRuntimeRateLimit(
+            window: "five_hour", status: .warning, usedPercent: 80, resetsAt: at, observedAt: at)
         let context = AgentRuntimeContextUsage(usedTokens: 100, windowTokens: 200)
         let notice = AgentRuntimeNotice(
             level: .warning, code: "api_retry", text: "Retrying.", turnID: turn, data: .object(["attempt": .number(2)])
@@ -363,6 +366,11 @@ extension AgentRuntimeContractTests {
         ])
         let good: [AgentRuntimeJSON] = [
             .object(["type": .string("command"), "stdout": .string("ok\n"), "stderr": .string(""), "interrupted": .bool(false)]),
+            // Codex: the exit code, beside the streams of one cut short, or
+            // alone when they would only repeat the output (crow#1873).
+            .object(["type": .string("command"), "stdout": .string("…"), "stderr": .string(""), "interrupted": .bool(true),
+                     "exit_code": .number(130)]),
+            .object(["type": .string("command"), "exit_code": .number(1)]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"), "hunks": .array([hunk])]),
             .object(["type": .string("file_change"), "change": .string("create"), "file_path": .string("/w/b"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
@@ -379,6 +387,9 @@ extension AgentRuntimeContractTests {
         }
         let bad: [AgentRuntimeJSON] = [
             .object(["type": .string("command"), "stdout": .string("ok")]),
+            .object(["type": .string("command"), "stdout": .string("ok"), "exit_code": .number(0)]),
+            .object(["type": .string("command"), "exit_code": .number(1.5)]),
+            .object(["type": .string("command")]),
             .object(["type": .string("file_change"), "change": .string("delete"), "file_path": .string("/w/a"), "hunks": .array([])]),
             .object(["type": .string("file_change"), "change": .string("update"), "file_path": .string("/w/a"),
                      "hunks": .array([]), "originalFile": .string("whole file")]),
@@ -408,6 +419,7 @@ extension AgentRuntimeContractTests {
         #expect(AgentRuntimeLimits.compactByteCount(kept) <= 120)
         #expect(AgentRuntimeLimits.maxToolResultBytes == 262_144)
         #expect(AgentRuntimeLimits.maxToolItemBytes == 917_504)
+        #expect(AgentRuntimeLimits.maxToolProgressCharacters == 1_000)
 
         // However tight the cut, the fields that name the result stay whole.
         let path = "/w/Sources/Crow/AVeryLongFileName.swift"

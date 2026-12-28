@@ -130,72 +130,20 @@ struct SDKManagerInputTests {
         return Harness(appState: appState, router: router, runtime: runtime, extraID: extra.id, devRoot: devRoot)
     }
 
-    private func isUUID(_ value: JSONValue?) -> Bool {
-        value?.stringValue.flatMap(UUID.init(uuidString:)) != nil
-    }
-
     // MARK: - work-on-issue
 
-    @Test("work-on-issue reaches an SDK primary as one queued turn with a command id")
-    func workOnIssue() async throws {
+    @Test("work-on-issue and the batch never reach a Manager's conversation (crow#1988)")
+    func workOnIssueLeavesThePrimaryAlone() async throws {
         let h = try await harness()
         defer { try? FileManager.default.removeItem(atPath: h.devRoot) }
-        let url = "https://github.com/corveil/crow/issues/1634"
-        let response = await h.call("work-on-issue", ["url": .string(url)])
-
-        #expect(response.error == nil)
-        #expect(response.result?["route"] == .string("sdk"))
-        #expect(response.result?["mode"] == .string("queue"))
-        #expect(isUUID(response.result?["command_id"]))
-        let sent = try #require(h.runtime.sent.first)
-        #expect(h.runtime.sent.count == 1)
-        #expect(sent.session == AppState.managerSessionID)
-        #expect(sent.mode == .queue)
-        #expect(sent.text.hasPrefix("/crow-workspace \(url)"))
-        #expect(response.result?["command_id"]?.stringValue == sent.commandID.uuidString.lowercased())
-        // No tmux: nothing was opened for it.
-        #expect(await MainActor.run { h.appState.terminals(for: AppState.managerSessionID).isEmpty })
-    }
-
-    @Test("batch-work-on-issues sends one batch line and reports what it sent and rejected")
-    func batchWorkOnIssues() async throws {
-        let h = try await harness()
-        defer { try? FileManager.default.removeItem(atPath: h.devRoot) }
-        let response = await h.call("batch-work-on-issues", ["urls": .array([
-            .string("https://github.com/o/r/issues/1"),
-            .string("https://github.com/o/r/issues/2"),
-            .string("not a url"),
-        ])])
-
-        #expect(response.error == nil)
-        #expect(response.result?["sent"] == .int(2))
-        #expect(response.result?["rejected"] == .array([.string("not a url")]))
-        #expect(response.result?["route"] == .string("sdk"))
-        let sent = try #require(h.runtime.sent.first)
-        #expect(h.runtime.sent.count == 1)
-        #expect(sent.text.hasPrefix(
-            "/crow-batch-workspace https://github.com/o/r/issues/1 https://github.com/o/r/issues/2"))
-    }
-
-    @Test("an open approval refuses work-on-issue instead of answering it")
-    func workOnIssueWithAnOpenRequest() async throws {
-        let h = try await harness()
-        defer { try? FileManager.default.removeItem(atPath: h.devRoot) }
-        h.runtime.attach(AppState.managerSessionID, pending: ["request:claude:toolu_1"])
-        let response = await h.call("work-on-issue", ["url": .string("https://github.com/o/r/issues/3")])
-        #expect(response.error != nil)
+        // This router has no dispatcher: a ticket link then fails, rather than
+        // being typed.
+        let one = await h.call("work-on-issue", ["url": .string("https://github.com/o/r/issues/3")])
+        #expect(one.error != nil)
+        let batch = await h.call("batch-work-on-issues", ["urls": .array([.string("https://github.com/o/r/issues/1")])])
+        #expect(batch.error != nil)
         #expect(h.runtime.sent.isEmpty)
-    }
-
-    @Test("a stopped runner is started before the line goes in")
-    func workOnIssueStartsAStoppedRunner() async throws {
-        let h = try await harness()
-        defer { try? FileManager.default.removeItem(atPath: h.devRoot) }
-        try await h.runtime.stop(session: AppState.managerSessionID, reason: "test")
-        let response = await h.call("work-on-issue", ["url": .string("https://github.com/o/r/issues/4")])
-        #expect(response.error == nil)
-        #expect(h.runtime.starts == [AppState.managerSessionID])
-        #expect(h.runtime.sent.count == 1)
+        #expect(h.runtime.starts.isEmpty)
     }
 
     // MARK: - todo talk / explore

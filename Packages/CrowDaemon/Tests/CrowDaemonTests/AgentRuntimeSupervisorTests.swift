@@ -93,6 +93,8 @@ struct AgentRuntimeSupervisorTests {
         /// The welcome's `harnesses` (crow#1868); nil leaves it out, as a
         /// runner older than that does.
         var harnesses: [String]?
+        /// The welcome's `sdk_session_id`: the conversation it runs.
+        var sdkSessionID: String?
         /// Exit with this status right after answering `start`.
         var crashAfterStart: Int32?
         var failing: [String: String] = [:]
@@ -164,6 +166,7 @@ struct AgentRuntimeSupervisorTests {
                     "closing": .bool(closing || exitWhenIdle),
                 ]
                 if let harnesses { welcome["harnesses"] = .array(harnesses.map { .string($0) }) }
+                if let sdkSessionID { welcome["sdk_session_id"] = .string(sdkSessionID) }
                 let resend = journal.filter { $0.seq > acked }
                 lock.unlock()
                 if let old, old !== conn { old.hangUp() }
@@ -184,11 +187,18 @@ struct AgentRuntimeSupervisorTests {
             if type == "start" { started = true }
             let failure = failing[type]
             var answer = answers[type] ?? [:]
-            // As the real runner: `start` reports the settings sources it
-            // applied (crow#1635), unless a test scripted its answer.
+            // As the real runner, unless a test scripted its answer: a
+            // Claude Code `start` reports the settings sources it applied
+            // (crow#1635), and a Codex review's reports that it keeps the
+            // clone's config out (crow#1875).
             if type == "start", answers["start"] == nil {
-                answer["setting_sources"] = frame["options"]?.objectValue?["setting_sources"]
-                    ?? .array([.string("user"), .string("project"), .string("local")])
+                let options = frame["options"]?.objectValue
+                if options?["harness"]?.stringValue == "codex" {
+                    if options?["review_isolation"] == .bool(true) { answer["review_isolation"] = .bool(true) }
+                } else {
+                    answer["setting_sources"] = options?["setting_sources"]
+                        ?? .array([.string("user"), .string("project"), .string("local")])
+                }
             }
             lock.unlock()
             if let id {
@@ -216,6 +226,11 @@ struct AgentRuntimeSupervisorTests {
 
         private func eventFrame(_ entry: (seq: Int, id: String, event: JSONValue)) -> [String: JSONValue] {
             ["type": .string("event"), "runner_seq": .int(entry.seq), "event_id": .string(entry.id), "event": entry.event]
+        }
+
+        /// Send a frame now: a late answer to a command in ``silent``.
+        func push(_ frame: [String: JSONValue]) {
+            queue.async { self.lock.withLock { self.connection }?.deliver(frame) }
         }
 
         /// Publish one event: journal it, then send it if crowd is connected.
@@ -457,6 +472,9 @@ struct AgentRuntimeSupervisorTests {
         /// What crowd adds to a session's `start` options (a review's
         /// settings sources and settings, crow#1635).
         var startOptions: [UUID: [String: JSONValue]] = [:]
+        /// Each session's extra folders: an extra Manager's development root
+        /// (crow#1750; Codex's writable roots, crow#1875).
+        var extraDirectories: [UUID: [String]] = [:]
         var terminalLive: Set<UUID> = []
         /// Sessions whose panes tmux couldn't read.
         var terminalUnreadable: Set<UUID> = []
@@ -478,19 +496,10 @@ struct AgentRuntimeSupervisorTests {
         var fallbackStays: String?
         private(set) var notifications: [(UUID, String)] = []
         private(set) var prepared: [UUID] = []
-        /// The `threads.idlePark` trial (crow#1818).
-        var idlePark = false
-        /// How many times the supervisor read the trial: the live port reads
-        /// config from disk.
-        private(set) var idleParkReads = 0
-        /// Sessions snoozed with the `threads.snooze` trial on (crow#1828).
-        var snoozed: Set<UUID> = []
         /// Sessions auto-respond has a prompt in flight or held for (crow#1818).
         var autoRespondBusy: Set<UUID> = []
         /// Browsers following each session's SDK view (crow#1818).
         var viewers: [UUID: Int] = [:]
-        /// The `threads.settle` trial (crow#1827).
-        var settle = false
         /// Every park recorded (a date) or cleared (nil), in order.
         private(set) var parks: [(UUID, Date?)] = []
         /// Each session's stored scheduling calls (crow#1818).
@@ -530,10 +539,13 @@ struct AgentRuntimeSupervisorTests {
                     self.update { $0.prepared.append(id) }
                     return self.read { $0.worktree }
                 },
+                additionalDirectories: { id in self.read { $0.extraDirectories[id] ?? [] } },
                 environment: { _ in self.read { $0.env } },
                 startOptions: { id in self.read { $0.startOptions[id] ?? [:] } },
-                recordConversationID: { id, conversation in
+                recordConversationID: { id, conversation, harness in
                     self.update {
+                        // As crowd's: never for a session that runs another agent now.
+                        if let session = $0.sessions[id], session.sdkHarness != harness { return }
                         $0.conversations[id, default: []].append(conversation)
                         $0.sessions[id]?.harnessConversationID = conversation
                     }
@@ -570,14 +582,8 @@ struct AgentRuntimeSupervisorTests {
                 },
                 notifyFallback: { id, body in self.update { $0.notifications.append((id, body)) } },
                 statusChanged: { id in self.update { $0.statusChanges.append(id) } },
-                idlePark: { _ in
-                    self.update { $0.idleParkReads += 1 }
-                    return self.read { $0.idlePark }
-                },
-                snoozed: { session in self.read { $0.snoozed.contains(session.id) } },
                 autoRespondKeepsRunner: { id in self.read { $0.autoRespondBusy.contains(id) } },
                 viewers: { id in self.read { $0.viewers[id] ?? 0 } },
-                settlePark: { _ in self.read { $0.settle } },
                 setParked: { id, at in
                     self.update {
                         $0.parks.append((id, at))
@@ -1191,8 +1197,7 @@ struct AgentRuntimeSupervisorTests {
 
     // MARK: - Parking idle runners (crow#1818)
 
-    /// A started runner for a session, with the `threads.idlePark` trial on
-    /// and a clock the test moves.
+    /// A started runner for a session, with a clock the test moves.
     struct ParkSetup {
         let f: Fixture
         let session: Session
@@ -1225,10 +1230,9 @@ struct AgentRuntimeSupervisorTests {
     }
 
     private func parkSetup(
-        status: SessionStatus = .active, kind: SessionKind = .work, trial: Bool = true
+        status: SessionStatus = .active, kind: SessionKind = .work
     ) async throws -> ParkSetup {
         let f = try Fixture()
-        f.sessions.update { $0.idlePark = trial }
         let session = f.sessions.add(kind: kind, status: status, conversation: "conv-parked")
         let clock = Clock()
         let supervisor = f.supervisor(now: { clock.now })
@@ -1237,7 +1241,7 @@ struct AgentRuntimeSupervisorTests {
         return ParkSetup(f: f, session: session, supervisor: supervisor, runner: runner, clock: clock)
     }
 
-    @Test("retirement: the trial parks an open SDK session in any status, never the primary Manager; the rest keep their rule")
+    @Test("retirement: an open SDK session parks in any status, never the primary Manager; the rest keep their rule")
     func parkRetirementRule() {
         func session(_ status: SessionStatus, kind: SessionKind = .work, id: UUID = UUID(),
                      runtime: AgentRuntime = .sdk) -> Session {
@@ -1247,58 +1251,41 @@ struct AgentRuntimeSupervisorTests {
         }
         typealias S = AgentRuntimeSupervisor
         for status in [SessionStatus.active, .paused, .inReview] {
-            #expect(S.retirement(session(status), idlePark: true) == .park)
-            #expect(S.retirement(session(status), idlePark: false) == nil, "the trial off: kept, as before")
+            #expect(S.retirement(session(status)) == .park)
         }
-        #expect(S.retirement(session(.active, kind: .manager), idlePark: true) == .park, "an extra Manager parks")
-        #expect(S.retirement(session(.active, kind: .review), idlePark: true) == .park)
-        #expect(S.retirement(session(.active, kind: .manager, id: AppState.managerSessionID), idlePark: true) == nil,
+        #expect(S.retirement(session(.active, kind: .manager)) == .park, "an extra Manager parks")
+        #expect(S.retirement(session(.active, kind: .review)) == .park)
+        #expect(S.retirement(session(.active, kind: .manager, id: AppState.managerSessionID)) == nil,
                 "the primary Manager is never parked")
-        #expect(S.retirement(session(.completed), idlePark: true) == .whenIdle("the session is completed"),
+        #expect(S.retirement(session(.completed)) == .whenIdle("the session is completed"),
                 "a completed session keeps crow#1685's rule")
-        #expect(S.retirement(session(.archived), idlePark: true) == .now("the session is archived"))
-        #expect(S.retirement(session(.active, runtime: .terminal), idlePark: true)
+        #expect(S.retirement(session(.archived)) == .now("the session is archived"))
+        #expect(S.retirement(session(.active, runtime: .terminal))
                 == .now("the session is on the terminal runtime"))
-        #expect(S.retirement(nil, idlePark: true) == .now("the session was deleted"))
+        // A snooze changes when, not whether (crow#1828): the rule is the same.
+        var snoozed = session(.active, id: AppState.managerSessionID)
+        snoozed.snoozedUntil = SessionSnooze.indefiniteUntil
+        #expect(S.retirement(snoozed) == nil, "nor when it is snoozed")
+        #expect(S.retirement(nil) == .now("the session was deleted"))
     }
 
-    @Test("retirement: a snoozed session parks with idlePark off; never the primary Manager, and a finished one keeps its rule (crow#1828)")
-    func snoozeRetirementRule() {
-        func session(_ status: SessionStatus, id: UUID = UUID()) -> Session {
-            var s = Session(id: id, name: "s", kind: .work, agentKind: .claudeCode, agentRuntime: .sdk)
-            s.status = status
-            return s
-        }
-        typealias S = AgentRuntimeSupervisor
-        for status in [SessionStatus.active, .paused, .inReview] {
-            #expect(S.retirement(session(status), snoozed: true) == .park)
-        }
-        #expect(S.retirement(session(.active, id: AppState.managerSessionID), snoozed: true) == nil)
-        #expect(S.retirement(session(.completed), snoozed: true) == .whenIdle("the session is completed"))
-        #expect(S.retirement(session(.archived), snoozed: true) == .now("the session is archived"))
-        var both = session(.active)
-        both.settledAt = Date()
-        #expect(S.retirement(both, settled: true, snoozed: true) == .settled,
-                "settled and snoozed with threads.settle on: the settle rule (crow#1827)")
-    }
-
-    @Test("threads.snooze: a snoozed session's runner parks on the next reap, without the idle window or threads.idlePark (crow#1828)")
+    @Test("a snoozed session's runner parks on the next reap, without the idle window (crow#1828)")
     func snoozedRunnerParksAtOnce() async throws {
-        let s = try await parkSetup(trial: false)
+        let s = try await parkSetup()
         defer { s.f.cleanUp() }
         try await s.idle(for: 1)
-        #expect(!s.parked, "not snoozed, idlePark off: kept")
-        s.f.sessions.update { $0.snoozed.insert(s.session.id) }
+        #expect(!s.parked, "not snoozed: kept for the idle window")
+        s.f.sessions.update { $0.sessions[s.session.id]?.snoozedUntil = SessionSnooze.indefiniteUntil }
         try await s.idle(for: 1)
         await s.expectParked()
         #expect(s.f.sessions.read { $0.sessions[s.session.id]?.isAgentParked } == true)
     }
 
-    @Test("threads.snooze: the park guards still hold a snoozed session's runner (crow#1828)")
+    @Test("the park guards still hold a snoozed session's runner (crow#1828)")
     func snoozedRunnerKeepsTheGuards() async throws {
-        let s = try await parkSetup(trial: false)
+        let s = try await parkSetup()
         defer { s.f.cleanUp() }
-        s.f.sessions.update { $0.snoozed.insert(s.session.id) }
+        s.f.sessions.update { $0.sessions[s.session.id]?.snoozedUntil = SessionSnooze.indefiniteUntil }
         s.runner.emit(s.f.event("turn.started"))
         #expect(await Self.eventually { s.info().turnState == "running" })
         try await s.idle(for: ParkSetup.window * 6)
@@ -1313,7 +1300,7 @@ struct AgentRuntimeSupervisorTests {
         await s.expectParked()
     }
 
-    @Test("threads.idlePark on: an active, paused, inReview or extra Manager session's runner is parked after 10 idle minutes, and its claude exits")
+    @Test("an active, paused, inReview or extra Manager session's runner is parked after 10 idle minutes, and its claude exits")
     func idleRunnerIsParked() async throws {
         for (status, kind) in [(SessionStatus.active, SessionKind.work), (.paused, .work), (.inReview, .work),
                                (.active, .manager)] {
@@ -1333,24 +1320,13 @@ struct AgentRuntimeSupervisorTests {
         }
     }
 
-    @Test("threads.idlePark off: an open session's idle runner is kept, and a completed one is retired unparked, as before")
-    func trialOffParksNothing() async throws {
-        let s = try await parkSetup(trial: false)
-        defer { s.f.cleanUp() }
-        try await s.idle(for: ParkSetup.window * 100)
-        #expect(!s.parked)
-        #expect(s.info().state == .running)
-        #expect(s.f.sessions.read { $0.parks.isEmpty })
-
-        // A completed session's runner goes as crow#1685 retires it, trial on
-        // or off, and is never recorded as parked.
-        for trial in [false, true] {
-            let done = try await parkSetup(status: .completed, trial: trial)
-            defer { done.f.cleanUp() }
-            try await done.idle(for: ParkSetup.window)
-            #expect(await Self.eventually { done.info().state == .stopped })
-            #expect(done.f.sessions.read { $0.parks.isEmpty })
-        }
+    @Test("a completed session's idle runner is retired as crow#1685 says, and never recorded as parked")
+    func completedRunnerIsNotParked() async throws {
+        let done = try await parkSetup(status: .completed)
+        defer { done.f.cleanUp() }
+        try await done.idle(for: ParkSetup.window)
+        #expect(await Self.eventually { done.info().state == .stopped })
+        #expect(done.f.sessions.read { $0.parks.isEmpty })
     }
 
     @Test("the primary Manager's runner is never parked")
@@ -1358,7 +1334,6 @@ struct AgentRuntimeSupervisorTests {
         let f = try Fixture()
         defer { f.cleanUp() }
         f.sessions.update {
-            $0.idlePark = true
             $0.sessions[AppState.managerSessionID] = Session(
                 id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode,
                 agentRuntime: .sdk)
@@ -1454,131 +1429,6 @@ struct AgentRuntimeSupervisorTests {
         await s.expectParked()
     }
 
-    @Test("the trial, which the live port reads from disk, isn't read for a busy or held runner, only for one free to park")
-    func parkTrialReadOnlyWhenFree() async throws {
-        let s = try await parkSetup()
-        defer { s.f.cleanUp() }
-        let base = s.f.sessions.read { $0.idleParkReads }
-        func reads() -> Int { s.f.sessions.read { $0.idleParkReads } - base }
-        s.runner.emit(s.f.event("turn.started"))
-        #expect(await Self.eventually { s.info().turnState == "running" })
-        try await s.idle(for: ParkSetup.window * 2)
-        #expect(reads() == 0, "a turn runs")
-        s.runner.emit(s.f.event("turn.completed"))
-        #expect(await Self.eventually { s.info().turnState == "idle" })
-        s.f.sessions.update { $0.viewers[s.session.id] = 1 }
-        try await s.idle(for: ParkSetup.window * 2)
-        #expect(!s.parked)
-        #expect(reads() == 0, "its SDK view holds it")
-        s.f.sessions.update { $0.viewers[s.session.id] = 0 }
-        try await s.idle(for: 1)
-        await s.expectParked()
-        #expect(reads() >= 1)
-    }
-
-    // MARK: - Parking settled sessions (crow#1827)
-
-    @Test("retirement: a settled open session parks with threads.settle on, never the primary Manager; completed and archived keep their rule")
-    func settledRetirementRule() {
-        func session(_ status: SessionStatus, kind: SessionKind = .work, id: UUID = UUID()) -> Session {
-            var s = Session(id: id, name: "s", kind: kind, agentKind: .claudeCode, agentRuntime: .sdk)
-            s.status = status
-            s.settledAt = Date(timeIntervalSince1970: 1_800_000_000)
-            return s
-        }
-        typealias S = AgentRuntimeSupervisor
-        for status in [SessionStatus.active, .paused, .inReview] {
-            #expect(S.retirement(session(status), settled: true) == .settled)
-            #expect(S.retirement(session(status), idlePark: true, settled: true) == .settled, "settled comes first")
-            #expect(S.retirement(session(status)) == nil, "the trial off: kept, as before")
-        }
-        var unsettled = session(.active)
-        unsettled.settledAt = nil
-        #expect(S.retirement(unsettled, settled: true) == nil, "only a settled session")
-        #expect(S.retirement(session(.active, kind: .manager, id: AppState.managerSessionID), settled: true) == nil,
-                "the primary Manager is never parked")
-        #expect(S.retirement(session(.completed), settled: true) == .whenIdle("the session is completed"))
-        #expect(S.retirement(session(.archived), settled: true) == .now("the session is archived"))
-    }
-
-    /// A started runner for a settled session, with `threads.settle` on and
-    /// `threads.idlePark` off.
-    private func settleSetup(trial: Bool = true) async throws -> ParkSetup {
-        let s = try await parkSetup(trial: false)
-        s.f.sessions.update {
-            $0.settle = trial
-            $0.sessions[s.session.id]?.settledAt = s.clock.now
-        }
-        return s
-    }
-
-    @Test("threads.settle on: a settled session's idle runner is parked at the next reap, even with its SDK view open")
-    func settledRunnerParksAtOnce() async throws {
-        let s = try await settleSetup()
-        defer { s.f.cleanUp() }
-        s.f.sessions.update { $0.viewers[s.session.id] = 2 }
-        try await s.idle(for: 1)
-        await s.expectParked()
-        #expect(s.f.sessions.read { $0.sessions[s.session.id]?.isAgentParked } == true)
-    }
-
-    @Test("threads.settle on: a settled session's running turn or open request keeps its runner until it ends")
-    func settledRunnerWaitsForTheTurn() async throws {
-        let s = try await settleSetup()
-        defer { s.f.cleanUp() }
-        s.runner.emit(s.f.event("turn.started"))
-        #expect(await Self.eventually { s.info().turnState == "running" })
-        try await s.idle(for: ParkSetup.window * 6)
-        #expect(!s.parked, "a turn runs")
-        s.runner.emit(s.f.event("turn.completed"))
-        #expect(await Self.eventually { s.info().turnState == "idle" })
-        s.runner.emit(s.f.event("request.opened", ["request_id": .string("request:claude:q")]))
-        #expect(await Self.eventually { s.info().pendingRequests == ["request:claude:q"] })
-        try await s.idle(for: ParkSetup.window * 6)
-        #expect(!s.parked, "an approval or question is open")
-        s.runner.emit(s.f.event("request.resolved", ["request_id": .string("request:claude:q")]))
-        #expect(await Self.eventually { s.info().pendingRequests.isEmpty })
-        s.f.sessions.update { $0.autoRespondBusy = [s.session.id] }
-        try await s.idle(for: 1)
-        #expect(!s.parked, "the #1818 guards still hold it: an auto-respond prompt is on its way")
-        s.f.sessions.update { $0.autoRespondBusy = [] }
-        try await s.idle(for: 1)
-        await s.expectParked()
-    }
-
-    @Test("threads.settle off: a settled session's runner is kept, as before")
-    func settledTrialOffKeepsTheRunner() async throws {
-        let s = try await settleSetup(trial: false)
-        defer { s.f.cleanUp() }
-        try await s.idle(for: ParkSetup.window * 100)
-        #expect(!s.parked)
-        #expect(s.info().state == .running)
-        #expect(s.f.sessions.read { $0.parks.isEmpty })
-    }
-
-    @Test("a settled primary Manager's runner is never parked")
-    func settledPrimaryManagerNeverParked() async throws {
-        let f = try Fixture()
-        defer { f.cleanUp() }
-        f.sessions.update {
-            $0.settle = true
-            var manager = Session(
-                id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode,
-                agentRuntime: .sdk)
-            manager.settledAt = Date()
-            $0.sessions[AppState.managerSessionID] = manager
-        }
-        let clock = Clock()
-        let supervisor = f.supervisor(now: { clock.now })
-        _ = try await supervisor.start(session: AppState.managerSessionID)
-        let runner = try #require(f.world.read { $0.runners.first })
-        clock.advance(ParkSetup.window * 100)
-        await supervisor.reap()
-        try await Task.sleep(for: .milliseconds(80))
-        #expect(runner.frames("shutdown").isEmpty)
-        #expect(f.sessions.read { $0.parks.isEmpty })
-    }
-
     static func timestamp(_ date: Date) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -1660,7 +1510,6 @@ struct AgentRuntimeSupervisorTests {
     func parkGuardSchedulesAfterRestart() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
-        f.sessions.update { $0.idlePark = true }
         let clock = Clock()
         let start = clock.now  // `f.record`'s createdAt
         func call(_ tool: String, at: Date, output: String) -> AgentArmedSchedules.Call {
@@ -2272,6 +2121,119 @@ struct AgentRuntimeSupervisorTests {
         #expect(fresh.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "conv-old")
     }
 
+    /// crow#1875 review round 6: the reviewer's reproduction. The primary
+    /// Manager's agent changed from Claude Code to Codex (its conversation id
+    /// cleared) while its Claude runner lived on through a crowd restart.
+    @Test("a runner left from before the session's agent changed records no conversation, and a fresh one starts the new agent")
+    func runnerOfTheOldAgentIsReplacedWhenIdle() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let session = f.sessions.add(kind: .manager, agent: .codex)
+        let record = try f.record(session.id, pid: 7_003, startTime: 9)
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .claude)
+        let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+        old.started = true
+        old.turnRunning = true
+        old.sdkSessionID = "claude-conv-1"
+        old.receiveDelay = 0.05
+        let supervisor = codexSupervisor(f)
+        await supervisor.bootstrap()
+        #expect(await Self.eventually { !old.frames("shutdown").isEmpty })
+        #expect(old.frames("shutdown").first?["when"]?.stringValue == "idle", "it finishes its turn first")
+        #expect(supervisor.runnerInfo(session: session.id).state == .replacing)
+        #expect(f.sessions.read { $0.conversations[session.id] } == nil, "the Claude id isn't the Codex session's")
+        #expect(f.sessions.read { $0.sessions[session.id]?.harnessConversationID } == nil)
+
+        old.turnEnded()
+        #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .running })
+        let fresh = try #require(f.world.read { $0.runners.last })
+        #expect(fresh !== old)
+        let options = try #require(fresh.frames("start").first?["options"]?.objectValue)
+        #expect(options["harness"]?.stringValue == "codex")
+        #expect(options["resume"] == nil, "a new Codex thread")
+    }
+
+    /// crow#1875 review round 7: the new agent's runner can be refused (an
+    /// agent the SDK runtime doesn't run, a Codex this host can't start). The
+    /// Manager launch that reattached the old runner has already returned, so
+    /// the supervisor moves the session to the terminal itself.
+    @Test("a refused replacement for the new agent moves the session to the terminal runtime")
+    func refusedReplacementFallsBackToTheTerminal() async throws {
+        let noCodex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError> = .failure(
+            .refused("Codex (codex) was not found on the machine running crowd."))
+        // The last case's runner also speaks another protocol (review round 8):
+        // it is replaced for that, and the agent change still falls back.
+        let cases: [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?, Int)] = [
+            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99),
+        ]
+        for (agent, codex, protocolVersion) in cases {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            let session = f.sessions.add(kind: .manager, agent: agent)
+            let record = try f.record(session.id, pid: 7_005, startTime: 9)
+            let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+            old.started = true
+            old.turnRunning = true
+            old.protocolVersion = protocolVersion
+            let supervisor = codexSupervisor(f, codex: codex)
+            await supervisor.bootstrap()
+            #expect(supervisor.runnerInfo(session: session.id).state == .replacing, "\(agent)")
+            #expect(f.sessions.read { $0.fallbacks }.isEmpty, "not while the old runner finishes its turn")
+
+            old.turnEnded()
+            #expect(await Self.eventually { f.sessions.read { $0.fallbacks } == [session.id] }, "\(agent)")
+            #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .terminal)
+            #expect(f.world.read { $0.launches.isEmpty }, "no runner for an agent it can't start")
+            // The notice is stored after the move: wait for it too (review round 8).
+            func notice() async -> String? {
+                await f.stored(session.id).compactMap { $0.event.objectValue?["payload"]?.objectValue }
+                    .first { $0["code"]?.stringValue == "runtime_fallback" }?["text"]?.stringValue
+            }
+            #expect(await Self.eventually { await notice() != nil }, "\(agent), protocol \(protocolVersion)")
+            #expect(await notice()?.contains("agent changed") == true, "\(agent)")
+        }
+    }
+
+    @Test("when the agent changes after the reattach, the old runner's ids aren't recorded and the next start replaces it")
+    func agentChangeAfterTheReattach() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let session = f.sessions.add(kind: .manager, agent: .claudeCode, conversation: "claude-conv-1")
+        let record = try f.record(session.id, pid: 7_004, startTime: 9)
+        let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+        old.started = true
+        old.turnRunning = true
+        old.sdkSessionID = "claude-conv-1"
+        let supervisor = codexSupervisor(f)
+        await supervisor.bootstrap()
+        #expect(supervisor.runnerInfo(session: session.id).state == .running, "still Claude Code's: it keeps running")
+
+        // `ensureManagerSession` picks up the new agent setting.
+        f.sessions.update { _ = $0.sessions[session.id]?.applyAgentKind(.codex) }
+        old.emit(f.event("session.started", ["conversation_id": .string("claude-conv-2"), "harness": .string("claude")]))
+        // A connection's frames are handled one after another: once the next
+        // event is stored, session.started has been handled.
+        old.emit(f.event("item.upserted", ["item_id": .string("after")]))
+        #expect(await Self.eventually { await f.storedTypes(session.id).contains("item.upserted") })
+        #expect(f.sessions.read { $0.sessions[session.id]?.harnessConversationID } == nil)
+        #expect(f.sessions.read { $0.conversations[session.id] } == ["claude-conv-1"], "only the id from before the change")
+
+        // The Manager's start, as `startSDKManagers` makes it.
+        _ = try await supervisor.start(session: session.id)
+        #expect(await Self.eventually { !old.frames("shutdown").isEmpty })
+        #expect(old.frames("shutdown").first?["when"]?.stringValue == "idle")
+        old.turnEnded()
+        #expect(await Self.eventually {
+            f.world.read { $0.runners.last } !== old && supervisor.runnerInfo(session: session.id).state == .running
+        })
+        let fresh = try #require(f.world.read { $0.runners.last })
+        let options = try #require(fresh.frames("start").first?["options"]?.objectValue)
+        #expect(options["harness"]?.stringValue == "codex")
+        #expect(options["resume"] == nil)
+    }
+
     @Test("a compatible runner from an older crowd keeps running")
     func compatibleRunnerKeepsRunning() async throws {
         let f = try Fixture()
@@ -2344,6 +2306,36 @@ struct AgentRuntimeSupervisorTests {
         _ = try await supervisor.start(session: switched.id)
         #expect(startOptions(3)?["resume"]?.stringValue == "conv-switched")
         #expect(startOptions(3)?["import_history"] == nil)
+    }
+
+    /// crow#1874: a Codex session switched from the terminal reads its
+    /// thread's earlier turns back too, under the same rule as Claude's.
+    @Test("a Codex start asks for the earlier turns only when it resumes a thread the store has no item of")
+    func codexImportHistoryOnlyWhenResumingIntoAnEmptyStore() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let switched = f.sessions.add(agent: .codex, conversation: "thread-switched")
+        let fresh = f.sessions.add(agent: .codex)
+        let seen = f.sessions.add(agent: .codex, conversation: "thread-seen")
+        await f.sink.submit(AgentRuntimeStoredEvent(
+            sessionID: seen.id, eventID: "old-runner:1", runnerID: "old-runner", runnerSeq: 1,
+            event: f.event("item.upserted", ["item_id": .string("item:codex:t:a"), "kind": .string("user_message")])))
+        let supervisor = codexSupervisor(f, asks: HarnessAsks())
+        func startOptions(_ index: Int) -> [String: JSONValue]? {
+            f.world.read { $0.runners }[index].frames("start").first?["options"]?.objectValue
+        }
+
+        _ = try await supervisor.start(session: switched.id)
+        #expect(startOptions(0)?["harness"]?.stringValue == "codex")
+        #expect(startOptions(0)?["resume"]?.stringValue == "thread-switched")
+        #expect(startOptions(0)?["import_history"] == .bool(true))
+        _ = try await supervisor.start(session: fresh.id)
+        #expect(startOptions(1)?["resume"] == nil)
+        #expect(startOptions(1)?["import_history"] == nil)
+        _ = try await supervisor.start(session: seen.id)
+        #expect(startOptions(2)?["resume"]?.stringValue == "thread-seen")
+        #expect(startOptions(2)?["import_history"] == nil)
     }
 
     /// crow#1686: an imported turn arrives already over. It never reads as
@@ -2873,6 +2865,49 @@ struct AgentRuntimeSupervisorTests {
         #expect(runner.frames("options").count == 1, "still read once")
     }
 
+    @Test("A refreshed catalog asks the runner again, and one read across a change isn't kept")
+    func refreshedCatalog() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add()
+        let supervisor = f.supervisor()
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let models: JSONValue = .array([
+            .object(["value": .string("default"), "display_name": .string("Default (recommended)")]),
+            .object(["value": .string("sonnet"), "display_name": .string("Sonnet")]),
+        ])
+        func answer(_ model: String, _ effort: String) {
+            runner.answers["options"] = [
+                "models": models, "model": .string(model), "effort": .string(effort),
+                "permission_mode": .string("default"), "defaults": .bool(true),
+            ]
+        }
+        answer("claude-opus-5-6", "high")
+        #expect(try await supervisor.refreshedCatalog(session: session.id).reportsDefaults)
+        answer("claude-opus-5-5", "xhigh")
+        #expect(try await supervisor.refreshedCatalog(session: session.id).model == "claude-opus-5-5")
+        #expect(supervisor.cachedCatalog(session: session.id)?.effort == "xhigh")
+        #expect(runner.frames("options").count == 2)
+
+        // Read before the change, answered after it.
+        runner.silent = ["options"]
+        let reading = Task { try await supervisor.refreshedCatalog(session: session.id) }
+        #expect(await Self.eventually { runner.frames("options").count == 3 })
+        runner.answers["set_options"] = ["applied": .string("now")]
+        _ = try await supervisor.setOptions(
+            session: session.id, options: AgentRuntimeOptionsChange(model: "sonnet"), commandID: "s1")
+        let id = try #require(runner.frames("options").last?["command_id"]?.stringValue)
+        runner.push([
+            "type": .string("result"), "command_id": .string(id), "ok": .bool(true),
+            "models": models, "model": .string("claude-opus-5-5"), "effort": .string("xhigh"), "defaults": .bool(true),
+        ])
+        #expect(try await reading.value.model == "sonnet")
+        let kept = supervisor.cachedCatalog(session: session.id)
+        #expect(kept?.model == "sonnet")
+        #expect(kept?.effort == nil, "the old model's default effort isn't the new one's")
+    }
+
     @Test("Claude Code starting has its models read, once; nothing else reads them unasked (crow#1631)")
     func catalogReadWhenClaudeStarts() async throws {
         let f = try Fixture()
@@ -3075,9 +3110,14 @@ struct AgentRuntimeSupervisorTests {
         let atFallback = try #require(seen.lock.withLock { seen.value })
         #expect(atFallback.exited)
         #expect(atFallback.state == .stopped)
-        let notice = await f.stored(session.id).last { $0.event.objectValue?["type"]?.stringValue == "notice" }
-        let text = notice?.event.objectValue?["payload"]?.objectValue?["text"]?.stringValue ?? ""
-        #expect(text.contains("resumes the same conversation"))
+        // The notice is stored after the move: wait for it, not just the move
+        // (it lost that race in 2 of 16 runs, crow#1875 review round 8).
+        func notice() async -> String? {
+            await f.stored(session.id).compactMap { $0.event.objectValue?["payload"]?.objectValue }
+                .last { $0["code"]?.stringValue == "runtime_fallback" }?["text"]?.stringValue
+        }
+        #expect(await Self.eventually { await notice() != nil })
+        #expect(await notice()?.contains("resumes the same conversation") == true)
     }
 
     @Test("a runner's visible changes are announced; the flag-off reconciler waits on them")
@@ -3373,7 +3413,8 @@ struct AgentRuntimeSupervisorTests {
 
     private func codexSupervisor(
         _ f: Fixture, asks: HarnessAsks = HarnessAsks(),
-        codex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>? = nil
+        codex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>? = nil,
+        codexUsage: CodexUsageLedger? = nil
     ) -> AgentRuntimeSupervisor {
         var codexTools = f.tools
         codexTools.binaryPath = "/fake/codex"
@@ -3386,7 +3427,7 @@ struct AgentRuntimeSupervisorTests {
                 asks.add(harness)
                 return harness == .codex ? codex : .success(claude)
             },
-            timing: Fixture.timing, crowdVersion: "test", log: { _ in })
+            timing: Fixture.timing, crowdVersion: "test", codexUsage: codexUsage, log: { _ in })
     }
 
     @Test("a Codex work session starts its runner with harness codex, its binary, its mode and its thread id")
@@ -3426,8 +3467,11 @@ struct AgentRuntimeSupervisorTests {
         #expect(options["effort"]?.stringValue == "minimal")
         #expect(options["gateway"] == gateway)
         #expect(options["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        // A thread the store has nothing of (switched from the terminal,
+        // crow#1874): the runner reads its earlier turns back from Codex.
+        #expect(options["import_history"] == .bool(true))
         // Claude Code's own options stay off a Codex start.
-        for key in ["claude", "import_history", "prompt_suggestions", "additional_directories"] {
+        for key in ["claude", "prompt_suggestions", "additional_directories"] {
             #expect(options[key] == nil, "\(key)")
         }
 
@@ -3518,14 +3562,14 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.launches.isEmpty })
     }
 
-    @Test("Codex runs work sessions only, and other harnesses not at all")
-    func codexKindsAndOtherHarnessesRefused() async throws {
+    @Test("harnesses other than Claude Code and Codex are refused")
+    func otherHarnessesRefused() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let supervisor = codexSupervisor(f)
         let cases: [(Session, String)] = [
-            (f.sessions.add(kind: .review, agent: .codex), "codex for work sessions only"),
             (f.sessions.add(agent: .cursor), "Claude Code and Codex only"),
+            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code and Codex only"),
         ]
         for (session, expected) in cases {
             do {
@@ -3537,6 +3581,196 @@ struct AgentRuntimeSupervisorTests {
             }
         }
         #expect(f.world.read { $0.launches.isEmpty })
+    }
+
+    /// crow#1875: a Codex review's runner keeps the clone's config out
+    /// (`review_isolation`, which the bridge turns into an untrusted project
+    /// and no project docs), in the review posture (D12): `auto` with
+    /// `reviewAutoPermissionMode`, else `default`. The Codex form of
+    /// `reviewStartOptions`.
+    @Test("a Codex review starts with review_isolation and the review permission posture")
+    func codexReviewStartOptions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let review = f.sessions.add(kind: .review, agent: .codex)
+        let manual = f.sessions.add(kind: .review, agent: .codex)
+        f.sessions.update {
+            $0.startOptions[review.id] = ["review_isolation": .bool(true)]
+            $0.startOptions[manual.id] = ["review_isolation": .bool(true)]
+        }
+        let supervisor = codexSupervisor(f)
+        #expect(try await supervisor.start(session: review.id).state == .running)
+        f.sessions.update { $0.reviewAuto = false }
+        #expect(try await supervisor.start(session: manual.id).state == .running)
+
+        let starts = f.world.read { $0.runners }.compactMap { $0.frames("start").first?["options"]?.objectValue }
+        #expect(starts.count == 2)
+        for options in starts {
+            #expect(options["harness"]?.stringValue == "codex")
+            #expect(options["review_isolation"] == .bool(true))
+            // Claude Code's isolation is no part of a Codex start.
+            #expect(options["setting_sources"] == nil)
+        }
+        #expect(starts.map { $0["permission_mode"]?.stringValue } == ["auto", "default"])
+    }
+
+    /// crow#1875: as for Claude Code (#1635), a Codex review whose options
+    /// don't keep the clone's config out never gets a `start`, and one whose
+    /// runner doesn't report that it did is stopped: an older bundle would
+    /// load the pull request's `.codex/`.
+    @Test("a Codex review without review_isolation, or on a runner that doesn't apply it, is refused")
+    func codexReviewRefusedWithoutIsolation() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let none = f.sessions.add(kind: .review, agent: .codex)
+        // Claude Code's isolation keeps nothing out of Codex.
+        let claudeOnly = f.sessions.add(kind: .review, agent: .codex)
+        let off = f.sessions.add(kind: .review, agent: .codex)
+        f.sessions.update {
+            $0.startOptions[claudeOnly.id] = ["setting_sources": .array([.string("user")])]
+            $0.startOptions[off.id] = ["review_isolation": .bool(false)]
+        }
+        let supervisor = codexSupervisor(f)
+        for review in [none, claudeOnly, off] {
+            do {
+                _ = try await supervisor.start(session: review.id)
+                Issue.record("a Codex review started without review_isolation")
+            } catch AgentRuntimeError.refused(let why) {
+                #expect(why.contains("pull request's own config"))
+            }
+            #expect(supervisor.runnerInfo(session: review.id).state == .stopped)
+        }
+        let runners = f.world.read { $0.runners }
+        #expect(runners.allSatisfy { $0.frames("start").isEmpty })
+
+        // An older runner: its `start` answer doesn't report the isolation.
+        let g = try Fixture()
+        defer { g.cleanUp() }
+        g.world.configure = {
+            $0.harnesses = ["claude", "codex"]
+            $0.answers["start"] = [:]
+        }
+        let review = g.sessions.add(kind: .review, agent: .codex)
+        g.sessions.update { $0.startOptions[review.id] = ["review_isolation": .bool(true)] }
+        let older = codexSupervisor(g)
+        do {
+            _ = try await older.start(session: review.id)
+            Issue.record("a Codex review started on a runner that doesn't apply review_isolation")
+        } catch AgentRuntimeError.refused(let why) {
+            #expect(why.contains("older than crowd"))
+        }
+        #expect(older.runnerInfo(session: review.id).state == .stopped)
+        // A Codex work session asks for no isolation, so that runner will do.
+        let work = g.sessions.add(agent: .codex)
+        #expect(try await older.start(session: work.id).state == .running)
+    }
+
+    /// crow#1875: an extra Codex Manager's development root reaches its
+    /// runner as `writable_roots`, Codex's form of Claude Code's
+    /// `additional_directories`, which a Codex start never carries.
+    @Test("a Codex Manager's extra folders are its runner's writable_roots")
+    func codexManagerWritableRoots() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let manager = f.sessions.add(kind: .manager, agent: .codex)
+        let primary = f.sessions.add(kind: .manager, agent: .codex)
+        let claude = f.sessions.add(kind: .manager)
+        f.sessions.update {
+            $0.extraDirectories[manager.id] = ["/dev-root"]
+            $0.extraDirectories[claude.id] = ["/dev-root"]
+        }
+        let supervisor = codexSupervisor(f)
+        for session in [manager, primary, claude] { _ = try await supervisor.start(session: session.id) }
+
+        let starts = f.world.read { $0.runners }.compactMap { $0.frames("start").first?["options"]?.objectValue }
+        #expect(starts.count == 3)
+        #expect(starts[0]["writable_roots"] == .array([.string("/dev-root")]))
+        #expect(starts[0]["additional_directories"] == nil)
+        // A Manager with no extra folder sends none.
+        #expect(starts[1]["writable_roots"] == nil)
+        // Claude Code's Manager keeps its own option.
+        #expect(starts[2]["additional_directories"] == .array([.string("/dev-root")]))
+        #expect(starts[2]["writable_roots"] == nil)
+    }
+
+    /// crow#1875: a Codex session's `usage.updated` windows are its
+    /// account's, so the host's runtime status shows them: the supervisor
+    /// keeps the newest of each in the ledger. A Claude Code session's stay
+    /// out of it (Claude's usage comes from `claude-auth-status`).
+    @Test("a Codex session's usage.updated windows land in the Codex usage ledger, a Claude session's don't")
+    func codexUsageUpdatesTheLedger() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        let ledger = CodexUsageLedger()
+        let codex = f.sessions.add(agent: .codex)
+        let claude = f.sessions.add()
+        let supervisor = codexSupervisor(f, codexUsage: ledger)
+        _ = try await supervisor.start(session: claude.id)
+        _ = try await supervisor.start(session: codex.id)
+        let runners = f.world.read { $0.runners }
+        #expect(runners.count == 2)
+
+        func window(_ name: String, _ used: Int, _ status: String = "allowed") -> JSONValue {
+            .object([
+                "window": .string(name), "status": .string(status), "used_percent": .int(used),
+                "resets_at": .string("2026-12-22T18:00:00Z"),
+            ])
+        }
+        runners[0].emit(f.event("usage.updated", ["rate_limits": .array([window("five_hour", 99)])]))
+        runners[1].emit(f.event("usage.updated", [
+            "rate_limits": .array([window("seven_day", 40), window("five_hour", 12)]),
+            "rate_limits_available": .bool(true),
+        ]))
+        #expect(await Self.eventually { ledger.snapshot().count == 2 })
+        let readings = ledger.snapshot()
+        #expect(readings.map(\.limit.window) == ["five_hour", "seven_day"])
+        #expect(readings.map(\.limit.usedPercent) == [12, 40])
+        #expect(readings.first?.limit.resetsAt == "2026-12-22T18:00:00Z")
+    }
+
+    @Test("a window a Codex session re-sends keeps the time Codex reported it, so it can't replace a newer reading")
+    func codexUsageKeepsTheNewestReadingAcrossSessions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["codex"] }
+        let ledger = CodexUsageLedger()
+        let a = f.sessions.add(agent: .codex)
+        let b = f.sessions.add(agent: .codex)
+        let supervisor = codexSupervisor(f, codexUsage: ledger)
+        _ = try await supervisor.start(session: a.id)
+        _ = try await supervisor.start(session: b.id)
+        let runners = f.world.read { $0.runners }
+        #expect(runners.count == 2)
+
+        func window(_ name: String, _ used: Int, at: String) -> JSONValue {
+            .object([
+                "window": .string(name), "status": .string("allowed"), "used_percent": .int(used),
+                "resets_at": .string("2026-12-29T18:00:00Z"), "observed_at": .string(at),
+            ])
+        }
+        func weekly() -> Double? { ledger.snapshot().first { $0.limit.window == "seven_day" }?.limit.usedPercent }
+        // A reads the week at 20%; then B, later, at 60%.
+        runners[0].emit(f.event("usage.updated", ["rate_limits": .array([window("seven_day", 20, at: "2026-12-22T03:00:00.000Z")])]))
+        #expect(await Self.eventually { weekly() == 20 })
+        runners[1].emit(f.event("usage.updated", ["rate_limits": .array([window("seven_day", 60, at: "2026-12-22T03:05:00.000Z")])]))
+        #expect(await Self.eventually { weekly() == 60 })
+        // A's next update has a new 5-hour reading and re-sends its old week.
+        runners[0].emit(f.event("usage.updated", [
+            "rate_limits": .array([
+                window("five_hour", 30, at: "2026-12-22T03:10:00.000Z"), window("seven_day", 20, at: "2026-12-22T03:00:00.000Z"),
+            ]),
+        ]))
+        #expect(await Self.eventually { ledger.snapshot().count == 2 })
+        #expect(weekly() == 60, "the newer reading stays")
+        let observed = ledger.snapshot().map(\.observedAt)
+        #expect(observed == [
+            AgentRuntimeRateLimit.date("2026-12-22T03:10:00.000Z"),
+            AgentRuntimeRateLimit.date("2026-12-22T03:05:00.000Z"),
+        ].compactMap { $0 })
     }
 
     @Test("set_options checks a mode and effort against the session's harness")

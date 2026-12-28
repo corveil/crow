@@ -496,9 +496,13 @@ public actor AgentEventStore {
     /// carries the tasks a reader of it needs (crow#1698): the live ones, and
     /// the ended ones its items, or those calls, launched or its turns woke
     /// on.
+    ///
+    /// With `carryOpen`, the main conversation's newest page also carries
+    /// what is still at work above it (`openItems`), so a small page leaves
+    /// no running call out.
     public func snapshot(
         session: UUID, thread: String? = AgentProjection.mainThreadID, itemLimit: Int = 200,
-        beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576
+        beforeOrdinal: Int64? = nil, maxBytes: Int = 1_048_576, carryOpen: Bool = false
     ) throws -> AgentSessionSnapshot {
         try withDB { db in
             try db.transaction(immediate: false) {
@@ -528,10 +532,16 @@ public actor AgentEventStore {
                     items.append(try decodeItem(row))
                 }
                 items.reverse()
-                let requestItems = beforeOrdinal == nil
-                    ? try readRequestChains(db, session, open.map(\.request), held: items) : []
+                let (requestItems, requestFileCounts) = beforeOrdinal == nil
+                    ? try readRequestChains(db, session, open.map(\.request), held: items) : ([], [:])
+                let openItems = carryOpen && hasMore && beforeOrdinal == nil && thread == AgentProjection.mainThreadID
+                    ? try readOpenItems(
+                        db, session, activeTurn: status?.activeTurnID,
+                        before: items.first?.ordinal ?? Int64.max, except: Set(requestItems.map(\.item.itemID)))
+                    : []
+                let beside = requestItems + openItems
                 var turns: [AgentTurnProjection] = []
-                for turnID in Set((items + requestItems).map(\.item.turnID)) {
+                for turnID in Set((items + beside).map(\.item.turnID)) {
                     if let turn = try readTurn(db, session, turnID) { turns.append(turn) }
                 }
                 turns.sort { $0.ordinal < $1.ordinal }
@@ -547,13 +557,15 @@ public actor AgentEventStore {
                 }
                 let tasks = try readPageTasks(
                     db, session,
-                    launchedBy: Set((items + requestItems).map(\.item.itemID)),
+                    launchedBy: Set((items + beside).map(\.item.itemID)),
                     wokeFor: Set(turns.compactMap { $0.cause?.taskID })).map(\.task)
                 return AgentSessionSnapshot(
                     sessionID: session, status: status, openRequests: open.map(\.request), items: items,
                     turns: turns, hasMoreBefore: hasMore, snapshotSessionSeq: marks.highWater,
                     prunedThrough: marks.prunedThrough, taskList: taskList, tasks: tasks, threadID: thread,
-                    requestItems: requestItems)
+                    requestItems: requestItems, requestFileCounts: requestFileCounts,
+                    totalTokens: beforeOrdinal == nil ? try readTotalTokens(db, session) : nil,
+                    openItems: openItems)
             }
         }
     }
@@ -562,6 +574,21 @@ public actor AgentEventStore {
     public func statusRows() throws -> [AgentStoredStatusRow] {
         try withDB { db in
             try db.transaction(immediate: false) { try readStatusRows(db) }
+        }
+    }
+
+    /// How many turns each session has taken (crow#1911), or only `session`.
+    /// A session with none has no entry.
+    public func turnCounts(session: UUID? = nil) throws -> [UUID: Int] {
+        try withDB { db in
+            var counts: [UUID: Int] = [:]
+            try db.query(
+                "SELECT session_id, turn_count FROM agent_session_status WHERE turn_count > 0"
+                    + (session == nil ? "" : " AND session_id = ?"),
+                session.map { [.text($0.uuidString)] } ?? []) { row in
+                if let id = UUID(uuidString: row.text(0)) { counts[id] = Int(row.int(1)) }
+            }
+            return counts
         }
     }
 
@@ -1034,43 +1061,120 @@ public actor AgentEventStore {
         return AgentProjection.ordered(tasks)
     }
 
+    /// The main conversation's items before `ordinal` that are still at
+    /// work, oldest first: the active turn's open items, and the calls that
+    /// launched a live task (one sent to the background has completed, and
+    /// its turn may have ended). The task list isn't one: it has its own
+    /// field. The unary `+` keeps SQLite off the
+    /// thread's index, which would read every older item of the session:
+    /// the turn's and the item's own indexes read only what is wanted.
+    private func readOpenItems(
+        _ db: SQLiteConnection, _ session: UUID, activeTurn: String?, before ordinal: Int64, except: Set<String>
+    ) throws -> [AgentItemProjection] {
+        let key = session.uuidString
+        var found: [AgentItemProjection] = []
+        if let activeTurn {
+            try db.query("""
+                SELECT \(Self.itemColumns) FROM agent_items
+                WHERE session_id = ? AND turn_id = ? AND status IN ('pending', 'running', 'waiting')
+                  AND kind != '\(AgentItemKind.todoList.rawValue)' AND +thread_id = ? AND +ordinal < ?
+                """, [.text(key), .text(activeTurn), .text(AgentProjection.mainThreadID), .int(ordinal)]) { row in
+                found.append(try decodeItem(row))
+            }
+        }
+        try db.query("""
+            SELECT \(Self.itemColumns) FROM agent_items
+            WHERE session_id = ? AND +thread_id = ? AND +ordinal < ? AND item_id IN
+              (SELECT item_id FROM agent_tasks WHERE session_id = ? AND status = '\(AgentTaskStatus.running.rawValue)')
+            """, [.text(key), .text(AgentProjection.mainThreadID), .int(ordinal), .text(key)]) { row in
+            found.append(try decodeItem(row))
+        }
+        var seen = except
+        return found.filter { seen.insert($0.item.itemID).inserted }.sorted { $0.ordinal < $1.ordinal }
+    }
+
     /// How far up a request's call the chain is read: a subagent's
     /// subagent's call is two calls below the main conversation.
     static let requestChainDepth = 16
 
+    /// How many files of one change a request carries (crow#1873).
+    static let requestFileLimit = 256
+
+    /// How far past `requestFileLimit` a change's files are counted.
+    static let requestFileCountLimit = 65_536
+
     /// Each request's tool call and the calls above it (crow#1732), each
-    /// once, oldest first. Those in `held` (the page) come from it.
+    /// once, oldest first, with the change's other files when the call is the
+    /// first file of a change split into one call per file (crow#1873,
+    /// `AgentRuntimeID.file`): the request covers them all. Those in `held`
+    /// (the page) come from it. A change with more files than
+    /// `requestFileLimit` has the rest counted, not read: its count is by its
+    /// first call's id.
     private func readRequestChains(
         _ db: SQLiteConnection, _ session: UUID, _ requests: [AgentRuntimeRequest], held: [AgentItemProjection]
-    ) throws -> [AgentItemProjection] {
+    ) throws -> (items: [AgentItemProjection], fileCounts: [String: Int]) {
         var known = Dictionary(held.map { ($0.item.itemID, $0) }, uniquingKeysWith: { first, _ in first })
         var chains: [String: AgentItemProjection] = [:]
+        var fileCounts: [String: Int] = [:]
+        func exists(_ id: String) throws -> Bool {
+            try db.first(
+                "SELECT 1 FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(session.uuidString), .text(id)]) { _ in true } ?? false
+        }
+        func read(_ id: String) throws -> AgentItemProjection? {
+            if let page = known[id] { return page }
+            let item = try db.first(
+                "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
+                [.text(session.uuidString), .text(id)]) { try decodeItem($0) }
+            if let item { known[id] = item }
+            return item
+        }
         for request in requests {
+            if let id = request.itemID, let first = try read(id), Self.isFileChangeCall(first) {
+                var index = 1
+                while index < Self.requestFileLimit {
+                    let fileID = AgentRuntimeID.file(id, index: index)
+                    guard let file = try read(fileID), Self.isFileChangeCall(file),
+                          file.item.turnID == first.item.turnID else { break }
+                    chains[fileID] = file
+                    index += 1
+                }
+                if index == Self.requestFileLimit {
+                    while index < Self.requestFileCountLimit, try exists(AgentRuntimeID.file(id, index: index)) {
+                        index += 1
+                    }
+                    if index > Self.requestFileLimit { fileCounts[id] = index }
+                }
+            }
             var next = request.itemID
             var depth = 0
             while let id = next, depth < Self.requestChainDepth, chains[id] == nil {
                 depth += 1
-                let item: AgentItemProjection?
-                if let page = known[id] {
-                    item = page
-                } else {
-                    item = try db.first(
-                        "SELECT \(Self.itemColumns) FROM agent_items WHERE session_id = ? AND item_id = ?",
-                        [.text(session.uuidString), .text(id)]) { try decodeItem($0) }
-                }
-                guard let item else { break }
-                known[id] = item
+                guard let item = try read(id) else { break }
                 chains[id] = item
                 next = item.item.parentItemID
             }
         }
-        return chains.values.sorted { $0.ordinal < $1.ordinal }
+        return (chains.values.sorted { $0.ordinal < $1.ordinal }, fileCounts)
+    }
+
+    private static func isFileChangeCall(_ row: AgentItemProjection) -> Bool {
+        row.item.kind == .toolCall && row.item.toolKind == .fileChange
     }
 
     private func readTurn(_ db: SQLiteConnection, _ session: UUID, _ turnID: String) throws -> AgentTurnProjection? {
         try db.first(
             "SELECT payload_json FROM agent_turns WHERE session_id = ? AND turn_id = ?",
             [.text(session.uuidString), .text(turnID)]) { try decode(AgentTurnProjection.self, $0.text(0)) }
+    }
+
+    /// The input and output tokens every turn of the session used
+    /// (crow#1873), from the columns `turn.completed`'s usage fills.
+    private func readTotalTokens(_ db: SQLiteConnection, _ session: UUID) throws -> Int64 {
+        try db.first("""
+            SELECT COALESCE(SUM(COALESCE(total_input_tokens, 0) + COALESCE(output_tokens, 0)), 0)
+            FROM agent_turns WHERE session_id = ?
+            """, [.text(session.uuidString)]) { $0.int(0) } ?? 0
     }
 
     private func readStatus(_ db: SQLiteConnection, _ session: UUID) throws -> StatusRow? {

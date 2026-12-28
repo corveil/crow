@@ -13,8 +13,9 @@
 //     hello      {protocol, crowd_version, ack_through}   first, on every connection
 //     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
-//                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?}}
-//                → result {harness, setting_sources} (Claude), {harness} (Codex)
+//                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?,
+//                 writable_roots?, review_isolation?, skills_plugin?}}
+//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex), {harness} (OpenCode)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
 //                binary and is still read; crow#1868. Only the harness started is loaded:
@@ -28,12 +29,32 @@
 //                thread's shell_environment_policy.exclude, as the key always does. The
 //                Claude-only options are refused. mcp_servers {name: {command, args?, env?}
 //                | {url, …}} go in as the thread's `mcp_servers.<name>`, beside the user's
-//                own from config.toml; Claude refuses those three. The start answers once
-//                Codex has loaded the thread, so one that can't start or resume fails it.)
+//                own from config.toml; Claude refuses those three. writable_roots [absolute
+//                folders] join each workspace-write turn's roots (an extra Manager's
+//                development root, crow#1875). review_isolation: true loads none of the
+//                clone's own config (its `.codex/`, hooks, AGENTS.md) on every load, and
+//                the result says review_isolation: true, so crowd can tell a runner that
+//                applies it from an older one. The start answers once Codex has loaded
+//                the thread, so one that can't start or resume fails it.)
+//                (opencode, crow#2036: resume is the OpenCode session id; model is
+//                provider/model, or the gateway's own id behind one; effort is one of the
+//                model's variants; gateway {base_url} routes the session through Corveil
+//                and to nothing else, the key as Codex's. exclude_env and writable_roots
+//                as Codex's; mcp_servers too, with command, args, env, cwd, url,
+//                http_headers and enabled, and any other field refused. review_isolation:
+//                true and the Claude-only options are refused. There is no `auto`: a
+//                session that asks for it runs in `default`, and a `permission_mode`
+//                notice says so. import_history gets a `history_unavailable` notice:
+//                crow#2039.)
+//                (skills_plugin: the absolute folder of the plugin that holds Crow's
+//                skills for a work, review or job session; crow#1989. Claude loads it
+//                as a local plugin, Codex as an extra skills root, OpenCode as a skills
+//                folder)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
-//                from its transcript, go out as events before the result; crow#1686)
+//                from its transcript, go out as events before the result; crow#1686.
+//                Codex reads them back with `thread/turns/list`, crow#1874)
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
@@ -47,7 +68,9 @@
 //     set_options {command_id, options:{permission_mode?, model?, effort?}}
 //                (model or effort null: back to Claude Code's default. Codex takes
 //                them on its next turn: every `turn/start` carries them)
-//     options    {command_id}   → result {models, model, effort, permission_mode}
+//     options    {command_id}   → result {models, model, effort, permission_mode, defaults: true}
+//                (model and effort: the ones chosen, else the ones in effect;
+//                null when not known. `defaults` says this runner reads those)
 //                (only while Claude Code runs: a read never starts it. Codex lists
 //                no models here)
 //     ack        {through}
@@ -71,8 +94,10 @@
 // retrying after a reconnect) gets the first answer again. A message's id is
 // also its SDK message uuid, so its turn and item ids derive from it.
 
+import { isAbsolute } from 'node:path';
 import {
-  EFFORT_LEVELS, SETTINGS_DELIVERY, chromeEnabledByDefault, chromeExtraArgs, modelCatalog, stripInheritedSession,
+  EFFORT_LEVELS, SETTINGS_DELIVERY, appliedOptions, chromeEnabledByDefault, chromeExtraArgs, modelCatalog,
+  readIdleOptions, stripInheritedSession,
 } from './bridge.mjs';
 import { briefedSystemPrompt } from './question-brief.mjs';
 import { CONTRACT_VERSION, oneLine } from './runtime-events.mjs';
@@ -87,7 +112,7 @@ export const RUNNER_PROTOCOL_VERSION = 1;
 export const DEFAULT_HARNESS = 'claude';
 
 /** What the notices call each harness. */
-const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex' };
+const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 
 /** The permission modes a session may run in. `bypassPermissions` is not one:
  *  Crow never launches Claude Code that way. */
@@ -118,6 +143,8 @@ export const DEFAULT_TIMEOUTS = {
   descendantPoll: 2_000,
   /** How long `options` waits for Claude Code to report its models. */
   initInfo: 20_000,
+  /** How long a read made while no Claude Code ran stands: settings files change. */
+  idleOptions: 60_000,
   /** How long `stop_task` waits for a task's end, well inside crowd's 30 s command wait. */
   stopTask: 5_000,
 };
@@ -149,6 +176,11 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  * Crow's hooks and allowlist, so nothing in its clone (the PR head) is
  * loaded. A work session sends neither and loads all three sources.
  *
+ * `skillsPlugin` is crowd's folder of Crow's own skills for the session
+ * (crow#1989), loaded as a local plugin (`--plugin-dir`). A plugin named this
+ * way loads whatever the setting sources are, so a review gets it too, where
+ * skills from `additionalDirectories` need the `project` source.
+ *
  * `chrome` is Claude in Chrome (crow#1682): `true` passes `--chrome`, `false`
  * `--no-chrome`. A `claude` the SDK spawns never turns it on by itself, even
  * with the operator's "Enabled by default" on, so the runner decides (see
@@ -177,7 +209,7 @@ export const SETTING_SOURCES = ['user', 'project', 'local'];
  */
 export function runnerQueryOptions({
   cwd, claude, resume, permissionMode, model, effort, additionalDirectories, env, spawnClaudeCodeProcess,
-  settingSources, settings, chrome, promptSuggestions,
+  settingSources, settings, chrome, promptSuggestions, skillsPlugin,
 }) {
   const childEnv = stripInheritedSession(env);
   const options = {
@@ -198,6 +230,7 @@ export function runnerQueryOptions({
   if (model) options.model = model;
   if (effort) options.effort = effort;
   if (additionalDirectories && additionalDirectories.length) options.additionalDirectories = [...additionalDirectories];
+  if (skillsPlugin) options.plugins = [{ type: 'local', path: skillsPlugin }];
   if (spawnClaudeCodeProcess) options.spawnClaudeCodeProcess = spawnClaudeCodeProcess;
   const chromeArgs = chromeExtraArgs(chrome);
   if (Object.keys(chromeArgs).length) options.extraArgs = { ...(options.extraArgs || {}), ...chromeArgs };
@@ -236,6 +269,9 @@ export function settingSourcesProblem(value) {
  * @param {Function} [deps.loadHistory]  `({sessionId, conversationId, cwd, env}) =>
  *                                    {events, turnsShown, turnsTotal}`: a conversation's
  *                                    earlier turns (runtime-history.mjs `importHistory`).
+ * @param {Function} [deps.readIdle]  `({query, options}) => {init, applied}`: the models
+ *                                    and defaults of a session whose Claude Code isn't
+ *                                    running (bridge.mjs `readIdleOptions`).
  * @param {object} [deps.components]  `{createServer}` (components.mjs `componentServerFactory`):
  *                                    the `show_component` tool on every query (crow#1638),
  *                                    when `harnesses` isn't given.
@@ -250,6 +286,7 @@ export function createRunner(deps) {
     env = process.env, pid = process.pid,
     chromeDefault = () => chromeEnabledByDefault(env),
     loadHistory = importHistory,
+    readIdle = readIdleOptions,
     now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
     cleanupFiles = () => {}, closeServer = () => {}, exit = (code) => process.exit(code),
   } = deps;
@@ -287,6 +324,12 @@ export function createRunner(deps) {
   let wakeTimer = null;
   /** Option changes that wait for the running turn to end (crow#1631). */
   let pendingOptions = null;
+  /** A change on its way to the live query: `options` waits for it. */
+  let applyingOptions = null;
+  /** The SDK's `query`, for `readIdle`. */
+  let claudeQuery = null;
+  /** The last `readIdle`: {key, at, promise}. */
+  let idleRead = null;
   /** The permission mode crowd was last told of: the start's, then what Claude Code reports. */
   let reportedMode = null;
   /** The mode Claude Code reported last (init and status frames). */
@@ -602,6 +645,9 @@ export function createRunner(deps) {
     if (o.prompt_suggestions != null && typeof o.prompt_suggestions !== 'boolean') {
       return fail('options.prompt_suggestions must be true or false');
     }
+    if (o.skills_plugin != null && (typeof o.skills_plugin !== 'string' || !isAbsolute(o.skills_plugin))) {
+      return fail('options.skills_plugin must be an absolute folder');
+    }
     let sdk;
     try {
       sdk = await harnesses[harness]();
@@ -617,6 +663,8 @@ export function createRunner(deps) {
     if (o.gateway != null) return fail(`options.gateway is Codex's; ${harness} takes its gateway from its settings`);
     if (o.mcp_servers != null) return fail(`options.mcp_servers is Codex's; ${harness} takes its MCP servers from its settings`);
     if (o.exclude_env != null) return fail(`options.exclude_env is Codex's; ${harness} doesn't take it`);
+    if (o.writable_roots != null) return fail(`options.writable_roots is Codex's; ${harness} takes options.additional_directories`);
+    if (o.review_isolation != null) return fail(`options.review_isolation is Codex's; ${harness} takes options.setting_sources`);
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -630,8 +678,10 @@ export function createRunner(deps) {
       chrome,
       // As sent (checked above); `runnerQueryOptions` owns the default.
       promptSuggestions: o.prompt_suggestions,
+      skillsPlugin: o.skills_plugin || null,
     });
     reportedMode = queryOptions.permissionMode;
+    claudeQuery = sdk.query;
     bridge = createBridge({
       query: sdk.query, emit: onBridgeEvent, sessionId, options: queryOptions, sdkVersion: versions.sdk || null,
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
@@ -654,15 +704,39 @@ export function createRunner(deps) {
    * its own options; the start answers once the harness has loaded the
    * conversation, so one that can't start or resume fails the start with its
    * reason, and crowd stops the runner. Its process dying on its own later
-   * ends the session as crashed (`crashed`).
+   * ends the session as crashed (`crashed`); dying, or the runner starting to
+   * stop, while the earlier turns are read fails the start as a failed load
+   * does (crow#1874).
    */
   async function startOwnBridge(harness, o, binary, sdk) {
     const startProblem = typeof sdk.startProblem === 'function' ? sdk.startProblem : () => null;
     const problem = startProblem(o, env);
     if (problem) return fail(problem);
     const name = HARNESS_NAMES[harness] || harness;
+    const importing = o.import_history === true && typeof o.resume === 'string' && !!o.resume;
+    // With an import, what the bridge sends while it loads (session.started,
+    // its warnings) waits for the earlier turns (crow#1874): those are older,
+    // and an event stream's `at` never goes back. Claude's go out before its
+    // session.started too.
+    let held = importing ? [] : null;
+    const release = () => {
+      const waiting = held || [];
+      held = null;
+      for (const event of waiting) onBridgeEvent(event);
+    };
+    // Until the start answers, Codex dying ends the start, not the session:
+    // it fails, as a load that failed does, so crowd stops the runner and a
+    // switch rolls back to the terminal. It can die then only while the
+    // earlier turns are read: the bridge reports an exit once it has loaded.
+    let answered = false;
+    let diedStarting = null;
     const b = sdk.createBridge({
-      sessionId, emit: onBridgeEvent, env, log,
+      sessionId, env, log,
+      emit: (event) => {
+        // A shutdown during the import sends what waited first, then its end.
+        if (held && closing) release();
+        if (held) held.push(event); else onBridgeEvent(event);
+      },
       clock: { now, setTimeout: setTimer, clearTimeout: clearTimer },
       crowVersion: versions.bundle || null,
       options: {
@@ -670,28 +744,91 @@ export function createRunner(deps) {
         permissionMode: o.permission_mode || 'default',
         model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
+        writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
+        skillsPlugin: o.skills_plugin || null,
       },
-      onFatal: (why) => crashed(name, why),
+      onFatal: (why) => {
+        if (!answered) { diedStarting = why; return; }
+        release();
+        crashed(name, why);
+      },
     });
     try {
       await b.load();
     } catch (e) {
       const why = oneLine(String((e && e.message) || e), 1000);
       log(`couldn't start ${harness}: ${why}`);
+      release();
       b.close();
       return fail(`${name} didn't start: ${why}`);
     }
     if (closing) {
+      release();
       b.close();
       return fail('the runner is shutting down');
     }
     bridge = b;
-    own = { name, startProblem };
+    own = { name, startProblem, gateway: o.gateway || undefined };
     reportedMode = b.permissionMode;
     if (o.resume) sdkSessionId = o.resume;
     log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
-      + `${o.gateway ? ', through the gateway' : ''})`);
-    return ok({ harness });
+      + `${o.gateway ? ', through the gateway' : ''}${b.reviewIsolation ? ', clone config kept out' : ''})`);
+    // A harness Crow can't read back yet (OpenCode, until crow#2039) says so, as a failed read does.
+    const canImport = typeof b.importHistory === 'function';
+    const read = importing ? (canImport ? await readOwnHistory(b) : { error: `Crow doesn't read ${name}'s earlier turns yet` }) : null;
+    if (diedStarting || closing) {
+      // What was read is dropped: it would follow the session's end, and an
+      // empty store has the next start read it again.
+      if (read && read.history) log(`dropped ${read.history.events.length} earlier events: the start failed`);
+      bridge = null;
+      own = null;
+      release();
+      b.close();
+      if (closing) return fail('the runner is shutting down');
+      log(`couldn't start ${harness}: ${diedStarting}`);
+      return fail(`${name} didn't start: ${diedStarting}`);
+    }
+    if (read) publishOwnHistory(read, name, release);
+    release();
+    reportOwnMode(o.permission_mode);
+    answered = true;
+    // A review's isolation, as applied, so crowd can tell a runner that keeps
+    // the clone's config out from an older one that would load it (crow#1875).
+    return ok(b.reviewIsolation ? { harness, review_isolation: true } : { harness });
+  }
+
+  /**
+   * A harness with its own bridge reads the conversation's earlier turns
+   * back itself (Codex: `thread/turns/list`, crow#1874). Returns
+   * `{history}`, or `{error}` when they can't be read.
+   */
+  async function readOwnHistory(b) {
+    try {
+      return { history: await b.importHistory() };
+    } catch (e) {
+      return { error: oneLine(String((e && e.message) || e), 300) };
+    }
+  }
+
+  /**
+   * The earlier turns go out before the start's result, as Claude's do
+   * (importEarlierTurns), and before what the bridge sent while it loaded
+   * (`release` sends that). A read that failed leaves the thread loaded and
+   * says so in a notice, after the load's events: the conversation goes on,
+   * only its earlier turns aren't drawn.
+   */
+  function publishOwnHistory({ history, error }, name, release) {
+    if (!history) {
+      log(`earlier turns not imported: ${error}`);
+      release();
+      notice('warning', 'history_unavailable',
+        `The conversation's earlier turns couldn't be read from ${name}, so they aren't shown here.`, { error });
+      return;
+    }
+    for (const event of history.events) publish(event);
+    release();
+    const total = history.turnsTotal === null ? 'more' : history.turnsTotal;
+    log(`imported ${history.turnsShown} of ${total} earlier turns (${history.events.length} events)`);
   }
 
   /**
@@ -869,26 +1006,53 @@ export function createRunner(deps) {
    * running turn keeps what it started with.
    */
   function setOwnOptions(o) {
-    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model }, env);
+    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model, gateway: own.gateway }, env);
     if (problem) return fail(problem);
     const change = {};
     if (o.permission_mode) change.permission_mode = o.permission_mode;
     if (o.model === null || (typeof o.model === 'string' && o.model)) change.model = o.model;
     if (o.effort === null || o.effort) change.effort = o.effort;
     bridge.setOptions(change);
-    if (change.permission_mode) reportedMode = change.permission_mode;
+    if (change.permission_mode) {
+      reportedMode = bridge.permissionMode;
+      reportOwnMode(change.permission_mode);
+    }
     return ok({ applied: busy() ? 'after_turn' : 'now' });
   }
 
-  /** Apply a change to the live query: model first (it decides the effort levels and auto mode), then effort, then mode. */
-  async function applyLive(change, { report = false } = {}) {
+  /**
+   * Tell crowd when a harness with its own bridge runs in another mode than
+   * the one asked for: OpenCode has no `auto` (crow#2036).
+   */
+  function reportOwnMode(asked) {
+    const mode = bridge.permissionMode;
+    if (!asked || mode === asked) return;
+    notice('info', 'permission_mode', `${own.name} has no ${MODE_LABELS[asked] || asked} mode in Crow, so this session's permission mode is ${MODE_LABELS[mode] || mode}.`,
+      { permission_mode: mode, previous: asked });
+  }
+
+  /** Apply a change to the live query (`applyChange`), which `options` waits for. */
+  function applyLive(change, opts) {
+    const applying = applyChange(change, opts);
+    applyingOptions = applying;
+    return applying.finally(() => { if (applyingOptions === applying) applyingOptions = null; });
+  }
+
+  /** Model first (it decides the effort levels and auto mode), then effort, then mode. */
+  async function applyChange(change, { report = false } = {}) {
     const q = bridge && bridge.query;
-    if (!q) return ok({ applied: 'next_query' });
+    // The model Claude Code reported last was the old one.
+    const modelChanged = () => { if (bridge && 'model' in change) bridge.translator.forgetModel(); };
+    if (!q) {
+      modelChanged();
+      return ok({ applied: 'next_query' });
+    }
     let mode = null;
     try {
       // No model is Claude Code's default model; a null effort level, the
       // model's default effort.
       if ('model' in change && typeof q.setModel === 'function') await q.setModel(change.model || undefined);
+      modelChanged();
       if ('effort' in change && typeof q.applyFlagSettings === 'function') {
         await q.applyFlagSettings({ effortLevel: change.effort || null });
       }
@@ -924,35 +1088,62 @@ export function createRunner(deps) {
   }
 
   /**
-   * The models Claude Code offers, and the options the next query starts
-   * with. Read from the live query only: opening a session's view must not
-   * start Claude Code (its hooks and MCP servers) before anything is sent.
+   * The models Claude Code offers, and the options the session runs with: the
+   * model and effort chosen, else the ones Claude Code says are in effect, so
+   * the composer can name the default. Read from the live query. With none
+   * running, an isolated one reads them (`readIdle`): opening a session's
+   * view must not start its hooks and MCP servers before anything is sent.
    */
   async function options() {
     if (!bridge) return fail('the runner has not been started');
     if (own) {
+      const inEffect = typeof bridge.optionsInEffect === 'function' ? await bridge.optionsInEffect() : bridge;
       return ok({
-        models: [], model: bridge.model || null, effort: bridge.effort || null,
-        permission_mode: reportedMode || bridge.permissionMode,
+        models: [], model: inEffect.model || null, effort: inEffect.effort || null,
+        permission_mode: reportedMode || bridge.permissionMode, defaults: true,
       });
     }
-    let init;
+    if (applyingOptions) await applyingOptions;
+    let read;
     try {
-      init = await new Promise((resolve, reject) => {
-        const timer = setTimer(() => reject(new Error(`no answer in ${Math.round(timeouts.initInfo / 1000)} s`)), timeouts.initInfo);
-        bridge.initializationResult({ start: false }).then(
-          (r) => { clearTimer(timer); resolve(r); },
-          (e) => { clearTimer(timer); reject(e); });
-      });
+      read = bridge.query ? await readLiveOptions() : await readIdleOnce();
     } catch (e) {
       return fail('Claude Code did not report its models: ' + ((e && e.message) || e));
     }
+    // A change waiting for the turn to end isn't in effect yet, so what is
+    // in effect isn't what the session will run with: leave it unnamed.
+    const waits = pendingOptions || {};
+    const applied = read.applied || {};
     return ok({
-      models: modelCatalog(init),
-      model: queryOptions.model || (bridge.translator.model || null),
-      effort: queryOptions.effort || null,
+      models: modelCatalog(read.init),
+      model: queryOptions.model || ('model' in waits ? null : applied.model || bridge.translator.model) || null,
+      effort: queryOptions.effort || ('model' in waits || 'effort' in waits ? null : applied.effort) || null,
       permission_mode: reportedMode || queryOptions.permissionMode,
+      defaults: true,
     });
+  }
+
+  async function readLiveOptions() {
+    const live = bridge.query;
+    const init = await new Promise((resolve, reject) => {
+      const timer = setTimer(() => reject(new Error(`no answer in ${Math.round(timeouts.initInfo / 1000)} s`)), timeouts.initInfo);
+      bridge.initializationResult({ start: false }).then(
+        (r) => { clearTimer(timer); resolve(r); },
+        (e) => { clearTimer(timer); reject(e); });
+    });
+    return { init, applied: await appliedOptions(live) };
+  }
+
+  /** `readIdle`, once for a model and effort until it is `idleOptions` old. */
+  function readIdleOnce() {
+    if (closing) return Promise.reject(new Error('the runner is shutting down'));
+    const key = JSON.stringify([queryOptions.model || null, queryOptions.effort || null]);
+    if (idleRead && idleRead.key === key && now() - idleRead.at < timeouts.idleOptions) return idleRead.promise;
+    const read = { key, at: now(), promise: Promise.resolve().then(() => readIdle({ query: claudeQuery, options: queryOptions })) };
+    idleRead = read;
+    // A failed read is tried again next time.
+    read.promise.catch(() => { if (idleRead === read) idleRead = null; });
+    return read.promise;
   }
 
   function apply(frame) {

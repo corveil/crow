@@ -2,6 +2,7 @@ const fs = require('fs');
 const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { WEB, loadClientSource } = require('./load-client');
+const { withNeedsAll } = require('./needs-fixture');
 
 // crow#1714: the Inbox (inbox.js). Every open question and approval across
 // this machine's SDK sessions on one board, oldest first, answered in place.
@@ -25,7 +26,27 @@ const { WEB, loadClientSource } = require('./load-client');
 //   - Dispatch cards (crow#1824): read only while `machines.dispatch` is on,
 //     shown with the SDK off, every fact drawn as text and the prompt behind
 //     its marker, Approve and Decline through their RPCs, a failed answer
-//     keeping the card, and the cards gone when the flag goes off.
+//     keeping the card, and the cards gone when the flag goes off;
+//   - second-PR offers (crow#1833): one card per `pr_offers` entry on a live
+//     session's row, shown with no SDK session, the branch drawn as text,
+//     Spawn a child through `spawn-child` (parent and PR) and Not separate
+//     work through `pr-offer-dismiss`, a failed answer keeping the card under
+//     its reason, an answered card staying gone until crowd drops the offer,
+//     and spawn-child's `warning` (a worktree taken over, an agent not
+//     started) shown in a dialog, saying whether the parent's agent was told;
+//   - approved PRs set to Ask me (crow#1977): one card per `merge_ask`, shown
+//     with no SDK session, Ship and Hold through `set-autonomy`, and the card
+//     gone at once and for good after an answer;
+//   - failing jobs (crow#1980): one card per `failing_jobs` entry, shown with
+//     no SDK session, the error drawn as text, Open job and Open session, and
+//     the card gone once crowd stops listing it;
+//   - merge alerts (crow#1982): one card per repo, not per number, kept in
+//     place while it stands, and gone once crowd stops listing it;
+//   - AWS sign-ins (crow#2014): one card per `aws_waits` entry, naming who
+//     waits with which steps, Sign in on this Mac only in a local browser, the
+//     link and code only on the page that started the sign-in, Cancel, why the
+//     last one failed, the account found, and no sign-in for a profile that
+//     isn't added.
 const epilogue = `
 ;globalThis.__t = {
   get sessions() { return sessions; }, set sessions(v) { sessions = v; },
@@ -52,6 +73,9 @@ const epilogue = `
     selectSession = function (id) { opened.push(id); };
   },
   setRpc(fn) { rpc = fn; },
+  setAlert(fn) { alertModal = fn; },
+  uiConfig,
+  setOpenSettings(fn) { window.openSettings = fn; },
 };
 `;
 
@@ -166,7 +190,12 @@ function load() {
   };
   T.setRpc(async (method, params) => {
     T.calls.push({ method, params });
-    if (method === 'list-sessions') return { sessions: T.server.sessions, flags: T.server.flags || {} };
+    if (method === 'list-sessions') {
+      return { sessions: withNeedsAll(T.server.sessions), flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs,
+        merge_alerts: T.server.merge_alerts, aws_waits: T.server.aws_waits };
+    }
+    // Open Scorecard goes there; what it draws is scorecard.test.js's.
+    if (method === 'get-scorecard' || method === 'get-merge-numbers') throw new Error('not here');
     if (method === 'get-agent-snapshot') {
       const snap = T.server.snapshots[params.session_id];
       if (typeof snap === 'function') return snap(params);
@@ -246,7 +275,8 @@ async function run() {
     eq('reads A, B and C, and nothing else', T.reads().sort(), ['A', 'B', 'C']);
     check('each read asks for one item: the requests ride the snapshot',
       T.called('get-agent-snapshot').every((c) => c.params.limit === 1));
-    eq('four open requests, the exited agent\'s and the completed session\'s left out', T.inboxCount(), 4);
+    eq('five sessions wait: the exited agent and the terminal question count, the completed one doesn\'t, and two '
+      + 'requests of one session count once', T.inboxCount(), 5);
 
     await T.land(w.rows.map((r) => Object.assign({}, r)));
     eq('an unchanged poll reads nothing again', T.reads().length, 3);
@@ -276,7 +306,15 @@ async function run() {
     await T.land(w.rows);
     T.selectBoard('inbox');
     await settle();
-    const cards = T.cards();
+    // What can't be answered here has a card that says so, and opens the session.
+    const plain = T.$$('#board .inbox-card-needs');
+    eq('a card each for the terminal question and the exited agent', plain.map((c) => c.querySelector('.inbox-session').textContent),
+      ['terminal-one', 'exited-one']);
+    eq('…named for what it is', plain.map((c) => c.querySelector('.inbox-kind').textContent), ['Question', 'Agent exited']);
+    eq('…saying what crowd says', plain[0].querySelector('.inbox-need-text').textContent, 'The agent asked a question.');
+    eq('…with Open session alone', plain.map((c) => [...c.querySelectorAll('.agent-request-actions button')]
+      .map((b) => b.textContent)), [['Open session'], ['Open session']]);
+    const cards = T.cards().filter((c) => c.dataset.request);
     eq('one card per open request, oldest first across sessions',
       cards.map((c) => c.dataset.request), [w.qOld.request_id, w.aB.request_id, w.qA.request_id, w.multi.request_id]);
     eq('each names its session', cards.map((c) => c.querySelector('.inbox-session').textContent),
@@ -286,7 +324,7 @@ async function run() {
     eq('how long each has waited', cards.map((c) => c.querySelector('.inbox-waited').textContent),
       ['waiting 30m', 'waiting 12m', 'waiting 5m', 'waiting 2m']);
     check('the wait has the time it was asked', /^Asked /.test(cards[1].querySelector('.inbox-waited').title));
-    eq('the board head counts them', T.$('#board .inbox-total').textContent, '4 waiting');
+    eq('the board head counts them', T.$('#board .inbox-total').textContent, '5 waiting');
 
     const qa = T.card(w.qA.request_id);
     eq('the session\'s ticket', qa.querySelector('.inbox-ticket').textContent, 'Issue #1714Question inbox');
@@ -338,10 +376,12 @@ async function run() {
     const rows = T.$$('#sidebar .nav-pills-row').map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
     eq('rows: Scorecard · Reviews, Scratch · Inbox, Manager', rows,
       [['Scorecard', 'Reviews'], ['Scratch', 'Inbox'], ['Manager']]);
-    eq('the Inbox pill counts every open request', T.pillBadge() && T.pillBadge().textContent, '4');
-    check('…and says what it counts', /4 questions and approvals wait in the Inbox/.test(T.pillBadge().title));
-    eq('the ☰ carries the count too', T.backBadge() && T.backBadge().textContent, '4');
-    check('…and says it', /4 questions and approvals wait in the Inbox/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
+    eq('the Inbox pill counts every session that needs you', T.pillBadge() && T.pillBadge().textContent, '5');
+    eq('…and so does the Needs you heading',
+      T.$('#sidebar .divider-needs .shelf-count') && T.$('#sidebar .divider-needs .shelf-count').textContent, '5');
+    check('…and says what it counts', /5 things wait on you/.test(T.pillBadge().title));
+    eq('the ☰ carries the count too', T.backBadge() && T.backBadge().textContent, '5');
+    check('…and says it', /5 things wait on you/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
     check('the ☰ still reads as its glyph', T.$('#back-to-sidebar').textContent.startsWith('☰'));
     T.click(T.$$('#sidebar .nav-pill').find((p) => p.querySelector('.pill-label').textContent === 'Inbox'));
     await settle();
@@ -357,51 +397,53 @@ async function run() {
   }
 
   // -------------------------------------------------------------------------
-  console.log('\nThe SDK runtime flag: no Inbox pill while every session runs in a terminal');
+  console.log('\nThe pill always shows: terminal sessions wait on you too (crow#1987)');
   {
     const T = load();
     const config = (enabled) => () => ({ config: JSON.stringify({ sdkRuntime: { enabled } }) });
     const labels = () => T.$$('#sidebar .nav-pills-row')
       .map((r) => [...r.querySelectorAll('.pill-label')].map((n) => n.textContent));
-    const inboxPillNode = () => T.$$('#sidebar .nav-pill').find((p) => p.querySelector('.pill-label').textContent === 'Inbox');
     const terminal = { id: 'T', name: 'terminal-one', status: 'active', kind: 'work', agent_runtime: 'terminal',
       attention: 'question' };
     T.server['get-config'] = config(false);
     await T.loadUIConfig();
     T.sessionsLoaded = true;
     await T.land([PRIMARY, terminal]);
-    eq('flag off, every session in a terminal: no Inbox pill, the Manager beside Scratch', labels(),
-      [['Scorecard', 'Reviews'], ['Scratch', 'Manager']]);
-    check('…and no badge on the ☰', !T.backBadge());
-    await T.land([terminal]);
-    eq('…and with no primary Manager either, Scratch spans row 2', labels(),
-      [['Scorecard', 'Reviews'], ['Scratch']]);
+    eq('the SDK runtime off and every session in a terminal: the pill shows', labels(),
+      [['Scorecard', 'Reviews'], ['Scratch', 'Inbox'], ['Manager']]);
+    eq('…counting the terminal session that asks', T.pillBadge().textContent, '1');
+    eq('…and so does the ☰', T.backBadge().textContent, '1');
 
     T.selectBoard('inbox');
     await settle();
+    T.click(T.button(T.$('#board .inbox-card-needs'), 'Open session'));
+    eq('its card opens it', T.opened, ['T']);
+    const card = T.$('#board .inbox-card-needs');
+    await T.land([PRIMARY, Object.assign({}, terminal)]);
+    check('an unchanged poll keeps the card', T.$('#board .inbox-card-needs') === card);
+    await T.land([PRIMARY, Object.assign({}, terminal, { name: 'renamed' })]);
+    eq('a rename shows on it', T.$('#board .inbox-card-needs .inbox-session').textContent, 'renamed');
+
+    // Snoozed, it is in Later: neither counted nor listed.
+    await T.land([PRIMARY, Object.assign({}, terminal, { snoozed_until: '9999-12-31T00:00:00Z' })]);
+    eq('snoozed, it isn\'t counted', T.inboxCount(), 0);
+    eq('…or listed', T.cards().length, 0);
+
+    await T.land([PRIMARY, Object.assign({}, terminal, { attention: null })]);
     const note = () => T.$('#board .inbox-empty').textContent;
-    check('the board, reached at #/inbox, says it lists SDK sessions and none runs there',
-      /no session runs on the Agent SDK/.test(note()));
-    check('…and where to turn the SDK on', /Settings → Experimental/.test(note()));
-    check('…not that nothing waits', !/Nothing waits on you/.test(note()));
+    check('with nothing waiting, the board says so', /Nothing waits on you/.test(note()));
+    check('…and doesn\'t ask for the SDK', !/Agent SDK/.test(note()));
+    eq('…and the pill stays', labels()[1], ['Scratch', 'Inbox']);
 
-    // A Settings save or a CLI write reloads the config, which repaints the
-    // sidebar through its signature: the flag must be in it.
-    T.server['get-config'] = config(true);
-    await T.loadUIConfig();
-    eq('flag on: the Inbox pill shows', labels()[1], ['Scratch', 'Inbox']);
-    check('…saying nothing waits', /nothing waits on you/.test(inboxPillNode().title));
-    T.renderBoard();
-    check('…and the open board says so too, in place', /Nothing waits on you/.test(note()));
-
-    T.server['get-config'] = config(false);
-    await T.loadUIConfig();
-    eq('flag off again: the pill goes', labels()[1], ['Scratch']);
-    await T.land([terminal, sdk('N', 'idle-one', { pending_request: null })]);
-    eq('flag off, but a session still runs on the SDK: the pill shows, as the runtime switch does',
-      labels()[1], ['Scratch', 'Inbox']);
-    await T.land([terminal, sdk('N', 'idle-one', { pending_request: null, status: 'archived' })]);
-    eq('…but not for an archived one', labels()[1], ['Scratch']);
+    // One session, several things, each said on its one card.
+    await T.land([PRIMARY, Object.assign({}, terminal, { attention: null, needs_you: [
+      { kind: 'merge_blocked', message: 'PR #9: a required check failed <b>twice</b>.', since: ago(20) },
+      { kind: 'rebase_stuck', message: 'The rebase stopped on a conflict.', since: ago(5) },
+    ] })]);
+    eq('a session with two things is one card', T.cards().length, 1);
+    check('…saying both, as text', /failed <b>twice<\/b>/.test(T.cards()[0].textContent)
+      && /stopped on a conflict/.test(T.cards()[0].textContent) && !T.cards()[0].querySelector('.inbox-need-text b'));
+    eq('…waiting since the first', T.cards()[0].querySelector('.inbox-waited').textContent, 'waiting 20m');
   }
 
   // -------------------------------------------------------------------------
@@ -433,7 +475,7 @@ async function run() {
     release();
     await settle();
     check('answered, it leaves the list', !T.card(w.aB.request_id));
-    eq('the count drops', [T.inboxCount(), T.pillBadge().textContent, T.backBadge().textContent], [3, '3', '3']);
+    eq('the count drops', [T.inboxCount(), T.pillBadge().textContent, T.backBadge().textContent], [4, '4', '4']);
 
     // crowd still lists it until its status catches up: it stays gone.
     await T.land(w.rows.map((r) => (r.id === 'B'
@@ -441,7 +483,7 @@ async function run() {
     check('a read that still holds it open keeps it hidden', !T.card(w.aB.request_id) && T.inboxSettled.has(w.aB.request_id));
     await T.land(w.rows.map((r) => (r.id === 'B' ? Object.assign({}, r, { pending_request: null }) : r)));
     check('once crowd drops it, the session leaves and the answer is forgotten',
-      !T.inboxSettled.has(w.aB.request_id) && T.inboxCount() === 3);
+      !T.inboxSettled.has(w.aB.request_id) && T.inboxCount() === 4);
 
     // The "…" menu: Always allow this session.
     const aE = approval('E', 1);
@@ -474,6 +516,68 @@ async function run() {
     eq('…with the reason', kept.querySelector('.agent-request-error').textContent,
       'Couldn’t send: No pending request with that id');
     check('…and the buttons back on', !T.button(kept, 'Decline').disabled);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nA Codex session: an MCP server\'s form, and a change whose files didn\'t all fit (crow#1873)');
+  {
+    const T = load();
+    const w = world();
+    T.server.snapshots = w.snapshots;
+    T.sessionsLoaded = true;
+    // A form that needs an answer: no one-click accept, as the Codex runner sends it.
+    const form = approval('G', 3, { request_id: 'request:codex:th:call_m#elicitation-1', item_id: 'item:codex:th:call_m',
+      kind: 'mcp_elicitation', tool_name: 'mcp__linear__pick_team', offered_decisions: ['decline', 'cancel'],
+      response_capability: { type: 'live', supports_feedback: false }, reason: 'Pick a team.',
+      questions: [{ id: 'team', question: 'Team', multi_select: false, options: [{ label: 'Platform' }, { label: 'Web' }] },
+        { id: 'count', question: 'How many', multi_select: false, options: [] }] });
+    T.server.snapshots.G = { session_id: 'G', open_requests: [form], items: [], request_items: [],
+      status: { harness: 'codex' } };
+    // A change to three files whose frame carried only its first.
+    const patch = approval('H', 4, { request_id: 'request:codex:th:patch', item_id: 'item:codex:th:patch',
+      kind: 'file_change', tool_name: 'apply_patch', response_capability: { type: 'live', supports_feedback: false } });
+    const first = { item: { item_id: patch.item_id, turn_id: patch.turn_id, kind: 'tool_call', status: 'waiting',
+      tool_name: 'apply_patch', tool_kind: 'file_change', input: { file_path: '/w/NOTES.old', kind: 'delete' } }, ordinal: 3 };
+    T.server.snapshots.H = { session_id: 'H', open_requests: [patch], items: [], request_items: [first],
+      request_items_left_out: [patch.item_id + '#1', patch.item_id + '#2'], status: { harness: 'codex' } };
+    // A change of 300 files, more than crowd reads for a request: it counts them.
+    const big = approval('I', 5, { request_id: 'request:codex:th:big', item_id: 'item:codex:th:big',
+      kind: 'file_change', tool_name: 'apply_patch', response_capability: { type: 'live', supports_feedback: false } });
+    const bigFirst = { item: Object.assign({}, first.item, { item_id: big.item_id, turn_id: big.turn_id }), ordinal: 5 };
+    T.server.snapshots.I = { session_id: 'I', open_requests: [big], items: [], request_items: [bigFirst],
+      request_items_left_out: [], request_file_counts: { [big.item_id]: 300 }, status: { harness: 'codex' } };
+    await T.land(w.rows.concat([
+      sdk('G', 'codex-form', { agent_kind: 'codex', pending_request: pending(form) }),
+      sdk('H', 'codex-patch', { agent_kind: 'codex', pending_request: pending(patch) }),
+      sdk('I', 'codex-big', { agent_kind: 'codex', pending_request: pending(big) }),
+    ]));
+    T.selectBoard('inbox');
+    await settle();
+
+    const files = T.card(patch.request_id);
+    eq('the change counts every file', [...files.querySelectorAll('.agent-request-body > .agent-request-field')]
+      .map((f) => f.textContent), ['Files3, one approval for all of them']);
+    eq('…and says how many it couldn\'t load', files.querySelector('.agent-request-missing').textContent,
+      '2 more files of this change aren’t shown.');
+    const many = T.card(big.request_id);
+    eq('a change too large for crowd to read counts the files crowd counted',
+      [many.querySelector('.agent-request-body > .agent-request-field').textContent, many.querySelector('.agent-request-missing').textContent],
+      ['Files300, one approval for all of them', '299 more files of this change aren’t shown.']);
+
+    let card = T.card(form.request_id);
+    check('the form offers Approve though it has no one-click accept', !!T.button(card, 'Approve'));
+    const web = [...card.querySelectorAll('input[type="radio"]')].find((i) => i.value === 'Web');
+    web.checked = true;
+    web.dispatchEvent(new T.window.Event('change', { bubbles: true }));
+    const count = card.querySelector('input[type="text"]');
+    count.value = '2';
+    count.dispatchEvent(new T.window.Event('input', { bubbles: true }));
+    T.click(T.button(card, 'Approve'));
+    await settle();
+    const sent = T.called('approve').slice(-1)[0].params;
+    eq('Approve sends the form\'s answers', [sent.session_id, sent.request_id, sent.decision, sent.answers],
+      ['G', form.request_id, 'accept', { team: ['Web'], count: ['2'] }]);
+    check('…and the card leaves', !T.card(form.request_id));
   }
 
   // -------------------------------------------------------------------------
@@ -555,7 +659,7 @@ async function run() {
     eq('no answer-question for it', T.called('answer-question').length, 2);
     eq('it is put away for the session view too', T.agentDismissed.get('A').get(w.qOld.request_id), 'sent');
     check('…and leaves the list', !T.card(w.qOld.request_id));
-    eq('nothing is left', T.cards().length, 1); // B's approval
+    eq('one request is left', T.cards().filter((c) => c.dataset.request).length, 1); // B's approval
   }
 
   // -------------------------------------------------------------------------
@@ -578,7 +682,7 @@ async function run() {
     check('…saying what its row knows and why it couldn\'t load',
       /The agent asked a question\. Couldn’t load it: store closed/.test(stand.textContent));
     check('…with Open session', !!T.button(stand, 'Open session'));
-    eq('it counts once', T.inboxCount(), 3);
+    eq('it counts once', T.inboxCount(), 5);
 
     T.server['answer-question'] = () => { throw new Error('runner gone'); };
     let card = T.card(w.qA.request_id);
@@ -677,7 +781,7 @@ async function run() {
     const T = load();
     T.sessionsLoaded = true;
     await T.land([PRIMARY, sdk('N', 'idle-one', { pending_request: null }),
-      sdk('X', 'exited-one', { agent_state: 'exited', pending_request: pending(question('X', 40)) })]);
+      sdk('X', 'exited-one', { status: 'completed', agent_state: 'exited', pending_request: pending(question('X', 40)) })]);
     T.selectBoard('inbox');
     await settle();
     eq('nothing is read', T.reads(), []);
@@ -698,7 +802,7 @@ async function run() {
     eq('…just now', T.card(q.request_id).querySelector('.inbox-waited').textContent, 'just now');
     check('…and the empty note goes', !T.$('#board .inbox-empty'));
     eq('the ☰ counts it', T.backBadge().textContent, '1');
-    check('…in the singular', /1 question or approval waits/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
+    check('…in the singular', /1 thing waits on you/.test(T.$('#back-to-sidebar').getAttribute('aria-label')));
     T.card(q.request_id).querySelector('.inbox-waited').dataset.since = ago(3);
     T.tickInboxWaited();
     eq('the wait moves on without a redraw', T.card(q.request_id).querySelector('.inbox-waited').textContent, 'waiting 3m');
@@ -730,7 +834,7 @@ async function run() {
     eq('with the flag off, nothing is read', T.called('machine-dispatch-get').length, 0);
     eq('…and nothing waits', T.inboxCount(), 0);
     T.renderSidebar();
-    check('…and with the SDK off, no Inbox pill', !T.$$('#sidebar .nav-pill').some((p) => p.textContent.startsWith('Inbox')));
+    check('…and the pill has no badge', T.pillBadge() === null);
 
     T.server.flags = { 'machines.dispatch': true };
     await T.land([PRIMARY]);
@@ -756,7 +860,7 @@ async function run() {
     check('…as text: no markup from it is drawn', !prompt.querySelector('img') && !T.window.__pwned);
     eq('the work run shows its URL', cards[1].querySelector('.inbox-dispatch-target').textContent,
       'https://github.com/acme/widgets/issues/7');
-    check('…and its merge mode', /full-stop/.test(cards[1].querySelector('.inbox-dispatch-facts').textContent));
+    check('…and its merge setting', /Hold/.test(cards[1].querySelector('.inbox-dispatch-facts').textContent));
     eq('each has Decline and Approve',
       [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent), ['Decline', 'Approve']);
 
@@ -800,6 +904,439 @@ async function run() {
     await T.land([PRIMARY]);
     eq('flag off, its cards go', T.$$('#board .inbox-card-dispatch').length, 0);
     eq('…and nothing is read', T.called('machine-dispatch-get').length, reads);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nSecond PRs: offers on list-sessions rows (crow#1833)');
+  {
+    const T = load();
+    const PR = 'https://github.com/acme/infra/pull/42';
+    const PR2 = 'https://github.com/acme/app/pull/77';
+    const PARENT = sdk('P', 'app-work', { agent_runtime: 'terminal', pending_request: null });
+    const offer = (url, number, repo, minutes, extra) => Object.assign({
+      url, number, repo, branch: 'feature/second', reasons: ['custom_link'], since: ago(minutes),
+      headline: 'PR #' + number + ' in ' + repo + ' isn\'t watched. Give it its own session?',
+    }, extra || {});
+    T.sessionsLoaded = true;
+
+    await T.land([PRIMARY, PARENT]);
+    eq('no offers, nothing waits', T.inboxCount(), 0);
+
+    const rows = () => [PRIMARY, Object.assign({}, PARENT, { pr_offers: [
+      offer(PR, 42, 'acme/infra', 6, { reasons: ['custom_link', 'worktree'] }),
+      offer(PR2, 77, 'acme/app', 2, { branch: 'fix/<b>bold</b>', reasons: ['add_link_skip'] }),
+    ] })];
+    await T.land(rows());
+    eq('the session with the offers waits', T.inboxCount(), 1);
+    T.renderSidebar();
+    check('the Inbox pill shows with no SDK session', !!T.pillBadge());
+    eq('…counting it once', T.pillBadge().textContent, '1');
+    const archived = Object.assign({}, rows()[1], { status: 'archived' });
+    await T.land([PRIMARY, archived]);
+    eq('an archived session offers nothing', T.inboxCount(), 0);
+    await T.land(rows());
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-offer');
+    eq('two offer cards, oldest first', cards.map((c) => c.dataset.offer), [PR, PR2]);
+    const card = cards[0];
+    eq('the card says Second PR', card.querySelector('.inbox-kind').textContent, 'Second PR');
+    eq('…names the session', card.querySelector('.inbox-session').textContent, 'app-work');
+    eq('…asks the question', card.querySelector('.inbox-offer-text').textContent,
+      'PR #42 in acme/infra isn\u2019t watched. Give it its own session?');
+    eq('…links the PR', card.querySelector('.inbox-offer-link').getAttribute('href'), PR);
+    check('…and says why it counts', /linked as custom, opened from another of its worktrees/
+      .test(card.querySelector('.inbox-offer-why').textContent));
+    check('a branch is drawn as text', !cards[1].querySelector('b')
+      && /fix\/<b>bold<\/b>/.test(cards[1].querySelector('.inbox-offer-why').textContent));
+    eq('each has Open session, Not separate work and Spawn a child',
+      [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent),
+      ['Open session', 'Not separate work', 'Spawn a child']);
+
+    // The SDK runtime off for work sessions: every spawn would be refused, so
+    // the open cards say it before a click (review of #2012).
+    const runtime = (work) => () => ({ config: JSON.stringify({ sdkRuntime: { enabled: true, byKind: { work } } }) });
+    const offNote = () => T.$('#board .inbox-card[data-offer="' + PR + '"] .inbox-offer-sdk-off');
+    check('no SDK note before the config is known', !offNote());
+    T.server['get-config'] = runtime('terminal');
+    await T.loadUIConfig();
+    await settle();
+    check('the runtime off for work sessions: the card says so, up front',
+      !!offNote() && /SDK runtime, which is off for work sessions/.test(offNote().textContent));
+    const opens = [];
+    T.setOpenSettings((tab) => opens.push(tab));
+    T.click(T.$('#board .inbox-card[data-offer="' + PR + '"] .inbox-offer-settings'));
+    eq('…and opens the setting', opens, ['experimental']);
+    T.server['get-config'] = runtime('sdk');
+    await T.loadUIConfig();
+    await settle();
+    check('turned on, the note and its button go', !offNote() && !T.$('#board .inbox-offer-settings'));
+
+    // Spawn a child: spawn-child with the session as parent and the PR.
+    const alerts = [];
+    T.setAlert((body, opts) => alerts.push({ body, title: opts && opts.title }));
+    let release;
+    T.server['spawn-child'] = (p) => new Promise((r) => { release = () => r({ session_id: 'child', pr_url: p.pr_url }); });
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR + '"]'), 'Spawn a child'));
+    await settle();
+    eq('Spawn a child sends spawn-child with the parent and the PR, asking crowd to tell the parent',
+      T.called('spawn-child').map((c) => c.params), [{ parent_session_id: 'P', pr_url: PR, notify_takeover: true }]);
+    const busy = T.$('#board .inbox-card[data-offer="' + PR + '"]');
+    check('while it goes, its buttons are off',
+      [...busy.querySelectorAll('.inbox-offer-dismiss, .inbox-offer-spawn')].every((b) => b.disabled));
+    check('…and it says so', /Starting a child/.test(busy.textContent));
+    release();
+    await settle();
+    eq('spawned, it leaves at once', T.$$('#board .inbox-card-offer').map((c) => c.dataset.offer), [PR2]);
+    eq('a clean spawn shows no dialog', alerts, []);
+    await T.land(rows());
+    eq('…and stays gone while crowd still lists it', T.$$('#board .inbox-card-offer').map((c) => c.dataset.offer), [PR2]);
+
+    // Not separate work that fails: the reason shows and the card stays.
+    T.server['pr-offer-dismiss'] = () => { throw new Error('Session not found'); };
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR2 + '"]'), 'Not separate work'));
+    await settle();
+    eq('Not separate work sends pr-offer-dismiss', T.called('pr-offer-dismiss').map((c) => c.params),
+      [{ session_id: 'P', url: PR2 }]);
+    const kept = T.$('#board .inbox-card[data-offer="' + PR2 + '"]');
+    check('a failed dismiss keeps the card', !!kept);
+    eq('…under the reason', kept.querySelector('.agent-request-error').textContent,
+      'Couldn\u2019t dismiss: Session not found');
+    T.server['pr-offer-dismiss'] = (p) => ({ dismissed: true, session_id: p.session_id, url: p.url });
+    T.click(T.button(kept, 'Not separate work'));
+    await settle();
+    eq('dismissed, it leaves', T.$$('#board .inbox-card-offer').length, 0);
+
+    // crowd drops both offers: nothing is held back for later.
+    await T.land([PRIMARY, PARENT]);
+    eq('no offers left, nothing waits', T.inboxCount(), 0);
+    await T.land(rows());
+    eq('an offer listed again after it went is shown again', T.inboxCount(), 1);
+    eq('…each with its card', T.$$('#board .inbox-card-offer').length, 2);
+
+    // A failed spawn keeps the card under the reason.
+    T.server['spawn-child'] = () => { throw new Error('PR #42 is held by session other'); };
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR + '"]'), 'Spawn a child'));
+    await settle();
+    eq('a failed spawn keeps the card, under the reason',
+      T.$('#board .inbox-card[data-offer="' + PR + '"] .agent-request-error').textContent,
+      'Couldn\u2019t spawn a child: PR #42 is held by session other');
+
+    // Open session goes to the parent.
+    T.click(T.button(T.$('#board .inbox-card[data-offer="' + PR + '"]'), 'Open session'));
+    eq('Open session opens the parent', T.opened, ['P']);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nSecond PRs: what a spawn leaves the operator to know (crow#1833)');
+  {
+    const T = load();
+    const PARENT = sdk('P', 'app-work', { agent_runtime: 'terminal', pending_request: null });
+    const offer = (n) => ({
+      url: 'https://github.com/acme/infra/pull/' + n, number: n, repo: 'acme/infra', branch: 'b' + n,
+      reasons: ['worktree'], since: ago(n), headline: '',
+    });
+    T.sessionsLoaded = true;
+    await T.land([PRIMARY, Object.assign({}, PARENT, { pr_offers: [offer(1), offer(2), offer(3), offer(4)] })]);
+    T.selectBoard('inbox');
+    await settle();
+    const alerts = [];
+    T.setAlert((body, opts) => alerts.push({ body, title: opts && opts.title }));
+    const TAKEOVER = 'Session app-work handed its worktree /dev/Corveil/infra-side and branch b1 to infra-pr-1, '
+      + 'which owns them from now on. Stop working there: don\'t edit, commit or push in that worktree from app-work.';
+    const answers = {
+      1: { session_id: 'c1', took_over_worktree: true, parent_notice: 'sent', warning: TAKEOVER },
+      2: { session_id: 'c2', took_over_worktree: true, parent_notice: 'not_sent', warning: TAKEOVER },
+      3: { session_id: 'c3', agent_started: false,
+        warning: 'The session was created, but its agent didn\'t start: boom. Start it with: crow start-agent --session c3' },
+      4: { session_id: 'c4', took_over_worktree: true, parent_notice: 'queued', warning: TAKEOVER },
+    };
+    T.server['spawn-child'] = (p) => answers[Number(p.pr_url.split('/').pop())];
+    for (const n of [1, 2, 3, 4]) {
+      T.click(T.button(T.$('#board .inbox-card[data-offer="' + offer(n).url + '"]'), 'Spawn a child'));
+      await settle();
+    }
+    eq('every spawn asks crowd to tell the parent',
+      T.called('spawn-child').map((c) => c.params.notify_takeover), [true, true, true, true]);
+    eq('each warning is a dialog', alerts.map((a) => a.title),
+      ['Child session started', 'Child session started', 'Child session started', 'Child session started']);
+    check('a takeover crowd told the parent about says so',
+      alerts[0].body.startsWith(TAKEOVER) && /Crow told the parent session\u2019s agent\./.test(alerts[0].body));
+    check('a takeover it couldn\'t tell the parent about asks the operator to',
+      alerts[1].body.startsWith(TAKEOVER)
+      && /couldn\u2019t tell the parent session\u2019s agent/.test(alerts[1].body)
+      && /tell it before it works there again/.test(alerts[1].body));
+    eq('an agent that didn\'t start shows the retry as it came', alerts[2].body, answers[3].warning);
+    check('a notice held for an SDK agent says it is on its way, not lost',
+      alerts[3].body.startsWith(TAKEOVER) && /queued the notice/.test(alerts[3].body)
+      && /gets it as soon as it can/.test(alerts[3].body) && !/tell it before/.test(alerts[3].body));
+    eq('all four cards leave', T.$$('#board .inbox-card-offer').length, 0);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nApproved PRs set to Ask me: merge_ask on list-sessions rows (crow#1977)');
+  {
+    const T = load();
+    const PR = 'https://github.com/acme/app/pull/7';
+    const WORK = sdk('W', 'app-work', { agent_runtime: 'terminal', pending_request: null, autonomy: 'ask' });
+    const asks = () => Object.assign({}, WORK, { merge_ask: {
+      message: 'PR #7 is approved. <b>Ship</b> it?', since: ago(12), pr_url: PR, pr_number: 7,
+    } });
+    T.sessionsLoaded = true;
+    await T.land([PRIMARY, WORK]);
+    eq('an Ask me PR nobody approved asks nothing', T.inboxCount(), 0);
+
+    await T.land([PRIMARY, asks()]);
+    eq('an approved one waits', T.inboxCount(), 1);
+    T.renderSidebar();
+    check('the Inbox pill shows with no SDK session', !!T.pillBadge());
+    check('…without calling it a question', /1 thing waits on you/.test(T.pillBadge().title));
+    T.selectBoard('inbox');
+    await settle();
+    const card = T.$('#board .inbox-card-ask');
+    eq('the card says Approved PR', card.querySelector('.inbox-kind').textContent, 'Approved PR');
+    eq('…names the session', card.querySelector('.inbox-session').textContent, 'app-work');
+    eq('…asks, as text', card.querySelector('.inbox-offer-text').textContent, 'PR #7 is approved. <b>Ship</b> it?');
+    eq('…links the PR', card.querySelector('.inbox-offer-link').getAttribute('href'), PR);
+    eq('it has Open session, Hold and Ship',
+      [...card.querySelectorAll('.agent-request-actions > button')].map((b) => b.textContent),
+      ['Open session', 'Hold', 'Ship']);
+
+    let release;
+    T.server['set-autonomy'] = () => new Promise((resolve) => { release = () => resolve({ ok: true, autonomy: 'ship' }); });
+    T.click(T.button(card, 'Ship'));
+    await settle();
+    eq('Ship calls set-autonomy', T.called('set-autonomy').map((c) => c.params), [{ session_id: 'W', autonomy: 'ship' }]);
+    check('it leaves at once', !T.$('#board .inbox-card-ask'));
+    await T.land([PRIMARY, asks()]);
+    check('…and a poll before crowd answered keeps it gone', !T.$('#board .inbox-card-ask'));
+    release();
+    await settle();
+
+    T.server['set-autonomy'] = () => { throw new Error('not signed in'); };
+    await T.land([PRIMARY, asks()]);
+    T.click(T.button(T.$('#board .inbox-card-ask'), 'Hold'));
+    await settle();
+    check('a failed answer brings the card back', !!T.$('#board .inbox-card-ask'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nFailing jobs: list-sessions failing_jobs (crow#1980)');
+  {
+    const T = load();
+    const JOB = '11111111-2222-3333-4444-555555555555';
+    const JOB2 = '66666666-7777-8888-9999-000000000000';
+    const opened = [];
+    T.window.openJobSettings = (id) => { opened.push(id); };
+    T.sessionsLoaded = true;
+
+    await T.land([PRIMARY]);
+    eq('a crowd that lists none: nothing waits', T.inboxCount(), 0);
+
+    T.server.failing_jobs = [
+      { job_id: JOB, name: 'Backlog brief', shared: false, failures: 14, since: ago(20160), retrying: false,
+        session_id: '9C3A0000-0000-0000-0000-000000000000',
+        error: 'The Manager session no longer exists. <img src=x onerror="window.__pwned=1">' },
+      { job_id: JOB2, name: 'Nightly triage', shared: true, failures: 2, since: ago(60), retrying: true,
+        session_id: PRIMARY.id, error: null },
+    ];
+    await T.land([PRIMARY]);
+    eq('each failing job waits', T.inboxCount(), 2);
+    T.renderSidebar();
+    check('the Inbox pill shows with no SDK session', !!T.pillBadge());
+    eq('…counting them', T.pillBadge().textContent, '2');
+    check('…without calling them questions', /2 things wait on you/.test(T.pillBadge().title));
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-job');
+    eq('a card each, oldest failure first', cards.map((c) => c.dataset.job), [JOB, JOB2]);
+    eq('it says what it is', cards[0].querySelector('.inbox-kind').textContent, 'Job failed');
+    eq('…which job', cards[0].querySelector('.inbox-session').textContent, 'Backlog brief');
+    const error = cards[0].querySelector('.inbox-job-error');
+    check('…its error, as text', /no longer exists\. <img/.test(error.textContent)
+      && !error.querySelector('img') && !T.window.__pwned);
+    check('…how often, and since when', /^Failed 14 times in a row since /.test(cards[0].querySelector('.inbox-job-streak').textContent));
+    check('a job retried every tick gives no count', /^Keeps failing since /.test(cards[1].querySelector('.inbox-job-streak').textContent));
+    eq('a failure with no reason says so', cards[1].querySelector('.inbox-job-error').textContent, 'It gave no reason.');
+    check('no Open session for one that is gone', !T.button(cards[0], 'Open session'));
+    T.click(T.button(cards[1], 'Open session'));
+    eq('Open session opens the one it failed in', T.opened, [PRIMARY.id]);
+    T.click(T.button(cards[0], 'Open job'));
+    T.click(cards[1].querySelector('.inbox-session'));
+    eq('Open job, and its name, open the job', opened, [JOB, JOB2]);
+
+    T.server.failing_jobs = T.server.failing_jobs.slice(1);
+    await T.land([PRIMARY]);
+    eq('a job that succeeded leaves', T.$$('#board .inbox-card-job').map((c) => c.dataset.job), [JOB2]);
+    T.server.failing_jobs = [];
+    await T.land([PRIMARY]);
+    eq('…and so does the last one', T.$$('#board .inbox-card').length, 0);
+    T.renderSidebar();
+    check('…and the badge', T.pillBadge() === null);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nMerge alerts: list-sessions merge_alerts (crow#1982)');
+  {
+    const T = load();
+    T.sessionsLoaded = true;
+    const repo = (name, minutes, ...lines) => ({ repo: name, since: ago(minutes),
+      alerts: lines.map((text) => ({ metric: 'suites_per_merged_pr', text })) });
+
+    await T.land([PRIMARY]);
+    eq('a crowd that lists none: nothing waits', T.inboxCount(), 0);
+
+    T.server.merge_alerts = [
+      repo('acme/api', 60, '4.1 full suites per merged PR. Normal here is 2.', 'A second line <img src=x>'),
+      repo('acme/site', 300, 'PR #7 is held, and a branch update started a full suite on it.'),
+    ];
+    await T.land([PRIMARY]);
+    T.renderSidebar();
+    eq('one item per repo, however many numbers', T.pillBadge().textContent, '2');
+    check('…not called questions', /2 things wait on you/.test(T.pillBadge().title));
+
+    T.selectBoard('inbox');
+    await settle();
+    const cards = T.$$('#board .inbox-card-merges');
+    eq('oldest first', cards.map((c) => c.dataset.repo), ['acme/site', 'acme/api']);
+    eq('a line per number, as text', [...cards[1].querySelectorAll('.inbox-merge-line')].map((n) => n.textContent),
+      ['4.1 full suites per merged PR. Normal here is 2.', 'A second line <img src=x>']);
+    check('it says when it goes', /^Since .*stays here until it recovers\.$/.test(cards[0].querySelector('.inbox-job-streak').textContent));
+    check('nothing to dismiss', cards[0].querySelectorAll('.agent-request-actions button').length === 1);
+
+    await T.land([PRIMARY]);
+    check('the same alert on the next poll is the same card', T.$$('#board .inbox-card-merges')[0] === cards[0]);
+
+    T.server.merge_alerts = T.server.merge_alerts.slice(0, 1);
+    await T.land([PRIMARY]);
+    eq('a repo that recovered leaves', T.$$('#board .inbox-card-merges').map((c) => c.dataset.repo), ['acme/api']);
+    T.click(T.button(T.$$('#board .inbox-card-merges')[0], 'Open Scorecard'));
+    eq('Open Scorecard opens it', T.selectedBoard, 'scorecard');
+    T.server.merge_alerts = undefined;
+    await T.land([PRIMARY]);
+    eq('…and so does the last one', T.inboxCount(), 0);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAWS sign-ins: list-sessions aws_waits (crow#2014)');
+  {
+    const T = load();
+    T.sessionsLoaded = true;
+    const LINK = 'https://device.sso.us-east-1.amazonaws.com/?user_code=WXYZ-TEST';
+    const work = { id: 'W', name: 'release-run', status: 'active', kind: 'work', agent_runtime: 'terminal' };
+    const since = [ago(9), ago(4)];
+    const aws = (over) => Object.assign({
+      profile: 'demo', state: 'signed_out', signed_in: false, expected_account: '111122223333', found_account: null,
+      message: 'AWS profile demo is signed out.', since: since[0], signing_in: null, sign_in_error: null,
+      sessions: [{ session_id: 'W', session_name: 'release-run', steps: ['read the logs', '<img src=x>'], since: since[0] },
+        { session_id: 'gone', session_name: 'other-run', steps: ['roll out'], since: since[1] }],
+    }, over || {});
+    const card = () => T.$('#board .inbox-card-aws');
+    const text = (sel) => (card().querySelector(sel) || {}).textContent;
+    const buttons = () => [...card().querySelectorAll('.agent-request-actions button')].map((b) => b.textContent);
+    const land = async (...waits) => { T.server.aws_waits = waits; await T.land([PRIMARY, work]); };
+
+    await land(aws());
+    T.renderSidebar();
+    eq('one card per profile, with no SDK session', T.pillBadge().textContent, '1');
+    check('…not called a question', /1 thing waits on you/.test(T.pillBadge().title));
+    check('…and it has a row under Needs you, counted there too', /AWS sign-in/.test(T.$('#sidebar').textContent)
+      && T.$('#sidebar .divider-needs .shelf-count').textContent === '1');
+    T.selectBoard('inbox');
+    await settle();
+    eq('where the profile stands', text('.inbox-aws-state'), 'AWS profile demo is signed out.');
+    eq('who waits, with which steps, as text', [...card().querySelectorAll('.inbox-aws-wait')].map((w) => w.textContent),
+      ['release-run waits to:read the logs<img src=x>', 'other-run waits to:roll out']);
+    eq('a remote browser offers only the phone', buttons(), ['Sign in from my phone']);
+    T.click(T.button(card(), 'release-run'));
+    eq('the session opens from its name', T.opened, ['W']);
+
+    T.uiConfig.isLocal = true;
+    T.renderBoard();
+    eq('a local browser offers both', buttons(), ['Sign in on this Mac', 'Sign in from my phone']);
+
+    // From a phone: the link and the code, once crowd has them.
+    let answer = null;
+    T.server['aws-login-start'] = () => new Promise((resolve) => { answer = resolve; });
+    T.click(T.button(card(), 'Sign in from my phone'));
+    await settle();
+    eq('it asks for the device flow', T.called('aws-login-start').pop().params, { profile: 'demo', mode: 'device' });
+    eq('nothing else can start meanwhile', buttons(), ['Cancel sign-in']);
+    check('…nor be cancelled before it has an id', T.button(card(), 'Cancel sign-in').disabled);
+    answer({ flow_id: 'f1', url: LINK, code: 'WXYZ-TEST' });
+    await settle();
+    eq('the link', card().querySelector('.inbox-aws-link').href, LINK);
+    check('…opens elsewhere, without a referrer', card().querySelector('.inbox-aws-link').rel === 'noopener noreferrer'
+      && card().querySelector('.inbox-aws-link').target === '_blank');
+    eq('the code', text('.inbox-aws-code'), 'WXYZ-TEST');
+    await land(aws());
+    check('a list-sessions read before the sign-in started doesn\'t drop it', !!card().querySelector('.inbox-aws-code'));
+    const running = { signing_in: { flow_id: 'f1', mode: 'device' } };
+    await land(aws(running));
+    const drawn = card();
+    await land(aws(running));
+    check('the next poll keeps the card', card() === drawn);
+
+    // Cancelled here.
+    T.click(T.button(card(), 'Cancel sign-in'));
+    await settle();
+    eq('Cancel names the sign-in', T.called('aws-login-cancel').pop().params, { flow_id: 'f1' });
+    await land(aws({ sign_in_error: 'The sign-in was cancelled. Start it again when you\'re ready.' }));
+    check('the link is gone', !card().querySelector('.inbox-aws-flow'));
+    eq('…and the card says why', text('.agent-request-error'), 'The sign-in was cancelled. Start it again when you\'re ready.');
+
+    // A sign-in another page started.
+    await land(aws({ signing_in: { flow_id: 'f2', mode: 'browser' } }));
+    check('no link here for it', !card().querySelector('.inbox-aws-link') && /is running/.test(text('.inbox-aws-flow')));
+    eq('it can be cancelled or replaced', buttons(), ['Cancel sign-in', 'Sign in on this Mac', 'Sign in from my phone']);
+    T.click(T.button(card(), 'Cancel sign-in'));
+    await settle();
+    eq('Cancel names that one', T.called('aws-login-cancel').pop().params, { flow_id: 'f2' });
+
+    // On this Mac: no code. It ends: this page's panel goes.
+    await land(aws());
+    T.server['aws-login-start'] = () => ({ flow_id: 'f3', url: 'https://oidc.us-east-1.amazonaws.com/authorize?x=1', code: null });
+    T.click(T.button(card(), 'Sign in on this Mac'));
+    await settle();
+    eq('it asks for the browser', T.called('aws-login-start').pop().params, { profile: 'demo', mode: 'browser' });
+    check('no code to show', !card().querySelector('.inbox-aws-code') && !!card().querySelector('.inbox-aws-link'));
+    await land(aws({ signing_in: { flow_id: 'f3', mode: 'browser' } }));
+    await land(aws({ state: 'other_account', found_account: '444455556666',
+      message: 'AWS profile demo is signed in to account 444455556666, not the expected 111122223333.' }));
+    check('it ended', !card().querySelector('.inbox-aws-flow'));
+    check('the account that was found', text('.inbox-aws-state').includes('444455556666'));
+    eq('the number can be corrected', buttons(), ['Open Settings', 'Sign in on this Mac', 'Sign in from my phone']);
+
+    // Links that aren't AWS's, and a start that failed.
+    for (const url of ['https://amazonaws.com.evil.test/', 'http://device.sso.us-east-1.amazonaws.com/', 'javascript:alert(1)',
+      'https://user:pw@device.sso.us-east-1.amazonaws.com/', null]) {
+      T.server['aws-login-start'] = () => ({ flow_id: 'bad', url, code: null });
+      T.click(T.button(card(), 'Sign in from my phone'));
+      await settle();
+      check('refused: ' + url, !card().querySelector('.inbox-aws-link') && /did not return/.test(text('.agent-request-error')));
+      eq('…and its sign-in stopped', T.called('aws-login-cancel').pop().params, { flow_id: 'bad' });
+    }
+    T.server['aws-login-start'] = () => { throw new Error('AWS profile demo has no SSO sign-in set up.'); };
+    T.click(T.button(card(), 'Sign in from my phone'));
+    await settle();
+    eq('a failed start says why', text('.agent-request-error'), 'AWS profile demo has no SSO sign-in set up.');
+
+    // A profile the operator hasn't added.
+    let opened = null;
+    T.setOpenSettings((tab) => { opened = tab; });
+    await land(aws({ profile: 'new-one', state: 'not_added', message: 'AWS profile new-one isn\'t added to Crow yet.' }));
+    eq('no sign-in before it is added', buttons(), ['Open Settings']);
+    T.click(T.button(card(), 'Open Settings'));
+    eq('Open Settings goes to Integrations', opened, 'integrations');
+
+    await land();
+    T.renderSidebar();
+    eq('signed in, or withdrawn: the card is gone', [T.inboxCount(), T.$$('#board .inbox-card-aws').length], [0, 0]);
+    T.server.aws_waits = undefined;
+    await T.land([PRIMARY, work]);
+    eq('a crowd without it lists none', T.inboxCount(), 0);
   }
 
   // -------------------------------------------------------------------------

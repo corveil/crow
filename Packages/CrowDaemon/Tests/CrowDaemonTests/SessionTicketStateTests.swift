@@ -86,6 +86,18 @@ import CrowPersistence
         #expect(workRow?["is_explore"]?.boolValue == false)
     }
 
+    @Test @MainActor func emitsIsCascade() async {
+        let appState = AppState()
+        let cascade = Session(name: "crow-1802-cascade-x", isCascade: true)
+        let work = Session(name: "work-one")
+        appState.sessions = [cascade, work]
+
+        let resp = await router(appState).handle(request: JSONRPCRequest(id: 1, method: "list-sessions"))
+        let rows = sessions(resp.result)
+        #expect(rows.first { $0["id"]?.stringValue == cascade.id.uuidString }?["is_cascade"] == .bool(true))
+        #expect(rows.first { $0["id"]?.stringValue == work.id.uuidString }?["is_cascade"] == .bool(false))
+    }
+
     /// #1614: every row says how its agent runs, `terminal` by default.
     @Test @MainActor func emitsAgentRuntime() async {
         let appState = AppState()

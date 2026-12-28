@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ArgumentParser
 import CrowCore
+import CrowIPC
 @testable import CrowCLILib
 
 // MARK: - Board & workflow command parsing (CROW-817)
@@ -26,6 +27,16 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
             _ = try WorkOnIssue.parse(["--url", bad])
         }
     }
+}
+
+/// `--wait` exits 0 only for a setup that finished (crow#1988).
+@Test func workOnIssueWaitFailsWithoutAnOutcome() {
+    func failed(_ status: String, wait: Bool) -> Bool { WorkOnIssue.failed(["status": .string(status)], wait: wait) }
+    #expect(!failed("ok", wait: true))
+    #expect(failed("error", wait: true))
+    #expect(failed("already_dispatching", wait: true))
+    #expect(!failed("already_dispatching", wait: false))
+    #expect(!failed("dispatched", wait: false))
 }
 
 // MARK: batch-work-on-issues
@@ -149,6 +160,29 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     ])
 }
 
+// MARK: An epic's cascade
+
+@Test func startWorkAndWorkOnIssueSendACascade() throws {
+    let flags = "--gate auto --reviewer octocat"
+    for args in [["--cascade", "--cascade-flags", flags], ["--cascade-flags=\(flags)", "--cascade"]] {
+        let start = try StartWork.parse(["--url", issueURL] + args).sentParams(environment: [:])
+        #expect(start["cascade"] == .bool(true))
+        #expect(start["cascade_flags"] == .string(flags))
+        let board = try WorkOnIssue.parse(["--url", issueURL] + args).sentParams()
+        #expect(board["cascade"] == .bool(true))
+        #expect(board["cascade_flags"] == .string(flags))
+    }
+    let plain = try StartWork.parse(["--url", issueURL, "--cascade"]).sentParams(environment: [:])
+    #expect(plain["cascade"] == .bool(true))
+    #expect(plain["cascade_flags"] == nil)
+}
+
+@Test func aCascadeCantExploreAndItsFlagsNeedIt() {
+    for args in [["--cascade", "--explore"], ["--cascade-flags", "--dry-run"]] {
+        #expect(throws: (any Error).self) { _ = try StartWork.parse(["--url", issueURL] + args) }
+    }
+}
+
 // MARK: Lineage (crow#1820)
 
 /// Run inside a Crow session, the spawn verbs name it as `from_session`, which
@@ -198,6 +232,16 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(cmd.agent == "some-future-agent")
 }
 
+// MARK: create-manager --host (crow#1832)
+
+@Test func createManagerParsesHost() throws {
+    #expect(try CreateManager.parse([]).host == nil)
+    for host in ["auto", "this", "Mac mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
+        #expect(try CreateManager.parse(["--host", host]).host == host)
+    }
+    #expect(throws: (any Error).self) { _ = try CreateManager.parse(["--host", "  "]) }
+}
+
 // MARK: create-manager --runtime (crow#1634)
 
 @Test func createManagerParsesRuntime() throws {
@@ -208,6 +252,13 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     #expect(throws: (any Error).self) { _ = try CreateManager.parse(["--runtime", "rocket"]) }
     // Longer than the daemon's own wait for an SDK Manager's runner.
     #expect(createManagerTimeout > 40)
+    // A host that asks the gateway (its key and machines, 15 s each) waits
+    // that much longer; this machine asks it nothing (crow#1832).
+    #expect(createManagerTimeout(host: "auto") >= 40 + 15 + 15 + 15)
+    #expect(createManagerTimeout(host: "Mini") == createManagerTimeout(host: "auto"))
+    #expect(createManagerTimeout(host: "this") == createManagerTimeout)
+    #expect(createManagerTimeout(host: " Local ") == createManagerTimeout)
+    #expect(createManagerTimeout(host: nil) == createManagerTimeout)
 }
 
 // MARK: create-manager --name / --prompt / --prompt-file (CROW-1474)

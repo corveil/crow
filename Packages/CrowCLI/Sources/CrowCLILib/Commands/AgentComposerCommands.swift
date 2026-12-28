@@ -101,11 +101,11 @@ public struct GetAgentOptions: ParsableCommand {
             Also lists what it can change to: "models" (each with its effort levels and \
             whether it has Auto mode), "effort_levels" for the current model, and \
             "permission_modes". The models are the ones this session's Claude Code offers \
-            ("catalog": "live"), read from its runner while Claude Code runs: reading never \
-            starts it. Until this session's list is known, another session's is shown \
+            ("catalog": "live"), read from its runner: reading never starts the session's \
+            Claude Code. Until this session's list is known, another session's is shown \
             ("cached"); with neither the list is empty ("none"). "model_default" and \
-            "effort_default" are true when none was chosen (Claude Code's default model, the \
-            model's default effort). "auto_per_model" is false when Auto doesn't depend on \
+            "effort_default" are true when none was chosen: "model" and "effort" are then the \
+            defaults in effect, null when not known. "auto_per_model" is false when Auto doesn't depend on \
             the model (Codex, whose Auto is its own reviewer). "context_window" is the current \
             model's window in tokens.
             """)

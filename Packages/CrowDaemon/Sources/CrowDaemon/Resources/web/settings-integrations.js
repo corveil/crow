@@ -340,12 +340,221 @@
 
   function renderIntegrations(body) {
     renderClaudeCard(body);
+    renderCodexCard(body);
+    renderAwsCard(body);
+    renderReleaseUrlsCard(body);
     body.appendChild(S.group('Corveil'));
     body.appendChild(el('div', 'st-help',
       'Connect Crow to your Corveil account to provision AI-gateway keys and ship '
       + 'session transcripts to the organizational knowledge graph.'));
     renderCorveilCard(body);
     renderMachineCard(body);
+    renderMachineWeights(body);
+  }
+
+  // ---- AWS (crow#2014) ------------------------------------------------------
+  //
+  // The AWS profiles Crow may ask about, each with the account number it should
+  // reach. Until one is added Crow runs no AWS command for it. Read from
+  // `get-aws-sign-in`; adding and removing go through `aws-profile-set` and
+  // `aws-profile-remove`, which only this web UI in a local browser may call
+  // (an agent's `crow` can't). Not part of the Save flow: they live in
+  // aws-sign-in.json, not config.json.
+  let awsState = null;   // the last answer, so a re-render paints at once
+  let awsNote = '';      // the line under the form (added / failed)
+  let awsDraft = { name: '', account: '' };
+
+  function awsErrText(e) { return (e && e.message) || String(e || 'error'); }
+
+  function renderAwsCard(body) {
+    awsNote = '';
+    body.appendChild(S.group('AWS'));
+    body.appendChild(el('div', 'st-help',
+      'A session whose steps need AWS can wait for a sign-in: it shows in the Inbox, and Crow tells the session '
+      + 'once you have signed in. Add each profile once, with the account number it should reach. Crow then asks '
+      + 'the AWS CLI whether it is signed in, only while a session waits or asks. It reads no file in ~/.aws and '
+      + 'keeps no credential.'));
+    const card = el('div', 'st-aws');
+    body.appendChild(card);
+    if (awsState) paintAwsCard(card);
+    else card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadAws(card);
+  }
+
+  async function loadAws(card) {
+    let res;
+    try {
+      res = await rpc('get-aws-sign-in');
+    } catch (e) {
+      if (card.isConnected && !awsState) {
+        card.replaceChildren(el('div', 'st-perm-status', 'Could not read the AWS profiles: ' + awsErrText(e)));
+      }
+      return;
+    }
+    const before = JSON.stringify(awsState && awsState.profiles);
+    awsState = { profiles: (res && res.profiles) || [] };
+    if (!card.isConnected) return;
+    // The same profiles: leave the form alone, someone may be typing in it.
+    if (JSON.stringify(awsState.profiles) === before) return;
+    paintAwsCard(card);
+  }
+
+  function paintAwsCard(card) {
+    card.replaceChildren();
+    const profiles = awsState.profiles;
+    if (!profiles.length) card.appendChild(el('div', 'st-empty', 'No AWS profiles yet: Crow runs no AWS command.'));
+    for (const p of profiles) {
+      const row = el('div', 'st-row st-aws-profile');
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', p.name));
+      main.appendChild(el('div', 'st-row-sub', 'Account ' + p.account));
+      row.appendChild(main);
+      if (S.isLocal) {
+        const remove = el('button', 'action-btn action-danger', 'Remove');
+        remove.type = 'button';
+        remove.setAttribute('aria-label', 'Remove AWS profile ' + p.name);
+        remove.onclick = () => removeAwsProfile(card, p);
+        row.appendChild(remove);
+      }
+      card.appendChild(row);
+    }
+    if (!S.isLocal) {
+      card.appendChild(S.readonlyNote(
+        'Add or remove AWS profiles from a local browser (on the machine running crowd).'));
+      return;
+    }
+    const field = (key, placeholder, mode) => {
+      const input = el('input', 'st-input st-aws-' + key);
+      input.type = 'text';
+      input.placeholder = placeholder;
+      input.autocomplete = 'off';
+      input.spellcheck = false;
+      if (mode) input.inputMode = mode;
+      input.value = awsDraft[key];
+      input.oninput = () => { awsDraft[key] = input.value; };
+      input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); addAwsProfile(card); } };
+      return input;
+    };
+    card.appendChild(S.field('Profile name', field('name', 'my-profile'),
+      'As in your AWS config. Using a name from the list changes its account number.'));
+    card.appendChild(S.field('Account number', field('account', '123456789012', 'numeric'),
+      'The 12-digit account a sign-in to this profile should reach. If it reaches another one, no session is told to go on.'));
+    const add = el('button', 'action-btn action-primary st-aws-add', 'Add profile');
+    add.type = 'button';
+    add.onclick = () => addAwsProfile(card);
+    card.appendChild(S.field(null, add));
+    const note = el('div', 'st-perm-status st-aws-note', awsNote);
+    note.setAttribute('role', 'status');
+    card.appendChild(note);
+  }
+
+  async function awsWrite(card, method, params, done) {
+    const buttons = card.querySelectorAll('button');
+    buttons.forEach((b) => { b.disabled = true; });
+    try {
+      const res = await rpc(method, params);
+      awsState = { profiles: (res && res.profiles) || [] };
+      awsNote = done();
+    } catch (e) {
+      awsNote = 'Failed: ' + awsErrText(e);
+    }
+    if (card.isConnected) paintAwsCard(card);
+  }
+
+  function addAwsProfile(card) {
+    const name = awsDraft.name.trim();
+    const account = awsDraft.account.trim();
+    if (!name || !account) {
+      awsNote = 'Enter the profile name and its account number.';
+      paintAwsCard(card);
+      return;
+    }
+    return awsWrite(card, 'aws-profile-set', { name, account }, () => {
+      awsDraft = { name: '', account: '' };
+      return 'Saved ' + name + '.';
+    });
+  }
+
+  async function removeAwsProfile(card, p) {
+    if (!await confirmModal(
+      'Remove the AWS profile ' + p.name + '? Crow stops asking about it, and a session that waits on it isn’t told '
+      + 'about a sign-in. Your AWS config stays as it is.',
+      { title: 'Remove AWS profile', okLabel: 'Remove', danger: true })) return;
+    await awsWrite(card, 'aws-profile-remove', { name: p.name }, () => 'Removed ' + p.name + '.');
+  }
+
+  // ---- Releases (crow#2016) -------------------------------------------------
+  //
+  // The version URLs in the repos' release recipes. After a deploy Crow reads
+  // one to see which version is live, but only after a yes here. An agent
+  // writes the recipe, so `release-version-url-allow` answers this web UI alone.
+  let releaseUrls = null;   // the last answer, so a re-render paints at once
+  let releaseUrlsNote = '';
+
+  function renderReleaseUrlsCard(body) {
+    releaseUrlsNote = '';
+    body.appendChild(S.group('Releases'));
+    body.appendChild(el('div', 'st-help',
+      'A repo’s release recipe can name an address that answers with the version that is live. Crow reads it after a '
+      + 'deploy, once you allow it here: a plain request, with no credentials. If the recipe changes to another '
+      + 'address, that one needs its own yes.'));
+    const card = el('div', 'st-release-urls');
+    body.appendChild(card);
+    if (releaseUrls) paintReleaseUrls(card);
+    else card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadReleaseUrls(card);
+  }
+
+  async function loadReleaseUrls(card) {
+    try {
+      releaseUrls = await rpc('release-urls');
+    } catch (e) {
+      if (card.isConnected && !releaseUrls) {
+        card.replaceChildren(el('div', 'st-perm-status',
+          'Could not read the version URLs: ' + ((e && e.message) || String(e || 'error'))));
+      }
+      return;
+    }
+    if (card.isConnected) paintReleaseUrls(card);
+  }
+
+  function paintReleaseUrls(card) {
+    card.replaceChildren();
+    const rows = releaseUrls.urls || [];
+    if (!rows.length) card.appendChild(el('div', 'st-empty', 'No recipe names a version URL.'));
+    for (const u of rows) {
+      const row = el('div', 'st-row st-release-url');
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', u.repo));
+      main.appendChild(el('div', 'st-row-sub', u.url));
+      main.appendChild(el('div', 'st-row-sub', (u.allowed ? 'Crow may read it' : 'Not allowed: Crow doesn’t read it')
+        + (u.in_recipe ? '' : ' · no longer in the recipe')));
+      row.appendChild(main);
+      const button = el('button', 'action-btn ' + (u.allowed ? 'action-danger' : 'action-primary'),
+        u.allowed ? 'Stop reading' : 'Allow');
+      button.type = 'button';
+      button.setAttribute('aria-label', (u.allowed ? 'Stop reading ' : 'Allow ') + u.url + ' for ' + u.repo);
+      button.onclick = () => setReleaseUrl(card, u);
+      row.appendChild(button);
+      card.appendChild(row);
+    }
+    for (const bad of releaseUrls.unreadable || []) {
+      card.appendChild(el('div', 'st-perm-status', bad.name + ': ' + bad.reason));
+    }
+    const note = el('div', 'st-perm-status st-release-urls-note', releaseUrlsNote);
+    note.setAttribute('role', 'status');
+    card.appendChild(note);
+  }
+
+  async function setReleaseUrl(card, u) {
+    card.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      releaseUrls = await rpc('release-version-url-allow', { repo: u.repo, url: u.url, allowed: !u.allowed });
+      releaseUrlsNote = (u.allowed ? 'Crow no longer reads ' : 'Crow may read ') + u.url + '.';
+    } catch (e) {
+      releaseUrlsNote = 'Failed: ' + ((e && e.message) || String(e || 'error'));
+    }
+    if (card.isConnected) paintReleaseUrls(card);
   }
 
   // ---- This machine (crow#1821) -------------------------------------------
@@ -503,6 +712,109 @@
     save.onclick = () => send(input.value.trim() || null);
     reset.onclick = () => send(null);
     input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save.onclick(); } };
+  }
+
+  // ---- Machines (crow#1832) -----------------------------------------------
+  //
+  // How this machine's picker weighs each of your machines when New's
+  // Host is Automatic, while the machines.picker trial is on:
+  // each machine `machines-list` returns once, with its load and score, and a
+  // weight select that saves through `machines-weight-set` at once. Weights
+  // are this crowd's own (machine.json), not part of the Save flow.
+  const MACHINE_WEIGHTS = [['prefer', 'Prefer'], ['normal', 'Normal'], ['less', 'Less often'], ['manual', 'Manual only']];
+
+  function renderMachineWeights(body) {
+    if (typeof machinesPickerOn === 'undefined' || !machinesPickerOn) return;
+    body.appendChild(S.group('Machines'));
+    body.appendChild(el('div', 'st-help',
+      'How much this machine’s picker likes sending a new Manager to each of your machines when '
+      + 'New’s Host is Automatic. A machine’s score is weight × cores × '
+      + '(1 − CPU) × free memory, and one that stays up beats one that doesn’t. Manual only keeps '
+      + 'a machine out of Automatic’s picks; you can still pick it by hand.'));
+    const card = el('div', 'st-machine-weights');
+    body.appendChild(card);
+    card.appendChild(el('div', 'st-perm-status', 'Loading…'));
+    loadMachineWeights(card);
+  }
+
+  async function loadMachineWeights(card) {
+    let res;
+    try {
+      res = await rpc('machines-list');
+    } catch (e) {
+      if (card.isConnected) {
+        card.replaceChildren(el('div', 'st-perm-status', 'Could not list your machines: ' + ((e && e.message) || e)));
+      }
+      return;
+    }
+    if (card.isConnected) paintMachineWeights(card, res || {});
+  }
+
+  // "12 cores · CPU 62% · 21% memory free · stays up · score 23.9", or why
+  // Automatic passes it over.
+  function machineLoadSub(m) {
+    const parts = [];
+    if (m.this_machine) parts.push('this machine');
+    if (m.cores) parts.push(m.cores + ' cores');
+    if (typeof m.cpu === 'number') parts.push('CPU ' + Math.round(m.cpu * 100) + '%');
+    if (typeof m.free_memory === 'number') parts.push(Math.round(m.free_memory * 100) + '% memory free');
+    if (m.always_on) parts.push('stays up');
+    if (m.online === false) parts.push('offline');
+    if (m.skip_text && m.skip !== 'offline') parts.push(m.skip_text);
+    else if (typeof m.score === 'number') parts.push('score ' + (Math.round(m.score * 10) / 10));
+    return parts.join(' · ');
+  }
+
+  function paintMachineWeights(card, res) {
+    card.replaceChildren();
+    const seen = new Set();
+    const rows = (res.machines || []).filter((m) => {
+      const key = String(m.machine_uid || '').toLowerCase();
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    rows.sort((a, b) => (b.this_machine ? 1 : 0) - (a.this_machine ? 1 : 0));
+    for (const m of rows) {
+      const row = el('div', 'st-row st-machine-weight');
+      row.appendChild(el('span', 'st-corveil-dot' + (m.online !== false ? ' on' : '')));
+      const main = el('div', 'st-row-main');
+      main.appendChild(el('div', 'st-row-title', m.label || m.machine_uid));
+      main.appendChild(el('div', 'st-row-sub', machineLoadSub(m)));
+      row.appendChild(main);
+      const sel = el('select', 'st-input st-machine-weight-select');
+      sel.setAttribute('aria-label', 'Weight for ' + (m.label || m.machine_uid));
+      for (const [value, label] of MACHINE_WEIGHTS) {
+        const opt = el('option', null, label);
+        opt.value = value;
+        sel.appendChild(opt);
+      }
+      sel.value = m.weight || 'normal';
+      const status = el('div', 'st-perm-status st-machine-weight-status');
+      sel.onchange = async () => {
+        const weight = sel.value;
+        sel.disabled = true;
+        status.textContent = 'Saving…';
+        try {
+          await rpc('machines-weight-set', { machine: m.this_machine ? 'this' : m.machine_uid, weight });
+          m.weight = weight;
+          status.textContent = 'Saved.';
+        } catch (e) {
+          sel.value = m.weight || 'normal';
+          status.textContent = 'Failed: ' + ((e && e.message) || e);
+        } finally {
+          sel.disabled = false;
+        }
+      };
+      row.appendChild(sel);
+      card.appendChild(row);
+      card.appendChild(status);
+    }
+    if (!rows.length) card.appendChild(el('div', 'st-empty', 'No machines are registered yet.'));
+    if (res.warning) card.appendChild(el('div', 'st-empty', res.warning));
+    for (const e of res.errors || []) {
+      card.appendChild(el('div', 'st-empty', (e.base_url || 'A gateway') + ': ' + (e.error || 'didn’t answer')));
+    }
   }
 
   // Connected = the block is present with a non-empty client id. The block reaches
@@ -1000,6 +1312,160 @@
       'Asks Claude Code again; it can take up to a minute.'
       + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
     return card;
+  }
+
+  // ---- Codex (crow#1875) ---------------------------------------------------
+  //
+  // Which Codex account SDK sessions run as, and its plan's 5-hour and weekly
+  // windows. Both come from `agent-runtime-status`'s `codex_account`: crowd's
+  // host check asks Codex itself (`account/read`, then
+  // `account/rateLimits/read`), and Codex SDK sessions' rate-limit updates
+  // keep the windows current. Crow never reads Codex's credential files and
+  // never signs Codex in, so the card has no Sign in button: signed out, it
+  // says to run `codex login`. Shown beside Claude Code's, while the SDK
+  // runtime is on.
+  let codexStatus = null;        // last agent-runtime-status answer
+  let codexStatusError = '';     // last read failure
+  let codexRechecking = false;   // a Recheck (refresh: true) is in flight
+  let codexCard = null;          // the mounted card, replaced on every repaint
+
+  function renderCodexCard(body) {
+    if (!claudeCardVisible()) { codexCard = null; return; }
+    codexCard = buildCodexCard();
+    body.appendChild(codexCard);
+    loadCodexStatus(false);
+  }
+
+  function paintCodexCard() {
+    const old = codexCard;
+    if (!old || !old.isConnected) return;
+    const next = buildCodexCard();
+    old.replaceWith(next);
+    codexCard = next;
+  }
+
+  async function loadCodexStatus(refresh) {
+    if (refresh) { codexRechecking = true; paintCodexCard(); }
+    try {
+      codexStatus = await rpc('agent-runtime-status', refresh ? { refresh: true } : {},
+        { timeoutMs: CLAUDE_STATUS_TIMEOUT_MS });
+      codexStatusError = '';
+    } catch (e) {
+      codexStatusError = claudeErrText(e);
+    }
+    if (refresh) codexRechecking = false;
+    paintCodexCard();
+  }
+
+  // Codex's window names (codexRateLimits in the runtime): its 300-minute
+  // window is `five_hour` and its 10080-minute one `seven_day`.
+  const CODEX_WINDOWS = [['five_hour', '5-hour'], ['seven_day', 'Weekly']];
+  function isoTime(value) {
+    const d = value ? new Date(value) : null;
+    return d && !isNaN(d.getTime()) ? d : null;
+  }
+  // A window that has reset since its reading is left out: Codex counts it
+  // afresh, so its number and a "limit reached" are stale (crow#1875). crowd
+  // leaves it out of runtime-status too; this covers a page left open across
+  // the reset. The line ends with when the oldest reading shown was taken,
+  // which isn't the check's time: a running session's update can be newer.
+  function codexUsageText(usage, now) {
+    const at = typeof now === 'number' ? now : Date.now();
+    const windows = Array.isArray(usage) ? usage : [];
+    const parts = [];
+    let oldest = null;
+    let reset = false;
+    for (const [key, label] of CODEX_WINDOWS) {
+      const w = windows.find((x) => x && x.window === key);
+      const u = w && typeof w.used_percent === 'number' && isFinite(w.used_percent) ? w.used_percent : null;
+      if (u == null) continue;
+      const resets = isoTime(w.resets_at);
+      if (resets && resets.getTime() <= at) { reset = true; continue; }
+      let part = label + ': ' + Math.round(u) + '% used';
+      if (w.status === 'rejected' && resets) {
+        part += ' (limit reached until ' + resets.toLocaleString() + ')';
+      }
+      parts.push(part);
+      const seen = isoTime(w.observed_at);
+      if (seen && (!oldest || seen < oldest)) oldest = seen;
+    }
+    if (!parts.length) {
+      return reset ? 'Usage has reset since the last reading. Recheck to read it again.' : 'Usage unavailable';
+    }
+    return parts.join(' · ') + (oldest ? ' · as of ' + oldest.toLocaleTimeString() : '');
+  }
+
+  const CODEX_METHODS = { chatgpt: 'ChatGPT', apiKey: 'API key' };
+
+  function buildCodexCard() {
+    const card = el('div', 'st-claude st-codex');
+    card.appendChild(S.group('Codex'));
+    card.appendChild(el('div', 'st-help',
+      "The Codex account Agent SDK sessions run as. Crow asks Codex itself; it never reads Codex's "
+      + 'credential files and never signs Codex in.'));
+
+    const st = codexStatus;
+    if (!st) {
+      card.appendChild(el('div', 'st-perm-status st-claude-status', codexStatusError
+        ? 'Could not read the Codex sign-in status: ' + codexStatusError
+        : 'Checking…'));
+    } else {
+      if (codexRechecking) {
+        card.appendChild(el('div', 'st-perm-status st-claude-status', 'Checking…'));
+      } else if (codexStatusError) {
+        card.appendChild(el('div', 'st-perm-status st-claude-status',
+          'Could not refresh the sign-in status: ' + codexStatusError));
+      }
+      card.appendChild(codexAccountRow(st));
+    }
+
+    const recheck = claudeButton(codexRechecking ? 'Checking…' : 'Recheck', null, null);
+    recheck.disabled = codexRechecking;
+    recheck.onclick = () => loadCodexStatus(true);
+    const acct = st && st.codex_account;
+    const checked = acct && acct.checked_at ? new Date(acct.checked_at) : null;
+    card.appendChild(S.field(null, recheck,
+      'Checks this host and asks Codex again (up to 35 seconds).'
+      + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
+    return card;
+  }
+
+  function codexAccountRow(st) {
+    const row = el('div', 'st-claude-account');
+    const acct = st.codex_account;
+    const head = el('div', 'st-claude-head');
+    const signedIn = !!acct && acct.state === 'signed_in';
+    head.appendChild(el('span', 'st-claude-dot' + (signedIn ? ' on' : '')));
+    head.appendChild(el('span', 'st-claude-name', 'Codex'));
+    let state = 'Not checked';
+    if (acct && acct.state === 'signed_in') state = 'Signed in';
+    else if (acct && acct.state === 'signed_out') state = 'Not signed in';
+    else if (acct && acct.state === 'not_required') state = 'No sign-in needed';
+    else if (acct) state = 'Unknown';
+    head.appendChild(el('span', 'st-claude-state', state));
+    row.appendChild(head);
+
+    if (!acct) {
+      // Asked only of a Codex the SDK runtime can start here.
+      const x = st.codex || {};
+      const why = x.problem || (x.found ? "The SDK runtime can't start this Codex here." : null);
+      row.appendChild(el('div', 'st-claude-note', why
+        ? why + ' Crow asks for the sign-in once it can.'
+        : 'Codex (`codex`) was not found on the machine running crowd.'));
+      return row;
+    }
+    const who = [CODEX_METHODS[acct.method] || acct.method, acct.plan_type]
+      .filter((v) => typeof v === 'string' && v.trim()).join(' · ');
+    if (who) row.appendChild(el('div', 'st-claude-sub', who));
+    if (signedIn && acct.method === 'chatgpt') row.appendChild(el('div', 'st-claude-usage', codexUsageText(acct.usage)));
+    if (acct.state === 'signed_out') {
+      row.appendChild(el('div', 'st-claude-note',
+        'Run `codex login` in a terminal on the machine running crowd, then Recheck.'));
+    } else if (acct.state === 'not_required') {
+      row.appendChild(el('div', 'st-claude-note', "Codex's configured provider needs no OpenAI sign-in."));
+    }
+    if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
+    return row;
   }
 
   // "5-hour: 42% used · 7-day: 10% used" from the rate-limit windows that have a

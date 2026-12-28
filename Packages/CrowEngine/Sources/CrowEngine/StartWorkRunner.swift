@@ -56,8 +56,9 @@ public struct StartWorkIO: Sendable {
     public var signedInLogin: @Sendable (_ code: StartWorkCodeRepo) async -> String?
     /// The repo's default branch (`defaultBranchRef`); nil when unreadable.
     public var defaultBranch: @Sendable (_ code: StartWorkCodeRepo) async -> String?
-    /// Open PRs (MRs) the search term finds, newest first.
-    public var openPRs: @Sendable (_ code: StartWorkCodeRepo, _ search: String) async -> Result<[StartWorkPR], StartWorkIOError>
+    /// Open PRs (MRs) that may be the ticket's: those its number or key finds,
+    /// and those that close it. ``StartWork/selectPR(_:ticketToken:)`` decides.
+    public var openPRs: @Sendable (_ code: StartWorkCodeRepo, _ ticket: StartWorkTicket) async -> Result<[StartWorkPR], StartWorkIOError>
     /// A PR's title, body and author, with its comments and reviews when asked.
     public var fetchPR: @Sendable (_ code: StartWorkCodeRepo, _ number: Int, _ comments: Bool) async -> Result<StartWorkIssue, StartWorkIOError>
     /// The main clones a workspace folder leads to, in it or through its
@@ -74,19 +75,31 @@ public struct StartWorkIO: Sendable {
     public var runSetup: @Sendable (
         _ script: String, _ args: [String], _ env: [String: String], _ cwd: String
     ) async -> StartWorkSetupRun
+    /// `bash <script> --fetch-only` for one clone: `git fetch origin`, under
+    /// the lock `setup.sh`'s own fetches take. Nil: `setup.sh` fetches.
+    public var fetchOrigin: (@Sendable (_ script: String, _ clone: String) async -> StartWorkSetupRun)?
+    /// GitHub repos' current names, by the slugs asked for; one GitHub doesn't
+    /// have is left out. Nil: a repo with no clone is refused, never looked up.
+    public var currentNames: (@Sendable (_ slugs: [String]) async -> Result<[String: String], StartWorkIOError>)?
+    /// Clone a GitHub repo to `{workspaceDir}/{name}`, whole or not at all.
+    /// Nil: never.
+    public var cloneRepo: (@Sendable (_ slug: String, _ workspaceDir: String, _ name: String) async -> Result<Void, StartWorkIOError>)?
 
     public init(
         fetchIssue: @escaping @Sendable (StartWorkTicket, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
         signedInLogin: @escaping @Sendable (StartWorkCodeRepo) async -> String?,
         defaultBranch: @escaping @Sendable (StartWorkCodeRepo) async -> String?,
-        openPRs: @escaping @Sendable (StartWorkCodeRepo, String) async -> Result<[StartWorkPR], StartWorkIOError>,
+        openPRs: @escaping @Sendable (StartWorkCodeRepo, StartWorkTicket) async -> Result<[StartWorkPR], StartWorkIOError>,
         fetchPR: @escaping @Sendable (StartWorkCodeRepo, Int, Bool) async -> Result<StartWorkIssue, StartWorkIOError>,
         listClones: @escaping @Sendable (String) -> [StartWorkClone],
         readFile: @escaping @Sendable (String) -> String?,
         fileExists: @escaping @Sendable (String) -> Bool,
         writeFile: @escaping @Sendable (String, String) throws -> Void,
         git: @escaping @Sendable ([String], String) async -> Result<String, StartWorkIOError>,
-        runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun
+        runSetup: @escaping @Sendable (String, [String], [String: String], String) async -> StartWorkSetupRun,
+        fetchOrigin: (@Sendable (String, String) async -> StartWorkSetupRun)? = nil,
+        currentNames: (@Sendable ([String]) async -> Result<[String: String], StartWorkIOError>)? = nil,
+        cloneRepo: (@Sendable (String, String, String) async -> Result<Void, StartWorkIOError>)? = nil
     ) {
         self.fetchIssue = fetchIssue
         self.signedInLogin = signedInLogin
@@ -99,6 +112,9 @@ public struct StartWorkIO: Sendable {
         self.writeFile = writeFile
         self.git = git
         self.runSetup = runSetup
+        self.fetchOrigin = fetchOrigin
+        self.currentNames = currentNames
+        self.cloneRepo = cloneRepo
     }
 }
 
@@ -132,6 +148,14 @@ public final class StartWorkClaims: @unchecked Sendable {
 public struct StartWorkRequest: Equatable, Sendable {
     public var url: String
     public var explore: Bool
+    /// Whether only trusted people's comments reach the prompt. Always for a
+    /// cascade, however it was started: its session runs `crow` and `gh`
+    /// commands without asking (`setup.sh --cascade`), and anyone can comment
+    /// on a public epic.
+    var trustedCommentsOnly: Bool { unattended || cascade != nil }
+    /// Set for an epic's cascade session, with the flags it runs under. Nil:
+    /// a session on the ticket itself.
+    public var cascade: EpicCascade?
     public var unattended: Bool
     /// `terminal`, `sdk`, or nil for the configured default.
     public var runtime: String?
@@ -143,17 +167,24 @@ public struct StartWorkRequest: Equatable, Sendable {
     /// dispatch run's, which it was approved for (crow#1824). When step 2
     /// places the ticket anywhere else, nothing is set up (`workspace_pin`).
     public var workspace: String?
+    /// The agent, model, effort and permission mode asked for (crow#1988).
+    /// Checked before anything is cloned or made
+    /// (``StartWorkRunner/optionsStep``); `setup.sh` passes them to
+    /// `crow new-session`, which checks again.
+    public var choice: AgentStartChoice
 
     public init(
-        url: String, explore: Bool = false, unattended: Bool = false, runtime: String? = nil,
-        callerSessionID: UUID? = nil, workspace: String? = nil
+        url: String, explore: Bool = false, cascade: EpicCascade? = nil, unattended: Bool = false, runtime: String? = nil,
+        callerSessionID: UUID? = nil, workspace: String? = nil, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.url = url
         self.explore = explore
+        self.cascade = cascade
         self.unattended = unattended
         self.runtime = runtime
         self.callerSessionID = callerSessionID
         self.workspace = workspace
+        self.choice = choice
     }
 }
 
@@ -164,23 +195,41 @@ public struct StartWorkRequest: Equatable, Sendable {
 /// script stays the one implementation of the worktree, session, settings,
 /// commit hook, housekeeping and six agent launchers, and its tests keep
 /// covering what `start-work` runs. The result is `setup.sh`'s JSON, plus
-/// `retries`, the known errors (step 9) retried on the way.
+/// `retries`, the known errors (step 9) retried on the way, and `cloned_path`
+/// when it had to clone the repo first.
 public struct StartWorkRunner: Sendable {
     public let devRoot: String
     public let config: AppConfig
     public let io: StartWorkIO
     let claims: StartWorkClaims
+    /// Fetches in one clone, one at a time, `spawn-child`'s too.
+    let fetchGate: ChildSpawnFetchGate
+    let repoLocks: StartWorkRepoLocks
+    /// This host's SDK runtime check, asked only when an option needs it.
+    let sdkHost: @Sendable () async -> AgentRuntimeStatus?
+    /// The agents this machine can start.
+    let agents: AgentRegistry
 
-    public init(devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared) {
+    public init(
+        devRoot: String, config: AppConfig, io: StartWorkIO, claims: StartWorkClaims = .shared,
+        fetchGate: ChildSpawnFetchGate = .shared, repoLocks: StartWorkRepoLocks = .shared,
+        sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
+        agents: AgentRegistry = .shared
+    ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
+        self.fetchGate = fetchGate
+        self.repoLocks = repoLocks
+        self.sdkHost = sdkHost
+        self.agents = agents
     }
 
     public var scriptPath: String { "\(devRoot)/.claude/skills/crow-workspace/setup.sh" }
 
-    /// The known errors `start-work` retries, each at most once per run.
+    /// The known errors `start-work` or its `setup.sh` retries, each at most
+    /// once per run.
     public enum Retry: String, Sendable, CaseIterable {
         /// CROW-1218: `add-worktree` succeeded but `list-worktrees` was still
         /// empty at launch. Retried with `--session-id`.
@@ -191,6 +240,15 @@ public struct StartWorkRunner: Sendable {
         /// A session was created before a step that can pass on a second try
         /// (`set_ticket`, `add_worktree`, `new_terminal`, reading the runtime).
         case partialSession = "partial-session"
+        /// crow#1935: crowd didn't answer `new-session`. `setup.sh` retries it
+        /// itself, with the same request key, and reports it in its own
+        /// `retries`; the runner only passes the name on.
+        case newSessionReplyLost = "new-session-reply-lost"
+        /// `git fetch origin` failed, such as when another fetch in the clone
+        /// moved the same ref (crow#1934). `setup.sh` retries this one itself,
+        /// so its other callers get it too, and reports it in its result. The
+        /// fetch ``prepare(_:)`` starts early counts as the first try.
+        case gitFetch = "git-fetch"
     }
 
     /// The steps a partial session resumes from with `--session-id`.
@@ -201,10 +259,14 @@ public struct StartWorkRunner: Sendable {
         do {
             let plan = try await prepare(request)
             defer { claims.release(plan.names.worktreePath) }
+            if plan.earlyFetch == .failed { retries.append(.gitFetch) }
             do {
-                return try await setUp(plan, request: request, retries: &retries)
+                var result = try await setUp(plan, request: request, retries: &retries)
+                if let path = plan.clonedPath { result["cloned_path"] = .string(path) }
+                return result
             } catch var failure as StartWorkFailure {
                 failure.workspace = failure.workspace ?? plan.placement.workspace.name
+                failure.clonedPath = plan.clonedPath
                 throw failure
             }
         } catch let failure as StartWorkFailure {
@@ -224,6 +286,18 @@ public struct StartWorkRunner: Sendable {
         var pr: StartWorkPR?
         var baseBranch: String
         var promptPath: String
+        var earlyFetch = EarlyFetch.notMade
+        /// The clone this start made, if it made one.
+        var clonedPath: String?
+    }
+
+    /// The `git fetch` that ran beside step 3's reads.
+    enum EarlyFetch: Sendable {
+        /// `setup.sh` fetches.
+        case notMade
+        case fetched
+        /// `setup.sh` fetches, and reports the error if that fails too.
+        case failed
     }
 
     func prepare(_ request: StartWorkRequest) async throws -> Plan {
@@ -234,28 +308,177 @@ public struct StartWorkRunner: Sendable {
         let gitLabHosts = Set(config.workspaces.compactMap { $0.host?.lowercased() }.filter { !$0.isEmpty })
         let parsed = try StartWork.parseTicketURL(request.url, gitLabHosts: gitLabHosts)
 
+        try await checkOptions(request)
+
         // 2. The workspace and clone.
+        let found = try await locate(parsed, request: request)
+        let placement = found.placement
+        try checkPin(request, workspace: placement.workspace)
+        do {
+            var plan = try await prepare(request, placement: placement, clones: found.clones)
+            plan.clonedPath = found.clonedPath
+            return plan
+        } catch var failure as StartWorkFailure {
+            // Past step 2, every failure names its workspace (crow#1806).
+            failure.workspace = failure.workspace ?? placement.workspace.name
+            failure.clonedPath = found.clonedPath
+            throw failure
+        }
+    }
+
+    /// The agents `setup.sh` launches: the ones its `--agent-kind` takes.
+    static let agentKinds: [AgentKind] = [.claudeCode, .cursor, .codex, .openCode, .grok, .muse]
+
+    /// The step of a start whose agent, model, effort or permission mode the
+    /// session can't take.
+    static let optionsStep = "agent_options"
+
+    /// Refuses such a start while there is still nothing to clean up: by the
+    /// time `crow new-session` checks, `setup.sh` has made the worktree, which
+    /// also stops the next try. The agent and runtime are the ones
+    /// `new-session` would resolve.
+    private func checkOptions(_ request: StartWorkRequest) async throws {
+        do {
+            try request.choice.checkAgent(in: agents, among: Self.agentKinds)
+        } catch {
+            throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
+        }
+        guard request.choice.setsRuntimeOptions else { return }
+        let agent = request.choice.agent ?? config.agentKind(for: .work)
+        let host = config.sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agent)
+            ? await sdkHost() : nil
+        do {
+            let runtime = try config.sdkRuntime.newSessionRuntime(
+                requested: request.runtime.flatMap { AgentRuntime(rawValue: $0) }, kind: .work, agent: agent, host: host)
+            try request.choice.check(agent: agent, runtime: runtime)
+        } catch {
+            throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
+        }
+    }
+
+    private func checkPin(_ request: StartWorkRequest, workspace: WorkspaceInfo) throws {
+        guard let pinned = request.workspace, workspace.name.lowercased() != pinned.lowercased() else { return }
+        // Not the resolved workspace's name: the request may come from
+        // another org, and the reason may go back to it.
+        throw StartWorkFailure(
+            "workspace_pin",
+            "This ticket would be set up in another workspace on this machine, not in \(pinned), the one this "
+                + "start is for (its repo's clone isn't in \(pinned)'s folder). Nothing was set up.")
+    }
+
+    // MARK: Step 2: the workspace and clone
+
+    private struct Found: Sendable {
+        var placement: StartWorkPlacement
+        var clones: [UUID: [StartWorkClone]]
+        var clonedPath: String?
+    }
+
+    private func scanClones() -> [UUID: [StartWorkClone]] {
         var clones: [UUID: [StartWorkClone]] = [:]
         for workspace in config.workspaces {
             clones[workspace.id] = io.listClones("\(devRoot)/\(workspace.name)")
         }
-        let placement = try StartWorkPlacement.resolve(
-            ticket: parsed, config: config, devRoot: devRoot, clones: clones)
-        if let pinned = request.workspace, placement.workspace.name.lowercased() != pinned.lowercased() {
-            // Not the resolved workspace's name: the request may come from
-            // another org, and the reason may go back to it.
-            throw StartWorkFailure(
-                "workspace_pin",
-                "This ticket would be set up in another workspace on this machine, not in \(pinned), the one this "
-                    + "start is for (its repo's clone isn't in \(pinned)'s folder). Nothing was set up.")
+        return clones
+    }
+
+    /// The ticket's workspace and clone, from the folders alone when they hold
+    /// one. For a GitHub repo they have no trace of, under the repo's lock: a
+    /// clone whose `origin` has the repo's old name, else a new clone in the
+    /// one workspace that claims it. Anything else is refused as before.
+    private func locate(_ ticket: StartWorkTicket, request: StartWorkRequest) async throws -> Found {
+        let clones = scanClones()
+        switch try StartWorkPlacement.locate(ticket: ticket, config: config, devRoot: devRoot, clones: clones) {
+        case .placed(let placement):
+            return Found(placement: placement, clones: clones)
+        case .noClone(let failure):
+            guard ticket.provider == .github, let currentNames = io.currentNames, let cloneRepo = io.cloneRepo else {
+                throw failure
+            }
+            return try await repoLocks.withLock(ticket.repoSlug.lowercased()) {
+                try await findOrClone(ticket, request: request, currentNames: currentNames, cloneRepo: cloneRepo)
+            }
         }
-        do {
-            return try await prepare(request, placement: placement, clones: clones)
-        } catch var failure as StartWorkFailure {
-            // Past step 2, every failure names its workspace (crow#1806).
-            failure.workspace = failure.workspace ?? placement.workspace.name
+    }
+
+    private func findOrClone(
+        _ ticket: StartWorkTicket, request: StartWorkRequest,
+        currentNames: @Sendable ([String]) async -> Result<[String: String], StartWorkIOError>,
+        cloneRepo: @Sendable (String, String, String) async -> Result<Void, StartWorkIOError>
+    ) async throws -> Found {
+        func place(_ clones: [UUID: [StartWorkClone]]) throws -> StartWorkPlacement.Location {
+            try StartWorkPlacement.locate(ticket: ticket, config: config, devRoot: devRoot, clones: clones)
+        }
+        // The start that held the lock before this one may have cloned it.
+        var clones = scanClones()
+        if case .placed(let placement) = try place(clones) { return Found(placement: placement, clones: clones) }
+
+        let slug = ticket.repoSlug.lowercased()
+        let claimant = StartWorkPlacement.onlyClaimant(ofGitHubRepo: slug, config: config)
+        // A pinned request may come from another org: don't name a workspace
+        // that isn't its own.
+        let named = request.workspace.map { $0.lowercased() == claimant?.name.lowercased() } ?? true
+        let workspaceName = named ? claimant?.name : nil
+
+        // 1. The same repo under an older name?
+        let candidates = StartWorkPlacement.gitHubSlugs(of: clones, config: config)
+        let names: [String: String]
+        switch await currentNames([slug] + candidates.subtracting([slug]).sorted()) {
+        case .success(let answer): names = answer
+        case .failure(let error):
+            throw StartWorkFailure(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug) by that name, and the GitHub lookup that tells whether a clone here has "
+                    + "its old name failed, so nothing was cloned: \(error.description.prefix(400))",
+                workspace: workspaceName)
+        }
+        let current = names[slug]
+        let oldNames = candidates.filter { current != nil && names[$0] == current }
+        clones = StartWorkPlacement.reading(oldNames, as: slug, in: clones, config: config)
+        let refusal: StartWorkFailure
+        switch try place(clones) {
+        case .placed(let placement):
+            CrowLog.automation(
+                "start-work: \(ticket.repoSlug): using \(placement.clone.path), whose origin has another name of the repo "
+                    + "(\(oldNames.sorted().joined(separator: ", ")))")
+            return Found(placement: placement, clones: clones)
+        case .noClone(let failure): refusal = failure
+        }
+
+        // 2. Clone it, where exactly one workspace claims it.
+        guard let claimant else { throw refusal }
+        try checkPin(request, workspace: claimant)
+        func refuse(_ step: String, _ message: String) -> StartWorkFailure {
+            StartWorkFailure(step, message, workspace: claimant.name)
+        }
+        guard let current else {
+            throw refuse(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug), and it can't be cloned: GitHub shows this machine's gh login no such repository.")
+        }
+        guard current == slug else {
+            throw refuse(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug), which is now \(current) on GitHub. Start the ticket from its new URL.")
+        }
+        guard !ticket.repo.hasPrefix(".") else {
+            throw refuse(
+                "resolve_workspace",
+                "No clone of \(ticket.repoSlug). Crow doesn't clone it by itself: it skips folders whose name starts with a "
+                    + "dot. Clone it into \(devRoot)/\(claimant.name) under another name.")
+        }
+        let path = "\(devRoot)/\(claimant.name)/\(ticket.repo)"
+        CrowLog.automation("start-work: cloning \(ticket.repoSlug) into \(path)")
+        if case .failure(let error) = await cloneRepo(ticket.repoSlug, "\(devRoot)/\(claimant.name)", ticket.repo) {
+            throw refuse("clone_repo", "Could not clone \(ticket.repoSlug) into \(path): \(error.description)")
+        }
+        clones = scanClones()
+        guard case .placed(let placement) = try place(clones) else {
+            var failure = refuse("clone_repo", "Cloned \(ticket.repoSlug) into \(path), but it isn't found there.")
+            failure.clonedPath = path
             throw failure
         }
+        return Found(placement: placement, clones: clones, clonedPath: path)
     }
 
     /// Steps 3–7, once the workspace and clone are known.
@@ -266,10 +489,25 @@ public struct StartWorkRunner: Sendable {
         let code = placement.code
 
         // 3. Fetch. On trackers that don't say who their members are, an
-        // unattended start reads no comments at all (4).
-        let embedsTicketComments = !(request.unattended && ticket.provider != .github)
+        // unattended start, or a cascade, reads no comments at all (4).
+        let embedsTicketComments = !(request.trustedCommentsOnly && ticket.provider != .github)
+        // These don't need each other, so they run at once, with the fetch
+        // `setup.sh` would make later. Each is a Task and not an `async let`,
+        // which a throw below would wait for: a failed read is reported at
+        // once, in the order the reads were always made, and the others
+        // finish by themselves.
+        let io = self.io
+        let issueRead = Task { await io.fetchIssue(ticket, embedsTicketComments) }
+        let loginRead = request.trustedCommentsOnly && code.provider == .github ? Task { await io.signedInLogin(code) } : nil
+        let branchRead = Task { await io.defaultBranch(code) }
+        // A cascade never works on a PR's branch, and an epic's number is in
+        // its sub-tickets' PRs.
+        let isCascade = request.cascade != nil
+        let prsRead = Task { isCascade ? .success([]) : await io.openPRs(code, ticket) }
+        let originFetch = fetchEarly(clone: placement.clone.path)
+
         let issue: StartWorkIssue
-        switch await io.fetchIssue(ticket, embedsTicketComments) {
+        switch await issueRead.value {
         case .success(let fetched): issue = fetched
         case .failure(let error):
             throw StartWorkFailure("fetch_ticket", "Could not read \(ticket.url): \(error.description.prefix(300))")
@@ -278,16 +516,16 @@ public struct StartWorkRunner: Sendable {
             throw StartWorkFailure(
                 "parse_url", "\(ticket.url) is a pull request; start-work takes an issue URL and finds its pull request itself")
         }
-        let signedIn = request.unattended && code.provider == .github ? await io.signedInLogin(code) : nil
+        let signedIn = await loginRead?.value ?? nil
 
-        var baseBranch = await io.defaultBranch(code)
+        var baseBranch = await branchRead.value
         if baseBranch == nil {
             baseBranch = await localDefaultBranch(clone: placement.clone.path)
         }
         let base = baseBranch.flatMap { Self.isSafeRef($0) ? $0 : nil } ?? "main"
 
         let found: [StartWorkPR]
-        switch await io.openPRs(code, ticket.jiraKey ?? String(ticket.number)) {
+        switch await prsRead.value {
         case .success(let prs): found = prs
         case .failure(let error):
             throw StartWorkFailure(
@@ -300,12 +538,12 @@ public struct StartWorkRunner: Sendable {
 
         var prItem: StartWorkPrompt.Item?
         if let pr {
-            let embedsPRComments = !(request.unattended && code.provider != .github)
+            let embedsPRComments = !(request.trustedCommentsOnly && code.provider != .github)
             switch await io.fetchPR(code, pr.number, embedsPRComments) {
             case .success(let fetched):
                 prItem = StartWorkPrompt.Item(
                     title: fetched.title, url: pr.url, body: fetched.body,
-                    comments: comments(fetched, embeds: embedsPRComments, unattended: request.unattended, signedIn: signedIn),
+                    comments: comments(fetched, embeds: embedsPRComments, unattended: request.trustedCommentsOnly, signedIn: signedIn),
                     author: fetched.author)
             case .failure:
                 prItem = StartWorkPrompt.Item(
@@ -319,7 +557,7 @@ public struct StartWorkRunner: Sendable {
         let workspace = placement.workspace
         let names = StartWork.names(
             repo: placement.clone.name, ticketToken: ticket.nameToken,
-            slug: StartWork.slug(fromTitle: issue.title), explore: request.explore,
+            slug: StartWork.slug(fromTitle: issue.title), explore: request.explore, cascade: isCascade,
             prBranch: request.explore ? nil : pr?.headRefName, devRoot: devRoot, workspace: workspace.name)
         // A deterministic name comes out the same for the same ticket. Never
         // let a second start reach `setup.sh`, whose worktree-add retry
@@ -347,15 +585,16 @@ public struct StartWorkRunner: Sendable {
             rows.append(StartWorkPrompt.Row(
                 repo: extra.name, path: extra.path, branch: "-", description: description(of: extra.path)))
         }
-        let workKind = config.agentsByKind[SessionKind.work.rawValue] ?? config.defaultAgentKind
+        let workKind = request.choice.agent ?? config.agentsByKind[SessionKind.work.rawValue] ?? config.defaultAgentKind
         let prompt = StartWorkPrompt(
             ticket: ticket, code: code,
             issue: StartWorkPrompt.Item(
                 title: issue.title, url: ticket.url, body: issue.body,
-                comments: comments(issue, embeds: embedsTicketComments, unattended: request.unattended, signedIn: signedIn),
+                comments: comments(issue, embeds: embedsTicketComments, unattended: request.trustedCommentsOnly, signedIn: signedIn),
                 author: issue.author),
             pr: pr.flatMap { pr in prItem.map { (pr, $0) } },
-            rows: rows, baseBranch: base, explore: request.explore, unattended: request.unattended,
+            rows: rows, baseBranch: base, explore: request.explore,
+            cascade: request.cascade.map { ($0, devRoot) }, unattended: request.trustedCommentsOnly,
             signedInLogin: signedIn, customInstructions: StartWork.customInstructions(for: workspace),
             agentDisplayName: CrowAttribution.agentDisplayName(for: workKind))
 
@@ -365,11 +604,25 @@ public struct StartWorkRunner: Sendable {
         } catch {
             throw StartWorkFailure("write_prompt", "Could not write \(promptPath): \(error)")
         }
+        let earlyFetch = await originFetch?.value ?? .notMade
         // The claim now belongs to `run`, which releases it after setup.
         claimed = false
         return Plan(
             placement: placement, title: issue.title, names: names, pr: pr,
-            baseBranch: base, promptPath: promptPath)
+            baseBranch: base, promptPath: promptPath, earlyFetch: earlyFetch)
+    }
+
+    /// Start `setup.sh`'s `git fetch origin` now. Nil when the IO has none.
+    private func fetchEarly(clone: String) -> Task<EarlyFetch, Never>? {
+        guard let fetchOrigin = io.fetchOrigin else { return nil }
+        let script = scriptPath, gate = fetchGate
+        return Task {
+            let run = await gate.queued(in: clone) { await fetchOrigin(script, clone) }
+            if run.exitCode == 0 { return .fetched }
+            let message = Self.parseSetupResult(run.stdout)?["message"]?.stringValue ?? "exit \(run.exitCode)"
+            CrowLog.automation("start-work: early fetch in \(clone) failed, setup.sh fetches: \(message.prefix(200))")
+            return .failed
+        }
     }
 
     /// The comments block for a fetched ticket or PR (step 4).
@@ -402,7 +655,10 @@ public struct StartWorkRunner: Sendable {
 
     // MARK: Steps 8–9
 
-    func setupArgs(_ plan: Plan, request: StartWorkRequest, sessionID: String?) -> [String] {
+    /// `originFetched`: only for the first run. A retry fetches again.
+    func setupArgs(
+        _ plan: Plan, request: StartWorkRequest, sessionID: String?, originFetched: Bool = false
+    ) -> [String] {
         let placement = plan.placement
         let ticket = placement.ticket
         var args = [
@@ -425,11 +681,14 @@ public struct StartWorkRunner: Sendable {
         ]
         if placement.code.provider == .gitlab { args += ["--host", placement.code.host] }
         if request.explore { args.append("--explore") }
+        if request.cascade != nil { args.append("--cascade") }
         if let runtime = request.runtime { args += ["--runtime", runtime] }
+        args += request.choice.setupArguments
         if let pr = plan.pr, !request.explore {
             args += ["--pr-number", String(pr.number), "--pr-url", pr.url, "--pr-branch", pr.headRefName]
         }
         if let sessionID { args += ["--session-id", sessionID] }
+        if originFetched { args.append("--origin-fetched") }
         return args
     }
 
@@ -444,15 +703,20 @@ public struct StartWorkRunner: Sendable {
 
     func setUp(_ plan: Plan, request: StartWorkRequest, retries: inout [Retry]) async throws -> [String: JSONValue] {
         var sessionID: String?
+        var originFetched = plan.earlyFetch == .fetched
         while true {
             let run = await io.runSetup(
-                scriptPath, setupArgs(plan, request: request, sessionID: sessionID),
+                scriptPath, setupArgs(plan, request: request, sessionID: sessionID, originFetched: originFetched),
                 Self.setupEnvironment(request), devRoot)
+            originFetched = false
             guard let result = Self.parseSetupResult(run.stdout) else {
                 let log = run.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
                 throw StartWorkFailure(
                     "setup", "setup.sh printed no result (exit \(run.exitCode)): \(String(log.suffix(400)))",
                     sessionID: sessionID)
+            }
+            for retry in Self.scriptRetries(result) where !retries.contains(retry) {
+                retries.append(retry)
             }
             if result["status"]?.stringValue == "ok" {
                 var ok = result
@@ -533,16 +797,37 @@ public struct StartWorkRunner: Sendable {
         return nil
     }
 
+    /// The retries `setup.sh` made itself, from its result.
+    static func scriptRetries(_ result: [String: JSONValue]) -> [Retry] {
+        guard case .array(let names)? = result["retries"] else { return [] }
+        return names.compactMap { $0.stringValue.flatMap(Retry.init(rawValue:)) }
+    }
+
+    /// What `setup.sh` couldn't do without failing, such as assigning the
+    /// ticket, as one line for a log or a notification. Nil when all went well.
+    public static func warningText(_ result: [String: JSONValue]) -> String? {
+        guard case .array(let warnings)? = result["warnings"] else { return nil }
+        let texts = warnings.compactMap(\.stringValue)
+        return texts.isEmpty ? nil : texts.joined(separator: "; ")
+    }
+
+    /// ` cloned <path>` for a log line, when this start cloned the repo.
+    public static func clonedText(_ result: [String: JSONValue]) -> String {
+        result["cloned_path"]?.stringValue.map { " cloned \($0)" } ?? ""
+    }
+
     static func errorJSON(_ failure: StartWorkFailure, retries: [Retry]) -> [String: JSONValue] {
         var partial: [String: JSONValue] = [:]
         if let id = failure.sessionID { partial["session_id"] = .string(id) }
         if let workspace = failure.workspace { partial["workspace"] = .string(workspace) }
-        return [
+        var result: [String: JSONValue] = [
             "status": .string("error"),
             "step": .string(failure.step),
             "message": .string(failure.message),
             "partial": .object(partial),
             "retries": .array(retries.map { .string($0.rawValue) }),
         ]
+        if let path = failure.clonedPath { result["cloned_path"] = .string(path) }
+        return result
     }
 }

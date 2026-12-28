@@ -602,7 +602,7 @@ __BRIEF_DATA__
       (t ? " <a href='" + esc(t) + "' target='_blank' rel='noopener'>Open ↗</a>" : "");
   }
 
-  // `corveil` is what Claude's record step put in Corveil (/crow-record-decisions).
+  // `corveil` is what Claude's record step put in Corveil (crow-decision-pages/REFERENCE.md).
   function corveilHTML(c) {
     if (!c || typeof c !== "object") return "";
     if (str(c.skipped)) return "<div class='cv'>Not recorded in Corveil: " + esc(c.skipped) + "</div>";

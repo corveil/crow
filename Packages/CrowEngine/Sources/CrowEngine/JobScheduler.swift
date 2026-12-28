@@ -1,5 +1,6 @@
 import Foundation
 import CrowCore
+import CrowPersistence
 import CrowTerminal
 
 /// Drives scheduled jobs (CROW-317).
@@ -12,7 +13,8 @@ import CrowTerminal
 ///   delivered here once the terminal reports `.agentLaunched`, spaced by a
 ///   fixed gap.
 /// - `.manager` / `.newManager` (CROW-1606): hands off to `ManagerJobRunner`,
-///   which types the prompts into a Manager — no repo, worktree or branch.
+///   which sends the prompts to a Manager, in its terminal or on the SDK
+///   runtime (crow#1980) — no repo, worktree or branch.
 ///   A shared `.newManager` run restores the job's state before its Manager
 ///   opens and saves it once the run ends (#1709).
 ///
@@ -36,7 +38,7 @@ public final class JobScheduler {
     /// How often to evaluate jobs. A job fires within one tick of becoming due.
     private let tickInterval: TimeInterval = 30
     /// Gap between consecutive prompt sends after Claude has launched.
-    private let promptGap: TimeInterval = 20
+    var promptGap: TimeInterval = 20
     /// Max polls (× 5s) to wait for `.agentLaunched` before giving up on the
     /// follow-up prompts for a run.
     private let maxLaunchWaitPolls = 60
@@ -44,7 +46,7 @@ public final class JobScheduler {
     /// Grace period after the final prompt is delivered before a run is eligible
     /// to auto-complete. Prevents catching a stale top-level `.done` from an
     /// earlier prompt before the agent has picked up the last one (CROW-561).
-    private let finishSettleDelay: TimeInterval = 20
+    var finishSettleDelay: TimeInterval = 20
     /// Safety cap: stop watching a run for completion after this long so a
     /// blocked/erroring run doesn't linger in memory forever (CROW-561).
     private let maxWatchDuration: TimeInterval = 12 * 3600
@@ -68,6 +70,15 @@ public final class JobScheduler {
     /// to the pre-CROW-561 "linger until manually completed" behavior.
     private var watchedRuns: [UUID: RunWatch] = [:]
 
+    /// Terminal runs whose next prompt goes out after `promptGap`. What is left
+    /// to send is on the session (`Session.jobPromptsToSend`).
+    private var delivering: Set<UUID> = []
+    /// Types a prompt into a run's terminal, or throws when tmux can't. Tests
+    /// swap in a recorder.
+    var sendPrompt: (SessionTerminal, String) throws -> Void = { try TerminalRouter.deliver($0, text: $1) }
+    /// What runs in each pane now, to tell the agent from a shell.
+    var paneCommands: () -> [UUID: String]? = { TerminalRouter.paneCurrentCommands() }
+
     /// Reads the current job list (from AppDelegate's `appConfig`).
     public var jobsProvider: () -> [JobConfig] = { [] }
     /// Reads the configured dev root.
@@ -77,8 +88,22 @@ public final class JobScheduler {
     /// flag is true. A repo run advances the schedule only once it launched,
     /// as before; a scheduled Manager run advances it whatever happened, so
     /// each scheduled slot gets one attempt and one record. Not called for
-    /// shared jobs: their last run is the claim (ADR 0036).
+    /// shared jobs: their last run is the claim (ADR 0036), and how it went on
+    /// this machine is in `sharedRuns`.
     public var onJobRun: (_ jobID: UUID, _ record: JobRunRecord, _ advancesSchedule: Bool) -> Void = { _, _, _ in }
+    /// Reports how a local job's SDK run ended (crow#1980), so the daemon can
+    /// write it into the run's record (`[JobRunRecord].end`).
+    public var onJobRunEnded: (_ jobID: UUID, _ startedAt: Date, _ sessionID: UUID, _ end: JobRunEnd) -> Void
+        = { _, _, _, _ in }
+    /// Reports the workspace of the Manager a `.manager` job just ran in, when
+    /// the job doesn't have it yet (crow#1980): where a later run opens another
+    /// Manager once this one is gone.
+    public var onManagerWorkspace: (_ jobID: UUID, _ workspace: String) -> Void = { _, _ in }
+    /// Reports that a run opened `new` in place of the Manager `gone`, which no
+    /// longer exists (crow#1980): every job aimed at `gone` moves to `new`.
+    public var onManagerReplaced: (_ gone: UUID, _ new: UUID, _ workspace: String) -> Void = { _, _, _ in }
+    /// Shared jobs' runs on this machine.
+    public let sharedRuns: SharedJobRunLog
 
     /// Shared jobs (CROW-1607, ADR 0036). `nil` when this process takes no part.
     public var sharedJobs: SharedJobsService?
@@ -87,14 +112,25 @@ public final class JobScheduler {
     /// its period, or the period would be spent on a launch that can't work.
     public var canRunProvider: (JobConfig) -> Bool = { _ in true }
     /// Creates the worktree, session and agent terminal for a run, on the
-    /// runtime given. Defaults to `SessionService.runJob`; tests swap in a stub.
-    public var launchJob: (JobConfig, String, AgentRuntime) async -> JobLaunch?
+    /// runtime given, with the job agent the runtime was chosen for (crow#1875).
+    /// Defaults to `SessionService.runJob`; tests swap in a stub.
+    public var launchJob: (JobConfig, String, AgentRuntime, AgentKind) async -> JobLaunch?
 
     /// The SDK runtime settings (`AppConfig.sdkRuntime`), read at each run.
     public var sdkRuntimeProvider: () -> SDKRuntimeSettings = { SDKRuntimeSettings() }
+    /// This host's runtime check, read at each run for the runtime the job
+    /// wants and its agent: a Codex job takes the SDK only when it says Codex
+    /// starts here (crow#1875). Defaults to the session service's
+    /// (``SessionService/sdkHost(forDefault:agent:)``), which waits for
+    /// crowd's first check when a Codex job wants the SDK before it answered.
+    public var sdkHostProvider: (AgentRuntime, AgentKind) async -> AgentRuntimeStatus? = { _, _ in nil }
     /// Drives SDK job runs (crow#1633). Nil where crowd runs no SDK runtime
     /// or has no event store: every run is a terminal run then.
-    public var sdkJobs: SDKJobRunner?
+    public var sdkJobs: SDKJobRunner? {
+        didSet {
+            sdkJobs?.onRunEnded = { [weak self] sessionID, end in self?.endRun(inSession: sessionID, end) }
+        }
+    }
 
     /// The period this process last settled for each shared job (won or lost),
     /// so a tick doesn't push again for a period that is already held. In
@@ -105,9 +141,10 @@ public final class JobScheduler {
     /// was unreachable, so an offline machine doesn't push every tick.
     private var claimRetryAfter: [UUID: Date] = [:]
     var claimRetryDelay: TimeInterval = 120
-    /// Whether this process has picked up the saves of shared runs a
-    /// previous crowd left unfinished (#1709). Done once, on the first tick.
-    private var resumedInterruptedSaves = false
+    /// Whether this process has picked up the runs a previous crowd left
+    /// unfinished: SDK Manager runs (crow#1980), and the saves of shared ones
+    /// (#1709). Done once, on the first tick.
+    private var resumedInterruptedRuns = false
 
     /// Runs `.manager` / `.newManager` jobs (CROW-1606).
     let managerJobs: ManagerJobRunner
@@ -115,41 +152,129 @@ public final class JobScheduler {
     public init(appState: AppState, sessionService: SessionService, managerIO: ManagerJobIO? = nil) {
         self.appState = appState
         self.sessionService = sessionService
-        self.launchJob = { [unowned sessionService] job, devRoot, runtime in
-            await sessionService.runJob(job, devRoot: devRoot, runtime: runtime)
+        self.sharedRuns = SharedJobRunLog(
+            url: sessionService.store.storeURL.deletingLastPathComponent()
+                .appendingPathComponent("shared-job-runs.json"))
+        self.launchJob = { [unowned sessionService] job, devRoot, runtime, agent in
+            await sessionService.runJob(job, devRoot: devRoot, runtime: runtime, agent: agent)
+        }
+        self.sdkHostProvider = { [unowned sessionService] wanted, agent in
+            await sessionService.sdkHost(forDefault: wanted, agent: agent)
         }
         self.managerJobs = ManagerJobRunner(
             appState: appState,
             io: managerIO ?? .live,
-            createManager: { [unowned sessionService] name, cwd, prompt, workspaceID, sessionID in
-                // A Manager job types into its Manager's terminal (#1633), so
-                // its fresh Manager gets one, whatever new Managers default to
-                // (crow#1634).
-                sessionService.createManagerSession(
-                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID, runtime: .terminal,
-                    sessionID: sessionID)
+            createManager: { [unowned sessionService] name, cwd, prompt, workspaceID, sessionID, runtime in
+                // Nil: the runtime new Managers use, picked by the host check
+                // where that decides it (crow#1875).
+                let host = runtime == nil
+                    ? await sessionService.sdkHostForNewManager(
+                        agentKind: sessionService.resolvedManagerAgentKind(nil))
+                    : nil
+                return sessionService.createManagerSession(
+                    name: name, cwd: cwd, initialPrompt: prompt, workspaceID: workspaceID, runtime: runtime,
+                    sessionID: sessionID, sdkHost: host)
             },
             // Beside crowd's store, out of the Manager's reach (#1709).
             recordsDirectory: sessionService.store.storeURL.deletingLastPathComponent()
                 .appendingPathComponent("job-state-runs", isDirectory: true))
         // A later prompt of a sent Manager run that never went in: recorded,
         // without moving the schedule.
-        managerJobs.onFollowUpNotSent = { [unowned self] jobID, record in
-            guard self.sharedJobs?.definition(id: jobID) == nil else { return }
-            self.onJobRun(jobID, record, false)
+        managerJobs.onFollowUpNotSent = { [weak self] jobID, record in
+            guard let self else { return }
+            self.record(jobID, shared: self.isShared(jobID), record, advancesSchedule: false)
         }
+        wireSDKManagerRuns()
         // A Manager run re-reads its job before every paste, so a job
         // deleted, retargeted or disabled while a run waits sends nothing.
-        managerJobs.currentJob = { [unowned self] id in
-            self.allJobs().first { $0.id == id }
+        managerJobs.currentJob = { [weak self] id in
+            self?.allJobs().first { $0.id == id }
         }
         // A shared fresh-Manager run's state lives in the shared repo (#1709).
         // Weak: a run saves its state long after it started.
         managerJobs.sharedJobs = { [weak self] in self?.sharedJobs }
-        // A run aimed at the primary is skipped while deterministic dispatch
-        // locks it (crow#1805). Read only for a run into the primary.
-        managerJobs.primaryLocked = { [weak self] in
-            self?.devRootProvider().map(PrimaryManagerLock.isOn(devRoot:)) ?? false
+    }
+
+    /// `ManagerJobRunner`'s way to the SDK runtime (crow#1980).
+    private func wireSDKManagerRuns() {
+        managerJobs.sdk = { [weak self] in self?.sdkJobs }
+        // Weak throughout: a run is followed long after it started.
+        managerJobs.sendToSDK = { [weak sessionService] sessionID, text, messageID in
+            guard let sessionService else { throw AgentInputError.noRoute("Crow is shutting down") }
+            try await sessionService.deliverToSDKManager(
+                sessionID: sessionID, text: text, origin: .scheduledJob, commandID: messageID)
+        }
+        managerJobs.awaitLaunch = { [weak sessionService] in
+            await sessionService?.awaitManagerLaunch(sessionID: $0)
+        }
+        // What `createManagerSession` seeds, for a brief a restart cut short.
+        managerJobs.brief = { [weak self] workspaceID, followUp in
+            let devRoot = self?.devRootProvider()
+            guard let workspace = devRoot.flatMap({ ConfigStore.loadConfig(devRoot: $0) })?
+                .workspaces.first(where: { $0.id == workspaceID }) else { return followUp }
+            return ManagerWorkspaceBrief.prompt(workspace: workspace, devRoot: devRoot, followUp: followUp)
+        }
+        managerJobs.onRunEnded = { [weak self] run, end in
+            self?.endRun(run.jobID, shared: run.shared, startedAt: run.startedAt, sessionID: run.sessionID, end)
+        }
+        managerJobs.onRunResumed = { [weak self] run in
+            guard let self, !self.hasRecord(of: run) else { return }
+            // Recorded as when it went in, so its slot isn't run again.
+            self.record(run.jobID, shared: run.shared, run.record, advancesSchedule: true)
+        }
+        managerJobs.onManagerReplaced = { [weak self] gone, new, workspace in
+            self?.onManagerReplaced(gone, new, workspace)
+        }
+    }
+
+    // MARK: - Run records
+
+    private func isShared(_ jobID: UUID) -> Bool { sharedJobs?.definition(id: jobID) != nil }
+
+    /// Record a run: a local job's in its own history, a shared one's in this
+    /// machine's log.
+    private func record(_ jobID: UUID, shared: Bool, _ record: JobRunRecord, advancesSchedule: Bool) {
+        if shared {
+            sharedRuns.record(jobID, record, retried: !advancesSchedule)
+        } else {
+            onJobRun(jobID, record, advancesSchedule)
+        }
+    }
+
+    private func endRun(_ jobID: UUID, shared: Bool, startedAt: Date, sessionID: UUID, _ end: JobRunEnd) {
+        if shared {
+            sharedRuns.end(jobID, startedAt: startedAt, sessionID: sessionID, end)
+        } else {
+            onJobRunEnded(jobID, startedAt, sessionID, end)
+        }
+    }
+
+    /// End the run a repo job started in `sessionID`, which has its own session.
+    private func endRun(inSession sessionID: UUID, _ end: JobRunEnd) {
+        for job in allJobs() {
+            let runs = job.shared ? sharedRuns.runs(job.id) : job.runs
+            guard let run = runs.first(where: { $0.running && $0.sessionID == sessionID }) else { continue }
+            endRun(job.id, shared: job.shared, startedAt: run.at, sessionID: sessionID, end)
+            return
+        }
+    }
+
+    private func hasRecord(of run: ManagerSDKRun) -> Bool {
+        let runs = run.shared ? sharedRuns.runs(run.jobID) : jobsProvider().first { $0.id == run.jobID }?.runs ?? []
+        return runs.contains { $0.sessionID == run.sessionID && abs($0.at.timeIntervalSince(run.startedAt)) < 1 }
+    }
+
+    /// End the records of SDK runs nothing follows any more: crowd stopped
+    /// between a run's end and writing it down. How they went isn't known, so
+    /// they don't count as failures.
+    private func endLostRuns(now: Date) {
+        for job in allJobs() {
+            for run in (job.shared ? sharedRuns.runs(job.id) : job.runs) where run.running {
+                guard let sessionID = run.sessionID, !managerJobs.isClaimed(sessionID),
+                      sdkJobs?.isWatching(sessionID) != true else { continue }
+                endRun(job.id, shared: job.shared, startedAt: run.at, sessionID: sessionID, JobRunEnd(
+                    at: now, detail: "Crow restarted before it recorded how this run ended."))
+            }
         }
     }
 
@@ -195,17 +320,22 @@ public final class JobScheduler {
         // Auto-complete any job runs that have finished successfully. Runs on
         // every tick regardless of whether jobs are due (CROW-561).
         checkFinishedRuns(now: now)
+        // Terminal runs with prompts left go on (crow#1987).
+        resumeDeliveries()
         // SDK runs move on their turns' ends; the tick is the fallback for a
         // poke that never came (crow#1633).
         sdkJobs?.advanceAll()
 
         guard let devRoot = devRootProvider() else { return [] }
-        // Shared runs that the last crowd was stopped in the middle of still
-        // save their state (#1709). Before any job fires, so no new run's
-        // prune can take their directories.
-        if !resumedInterruptedSaves {
-            resumedInterruptedSaves = true
-            managerJobs.resumeInterruptedSaves(devRoot: devRoot)
+        // Runs the last crowd was stopped in the middle of go on: SDK Manager
+        // runs from their next prompt (crow#1980), and shared ones still save
+        // their state (#1709). Before any job fires, so none runs again, and
+        // no new run's prune can take their directories.
+        if !resumedInterruptedRuns {
+            resumedInterruptedRuns = true
+            let going = managerJobs.resumeRuns(devRoot: devRoot)
+            managerJobs.resumeInterruptedSaves(devRoot: devRoot, skipping: going)
+            endLostRuns(now: now)
         }
         var started: [Task<Void, Never>] = []
         for job in jobsProvider() where job.enabled {
@@ -299,9 +429,6 @@ public final class JobScheduler {
         /// A shared fresh-Manager job's state couldn't be restored, so no
         /// Manager was opened (#1709).
         case stateUnavailable(String)
-        /// The job's Manager is the primary, locked while deterministic
-        /// dispatch is on, so nothing was sent (crow#1805).
-        case primaryManagerLocked
 
         public var errorDescription: String? {            switch self {
             case .noDevRoot: "No dev root configured"
@@ -315,7 +442,6 @@ public final class JobScheduler {
             case .managerUnavailable(let why): "\(why), so nothing was sent."
             case .jobWithdrawn(let why): "\(why) before its prompt went in, so nothing was sent."
             case .stateUnavailable(let why): "\(why), so no Manager was opened."
-            case .primaryManagerLocked: ManagerJobRunner.primaryLockedDetail
             }
         }
     }
@@ -392,30 +518,31 @@ public final class JobScheduler {
         if job.target.isManager {
             return try await launchManagerJob(job, devRoot: devRoot, manual: manual)
         }
+        // The job agent, read once: the runtime is chosen for it, and the run's
+        // session is created with it (crow#1875).
+        let agent = appState.agentKind(for: .job)
+        let settings = sdkRuntimeProvider()
+        let host = await sdkHostProvider(Self.wantedRuntime(job: job, settings: settings), agent)
         let choice = Self.runRuntime(
-            job: job, settings: sdkRuntimeProvider(), agent: appState.agentKind(for: .job),
-            sdkAvailable: sdkJobs != nil)
+            job: job, settings: settings, agent: agent, sdkAvailable: sdkJobs != nil, host: host)
         if let warning = choice.warning {
             CrowLog.info("[JobScheduler] WARNING: job '\(job.name)': \(warning)")
         }
-        // A shared job's run is its claim, already published (ADR 0036), so
-        // it gets no record here.
-        guard let result = await launchJob(job, devRoot, choice.runtime) else {
+        // A shared job's run is its claim, already published (ADR 0036): its
+        // record stays on this machine, and a failed launch isn't retried.
+        guard let result = await launchJob(job, devRoot, choice.runtime, agent) else {
             // Not advancing the schedule keeps the old retry-next-tick
             // behavior; `recordRun` keeps one record for a failing streak.
-            if !job.shared {
-                onJobRun(job.id, JobRunRecord(
-                    at: Date(), outcome: .failed,
-                    detail: "No non-empty prompts, or the repo or worktree could not be prepared (see the daemon log).",
-                    manual: manual), false)
-            }
+            record(job.id, shared: job.shared, JobRunRecord(
+                at: Date(), outcome: .failed,
+                detail: "No non-empty prompts, or the repo or worktree could not be prepared (see the daemon log).",
+                manual: manual), advancesSchedule: job.shared)
             throw RunNowError.launchFailed
         }
         // Persist run time first so the job isn't re-fired next tick.
-        if !job.shared {
-            onJobRun(job.id, JobRunRecord(
-                at: Date(), outcome: .launched, sessionID: result.sessionID, manual: manual), true)
-        }
+        record(job.id, shared: job.shared, JobRunRecord(
+            at: Date(), outcome: .launched, sessionID: result.sessionID, manual: manual,
+            running: result.terminalID == nil), advancesSchedule: true)
         guard let terminalID = result.terminalID else {
             // An SDK run (crow#1633): its turns, not a terminal, drive it.
             await sdkJobs?.begin(sessionID: result.sessionID)
@@ -436,19 +563,31 @@ public final class JobScheduler {
     /// unit-testable.
     ///
     /// The SDK only when all hold: the global flag is on, the job's own
-    /// choice (else `sdkRuntime.byKind.job`) is `sdk`, the job agent is
-    /// Claude Code, and this process drives SDK jobs. Otherwise a terminal,
-    /// as before. A Manager job types into a Manager's terminal whatever it
-    /// says.
+    /// choice (else `sdkRuntime.byKind.job`) is `sdk`, the job agent is one
+    /// the SDK runs jobs on (Claude Code, and Codex since crow#1875), `host`
+    /// (this host's runtime check) says it can start Codex when that is the
+    /// agent, and this process drives SDK jobs. Otherwise a terminal, as
+    /// before. A Manager job isn't decided here: it runs on its Manager's
+    /// runtime (`ManagerJobRunner`).
+    ///
+    /// On the SDK the run's mode is the jobs mode (D12, ADR 0042): `auto`
+    /// while `jobsAutoPermissionMode` is on, else `default`. A terminal run
+    /// keeps its own launch (Codex: `-a never -s workspace-write`). Neither
+    /// turns approvals off with full access.
     public nonisolated static func runRuntime(
-        job: JobConfig, settings: SDKRuntimeSettings, agent: AgentKind, sdkAvailable: Bool
+        job: JobConfig, settings: SDKRuntimeSettings, agent: AgentKind, sdkAvailable: Bool,
+        host: AgentRuntimeStatus? = nil
     ) -> (runtime: AgentRuntime, warning: String?) {
-        guard !job.target.isManager, settings.enabled else { return (.terminal, nil) }
-        let wanted = job.agentRuntime ?? settings.runtime(for: .job)
-        guard wanted == .sdk else { return (.terminal, nil) }
-        guard agent == .claudeCode else {
-            return (.terminal, "the SDK runtime runs Claude Code only and the job agent is "
-                + "\(agent.rawValue), so this run uses a terminal")
+        guard wantedRuntime(job: job, settings: settings) == .sdk else { return (.terminal, nil) }
+        guard SDKRuntimeSettings.supports(agent: agent, kind: .job) else {
+            return (.terminal, "the SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only and the "
+                + "job agent is \(agent.rawValue), so this run uses a terminal")
+        }
+        if SDKRuntimeSettings.needsHostCheck(agent: agent), let harness = AgentRuntimeHarness(agent: agent),
+           host?.ready(for: harness) != true {
+            let why = host?.problems(for: harness).joined(separator: " ") ?? ""
+            return (.terminal, "the SDK runtime can't start \(harness.rawValue) on this host ("
+                + (why.isEmpty ? "Crow hasn't checked its host yet" : why) + "), so this run uses a terminal")
         }
         guard sdkAvailable else {
             return (.terminal, "this Crow process can't run jobs on the SDK runtime (no event store: restart Crow "
@@ -457,21 +596,43 @@ public final class JobScheduler {
         return (.sdk, nil)
     }
 
+    /// The runtime a run of `job` asks for, before the agent and the host
+    /// have their say: the job's own, else the jobs default, while the flag
+    /// is on. A repo job's only: a Manager job runs on its Manager's runtime.
+    nonisolated static func wantedRuntime(job: JobConfig, settings: SDKRuntimeSettings) -> AgentRuntime {
+        guard !job.target.isManager, settings.enabled else { return .terminal }
+        return job.agentRuntime ?? settings.runtime(for: .job)
+    }
+
     /// A Manager job's run (CROW-1606). Every outcome of a local job is
     /// recorded; a scheduled run advances the schedule whatever happened, a
     /// manual one only when it sent. A shared job's run is its claim (ADR
-    /// 0036), so it records nothing here: its outcome goes to the log.
+    /// 0036), and its outcome stays on this machine (`sharedRuns`). An SDK run
+    /// goes on after this returns; its record gets its end then (crow#1980).
     private func launchManagerJob(
         _ job: JobConfig, devRoot: String, manual: Bool
     ) async throws -> JobLaunch {
         do {
             let run = try await managerJobs.run(job, devRoot: devRoot, manual: manual, startedAt: Date())
-            if !job.shared { onJobRun(job.id, run.record, true) }
-            return JobLaunch(sessionID: run.sessionID, terminalID: run.terminalID, runtime: .terminal)
+            record(job.id, shared: job.shared, run.record, advancesSchedule: true)
+            noteWorkspace(of: job, ranIn: run.sessionID, devRoot: devRoot)
+            run.follow()
+            return JobLaunch(
+                sessionID: run.sessionID, terminalID: run.terminalID, runtime: run.terminalID == nil ? .sdk : .terminal)
         } catch let notRun as ManagerJobRunner.NotRun {
-            if !job.shared { onJobRun(job.id, notRun.record, !manual) }
+            record(job.id, shared: job.shared, notRun.record, advancesSchedule: job.shared || !manual)
             throw notRun.error
         }
+    }
+
+    /// Keep the workspace of the Manager a `.manager` job ran in on the job.
+    /// A Manager opened in place of a gone one was reported with its own.
+    private func noteWorkspace(of job: JobConfig, ranIn sessionID: UUID, devRoot: String) {
+        guard job.target == .manager(sessionID: sessionID),
+              let tag = managerJobs.manager(sessionID)?.managerWorkspaceTag,
+              let name = ConfigStore.loadConfig(devRoot: devRoot)?.workspaces.first(where: { $0.id == tag })?.name,
+              name != job.workspace else { return }
+        onManagerWorkspace(job.id, name)
     }
 
     // MARK: - Multi-prompt delivery (best-effort)
@@ -483,17 +644,15 @@ public final class JobScheduler {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .dropFirst()
-        guard !remaining.isEmpty else {
-            // Single-prompt job: the sole prompt launches with the agent, so the
-            // run is fully delivered as soon as the terminal reports launched.
-            waitForAgentLaunched(terminalID: terminalID, polls: 0) { [weak self] in
-                self?.markPromptsDelivered(sessionID: sessionID)
-            }
-            return
-        }
-
+        setPromptsToSend(Array(remaining), sessionID: sessionID)
         waitForAgentLaunched(terminalID: terminalID, polls: 0) { [weak self] in
-            self?.sendSequentially(Array(remaining), sessionID: sessionID, terminalID: terminalID)
+            if remaining.isEmpty {
+                // Single-prompt job: the sole prompt launches with the agent, so
+                // the run is fully delivered once the terminal reports launched.
+                self?.markPromptsDelivered(sessionID: sessionID)
+            } else {
+                self?.deliverNextPrompt(sessionID: sessionID)
+            }
         }
     }
 
@@ -513,27 +672,94 @@ public final class JobScheduler {
         }
     }
 
-    /// Send prompts one at a time, waiting `promptGap` before each so they don't
-    /// collide with Claude still processing the previous one. Stops if the
-    /// terminal disappears (e.g. the session was deleted).
-    private func sendSequentially(_ prompts: [String], sessionID: UUID, terminalID: UUID) {
-        guard !prompts.isEmpty else {
-            // Every prompt has been sent — the run is now eligible to finish.
-            markPromptsDelivered(sessionID: sessionID)
-            return
+    /// Go on with every terminal run that has prompts left: one whose snooze
+    /// ended, one a previous crowd was sending, one whose agent wasn't there. A
+    /// finished run's prompts are dropped, so reopening it sends nothing.
+    private func resumeDeliveries() {
+        for session in appState.sessions where session.kind == .job && session.jobPromptsToSend?.isEmpty == false {
+            if SessionSnooze.isOpen(session) {
+                // Its terminal was recreated: the next tick watches the new one.
+                if let run = watchedRuns[session.id],
+                   appState.terminals[session.id]?.contains(where: { $0.id == run.terminalID }) != true {
+                    watchedRuns[session.id] = nil
+                }
+                deliverNextPrompt(sessionID: session.id)
+            } else {
+                CrowLog.info("[JobScheduler] job session \(session.id) is finished; its remaining prompts aren't sent")
+                setPromptsToSend([], sessionID: session.id)
+            }
         }
+    }
+
+    /// Send the run's next prompt after `promptGap`, so it doesn't collide with
+    /// Claude still processing the previous one, then go on with the one after
+    /// it. One at a time per run. What is in the way is looked at before the gap
+    /// and after it, and leaves the prompt for a later tick.
+    private func deliverNextPrompt(sessionID: UUID) {
+        guard !delivering.contains(sessionID), nextPrompt(sessionID: sessionID) != nil else { return }
+        delivering.insert(sessionID)
         DispatchQueue.main.asyncAfter(deadline: .now() + promptGap) { [weak self] in
             guard let self else { return }
-            guard let terminal = self.appState.terminals.values
-                .flatMap({ $0 })
-                .first(where: { $0.id == terminalID }) else {
-                CrowLog.info("[JobScheduler] terminal \(terminalID) gone; stopping prompt delivery")
-                // Delivery aborted — stop watching this run for completion too.
-                self.watchedRuns[sessionID] = nil
+            self.delivering.remove(sessionID)
+            guard let next = self.nextPrompt(sessionID: sessionID) else { return }
+            do {
+                try self.sendPrompt(next.terminal, next.prompts[0] + "\n")
+            } catch {
+                CrowLog.info("[JobScheduler] job session \(sessionID): a prompt didn't go in (\(error)); trying again")
                 return
             }
-            TerminalRouter.send(terminal, text: prompts[0] + "\n")
-            self.sendSequentially(Array(prompts.dropFirst()), sessionID: sessionID, terminalID: terminalID)
+            self.setPromptsToSend(Array(next.prompts.dropFirst()), sessionID: sessionID)
+            if next.prompts.count == 1 {
+                // Every prompt has been sent: the run is now eligible to finish.
+                self.markPromptsDelivered(sessionID: sessionID)
+            } else {
+                self.deliverNextPrompt(sessionID: sessionID)
+            }
+        }
+    }
+
+    /// The prompts `sessionID`'s terminal run has left and the terminal they go
+    /// to, or nil while none may be sent: the session is finished, set aside
+    /// with no end time (crow#1987), or on the SDK runtime now, the run is out
+    /// of time, or its agent isn't there to take it.
+    private func nextPrompt(sessionID: UUID) -> (prompts: [String], terminal: SessionTerminal)? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let prompts = session.jobPromptsToSend, !prompts.isEmpty,
+              SessionSnooze.isOpen(session), !session.isHeld, session.agentRuntime == .terminal,
+              // As an SDK run's limit: from its start, or from when the
+              // operator let it go.
+              Date().timeIntervalSince(max(session.createdAt, session.snoozeHoldEndedAt ?? .distantPast)) < maxWatchDuration,
+              let terminal = appState.terminals[sessionID]?.first(where: \.isManaged),
+              appState.terminalReadiness[terminal.id] == .agentLaunched,
+              agentTakesPrompts(session, terminal: terminal)
+        else { return nil }
+        return (prompts, terminal)
+    }
+
+    /// Whether a prompt typed into `terminal` now reaches the agent as one.
+    /// What waits is kept, so anything short of a clear yes waits. A shell, or
+    /// a pane tmux can't name, would run the prompt as a command, also while a
+    /// launch is still pending there, which reads `starting` and not `exited`.
+    /// An approval would take it as its answer, and at a usage limit it is lost.
+    private func agentTakesPrompts(_ session: Session, terminal: SessionTerminal) -> Bool {
+        guard let panes = paneCommands(), let command = panes[terminal.id],
+              !AgentReadiness.paneIsShell(command) else { return false }
+        switch SessionNeeds.agentState(for: session, appState: appState, paneCommands: panes, now: Date()) {
+        case .idle?, .working?: return true
+        case .starting?, .waitingPermission?, .usageLimited?, .exited?, nil: return false
+        }
+    }
+
+    /// Keep what a terminal run still has to send on its session, in the store
+    /// too, so a restart doesn't lose it.
+    private func setPromptsToSend(_ prompts: [String], sessionID: UUID) {
+        guard let index = appState.sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        let left = prompts.isEmpty ? nil : prompts
+        guard appState.sessions[index].jobPromptsToSend != left else { return }
+        appState.sessions[index].jobPromptsToSend = left
+        sessionService.store.mutate { data in
+            guard let i = data.sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+            data.sessions[i].jobPromptsToSend = left
         }
     }
 
@@ -552,8 +778,11 @@ public final class JobScheduler {
     /// never watched: the app was relaunched after the run finished (the
     /// in-memory `watchedRuns` was lost), or the run predates CROW-566.
     ///
-    /// The adopted watch stamps both `startedAt` and `promptsDeliveredAt` at
-    /// `now`, which does two things:
+    /// A run with prompts left to send (`Session.jobPromptsToSend`) isn't
+    /// finished until they are sent: its watch has no `promptsDeliveredAt` yet.
+    ///
+    /// Otherwise the adopted watch stamps both `startedAt` and
+    /// `promptsDeliveredAt` at `now`, which does two things:
     /// - The run is inside the settle window, so `finishDecision` won't complete
     ///   it until a later tick when it is *still* at rest — i.e. at rest across a
     ///   full tick. That guards against completing a multi-prompt job mid-gap.
@@ -567,6 +796,7 @@ public final class JobScheduler {
         for session in appState.sessions where Self.shouldReconcile(
             kind: session.kind,
             status: session.status,
+            held: session.isHeld,
             alreadyWatched: watchedRuns[session.id] != nil
         ) {
             // An SDK run (crow#1633) has no terminal to judge: it resumes from
@@ -583,7 +813,7 @@ public final class JobScheduler {
             watchedRuns[session.id] = RunWatch(
                 terminalID: terminalID,
                 startedAt: now,
-                promptsDeliveredAt: now
+                promptsDeliveredAt: (session.jobPromptsToSend ?? []).isEmpty ? now : nil
             )
         }
     }
@@ -591,13 +821,15 @@ public final class JobScheduler {
     /// Whether an unwatched session should be adopted for finish-watching on
     /// reconciliation (CROW-579). Pure so it's unit-testable without an
     /// `AppState`. The stateful caller additionally requires a managed terminal
-    /// to derive readiness.
+    /// to derive readiness. A job the operator set aside with no end time
+    /// (`Session.isHeld`) is adopted once that ends.
     static func shouldReconcile(
         kind: SessionKind,
         status: SessionStatus,
+        held: Bool,
         alreadyWatched: Bool
     ) -> Bool {
-        kind == .job && status == .active && !alreadyWatched
+        kind == .job && status == .active && !held && !alreadyWatched
     }
 
     /// Auto-complete watched job runs whose agent has finished successfully.
@@ -611,10 +843,14 @@ public final class JobScheduler {
         // Mutating `watchedRuns` inside the loop is safe: `for (_, _) in dict`
         // iterates a value copy, so the mutation just triggers copy-on-write.
         for (sessionID, run) in watchedRuns {
+            let session = appState.sessions.first { $0.id == sessionID }
+            // Set aside with no end time: not completed, and its time limit
+            // counts from when that ends.
+            if session?.isHeld == true { continue }
             let decision = Self.finishDecision(
                 now: now,
-                status: appState.sessions.first(where: { $0.id == sessionID })?.status,
-                startedAt: run.startedAt,
+                status: session?.status,
+                startedAt: max(run.startedAt, session?.snoozeHoldEndedAt ?? .distantPast),
                 promptsDeliveredAt: run.promptsDeliveredAt,
                 readiness: appState.terminalReadiness[run.terminalID],
                 activityState: appState.hookState(for: sessionID).activityState,

@@ -4,7 +4,7 @@ import CrowCore
 @testable import CrowEngine
 
 /// The CI queue policy (crow#1787), with fixtures ported from the
-/// `/crow-ci-queue` skill's `queue_test.sh`: PR facts from GraphQL, the run
+/// retired `crow-ci-queue` skill's `queue_test.sh`: PR facts from GraphQL, the run
 /// classification (including the false failure from the unlabeled run),
 /// readiness, holder choice and ordering, and the holder's events.
 @Suite("CI queue policy (crow#1787)")
@@ -34,7 +34,8 @@ struct CIQueuePolicyTests {
         merged: String? = nil, review: String? = "APPROVED", mergeable: String = "MERGEABLE",
         mss: String = "BLOCKED", labels: [String] = ["crow:merge"], timeline: [Ev] = [],
         rollup: [String] = ["CI Gate"], suites: [Suite_] = [], head: String? = nil, branch: String? = nil,
-        autoMerge: Bool = false, latestReviews: [[String: Any]]? = nil
+        autoMerge: Bool = false, latestReviews: [[String: Any]]? = nil, rollupState: String? = nil,
+        contexts: [[String: Any]]? = nil
     ) -> String {
         func runsJSON(_ runs: [(String, String?)]) -> [[String: Any]] {
             runs.map { ["name": $0.0, "status": $0.1 == nil ? "IN_PROGRESS" : "COMPLETED", "conclusion": $0.1 ?? NSNull()] }
@@ -57,7 +58,9 @@ struct CIQueuePolicyTests {
             "labels": ["nodes": labels.map { ["name": $0] }],
             "timelineItems": ["nodes": tl],
             "commits": ["nodes": [["commit": [
-                "statusCheckRollup": ["contexts": ["nodes": rollup.map { ["name": $0] }]],
+                "statusCheckRollup": [
+                    "state": rollupState ?? NSNull(), "contexts": ["nodes": contexts ?? rollup.map { ["name": $0] }],
+                ] as [String: Any],
                 "checkSuites": ["nodes": suites.map { s -> [String: Any] in
                     [
                         "status": s.status, "conclusion": s.conclusion ?? NSNull(), "createdAt": s.created,
@@ -88,6 +91,22 @@ struct CIQueuePolicyTests {
             id: UUID(), name: "r-\(pr.number)", status: "active", branch: branch ?? "b\(pr.number)")
         return CIQueueEntry(
             tracked: CIQueueTracked(repo: "o/r", number: pr.number, url: pr.url, session: session), facts: pr)
+    }
+
+    /// GitHub's rollup stays red from the gate's run before `ci:full`, so the
+    /// merge gate would refuse a PR whose suite passed (crow#1978).
+    @Test func aRedGateFromBeforeTheLabelDoesNotCountOnceTheSuitePassed() throws {
+        func gate(_ conclusion: String, _ at: String) -> [String: Any] {
+            ["name": "CI Gate", "status": "COMPLETED", "conclusion": conclusion, "startedAt": at, "completedAt": at,
+             "checkSuite": ["workflowRun": ["workflow": ["name": "Test"]]]]
+        }
+        let old = gate("FAILURE", "2026-10-23T10:04:58Z")
+        let passed = try Self.pr(1) {
+            Self.graphQL($0, rollupState: "FAILURE", contexts: [old, gate("SUCCESS", "2026-10-23T10:20:00Z")])
+        }
+        #expect(passed.checksState == "SUCCESS")
+        let red = try Self.pr(1) { Self.graphQL($0, rollupState: "FAILURE", contexts: [old]) }
+        #expect(red.checksState == "FAILURE")
     }
 
     /// The `queue_test.sh` holder: labeled 10:05, its suite running; the
@@ -200,7 +219,7 @@ struct CIQueuePolicyTests {
     }
 
     /// crow#1817 review round 4: the commit each approval was given on, so
-    /// a full-send PR's unattended rule reads the same answer here as in the
+    /// a Ship PR's unattended rule reads the same answer here as in the
     /// watcher.
     @Test func readsTheCommitEachApprovalWasGivenOn() throws {
         let reviews: [[String: Any]] = [
@@ -231,6 +250,17 @@ struct CIQueuePolicyTests {
     }
 
     // MARK: Building the queue
+
+    /// Ship chosen once the PR had `ci:full`: crowd leaves `crow:merge` off,
+    /// and the PR is queued all the same.
+    @Test func aShipPRWithoutTheLabelIsQueued() throws {
+        var pr = try Self.pr(14) { Self.graphQL($0, labels: ["ci:full"], timeline: [.on("2026-10-23T10:05:00Z")]) }
+        #expect(CIQueuePolicy.build(repo: "o/r", entries: [Self.entry(pr)], controls: nil).manualMerge.count == 1)
+        pr.gate.shipsUnlabeled = true
+        let s = CIQueuePolicy.build(repo: "o/r", entries: [Self.entry(pr)], controls: nil)
+        #expect(s.holder?.number == 14)
+        #expect(s.manualMerge.isEmpty)
+    }
 
     @Test func standardQueueShape() throws {
         let s = CIQueuePolicy.build(repo: "o/r", entries: try Self.standardQueue(), controls: nil)

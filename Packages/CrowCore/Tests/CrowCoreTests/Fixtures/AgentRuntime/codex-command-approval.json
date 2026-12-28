@@ -173,6 +173,8 @@
       "item_id": "item:codex:01a29cbb-4b0e-7501-83d5-d83636039219:exec-1a0c5ad7-72c8-4fc1-b0ca-75285eef6d62",
       "tool_name": "shell",
       "reason": "Push the fix so CI runs on it.\nCommand: git push origin HEAD\nWorking directory: /home/replay-user/work/acme-api",
+      "command": "git push origin HEAD",
+      "cwd": "/home/replay-user/work/acme-api",
       "offered_decisions": [
         "accept",
         "decline",
@@ -199,6 +201,8 @@
       "item_id": "item:codex:01a29cbb-4b0e-7501-83d5-d83636039219:exec-1a0c5ad7-72c8-4fc1-b0ca-75285eef6d62",
       "tool_name": "shell",
       "reason": "Push the fix so CI runs on it.\nCommand: git push origin HEAD\nWorking directory: /home/replay-user/work/acme-api",
+      "command": "git push origin HEAD",
+      "cwd": "/home/replay-user/work/acme-api",
       "offered_decisions": [
         "accept",
         "decline",
@@ -304,6 +308,8 @@
       "item_id": "item:codex:01a29cbb-4b0e-7501-83d5-d83636039219:exec-a873c2b6-a131-47fe-845e-b9f340f22c07",
       "tool_name": "shell",
       "reason": "Mark the release beside the workspace, where the deploy script looks.\nCommand: touch ../../.acme-release\nWorking directory: /home/replay-user/work/acme-api",
+      "command": "touch ../../.acme-release",
+      "cwd": "/home/replay-user/work/acme-api",
       "offered_decisions": [
         "accept",
         "decline",
@@ -330,6 +336,8 @@
       "item_id": "item:codex:01a29cbb-4b0e-7501-83d5-d83636039219:exec-a873c2b6-a131-47fe-845e-b9f340f22c07",
       "tool_name": "shell",
       "reason": "Mark the release beside the workspace, where the deploy script looks.\nCommand: touch ../../.acme-release\nWorking directory: /home/replay-user/work/acme-api",
+      "command": "touch ../../.acme-release",
+      "cwd": "/home/replay-user/work/acme-api",
       "offered_decisions": [
         "accept",
         "decline",
@@ -379,7 +387,11 @@
       },
       "output_text": "",
       "is_error": false,
-      "completed_at": "2026-12-22T07:50:50.352Z"
+      "completed_at": "2026-12-22T07:50:50.352Z",
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
     }
   },
   {

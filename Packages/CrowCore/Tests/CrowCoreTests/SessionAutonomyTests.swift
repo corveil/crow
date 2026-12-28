@@ -2,155 +2,160 @@ import Foundation
 import Testing
 @testable import CrowCore
 
-/// crow#1817: a session's merge mode, `autonomy: send|stop`, behind the
-/// `session.autonomy` trial flag.
-@Suite("Session merge modes (crow#1817)")
+/// crow#1977: the one merge setting per PR, Ship, Ask me or Hold.
+@Suite("SessionAutonomy: the merge setting (crow#1977)")
 struct SessionAutonomyTests {
+    typealias Resolution = SessionAutonomy.Resolution
 
-    static func flagOn(workspaces: [WorkspaceInfo] = []) throws -> AppConfig {
-        var config = AppConfig(workspaces: workspaces)
-        try ExperimentFlags.startTrial(.sessionAutonomy, now: Date(), in: &config)
-        return config
+    static let id = UUID()
+    static let session = Session(id: id, name: "s")
+    static let ticketed = Session(id: id, name: "s", ticketURL: "https://github.com/acme/docs/issues/1")
+
+    static func pr(_ slug: String) -> SessionLink {
+        SessionLink(sessionID: id, label: "PR #3", url: "https://github.com/\(slug)/pull/3", linkType: .pr)
     }
 
-    // MARK: The rule
+    static func worktree(_ path: String, repo: String = "tools") -> SessionWorktree {
+        SessionWorktree(sessionID: id, repoName: repo, repoPath: path, worktreePath: path, branch: "b")
+    }
 
-    struct Case: CustomTestStringConvertible, Sendable {
-        let name: String
-        let kind: SessionKind
-        let explicit: SessionAutonomy?
-        let flagOn: Bool
+    static func decode(_ extra: String) throws -> Session {
+        let json = #"{"id":"\#(UUID().uuidString)","name":"old","status":"active","createdAt":0,"updatedAt":0\#(extra)}"#
+        return try JSONDecoder().decode(Session.self, from: Data(json.utf8))
+    }
+
+    // MARK: Defaults
+
+    struct Start: CustomTestStringConvertible, Sendable {
+        let testDescription: String
         let hasTicket: Bool
-        let fullSendDefault: Bool
-        let expected: SessionAutonomy.Resolution?
-        var testDescription: String { name }
+        let listed: Bool
+        let workspace: SessionAutonomy?
+        let expected: Resolution
+        init(_ name: String, ticket: Bool, listed: Bool, workspace: SessionAutonomy?, _ expected: Resolution) {
+            testDescription = name
+            hasTicket = ticket
+            self.listed = listed
+            self.workspace = workspace
+            self.expected = expected
+        }
     }
 
-    static let cases: [Case] = [
-        Case(name: "flag off: the label decides, whatever is set", kind: .work, explicit: .stop, flagOn: false,
-             hasTicket: false, fullSendDefault: true, expected: nil),
-        Case(name: "a set mode wins", kind: .work, explicit: .send, flagOn: true, hasTicket: true,
-             fullSendDefault: false, expected: .init(mode: .send, source: .set)),
-        Case(name: "a set full-stop wins over a full-send repo", kind: .work, explicit: .stop, flagOn: true,
-             hasTicket: false, fullSendDefault: true, expected: .init(mode: .stop, source: .set)),
-        Case(name: "a ticket and no mode: the label decides", kind: .work, explicit: nil, flagOn: true,
-             hasTicket: true, fullSendDefault: true, expected: nil),
-        Case(name: "ticketless: full-stop", kind: .work, explicit: nil, flagOn: true, hasTicket: false,
-             fullSendDefault: false, expected: .init(mode: .stop, source: .noTicket)),
-        Case(name: "ticketless in a full-send repo: full-send", kind: .work, explicit: nil, flagOn: true,
-             hasTicket: false, fullSendDefault: true, expected: .init(mode: .send, source: .workspace)),
-        Case(name: "never a Manager", kind: .manager, explicit: .send, flagOn: true, hasTicket: false,
-             fullSendDefault: true, expected: nil),
-        Case(name: "never a review", kind: .review, explicit: .send, flagOn: true, hasTicket: false,
-             fullSendDefault: true, expected: nil),
-        Case(name: "a job follows the rule", kind: .job, explicit: nil, flagOn: true, hasTicket: false,
-             fullSendDefault: false, expected: .init(mode: .stop, source: .noTicket)),
-    ]
-
-    @Test(arguments: cases)
-    func theRule(_ c: Case) {
-        #expect(SessionAutonomy.resolve(
-            kind: c.kind, explicit: c.explicit, flagOn: c.flagOn, hasTicket: c.hasTicket,
-            fullSendDefault: c.fullSendDefault) == c.expected)
+    @Test(arguments: [
+        Start("ticketless: Ask me", ticket: false, listed: false, workspace: nil, .init(mode: .ask, source: .default)),
+        Start("ticketed: Ask me", ticket: true, listed: false, workspace: nil, .init(mode: .ask, source: .default)),
+        Start("a workspace default, ticketless", ticket: false, listed: false, workspace: .ship,
+              .init(mode: .ship, source: .workspace)),
+        Start("a workspace default, ticketed", ticket: true, listed: false, workspace: .hold,
+              .init(mode: .hold, source: .workspace)),
+        Start("ticketless in a repo listed to ship", ticket: false, listed: true, workspace: .hold,
+              .init(mode: .ship, source: .workspace)),
+        Start("the ship list is for ticketless sessions", ticket: true, listed: true, workspace: nil,
+              .init(mode: .ask, source: .default)),
+    ])
+    func whatASessionStartsWith(_ c: Start) {
+        #expect(SessionAutonomy.startingSetting(
+            hasTicket: c.hasTicket, listedToShip: c.listed, workspaceDefault: c.workspace) == c.expected)
     }
 
-    @Test func aSessionReadsTheFlagItsTicketAndItsRepo() throws {
-        let fullSend = WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/docs"])
-        let off = AppConfig(workspaces: [fullSend])
-        let on = try Self.flagOn(workspaces: [fullSend])
-        let id = UUID()
-        let pr = SessionLink(sessionID: id, label: "PR #3", url: "https://github.com/Acme/Docs/pull/3", linkType: .pr)
-        let otherPR = SessionLink(sessionID: id, label: "PR #4", url: "https://github.com/acme/api/pull/4", linkType: .pr)
-        let ticket = SessionLink(sessionID: id, label: "Issue", url: "https://github.com/acme/docs/issues/1", linkType: .ticket)
-        let session = Session(id: id, name: "s")
-
-        #expect(SessionAutonomy.resolve(session: session, links: [pr], repoNames: [], config: off) == nil)
-        #expect(SessionAutonomy.resolve(session: session, links: [pr], repoNames: [], config: nil) == nil)
-        #expect(SessionAutonomy.resolve(session: session, links: [pr], repoNames: [], config: on)
-            == .init(mode: .send, source: .workspace))
-        #expect(SessionAutonomy.resolve(session: session, links: [otherPR], repoNames: [], config: on)
-            == .init(mode: .stop, source: .noTicket))
+    @Test func aSessionReadsItsTicketItsRepoAndItsWorkspace() {
+        let config = AppConfig(workspaces: [
+            WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/docs"]),
+            WorkspaceInfo(name: "Careful", defaultMergeSetting: .hold),
+        ])
+        func resolve(_ session: Session, _ links: [SessionLink] = [], _ worktrees: [SessionWorktree] = []) -> Resolution? {
+            SessionAutonomy.resolve(session: session, links: links, worktrees: worktrees, config: config)
+        }
+        #expect(resolve(Self.session, [Self.pr("Acme/Docs")]) == .init(mode: .ship, source: .workspace))
+        #expect(resolve(Self.session, [Self.pr("acme/api")]) == .init(mode: .ask, source: .default))
         // No PR yet: the worktree's repo name, read in the session's own workspace.
-        #expect(SessionAutonomy.resolve(
-            session: session, links: [], repoNames: ["docs"], workspaceNames: ["Acme"], config: on)
-            == .init(mode: .send, source: .workspace))
-        #expect(SessionAutonomy.resolve(
-            session: session, links: [], repoNames: ["api"], workspaceNames: ["Acme"], config: on)
-            == .init(mode: .stop, source: .noTicket))
-        #expect(SessionAutonomy.resolve(session: session, links: [], repoNames: ["docs"], config: on)
-            == .init(mode: .stop, source: .noTicket), "a bare name needs the session's workspace")
+        #expect(resolve(Self.session, [], [Self.worktree("/dev/Acme/docs-1", repo: "docs")])
+            == .init(mode: .ship, source: .workspace))
         // A ticket link, or ticketURL, counts as a ticket.
-        #expect(SessionAutonomy.resolve(session: session, links: [ticket, pr], repoNames: [], config: on) == nil)
-        let ticketed = Session(id: id, name: "s", ticketURL: "https://github.com/acme/docs/issues/1")
-        #expect(SessionAutonomy.resolve(session: ticketed, links: [pr], repoNames: [], config: on) == nil)
-        // A per-session override turns the flag off for one session.
-        let optedOut = Session(id: id, name: "s", experimentOverrides: ["session.autonomy": false])
-        #expect(SessionAutonomy.resolve(session: optedOut, links: [pr], repoNames: [], config: on) == nil)
-        // ...or on, with the flag off globally.
-        let optedIn = Session(id: id, name: "s", experimentOverrides: ["session.autonomy": true], autonomy: .stop)
-        #expect(SessionAutonomy.resolve(session: optedIn, links: [], repoNames: [], config: off)
-            == .init(mode: .stop, source: .set))
+        let ticket = SessionLink(
+            sessionID: Self.id, label: "Issue", url: "https://github.com/acme/docs/issues/1", linkType: .ticket)
+        #expect(resolve(Self.session, [ticket, Self.pr("acme/docs")])?.mode == .ask)
+        #expect(resolve(Self.ticketed, [Self.pr("acme/docs")])?.mode == .ask)
+        // The workspace's own default, for either.
+        #expect(resolve(Self.ticketed, [], [Self.worktree("/dev/careful/x-1")]) == .init(mode: .hold, source: .workspace))
+        // A stored setting wins over all of it.
+        let set = Session(id: Self.id, name: "s", mergeSetting: .init(mode: .hold, source: .set))
+        #expect(resolve(set, [Self.pr("acme/docs")]) == .init(mode: .hold, source: .set))
+        // Without a config, the safe default.
+        #expect(SessionAutonomy.resolve(session: Self.session, links: [], repoNames: [], config: nil)
+            == .init(mode: .ask, source: .default))
     }
 
-    @Test func fullSendReposMatchSlugsAndGlobs() {
+    @Test(arguments: [SessionKind.manager, .review])
+    func aManagerOrReviewSessionHasNone(kind: SessionKind) {
+        let session = Session(name: "m", kind: kind, mergeSetting: .init(mode: .ship, source: .set))
+        #expect(SessionAutonomy.resolve(session: session, links: [], repoNames: [], config: AppConfig()) == nil)
+    }
+
+    @Test func twoWorkspacesThatDisagreeGiveTheTighterDefault() {
+        let config = AppConfig(workspaces: [
+            WorkspaceInfo(name: "A", defaultMergeSetting: .ship), WorkspaceInfo(name: "B", defaultMergeSetting: .hold),
+            WorkspaceInfo(name: "C"),
+        ])
+        #expect(config.defaultMergeSetting(workspaceNames: ["a", "b"]) == .hold)
+        #expect(config.defaultMergeSetting(workspaceNames: ["A", "C"]) == .ship)
+        #expect(config.defaultMergeSetting(workspaceNames: ["C"]) == nil)
+        #expect(config.defaultMergeSetting(workspaceNames: []) == nil)
+    }
+
+    // MARK: The ship list
+
+    @Test func shipReposMatchSlugsAndGlobs() {
         let config = AppConfig(workspaces: [WorkspaceInfo(name: "A", fullSendRepos: ["acme/docs", "tools/*"])])
-        #expect(config.defaultsToFullSend(repoSlugs: ["acme/docs"]))
-        #expect(config.defaultsToFullSend(repoSlugs: ["ACME/Docs"]))
-        #expect(config.defaultsToFullSend(repoSlugs: ["tools/anything"]))
-        #expect(!config.defaultsToFullSend(repoSlugs: ["acme/api"]))
-        #expect(config.defaultsToFullSend(repoSlugs: [], repoNames: ["docs"], workspaceNames: ["a"]))
+        #expect(config.defaultsToShip(repoSlugs: ["acme/docs"]))
+        #expect(config.defaultsToShip(repoSlugs: ["ACME/Docs"]))
+        #expect(config.defaultsToShip(repoSlugs: ["tools/anything"]))
+        #expect(!config.defaultsToShip(repoSlugs: ["acme/api"]))
+        #expect(config.defaultsToShip(repoSlugs: [], repoNames: ["docs"], workspaceNames: ["a"]))
         // A glob never matches a bare worktree name: its owner is unknown.
-        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["anything"], workspaceNames: ["A"]))
-        #expect(!AppConfig().defaultsToFullSend(repoSlugs: ["acme/docs"], repoNames: ["docs"]))
+        #expect(!config.defaultsToShip(repoSlugs: [], repoNames: ["anything"], workspaceNames: ["A"]))
+        #expect(!AppConfig().defaultsToShip(repoSlugs: ["acme/docs"], repoNames: ["docs"]))
     }
 
-    /// One workspace's list never makes another workspace's session full-send
+    /// One workspace's list never makes another workspace's session Ship
     /// (crow#1817 review): the session's own workspace decides.
-    @Test func fullSendReposBelongToTheSessionsOwnWorkspace() {
+    @Test func shipReposBelongToTheSessionsOwnWorkspace() {
         let config = AppConfig(workspaces: [
             WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/tools"]),
             WorkspaceInfo(name: "Other", fullSendRepos: []),
         ])
-        // Acme's own session: its PR, or its worktree's repo before a PR.
-        #expect(config.defaultsToFullSend(repoSlugs: ["acme/tools"], workspaceNames: ["Acme"]))
-        #expect(config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["Acme"]))
-        // A session in Other: neither a bare `tools` (some other owner's) nor
-        // even the same slug.
-        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["Other"]))
-        #expect(!config.defaultsToFullSend(repoSlugs: ["acme/tools"], workspaceNames: ["Other"]))
+        #expect(config.defaultsToShip(repoSlugs: ["acme/tools"], workspaceNames: ["Acme"]))
+        #expect(config.defaultsToShip(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["Acme"]))
+        #expect(!config.defaultsToShip(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["Other"]))
+        #expect(!config.defaultsToShip(repoSlugs: ["acme/tools"], workspaceNames: ["Other"]))
         // Workspace unknown (a worktree outside any workspace folder): the PR
         // slug against every list, never a bare name.
-        #expect(config.defaultsToFullSend(repoSlugs: ["acme/tools"], workspaceNames: ["elsewhere"]))
-        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["elsewhere"]))
-        #expect(!config.defaultsToFullSend(repoSlugs: [], repoNames: ["tools"]))
-    }
-
-    @Test func aSessionsWorkspaceIsItsWorktreesFolder() throws {
-        let config = try Self.flagOn(workspaces: [WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/tools"])])
-        let session = Session(name: "s")
-        func worktree(_ path: String) -> SessionWorktree {
-            SessionWorktree(sessionID: session.id, repoName: "tools", repoPath: path, worktreePath: path, branch: "b")
-        }
+        #expect(config.defaultsToShip(repoSlugs: ["acme/tools"], workspaceNames: ["elsewhere"]))
+        #expect(!config.defaultsToShip(repoSlugs: [], repoNames: ["tools"], workspaceNames: ["elsewhere"]))
+        #expect(!config.defaultsToShip(repoSlugs: [], repoNames: ["tools"]))
         #expect(SessionAutonomy.workspaceFolder(ofWorktreePath: "/dev/Acme/tools-12-fix") == "Acme")
-        #expect(SessionAutonomy.resolve(
-            session: session, links: [], worktrees: [worktree("/dev/Acme/tools-12-fix")], config: config)
-            == .init(mode: .send, source: .workspace))
-        #expect(SessionAutonomy.resolve(
-            session: session, links: [], worktrees: [worktree("/dev/Other/tools-12-fix")], config: config)
-            == .init(mode: .stop, source: .noTicket))
     }
 
-    /// A session may set its own mode only to full-stop (crow#1817 review).
-    @Test func aSessionCanOnlyTightenItsOwnMode() {
+    // MARK: Changing its own
+
+    /// A session may only tighten its own setting.
+    @Test func aSessionCanOnlyTightenItsOwnSetting() {
         let me = UUID()
-        let manager = UUID()
-        #expect(SessionAutonomy.refusesSelfChange(caller: me, target: me, mode: .send))
-        #expect(SessionAutonomy.refusesSelfChange(caller: me, target: me, mode: nil))
-        #expect(!SessionAutonomy.refusesSelfChange(caller: me, target: me, mode: .stop))
-        // The operator (no caller) and a Manager set it freely.
-        #expect(!SessionAutonomy.refusesSelfChange(caller: nil, target: me, mode: .send))
-        #expect(!SessionAutonomy.refusesSelfChange(caller: manager, target: me, mode: .send))
-        #expect(!SessionAutonomy.refusesSelfChange(caller: manager, target: me, mode: nil))
+        func refused(_ from: SessionAutonomy?, _ to: SessionAutonomy?, caller: UUID? = nil, me own: Bool = true) -> Bool {
+            SessionAutonomy.refusesSelfChange(caller: own ? me : caller, target: me, from: from, to: to)
+        }
+        for (from, to) in [(SessionAutonomy.hold, SessionAutonomy.ask), (.hold, .ship), (.ask, .ship)] {
+            #expect(refused(from, to), "\(from) to \(to) loosens it")
+            #expect(!refused(to, from), "\(to) to \(from) tightens it")
+            // The operator (no caller) and a Manager set it freely.
+            #expect(!refused(from, to, me: false))
+            #expect(!refused(from, to, caller: UUID(), me: false))
+        }
+        for same in SessionAutonomy.allCases { #expect(!refused(same, same)) }
+        #expect(refused(.hold, nil), "back to the default may loosen it")
+        #expect(refused(.ship, nil))
+        #expect(!refused(.hold, nil, me: false))
+        #expect(refused(nil, .ship), "nothing stored is Ask me")
     }
 
     @Test func prSlugsFromGitHubAndGitLab() {
@@ -161,63 +166,178 @@ struct SessionAutonomyTests {
         #expect(SessionAutonomy.prRepoSlug(fromURL: "not a url") == nil)
     }
 
-    @Test func argumentsAndNames() {
-        #expect(SessionAutonomy(argument: "send") == .send)
-        #expect(SessionAutonomy(argument: " Full-Stop ") == .stop)
-        #expect(SessionAutonomy(argument: "full-send") == .send)
+    @Test func theThreeWordsAndTheOldOnes() {
+        for (word, setting) in [
+            ("ship", SessionAutonomy.ship), ("Ask", .ask), ("ask me", .ask), ("ask-me", .ask), (" HOLD ", .hold),
+            // crow#1817's words still work.
+            ("send", .ship), ("full-send", .ship), ("stop", .hold), (" Full-Stop ", .hold),
+        ] {
+            #expect(SessionAutonomy(argument: word) == setting, "\(word)")
+        }
         #expect(SessionAutonomy(argument: "go") == nil)
-        #expect(SessionAutonomy.send.displayName == "full-send")
-        #expect(SessionAutonomy.stop.displayName == "full-stop")
-        #expect(SessionAutonomy.stop.seed.contains("crow mark-wip --session \"$CROW_SESSION_ID\""))
-        #expect(SessionAutonomy.send.seed.contains("crow merge-gate"))
-        // Both seeds leave the mode to the operator, and neither names the
-        // command that changes it.
-        for mode in [SessionAutonomy.send, .stop] {
-            #expect(mode.seed.contains("don't change this session's mode yourself"))
+        #expect(SessionAutonomy.allCases.map(\.displayName) == ["Ship", "Ask me", "Hold"])
+    }
+
+    @Test func theSeedsSayWhatTheAgentDecides() {
+        let wip = "crow mark-wip --session \"$CROW_SESSION_ID\""
+        #expect(SessionAutonomy.ask.seed.contains(wip))
+        #expect(SessionAutonomy.hold.seed.contains(wip))
+        #expect(!SessionAutonomy.ship.seed.contains(wip))
+        #expect(SessionAutonomy.ship.seed.contains("crow merge-gate"))
+        // Each leaves the setting to the operator, and none names the command
+        // that changes it.
+        for mode in SessionAutonomy.allCases {
+            #expect(mode.seed.contains("**\(mode.displayName)**"))
+            #expect(mode.seed.contains("Don't loosen it yourself"))
             #expect(!mode.seed.contains("set-autonomy"))
         }
     }
 
-    @Test func theFlagIsRegisteredPerSession() {
-        #expect(ExperimentRegistry.all.contains(.sessionAutonomy))
-        #expect(ExperimentSpec.sessionAutonomy.key == "session.autonomy")
-        #expect(ExperimentSpec.sessionAutonomy.scope == .perSession)
-        #expect(ExperimentSpec.sessionAutonomy.issue == 1817)
+    @Test func theTrialFlagIsGone() {
+        #expect(!ExperimentRegistry.all.contains { $0.key == "session.autonomy" })
     }
 
     // MARK: Persistence
 
-    @Test func theModeRoundTrips() throws {
-        let session = Session(name: "m", autonomy: .send, autonomySeeded: .stop)
+    @Test func theSettingRoundTrips() throws {
+        let stored = StoredMergeSetting(
+            mode: .ask, source: .label, label: .init(prURL: "https://github.com/a/b/pull/1", present: false))
+        let session = Session(name: "m", mergeSetting: stored, mergeSettingSeeded: .hold)
         let decoded = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(session))
-        #expect(decoded.autonomy == .send)
-        #expect(decoded.autonomySeeded == .stop)
+        #expect(decoded.mergeSetting == stored)
+        #expect(decoded.mergeSettingSeeded == .hold)
+        #expect(stored.labelSeen(onPR: "https://github.com/a/b/pull/1") == false)
+        #expect(stored.labelSeen(onPR: "https://github.com/a/b/pull/2") == nil, "another PR's label isn't this one's")
     }
 
-    @Test func oldSessionFilesStillDecode() throws {
-        // A session written before crow#1817 has no `autonomy` key.
-        let id = UUID()
-        let old = #"{"id":"\#(id.uuidString)","name":"old","status":"active","createdAt":0,"updatedAt":0}"#
-        let decoded = try JSONDecoder().decode(Session.self, from: Data(old.utf8))
-        #expect(decoded.id == id)
-        #expect(decoded.autonomy == nil)
-        #expect(decoded.autonomySeeded == nil)
+    @Test func storesFromBeforeAnyModeDecodeAsUnset() throws {
+        let decoded = try Self.decode("")
+        #expect(decoded.mergeSetting == nil)
+        #expect(decoded.mergeSettingSeeded == nil)
     }
 
-    @Test func anUnknownModeDecodesAsNone() throws {
-        // A newer build's mode must not lose the whole session.
-        let old = #"{"id":"\#(UUID().uuidString)","name":"x","status":"active","createdAt":0,"updatedAt":0,"autonomy":"turbo","autonomySeeded":7}"#
-        let decoded = try JSONDecoder().decode(Session.self, from: Data(old.utf8))
-        #expect(decoded.name == "x")
-        #expect(decoded.autonomy == nil)
-        #expect(decoded.autonomySeeded == nil)
+    @Test func anUnknownValueDecodesAsUnsetNotAsALostSession() throws {
+        let decoded = try Self.decode(#","mergeSetting":{"mode":"turbo"},"mergeSettingSeeded":7,"autonomy":3"#)
+        #expect(decoded.name == "old")
+        #expect(decoded.mergeSetting == nil)
+        #expect(decoded.mergeSettingSeeded == nil)
+        // A readable mode with an unknown source is someone's choice.
+        #expect(try Self.decode(#","mergeSetting":{"mode":"hold","source":"moon","label":1}"#).mergeSetting
+            == .init(mode: .hold, source: .set))
     }
 
-    @Test func workspaceFullSendReposRoundTripAndDefaultEmpty() throws {
-        let ws = WorkspaceInfo(name: "A", fullSendRepos: ["acme/docs"])
+    @Test func workspaceSettingsRoundTripAndDefaultEmpty() throws {
+        let ws = WorkspaceInfo(name: "A", fullSendRepos: ["acme/docs"], defaultMergeSetting: .hold)
         let decoded = try JSONDecoder().decode(WorkspaceInfo.self, from: JSONEncoder().encode(ws))
         #expect(decoded.fullSendRepos == ["acme/docs"])
+        #expect(decoded.defaultMergeSetting == .hold)
         let old = #"{"id":"\#(UUID().uuidString)","name":"B","provider":"github","cli":"gh"}"#
-        #expect(try JSONDecoder().decode(WorkspaceInfo.self, from: Data(old.utf8)).fullSendRepos == [])
+        let plain = try JSONDecoder().decode(WorkspaceInfo.self, from: Data(old.utf8))
+        #expect(plain.fullSendRepos == [])
+        #expect(plain.defaultMergeSetting == nil)
+        let odd = #"{"id":"\#(UUID().uuidString)","name":"B","provider":"github","cli":"gh","defaultMergeSetting":"yolo"}"#
+        #expect(try JSONDecoder().decode(WorkspaceInfo.self, from: Data(odd.utf8)).defaultMergeSetting == nil)
+    }
+
+    // MARK: Migration
+
+    /// A stored mode was someone's choice: full-send is Ship, full-stop Hold.
+    @Test func aStoredModeMigratesAsItDecodes() throws {
+        let send = try Self.decode(#","autonomy":"send","autonomySeeded":"send""#)
+        #expect(send.mergeSetting == .init(mode: .ship, source: .set))
+        #expect(send.mergeSettingSeeded == .ship)
+        let stop = try Self.decode(#","autonomy":"stop","autonomySeeded":"stop""#)
+        #expect(stop.mergeSetting == .init(mode: .hold, source: .set))
+        #expect(stop.mergeSettingSeeded == .hold)
+        // The new key wins over the old one beside it.
+        #expect(try Self.decode(#","autonomy":"stop","mergeSetting":{"mode":"ask","source":"default"}"#).mergeSetting
+            == .init(mode: .ask, source: .default))
+    }
+
+    static func config(trialOn: Bool, shipRepos: [String] = []) -> AppConfig {
+        var config = AppConfig(workspaces: [WorkspaceInfo(name: "Acme", fullSendRepos: shipRepos)])
+        if trialOn { try? ExperimentFlags.startTrial(MergeSettingMigration.retiredFlag, now: Date(), in: &config) }
+        return config
+    }
+
+    static func migrated(
+        _ session: Session, links: [SessionLink] = [], worktrees: [SessionWorktree] = [], config: AppConfig
+    ) -> Session {
+        var session = session
+        _ = MergeSettingMigration.migrate(&session, links: links, worktrees: worktrees, config: config)
+        return session
+    }
+
+    /// A full-stop nobody chose, the no-ticket default, is Ask me.
+    @Test func aDefaultFullStopMigratesToAskMe() {
+        var session = Self.session
+        session.mergeSettingSeeded = .hold
+        let after = Self.migrated(session, config: Self.config(trialOn: true))
+        #expect(after.mergeSetting == .init(mode: .ask, source: .default))
+        #expect(after.mergeSettingSeeded == .ask, "its agent isn't told again")
+        // A ticketless session its workspace made full-send is Ship.
+        #expect(Self.migrated(
+            Self.session, worktrees: [Self.worktree("/dev/Acme/tools-1")],
+            config: Self.config(trialOn: true, shipRepos: ["acme/tools"])).mergeSetting
+            == .init(mode: .ship, source: .workspace))
+    }
+
+    @Test func theMigrationLeavesEveryOtherSessionToItsLabel() {
+        // The trial off: ticketless or not, the label decided, and still does.
+        #expect(Self.migrated(Self.session, config: Self.config(trialOn: false)).mergeSetting == nil)
+        #expect(Self.migrated(Self.ticketed, config: Self.config(trialOn: true)).mergeSetting == nil)
+        // A choice stays, and it runs once.
+        let hold = Session(name: "h", mergeSetting: .init(mode: .hold, source: .set))
+        #expect(Self.migrated(hold, config: Self.config(trialOn: true)).mergeSetting == hold.mergeSetting)
+        var again = Self.migrated(Self.session, config: Self.config(trialOn: true))
+        #expect(!MergeSettingMigration.migrate(
+            &again, links: [], worktrees: [], config: Self.config(trialOn: true)))
+        // Neither a Manager nor a review session has one.
+        let review = Session(name: "r", kind: .review)
+        #expect(Self.migrated(review, config: Self.config(trialOn: true)).mergeSetting == nil)
+        // The trial turned off, or on, for one session.
+        let out = Session(name: "o", experimentOverrides: ["session.autonomy": false])
+        #expect(Self.migrated(out, config: Self.config(trialOn: true)).mergeSetting == nil)
+        let optedIn = Session(name: "i", experimentOverrides: ["session.autonomy": true])
+        #expect(Self.migrated(optedIn, config: Self.config(trialOn: false)).mergeSetting?.mode == .ask)
+    }
+
+    /// An older build reads crow#1817's keys: only Ship may merge, and Ask me
+    /// reads as full-stop, not as "no mode", which would let a label merge it.
+    @Test(arguments: [
+        (SessionAutonomy.ship, "send"), (.ask, "stop"), (.hold, "stop"),
+    ])
+    func anOlderBuildMergesNothingItShouldnt(setting: SessionAutonomy, legacy: String) throws {
+        struct OldSession: Decodable { var autonomy: String?; var autonomySeeded: String? }
+        var session = Session(name: "m")
+        #expect(try JSONDecoder().decode(OldSession.self, from: JSONEncoder().encode(session)).autonomy == nil)
+        session.mergeSetting = .init(mode: setting, source: .set)
+        session.mergeSettingSeeded = setting
+        var old = try JSONDecoder().decode(OldSession.self, from: JSONEncoder().encode(session))
+        #expect(old.autonomy == legacy)
+        #expect(old.autonomySeeded == legacy)
+        // The same when it is set at creation, and after a decode here.
+        let created = Session(name: "c", mergeSetting: .init(mode: setting, source: .set))
+        let reread = try JSONDecoder().decode(Session.self, from: JSONEncoder().encode(created))
+        old = try JSONDecoder().decode(OldSession.self, from: JSONEncoder().encode(reread))
+        #expect(old.autonomy == legacy)
+        // The mode inside changing keeps the old key in step.
+        session.mergeSetting?.mode = .hold
+        #expect(try JSONDecoder().decode(OldSession.self, from: JSONEncoder().encode(session)).autonomy == "stop")
+    }
+
+    /// Only a Ship setting whose PR crowd saw without the label.
+    @Test func shipsUnlabeledOnlyWhileTheLabelWasNeverSeen() {
+        let url = "https://github.com/acme/tools/pull/42"
+        func ships(_ mode: SessionAutonomy, _ present: Bool?, on pr: String = url) -> Bool {
+            StoredMergeSetting(mode: mode, source: .set, label: present.map { .init(prURL: pr, present: $0) })
+                .shipsUnlabeled(onPR: url)
+        }
+        #expect(ships(.ship, false))
+        #expect(!ships(.ship, true), "a person took it off")
+        #expect(!ships(.ship, nil))
+        #expect(!ships(.ship, false, on: url + "0"))
+        #expect(!ships(.ask, false))
+        #expect(!ships(.hold, false))
     }
 }

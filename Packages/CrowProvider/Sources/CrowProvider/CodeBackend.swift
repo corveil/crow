@@ -60,17 +60,12 @@ public protocol CodeBackend: Sendable {
     func fetchCrowAuthoredCommits(prURL: String, repoSlug: String, prNumber: Int) async throws -> [CommitInfo]
 
     /// Fetch recent commits on the repo's default branch, newest first,
-    /// committed at or after `since`. Used by revert detection (#694) to
-    /// spot `This reverts commit <sha>` messages targeting session-attributed
-    /// commits, including reverts pushed directly or merged by others. The
+    /// committed at or after `since`. Used by the rework scan (#694) to spot
+    /// `This reverts commit <sha>` and `Regression from #<n>` messages
+    /// targeting session-attributed PRs, including ones pushed directly or
+    /// merged by others. The
     /// default implementation returns `[]` (no scan); GitHub overrides it.
     func fetchRecentDefaultBranchCommits(repoSlug: String, since: Date) async throws -> [CommitInfo]
-
-    /// Fetch the file paths changed by the PR `prNumber` in `repoSlug`.
-    /// Used by post-merge-fix detection (#694) to compute file overlap
-    /// between a merged PR and later attributed PRs. The default
-    /// implementation returns `[]` (no file listing); GitHub overrides it.
-    func fetchPRChangedFiles(repoSlug: String, prNumber: Int) async throws -> [String]
 
     /// For each `(repoSlug, branch)` candidate, fetch up to 5 recently-updated
     /// PRs whose head matches `branch`. Used by session reconcile to recover
@@ -91,21 +86,11 @@ public protocol CodeBackend: Sendable {
     /// inherit the default no-op-throw in the protocol extension below.
     func addMergeLabel(prURL: String) async throws
 
-    /// Enable auto-merge on the PR at `prURL` (squash + delete branch).
-    /// Capability-gated on `.autoMerge`. Backends without the capability throw
-    /// `ProviderError.unimplemented`.
-    func enableAutoMerge(prURL: String) async throws
-
-    /// Merge the PR at `prURL` **right now** (squash + delete branch), without
-    /// queueing it behind the host's checks/reviews gate. Capability-gated on
-    /// `.directMerge`.
-    ///
-    /// This is the escape hatch for repos with GitHub's "Allow auto-merge"
-    /// turned off, where `enableAutoMerge` can never succeed (#888). It is a
-    /// strictly more dangerous operation than `enableAutoMerge`: nothing on the
-    /// host side re-checks eligibility, so the *caller* owes a full green-state
-    /// verification before invoking it (see `IssueTracker.shouldDirectMerge`).
-    func mergeNow(prURL: String) async throws
+    /// Add `ci:full` to the PR at `prURL`, which starts its full suite in a repo
+    /// that follows the CI Gate convention. Creates the label in the PR's repo
+    /// when it is missing there. The merge train calls it where it acts, and
+    /// the auto-merge watcher where it doesn't (crow#1983).
+    func addFullSuiteLabel(prURL: String) async throws
 
     /// Fetch a fresh ``PRMergeSnapshot`` for the PR at `prURL`: its state,
     /// mergeability, review decision, head check rollup, head commit and the
@@ -126,6 +111,14 @@ public protocol CodeBackend: Sendable {
     /// capability throw `ProviderError.unimplemented`.
     func updateBranch(prURL: String) async throws
 
+    /// Whether `baseBranch`, in the repository `prURL` belongs to, only merges
+    /// a PR whose branch has the base's latest commits (GitHub's "Require
+    /// branches to be up to date before merging"). `nil` when the host doesn't
+    /// say, such as classic branch protection the viewer can't read; throws
+    /// when the read fails. Auto-rebase leaves a PR that is only behind alone
+    /// on an explicit `false` (crow#1972).
+    func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool?
+
     /// Re-request review on the PR at `prURL` from each login in `logins`.
     /// Capability-gated on `.requestReviewers`.
     ///
@@ -137,26 +130,21 @@ public protocol CodeBackend: Sendable {
     /// caller may safely race the prompt-driven hint in `AutoRespondPrompts`.
     func requestReviewers(prURL: String, logins: [String]) async throws
 
-    /// Ensure the `crow:reviewing` label exists in `repo` (CROW-1310).
-    /// Capability-gated on `.reviewInProgressLabel`. A label that already
-    /// exists is success, not an error.
-    func ensureReviewingLabel(repo: String) async throws
+    /// The PR's head and the review its `crow/reviewing` status says is running
+    /// (crow#1975). Capability-gated on `.reviewInProgressLabel`, as are the
+    /// three below.
+    func reviewingStatus(prURL: String) async throws -> ReviewingStatus
 
-    /// Add `crow:reviewing` to the PR at `prURL`. Capability-gated on
-    /// `.reviewInProgressLabel`.
-    func addReviewingLabel(prURL: String) async throws
+    /// Set `crow/reviewing` on `headSHA` in the PR's base repo, naming the PR
+    /// and `machine` (``ReviewingLabel/machineTag(machineID:)``). Needs write
+    /// access to the repo, and starts no workflow that isn't `on: status`.
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws
 
-    /// Remove `crow:reviewing` from the PR at `prURL`. Capability-gated on
-    /// `.reviewInProgressLabel`.
+    /// Remove the `crow:reviewing` label an older build left on the PR.
     func removeReviewingLabel(prURL: String) async throws
 
-    /// Whether `crow:reviewing` is on the PR, who last added it, and the
-    /// authenticated viewer's login. The actor is the latest `LabeledEvent`
-    /// for that label, which is what a removal decision compares against.
-    func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor
-
-    /// Open PRs that currently carry `crow:reviewing`, each with the login of
-    /// whoever last added it. The stale-label sweep's input.
+    /// Open PRs that currently carry the `crow:reviewing` label, each with the
+    /// login of whoever last added it. The label cleanup's input.
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing
 
     /// Fetch the metadata SessionService needs to prep a review clone:
@@ -164,23 +152,29 @@ public protocol CodeBackend: Sendable {
     /// `gh pr view` / `glab mr view` call.
     func fetchPRMetadata(prURL: String) async throws -> PRMetadata
 
-    /// Ensure a label exists in `repo`. A label that already exists is
-    /// success. Used to say a PR's review round budget is spent (crow#1816).
-    func ensureLabel(repo: String, name: String, color: String, description: String) async throws
+    /// The login the backend's CLI is signed in as on `prURL`'s host. Crow
+    /// compares it with the PR's author to tell a self-review (crow#1916).
+    func viewerLogin(prURL: String) async throws -> String
 
-    /// Add the label `name` to the PR at `prURL` (crow#1816).
-    func addLabel(prURL: String, name: String) async throws
-
-    /// Post `body` as a comment on the PR at `prURL` (crow#1816).
-    func commentOnPR(prURL: String, body: String) async throws
+    /// Set `crow/review` to `error` where the viewer left it `pending`: on
+    /// each of `shas` and on the PR's current head. Any other state stands, as
+    /// does somebody else's `pending`. Returns the commits it changed. Used
+    /// when a review can't finish (crow#1921).
+    func failPendingSelfReview(prURL: String, shas: [String], description: String) async throws -> [String]
 
     /// Remove the label `name` from the PR at `prURL`. A label the PR doesn't
-    /// carry is success. Used when a session turns full-stop (crow#1817).
+    /// carry is success. Used when a PR's merge setting leaves
+    /// Ship (crow#1977).
     func removeLabel(prURL: String, name: String) async throws
 
     /// Turn off the host's auto-merge on the PR at `prURL`, so nothing merges
-    /// it on its own. Used when a session turns full-stop (crow#1817).
+    /// it on its own. A PR whose auto-merge is already off is success. Used
+    /// when a PR's merge setting leaves Ship and an earlier Crow had armed it
+    /// (crow#1977).
     func disableAutoMerge(prURL: String) async throws
+
+    /// Whether the host's auto-merge is off on the PR at `prURL`. Read-only.
+    func isAutoMergeOff(prURL: String) async throws -> Bool
 
     /// Turn the PR at `prURL` back into a draft (crow#1817, `crow mark-wip`).
     func convertToDraft(prURL: String) async throws
@@ -212,14 +206,10 @@ public extension CodeBackend {
     func findPRsMatchingKeys(_ candidates: [KeyCandidate]) async throws -> [KeyPRMatch] { [] }
 
     /// Default: no default-branch commit scan. GitHub overrides this; others
-    /// (GitLab today, Corveil stub) inherit the no-op so revert detection
+    /// (GitLab today, Corveil stub) inherit the no-op so rework detection
     /// degrades to "no branch scan" rather than forcing every conformer to
     /// implement it.
     func fetchRecentDefaultBranchCommits(repoSlug: String, since: Date) async throws -> [CommitInfo] { [] }
-
-    /// Default: no changed-file listing. GitHub overrides this; others inherit
-    /// the no-op so post-merge-fix detection degrades to "no overlap data".
-    func fetchPRChangedFiles(repoSlug: String, prNumber: Int) async throws -> [String] { [] }
 
     /// Default: backends without `.autoMergeLabel` can't add the merge label.
     /// GitHub overrides this; others inherit the throw so a capability-gated
@@ -228,12 +218,8 @@ public extension CodeBackend {
         throw ProviderError.unimplemented("addMergeLabel not supported by \(provider)")
     }
 
-    /// Default: backends without `.directMerge` can't merge a PR outright.
-    /// GitHub overrides this; others inherit the throw. Defaulted rather than
-    /// required so adding the direct-merge fallback (#888) didn't force every
-    /// conformer to grow a method that only the GitHub path can use.
-    func mergeNow(prURL: String) async throws {
-        throw ProviderError.unimplemented("mergeNow not supported by \(provider)")
+    func addFullSuiteLabel(prURL: String) async throws {
+        throw ProviderError.unimplemented("addFullSuiteLabel not supported by \(provider)")
     }
 
     /// Default: backends without `.directMerge` can't read a merge snapshot.
@@ -261,36 +247,32 @@ public extension CodeBackend {
     /// conformer to implement it.
     func resolveCanonicalRepoSlug(_ slug: String) async throws -> String? { nil }
 
-    func ensureReviewingLabel(repo: String) async throws {
-        throw ProviderError.unimplemented("ensureReviewingLabel not supported by \(provider)")
+    /// Default: the host doesn't say. GitHub overrides this.
+    func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? { nil }
+
+    func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
+        throw ProviderError.unimplemented("reviewingStatus not supported by \(provider)")
     }
 
-    func addReviewingLabel(prURL: String) async throws {
-        throw ProviderError.unimplemented("addReviewingLabel not supported by \(provider)")
+    func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws {
+        throw ProviderError.unimplemented("setReviewingStatus not supported by \(provider)")
     }
 
     func removeReviewingLabel(prURL: String) async throws {
         throw ProviderError.unimplemented("removeReviewingLabel not supported by \(provider)")
     }
 
-    func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor {
-        throw ProviderError.unimplemented("reviewingLabelActor not supported by \(provider)")
-    }
-
     func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
         throw ProviderError.unimplemented("listOpenReviewingLabels not supported by \(provider)")
     }
 
-    func ensureLabel(repo: String, name: String, color: String, description: String) async throws {
-        throw ProviderError.unimplemented("ensureLabel not supported by \(provider)")
+    /// Default: unknown, so a caller must treat the viewer as undetermined.
+    func viewerLogin(prURL: String) async throws -> String {
+        throw ProviderError.unimplemented("viewerLogin not supported by \(provider)")
     }
 
-    func addLabel(prURL: String, name: String) async throws {
-        throw ProviderError.unimplemented("addLabel not supported by \(provider)")
-    }
-
-    func commentOnPR(prURL: String, body: String) async throws {
-        throw ProviderError.unimplemented("commentOnPR not supported by \(provider)")
+    func failPendingSelfReview(prURL: String, shas: [String], description: String) async throws -> [String] {
+        []
     }
 
     func removeLabel(prURL: String, name: String) async throws {
@@ -299,6 +281,10 @@ public extension CodeBackend {
 
     func disableAutoMerge(prURL: String) async throws {
         throw ProviderError.unimplemented("disableAutoMerge not supported by \(provider)")
+    }
+
+    func isAutoMergeOff(prURL: String) async throws -> Bool {
+        throw ProviderError.unimplemented("isAutoMergeOff not supported by \(provider)")
     }
 
     func convertToDraft(prURL: String) async throws {
@@ -322,20 +308,12 @@ public enum CodeCapability: Sendable, Hashable {
     /// API upgrade can flip this on without rewriting callers.
     case batchedPRStates
 
-    /// Supports `gh pr merge --auto` (or equivalent). Gates `enableAutoMerge`.
-    /// GitHub declares this; GitLab does not (the `glab` CLI doesn't expose an
-    /// equivalent "merge when checks pass" toggle).
-    case autoMerge
-
     /// Supports `gh pr update-branch` (or equivalent). Gates `updateBranch`.
     /// GitHub declares this; GitLab does not.
     case updateBranch
 
     /// Supports merging a PR outright (`gh pr merge --squash`, no `--auto`).
-    /// Gates `mergeNow`. GitHub declares this; GitLab does not. Distinct from
-    /// `.autoMerge` on purpose: a repo can forbid the host's auto-merge queue
-    /// while still allowing an ordinary merge, which is exactly the case that
-    /// used to leave `crow:merge` PRs stranded forever (#888).
+    /// Gates `merge`. GitHub declares this; GitLab does not.
     case directMerge
 
     /// Supports re-requesting review from named logins (`gh pr edit
@@ -345,33 +323,32 @@ public enum CodeCapability: Sendable, Hashable {
     /// watcher would have nobody to request (CROW-921).
     case requestReviewers
 
-    /// Supports the `crow:reviewing` in-progress label (CROW-1310): create it,
-    /// add it, remove it, and read the latest `LabeledEvent` actor. GitHub
-    /// declares this; GitLab does not.
+    /// Supports saying that a review is running (CROW-1310): the
+    /// `crow/reviewing` commit status, and reading and removing the
+    /// `crow:reviewing` label older builds write. GitHub declares this; GitLab
+    /// does not.
     case reviewInProgressLabel
 
     /// Can turn a PR back into a draft, retitle it, remove a label and turn
     /// off its auto-merge (crow#1817): the session merge modes' mechanics
-    /// (`crow mark-wip`, a session turning full-stop). GitHub declares this.
+    /// (`crow mark-wip`, a PR leaving Ship). GitHub declares this.
     case prModeMechanics
 }
 
-/// Who last added `crow:reviewing` on one PR, plus whether the label is there
-/// now and who the authenticated viewer is (CROW-1310).
-public struct ReviewingLabelActor: Sendable, Equatable {
-    public var labelPresent: Bool
-    public var latestActor: String?
-    public var viewerLogin: String
+/// One PR's `crow/reviewing` status on its current head (crow#1975).
+public struct ReviewingStatus: Sendable, Equatable {
+    public var headSHA: String
+    /// Nil when no review is running. It can be another PR's.
+    public var running: ReviewingLabel.Running?
 
-    public init(labelPresent: Bool, latestActor: String?, viewerLogin: String) {
-        self.labelPresent = labelPresent
-        self.latestActor = latestActor
-        self.viewerLogin = viewerLogin
+    public init(headSHA: String, running: ReviewingLabel.Running?) {
+        self.headSHA = headSHA
+        self.running = running
     }
 }
 
-/// Open PRs carrying `crow:reviewing`, with the viewer's login so the sweep
-/// can keep only the ones that viewer added (CROW-1310).
+/// Open PRs carrying `crow:reviewing`, with the viewer's login so the cleanup
+/// can take only the ones that viewer added (CROW-1310).
 public struct ReviewingLabelListing: Sendable, Equatable {
     public var viewerLogin: String
     public var candidates: [ReviewingLabel.Candidate]

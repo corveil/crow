@@ -44,6 +44,11 @@ public final class SessionCompletionController {
         let reason: String
     }
 
+    /// The reasons `decideSessionCompletions` gives for a PR that merged or
+    /// closed. A child's parent hears of either (crow#1831).
+    nonisolated static let prMergedReason = "PR merged"
+    nonisolated static let prClosedReason = "PR closed"
+
     /// Result of a completion-decision pass. `floorGuardTriggered` is `true`
     /// when the decider refused to complete any ticketed session because the
     /// fetched open-issue set was empty while candidate sessions had ticket
@@ -54,6 +59,17 @@ public final class SessionCompletionController {
     struct CompletionResult: Equatable {
         let completions: [CompletionDecision]
         let floorGuardTriggered: Bool
+        /// Sessions whose own evidence would complete them but that still
+        /// have live children (crow#1830). Not completed this cycle.
+        var held: [HeldCompletion] = []
+    }
+
+    /// A completion held back for live children (crow#1830): what would have
+    /// completed the session, and how many of its children are still live.
+    struct HeldCompletion: Equatable {
+        let sessionID: UUID
+        let reason: String
+        let liveChildren: Int
     }
 
     /// Decide which candidate sessions should be auto-completed based on
@@ -81,13 +97,26 @@ public final class SessionCompletionController {
     /// ticketed completions. An empty open-issue set says nothing about PR
     /// data, so PR-only sessions neither trip it nor wait on it; `prDataComplete`
     /// is their integrity check.
+    ///
+    /// `childrenByParentID` holds each session's children (crow#1830), as
+    /// ``SessionChildren/byParent(_:)`` reads them. A session that would
+    /// complete but has a live child (``ChildSpawn/isLive(_:)``: not completed,
+    /// not archived) goes to `held` instead: a finished parent with live child
+    /// work is not done. Nothing about the hold is stored, so the first cycle
+    /// after its last child completes or is archived completes it, as long as
+    /// its own evidence still holds then. A closed ticket can drop out of
+    /// `closedIssueURLs` (issues closed since yesterday) during a long hold;
+    /// the adapter remembers the ticket a hold was decided on, reads one it
+    /// hasn't seen closed, and passes both back in `closedIssueURLs`
+    /// (``issueURLsToLookUp(candidateSessions:linksBySessionID:openIssueURLs:closedIssueURLs:childrenByParentID:)``).
     nonisolated static func decideSessionCompletions(
         candidateSessions: [Session],
         linksBySessionID: [UUID: [SessionLink]],
         openIssueURLs: Set<String>,
         closedIssueURLs: Set<String>,
         prsByURL: [String: ViewerPR],
-        prDataComplete: Bool
+        prDataComplete: Bool,
+        childrenByParentID: [UUID: [Session]] = [:]
     ) -> CompletionResult {
         func ticketURL(for session: Session) -> String? {
             session.effectiveTicketURL(from: linksBySessionID[session.id] ?? [])
@@ -99,8 +128,8 @@ public final class SessionCompletionController {
         func prDecision(for session: Session, prLink: SessionLink) -> CompletionDecision? {
             guard prDataComplete, let pr = prsByURL[prLink.url] else { return nil }
             switch pr.state {
-            case "MERGED": return CompletionDecision(sessionID: session.id, reason: "PR merged")
-            case "CLOSED": return CompletionDecision(sessionID: session.id, reason: "PR closed")
+            case "MERGED": return CompletionDecision(sessionID: session.id, reason: prMergedReason)
+            case "CLOSED": return CompletionDecision(sessionID: session.id, reason: prClosedReason)
             default: return nil
             }
         }
@@ -141,7 +170,54 @@ public final class SessionCompletionController {
                 }
             }
         }
-        return CompletionResult(completions: decisions, floorGuardTriggered: floorGuardTriggered)
+
+        // The children hold (crow#1830): a decision for a session with a live
+        // child waits for that child, unless it is a Manager.
+        var completions: [CompletionDecision] = []
+        var held: [HeldCompletion] = []
+        for decision in decisions {
+            let live = (childrenByParentID[decision.sessionID] ?? [])
+                .filter { $0.id != decision.sessionID && SessionChildren.holdsParent($0) }.count
+            if live > 0 {
+                held.append(HeldCompletion(sessionID: decision.sessionID, reason: decision.reason, liveChildren: live))
+            } else {
+                completions.append(decision)
+            }
+        }
+        return CompletionResult(completions: completions, floorGuardTriggered: floorGuardTriggered, held: held)
+    }
+
+    /// The GitHub tickets the adapter reads directly this cycle (crow#1830):
+    /// those of ticket-only sessions with children, while the ticket is
+    /// neither open nor in `closedIssueURLs`. A parent can be held on its
+    /// closed ticket for days, past the closed-issue search's window (issues
+    /// closed since yesterday, first 50), and the decider needs the ticket in
+    /// `closedIssueURLs` to complete it once nothing holds it. The adapter
+    /// remembers the ticket a hold was decided on; this read finds one whose
+    /// hold began before crowd did (a restart). It reads while children are
+    /// still live, so the evidence is in hand before the last child goes,
+    /// whether it completes, is archived or is deleted. Empty when no
+    /// session has children, and under the floor guard.
+    nonisolated static func issueURLsToLookUp(
+        candidateSessions: [Session],
+        linksBySessionID: [UUID: [SessionLink]],
+        openIssueURLs: Set<String>,
+        closedIssueURLs: Set<String>,
+        childrenByParentID: [UUID: [Session]]
+    ) -> Set<String> {
+        guard !childrenByParentID.isEmpty, !openIssueURLs.isEmpty else { return [] }
+        var urls: Set<String> = []
+        for session in candidateSessions {
+            let links = linksBySessionID[session.id] ?? []
+            guard let ticketURL = session.effectiveTicketURL(from: links),
+                  !openIssueURLs.contains(ticketURL), !closedIssueURLs.contains(ticketURL),
+                  !links.contains(where: { $0.linkType == .pr }),
+                  session.provider == .github || session.provider == nil
+            else { continue }
+            guard (childrenByParentID[session.id] ?? []).contains(where: { $0.id != session.id }) else { continue }
+            urls.insert(ticketURL)
+        }
+        return urls
     }
 
     /// The reviewer-side auto-kickoff decision for a single review request,
@@ -331,15 +407,80 @@ public final class SessionCompletionController {
         return selfReviews(repo)
     }
 
+    /// The sessions held for live children on the last cycle (crow#1830), so
+    /// a hold is logged when it starts, not on every poll it lasts.
+    private var heldForChildren: Set<UUID> = []
+
+    /// Tickets known closed (crow#1830): the one a hold was decided on, and
+    /// any a direct read found closed. They count as closed until their
+    /// session completes or the ticket shows up open, so a parent released
+    /// after its ticket left the closed-issue search completes however its
+    /// last child went (completed, archived or deleted).
+    private(set) var knownClosedIssueURLs: Set<String> = []
+    /// When each ticket was last read, so an open one is read once per
+    /// ``issueLookupInterval``, not on every poll.
+    private var issueLookedUpAt: [String: Date] = [:]
+    /// The read in flight, if any. Tests await it.
+    private(set) var issueLookup: Task<Void, Never>?
+    static let issueLookupInterval: TimeInterval = 10 * 60
+
+    /// How a parent's tickets are read: each URL's state, `open` or
+    /// `closed`, and nothing for one that couldn't be read. Tests replace it.
+    lazy var issueStateLookup: @MainActor ([String]) async -> [String: String] = { [unowned self] urls in
+        let providerManager = self.owner.providerManager
+        return await Task.detached {
+            await Self.readIssueStates(urls: urls, providerManager: providerManager)
+        }.value
+    }
+
+    /// `gh issue view --json state` for each GitHub issue URL.
+    nonisolated static func readIssueStates(urls: [String], providerManager: ProviderManager) async -> [String: String] {
+        var states: [String: String] = [:]
+        for url in urls {
+            guard let backend = providerManager.taskBackend(forURL: url) as? GitHubTaskBackend else { continue }
+            do {
+                if let state = try await backend.issueState(url: url) { states[url] = state }
+            } catch {
+                print("[IssueTracker] couldn't read the state of \(url): \(error.localizedDescription.prefix(200))")
+            }
+        }
+        return states
+    }
+
+    /// Read the tickets that are due, off the main actor, and remember the
+    /// closed ones for the next cycle. One read at a time.
+    private func lookUpIssues(_ urls: Set<String>, now: Date) {
+        issueLookedUpAt = issueLookedUpAt.filter { urls.contains($0.key) }
+        guard issueLookup == nil else { return }
+        let due = urls.filter { url in
+            issueLookedUpAt[url].map { now.timeIntervalSince($0) >= Self.issueLookupInterval } ?? true
+        }.sorted()
+        guard !due.isEmpty else { return }
+        for url in due { issueLookedUpAt[url] = now }
+        print("[IssueTracker] reading \(due.count) ticket(s) of sessions with children: \(due.joined(separator: ", "))")
+        issueLookup = Task { [weak self] in
+            guard let self else { return }
+            let states = await self.issueStateLookup(due)
+            self.knownClosedIssueURLs.formUnion(states.filter { $0.value == "closed" }.keys)
+            self.issueLookup = nil
+        }
+    }
+
     /// Complete active sessions whose ticket closed or whose PR merged or
     /// closed (a session with no ticket goes by its PR alone, #1815).
     /// Delegates to `decideSessionCompletions` so the decision logic is
     /// covered by unit tests without a shell/Process abstraction.
+    ///
+    /// A session with a live child (crow#1830) is held until its last child
+    /// completes or is archived. A ticket a hold was decided on, or a parent's
+    /// ticket a direct read found closed, counts as closed after it leaves
+    /// `closedIssueURLs`.
     func autoCompleteFinishedSessions(
         openIssues: [AssignedIssue],
         closedIssueURLs: Set<String>,
         viewerPRs: [ViewerPR],
-        prDataComplete: Bool
+        prDataComplete: Bool,
+        now: Date = Date()
     ) {
         let openIssueURLs = Set(openIssues.map(\.url))
         let prsByURL = Dictionary(viewerPRs.map { ($0.url, $0) }, uniquingKeysWith: IssueTracker.mergePRRecords)
@@ -353,14 +494,49 @@ public final class SessionCompletionController {
             linksBySessionID[session.id] = appState.links(for: session.id)
         }
 
+        let childrenByParentID = SessionChildren.byParent(appState.sessions)
+        // A ticket known closed (crow#1830) counts until its session is done
+        // or it shows up open again.
+        func ticket(_ id: UUID, _ session: Session) -> String? {
+            session.effectiveTicketURL(from: linksBySessionID[id] ?? [])
+        }
+        let candidateTickets = Set(candidateSessions.compactMap { ticket($0.id, $0) })
+        knownClosedIssueURLs = knownClosedIssueURLs.intersection(candidateTickets).subtracting(openIssueURLs)
+        let closedEvidence = closedIssueURLs.union(knownClosedIssueURLs)
+
         let result = Self.decideSessionCompletions(
             candidateSessions: candidateSessions,
             linksBySessionID: linksBySessionID,
             openIssueURLs: openIssueURLs,
-            closedIssueURLs: closedIssueURLs,
+            closedIssueURLs: closedEvidence,
             prsByURL: prsByURL,
-            prDataComplete: prDataComplete
+            prDataComplete: prDataComplete,
+            childrenByParentID: childrenByParentID
         )
+        // The ticket a hold was decided on stays evidence after the search
+        // drops it.
+        let sessionsByID = Dictionary(uniqueKeysWithValues: candidateSessions.map { ($0.id, $0) })
+        for hold in result.held {
+            if let session = sessionsByID[hold.sessionID], let url = ticket(hold.sessionID, session),
+               closedIssueURLs.contains(url) {
+                knownClosedIssueURLs.insert(url)
+            }
+        }
+        lookUpIssues(Self.issueURLsToLookUp(
+            candidateSessions: candidateSessions,
+            linksBySessionID: linksBySessionID,
+            openIssueURLs: openIssueURLs,
+            closedIssueURLs: closedEvidence,
+            childrenByParentID: childrenByParentID
+        ), now: now)
+
+        let sessionNames = Dictionary(appState.sessions.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        for hold in result.held where !heldForChildren.contains(hold.sessionID) {
+            let name = sessionNames[hold.sessionID] ?? hold.sessionID.uuidString
+            let children = hold.liveChildren == 1 ? "1 live child" : "\(hold.liveChildren) live children"
+            print("[IssueTracker] Session '\(name)' — \(hold.reason), not completing it: it has \(children)")
+        }
+        heldForChildren = Set(result.held.map(\.sessionID))
 
         // Only ticketed completions are held back; PR-only ones (#1815) in
         // `result.completions` still go through.
@@ -371,10 +547,15 @@ public final class SessionCompletionController {
             print("[IssueTracker] skipping ticketed auto-complete — openIssues empty with \(count) ticketed candidate sessions (likely partial fetch)")
         }
 
-        let sessionsByID = Dictionary(uniqueKeysWithValues: candidateSessions.map { ($0.id, $0) })
         for decision in result.completions {
             let name = sessionsByID[decision.sessionID]?.name ?? decision.sessionID.uuidString
             print("[IssueTracker] Session '\(name)' — \(decision.reason), marking completed")
+            // A child's parent hears its PR merged or closed (crow#1831).
+            if decision.reason == Self.prMergedReason || decision.reason == Self.prClosedReason,
+               let onPRFinished = owner.onSessionPRFinished {
+                let url = linksBySessionID[decision.sessionID]?.first(where: { $0.linkType == .pr })?.url
+                onPRFinished(decision.sessionID, decision.reason == Self.prMergedReason, url.flatMap { prsByURL[$0]?.number })
+            }
             appState.onCompleteSession?(decision.sessionID)
         }
     }
@@ -426,38 +607,6 @@ public final class SessionCompletionController {
         }
     }
 
-    // MARK: - Auto-Settle (crow#1827)
-
-    /// Settle the open sessions that have sat idle for 7 days with nothing
-    /// pending (``SessionSettlement/decideAutoSettle(_:now:)``), while the
-    /// `threads.settle` trial flag is on. Runs in the same pass as
-    /// auto-complete and cleanup, after both, so a session whose PR just
-    /// merged completes instead. Completion and cleanup don't read settled at
-    /// all.
-    ///
-    /// An SDK session's state is read only once crowd publishes it: before
-    /// that its last run's end is unknown, and a busy session would read as
-    /// idle since its creation.
-    func autoSettleIdleSessions(config: AppConfig, now: Date = Date()) {
-        guard ExperimentFlags.isOn(.threadsSettle, session: nil, in: config) else { return }
-        let heldPrompts = owner.heldPromptSessionsProvider()
-        let publishing = appState.runtimeStatusPublishing
-        let candidates = appState.sessions.filter { session in
-            (session.status == .active || session.status == .paused || session.status == .inReview)
-                && session.settledAt == nil
-                && (publishing || session.agentRuntime != .sdk)
-        }
-        let inputs = candidates.map {
-            SessionSettlement.inputs(for: $0, appState: appState, heldPrompts: heldPrompts)
-        }
-        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
-        for id in SessionSettlement.decideAutoSettle(inputs, now: now) {
-            let name = byID[id]?.name ?? id.uuidString
-            print("[IssueTracker] Session '\(name)' — idle for 7 days with nothing pending, settling it")
-            owner.onAutoSettle?(id)
-        }
-    }
-
     // MARK: - Auto-Cleanup
 
     /// Protected session IDs that must never be deleted by auto-cleanup.
@@ -472,9 +621,7 @@ public final class SessionCompletionController {
     /// Pure decision function: returns session IDs eligible for auto-cleanup.
     /// A session is eligible when its status is `.completed` or `.archived`,
     /// its `updatedAt` is older than the retention cutoff, and its ID is not
-    /// in the protected set. Being settled (crow#1827) is not a status, so a
-    /// settled session that is still active, paused or in review is never
-    /// eligible, however long ago it was settled.
+    /// in the protected set.
     nonisolated static func sessionsEligibleForCleanup(
         sessions: [Session],
         retentionHours: Int,
@@ -541,7 +688,8 @@ extension IssueTracker {
         openIssueURLs: Set<String>,
         closedIssueURLs: Set<String>,
         prsByURL: [String: ViewerPR],
-        prDataComplete: Bool
+        prDataComplete: Bool,
+        childrenByParentID: [UUID: [Session]] = [:]
     ) -> SessionCompletionController.CompletionResult {
         SessionCompletionController.decideSessionCompletions(
             candidateSessions: candidateSessions,
@@ -549,7 +697,8 @@ extension IssueTracker {
             openIssueURLs: openIssueURLs,
             closedIssueURLs: closedIssueURLs,
             prsByURL: prsByURL,
-            prDataComplete: prDataComplete)
+            prDataComplete: prDataComplete,
+            childrenByParentID: childrenByParentID)
     }
 
     nonisolated static func decideReviewCompletions(

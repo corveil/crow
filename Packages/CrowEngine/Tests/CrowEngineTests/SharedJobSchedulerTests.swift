@@ -50,7 +50,7 @@ private func machine(
     scheduler.devRootProvider = { root.path }
     // Any run record (CROW-1606) is a local write; a shared run makes none.
     scheduler.onJobRun = { id, _, _ in launches.ranLocally.append(id) }
-    scheduler.launchJob = { job, _, _ in
+    scheduler.launchJob = { job, _, _, _ in
         launches.runs.append((job.id, name))
         return JobLaunch(sessionID: UUID(), terminalID: UUID(), runtime: .terminal)
     }

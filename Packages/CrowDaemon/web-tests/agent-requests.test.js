@@ -682,6 +682,31 @@ function questionEvents(id, capability) {
     check('tap outside closes it', T.$('#agent-request-bar .agent-request-menu').hidden);
   }
 
+  // -------------------------------------------------------------------------
+  console.log('\nA settled approval whose call a later snapshot no longer holds (crow#1873 review):');
+  {
+    // A long disconnect: the view starts over from a snapshot far ahead.
+    // The approval settled earlier adds no row of its own, as before the
+    // SDK view drew requests with no call.
+    const T = load();
+    const item = Object.assign(tool('b', 'Bash', { command: 'make build' }, 'command'), { status: 'completed', completed_at: at(2000) });
+    const req = approval('b', 'Bash', { kind: 'command' });
+    const stream = await open(T, [started, ...opened(item, req), resolvedEv(req, { decision: 'accept' }, 1000)]);
+    const chip = T.$('#agent-log .agent-request-done[data-item-id="' + item.item_id + '"] .agent-chip-outcome');
+    eq('the call\'s row reads the approval', chip && chip.textContent, 'Approved');
+    const later = { item_id: 'item:claude:later', turn_id: 'turn:claude:later', kind: 'assistant_message', status: 'completed',
+      text: 'Much later.', started_at: at(3600000), completed_at: at(3600000) };
+    seq += 5000;
+    stream.awaiting = true;
+    stream.handlers.onSnapshot({ status: null, items: [later], turns: [], tasks: [], has_more_before: true,
+      snapshot_session_seq: seq, open_requests: [], request_items: [], request_items_left_out: [] }, stream);
+    stream.awaiting = false;
+    stream.handlers.onSync(stream);
+    T.flushFrames();
+    check('the approval adds no row of its own', !T.$('#agent-log [data-item-id="request:' + req.request_id + '"]')
+      && !T.$('#agent-log .agent-request-done'));
+  }
+
   console.log(failed ? `\n${failed} failed` : '\nall passed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

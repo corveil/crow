@@ -126,6 +126,28 @@ import Testing
         #expect(await peak.peak > 1)
     }
 
+    /// crow#1988: more waiting session starts than there are permits, and the
+    /// tab's other calls are still answered. The starts keep a cap of their own.
+    @Test(.timeLimit(.minutes(1))) func waitingStartsHoldNoneOfTheOrdinaryPermits() async {
+        let dispatcher = RPCDispatcher(maxConcurrent: 2, maxInFlight: 64)
+        let gate = Gate()
+        let starts = Peak()
+        for _ in 0..<5 {
+            await dispatcher.dispatch(lane: nil, permit: .sessionStart) {
+                await starts.enter()
+                await gate.wait()
+                await starts.leave()
+            }
+        }
+        await withCheckedContinuation { (answered: CheckedContinuation<Void, Never>) in
+            Task { await dispatcher.dispatch(lane: nil) { answered.resume() } }
+        }
+        await gate.open()
+        await dispatcher.drain()
+        #expect(await starts.peak == 2)
+        #expect(await dispatcher.runningCount == 0)
+    }
+
     /// The deadlock this design is shaped to avoid: if a queued lane task took
     /// its permit *before* awaiting its predecessor, a burst deeper than the cap
     /// would hold every permit waiting on tasks that can never get one.

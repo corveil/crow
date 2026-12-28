@@ -18,6 +18,12 @@
 // the bridge where it did live; the `turn/start` frames are then only
 // compared, never read.
 //
+// A header whose `metadata.start` has `import_history` reads the thread's
+// earlier turns back after the load, as the runner does (crow#1874): their
+// events go first, before what the bridge sent while it loaded, and every
+// event is numbered again in order, as the runner's `publish` numbers what
+// it sends.
+//
 // The clock is fake and moves to each notification's `emittedAtMs` before the
 // bridge reads it, so the coalescing timers fire as they would have live,
 // whatever way the stream happens to be chunked.
@@ -95,6 +101,10 @@ export async function playRunnerTranscript(name, { limits, transcript = readRunn
     onFatal: (why) => fatal.push(why),
   });
   await bridge.load();
+  if (start.import_history) {
+    const history = await bridge.importHistory();
+    events.splice(0, 0, ...history.events);
+  }
   const { entries } = transcript;
   const crowd = transcript.header.metadata.crowd;
   if (Array.isArray(crowd)) {
@@ -120,5 +130,6 @@ export async function playRunnerTranscript(name, { limits, transcript = readRunn
   await until(() => player.finished || (player.done && !bridge.translator.openTurnId && !bridge.waitingMessages));
   if (player.failure) throw player.failure;
   await bridge.close();
+  if (start.import_history) events.forEach((e, i) => { e.runner_seq = i + 1; });
   return { events, bridge, player, fatal, transcript, clock };
 }

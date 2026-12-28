@@ -11,8 +11,7 @@ import Foundation
 /// It sits under `sessions:status` with `set_session_status`, for the same
 /// reasons: no agent runs and no text reaches one, so ADR 0019's amendment
 /// asks only for the audit line (3a) and the per-session opt-out (3d), no rate
-/// limit. It can lead to a merge, but only of a PR someone already labeled
-/// `crow:merge`, and only through the watcher's own gates on a fresh fetch:
+/// limit. It can lead to a merge, but only of a PR already set to Ship, and only through the watcher's own gates on a fresh fetch:
 /// the call takes no argument that loosens one. Like `set_session_status`,
 /// the tool only shapes arguments; crowd applies the guards
 /// (`EngineMCPGuard.retryAutoMerge`).
@@ -23,12 +22,12 @@ extension MCPToolCatalog {
         title: "Retry auto-merge on a Crow session's PR",
         description: """
             For a session list_stuck_sessions reports as auto_merge_stuck, once its \
-            blocker is fixed (conflicts resolved, a repo setting changed, a review \
+            blocker is fixed (conflicts resolved, a repo rule changed, a review \
             in): clears what Crow's auto-merge watcher remembers about the PR and \
-            re-evaluates it now. The PR must still carry the crow:merge label, and \
+            re-evaluates it now. The PR must be set to Ship, and \
             every merge gate runs again on fresh PR data, so this merges nothing the \
             watcher wouldn't. Returns what was cleared, the attempt started \
-            (dispatch: none, enable, updateBranch or directMerge) and the verdict \
+            (dispatch: none, updateBranch or directMerge) and the verdict \
             before and after; a warning means nothing will merge it. Refused for \
             Manager and review sessions, sessions without a PR, sessions the \
             operator blocked from MCP writes, and while Crow is mid-attempt on the \

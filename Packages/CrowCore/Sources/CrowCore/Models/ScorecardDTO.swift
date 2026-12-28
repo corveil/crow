@@ -3,15 +3,14 @@ import Foundation
 /// A flat, `Codable`, JS-friendly projection of `ScorecardModel` for the web
 /// client (ADR 0008 web parity, #721). The web has no Swift value types, so
 /// `crowd` builds the model server-side and ships this DTO over `get-scorecard`.
-/// The web renders it verbatim — the grade, throughput, combined score, and
-/// baseline are all computed by the one Core `ScorecardModel.build(...)`, so the
+/// The web renders it verbatim — the grade, throughput, and baseline are all
+/// computed by the one Core `ScorecardModel.build(...)`, so the
 /// numbers have a single source of truth.
 ///
 /// Flattening rules that keep the wire shape trivial for JavaScript:
-/// - The `GradeResult` / `CombinedScore.WeeklyResult` / `CostPerShipped`
-///   enums-with-payloads collapse to structs with optional fields and a
-///   discriminator (`graded`, `scored`) — a `nil` payload field means the
-///   other case.
+/// - The `GradeResult` / `CostPerShipped` enums-with-payloads collapse to
+///   optional fields, with a `graded` discriminator on the grade — a `nil`
+///   payload field means the other case.
 /// - Dates are epoch **milliseconds** (`Double`), not `Date` — `new Date(ms)`
 ///   in JS, and no `JSONEncoder.dateEncodingStrategy` coupling with the
 ///   `JSONValue` transport used by `get-state`.
@@ -35,7 +34,7 @@ public struct ScorecardDTO: Codable, Sendable, Equatable {
     /// reaches a terminal status, so it has no snapshot. These rows are a
     /// projection of the persisted `managerUsageWeekly` mirror, and that
     /// separation is what structurally keeps Managers out of the shipped
-    /// count, cost-per-shipped, the combined score, and the baseline.
+    /// count, cost-per-shipped, and the baseline.
     ///
     /// They DO carry an efficiency grade (CROW-983): that half of ADR 0008's
     /// grade needs no outcome, so withholding it was hiding a signal the data
@@ -139,9 +138,9 @@ public struct ScorecardDTO: Codable, Sendable, Equatable {
     }
 }
 
-/// One week: the A–F grade, the separate sessions-shipped surface, the v2
-/// combined score, the displayed-not-graded context stats, and the current
-/// week's derived rates for baseline comparison.
+/// One week: the A–F grade, the separate sessions-shipped surface, the
+/// displayed-not-graded context stats, and the current week's derived rates
+/// for baseline comparison.
 public struct WeeklyDTO: Codable, Sendable, Equatable {
     public let weekStartMillis: Double
     public let grade: GradeDTO
@@ -154,7 +153,17 @@ public struct WeeklyDTO: Codable, Sendable, Equatable {
     public let activeTimeSeconds: Double
     public let commitCount: Int
     public let churnHint: Double
-    public let combined: CombinedDTO
+
+    // What became of the week's work. Displayed, never graded.
+    /// Average alignment weight of the shipped sessions; `nil` when nothing
+    /// shipped.
+    public let alignmentFactor: Double?
+    public let mergedPRCount: Int
+    /// merged / (merged + closed-without-merge); `nil` when nothing resolved.
+    public let mergeRate: Double?
+    public let revertCount: Int
+    /// PRs a landed commit named as a regression's cause.
+    public let postMergeFixCount: Int
 
     // Derived rates (for the current week's baseline comparison rows).
     public let compactionsPerActiveHour: Double
@@ -176,7 +185,11 @@ public struct WeeklyDTO: Codable, Sendable, Equatable {
         self.activeTimeSeconds = week.activeTimeSeconds
         self.commitCount = week.commitCount
         self.churnHint = week.churnHint
-        self.combined = CombinedDTO(week.combined)
+        self.alignmentFactor = week.alignmentFactor
+        self.mergedPRCount = week.rework.mergedCount
+        self.mergeRate = week.rework.mergeRate
+        self.revertCount = week.rework.revertCount
+        self.postMergeFixCount = week.rework.postMergeFixCount
         self.compactionsPerActiveHour = week.input.compactionsPerActiveHour
         self.inputTokensPerPrompt = week.input.inputTokensPerPrompt
         self.cacheHitRatio = week.input.cacheHitRatio
@@ -227,54 +240,6 @@ public struct DeductionDTO: Codable, Sendable, Equatable {
     }
 }
 
-/// The v2 combined score: `scored` carries the decomposed factors; otherwise
-/// it passes through the weekly grade's minimum-sample floor.
-public struct CombinedDTO: Codable, Sendable, Equatable {
-    public let scored: Bool
-    public let value: Double?
-    public let shippedCount: Int?
-    public let alignmentFactor: Double?
-    public let efficiencyMultiplier: Double?
-    public let gradeScore: Int?
-    public let hygieneFactor: Double?
-    public let revertCount: Int?
-    public let postMergeFixCount: Int?
-    /// merged / (merged + closed-without-merge); `nil` when nothing resolved
-    /// (neutral, never a fake 0 or 1).
-    public let mergeRate: Double?
-    /// Set only when `scored == false`.
-    public let promptCount: Int?
-
-    init(_ result: CombinedScore.WeeklyResult) {
-        switch result {
-        case .scored(let f):
-            self.scored = true
-            self.value = f.value
-            self.shippedCount = f.shippedCount
-            self.alignmentFactor = f.alignmentFactor
-            self.efficiencyMultiplier = f.efficiencyMultiplier
-            self.gradeScore = f.gradeScore
-            self.hygieneFactor = f.hygieneFactor
-            self.revertCount = f.rework.revertCount
-            self.postMergeFixCount = f.rework.postMergeFixCount
-            self.mergeRate = f.rework.mergeRate
-            self.promptCount = nil
-        case .insufficientData(let prompts):
-            self.scored = false
-            self.value = nil
-            self.shippedCount = nil
-            self.alignmentFactor = nil
-            self.efficiencyMultiplier = nil
-            self.gradeScore = nil
-            self.hygieneFactor = nil
-            self.revertCount = nil
-            self.postMergeFixCount = nil
-            self.mergeRate = nil
-            self.promptCount = prompts
-        }
-    }
-}
-
 /// The trailing-4-week median baseline. `nil` medians mean no graded prior week
 /// supplied that value.
 public struct BaselineDTO: Codable, Sendable, Equatable {
@@ -285,7 +250,6 @@ public struct BaselineDTO: Codable, Sendable, Equatable {
     public let medianCacheHitRatio: Double?
     public let medianApiErrorRate: Double?
     public let medianCostPerShipped: Double?
-    public let medianCombinedScore: Double?
 
     init(_ baseline: ScorecardBaseline) {
         self.weeksAvailable = baseline.weeksAvailable
@@ -295,7 +259,6 @@ public struct BaselineDTO: Codable, Sendable, Equatable {
         self.medianCacheHitRatio = baseline.medianCacheHitRatio
         self.medianApiErrorRate = baseline.medianApiErrorRate
         self.medianCostPerShipped = baseline.medianCostPerShipped
-        self.medianCombinedScore = baseline.medianCombinedScore
     }
 }
 
@@ -326,8 +289,8 @@ public struct SessionRowDTO: Codable, Sendable, Equatable {
 ///
 /// `grade` is the EFFICIENCY half of ADR 0008's grade only
 /// (`EfficiencyGrading.efficiencyInput(for:)` leaves `costContext` nil, so
-/// cost-per-shipped never applies). There is deliberately no `sessionsShipped`,
-/// `costPerShipped`, or `combined` field here: a Manager never reaches
+/// cost-per-shipped never applies). There is deliberately no `sessionsShipped`
+/// or `costPerShipped` field here: a Manager never reaches
 /// `.completed`, so every outcome surface would be a fabrication. The web must
 /// keep labelling this row as efficiency-only.
 public struct ManagerUsageWeekDTO: Codable, Sendable, Equatable {

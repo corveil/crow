@@ -81,6 +81,11 @@ private final class Scratch: Sendable {
     }
 }
 
+/// The body `fake-gh` read, without the `ARGS` line it records first.
+private func postedText(_ record: String) -> String {
+    String(record.drop { $0 != "\n" }.dropFirst())
+}
+
 private func target(_ url: String) throws -> ReviewBodyPost.Target {
     try #require(ReviewBodyPost.Target(prURL: url))
 }
@@ -157,8 +162,11 @@ struct ReviewBodyPostTests {
         #expect(posts.count == 2)
         let a = try #require(posts.first { $0.contains("ARGS pr review \(urlA) --approve --body-file") })
         let b = try #require(posts.first { $0.contains("ARGS pr review \(urlB) --request-changes --body-file") })
-        #expect(a.contains("**PR:** acme/api#4173") && !a.contains("4370"))
-        #expect(b.contains("**PR:** acme/api#4370") && !b.contains("4173"))
+        // The text after the ARGS line, compared whole. Searching the record for the
+        // other PR's number also searched the temp path in ARGS, whose random UUID
+        // now and then holds those four digits.
+        #expect(postedText(a) == body("acme/api#4173", "Approve"))
+        #expect(postedText(b) == body("acme/api#4370", "Request Changes"))
         #expect(!FileManager.default.fileExists(atPath: (fileA as NSString).deletingLastPathComponent))
         #expect(!FileManager.default.fileExists(atPath: (fileB as NSString).deletingLastPathComponent))
     }
@@ -533,8 +541,8 @@ struct ReviewSelfReviewPostTests {
     @Test func refusesARepoNoWorkspaceOptsIn() throws {
         let s = try SelfScratch()
         let file = try s.bodyFile(for: urlA, text: body("acme/api#4173", "Approve"))
-        try expectRefused(s, file: file, repos: [], "no workspace opts acme/api into self-review")
-        try expectRefused(s, file: file, repos: ["other/*", "acme/web"], "--self-review-repo acme/api")
+        try expectRefused(s, file: file, repos: [], "self-review is off for acme/api")
+        try expectRefused(s, file: file, repos: ["other/*", "acme/web"], "self-review is off for acme/api")
         #expect(s.callLog.isEmpty)
     }
 
@@ -609,8 +617,22 @@ struct ReviewSelfReviewPostTests {
         let s = try SelfScratch()
         let unlisted = try ReviewBodyPost.startSelfReview(
             target: target(urlA), headSHA: headSHA, selfReviewRepos: [], gh: s.gh)
-        #expect(unlisted == .notSelfReview(.notOptedIn(repo: "acme/api")))
-        #expect(s.callLog.isEmpty, "no gh call for a repo nobody opted in")
+        #expect(unlisted == .notSelfReview(.ownPRNotOptedIn(repo: "acme/api")))
+        #expect(!s.callLog.contains { $0.contains("/statuses/") })
+
+        // Someone else's PR in an unlisted repo is an ordinary review.
+        let ordinary = try ReviewBodyPost.startSelfReview(
+            target: target(urlA), headSHA: headSHA, selfReviewRepos: [], gh: other.gh)
+        #expect(ordinary == .notSelfReview(.notAuthor(author: "dhilgaertner", viewer: "dgershman")))
+    }
+
+    /// crow#1916: agents read these, so neither names the opt-in command.
+    @Test func theOffReasonsNameNoWayToTurnItOn() {
+        for why in [ReviewBodyPost.NotSelfReview.notOptedIn(repo: "acme/api"), .ownPRNotOptedIn(repo: "acme/api")] {
+            #expect(why.reason.contains("self-review is off for acme/api"))
+            #expect(!why.reason.contains("crow workspace"))
+            #expect(!why.reason.contains("--self-review-repo"))
+        }
     }
 
     @Test func selfStartFailsWhenThePendingStatusCantBeSet() throws {

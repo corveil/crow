@@ -44,17 +44,11 @@ struct ManagerJobSchedulerTests {
         let root: URL
     }
 
-    /// `primary`: the Manager is the primary (crow#1805). `lockFlag`: write
-    /// a config.json with `deterministicDispatch.enabled` set so.
-    private func fixture(primary: Bool = false, lockFlag: Bool? = nil) throws -> Fixture {
+    /// `primary`: the Manager is the primary.
+    private func fixture(primary: Bool = false) throws -> Fixture {
         let root = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("crow-1606-manager-jobs-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        if let lockFlag {
-            var config = AppConfig()
-            config.deterministicDispatch.enabled = lockFlag
-            try ConfigStore.saveConfig(config, devRoot: root.path)
-        }
         let appState = AppState()
         let store = JSONStore(directory: root.appendingPathComponent("store"))
         let service = SessionService(store: store, appState: appState)
@@ -117,48 +111,20 @@ struct ManagerJobSchedulerTests {
         for _ in 0..<200 where !done() { await Task.yield() }
     }
 
-    // MARK: - The locked primary (crow#1805)
+    // MARK: - The primary Manager (crow#1988)
 
-    @Test func aScheduledRunIntoTheLockedPrimaryIsSkippedWithARecord() async throws {
-        let f = try fixture(primary: true, lockFlag: true)
+    /// Nothing locks it: a job may prompt it, whatever a config from before
+    /// crow#1988 says.
+    @Test func aScheduledRunIntoThePrimaryIsTyped() async throws {
+        let f = try fixture(primary: true)
         defer { try? FileManager.default.removeItem(at: f.root) }
-        let job = dueJob(.manager(sessionID: AppState.managerSessionID))
+        try Data(#"{"deterministicDispatch":{"enabled":true}}"#.utf8)
+            .write(to: f.root.appendingPathComponent("config.json"))
 
-        await tickAndWait(f, jobs: [job])
-
-        #expect(f.recorder.sent.isEmpty)
-        let run = try #require(f.recorder.runs.first)
-        #expect(run.record.outcome == .skipped)
-        #expect(run.record.detail?.contains("deterministicDispatch.enabled") == true)
-        #expect(run.record.sessionID == AppState.managerSessionID)
-    }
-
-    @Test func aManualRunIntoTheLockedPrimaryIsRefused() async throws {
-        let f = try fixture(primary: true, lockFlag: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        let job = dueJob(.manager(sessionID: AppState.managerSessionID))
-        f.scheduler.jobsProvider = { [job] }
-
-        await #expect(throws: JobScheduler.RunNowError.primaryManagerLocked) {
-            _ = try await f.scheduler.runNowReporting(job.id)
-        }
-        #expect(f.recorder.sent.isEmpty)
-        #expect(f.recorder.runs.first?.record.outcome == .skipped)
-    }
-
-    @Test func aRunIntoThePrimaryGoesInWithTheFlagOff() async throws {
-        let f = try fixture(primary: true, lockFlag: false)
-        defer { try? FileManager.default.removeItem(at: f.root) }
         await tickAndWait(f, jobs: [dueJob(.manager(sessionID: AppState.managerSessionID))])
+
         #expect(f.recorder.sent.map(\.terminal) == [f.terminal.id])
         #expect(f.recorder.runs.first?.record.outcome == .sent)
-    }
-
-    @Test func theLockLeavesAnExtraManagersJobsAlone() async throws {
-        let f = try fixture(primary: false, lockFlag: true)
-        defer { try? FileManager.default.removeItem(at: f.root) }
-        await tickAndWait(f, jobs: [dueJob(.manager(sessionID: f.manager.id))])
-        #expect(f.recorder.sent.map(\.terminal) == [f.terminal.id])
     }
 
     // MARK: - Firing on schedule
@@ -383,6 +349,7 @@ struct ManagerJobSchedulerTests {
 
     // MARK: - Failures
 
+    /// No workspace to open another in. With one, see the tests below.
     @Test func aDeletedManagerFailsTheRun() async throws {
         let f = try fixture()
         defer { try? FileManager.default.removeItem(at: f.root) }
@@ -601,7 +568,7 @@ struct ManagerJobSchedulerTests {
     ) -> () -> [(name: String, cwd: String, prompt: String, workspaceID: UUID, id: UUID)] {
         var created: [(name: String, cwd: String, prompt: String, workspaceID: UUID, id: UUID)] = []
         let appState = f.appState
-        f.scheduler.managerJobs.createManager = { name, cwd, prompt, workspaceID, sessionID in
+        f.scheduler.managerJobs.createManager = { name, cwd, prompt, workspaceID, sessionID, _ in
             let session = Session(id: sessionID, name: name, status: .active, kind: .manager, agentKind: .claudeCode)
             appState.sessions.append(session)
             if paneUp {
@@ -650,6 +617,38 @@ struct ManagerJobSchedulerTests {
         #expect(f.appState.worktrees.isEmpty)
     }
 
+    /// crow#1980: a run whose Manager is gone opens another in the job's
+    /// workspace, and points every job aimed at the old one at it.
+    @Test func aDeletedManagerIsReplacedInATerminalToo() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
+        let created = stubCreateManager(f)
+        f.scheduler.managerJobs.briefWritten = { _ in true }
+        let gone = UUID()
+        var jobs = [
+            dueJob(.manager(sessionID: gone), prompts: ["first", "second"], workspace: "Corveil", name: "brief"),
+            dueJob(.manager(sessionID: gone), interval: 86400, workspace: "Corveil", name: "other"),
+        ]
+        f.scheduler.jobsProvider = { jobs }
+        f.scheduler.onManagerReplaced = { gone, new, workspace in
+            #expect(JobConfig.replaceManager(gone, with: new, workspace: workspace, in: &jobs))
+        }
+
+        for task in f.scheduler.tick() { await task.value }
+        await settle { f.recorder.sent.count == 1 }
+
+        let made = try #require(created().first)
+        #expect(created().count == 1)
+        // A Manager is already called "brief".
+        #expect(made.name == "brief (2)")
+        #expect(jobs.map(\.target) == [.manager(sessionID: made.id), .manager(sessionID: made.id)])
+        let run = try #require(f.recorder.runs.first)
+        #expect(run.record.outcome == .sent)
+        #expect(run.record.detail?.contains("no longer exists") == true)
+        #expect(f.recorder.sent.map(\.text) == ["second\n"], "the job's own move doesn't stop its run")
+    }
+
     /// `create-manager` reports `seeded: false` when the brief file wasn't
     /// written or the pane never came up; the Manager then launched with no
     /// prompt. The run fails, names that Manager, and types nothing into it.
@@ -682,7 +681,7 @@ struct ManagerJobSchedulerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
         var opened = 0
-        f.scheduler.managerJobs.createManager = { _, _, _, _, id in opened += 1; return id }
+        f.scheduler.managerJobs.createManager = { _, _, _, _, id, _ in opened += 1; return id }
 
         await tickAndWait(f, jobs: [dueJob(.newManager, workspace: "Gone")])
 
@@ -697,7 +696,7 @@ struct ManagerJobSchedulerTests {
         defer { try? FileManager.default.removeItem(at: f.root) }
         try ConfigStore.saveConfig(AppConfig(workspaces: [WorkspaceInfo(name: "Corveil")]), devRoot: f.root.path)
         var opened = 0
-        f.scheduler.managerJobs.createManager = { _, _, _, _, id in opened += 1; return id }
+        f.scheduler.managerJobs.createManager = { _, _, _, _, id, _ in opened += 1; return id }
         let huge = String(repeating: "x", count: ManagerCreation.maxPromptBytes + 1)
 
         await tickAndWait(f, jobs: [dueJob(.newManager, prompts: [huge], workspace: "Corveil")])
@@ -751,9 +750,9 @@ struct ManagerJobDecisionTests {
     }
 
     @Test func aFreshManagersSlashCommandIsWrappedSoItRunsBehindTheBrief() {
-        let wrapped = ManagerJobRunner.freshManagerPrompt("  /crow-release-review corveil  ", jobName: "Releases")
+        let wrapped = ManagerJobRunner.freshManagerPrompt("  /crow-release corveil  ", jobName: "Releases")
         #expect(wrapped == "Crow started this Manager for the scheduled job 'Releases'. "
-            + "Run this skill command now, exactly as if the operator had typed it:\n\n/crow-release-review corveil\n")
+            + "Run this skill command now, exactly as if the operator had typed it:\n\n/crow-release corveil\n")
         #expect(ManagerJobRunner.freshManagerPrompt("/plugin:audit", jobName: "x").hasSuffix("\n\n/plugin:audit\n"))
         // Plain instructions, and paths, go as written.
         #expect(ManagerJobRunner.freshManagerPrompt("Summarize open PRs.", jobName: "x") == "Summarize open PRs.")
@@ -782,16 +781,6 @@ struct ManagerJobDecisionTests {
         edited.prompts = ["/y"]
         edited.schedule = .interval(seconds: 60)
         #expect(ManagerJobRunner.withdrawal(original: job, current: edited, manual: false) == nil)
-    }
-
-    /// Auto-dispatch and Manager jobs share the run instruction; moving it
-    /// into ``ManagerWorkspaceBrief/runSkillCommand(reason:command:thenWait:)``
-    /// left auto-dispatch's text as it was.
-    @Test func autoDispatchsFreshPromptIsUnchanged() {
-        #expect(AutoDispatchController.freshPrompt(" /crow-workspace https://github.com/o/r/issues/3\n")
-            == "Crow started this Manager for a `crow:auto` dispatch, because the primary Manager's context is large "
-            + "and its prompt cache had expired. Run this skill command now, exactly as if the operator had typed it, "
-            + "then wait:\n\n/crow-workspace https://github.com/o/r/issues/3\n")
     }
 
     @Test func theBusyWaitNeverRunsIntoTheNextRun() {

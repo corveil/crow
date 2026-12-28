@@ -36,7 +36,12 @@ func makeAgentRuntimeHandlers(
                 if let raw = params["refresh"], raw != .null, raw.boolValue == nil {
                     throw DaemonRPCError.invalidParams("refresh must be true or false")
                 }
-                return await status.status(refresh: params["refresh"]?.boolValue ?? false).json
+                // Codex's sign-in as of the probe the check started, and its
+                // windows as of now (crow#1875): the probe's read and every
+                // Codex session's updates since, not the cached check's. A
+                // window that has reset since its reading is left out.
+                return await status.statusWithAccount(refresh: params["refresh"]?.boolValue ?? false)
+                    .json(codexUsage: status.codexUsage.snapshot(at: Date()))
             }
         },
         "start-agent": { params in

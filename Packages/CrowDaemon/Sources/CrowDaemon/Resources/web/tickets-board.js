@@ -69,6 +69,10 @@ function renderTicketBoard(root) {
   refresh.disabled = ticketsRefreshing();
   refresh.onclick = () => refreshTickets();
   head.appendChild(refresh);
+  const log = el('button', 'action-btn', 'Log');
+  log.title = 'Every start from a ticket link, and what came of it';
+  log.onclick = () => selectBoard('dispatch-log');
+  head.appendChild(log);
   // Select / Cancel toggle (mirrors the native selectToggleButton). Hidden when
   // there is nothing selectable to start work on.
   if (selectableUrls.size) {
@@ -360,7 +364,7 @@ function toggleIssueSelect(url) {
 
 // Batch "Start Working (N)" / "Start Exploring (N)": ONE batch-work-on-issues
 // call with every selected ticket. Explore mode passes `explore: true` so the
-// Manager runs `/crow-batch-workspace --explore …` (CROW-1149). Then clear
+// Manager runs `/crow-workspace --explore …` (CROW-1149). Then clear
 // selection and exit selection mode.
 async function startSelected(btn, explore) {
   const urls = ((boardData.tickets && boardData.tickets.issues) || [])
@@ -537,17 +541,6 @@ function epicsSection(epics) {
   return section;
 }
 
-// A URL that may ride a typed prompt: http(s), no whitespace or control
-// characters — the rule `work-on-issue` applies daemon-side.
-function isSafeEpicURL(url) {
-  return /^https?:\/\/[^\s\x00-\x1f\x7f]+$/i.test(url || '');
-}
-
-// The Manager name a Cascade uses, so the card can find one already running.
-function cascadeManagerName(e) {
-  return 'cascade ' + (e.key || e.url || '');
-}
-
 function epicCard(e) {
   const active = ticketEpicFilter === e.id;
   const card = el('div', 'board-card epic-card' + (active ? ' active' : ''));
@@ -599,27 +592,39 @@ function epicCard(e) {
   return card;
 }
 
-// Cascade (CROW-1609): start a new Manager that runs `/crow-cascade-epic <url>`.
-// A cascade runs for days — wave after wave, waiting on merges — so it gets a
-// Manager of its own rather than taking over the primary one. The New Manager
-// dialog confirms it and picks the agent and workspace. When a Manager by that
-// name already exists, the button goes to it instead of starting a second one.
+// What New's box holds to cascade an epic.
+function cascadeCommand(e) {
+  return '/crow-cascade-epic ' + e.url;
+}
+
+// The session that runs this epic's cascade, or null. One started before
+// cascades had a session of their own is a Manager, known by its name.
+function cascadeSession(e) {
+  if (!e.url) return null;
+  const name = 'cascade ' + (e.key || e.url);
+  return newBoxCascadeSession(e.url) || sessions.find((s) => s.kind === 'manager' && s.name === name) || null;
+}
+
+// Cascade (CROW-1609): start the epic's cascade session, a work session that
+// orders the sub-tickets into waves and starts each one as its child. Never a
+// Manager. New opens on it, where you pick the agent, or add flags, and press
+// Start. When the epic has one already, the button goes to it instead.
 function cascadeButton(e) {
-  const name = cascadeManagerName(e);
-  const running = sessions.find((s) => s.kind === 'manager' && s.name === name);
+  const running = cascadeSession(e);
   if (running) {
     const go = el('button', 'action-btn epic-cascade-btn', 'Go to Cascade');
     go.type = 'button';
-    go.title = 'This epic’s cascade runs in the Manager “' + name + '”';
+    go.title = 'This epic’s cascade runs in “' + running.name + '”';
     go.onclick = () => selectSession(running.id);
     return go;
   }
   const btn = el('button', 'action-btn action-primary epic-cascade-btn', 'Cascade');
   btn.type = 'button';
   const { done, total } = e.progress;
-  if (!isSafeEpicURL(e.url)) {
+  const link = e.url ? newBoxLink(cascadeCommand(e)) : null;
+  if (!link) {
     btn.disabled = true;
-    btn.title = 'This epic has no link to cascade from';
+    btn.title = e.url ? 'Crow can’t start a session from this epic’s link' : 'This epic has no link to cascade from';
   } else if (e.closed) {
     btn.disabled = true;
     btn.title = 'This epic is closed';
@@ -627,19 +632,8 @@ function cascadeButton(e) {
     btn.disabled = true;
     btn.title = 'Every sub-issue is done';
   } else {
-    btn.title = 'Run /crow-cascade-epic on this epic in a new Manager';
+    btn.title = 'Start a session that runs this epic: a child session per sub-ticket, wave by wave';
   }
-  btn.onclick = () => openNewManagerDialog({
-    title: 'Cascade ' + epicRef(e),
-    hint: 'Starts a new Manager, “' + name + '”, that runs /crow-cascade-epic ' + e.url
-      + '. It orders the sub-tickets into waves, starts a work session per ticket, and starts the next'
-      + ' wave once the current wave’s PRs merge.',
-    okLabel: 'Start Cascade',
-    params: { name, prompt: '/crow-cascade-epic ' + e.url },
-    onCreated: () => {
-      btn.disabled = true;
-      btn.textContent = 'Started ✓';
-    },
-  });
+  btn.onclick = () => openNewBox({ text: cascadeCommand(e) });
   return btn;
 }

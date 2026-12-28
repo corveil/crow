@@ -196,10 +196,45 @@ public final class SessionService {
     /// tests and on hosts with no notification channel; the log line is written
     /// either way.
     public var onClaudeOutsideReadsBlocked: (@MainActor (Session, ClaudeOutsideReadsBlock.Finding) -> Void)?
+    /// Called when Crow fails a review whose clone was deleted (crow#1921),
+    /// with the session and its PR's URL. The daemon wires it to the
+    /// `reviewFailed` notification and lets the PR's automatic review start
+    /// again. Nil in tests that don't check it.
+    public var onReviewFailed: (@MainActor (Session, String?) -> Void)?
+    /// Which review clones are in use, being prepared or being removed
+    /// (crow#1921). Shared by the review kickoff and the delete.
+    let cloneClaims = ReviewCloneClaims()
     /// crowd's SDK runtime supervisor (crow#1618), set once crowd builds it.
     /// A runtime switch stops and starts SDK runners through it (crow#1624).
     /// Nil in the app and in tests that don't switch runtimes.
     public var agentRuntime: (any AgentRuntimeControl)?
+    /// This host's last SDK runtime check (`crow agents runtime-status`,
+    /// crow#1615), read without running one. A new Codex Manager, job or
+    /// review takes the SDK only when it says Codex can start here
+    /// (`SDKRuntimeSettings.newSessionRuntime`'s `host`, crow#1875). crowd
+    /// sets it; nil (no check has run, the app, tests) keeps them in a
+    /// terminal.
+    public var sdkHostStatus: @MainActor () -> AgentRuntimeStatus? = { nil }
+    /// Runs this host's SDK runtime check, or joins the one under way, and
+    /// returns its answer (the check behind ``sdkHostStatus``, without the
+    /// sign-in probe: 20 s at most). crowd sets it; nil-returning elsewhere.
+    public var sdkHostCheck: @Sendable () async -> AgentRuntimeStatus? = { nil }
+
+    /// The host check that a default runtime pick reads (crow#1875 review
+    /// round 3): ``sdkHostStatus``'s last answer. Before the first check has
+    /// answered, it waits for that check, but only when `wanted` is the SDK
+    /// and `agent` is one the check holds back
+    /// (``SDKRuntimeSettings/needsHostCheck(agent:)``: Codex). Otherwise "not
+    /// checked yet" would read as "can't start here", and a Codex Manager,
+    /// job or review created right after crowd starts would get a terminal
+    /// in place of the SDK its default names: a job can't leave it, and a
+    /// Manager or review leaves it only through a `set-runtime` by hand
+    /// (crow#1874). Claude Code and terminal defaults never wait.
+    public func sdkHost(forDefault wanted: AgentRuntime, agent: AgentKind) async -> AgentRuntimeStatus? {
+        if let latest = sdkHostStatus() { return latest }
+        guard wanted == .sdk, SDKRuntimeSettings.needsHostCheck(agent: agent) else { return nil }
+        return await sdkHostCheck()
+    }
     /// crowd's SDK message queue (crow#1631), set with ``agentRuntime``: the
     /// RPCs and the supervisor's turn-ended callback share it. Nil in the app
     /// and in tests that don't queue.
@@ -278,9 +313,12 @@ public final class SessionService {
     /// share the one injected `JSONStore` (#728).
     public private(set) lazy var attention = SessionAttentionRecorder(appState: appState, store: store)
 
+    /// Each PR's fix rounds and agent turns (crow#1911), over the same store.
+    public private(set) lazy var prRounds = PRRoundHistoryRecorder(appState: appState, store: store)
+
     /// Session snoozes (crow#1828): the snooze verbs, the operator-message
-    /// wake from the input routers, and crowd's 30 s check. crowd wires its
-    /// trial flag and starts its loop.
+    /// wake from the input routers, and crowd's 30 s check. crowd starts its
+    /// loop.
     public private(set) lazy var snooze = SessionSnoozeController(appState: appState, store: store)
 
     /// tmux surface lifecycle + crash recovery (CROW-1113).
@@ -745,11 +783,16 @@ public final class SessionService {
         if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
             appState.sessions[idx].status = status
             appState.sessions[idx].updatedAt = Date()
+            // Reopened or finished by hand: no longer a failed review
+            // (crow#1921, crow#1987). The review that fails records why after
+            // it is completed.
+            appState.sessions[idx].reviewFailure = nil
         }
 
         store.mutate { data in
             if let idx = data.sessions.firstIndex(where: { $0.id == id }) {
                 data.sessions[idx].status = status
+                data.sessions[idx].reviewFailure = nil
                 data.sessions[idx].updatedAt = Date()
             }
         }
@@ -788,23 +831,6 @@ public final class SessionService {
         }
     }
 
-    /// Set or clear (nil) the session's merge mode (crow#1817). Stored
-    /// whatever the `session.autonomy` flag says; it applies only while the
-    /// flag is on for the session (`SessionAutonomy.resolve`).
-    public func setAutonomy(id: UUID, autonomy: SessionAutonomy?) {
-        let now = Date()
-        if let idx = appState.sessions.firstIndex(where: { $0.id == id }) {
-            appState.sessions[idx].autonomy = autonomy
-            appState.sessions[idx].updatedAt = now
-        }
-        store.mutate { data in
-            if let idx = data.sessions.firstIndex(where: { $0.id == id }) {
-                data.sessions[idx].autonomy = autonomy
-                data.sessions[idx].updatedAt = now
-            }
-        }
-    }
-
     /// Set or clear the session's org-goal tag (#696, ADR 0008 follow-up 8).
     /// `nil` clears the tag back to untagged/neutral. The tag feeds
     /// `Session.alignmentWeight`, which is copied onto the analytics snapshot
@@ -822,32 +848,32 @@ public final class SessionService {
         }
     }
 
-    /// `keepReviewingLabel` is the re-review handoff (CROW-1310): the old
-    /// round completes, but `crow:reviewing` stays because the new round
+    /// `keepReviewingStatus` is the re-review handoff (CROW-1310): the old
+    /// round completes, but `crow/reviewing` stays because the new round
     /// starts immediately. Every other completion of a review session tries
-    /// to remove the label, and only succeeds when this viewer added it.
-    public func completeSession(id: UUID, keepReviewingLabel: Bool = false) {
-        let end: ReviewingLabel.SessionEnd = keepReviewingLabel ? .reReviewHandoff : .completed
-        clearReviewingLabel(sessionID: id, end: end)
+    /// to end it, and only succeeds when this viewer set it.
+    public func completeSession(id: UUID, keepReviewingStatus: Bool = false) {
+        let end: ReviewingLabel.SessionEnd = keepReviewingStatus ? .reReviewHandoff : .completed
+        clearReviewingStatus(sessionID: id, end: end)
         updateSessionStatus(id, to: .completed)
     }
 
-    /// Best-effort `crow:reviewing` removal when a review session leaves the
+    /// Best-effort end of `crow/reviewing` when a review session leaves the
     /// active set. No-op for other kinds, when the toggle is off, and on the
     /// re-review handoff.
-    func clearReviewingLabel(sessionID: UUID, end: ReviewingLabel.SessionEnd) {
+    func clearReviewingStatus(sessionID: UUID, end: ReviewingLabel.SessionEnd) {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               session.kind == .review,
               let prURL = appState.links(for: sessionID).first(where: { $0.linkType == .pr })?.url else { return }
-        clearReviewingLabel(prURL: prURL, end: end)
+        clearReviewingStatus(prURL: prURL, end: end)
     }
 
     /// URL form used by deletion, which has already copied the PR link out of
-    /// state. Still no-ops when the toggle is off or this end keeps the label.
-    func clearReviewingLabel(prURL: String, end: ReviewingLabel.SessionEnd) {
+    /// state. Still no-ops when the toggle is off or this end keeps the status.
+    func clearReviewingStatus(prURL: String, end: ReviewingLabel.SessionEnd) {
         guard ReviewingLabel.shouldClear(on: end, enabled: ReviewingLabelService.isEnabled()) else { return }
         let backend = providerManager?.codeBackend(for: .github)
-        Task { await ReviewingLabelService.removeIfViewer(prURL: prURL, backend: backend, enabled: true) }
+        Task { await ReviewingLabelService.markEnded(prURL: prURL, backend: backend, enabled: true) }
     }
 
     public func setSessionInReview(id: UUID) {

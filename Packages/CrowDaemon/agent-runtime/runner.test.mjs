@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { createCanonicalBridge, INTERRUPT_TIMEOUT_MS, PROTOCOL_VERSION } from './bridge.mjs';
+import { createCanonicalBridge, idleReadOptions, INTERRUPT_TIMEOUT_MS, PROTOCOL_VERSION, readIdleOptions } from './bridge.mjs';
 import {
   createDescendantTracker, descendantsOf, GROUP_WATCH_SCRIPT, parseProcessTable, spawnClaudeGroup,
 } from './claude-process.mjs';
@@ -111,6 +111,8 @@ function setup(overrides = {}) {
     chromeDefault: overrides.chromeDefault || (() => false),
     // Nor a transcript of theirs.
     loadHistory: overrides.loadHistory || (() => { throw new Error('no transcript in this test'); }),
+    // Nor a real Claude Code.
+    readIdle: overrides.readIdle || (() => { throw new Error('no Claude Code in this test'); }),
     ...overrides.deps,
   });
   return { runner, clock, fake, bridges, journal, kills, exits, cleaned };
@@ -175,6 +177,15 @@ test('query options keep Crow hooks on, use the session permission mode and neve
   assert.equal(PERMISSION_MODES.includes('bypassPermissions'), false);
 });
 
+// crow#1989: Crow's own skills for the session. A plugin named here loads
+// under any setting sources, a review's ['user'] included.
+test('query options load the skills plugin, and none when crowd names none', () => {
+  const want = [{ type: 'local', path: '/dev/.claude/session-plugin' }];
+  assert.deepEqual(runnerQueryOptions({ cwd: '/w', env: {}, skillsPlugin: want[0].path }).plugins, want);
+  assert.deepEqual(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {}, skillsPlugin: want[0].path }).plugins, want);
+  assert.equal('plugins' in runnerQueryOptions({ cwd: '/w', env: {} }), false);
+});
+
 // crow#1698: the SDK view stops background tasks one by one, so Stop ends
 // only the turn and leaves background subagents and workflows running.
 test('query options declare the per-task stop affordance', () => {
@@ -232,7 +243,7 @@ test('start never passes continue, whatever crowd sends, and the query resumes b
   assert.equal(c.of('welcome')[0].sdk_session_id, null);
 });
 
-test('a Claude start refuses Codex\'s gateway, MCP server and exclude_env options', async () => {
+test('a Claude start refuses Codex\'s gateway, MCP server, exclude_env, writable_roots and review_isolation options', async () => {
   const { runner } = setup();
   const c = await connect(runner);
   const gateway = await command(runner, c, { type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c', gateway: { base_url: 'https://gw.example.test' } } });
@@ -241,6 +252,11 @@ test('a Claude start refuses Codex\'s gateway, MCP server and exclude_env option
   assert.match(mcp.error, /options.mcp_servers is Codex's/);
   const exclude = await command(runner, c, { type: 'start', command_id: 'c3', options: { cwd: '/w', claude: '/c', exclude_env: ['CROW_CORVEIL_GATEWAY_KEY'] } });
   assert.match(exclude.error, /options.exclude_env is Codex's/);
+  // crow#1875: a Codex Manager's roots and a Codex review's isolation are Codex's words for Claude's own.
+  const roots = await command(runner, c, { type: 'start', command_id: 'c5', options: { cwd: '/w', claude: '/c', writable_roots: ['/dev'] } });
+  assert.match(roots.error, /options.writable_roots is Codex's; claude takes options.additional_directories/);
+  const isolation = await command(runner, c, { type: 'start', command_id: 'c6', options: { cwd: '/w', claude: '/c', review_isolation: true } });
+  assert.match(isolation.error, /options.review_isolation is Codex's; claude takes options.setting_sources/);
   assert.equal((await command(runner, c, { type: 'start', command_id: 'c4', options: { cwd: '/w', claude: '/c' } })).ok, true);
 });
 
@@ -355,7 +371,9 @@ test('runner.mjs imports no harness SDK at the top: a start loads it', () => {
   // Neither does anything it imports.
   for (const file of ['bridge.mjs', 'claude-process.mjs', 'components.mjs', 'runner-core.mjs', 'runner-journal.mjs',
     'runtime-events.mjs', 'runtime-history.mjs', 'question-brief.mjs',
-    'codex-app-server.mjs', 'codex-bridge.mjs', 'codex-events.mjs']) {
+    'codex-app-server.mjs', 'codex-bridge.mjs', 'codex-events.mjs', 'codex-requests.mjs',
+    'opencode-server.mjs', 'opencode-bridge.mjs', 'opencode-events.mjs', 'opencode-requests.mjs',
+    'opencode-relay.mjs', 'opencode-plugin.mjs']) {
     const text = fs.readFileSync(new URL('./' + file, import.meta.url), 'utf8');
     assert.doesNotMatch(text, /^import[^;]*from '(@anthropic-ai\/claude-agent-sdk|zod)'/m, file);
   }
@@ -482,6 +500,25 @@ test('a start with a bad setting_sources or settings is refused before anything 
     type: 'start', command_id: 'ok', options: { cwd: '/r', claude: '/c', setting_sources: [] },
   });
   assert.equal(r.ok, true, r.error);
+});
+
+test('a start\'s skills_plugin reaches the query, and one that isn\'t an absolute folder is refused (crow#1989)', async () => {
+  const { runner, bridges, fake } = setup();
+  const c = await connect(runner);
+  for (const [i, bad] of ['session-plugin', ['/dev/p'], 7].entries()) {
+    const r = await command(runner, c, {
+      type: 'start', command_id: 'bad' + i, options: { cwd: '/r', claude: '/c', skills_plugin: bad },
+    });
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    assert.match(r.error, /skills_plugin must be an absolute folder/);
+  }
+  assert.equal(bridges.length, 0);
+  const r = await command(runner, c, {
+    type: 'start', command_id: 'ok', options: { cwd: '/r', claude: '/c', skills_plugin: '/dev/.claude/session-plugin' },
+  });
+  assert.equal(r.ok, true, r.error);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.deepEqual(fake.state.options.plugins, [{ type: 'local', path: '/dev/.claude/session-plugin' }]);
 });
 
 test('an extra Manager\'s development root reaches the query as its only additional directory', async () => {
@@ -1006,16 +1043,16 @@ test('a model change that drops auto mode: the mode Claude Code reports next is 
   assertContract(c);
 });
 
-test('options reports the models from initializationResult() while Claude Code runs, and never starts it', async () => {
+test('options reports the models from initializationResult() while Claude Code runs, and never starts the session\'s', async () => {
   const env = setup();
   const { runner, fake } = env;
   const c = await connect(runner);
   await command(runner, c, { ...START, options: { ...START.options, model: 'opus', effort: 'high' } });
   assert.equal(runner.queryOptions.effort, 'high');
-  // Nothing runs: the read fails, and Claude Code isn't started for it.
+  // Nothing runs and the isolated read fails: so does this, and the session's Claude Code isn't started for it.
   const idle = await command(runner, c, { type: 'options', command_id: 'o0' });
   assert.equal(idle.ok, false);
-  assert.match(idle.error, /isn't running/);
+  assert.match(idle.error, /did not report its models: no Claude Code in this test/);
   assert.equal(fake.state.calls, 0, 'a read never starts Claude Code');
   fake.state.initResult = {
     models: [
@@ -1041,6 +1078,126 @@ test('options reports the models from initializationResult() while Claude Code r
   assert.equal(fake.state.initReads, 1);
   assert.equal(fake.state.prompts.length, 1, 'only the message went to the model');
   assert.match((await command(runner, c, { ...START, command_id: 'c2', options: { ...START.options, effort: 'huge' } })).error || 'ok', /ok/);
+});
+
+const MODELS = { models: [
+  { value: 'default', displayName: 'Default (recommended)', supportedEffortLevels: ['low', 'high'], resolvedModel: 'claude-opus-5-6' },
+  { value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: ['low', 'high'], resolvedModel: 'claude-sonnet-5-6' },
+] };
+
+test('options names the model and effort in effect when none was chosen, and nothing else of the settings', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  // The settings name Opus 5.5: not what the list's `default` row resolves to.
+  Object.assign(fake.state, { initResult: MODELS, applied: { model: 'claude-opus-5-5', effort: 'high' } });
+  const c = await idleRunner(env);
+  recordOptionCalls(fake.state.queries.at(-1));
+  const read = async (id) => command(runner, c, { type: 'options', command_id: id });
+  const first = await read('o1');
+  assert.deepEqual([first.model, first.effort, first.defaults], ['claude-opus-5-5', 'high', true]);
+  assert.doesNotMatch(JSON.stringify(c.frames), /sk-citadel/);
+  // Read each time, so a change of the settings shows.
+  fake.state.applied = { model: 'claude-sonnet-5-6', effort: null };
+  const second = await read('o2');
+  assert.deepEqual([second.model, second.effort], ['claude-sonnet-5-6', null]);
+  // What was chosen wins.
+  await command(runner, c, { type: 'set_options', command_id: 's1', options: { model: 'sonnet', effort: 'low' } });
+  const chosen = await read('o3');
+  assert.deepEqual([chosen.model, chosen.effort], ['sonnet', 'low']);
+});
+
+test('options leaves the default unnamed while the change to it waits for the turn to end', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  Object.assign(fake.state, { initResult: MODELS, applied: { model: 'claude-sonnet-5-6', effort: 'low' } });
+  const c = await started(env);
+  recordOptionCalls(fake.state.queries.at(-1));
+  assert.equal((await command(runner, c, { type: 'set_options', command_id: 's1', options: { model: null } })).applied, 'after_turn');
+  const waiting = await command(runner, c, { type: 'options', command_id: 'o1' });
+  assert.deepEqual([waiting.model, waiting.effort], [null, null], 'the turn still runs on the old model');
+  await fake.push(sdk.result());
+  await flush();
+  fake.state.applied = { model: 'claude-opus-5-6', effort: 'high' };
+  const after = await command(runner, c, { type: 'options', command_id: 'o2' });
+  assert.deepEqual([after.model, after.effort], ['claude-opus-5-6', 'high']);
+});
+
+test('without getSettings, options names the model Claude Code reported, and after a reset the one it reports next', async () => {
+  for (const applied of [undefined, new Error('Unsupported control request subtype: get_settings')]) {
+    const env = setup();
+    const { runner, fake } = env;
+    Object.assign(fake.state, { initResult: MODELS, applied });
+    const c = await idleRunner(env);
+    recordOptionCalls(fake.state.queries.at(-1));
+    const model = env.bridges[0].translator.model;
+    assert.ok(model);
+    assert.equal((await command(runner, c, { type: 'options', command_id: 'o1' })).model, model);
+    await command(runner, c, { type: 'set_options', command_id: 's1', options: { model: null } });
+    assert.equal((await command(runner, c, { type: 'options', command_id: 'o2' })).model, null);
+    // A turn on the default: Claude Code says which model that is.
+    await command(runner, c, { type: 'message', command_id: uuid(2), text: 'again' });
+    await fake.push(sdk.init({ model: 'claude-opus-5-6' }));
+    await fake.push(sdk.result());
+    await flush();
+    assert.equal((await command(runner, c, { type: 'options', command_id: 'o3' })).model, 'claude-opus-5-6');
+  }
+});
+
+test('before Claude Code runs, options reads an isolated one, once a minute for a model and effort', async () => {
+  const reads = [];
+  let failing = false;
+  const env = setup({ readIdle: async ({ query, options }) => {
+    if (failing) throw new Error('Claude Code timed out');
+    reads.push({ query, model: options.model, effort: options.effort });
+    return { init: MODELS, applied: { model: options.model || 'claude-opus-5-6', effort: 'high' } };
+  } });
+  const { runner, fake, clock } = env;
+  const c = await connect(runner);
+  await command(runner, c, START);
+  const read = async (id) => command(runner, c, { type: 'options', command_id: id });
+  const first = await read('o1');
+  assert.deepEqual([first.ok, first.model, first.effort, first.permission_mode], [true, 'claude-opus-5-6', 'high', 'plan']);
+  assert.deepEqual(first.models.map((m) => m.value), ['default', 'sonnet']);
+  await read('o2');
+  assert.equal(reads.length, 1);
+  assert.equal(reads[0].query, fake);
+  await command(runner, c, { type: 'set_options', command_id: 's1', options: { model: 'sonnet' } });
+  assert.equal((await read('o3')).model, 'sonnet');
+  assert.equal(reads.length, 2, 'another model has another default effort');
+  await clock.advance(60_000);
+  failing = true;
+  assert.equal((await read('o4')).ok, false);
+  failing = false;
+  assert.equal((await read('o5')).ok, true, 'a failed read is tried again');
+  assert.equal(reads.length, 3);
+  assert.equal(fake.state.calls, 0, "the session's Claude Code never started");
+});
+
+test('the isolated read keeps the session\'s folder, settings, model and effort, and runs no hook, tool or MCP server', async () => {
+  const options = runnerQueryOptions({
+    cwd: '/w', claude: '/bin/claude', resume: CONV, permissionMode: 'plan', model: 'opus', effort: 'low', chrome: true,
+    env: { PATH: '/bin', CLAUDECODE: '1' }, settingSources: ['user'], spawnClaudeCodeProcess: () => {},
+    settings: { model: 'sonnet', hooks: { Stop: [] } },
+  });
+  const o = idleReadOptions(options, { hasManagedMcp: false });
+  assert.equal(o.cwd, '/w');
+  assert.equal(o.pathToClaudeCodeExecutable, '/bin/claude');
+  assert.deepEqual(o.settingSources, ['user'], "a review's clone settings stay out");
+  assert.deepEqual([o.model, o.effort], ['opus', 'low']);
+  assert.equal(o.settings.model, 'sonnet');
+  assert.equal(o.settings.disableAllHooks, true);
+  assert.equal(options.settings.disableAllHooks, undefined, "the session's own settings are untouched");
+  assert.deepEqual([o.mcpServers, o.allowedTools, o.strictMcpConfig, o.persistSession], [{}, [], true, false]);
+  assert.deepEqual(o.extraArgs, { 'no-chrome': null });
+  assert.equal('resume' in o || 'spawnClaudeCodeProcess' in o, false);
+  assert.equal('strictMcpConfig' in idleReadOptions(options, { hasManagedMcp: true }), false);
+
+  const fake = scriptedQuery();
+  Object.assign(fake.state, { initResult: MODELS, applied: { model: 'claude-opus-5-6', effort: 'low', ultracode: false } });
+  assert.deepEqual(await readIdleOptions({ query: fake, options, hasManagedMcp: false }),
+    { init: MODELS, applied: { model: 'claude-opus-5-6', effort: 'low' } });
+  assert.equal(fake.state.closed, true);
+  assert.equal(fake.state.prompts.length, 0);
 });
 
 test('start refuses an unknown effort; a message carries its attachments to the bridge', async () => {
@@ -1657,6 +1814,25 @@ test('claude\'s exit takes the rest of its group with it', { timeout: 20000 }, a
   assert.equal(await until(() => !alive(pid)), true, `pid ${pid} outlived claude`);
 });
 
+test('the SDK aborting its spawn signal stops claude and its group (Agent SDK 0.3.349)', { timeout: 20000 }, async () => {
+  const abort = new AbortController();
+  let out = '';
+  let child;
+  const exited = new Promise((resolve) => {
+    ({ child } = spawnClaudeGroup({
+      command: '/bin/sh', args: ['-c', '/bin/sleep 60 & echo $!; wait'], cwd: '/', env: process.env, signal: abort.signal,
+    }, { onExit: resolve }));
+    child.stdout.on('data', (d) => { out += d; });
+  });
+  assert.equal(await until(() => out.endsWith('\n')), true, 'claude started');
+  abort.abort();
+  await exited;
+  const pid = Number(out.trim());
+  assert.ok(pid > 1);
+  assert.equal(await until(() => !alive(pid)), true, `pid ${pid} outlived the refused session`);
+  assert.equal(await until(() => !alive(child.pid)), true);
+});
+
 // --- The real runner.mjs over its socket -----------------------------------------
 
 test('runner.mjs serves the socket, then stops and removes its files', { timeout: 20000 }, async () => {
@@ -1687,7 +1863,7 @@ test('runner.mjs serves the socket, then stops and removes its files', { timeout
     assert.equal(lines[0].type, 'welcome');
     assert.equal(lines[0].runner_id, 'run-1');
     assert.equal(lines[0].pid, child.pid);
-    assert.deepEqual(lines[0].harnesses, ['claude', 'codex']);
+    assert.deepEqual(lines[0].harnesses, ['claude', 'codex', 'opencode']);
     s.write(JSON.stringify({ type: 'shutdown', command_id: 'x', reason: 'stopped', when: 'now' }) + '\n');
     assert.equal(await until(() => lines.some((l) => l.type === 'event')), true);
     const ended = lines.find((l) => l.type === 'event');
@@ -1717,5 +1893,5 @@ test('runner.mjs --check says hello and exits', async () => {
   assert.equal(hello.protocol, PROTOCOL_VERSION);
   assert.equal(hello.runner_protocol, RUNNER_PROTOCOL_VERSION);
   // The harnesses it starts, which the build writes into versions.json (crow#1872).
-  assert.deepEqual(hello.harnesses, ['claude', 'codex']);
+  assert.deepEqual(hello.harnesses, ['claude', 'codex', 'opencode']);
 });

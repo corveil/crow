@@ -12,7 +12,7 @@
     taskComplete: 'Task Complete', agentWaiting: 'Agent Waiting',
     reviewRequested: 'Review Requested', changesRequested: 'Changes Requested',
     checksFailing: 'CI Failing',
-    autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'Auto-Merge Enabled',
+    autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'PR Merged by Crow',
     autoMergeBlocked: 'Auto-Merge Blocked',
     autoRebasePushed: 'Branch Rebased', autoRebaseConflicts: 'Rebase Conflicts',
     autoRebaseStuck: 'Rebase Stuck',
@@ -20,6 +20,7 @@
     agentExited: 'Agent Exited',
     agentRuntimeFallback: 'SDK Runtime Fell Back',
     ciQueueDecision: 'CI Queue Needs You',
+    reviewFailed: 'Review Failed',
     configReloaded: 'Config Reloaded',
   };
   // One-line "what fires this" hint per event, so the automation entries aren't
@@ -31,27 +32,28 @@
     changesRequested: 'A reviewer requested changes on your PR.',
     checksFailing: 'CI checks started failing on your PR.',
     autoWorkspaceCreated: 'Crow auto-created a workspace for a crow:auto / crow:explore labeled issue.',
-    autoMergeEnabled: 'Crow enabled auto-merge on a crow:merge-labeled PR.',
-    autoMergeBlocked: "Crow gave up auto-merging a crow:merge PR — e.g. the repo has GitHub's \"Allow auto-merge\" off.",
-    autoRebasePushed: 'Crow rebased a PR branch onto its base and force-pushed.',
+    autoMergeEnabled: 'Crow merged a PR that was set to Ship.',
+    autoMergeBlocked: "Crow gave up merging a PR set to Ship, e.g. a repo rule refuses the merge.",
+    autoRebasePushed: 'Crow updated a PR branch from its base (rebase or merge) and pushed.',
     autoRebaseConflicts: 'An auto-rebase hit conflicts that need attention.',
     autoRebaseStuck: "An auto-rebase can't proceed — a dirty worktree, or local commits a force-push would destroy.",
     claudeOutsideReadsBlocked: 'A Claude auto-mode session launched with blockReadsOutsideWorkingDirectories on, so outside-path commands will wait for approval.',
     agentExited: "A work session's agent exited and its terminal fell back to a shell, or a relaunch never brought it up. Crow holds automated prompts until it is relaunched.",
     agentRuntimeFallback: "An SDK session's runner, or the Claude Code it starts, failed three times in ten minutes. Crow moved the session back to the terminal runtime, where it resumes the same conversation. Also sent when the SDK runtime is turned off and Crow can't finish moving a session to the terminal.",
-    ciQueueDecision: 'The experimental CI queue (Settings → Experimental) needs a decision: a holder lost ci:full, a failure got no fix, a session PR has no crow:merge, a green PR won\'t merge, or it stripped a PR you may have labeled by hand. The notification has the buttons.',
+    ciQueueDecision: 'The experimental CI queue (Settings → Experimental) needs a decision: a holder lost ci:full, a failure got no fix, a PR is set to Ask me, a green PR won\'t merge, or it stripped a PR you may have labeled by hand. The notification has the buttons.',
+    reviewFailed: "A review's checkout was deleted before it posted a verdict. Crow marks the session failed and completes it, so a new round can start.",
     configReloaded: 'Crow picked up a change to config.json.',
   };
   // Canonical NotificationEvent set + defaults (CrowCore NotificationEvent) —
   // the config only stores events the user has touched, so we render all of them
   // and materialize any missing ones with their default sound (CROW-593). The
-  // trailing eleven are Crow's own automation events (CROW-768, #888, #944,
-  // CROW-1527, CROW-1540, crow#1618, crow#1787).
+  // trailing twelve are Crow's own automation events (CROW-768, #888, #944,
+  // CROW-1527, CROW-1540, crow#1618, crow#1787, crow#1921).
   const EVENT_ORDER = [
     'taskComplete', 'agentWaiting', 'reviewRequested', 'changesRequested', 'checksFailing',
     'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
     'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
-    'agentRuntimeFallback', 'ciQueueDecision', 'configReloaded',
+    'agentRuntimeFallback', 'ciQueueDecision', 'reviewFailed', 'configReloaded',
   ];
   const EVENT_DEFAULT_SOUND = {
     taskComplete: 'Glass', agentWaiting: 'Funk', reviewRequested: 'Glass',
@@ -62,6 +64,7 @@
     agentExited: 'Basso',
     agentRuntimeFallback: 'Basso',
     ciQueueDecision: 'Funk',
+    reviewFailed: 'Basso',
     configReloaded: 'Tink',
   };
   const BUILT_IN_SOUNDS = [

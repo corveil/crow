@@ -10,7 +10,10 @@
 //     turn ends in the log only when the runtime reports it.
 //   - Steer or queue: with text in the box while a turn runs, Send steers it
 //     into the turn; ⌘/Ctrl-click or ⌘/Ctrl+Enter queues it. With a request
-//     open it can't steer, so Send queues. Idle, Send starts a turn.
+//     open it can't steer, so Send queues. Idle, Send starts a turn. A
+//     harness that can't steer only queues, and one that can do neither
+//     takes a message once its turn ends (the snapshot's `turns`
+//     capabilities, crow#1873).
 //   - The queue: crowd holds it (`agent_queue` on the session row), so every
 //     browser shows the same one and a reload keeps it. Send now, Edit in the
 //     composer, Remove from queue; "Queue paused" with Send next after a Stop.
@@ -20,6 +23,8 @@
 //   - Attachments: paste, drop or attach; each file uploads to the session's
 //     artifact folder (`POST /artifacts/<session>`, never /rpc; HEIC becomes
 //     JPEG first) and shows as a thumbnail. Send carries the uploaded names.
+//     None for a harness that can't take images (`input`
+//     `images_as_content_blocks: false`).
 //   - The context meter: a ring and "used / max" from the runner's
 //     `usage.updated`; amber from 80 %, red from 90 %.
 //   - The `/` menu of skills and commands: agent-slash.js (crow#1684), which
@@ -33,7 +38,10 @@ const AGENT_STOP_UNRESPONSIVE_MS = 20000;
 const AGENT_STOP_REPEAT_MS = 500;
 const AGENT_METER_WARN = 0.8;
 const AGENT_METER_DANGER = 0.9;
-const AGENT_EFFORT_LABELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+// Claude's levels, and Codex's `none` and `minimal` (crow#1873).
+const AGENT_EFFORT_LABELS = {
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
+};
 
 // Per session, kept while another session is open: the files in the tray
 // and the options last read.
@@ -162,6 +170,22 @@ function agentComposerRequestPending(view, s) {
   return !!(s.agent_runner && Array.isArray(s.agent_runner.pending_requests) && s.agent_runner.pending_requests.length);
 }
 
+// How a message sent while a turn runs goes in: 'steer', 'queue', or null
+// when the harness takes it only once the turn ends. Steering needs the agent
+// free to take it: with a request open, or asked to (`queue`), it queues.
+function agentComposerRunningMode(view, s, queue) {
+  const steer = agentCan(view, 'turns', 'supports_active_steering');
+  const queues = agentCan(view, 'turns', 'supports_queued_messages');
+  if (queues && (queue || agentComposerRequestPending(view, s) || !steer)) return 'queue';
+  if (steer && !agentComposerRequestPending(view, s)) return 'steer';
+  return null;
+}
+
+// Whether the harness takes attached files: images go to it as content.
+function agentComposerTakesFiles(view) {
+  return agentCan(view, 'input', 'images_as_content_blocks');
+}
+
 // The Stop's phase at `now`, as crowd works it out (AgentStopState): force
 // stopping; unresponsive when the runner said so or 20 s passed; closing
 // from 10 s; else stopping. Null without a stop.
@@ -207,7 +231,12 @@ function agentComposerRender() {
   const stop = agentComposerStop(state, s, running);
   const phase = agentComposerStopPhase(stop, Date.now());
   if (!running && !phase) { state.stop = null; state.forcing = false; }
-  agentComposerRenderButtons(state, view, { running, pending, stop, phase });
+  agentComposerRenderButtons(state, view, { running, pending, stop, phase, row: s });
+  // Its buttons take more room while a request is open, so the row wraps
+  // (agent-view.css, crow#1979).
+  document.getElementById('agent-composer').classList.toggle('request-open', pending);
+  const attach = document.getElementById('agent-attach');
+  if (attach) attach.hidden = !agentComposerTakesFiles(view);
   agentComposerRenderStopBanner(state, phase);
   agentComposerRenderQueue(state, s);
   agentComposerRenderTray(state);
@@ -256,24 +285,28 @@ function agentComposerRenderButtons(state, view, st) {
     send.hidden = false;
   } else {
     const mod = agentComposerIsMac() ? '⌘' : 'Ctrl';
+    const runningMode = st.running ? agentComposerRunningMode(view, st.row, false) : null;
+    const queues = agentCan(view, 'turns', 'supports_queued_messages');
     let label = 'Send';
     let aria = 'Send message';
     let title = '';
-    if (st.running && st.pending) {
+    if (runningMode === 'queue') {
       label = 'Queue';
       aria = 'Queue message';
-      title = 'The agent waits on a request, so this queues until the turn ends';
-    } else if (st.running) {
+      title = st.pending ? 'The agent waits on a request, so this queues until the turn ends'
+        : 'This agent can’t be steered mid-turn, so this queues until the turn ends';
+    } else if (runningMode === 'steer') {
       label = 'Steer';
       aria = 'Steer message';
-      title = 'Click to steer, ' + mod + '-click to queue';
+      title = queues ? 'Click to steer, ' + mod + '-click to queue' : 'Click to steer';
     }
     if (send.textContent !== label) send.textContent = label;
     if (send.getAttribute('aria-label') !== aria) send.setAttribute('aria-label', aria);
     if (title) { if (send.title !== title) send.title = title; } else send.removeAttribute('title');
-    send.dataset.mode = st.running ? (st.pending ? 'queue' : 'steer') : 'start';
-    // While a turn runs and the box is empty, Stop stands where Send was.
-    send.hidden = st.running && !hasContent;
+    send.dataset.mode = st.running ? (runningMode || 'none') : 'start';
+    // While a turn runs and the box is empty, Stop stands where Send was. A
+    // harness that can neither steer nor queue takes nothing until it ends.
+    send.hidden = st.running && (!hasContent || !runningMode);
     send.disabled = !!view.sending || uploading;
   }
 
@@ -331,7 +364,11 @@ function agentComposerRenderQueue(state, s) {
   const entries = (q && Array.isArray(q.entries)) ? q.entries : [];
   // An empty queue shows nothing, paused or not: there's nothing to send.
   const paused = !!(q && q.paused) && entries.length > 0;
-  const sig = JSON.stringify([paused, entries.map((e) => [e.id, e.text, e.attachments])]);
+  // crowd's Send now steers an entry into a running turn (AgentMessageQueue
+  // `sendNow`): a harness that can't steer (crow#1873) gets it only between
+  // turns, when it starts one.
+  const sendNow = !agentComposerTurnRunning(agentView, s) || agentCan(agentView, 'turns', 'supports_active_steering');
+  const sig = JSON.stringify([paused, sendNow, entries.map((e) => [e.id, e.text, e.attachments])]);
   if (state.sigs.queue === sig) return;
   state.sigs.queue = sig;
   box.textContent = '';
@@ -340,10 +377,12 @@ function agentComposerRenderQueue(state, s) {
   if (paused) {
     const head = el('div', 'agent-queue-paused');
     head.appendChild(el('span', 'agent-queue-paused-label', 'Queue paused'));
-    const next = el('button', 'agent-queue-btn agent-queue-send-next', 'Send next');
-    next.type = 'button';
-    next.onclick = () => agentComposerQueueAction('queue-send-now', null);
-    head.appendChild(next);
+    if (sendNow) {
+      const next = el('button', 'agent-queue-btn agent-queue-send-next', 'Send next');
+      next.type = 'button';
+      next.onclick = () => agentComposerQueueAction('queue-send-now', null);
+      head.appendChild(next);
+    }
     box.appendChild(head);
   }
   entries.forEach((entry, i) => {
@@ -361,7 +400,7 @@ function agentComposerRenderQueue(state, s) {
       b.onclick = fn;
       actions.appendChild(b);
     };
-    btn('Send now', 'agent-queue-send-now', () => agentComposerQueueAction('queue-send-now', entry.id));
+    if (sendNow) btn('Send now', 'agent-queue-send-now', () => agentComposerQueueAction('queue-send-now', entry.id));
     btn('Edit in the composer', 'agent-queue-edit', () => agentComposerQueueEdit(entry.id));
     btn('Remove from queue', 'agent-queue-remove', () => agentComposerQueueAction('queue-remove', entry.id));
     row.appendChild(actions);
@@ -406,6 +445,42 @@ function agentComposerModelInfo(options, model) {
   return list.find((m) => m.value === model || (m.resolved_model && m.resolved_model === model)) || null;
 }
 
+// None chosen: the agent's default model and effort (older crowd: no value).
+function agentComposerModelIsDefault(o) {
+  return o.model_default != null ? !!o.model_default : !o.model;
+}
+function agentComposerEffortIsDefault(o) {
+  return o.effort_default != null ? !!o.effort_default : !o.effort;
+}
+
+// `claude-opus-5-6` → `Opus 5.6`, a dated id too; '' for anything else.
+function agentComposerClaudeName(id) {
+  const m = /^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/i.exec(id);
+  if (!m) return '';
+  return m[1].charAt(0).toUpperCase() + m[1].slice(1) + ' ' + m[2] + (m[3] ? '.' + m[3] : '')
+    + (/\[1m\]$/i.test(id) ? ' (1M)' : '');
+}
+
+// The model the session runs on, by name and version (`Opus 5.6`); '' while
+// crowd can't say, which a list's own `default` row doesn't either.
+function agentComposerModelName(o) {
+  if (!o || !o.model || o.model === 'default') return '';
+  const name = agentComposerClaudeName(o.model);
+  if (name) return name;
+  const row = (Array.isArray(o.models) ? o.models : [])
+    .find((m) => m.value !== 'default' && (m.value === o.model || m.resolved_model === o.model));
+  return (row && row.display_name) || o.model;
+}
+
+// A default is in effect that crowd couldn't name: a change to it waits for
+// the turn to end, say.
+function agentComposerDefaultUnnamed(o) {
+  if (!o) return false;
+  const levels = Array.isArray(o.effort_levels) ? o.effort_levels : [];
+  return (agentComposerModelIsDefault(o) && !agentComposerModelName(o))
+    || (agentComposerEffortIsDefault(o) && levels.length > 0 && !o.effort);
+}
+
 function agentComposerRenderPickers(state) {
   const box = document.getElementById('agent-pickers');
   if (!box) return;
@@ -436,20 +511,29 @@ function agentComposerRenderPickers(state) {
   model.id = 'agent-model';
   model.className = 'agent-picker';
   model.setAttribute('aria-label', 'Model');
-  // None chosen: Claude Code's default model (older crowd: no model).
-  const modelDefault = o.model_default != null ? !!o.model_default : !o.model;
+  // None chosen: Default, and the model that is ("Default (Opus 5.6)").
+  const modelDefault = agentComposerModelIsDefault(o);
+  const modelName = agentComposerModelName(o);
+  const defaultLabel = modelDefault && modelName ? 'Default (' + modelName + ')' : '';
   if (!models.length) {
-    model.appendChild(agentComposerOption(o.model || '', o.model_display_name || o.model || 'Default model'));
+    model.appendChild(agentComposerOption(o.model || '',
+      defaultLabel || o.model_display_name || o.model || 'Default model'));
     model.disabled = true;
   } else {
     // "Default" goes back to Claude Code's default model: its own `default`
     // row when the list has one, else this.
     const ownDefault = models.some((m) => m.value === 'default');
-    if (!ownDefault) model.appendChild(agentComposerOption('', 'Default model'));
+    if (!ownDefault) model.appendChild(agentComposerOption('', defaultLabel || 'Default model'));
     if (o.model && !modelDefault && !agentComposerModelInfo(o, o.model)) {
       model.appendChild(agentComposerOption(o.model, o.model_display_name || o.model));
     }
-    for (const m of models) model.appendChild(agentComposerOption(m.value, m.display_name || m.value, m.description));
+    for (const m of models) {
+      const named = m.value === 'default' && defaultLabel;
+      // The row describes Claude Code's own default, which the operator's
+      // settings may replace with another model.
+      const description = named && m.resolved_model !== o.model ? '' : m.description;
+      model.appendChild(agentComposerOption(m.value, named || m.display_name || m.value, description));
+    }
     const current = agentComposerModelInfo(o, o.model);
     model.value = modelDefault ? (ownDefault ? 'default' : '') : (current ? current.value : (o.model || ''));
   }
@@ -463,10 +547,12 @@ function agentComposerRenderPickers(state) {
     effort.id = 'agent-effort';
     effort.className = 'agent-picker';
     effort.setAttribute('aria-label', 'Effort');
-    // "Default effort" goes back to the model's default.
-    effort.appendChild(agentComposerOption('', 'Default effort'));
+    // Default goes back to the model's default, named when crowd knows it.
+    const effortDefault = agentComposerEffortIsDefault(o);
+    effort.appendChild(agentComposerOption('', effortDefault && o.effort
+      ? 'Default (' + (AGENT_EFFORT_LABELS[o.effort] || o.effort) + ')' : 'Default effort'));
     for (const level of levels) effort.appendChild(agentComposerOption(level, AGENT_EFFORT_LABELS[level] || level));
-    effort.value = levels.includes(o.effort) ? o.effort : '';
+    effort.value = !effortDefault && levels.includes(o.effort) ? o.effort : '';
     effort.onchange = () => agentComposerSetOption({ effort: effort.value || 'default' });
     box.appendChild(agentComposerLabelled('Effort', effort));
   }
@@ -535,7 +621,7 @@ function agentComposerRenderMeter(state, s) {
   const max = (usage && usage.window_tokens) || (runnerCtx && runnerCtx.window_tokens)
     || (held.options && held.options.context_window) || null;
   const model = (s.agent_runner && s.agent_runner.model)
-    || (held.options && (held.options.model_display_name || held.options.model)) || '';
+    || (held.options && (agentComposerModelName(held.options) || held.options.model_display_name)) || '';
   const sig = [used, max, model, state.meterOpen].join('|');
   if (state.sigs.meter === sig) return;
   state.sigs.meter = sig;
@@ -612,14 +698,14 @@ function agentComposerMount(root, form, input, send) {
     file.value = '';
     if (picked.length) agentComposerAddFiles(picked);
   };
-  const attach = el('button', 'agent-tool agent-attach', '+');
+  const attach = el('button', 'agent-composer-btn agent-attach', '+');
   attach.type = 'button';
   attach.id = 'agent-attach';
   attach.title = 'Attach images or files';
   attach.setAttribute('aria-label', 'Attach images or files');
   attach.onclick = () => file.click();
 
-  const options = el('button', 'agent-tool agent-options', '⚙');
+  const options = el('button', 'agent-composer-btn agent-options', '⚙');
   options.type = 'button';
   options.id = 'agent-options';
   options.title = 'Model, effort and permission mode';
@@ -666,6 +752,7 @@ function agentComposerMount(root, form, input, send) {
   }, true);
   input.addEventListener('input', () => agentComposerRender());
   input.addEventListener('paste', (e) => {
+    if (!agentComposerTakesFiles(agentView)) return;
     const files = agentComposerClipboardFiles(e.clipboardData);
     if (!files.length) return;
     e.preventDefault();
@@ -674,11 +761,11 @@ function agentComposerMount(root, form, input, send) {
   // A subagent's thread has no composer (crow#1629): a drop there is ignored.
   const inThread = () => typeof agentThreadShown === 'function' && agentThreadShown();
   root.addEventListener('dragover', (e) => {
-    if (inThread()) return;
+    if (inThread() || !agentComposerTakesFiles(agentView)) return;
     if (e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files')) e.preventDefault();
   });
   root.addEventListener('drop', (e) => {
-    if (inThread()) return;
+    if (inThread() || !agentComposerTakesFiles(agentView)) return;
     const files = e.dataTransfer ? [...(e.dataTransfer.files || [])] : [];
     if (!files.length) return;
     e.preventDefault();
@@ -722,7 +809,10 @@ function agentComposerSendParams(view, opts) {
   const params = { command_id: agentComposerNewId() };
   if (agentComposerTurnRunning(view, s)) {
     // Steering needs the agent free to take it: with a request open it queues.
-    params.mode = (opts && opts.queue) || agentComposerRequestPending(view, s) ? 'queue' : 'steer';
+    // A harness that can do neither takes the message once its turn ends.
+    const mode = agentComposerRunningMode(view, s, !!(opts && opts.queue));
+    if (!mode) return { blocked: true };
+    params.mode = mode;
   }
   if (names.length) params.attachments = names;
   return { params, attachments: names };
@@ -764,11 +854,15 @@ async function agentComposerStopClick() {
   if (!state || state.stopInFlight) return;
   // A double click lands twice: the second within 500 ms of the first does nothing.
   if (state.stopLandedAt && Date.now() - state.stopLandedAt < AGENT_STOP_REPEAT_MS) return;
+  const firstStop = !state.stop;
   if (!state.stop) state.stop = { requested_at: new Date(Date.now()).toISOString() };
   state.stopInFlight = true;
   agentComposerRender();
+  const commandId = agentComposerNewId();
+  let stopped = false;
   try {
-    await rpc('interrupt', { session_id: state.sessionId, command_id: agentComposerNewId() });
+    await rpc('interrupt', { session_id: state.sessionId, command_id: commandId });
+    stopped = true;
   } catch (e) {
     agentComposerError('Couldn’t stop: ' + ((e && e.message) || String(e)));
     if (agentComposerOpenState === state) state.stop = null;
@@ -777,6 +871,53 @@ async function agentComposerStopClick() {
     state.stopLandedAt = Date.now();
   }
   agentComposerRender();
+  if (stopped && firstStop) await agentComposerOfferChildStop(state.sessionId, commandId);
+}
+
+// crow#1831: the children `spawn-child` started from this session whose turn
+// runs, which its Stop offers to stop too. A `spawn-child` child's row has
+// `notify_parent` true or false; a session that only records its parent has
+// null, and is never asked about. SDK children only: `interrupt` stops nothing
+// else.
+function agentComposerWorkingChildren(parentId) {
+  if (typeof sessions === 'undefined' || !Array.isArray(sessions)) return [];
+  const id = String(parentId).toLowerCase();
+  return sessions.filter((c) => c && c.parent_session_id && String(c.parent_session_id).toLowerCase() === id
+    && typeof c.notify_parent === 'boolean'
+    && c.status !== 'completed' && c.status !== 'archived'
+    && c.agent_runtime === 'sdk' && agentComposerTurnRunning(null, c));
+}
+
+function agentComposerChildCount(n) {
+  return n === 1 ? '1 child' : n + ' children';
+}
+
+// The parent's Stop went out as always; then, when some of its children are
+// working, ask whether they stop too. Stop all sends the parent's interrupt
+// again under the same command id with `with_children`: crowd and the runner
+// apply a repeat once, so a turn the parent started since keeps running.
+// Only this one, Esc or a click outside leaves them running.
+async function agentComposerOfferChildStop(parentId, commandId) {
+  const children = agentComposerWorkingChildren(parentId);
+  if (!children.length || typeof modalDialog !== 'function') return;
+  const count = agentComposerChildCount(children.length);
+  const all = await modalDialog({
+    title: 'Also stop its ' + count + '?',
+    body: 'Still working: ' + children.map((c) => c.name || c.id).join(', ') + '.',
+    okLabel: 'Stop all',
+    cancelLabel: 'Only this one',
+  });
+  if (!all) return;
+  try {
+    const res = await rpc('interrupt', { session_id: parentId, command_id: commandId, with_children: true });
+    const failed = ((res && res.children) || []).filter((c) => c && c.outcome === 'error');
+    if (failed.length) {
+      agentComposerError('Couldn’t stop ' + failed.map((c) => c.name || c.session_id).join(', ')
+        + ': ' + (failed[0].error || 'the runtime didn’t take it'));
+    }
+  } catch (e) {
+    agentComposerError('Couldn’t stop its children: ' + ((e && e.message) || String(e)));
+  }
 }
 
 async function agentComposerForceStop() {
@@ -871,14 +1012,17 @@ async function agentComposerLoadOptions(sessionId, force) {
   const s = agentComposerRow(sessionId);
   const r = s.agent_runner || {};
   // The model Claude Code reports means it runs: crowd can read its list.
-  const sig = JSON.stringify([s.agent_options || null, r.runner_id || null, !!r.connected, r.model || null]);
+  // A default crowd couldn't name yet is asked for again as turns start and end.
+  const sigFor = (o) => JSON.stringify([s.agent_options || null, r.runner_id || null, !!r.connected, r.model || null,
+    agentComposerDefaultUnnamed(o) ? r.turn_state || null : null]);
+  const sig = sigFor(held.options);
   if (held.optionsLoading || (!force && held.options && held.optionsSig === sig)) return;
   held.optionsLoading = true;
   try {
     const result = await rpc('get-agent-options', { session_id: sessionId });
     if (result && Array.isArray(result.models)) {
       held.options = result;
-      held.optionsSig = sig;
+      held.optionsSig = sigFor(result);
     }
   } catch (_) {
     // A terminal session, or crowd without the verb: no pickers.
@@ -911,17 +1055,20 @@ async function agentComposerSetOption(change) {
     // Auto follows the model unless crowd says it doesn't (Codex: crow#1872).
     const auto = o.auto_per_model === false || !!(info && info.supports_auto_mode);
     // The effort stays only if the new model offers it, as crowd decides.
-    const keep = levels.includes(o.effort);
+    const keep = !agentComposerEffortIsDefault(o) && levels.includes(o.effort);
     held.options = Object.assign({}, o, {
       model: reset && !info ? null : change.model,
       model_display_name: info ? info.display_name : (reset ? null : change.model),
       model_default: reset,
       effort_levels: levels,
       effort: keep ? o.effort : null,
-      effort_default: keep ? !!o.effort_default : true,
+      effort_default: !keep,
       permission_modes: (o.permission_modes || []).filter((m) => m.value !== 'auto' || auto),
     });
-    if (info && Array.isArray(o.permission_modes) && auto && !o.permission_modes.some((m) => m.value === 'auto')) {
+    // Only a harness whose Auto follows the model gets it here: otherwise
+    // crowd's list is the harness's modes (crow#1873).
+    if (info && o.auto_per_model !== false && Array.isArray(o.permission_modes) && auto
+      && !o.permission_modes.some((m) => m.value === 'auto')) {
       held.options.permission_modes = o.permission_modes.concat([{
         value: 'auto', label: 'Auto',
         description: 'Approves routine actions automatically and asks before riskier ones.',
@@ -943,7 +1090,7 @@ async function agentComposerSetOption(change) {
       held.options = Object.assign({}, held.options, {
         model: result.model != null ? result.model : held.options.model,
         model_default: result.model == null,
-        effort: result.effort != null ? result.effort : null,
+        effort: result.effort != null ? result.effort : (held.options.effort_default ? held.options.effort : null),
         effort_default: result.effort == null,
         permission_mode: result.permission_mode || held.options.permission_mode,
       });
@@ -982,9 +1129,13 @@ function agentComposerRemoveAttachment(sessionId, key) {
 }
 
 // Upload each file to the session's artifact folder, showing it at once.
+// Every route that attaches comes here (the picker, a paste or a drop on the
+// composer, a paste anywhere on the page, composer-focus.js), so a harness
+// that takes no images as content (crow#1873) gets none by any of them.
 async function agentComposerAddFiles(files) {
   const state = agentComposerOpenState;
   if (!state) return;
+  if (!agentComposerTakesFiles(agentView)) return;
   const sessionId = state.sessionId;
   const held = agentComposerFor(sessionId);
   const failures = [];

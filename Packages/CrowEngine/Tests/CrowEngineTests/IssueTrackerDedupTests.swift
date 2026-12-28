@@ -34,7 +34,8 @@ struct IssueTrackerDedupTests {
         ciGatePresent: Bool = false,
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
-        reviewingBy: String? = nil
+        reviewingBy: String? = nil,
+        reviewingStatus: ReviewingLabel.Running? = nil
     ) -> IssueTracker.ViewerPR {
         IssueTracker.ViewerPR(
             number: number,
@@ -63,7 +64,8 @@ struct IssueTrackerDedupTests {
             ciGatePresent: ciGatePresent,
             anyCheckPending: anyCheckPending,
             hasNonGateTerminalNonSuccess: hasNonGateTerminalNonSuccess,
-            reviewingBy: reviewingBy
+            reviewingBy: reviewingBy,
+            reviewingStatus: reviewingStatus
         )
     }
 
@@ -342,6 +344,17 @@ struct IssueTrackerDedupTests {
         }
     }
 
+    @Test func theApproversSurviveEveryRecordCopy() {
+        // Dropped, a stale approval reads as having nobody to ask (crow#1973).
+        let url = "https://github.com/corveil/crow/pull/836"
+        let viewer = IssueTracker.ViewerPR(number: 836, url: url, state: "OPEN", approvedReviewerLogins: ["a", "b"])
+        let stale = makeViewerPR(url: url, state: "MERGED")
+        #expect(IssueTracker.mergePRRecords(viewer, stale).approvedReviewerLogins == ["a", "b"])
+        #expect(IssueTracker.mergePRRecords(stale, viewer).approvedReviewerLogins == ["a", "b"])
+        #expect(IssueTracker.withLabels(viewer, labels: []).approvedReviewerLogins == ["a", "b"])
+        #expect(BoardPoller.withURL(viewer, url: "https://example.com/1").approvedReviewerLogins == ["a", "b"])
+    }
+
     @Test func aPopulatedWinnerIsNotOverwrittenByAnEmptyLoser() {
         // The reverse guard: backfill must not clobber real data with the
         // stale query's blanks.
@@ -372,5 +385,12 @@ struct IssueTrackerDedupTests {
         let leftover = makeViewerPR(url: url, state: "OPEN", reviewingBy: "ada")
         #expect(IssueTracker.mergePRRecords(leftover, stale).reviewingBy == nil)
         #expect(IssueTracker.withLabels(labeled, labels: []).reviewingBy == nil)
+
+        // The status that replaced the label needs none (crow#1975).
+        let running = ReviewingLabel.Running(reviewer: "ada", prURL: url, machine: "m1")
+        let status = makeViewerPR(url: url, state: "OPEN", reviewingStatus: running)
+        #expect(IssueTracker.mergePRRecords(status, stale).reviewingStatus == running)
+        #expect(IssueTracker.mergePRRecords(stale, status).reviewingStatus == running)
+        #expect(IssueTracker.withLabels(status, labels: []).reviewingStatus == running)
     }
 }

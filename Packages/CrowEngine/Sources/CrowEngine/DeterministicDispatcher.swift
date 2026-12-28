@@ -5,8 +5,8 @@ import Foundation
 /// Where a deterministic dispatch came from (crow#1804). Written on its
 /// `crowd-automation.log` line and its ``DispatchLogEntry`` (#1805).
 public enum DispatchOrigin: String, Sendable, CaseIterable {
-    /// The Ticket board's Start Working / Start Exploring, single or batch,
-    /// and their `crow` verbs.
+    /// The New box, the Ticket board's Start Working / Start Exploring, single
+    /// or batch, and their `crow` verbs.
     case board
     /// Scratch **Work**.
     case scratch
@@ -22,6 +22,8 @@ public enum DispatchOrigin: String, Sendable, CaseIterable {
 public struct DispatchRequest: Equatable, Sendable {
     public var url: String
     public var explore: Bool
+    /// Set to start the epic's cascade session (``StartWorkRequest/cascade``).
+    public var cascade: EpicCascade?
     /// Embed only trusted comments (`start-work --unattended`). The label
     /// watchers always set it: nobody is at the Manager when a label lands.
     public var unattended: Bool
@@ -31,17 +33,22 @@ public struct DispatchRequest: Equatable, Sendable {
     /// The only workspace `start-work` may set the ticket up in
     /// (``StartWorkRequest/workspace``). Nil: wherever it places it.
     public var workspace: String?
+    /// The agent, model, effort and permission mode picked in New
+    /// (crow#1988). Empty: the configured defaults.
+    public var choice: AgentStartChoice
 
     public init(
-        url: String, explore: Bool = false, unattended: Bool = false, origin: DispatchOrigin, label: String? = nil,
-        workspace: String? = nil
+        url: String, explore: Bool = false, cascade: EpicCascade? = nil, unattended: Bool = false, origin: DispatchOrigin, label: String? = nil,
+        workspace: String? = nil, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.url = url
         self.explore = explore
+        self.cascade = cascade
         self.unattended = unattended
         self.origin = origin
         self.label = label
         self.workspace = workspace
+        self.choice = choice
     }
 }
 
@@ -61,8 +68,8 @@ public struct DispatchOutcome: Equatable, Sendable {
     public var sessionID: UUID? { result["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)) }
 }
 
-/// How the caller learns a URL was taken. The work itself runs after the
-/// answer: `setup.sh` can take longer than any client waits for an RPC.
+/// How a caller of ``DeterministicDispatcher/start(_:)`` learns a URL was
+/// taken. The work itself runs after the answer: `setup.sh` can take longer than any client waits for an RPC.
 public enum DispatchAck: String, Equatable, Sendable {
     /// Started in the background.
     case dispatched
@@ -70,10 +77,10 @@ public enum DispatchAck: String, Equatable, Sendable {
     case alreadyDispatching = "already_dispatching"
 }
 
-/// Runs URL dispatches through the deterministic `start-work` while the
-/// experimental flag is on (crow#1804, epic #1802). Nothing here types into a
-/// Manager: the board, Scratch, MCP and label-watcher entry points call
-/// ``start(_:)`` in place of `TerminalRouter.send` / `deliverToSDKManager`.
+/// Runs every ticket link through the deterministic `start-work` (crow#1804,
+/// epic #1802; the only path since crow#1988). Nothing here types into a
+/// Manager. The board, Scratch, MCP and label-watcher entry points call
+/// ``start(_:)``; New calls ``dispatch(_:)``, which waits for the outcome.
 ///
 /// - At most ``maxConcurrent`` `start-work` runs at once, across every entry
 ///   point, so a batch runs in parallel but can't start a dozen `setup.sh`s.
@@ -103,8 +110,8 @@ public actor DeterministicDispatcher {
         /// Open an extra Manager tagged with `workspaceID`, with `prompt` as
         /// its first message, under `name` made unique. Nil when none could be.
         public var createManager: @Sendable (_ name: String, _ prompt: String, _ workspaceID: UUID) async -> DispatchFallbackManager?
-        /// Add the finished dispatch to the dispatch log the primary
-        /// Manager's locked view reads (crow#1805). Production writes a
+        /// Add the finished dispatch to the dispatch log
+        /// (crow#1805). Production writes a
         /// ``DispatchLog``; the default keeps nothing.
         public var record: @Sendable (DispatchOutcome) -> Void
 
@@ -204,8 +211,13 @@ public actor DeterministicDispatcher {
         // A new try replaces the row's old failure, whatever it ends in.
         failures[key] = nil
         await acquireSlot()
-        let result = await io.run(StartWorkRequest(
-            url: request.url, explore: request.explore, unattended: request.unattended, workspace: request.workspace))
+        // A start that waits for another to clone its repo gives its slot up.
+        let slot = StartWorkSlot(release: { await self.releaseSlot() }, acquire: { await self.acquireSlot() })
+        let result = await StartWorkSlot.$current.withValue(slot) {
+            await io.run(StartWorkRequest(
+                url: request.url, explore: request.explore, cascade: request.cascade, unattended: request.unattended,
+                workspace: request.workspace, choice: request.choice))
+        }
         releaseSlot()
         // The URL stays claimed until its outcome is recorded: a failure's
         // fallback Manager (or the reason there is none) and its board note
@@ -222,16 +234,17 @@ public actor DeterministicDispatcher {
             io.log(Self.logLine(outcome))
             io.record(outcome)
             let name = outcome.sessionName ?? "session"
+            let warning = StartWorkRunner.warningText(result).map { ". Warning: \(DispatchFallback.oneLine($0, limit: 300))" }
             await io.notify(
                 request.url,
-                request.explore ? "Exploration created — \(name)" : "Workspace created — \(name)",
-                request.label ?? request.url)
+                "\(Self.noun(request)) created — \(name)",
+                (request.label ?? request.url) + (warning ?? ""))
             return outcome
         }
         await handOff(&outcome)
         io.log(Self.logLine(outcome))
         // Recorded once the fallback Manager (or why there is none) is known,
-        // so the locked view can link it (crow#1805).
+        // so the log can link it (crow#1805).
         io.record(outcome)
         let step = result["step"]?.stringValue ?? "?"
         let message = result["message"]?.stringValue ?? ""
@@ -309,21 +322,28 @@ public actor DeterministicDispatcher {
         return (path as NSString).lastPathComponent
     }
 
+    /// What a dispatch makes, as its notifications call it.
+    nonisolated static func noun(_ request: DispatchRequest) -> String {
+        request.explore ? "Exploration" : request.cascade != nil ? "Cascade" : "Workspace"
+    }
+
     /// The one `crowd-automation.log` line a dispatch writes.
     nonisolated static func logLine(_ outcome: DispatchOutcome) -> String {
         let request = outcome.request
-        let mode = request.explore ? " explore" : ""
+        let mode = request.explore ? " explore" : request.cascade != nil ? " cascade" : ""
         let head = "dispatch \(request.origin.rawValue)\(mode) \(request.url):"
+        let cloned = StartWorkRunner.clonedText(outcome.result)
         if outcome.ok {
             let id = outcome.sessionID?.uuidString ?? "?"
             let name = outcome.sessionName.map { " (\($0))" } ?? ""
-            return "\(head) ok \(id)\(name)"
+            let warning = StartWorkRunner.warningText(outcome.result).map { " warning: \($0)" } ?? ""
+            return "\(head) ok \(id)\(name)\(cloned)\(warning)"
         }
         let step = outcome.result["step"]?.stringValue ?? "?"
         let message = (outcome.result["message"]?.stringValue ?? "")
             .replacingOccurrences(of: "\n", with: " ")
             .prefix(200)
-        var line = "\(head) error \(step): \(message)"
+        var line = "\(head) error \(step): \(message)\(cloned)"
         if let manager = outcome.fallbackManager {
             line += " → fallback Manager \(manager.id.uuidString) (\(manager.name))"
         } else if let reason = outcome.noFallbackReason {
@@ -336,7 +356,7 @@ public actor DeterministicDispatcher {
     /// fallback Manager's id when there is one, so a click opens that Manager.
     nonisolated static func failureNotification(_ outcome: DispatchOutcome) -> (title: String, body: String) {
         let request = outcome.request
-        let what = request.explore ? "Exploration" : "Workspace"
+        let what = noun(request)
         let step = outcome.result["step"]?.stringValue ?? "?"
         let message = DispatchFallback.oneLine(outcome.result["message"]?.stringValue ?? "", limit: 160)
         let subject = request.label ?? request.url

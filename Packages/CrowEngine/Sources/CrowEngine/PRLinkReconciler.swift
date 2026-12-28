@@ -17,7 +17,7 @@ import CrowProvider
 @MainActor
 public final class PRLinkReconciler {
     private unowned let owner: IssueTracker
-    private var appState: AppState { owner.appState }
+    var appState: AppState { owner.appState }
     private var providerManager: ProviderManager { owner.providerManager }
     private var store: JSONStore { owner.store }
 
@@ -34,6 +34,18 @@ public final class PRLinkReconciler {
     /// failures are not cached, so they retry on a later poll.
     /// Internal (not private) so `@testable` tests can seed it.
     var canonicalRepoSlugCache: [String: String] = [:]
+
+    /// Whether a poll has looked for second PRs since crowd started: until
+    /// then `appState.prOffers` is empty because nobody looked (crow#1987).
+    var secondPRsRead = false
+
+    /// Reads and keeps each clone's `origin`. Internal so `@testable` tests
+    /// can put a fake git behind it.
+    var originCache = RepoOriginCache()
+
+    /// The answers of the last ``readOrigins(viewerPRs:)``. nil before the
+    /// first one.
+    private var repoOrigins: [String: RepoOriginCache.Origin]?
 
     // MARK: - Session PR Link Detection (piggyback)
 
@@ -62,7 +74,7 @@ public final class PRLinkReconciler {
         var newLinks: [SessionLink] = []
 
         for session in appState.sessions {
-            guard !session.isManager else { continue }
+            guard !session.isManager, !session.isCascade else { continue }  // a cascade opens no PR
             let wts = appState.worktrees(for: session.id)
             let links = appState.links(for: session.id)
 
@@ -242,6 +254,9 @@ public final class PRLinkReconciler {
     /// a link when a PR exists on that branch. Runs once per refresh cycle
     /// after the reactive `applySessionPRLinks` pass.
     func reconcileMissingPRLinks() async {
+        // Again after the reactive pass: a session created while the poll was
+        // applying its results is looked for now, not a minute later.
+        await readOrigins()
         let candidates = buildReconcileCandidates()
         let keyCandidates = buildReconcileKeyCandidates()
         guard !candidates.isEmpty || !keyCandidates.isEmpty else { return }
@@ -385,6 +400,7 @@ public final class PRLinkReconciler {
             guard !session.isManager else { continue }
             guard session.status != .archived else { continue }
             guard session.kind == .work else { continue }  // review sessions get PR links at creation
+            guard !session.isCascade else { continue }  // opens no PR; its children's aren't its own
             let links = appState.links(for: session.id)
             guard !links.contains(where: { $0.linkType == .pr }) else { continue }
 
@@ -439,6 +455,9 @@ public final class PRLinkReconciler {
             guard !session.isManager else { continue }
             guard session.status != .archived else { continue }
             guard session.kind == .work else { continue }
+            // A sub-ticket's PR can name the epic, and would complete the
+            // cascade when it merges.
+            guard !session.isCascade else { continue }
             let links = appState.links(for: session.id)
             guard !links.contains(where: { $0.linkType == .pr }) else { continue }
 
@@ -740,22 +759,61 @@ public final class PRLinkReconciler {
         let host: String
     }
 
-    private func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
-        if let output = try? shellSync(
-            "git", "-C", worktree.repoPath, "remote", "get-url", "origin"
-        ) {
-            var url = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            if url.hasSuffix(".git") { url = String(url.dropLast(4)) }
-            let host = Self.extractHost(fromRemote: url)
-            let slug = Self.extractSlug(fromRemote: url)
-            if !slug.isEmpty {
-                return RepoInfo(slug: slug, host: host)
+    /// Read the `origin` of every clone the PR-link passes of this poll will
+    /// ask about, off the main actor, so ``resolveRepoInfo(worktree:)`` runs
+    /// no git. Awaited before each group of passes; a clone whose config
+    /// hasn't changed costs a few `stat` calls (``RepoOriginCache``).
+    ///
+    /// - Parameters:
+    ///   - viewerPRs: this poll's PRs. ``applySecondPROffers(viewerPRs:)``
+    ///     asks about worktrees whose branch heads an open one.
+    func readOrigins(viewerPRs: [ViewerPR] = []) async {
+        let openBranches = Set(viewerPRs.lazy.filter { $0.state == "OPEN" }.map(\.headRefName))
+        var paths: Set<String> = []
+        for session in appState.sessions where !session.isManager {
+            let worktrees = appState.worktrees(for: session.id)
+            if !appState.links(for: session.id).contains(where: { $0.linkType == .pr }),
+               let primary = worktrees.first(where: { $0.isPrimary }) ?? worktrees.first {
+                paths.insert(primary.repoPath)
             }
+            for worktree in worktrees where openBranches.contains(worktree.branch) {
+                paths.insert(worktree.repoPath)
+            }
+        }
+        repoOrigins = await originCache.origins(for: paths)
+    }
+
+    /// The repo of `worktree`'s clone, from the last ``readOrigins(viewerPRs:)``.
+    /// Falls back to an `org/repo` repo name when the clone has no usable
+    /// `origin`. Empty while ``isOriginUnread(_:)``: the session waits for a
+    /// later pass instead of being matched against a guess.
+    func resolveRepoInfo(worktree: SessionWorktree) -> RepoInfo {
+        if isOriginUnread(worktree) { return RepoInfo(slug: "", host: "") }
+        switch repoOrigins?[worktree.repoPath] {
+        case .known(let info) where !info.slug.isEmpty: return info
+        case .known, .unread, .some(.none), nil: break
         }
         if worktree.repoName.contains("/") {
             return RepoInfo(slug: worktree.repoName, host: "")
         }
         return RepoInfo(slug: "", host: "")
+    }
+
+    /// Whether the last read has no answer for `worktree`'s clone: git is slow,
+    /// or the session was added while the read ran.
+    func isOriginUnread(_ worktree: SessionWorktree) -> Bool {
+        guard let repoOrigins else { return false }
+        return (repoOrigins[worktree.repoPath] ?? .unread) == .unread
+    }
+
+    /// Parse what `git remote get-url origin` printed. nil when it printed
+    /// nothing; an empty slug when the URL isn't one Crow can parse (a local
+    /// path, say).
+    nonisolated static func repoInfo(fromOrigin output: String) -> RepoInfo? {
+        var url = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return nil }
+        if url.hasSuffix(".git") { url = String(url.dropLast(4)) }
+        return RepoInfo(slug: extractSlug(fromRemote: url), host: extractHost(fromRemote: url))
     }
 
     /// Extract the host ("github.com", "gitlab.example.com") from a git remote URL.
@@ -874,34 +932,6 @@ public final class PRLinkReconciler {
             segments.append(segment)
         }
         return segments.joined(separator: "/")
-    }
-
-    private func shellSync(_ args: String...) throws -> String {
-        let process = Process()
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = args
-        process.environment = ShellEnvironment.shared.env
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        try process.run()
-        process.waitUntilExit()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-        guard process.terminationStatus == 0 else {
-            let stderr = (String(data: errData, encoding: .utf8) ?? "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            let cmd = args.joined(separator: " ")
-            let desc = "`\(cmd)` exited \(process.terminationStatus)"
-                + (stderr.isEmpty ? "" : ": \(stderr)")
-            throw NSError(
-                domain: "IssueTracker",
-                code: Int(process.terminationStatus),
-                userInfo: [NSLocalizedDescriptionKey: desc]
-            )
-        }
-        return String(data: outData, encoding: .utf8) ?? ""
     }
 }
 

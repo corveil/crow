@@ -19,12 +19,25 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
     /// not in `config.json`, for the label's reason: it is about this
     /// machine, so a copy (which mints a new id) keeps none of it.
     public var dispatch: MachineDispatchSettings?
+    /// Whether this machine stays up, as the operator set it with `crow
+    /// machine set --always-on` (crow#1832). Nil: decided by the battery rule
+    /// (no battery, always on). The picker prefers an always-on machine.
+    public var alwaysOn: Bool?
+    /// This crowd's weight for each machine it may send work to, by machine
+    /// id in lowercase (crow#1832): `crow machines weight`. A machine with
+    /// none is Normal. Nil when none was ever set.
+    public var weights: [String: MachineWeight]?
 
-    public init(machineID: String, hw: String, label: String? = nil, dispatch: MachineDispatchSettings? = nil) {
+    public init(
+        machineID: String, hw: String, label: String? = nil, dispatch: MachineDispatchSettings? = nil,
+        alwaysOn: Bool? = nil, weights: [String: MachineWeight]? = nil
+    ) {
         self.machineID = machineID
         self.hw = hw
         self.label = label
         self.dispatch = dispatch
+        self.alwaysOn = alwaysOn
+        self.weights = weights
     }
 
     enum CodingKeys: String, CodingKey {
@@ -32,17 +45,29 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
         case hw
         case label
         case dispatch
+        case alwaysOn = "always_on"
+        case weights
     }
 
-    /// The id, hash and label as before; a `dispatch` block that doesn't
-    /// decode reads as none, so it can never make the file unreadable (which
-    /// would mint a new machine id).
+    /// The id, hash and label as before; a `dispatch`, `always_on` or
+    /// `weights` value that doesn't decode reads as none (and a weight that
+    /// isn't one of the four is dropped), so none can make the file
+    /// unreadable (which would mint a new machine id).
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         machineID = try c.decode(String.self, forKey: .machineID)
         hw = try c.decode(String.self, forKey: .hw)
         label = try c.decodeIfPresent(String.self, forKey: .label)
         dispatch = (try? c.decodeIfPresent(MachineDispatchSettings.self, forKey: .dispatch)) ?? nil
+        alwaysOn = (try? c.decodeIfPresent(Bool.self, forKey: .alwaysOn)) ?? nil
+        let rawWeights = (try? c.decodeIfPresent([String: String].self, forKey: .weights)) ?? nil
+        let parsed = rawWeights?.compactMapValues(MachineWeight.init(rawValue:))
+        weights = (parsed?.isEmpty ?? true) ? nil : parsed
+    }
+
+    /// This crowd's weight for the machine `machineID`: Normal when none was set.
+    public func weight(for machineID: String) -> MachineWeight {
+        weights?[machineID.lowercased()] ?? .normal
     }
 }
 

@@ -55,7 +55,13 @@ public struct ChildSpawnIO: Sendable {
     /// The real IO: `git` and `gh` (direct argv), and the workspace folders.
     public static func live() -> ChildSpawnIO {
         ChildSpawnIO(
-            git: { args, cwd in await StartWorkProcess.output(["git"] + args, cwd: cwd) },
+            // No terminal prompts, as SharedJobStore's git. A fetch is killed,
+            // with the `ssh` it started, when its task is cancelled:
+            // ChildSpawnFetchGate cancels one that runs past its limit.
+            git: { args, cwd in
+                await StartWorkProcess.output(
+                    ["git"] + args, env: ["GIT_TERMINAL_PROMPT": "0"], cwd: cwd, killOnCancel: args.first == "fetch")
+            },
             fetchPR: { slug, number in
                 let result = await StartWorkProcess.output(
                     ["gh", "pr", "view", String(number), "--repo", slug, "--json",
@@ -139,9 +145,14 @@ public struct ChildSpawnPlan: Sendable {
     public var checkout: Checkout
     public var pr: ChildSpawnPR?
     public var prompt: String
+    /// Claude Code, or Codex when the request asks for it (crow#1988).
+    public var agent: AgentKind = .claudeCode
     public var permissionMode: String
     public var model: String?
     public var effort: String?
+    /// Whether the parent gets child notices from it (crow#1831). Only a
+    /// child with a parent records it.
+    public var notifyParent: Bool = true
 }
 
 /// What the commit created.
@@ -168,12 +179,23 @@ public struct ChildSpawnRunner: Sendable {
     public let config: AppConfig
     public let io: ChildSpawnIO
     let claims: StartWorkClaims
+    /// Fetches in one clone, one at a time (crow#1834).
+    let fetchGate: ChildSpawnFetchGate
+    /// This host's SDK runtime check, asked only for an agent it decides
+    /// (crow#1988: Codex).
+    let sdkHost: @Sendable () async -> AgentRuntimeStatus?
 
-    public init(devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared) {
+    public init(
+        devRoot: String, config: AppConfig, io: ChildSpawnIO, claims: StartWorkClaims = .shared,
+        fetchGate: ChildSpawnFetchGate = .shared,
+        sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
+    ) {
         self.devRoot = devRoot.hasSuffix("/") ? String(devRoot.dropLast()) : devRoot
         self.config = config
         self.io = io
         self.claims = claims
+        self.fetchGate = fetchGate
+        self.sdkHost = sdkHost
     }
 
     // MARK: Run
@@ -186,7 +208,8 @@ public struct ChildSpawnRunner: Sendable {
         _ request: ChildSpawnRequest, appState: AppState, store: JSONStore
     ) async throws -> (result: [String: JSONValue], sessionID: UUID, prompt: String) {
         let snapshot = ChildSpawnSnapshot.read(appState, parent: request.parentSessionID)
-        let plan = try await prepare(request, snapshot: snapshot)
+        var plan = try await prepare(request, snapshot: snapshot)
+        plan.notifyParent = request.notifyParent
         defer { claims.release(plan.worktreePath) }
         let warning = try await checkOut(plan)
         let committed: ChildSpawnCommit
@@ -220,6 +243,50 @@ public struct ChildSpawnRunner: Sendable {
         return (result, committed.session.id, plan.prompt)
     }
 
+    /// Why a PR whose branch is checked out in the parent's primary worktree
+    /// can't go to a child, and how to clear it. A child can't take the
+    /// worktree its parent's agent runs in. When the parent holds no PR, this
+    /// branch is most likely its own PR's, which Crow links to it by branch.
+    /// When it already holds another PR (crow#1833), this is a second PR
+    /// opened on a new branch in that worktree: switching the worktree back
+    /// to the parent's own branch frees this one, and the child then gets a
+    /// worktree of its own on it.
+    static func parentPrimaryMessage(
+        pr: ChildSpawnPR, worktree: SessionWorktree, parent: Session?, links: [UUID: [SessionLink]], prKey: String
+    ) -> String {
+        let ownPR = parent.flatMap { parent in
+            (links[parent.id] ?? []).first {
+                $0.linkType == .pr && !$0.isSecondary && ChildSpawn.prKey($0.url) != nil
+                    && ChildSpawn.prKey($0.url) != prKey
+            }
+        }
+        guard let ownPR else {
+            return "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(worktree.worktreePath), the parent "
+                + "session's primary worktree, where its own agent works: it is the parent's own PR. Crow "
+                + "links it to the parent by its branch. To hand it to a child, move the parent's work to "
+                + "another branch first."
+        }
+        let name = parent?.name ?? "the parent session"
+        let ownBranch = worktree.branch.isEmpty || worktree.branch == pr.headRefName ? nil : worktree.branch
+        let switchBack = ownBranch.map { "`git -C \(shellWord(worktree.worktreePath)) switch \(shellWord($0))`" }
+            ?? "switch it back to the branch of its own PR"
+        return "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(worktree.worktreePath), the primary "
+            + "worktree of \(name), whose own PR is \(ownPR.url). A child can't take the worktree its parent's agent "
+            + "works in. Switch that worktree back to the parent's own branch (\(switchBack)), then spawn again: "
+            + "the child gets a worktree of its own on \(pr.headRefName)."
+    }
+
+    /// `word` as one word of a command to paste into a shell: as it is when
+    /// no shell treats any of its characters specially, single-quoted
+    /// otherwise, so a path with a space still works.
+    static func shellWord(_ word: String) -> String {
+        let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/._-+@%:,=")
+        guard !word.isEmpty, word.unicodeScalars.allSatisfy(plain.contains) else {
+            return ShellLaunchArgs.shellQuote(word)
+        }
+        return word
+    }
+
     /// Add a sentence to the answer's `warning`, after any already there.
     public static func addWarning(_ text: String, to result: inout [String: JSONValue]) {
         if let existing = result["warning"]?.stringValue, !existing.isEmpty {
@@ -232,8 +299,6 @@ public struct ChildSpawnRunner: Sendable {
     // MARK: Plan
 
     public func prepare(_ request: ChildSpawnRequest, snapshot: ChildSpawnSnapshot) async throws -> ChildSpawnPlan {
-        guard ExperimentFlags.isOn(.threadsChildren, in: config) else { throw ChildSpawnRefusal.flagOff }
-
         var parent: Session?
         if let id = request.parentSessionID {
             guard let found = snapshot.sessions.first(where: { $0.id == id }) else {
@@ -255,10 +320,11 @@ public struct ChildSpawnRunner: Sendable {
         guard config.sdkRuntime.runtime(for: .work) == .sdk else {
             throw ChildSpawnRefusal(
                 "sdk_runtime_off",
-                "A child session runs Claude Code on the SDK runtime, which is off for work sessions "
+                "A session without a ticket runs its agent on the SDK runtime, which is off for work sessions "
                     + "(sdkRuntime.enabled and sdkRuntime.byKind.work). Turn it on with: "
                     + "crow agents set --sdk-runtime true --work-runtime sdk")
         }
+        try await checkChoice(request.choice)
         if let parent, let refusal = ChildSpawn.capRefusal(
             parent: parent, sessions: snapshot.sessions, cap: config.defaults.maxLiveChildren) {
             throw refusal
@@ -274,6 +340,20 @@ public struct ChildSpawnRunner: Sendable {
                     "bad_request", "base_branch applies to a task only: a PR's child checks out the PR's own branch.")
             }
             return try await preparePR(request, url: url, parent: parent, snapshot: snapshot)
+        }
+    }
+
+    /// The agent asked for must be one the SDK runtime runs, and one this host
+    /// can start there (crow#1872: Codex); its model, effort and mode, ones it
+    /// takes (crow#1988).
+    private func checkChoice(_ choice: AgentStartChoice) async throws {
+        let agent = choice.agent ?? .claudeCode
+        do {
+            let host = SDKRuntimeSettings.needsHostCheck(agent: agent) ? await sdkHost() : nil
+            _ = try config.sdkRuntime.newSessionRuntime(requested: .sdk, kind: .work, agent: agent, host: host)
+            try choice.check(agent: agent, runtime: .sdk)
+        } catch {
+            throw ChildSpawnRefusal("agent", error.localizedDescription)
         }
     }
 
@@ -359,7 +439,7 @@ public struct ChildSpawnRunner: Sendable {
                     + "Clone it there first, or name the workspace that has it with --workspace.")
         }
 
-        if case .failure(let error) = await io.git(["fetch", "origin"], clone.path) {
+        if case .failure(let error) = await fetchGate.fetch(["fetch", "origin"], in: clone.path, git: io.git) {
             throw ChildSpawnRefusal("git", "git fetch origin failed in \(clone.path): \(error.description)")
         }
         let base = try await baseBranch(request.baseBranch, clone: clone.path)
@@ -387,7 +467,8 @@ public struct ChildSpawnRunner: Sendable {
                 "Every name from \(slug) to \(ChildSpawn.suffixed(slug, ChildSpawn.maxSuffix)) is taken in "
                     + "\(workspaceDir(workspace)). Pass a different task, or clean up old worktrees.")
         }
-        let options = ChildSpawn.inheritedOptions(parent: parent)
+        let agent = request.choice.agent ?? .claudeCode
+        let options = ChildSpawn.inheritedOptions(parent: parent, agent: agent, choice: request.choice)
         return ChildSpawnPlan(
             parent: parent, workspace: workspace, repoName: clone.name, repoPath: clone.path,
             worktreePath: chosen.path, branch: chosen.branch, slug: chosen.slug,
@@ -395,7 +476,9 @@ public struct ChildSpawnRunner: Sendable {
             prompt: ChildSpawn.taskPrompt(
                 task: task, parentName: parent?.name, repo: clone.name, worktreePath: chosen.path,
                 branch: chosen.branch, base: base),
-            permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
+            agent: agent,
+            permissionMode: try ChildSpawn.permissionMode(
+                asked: request.choice.permissionMode, parent: parent, config: config),
             model: options.model, effort: options.effort)
     }
 
@@ -488,7 +571,10 @@ public struct ChildSpawnRunner: Sendable {
         if let holder = Self.nameClash(sessionName, sessions: snapshot.sessions) {
             throw Self.nameTaken(sessionName, by: holder)
         }
-        let options = ChildSpawn.inheritedOptions(parent: parent)
+        let agent = request.choice.agent ?? .claudeCode
+        let options = ChildSpawn.inheritedOptions(parent: parent, agent: agent, choice: request.choice)
+        let mode = try ChildSpawn.permissionMode(
+            asked: request.choice.permissionMode, parent: parent, config: config)
         func plan(path: String, checkout: ChildSpawnPlan.Checkout) -> ChildSpawnPlan {
             ChildSpawnPlan(
                 parent: parent, workspace: workspace, repoName: clone.name, repoPath: clone.path,
@@ -498,7 +584,7 @@ public struct ChildSpawnRunner: Sendable {
                 prompt: ChildSpawn.prPrompt(
                     number: pr.number, title: pr.title, url: canonical, branch: pr.headRefName,
                     parentName: parent?.name, repo: clone.name, worktreePath: path),
-                permissionMode: ChildSpawn.permissionMode(parent: parent, config: config),
+                agent: agent, permissionMode: mode,
                 model: options.model, effort: options.effort)
         }
 
@@ -520,10 +606,8 @@ public struct ChildSpawnRunner: Sendable {
             if own.isPrimary {
                 throw ChildSpawnRefusal(
                     "parent_primary",
-                    "PR #\(pr.number)'s branch \(pr.headRefName) is checked out in \(own.worktreePath), the parent "
-                        + "session's primary worktree, where its own agent works: it is the parent's own PR. Crow "
-                        + "links it to the parent by its branch. To hand it to a child, move the parent's work to "
-                        + "another branch first.")
+                    Self.parentPrimaryMessage(
+                        pr: pr, worktree: own, parent: parent, links: snapshot.links, prKey: "\(slug)#\(pr.number)"))
             }
             guard claims.claim(own.worktreePath) else {
                 throw ChildSpawnRefusal("busy", "\(own.worktreePath) is being set up by another spawn right now.")
@@ -543,7 +627,8 @@ public struct ChildSpawnRunner: Sendable {
         }
         var keepClaim = false
         defer { if !keepClaim { claims.release(path) } }
-        if case .failure(let error) = await io.git(["fetch", "origin", pr.headRefName], clone.path) {
+        if case .failure(let error) = await fetchGate.fetch(
+            ["fetch", "origin", pr.headRefName], in: clone.path, git: io.git) {
             throw ChildSpawnRefusal(
                 "git", "git fetch origin \(pr.headRefName) failed in \(clone.path): \(error.description)")
         }
@@ -626,10 +711,13 @@ public struct ChildSpawnRunner: Sendable {
             moved = row
         }
 
-        let session = Session(
-            name: plan.sessionName, kind: .work, agentKind: .claudeCode, agentRuntime: .sdk,
-            agentPermissionMode: plan.permissionMode, agentModel: plan.model, agentEffort: plan.effort,
-            parentSessionID: plan.parent?.id)
+        var session = Session(
+            name: plan.sessionName, kind: .work, agentKind: plan.agent, agentRuntime: .sdk,
+            agentPermissionMode: plan.permissionMode,
+            parentSessionID: plan.parent?.id, notifyParent: plan.parent == nil ? nil : plan.notifyParent)
+        if plan.model != nil || plan.effort != nil {
+            session.chooseAgentOptions(model: plan.model, effort: plan.effort)
+        }
         let worktree: SessionWorktree
         if var row = moved, let parentID = plan.parent?.id {
             appState.worktrees[parentID]?.removeAll { $0.id == row.id }
@@ -783,6 +871,9 @@ public struct ChildSpawnRunner: Sendable {
             "workspace": .string(plan.workspace.name),
             "repo": .string(plan.repoName),
             "parent_session_id": plan.parent.map { .string($0.id.uuidString) } ?? .null,
+            // Whether the parent gets child notices (crow#1831); null with no parent.
+            "notify_parent": plan.parent == nil ? .null : .bool(plan.notifyParent),
+            "agent_kind": .string(plan.agent.rawValue),
             "permission_mode": .string(plan.permissionMode),
             "took_over_worktree": .bool(tookOver),
             "prompt_path": promptPath.map { .string($0) } ?? .null,

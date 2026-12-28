@@ -30,26 +30,30 @@ struct ExperimentFlagsTests {
         #expect(ExperimentRegistry.testGlobalSample.scope == .global)
     }
 
-    /// crow#1819: the sidebar's Working shelf ships as a global flag, off.
-    @Test func threadsInboxIsRegisteredGlobalAndOff() {
-        let spec = ExperimentSpec.threadsInbox
-        #expect(ExperimentRegistry.spec("threads.inbox") == spec)
-        #expect(spec.scope == .global)
-        #expect(spec.issue == 1819)
-        #expect(spec.owner == "dhilgaertner")
-        #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
+    /// crow#1984: the trials that ended on 2026-12-26 are gone from the
+    /// registry, and state a config still holds for them is ignored.
+    @Test func removedTrialsAreUnknownAndTheirStateIsIgnored() throws {
+        let json = #"{"experiments":{"threads.settle":{"enabled":true},"threads.groups":{"enabled":true},"skills.catchUp":{"enabled":true}}}"#
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        for key in ["threads.settle", "threads.groups", "skills.catchUp"] {
+            #expect(ExperimentRegistry.spec(key) == nil)
+            #expect(config.experiments[key]?.enabled == true, "kept in the file, read by nothing")
+        }
     }
 
-    /// crow#1826: sidebar session groups ship as a global flag, off, with the
-    /// metric its trial reports against.
-    @Test func threadsGroupsIsRegisteredGlobalAndOff() {
-        let spec = ExperimentSpec.threadsGroups
-        #expect(ExperimentRegistry.spec("threads.groups") == spec)
-        #expect(spec.scope == .global)
-        #expect(spec.issue == 1826)
-        #expect(spec.owner == "dhilgaertner")
-        #expect(spec.metric.contains("collapsed"))
-        #expect(!ExperimentFlags.isOn(spec, in: AppConfig()), "it ships off")
+    /// crow#1986: the kept trials are permanent, so their keys are gone too.
+    /// State a config still holds for them, and the `threads` block that held
+    /// the auto-adopt switch, are ignored, whichever way they were set.
+    @Test func keptTrialsAreUnknownAndTheirStateIsIgnored() throws {
+        let keys = ["inbox", "idlePark", "snooze", "lineage", "children", "quickSpawn"].map { "threads.\($0)" }
+        let states = keys.map { "\"\($0)\":{\"enabled\":false,\"verdict\":\"kill\"}" }.joined(separator: ",")
+        let json = "{\"chatView\":{\"enabled\":true},\"experiments\":{\(states)},\"threads\":{\"children\":{\"autoAdopt\":true}}}"
+        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
+        #expect(config.chatView.enabled, "the rest of the config still loads")
+        #expect(!ExperimentRegistry.all.contains { $0.key.hasPrefix("threads.") })
+        for key in keys { #expect(ExperimentRegistry.spec(key) == nil, "\(key)") }
+        let written = String(decoding: try JSONEncoder().encode(config), as: UTF8.self)
+        #expect(!written.contains("autoAdopt"), "the next save drops the switch")
     }
 
     @Test func problemsCatchAnIncompleteOrDuplicateSpec() {
@@ -66,7 +70,7 @@ struct ExperimentFlagsTests {
     }
 
     @Test func keysAreDottedWords() {
-        for good in ["threads.idlePark", "session.autonomy", "machines.identity2", "a.b.c"] {
+        for good in ["ci.fullChip", "session.autonomy", "machines.identity2", "a.b.c"] {
             #expect(ExperimentRegistry.isValidKey(good), "\(good)")
         }
         for bad in ["", "threads", "threads.", ".idle", "threads..idle", "threads.idle-park", "1x.y", "a b.c"] {

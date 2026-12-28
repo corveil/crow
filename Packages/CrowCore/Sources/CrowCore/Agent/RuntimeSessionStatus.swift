@@ -341,10 +341,7 @@ public struct RuntimeSessionStatus: Sendable, Equatable {
 
     /// ISO-8601, with or without fractional seconds.
     public static func parseTimestamp(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) { return date }
-        return ISO8601DateFormatter().date(from: value)
+        SharedISO8601.fractional.date(from: value) ?? SharedISO8601.plain.date(from: value)
     }
 
     private static func capped(_ line: String) -> String {

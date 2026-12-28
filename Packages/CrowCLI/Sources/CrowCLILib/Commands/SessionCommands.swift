@@ -18,12 +18,19 @@ public struct NewSession: ParsableCommand {
         abstract: "Create a new session",
         discussion: """
             Run inside a Crow session, it sends $CROW_SESSION_ID as from_session, and \
-            while the threads.lineage trial flag is on the new session records that \
-            session as its parent_session_id (crow get-session). setup.sh runs it \
-            with the CROW_SESSION_ID of the agent that ran /crow-workspace (crow \
-            start-work passes it on), so a work session a Manager sets up records \
-            that Manager. A missing, stale or unknown \
+            the new session records that session as its parent_session_id (crow \
+            get-session). setup.sh runs it with the CROW_SESSION_ID of the agent that \
+            ran /crow-workspace (crow start-work passes it on), so a work session a \
+            Manager sets up records that Manager. A missing, stale or unknown \
             $CROW_SESSION_ID records none and is never an error.
+
+            Exits 75 when crowd didn't answer (no connection, a timeout, or a \
+            connection closed before the reply): the session may exist. Run it \
+            again with the same --request-key to get that session, or to create \
+            it if the first request never arrived.
+
+            --model, --effort and --permission-mode are kept with the session and \
+            used when crow start-agent starts it. They need the SDK runtime.
             """)
     @Option(name: .long, help: "Session name") var name: String
     @Option(name: .long, help: "Session kind: work (default) or manager") var kind: String?
@@ -31,6 +38,8 @@ public struct NewSession: ParsableCommand {
     var agent: String?
     @Flag(name: .long, help: "Mark this as an exploration session (read/explain only; no build)")
     var explore: Bool = false
+    @Flag(name: .long, help: "Mark this as the session that runs an epic's cascade (crow start-work --cascade)")
+    var cascade: Bool = false
     @Option(name: .long, help: ArgumentHelp(
         "How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions.",
         discussion: "sdk needs the SDK runtime on (crow agents set --sdk-runtime true), a work session, and Claude "
@@ -38,21 +47,31 @@ public struct NewSession: ParsableCommand {
         valueName: "terminal|sdk"))
     var runtime: String?
     @Option(name: .long, help: ArgumentHelp(
-        "The session's merge mode (crow#1817): send (full-send) or stop (full-stop).",
-        discussion: "Applies while the session.autonomy trial flag is on. Without it, a session with no "
-            + "ticket defaults to stop (send in a repo its workspace lists with --full-send-repo), and one "
-            + "with a ticket keeps the crow:merge label rule.",
-        valueName: "send|stop"))
+        "The session's merge setting: ship, ask (Ask me) or hold.",
+        discussion: "Without it the session starts as ask, unless its workspace sets another default "
+            + "(crow workspace edit --default-merge) or it has no ticket and its repo is listed with --ship-repo. "
+            + "The older send and stop still work, and mean ship and hold.",
+        valueName: "ship|ask|hold"))
     var autonomy: String?
+    @Option(name: .long, help: ArgumentHelp(
+        "A UUID you generate for this session, so the command can be repeated safely.",
+        discussion: "A session already created with the key is returned as it is, and none is created.",
+        valueName: "uuid"))
+    var requestKey: String?
+
+    @OptionGroup var tuning: AgentTuningOptions
 
     public init() {}
 
     public func validate() throws {
+        if let requestKey, UUID(uuidString: requestKey) == nil {
+            throw ValidationError("--request-key must be a UUID")
+        }
         if let kind, !["work", "manager"].contains(kind) {
             throw ValidationError("kind must be one of: work, manager")
         }
         if let autonomy, SessionAutonomy(argument: autonomy) == nil {
-            throw ValidationError("autonomy must be one of: send, stop")
+            throw ValidationError("autonomy must be one of: ship, ask, hold")
         }
         if autonomy != nil, kind == "manager" {
             throw ValidationError("--autonomy is only valid for work sessions")
@@ -60,17 +79,24 @@ public struct NewSession: ParsableCommand {
         if explore, kind == "manager" {
             throw ValidationError("--explore is only valid for work sessions")
         }
+        if cascade, kind == "manager" {
+            throw ValidationError("--cascade is only valid for work sessions")
+        }
+        if cascade, explore {
+            throw ValidationError("--cascade can't be combined with --explore")
+        }
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
         if runtime == "sdk", kind == "manager" {
             throw ValidationError("--runtime sdk is only valid for work sessions")
         }
+        try tuning.check()
     }
 
     /// The `new-session` payload. Run inside a Crow session, it names that
     /// session as `from_session`, which crowd records as the new session's
-    /// parent while the `threads.lineage` trial is on (crow#1820).
+    /// parent (crow#1820).
     func sentParams(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: JSONValue] {
         var params: [String: JSONValue] = ["name": .string(name)]
         if let kind { params["kind"] = .string(kind) }
@@ -78,17 +104,19 @@ public struct NewSession: ParsableCommand {
             params["agent_kind"] = .string(agent)
         }
         if explore { params["explore"] = .bool(true) }
+        if cascade { params["cascade"] = .bool(true) }
         if let runtime { params["runtime"] = .string(runtime) }
+        tuning.add(to: &params)
         if let mode = autonomy.flatMap(SessionAutonomy.init(argument:)) {
             params["autonomy"] = .string(mode.rawValue)
         }
+        if let requestKey { params["request_key"] = .string(requestKey) }
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params
     }
 
     public func run() throws {
-        let result = try rpc("new-session", params: sentParams())
-        printJSON(result)
+        printJSON(try rpcExitingOnNoAnswer("new-session", params: sentParams()))
     }
 }
 
@@ -179,7 +207,8 @@ public struct SelectSession: ParsableCommand {
 }
 
 /// Record that the operator opened a session (#1621). An SDK session's
-/// `unseen_completion` is true when its latest run completed after this.
+/// `unseen_completion` is true when its latest run completed after this, and
+/// the week before an idle session moves to Later counts from it (crow#1987).
 public struct MarkSessionVisited: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "mark-session-visited",
@@ -219,20 +248,16 @@ public struct GetSession: ParsableCommand {
             Prints the session as JSON: its status, agent, ticket and timestamps, and \
             whether its agent takes input (agent_state, last_prompt_at, \
             agent_terminal_id). A session on the SDK runtime also carries its runtime \
-            fields (pending_request, doing_now, background_tasks, ...) and parked_at: \
-            when Crow parked the session's idle runner to free its memory (the \
-            threads.idlePark trial), or null when it isn't parked. A parked session \
-            reads agent_state idle, and the next input that must reach its agent \
-            starts a runner that resumes the conversation. docs/cli-reference.md \
-            describes every field.
+            fields (pending_request, doing_now, background_tasks, ...). \
+            docs/cli-reference.md describes every field.
 
-            parent_session_id is the session that spawned this one, or null. While the \
-            threads.lineage trial flag is on, crowd records it once at creation: the \
-            session whose $CROW_SESSION_ID new-session, create-manager, start-review, \
-            start-work or todo explore|ticket sent as from_session, or the session \
-            crow mcp serve runs in for an MCP spawn, when that session exists. The web \
-            UI, token and OAuth MCP callers, and crowd's own automations record none. \
-            It never changes afterwards, and stays when the parent is deleted.
+            parent_session_id is the session that spawned this one, or null. crowd \
+            records it once at creation: the session whose $CROW_SESSION_ID \
+            new-session, create-manager, start-review, start-work or todo \
+            explore|ticket sent as from_session, or the session crow mcp serve runs in \
+            for an MCP spawn, when that session exists. The web UI, token and OAuth \
+            MCP callers, and crowd's own automations record none. It never changes \
+            afterwards, and stays when the parent is deleted.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
 
@@ -253,7 +278,7 @@ public struct GetSession: ParsableCommand {
 public struct FindSession: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "find-session",
-        abstract: "Find the Crow session that ran an agent conversation",
+        abstract: "Find the Crow session that ran an agent conversation, or that a request key created",
         discussion: """
             --agent-session takes the agent's own conversation id (a Claude Code \
             session id, a Codex thread id, a Cursor chat id, …): the full id, a \
@@ -261,41 +286,80 @@ public struct FindSession: ParsableCommand {
             ~/.claude/projects/<dir>/<id>.jsonl. Prints {session_id, name, status, \
             kind, agent_kind, conversation}. Fails when nothing matches or the \
             prefix matches more than one conversation.
+
+            --request-key takes the key a crow new-session was given and prints \
+            {request_key, session_id, name}, the last two null when no session \
+            has it. Exits 75 when crowd didn't answer.
             """
     )
     @Option(name: .customLong("agent-session"), help: "Agent conversation id, unique prefix, or transcript path")
-    var agentSession: String
+    var agentSession: String?
+    @Option(name: .long, help: ArgumentHelp("The key crow new-session was given", valueName: "uuid"))
+    var requestKey: String?
 
     public init() {}
 
     public func validate() throws {
-        guard !agentSession.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard (agentSession == nil) != (requestKey == nil) else {
+            throw ValidationError("Pass one of --agent-session and --request-key")
+        }
+        if let requestKey, UUID(uuidString: requestKey) == nil {
+            throw ValidationError("--request-key must be a UUID")
+        }
+        guard agentSession.map({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) ?? true else {
             throw ValidationError("--agent-session must not be empty")
         }
     }
 
     public func run() throws {
-        let result = try rpc("find-session", params: ["agent_session": .string(agentSession)])
-        printJSON(result)
+        if let requestKey {
+            printJSON(try rpcExitingOnNoAnswer("find-session", params: ["request_key": .string(requestKey)]))
+        } else {
+            printJSON(try rpc("find-session", params: ["agent_session": .string(agentSession ?? "")]))
+        }
     }
 }
 
 /// Set the status of a session (active, paused, inReview, completed, archived).
 public struct SetStatus: ParsableCommand {
-    public static let configuration = CommandConfiguration(commandName: "set-status", abstract: "Set session status")
+    public static let configuration = CommandConfiguration(
+        commandName: "set-status", abstract: "Set session status",
+        discussion: """
+            paused is an older name for setting a session aside: it snoozes the \
+            session with no end time, as crow snooze-session --indefinitely \
+            --wake-on review,checks,closed does. An open session keeps its status; a \
+            completed or archived one is reopened as active. active ends a snooze.
+
+            Archiving a session that has live children (sessions crow spawn-child \
+            started from it, not completed or archived) leaves them running and says \
+            so in a warning. --with-children archives them too; it goes with archived \
+            only. Archiving a child never touches its parent.
+            """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Argument(help: "Status: active, paused, inReview, completed, archived") var status: String
+    @Flag(name: .customLong("with-children"), help: "With archived: archive the session's live children too")
+    var withChildren: Bool = false
 
     public init() {}
 
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
         try validateSessionStatus(status)
+        if withChildren, status != "archived" {
+            throw ValidationError("--with-children goes with archived: it archives the session's live children too.")
+        }
+    }
+
+    var params: [String: JSONValue] {
+        var params: [String: JSONValue] = ["session_id": .string(session), "status": .string(status)]
+        if withChildren { params["with_children"] = .bool(true) }
+        return params
     }
 
     public func run() throws {
-        let result = try rpc("set-status", params: ["session_id": .string(session), "status": .string(status)])
+        let result = try rpc("set-status", params: params)
         printJSON(result)
+        if let warning = result["warning"]?.stringValue { warn(warning) }
     }
 }
 
@@ -328,8 +392,8 @@ public struct SetMCPWritesBlocked: ParsableCommand {
         With true, no MCP client can type into the session or change its \
         status: send_prompt and answer_question (sessions:prompt) and \
         set_session_status and retry_auto_merge (sessions:status) refuse it. On the primary \
-        Manager, start_work (sessions:spawn) refuses too, since it types its \
-        /crow-workspace line there. On a Manager a Scratch item is linked to, \
+        Manager, start_work (sessions:spawn) refuses too, though \
+        nothing is typed there: that is how you turn it off. On a Manager a Scratch item is linked to, \
         explore_todo and ticket_todo (sessions:spawn) refuse to point it at a \
         new brief. It doesn't touch `set-locked`, which only exempts a \
         session from auto-cleanup.
@@ -470,9 +534,12 @@ public struct SetRuntime: ParsableCommand {
         discussion: """
         Stops the session's agent on one runtime and resumes the same conversation by id on \
         the other. Refused (and nothing changes) for a session mid-turn unless --force is \
-        given, for sessions that aren't Claude Code work sessions, for a session with no \
-        conversation to resume, and for sdk while the SDK runtime flag is off. Switching to \
-        the runtime the session already uses prints changed:false.
+        given, for sessions other than a Claude Code or Codex work session, review or \
+        Manager, for a session with no conversation to resume, for a Codex thread \
+        recorded in another folder or under another model provider, for terminal when Codex \
+        has archived the thread (run codex unarchive first), and for sdk while the SDK \
+        runtime flag is off. Switching to the runtime the session already uses prints \
+        changed:false.
         """
     )
     /// A switch can wait on an agent's exit, a runner that won't answer and a

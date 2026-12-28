@@ -9,11 +9,11 @@ import Foundation
 /// the six worker jobs skip and `CI Gate` reports red **on purpose** — that red
 /// means "CI has not run yet", not a real failure. So Crow must:
 ///
-///  1. add `ci:full` from the approver's `crow-review-pr` skill, after
-///     `gh pr review --approve` succeeds, and only when the PR already has a
-///     `CI Gate` check (CROW-1306). `crow:merge` stays the author's merge
-///     intent. Without `ci:full` the suite never runs and the fail-closed
-///     gate keeps the PR red forever;
+///  1. add `ci:full` to a Ship PR once its review passes (crow#1983): the merge
+///     train does where it acts, elsewhere the CI queue for the PRs it takes
+///     while it is on, else the auto-merge watcher. `crow:merge` stays the author's merge intent.
+///     Without `ci:full` the suite never runs and the fail-closed gate keeps
+///     the PR red forever;
 ///  2. never strip `ci:full` on auto-rebase (the strict up-to-date policy needs
 ///     the suite to re-run on the rebased tip, which only happens while the
 ///     label is present);
@@ -51,7 +51,11 @@ public enum CIGateConvention {
     /// Whether `labels` carries the `ci:full` label (case-insensitive, matching
     /// how `crow:merge` is matched elsewhere).
     public static func hasFullSuiteLabel(_ labels: [LabelInfo]) -> Bool {
-        labels.contains { $0.name.caseInsensitiveCompare(fullSuiteLabel) == .orderedSame }
+        hasFullSuiteLabel(names: labels.map(\.name))
+    }
+
+    public static func hasFullSuiteLabel(names: [String]) -> Bool {
+        names.contains { $0.caseInsensitiveCompare(fullSuiteLabel) == .orderedSame }
     }
 
     /// Filter an **expected** (non-actionable) `CI Gate` red out of the raw

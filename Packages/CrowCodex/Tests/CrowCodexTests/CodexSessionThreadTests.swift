@@ -85,6 +85,26 @@ struct CodexSessionThreadTests {
         #expect(CodexThreadProvider.recordedProvider(conversationID: own, sessionsDir: fx.sessionsDir) == "openai")
     }
 
+    /// An archived thread (crow#1874): Codex moves its rollout to one flat
+    /// `archived_sessions` folder. A terminal restart doesn't resume it, and
+    /// the runtime switch reads it from there with `archivedMeta`.
+    @Test func anArchivedThreadIsReadOnlyFromArchivedSessions() {
+        let fx = CodexRolloutFixture()
+        let own = fx.write(cwd: cwd, created: at(1), modified: at(5))
+        fx.archive(own)
+        #expect(CodexRollout.path(conversationID: own, sessionsDir: fx.sessionsDir) == nil)
+        #expect(CodexSessionThread.meta(conversationID: own, sessionsDir: fx.sessionsDir) == nil)
+        #expect(resume(fx, recorded: own) == nil, "a terminal restart starts fresh rather than resume it")
+        let meta = CodexSessionThread.archivedMeta(conversationID: own, archivedDir: fx.archivedDir)
+        #expect(meta?.id == own)
+        #expect(meta?.cwd == cwd)
+        #expect(meta?.modelProvider == "openai")
+        #expect(meta?.isSubagent == false)
+        #expect(CodexSessionThread.archivedMeta(conversationID: "019a0000-0000-7000-8000-000000000000", archivedDir: fx.archivedDir) == nil)
+        #expect(CodexRollout.archivedPath(conversationID: "../\(own)", archivedDir: fx.archivedDir) == nil)
+        #expect(CodexSessionThread.archivedMeta(conversationID: own, archivedDir: fx.root.appendingPathComponent("none").path) == nil)
+    }
+
     @Test func recordedIDWithNoRolloutFallsBackToTheScan() {
         let fx = CodexRolloutFixture()
         let own = fx.write(cwd: cwd, created: at(1))

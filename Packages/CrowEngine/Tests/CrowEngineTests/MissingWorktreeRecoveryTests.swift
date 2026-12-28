@@ -200,12 +200,14 @@ struct MissingWorktreeRecoveryTests {
         await gate.waitUntilEntered()
         #expect(!gate.sawMainThread, "inference ran on the main thread (CROW-1346)")
 
-        let hopStart = Date()
+        // The gate is still closed, so this hop can only finish if inference
+        // isn't holding MainActor. Finishing is the proof: a wall-clock bound
+        // here measured how busy the machine was, and failed every full run.
         await MainActor.run {}
-        #expect(Date().timeIntervalSince(hopStart) < 0.1)
 
         gate.release()
         let rows = await added
+        #expect(!gate.gaveUp, "MainActor stayed blocked until the gate gave up (CROW-1346)")
         #expect(rows.count == 1)
         #expect(appState.primaryWorktree(for: session.id)?.branch == "feature/gated")
     }
@@ -241,19 +243,23 @@ struct MissingWorktreeRecoveryTests {
     }
 
     /// An inferer that blocks inside the off-actor window until released,
-    /// and records whether it was entered on the main thread.
+    /// and records whether it was entered on the main thread. It gives up after
+    /// five minutes, so inference that does block MainActor fails the test
+    /// instead of hanging the run. That is far longer than a busy machine needs.
     private final class GatedInferer: @unchecked Sendable {
         private let entered = DispatchSemaphore(value: 0)
         private let proceed = DispatchSemaphore(value: 0)
         private nonisolated(unsafe) var _sawMain = false
+        private nonisolated(unsafe) var _gaveUp = false
 
         var sawMainThread: Bool { _sawMain }
+        var gaveUp: Bool { _gaveUp }
 
         var infer: MissingWorktreeRecovery.Inferer {
             { [self] cwd, _ in
                 if Thread.isMainThread { _sawMain = true }
                 entered.signal()
-                proceed.wait()
+                if proceed.wait(timeout: .now() + 300) == .timedOut { _gaveUp = true }
                 return WorktreeInference.Result(
                     repoName: "repo", repoPath: "/dev/root/corveil/repo",
                     worktreePath: cwd, branch: "feature/gated")

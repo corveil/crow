@@ -50,6 +50,67 @@ func rpc(
     return try unwrapRPC(response)
 }
 
+/// No answer came back over any transport: the request may or may not have
+/// reached crowd (crow#1935).
+struct RPCNoAnswerError: Error, Equatable {
+    let message: String
+}
+
+/// `EX_TEMPFAIL`: what a command that tells a lost answer from a refusal exits
+/// with. `setup.sh` reads it from `crow new-session` and `crow find-session`; keep the two in step.
+let noAnswerExitCode: Int32 = 75
+
+/// Send `method`; when crowd doesn't answer, say so on stderr and exit
+/// ``noAnswerExitCode``.
+func rpcExitingOnNoAnswer(_ method: String, params: [String: JSONValue]) throws -> [String: JSONValue] {
+    do {
+        return try rpcTellingNoAnswer(
+            socketSend: { try SocketClient().send(method: method, params: params) },
+            httpSend: { try HTTPJSONRPCClient().send(method: method, params: params) },
+            shouldFallback: { HTTPJSONRPCClient.shouldFallback() })
+    } catch let lost as RPCNoAnswerError {
+        FileHandle.standardError.write(Data("Error: \(lost.message)\n".utf8))
+        throw ExitCode(noAnswerExitCode)
+    }
+}
+
+/// ``rpc(_:params:timeoutSeconds:)`` for a caller that can repeat the request
+/// safely: a connection failure, a timeout or a connection that closed before
+/// the reply throws ``RPCNoAnswerError``. An error crowd answered with is
+/// thrown as `rpc` throws it.
+func rpcTellingNoAnswer(
+    socketSend: () throws -> JSONRPCResponse,
+    httpSend: () throws -> JSONRPCResponse,
+    shouldFallback: () -> Bool
+) throws -> [String: JSONValue] {
+    var noAnswer = false
+    do {
+        return try rpc(
+            socketSend: {
+                do { return try socketSend() } catch {
+                    switch error {
+                    case SocketError.responseTooLarge: break
+                    // A `DecodingError` is a connection crowd closed with the
+                    // reply unsent or cut short, as when it goes down.
+                    case is SocketError, is DecodingError: noAnswer = true
+                    default: break
+                    }
+                    throw error
+                }
+            },
+            httpSend: {
+                noAnswer = false
+                do { return try httpSend() } catch {
+                    noAnswer = (error as? HTTPJSONRPCError)?.isConnectFailure == true
+                    throw error
+                }
+            },
+            shouldFallback: shouldFallback)
+    } catch where noAnswer {
+        throw RPCNoAnswerError(message: errorText(error))
+    }
+}
+
 /// An error's own message. `ValidationError` isn't a `LocalizedError`, so its
 /// `localizedDescription` is Foundation's generic "The operation couldn't be
 /// completed" text, which drops the message (crow#1863).

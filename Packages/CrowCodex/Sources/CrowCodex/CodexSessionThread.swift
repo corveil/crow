@@ -62,9 +62,21 @@ public enum CodexSessionThread {
         return nil
     }
 
-    /// The parsed `session_meta` of `conversationID`'s rollout, or nil.
-    static func meta(conversationID: String, sessionsDir: String) -> CodexRolloutMeta? {
+    /// The parsed `session_meta` of `conversationID`'s rollout, or nil. Public
+    /// for `set-runtime` (crow#1874), which checks a thread the same way
+    /// before moving it to the other runtime.
+    public static func meta(conversationID: String, sessionsDir: String) -> CodexRolloutMeta? {
         guard let path = CodexRollout.path(conversationID: conversationID, sessionsDir: sessionsDir),
+              let line = CodexRollout.firstLine(atPath: path)
+        else { return nil }
+        return CodexRolloutMeta(sessionMetaLine: line)
+    }
+
+    /// The `session_meta` of `conversationID`'s rollout when Codex has
+    /// archived the thread (`CodexRollout.archivedPath`), or nil. A terminal
+    /// restart never resumes one: ``resumeID`` reads only `sessions`.
+    public static func archivedMeta(conversationID: String, archivedDir: String) -> CodexRolloutMeta? {
+        guard let path = CodexRollout.archivedPath(conversationID: conversationID, archivedDir: archivedDir),
               let line = CodexRollout.firstLine(atPath: path)
         else { return nil }
         return CodexRolloutMeta(sessionMetaLine: line)
@@ -116,7 +128,7 @@ public enum CodexSessionThread {
     }
 
     /// Why `meta` can't be resumed for `cwd` under `provider`, or nil when it can.
-    static func ineligibility(_ meta: CodexRolloutMeta, cwd: String, provider: String) -> String? {
+    public static func ineligibility(_ meta: CodexRolloutMeta, cwd: String, provider: String) -> String? {
         guard let recordedCwd = meta.cwd else { return "rollout records no cwd" }
         guard samePath(recordedCwd, cwd) else { return "recorded for another cwd" }
         if meta.isSubagent { return "subagent thread" }

@@ -56,10 +56,14 @@ public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
     /// True when the machine has no battery: a desktop or server that stays up.
     public var alwaysOn: Bool
     public var capabilities: Capabilities
+    /// This machine's cores, CPU and memory (crow#1832), for the picker on
+    /// the owner's other machines. Nil (left out of the body) while
+    /// `machines.picker` is off.
+    public var resources: HostResources?
 
     public init(
         label: String, os: String, arch: String, crowVersion: String, alwaysOn: Bool,
-        capabilities: Capabilities
+        capabilities: Capabilities, resources: HostResources? = nil
     ) {
         self.label = label
         self.os = os
@@ -67,6 +71,7 @@ public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
         self.crowVersion = crowVersion
         self.alwaysOn = alwaysOn
         self.capabilities = capabilities
+        self.resources = resources
     }
 
     enum CodingKeys: String, CodingKey {
@@ -74,6 +79,7 @@ public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
         case crowVersion = "crow_version"
         case alwaysOn = "always_on"
         case capabilities
+        case resources
     }
 }
 
@@ -192,9 +198,11 @@ public enum MachineHeartbeat {
     /// `body` with its lists deduplicated, sorted and cut to Corveil's limits,
     /// so a machine with many workspaces, or one long workspace name, still
     /// heartbeats instead of drawing a 400. An entry over its byte limit is
-    /// left out, not shortened: a cut name would name no workspace.
+    /// left out, not shortened: a cut name would name no workspace. The
+    /// resources sample is kept inside Corveil's ranges the same way.
     public static func normalized(_ body: MachineHeartbeatBody) -> MachineHeartbeatBody {
         var out = body
+        out.resources = body.resources?.clampedForCorveil()
         out.capabilities = .init(
             workspaces: list(body.capabilities.workspaces, max: maxWorkspaces, maxBytes: maxWorkspaceNameBytes),
             agentKinds: list(body.capabilities.agentKinds, max: maxAgentKinds, maxBytes: maxAgentKindBytes),

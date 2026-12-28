@@ -110,6 +110,21 @@ import CrowPersistence
         #expect(await attempts.value == 2)
     }
 
+    /// A round whose clone was deleted (crow#1921) gets one more try on its
+    /// head, not an endless loop.
+    @Test func aLostRoundIsRetriedOncePerHead() async {
+        let queue = AutoReviewKickoffQueue(serializer: ReviewKickoffSerializer(timeout: .seconds(5)))
+        let request = Self.makeRequest(head: "abc")
+        queue.allowRetry(url: request.url)  // never enqueued: nothing to free
+        queue.schedule(requests: [request], patterns: ["corveil/*"]) { _ in UUID() }
+        #expect(queue.contains(requestID: request.id, head: "abc"))
+        queue.allowRetry(url: request.url)
+        #expect(!queue.contains(requestID: request.id, head: "abc"))
+        queue.schedule(requests: [request], patterns: ["corveil/*"]) { _ in UUID() }
+        queue.allowRetry(url: request.url)
+        #expect(queue.contains(requestID: request.id, head: "abc"))
+    }
+
     /// The auto watcher and `start-review` are given one serializer by
     /// `CrowDaemon.run`. Each path has to actually enqueue on that object:
     /// a second `ReviewKickoffSerializer()` in either call site is what let

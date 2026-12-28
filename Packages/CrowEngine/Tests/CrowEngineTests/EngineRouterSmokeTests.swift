@@ -415,5 +415,18 @@ struct EngineRouterSmokeTests {
             id: 3, method: "find-session", params: ["agent_session": .string("ffffffff")]))
         #expect(missing.result == nil)
         #expect(missing.error != nil)
+
+        // crow#1935: by new-session's request key. No match is an answer.
+        let key = UUID()
+        let unknown = await router.handle(request: JSONRPCRequest(
+            id: 4, method: "find-session", params: ["request_key": .string(key.uuidString)]))
+        #expect(unknown.result?["session_id"] == .null)
+        await MainActor.run { appState.sessions.append(Session(name: "keyed", creationKey: key)) }
+        let keyed = await router.handle(request: JSONRPCRequest(
+            id: 5, method: "find-session", params: ["request_key": .string(key.uuidString)]))
+        #expect(keyed.result?["name"] == .string("keyed"))
+        let malformed = await router.handle(request: JSONRPCRequest(
+            id: 6, method: "find-session", params: ["request_key": .string("again")]))
+        #expect(malformed.error != nil)
     }
 }

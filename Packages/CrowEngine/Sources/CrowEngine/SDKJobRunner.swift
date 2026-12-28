@@ -54,6 +54,13 @@ public enum SDKJobDecision: Equatable, Sendable {
     case stopWatching
 }
 
+/// What became of one prompt's turn, and why it failed (crow#1980).
+public struct SDKJobTurnResult: Equatable, Sendable {
+    public var outcome: SDKJobTurnOutcome
+    /// The failure's message, when it failed and the store has one.
+    public var failure: String?
+}
+
 /// Drives scheduled job runs on the SDK runtime (crow#1633), one turn per
 /// prompt. Owned by `JobScheduler`, which starts a run after `JobRunner`
 /// created its session, adopts the runs a previous crowd left, and pokes it
@@ -77,9 +84,9 @@ public final class SDKJobRunner {
         AgentRuntimeRecoveryPolicy.messageUUID(for: commandID(session: session, index: index))
     }
 
-    /// The turn prompt `index` opens. A message's turn id derives from its
-    /// message id (`AgentRuntimeID.turn`), and a job sends one message per
-    /// turn, so this names the turn before it exists.
+    /// The turn prompt `index` opens, as Claude Code's runner names it: from
+    /// the message's id (`AgentRuntimeID.turn`), so it is known before the turn
+    /// exists. Codex names its own turns, so read one with ``turn(_:in:)``.
     public nonisolated static func turnID(session: UUID, index: Int) -> String {
         AgentRuntimeID.turn(userMessageUUID: messageUUID(session: session, index: index).uuidString.lowercased())
     }
@@ -92,6 +99,17 @@ public final class SDKJobRunner {
             .filter { !$0.isEmpty }
     }
 
+    /// The turn `expected` (``turnID(session:index:)``) names. Codex gives a
+    /// turn its own id (`turn:codex:<native id>`), so there it is the turn whose
+    /// opening user item ends in the message's id (crow#1980).
+    nonisolated static func turn(
+        _ expected: String, in turns: [String: AgentTurnProjection]
+    ) -> AgentTurnProjection? {
+        if let turn = turns[expected] { return turn }
+        guard let message = expected.split(separator: ":").last else { return nil }
+        return turns.values.first { $0.userItemID?.hasSuffix(":\(message)") == true }
+    }
+
     // MARK: - Policy
 
     /// What became of `turnID`, read from the session's `turns`. A turn a
@@ -101,29 +119,37 @@ public final class SDKJobRunner {
     public nonisolated static func outcome(
         ofTurn turnID: String, turns: [String: AgentTurnProjection], noticed: Set<String>
     ) -> SDKJobTurnOutcome {
+        result(ofTurn: turnID, turns: turns, noticed: noticed).outcome
+    }
+
+    /// The same, with the failure's message.
+    nonisolated static func result(
+        ofTurn turnID: String, turns: [String: AgentTurnProjection], noticed: Set<String>
+    ) -> SDKJobTurnResult {
         var id = turnID
         // Recovery chains at most `maxContinuations` continuations; the bound
         // only keeps a malformed store from looping.
         for _ in 0...(AgentRuntimeRecoveryPolicy.maxContinuations + 1) {
-            guard let turn = turns[id] else { return .inProgress }
+            guard let turn = Self.turn(id, in: turns) else { return .init(outcome: .inProgress) }
             switch turn.status {
             case .completed:
-                return .completed
+                return .init(outcome: .completed)
             case .interrupted, .cancelled:
-                return .interrupted
+                return .init(outcome: .interrupted)
             case .failed:
-                guard AgentRuntimeRecoveryPolicy.isCut(turn) else { return .failed }
-                let next = AgentRuntimeRecoveryPolicy.continuationTurnID(cutTurnID: id)
-                if turns[next] != nil {
+                let failed = SDKJobTurnResult(outcome: .failed, failure: turn.failure?.message)
+                guard AgentRuntimeRecoveryPolicy.isCut(turn) else { return failed }
+                let next = AgentRuntimeRecoveryPolicy.continuationTurnID(cutTurnID: turn.turnID)
+                if Self.turn(next, in: turns) != nil {
                     id = next
                     continue
                 }
-                return noticed.contains(id) ? .failed : .inProgress
+                return noticed.contains(turn.turnID) ? failed : .init(outcome: .inProgress)
             default:
-                return .inProgress
+                return .init(outcome: .inProgress)
             }
         }
-        return .failed
+        return .init(outcome: .failed)
     }
 
     /// What to do with a run, from plain inputs, beside `JobScheduler`'s
@@ -186,6 +212,9 @@ public final class SDKJobRunner {
     private let now: () -> Date
     private let log: (String) -> Void
     let maxWatchDuration: TimeInterval
+    /// A run this process drove is over (crow#1980): `(session, how it
+    /// ended)`. The scheduler writes it into the job's run history.
+    var onRunEnded: (UUID, JobRunEnd) -> Void = { _, _ in }
 
     private(set) var runs: [UUID: Run] = [:]
     /// Runs this process stopped (failed, stopped by the operator, timed
@@ -239,7 +268,8 @@ public final class SDKJobRunner {
 
     /// Adopt an SDK job session a previous crowd was driving, from its stored
     /// prompts. Its watch counts from the session's creation, so a run older
-    /// than `maxWatchDuration` isn't resumed. Returns whether it is driven now.
+    /// than `maxWatchDuration` isn't resumed, unless the operator had it set
+    /// aside and let it go since then. Returns whether it is driven now.
     @discardableResult
     public func adopt(_ sessionID: UUID, startedAt: Date? = nil) -> Bool {
         guard runs[sessionID] == nil, !settled.contains(sessionID),
@@ -305,13 +335,17 @@ public final class SDKJobRunner {
         if let session, session.agentRuntime != .sdk {
             log("job run \(id.uuidString) left the SDK runtime; its remaining prompts aren't sent")
             settle(id)
+            onRunEnded(id, JobRunEnd(at: now(), detail: "Its session left the SDK runtime before the run ended."))
             return
         }
+        // Set aside with no end time: the run waits, whatever its turns did,
+        // and picks up on the first pass after that (crow#1987).
+        if session?.isHeld == true { return }
         let view = try await store.recoveryView(session: id, turnLimit: Self.turnWindow)
         let turns = Dictionary(view.recentTurns.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
         var sent = 0
         while sent < run.prompts.count {
-            if turns[Self.turnID(session: id, index: sent)] != nil {
+            if Self.turn(Self.turnID(session: id, index: sent), in: turns) != nil {
                 sent += 1
                 continue
             }
@@ -319,14 +353,16 @@ public final class SDKJobRunner {
                   receipt.status == .accepted else { break }
             sent += 1
         }
-        var lastTurn = SDKJobTurnOutcome.inProgress
+        var last = SDKJobTurnResult(outcome: .inProgress)
         if sent > 0 {
-            lastTurn = Self.outcome(
+            last = Self.result(
                 ofTurn: Self.turnID(session: id, index: sent - 1), turns: turns,
                 noticed: try await noticedCutTurns(view.recentTurns))
         }
+        let lastTurn = last.outcome
         let decision = Self.sdkFinishDecision(
-            now: now(), status: session?.status, startedAt: run.startedAt, maxWatchDuration: maxWatchDuration,
+            now: now(), status: session?.status, startedAt: max(run.startedAt, session?.snoozeHoldEndedAt ?? .distantPast),
+            maxWatchDuration: maxWatchDuration,
             promptCount: run.prompts.count, sent: sent, lastTurn: lastTurn,
             turnActive: view.status?.activeTurnID != nil, requestPending: !view.pendingRequests.isEmpty)
         switch decision {
@@ -338,13 +374,60 @@ public final class SDKJobRunner {
             log("job run \(id.uuidString): all \(run.prompts.count) prompt(s) done; completing the session")
             runs[id] = nil
             complete(id)
+            onRunEnded(id, JobRunEnd(at: now()))
         case .stop:
             log("job run \(id.uuidString): prompt \(sent) of \(run.prompts.count)'s turn "
                 + "\(lastTurn == .interrupted ? "was stopped" : "failed"); sending nothing more")
             settle(id)
+            onRunEnded(id, Self.end(
+                ofPrompt: sent, of: run.prompts.count, stopped: lastTurn == .interrupted, failure: last.failure, at: now()))
         case .stopWatching:
             settle(id)
+            // Still active: it ran out of time. Otherwise the operator
+            // deleted or completed it, which says nothing about the job.
+            let timedOut = session?.status == .active
+            onRunEnded(id, JobRunEnd(
+                at: now(), failed: timedOut,
+                detail: timedOut ? "The run hadn't finished after \(Int(maxWatchDuration / 3600))h." : nil))
         }
+    }
+
+    /// How a run ends when prompt `number` (from 1) of `total`'s turn failed,
+    /// or was `stopped` by the operator, which is not a failure.
+    nonisolated static func end(
+        ofPrompt number: Int, of total: Int, stopped: Bool, failure: String?, at: Date
+    ) -> JobRunEnd {
+        var detail = "Prompt \(number) of \(total)'s turn " + (stopped ? "was stopped" : "failed")
+        if !stopped, let failure, !failure.isEmpty { detail += ": \(failure)" }
+        if number < total { detail += (detail.hasSuffix(".") ? "" : ".") + " The prompts after it weren't sent." }
+        return JobRunEnd(at: at, failed: !stopped, detail: detail)
+    }
+
+    // MARK: - Reading the store for a Manager run (crow#1980)
+
+    /// Whether the prompt sent under `commandID`, which opens `turnID`, already
+    /// reached `session`'s agent: the store has its turn or its receipt.
+    func isTaken(session: UUID, commandID: String, turnID: String) async throws -> Bool {
+        if try await store.receipt(commandID: commandID)?.status == .accepted { return true }
+        return Self.turn(turnID, in: try await self.turns(session: session)) != nil
+    }
+
+    /// Record that `session`'s runner took the prompt sent under `commandID`.
+    func recordTaken(session: UUID, commandID: String) async throws {
+        try await store.append(
+            session: session, events: [], command: AgentCommand(id: commandID, type: "job_prompt", sessionID: session))
+    }
+
+    /// What became of `turnID` in `session`.
+    func result(session: UUID, turnID: String) async throws -> SDKJobTurnResult {
+        let turns = try await self.turns(session: session)
+        return Self.result(
+            ofTurn: turnID, turns: turns, noticed: try await noticedCutTurns(Array(turns.values)))
+    }
+
+    private func turns(session: UUID) async throws -> [String: AgentTurnProjection] {
+        let recent = try await store.recoveryView(session: session, turnLimit: Self.turnWindow).recentTurns
+        return Dictionary(recent.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// The cut turns recovery posted its notice for instead of continuing them.

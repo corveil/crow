@@ -1,22 +1,31 @@
 const { JSDOM } = require('jsdom');
 const vm = require('vm');
 const { loadClientSource } = require('./load-client');
+const { withNeeds } = require('./needs-fixture');
 
-// crow#1817: a session's merge mode in the session menu. Runs the real client
-// scripts under jsdom against a stubbed rpc:
-//   - while the session.autonomy trial flag is on for a work session
-//     (`autonomy_enabled`), the menu offers full-send and full-stop, the mode
-//     in force carries a check mark, and "default" shows once a mode was set;
-//   - each item calls set-autonomy with send, stop or null (clear);
-//   - a full-stop session's menu never offers "Add label crow:merge to PR",
-//     since crowd refuses it;
-//   - with the flag off, the menu is what it was: no mode items, and the
-//     label item shows for any session with a PR.
+// crow#1977: who merges a session's PR, one word: Ship, Ask me or Hold
+// (merge-setting.js). Runs the real client scripts under jsdom against a
+// stubbed rpc:
+//   - the word shows on the sidebar row of a session with an open PR, and in
+//     the session header of any work session; never on a review, a Manager, a
+//     finished session or a merged PR;
+//   - it opens a menu of the three, the one in force checked, and each calls
+//     set-autonomy; the new word shows while the call runs;
+//   - an approved Ask me PR (`merge_ask`) reads as needing you on its row, with
+//     Ship and Hold on the row and in the header;
+//   - the session menu has no merge items: no full-send, no full-stop, no
+//     "Add label crow:merge to PR".
 const epilogue = `
 ;globalThis.__t = {
   menuItems(s){ return sessionMenuItems(s); },
+  row(s){ return sessionRow(s); },
+  sig(s){ return sessionRowSignature(s); },
+  memberPill(s){ return groupMemberPill(s); },
+  header(s){ selectedId = s.id; renderHeader(s); return document.getElementById('detail-header'); },
   get sessions(){ return sessions; },
-  set sessions(v){ sessions = v; },
+  set sessions(v){ sessions = v; sessionsLoaded = true; },
+  set live(v){ liveById = v; },
+  set selectionMode(v){ selectionMode = v; },
   set rpc(v){ rpc = v; },
 };
 `;
@@ -61,77 +70,137 @@ const ID = 'EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE';
 const PR = { type: 'pr', label: 'PR #7', url: 'https://github.com/o/r/pull/7' };
 
 function work(extra) {
-  return Object.assign({
+  return withNeeds(Object.assign({
     id: ID, name: 'modey', status: 'active', kind: 'work',
     agent_kind: 'claude-code', agent_runtime: 'terminal', worktree_path: '/wt',
     links: [PR],
-  }, extra || {});
+  }, extra || {}));
 }
 const labels = (row) => T.menuItems(row).filter((i) => !i.sep).map((i) => i.label);
-const modeLabels = (row) => labels(row).filter((l) => l.startsWith('Merge mode'));
-const LABEL_ITEM = 'Add label crow:merge to PR';
+const word = (node) => { const b = node.querySelector('.merge-setting'); return b && b.textContent; };
+const click = (node) => node.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true }));
+const menuItems = () => [...window.document.querySelectorAll('.merge-setting-menu .merge-setting-item')];
+const ASK = { message: 'PR #7 is approved. Ship it?', since: '2026-12-20T10:00:00Z', pr_url: PR.url, pr_number: 7 };
 
-function stubRPC() {
+// `row` is what list-sessions answers. `hold` keeps set-autonomy open until
+// the returned `release()`.
+function stubRPC(row, hold) {
   const calls = [];
+  let release = () => {};
+  const gate = hold ? new Promise((resolve) => { release = resolve; }) : Promise.resolve();
   T.rpc = (method, params) => {
     calls.push({ method, params });
-    if (method === 'list-sessions') return Promise.resolve({ sessions: [] });
+    if (method === 'list-sessions') return Promise.resolve({ sessions: [row()] });
+    if (method === 'set-autonomy') return gate.then(() => ({ ok: true, autonomy: params.autonomy }));
     return Promise.resolve({ ok: true });
   };
-  return calls;
+  return { release: () => release(), set: () => calls.filter((c) => c.method === 'set-autonomy').map((c) => c.params) };
 }
 
 (async () => {
-  console.log('Flag off:');
+  console.log('The word:');
   {
-    check('no merge-mode items', modeLabels(work()).length === 0);
-    check('the label item shows for a session with a PR', labels(work()).includes(LABEL_ITEM));
-    check('even when a mode was stored before the flag went off',
-      labels(work({ autonomy: null, autonomy_set: 'stop' })).includes(LABEL_ITEM));
+    for (const [setting, text] of [['ship', 'Ship'], ['ask', 'Ask me'], ['hold', 'Hold']]) {
+      const s = work({ autonomy: setting, autonomy_source: 'set' });
+      check(text + ' on the row', word(T.row(s)) === text);
+      check(text + ' in the header', word(T.header(s)) === text);
+    }
+    const noPR = work({ links: [], autonomy: 'ask' });
+    check('no PR yet: not on the row', word(T.row(noPR)) === null);
+    check('…but in the header', word(T.header(noPR)) === 'Ask me');
+    for (const kind of ['review', 'manager']) {
+      const s = work({ kind, autonomy: null, worktree_path: kind === 'manager' ? null : '/wt' });
+      check('never on a ' + kind, word(T.row(s)) === null && word(T.header(s)) === null);
+    }
+    check('gone once the session is over', word(T.row(work({ status: 'completed', autonomy: 'ship' }))) === null);
+    T.live = { [ID]: { pr: { has_pr: true, is_merged: true } } };
+    check('gone once the PR merged', word(T.row(work({ autonomy: 'ship' }))) === null
+      && word(T.header(work({ autonomy: 'ship' }))) === null);
+    T.live = {};
+    const byLabel = T.row(work({ autonomy: 'ship', autonomy_source: 'label' })).querySelector('.merge-setting');
+    check('its tooltip says what it means and who chose it',
+      /Crow merges it once it is approved and green/.test(byLabel.title) && /crow:merge label/.test(byLabel.title));
+    check('a change redraws the row', T.sig(work({ autonomy: 'ship' })) !== T.sig(work({ autonomy: 'hold' })));
   }
 
-  console.log('\nFlag on:');
+  console.log('\nThe session menu:');
   {
-    const ticketless = work({ autonomy_enabled: true, autonomy: 'stop', autonomy_source: 'no-ticket' });
-    const modes = modeLabels(ticketless);
-    check('full-send and full-stop are offered', modes.length === 2
-      && modes[0].startsWith('Merge mode: full-send') && modes[1].startsWith('Merge mode: full-stop'));
-    check('the default full-stop carries the check mark', modes[1].endsWith('✓') && !modes[0].endsWith('✓'));
-    check('no "default" item until a mode is set', !modes.includes('Merge mode: default'));
-    check('a full-stop session offers no crow:merge label', !labels(ticketless).includes(LABEL_ITEM));
-
-    const sent = work({ autonomy_enabled: true, autonomy: 'send', autonomy_source: 'set', autonomy_set: 'send' });
-    const sentModes = modeLabels(sent);
-    check('a set full-send carries the check mark', sentModes[0].endsWith('✓') && !sentModes[1].endsWith('✓'));
-    check('and offers "default" to clear it', sentModes.includes('Merge mode: default'));
-    check('a full-send session still offers the label', labels(sent).includes(LABEL_ITEM));
-
-    const labelDecides = work({ autonomy_enabled: true, autonomy: null, ticket_url: 'https://github.com/o/r/issues/1' });
-    const ldModes = modeLabels(labelDecides);
-    check('a ticketed session with no mode: no check mark', ldModes.length === 2 && ldModes.every((l) => !l.endsWith('✓')));
-    check('its label item stays', labels(labelDecides).includes(LABEL_ITEM));
-
-    check('never on a review session', modeLabels(work({ kind: 'review', autonomy_enabled: true })).length === 0);
-    check('never on a Manager', modeLabels(work({ kind: 'manager', worktree_path: null, autonomy_enabled: true })).length === 0);
+    for (const kind of ['work', 'review']) {
+      const items = labels(work({ kind, autonomy: kind === 'work' ? 'ask' : null }));
+      check(kind + ': no merge items', !items.some((l) => /crow:merge|full-send|full-stop|Merge mode/.test(l)));
+    }
   }
 
-  console.log('\nSetting the mode:');
+  console.log('\nChanging it:');
   {
-    const row = work({ autonomy_enabled: true, autonomy: 'stop', autonomy_source: 'set', autonomy_set: 'stop' });
-    const pick = async (prefix) => {
-      const calls = stubRPC();
-      T.menuItems(row).find((i) => !i.sep && i.label.startsWith(prefix)).action();
-      await settle();
-      return calls.filter((c) => c.method === 'set-autonomy');
-    };
-    let sent = await pick('Merge mode: full-send');
-    check('full-send calls set-autonomy send', sent.length === 1
-      && sent[0].params.session_id === ID && sent[0].params.autonomy === 'send');
-    sent = await pick('Merge mode: full-stop');
-    check('full-stop calls set-autonomy stop', sent.length === 1 && sent[0].params.autonomy === 'stop');
-    sent = await pick('Merge mode: default');
-    check('default sends null, which clears it', sent.length === 1
-      && 'autonomy' in sent[0].params && sent[0].params.autonomy === null);
+    let current = 'ask';
+    const row = () => work({ autonomy: current, autonomy_source: 'default' });
+    T.sessions = [row()];
+    const rpc = stubRPC(row, true);
+    const node = T.row(row());
+    window.document.body.appendChild(node);
+    click(node.querySelector('.merge-setting'));
+    const items = menuItems();
+    check('the word opens a menu of the three', items.length === 3
+      && ['Ship', 'Ask me', 'Hold'].every((w, i) => items[i].textContent.startsWith(w)));
+    check('the one in force is checked', items.map((i) => i.getAttribute('aria-checked')).join(' ') === 'false true false');
+    click(items[2]);
+    await settle();
+    check('Hold calls set-autonomy hold', JSON.stringify(rpc.set()) === JSON.stringify([{ session_id: ID, autonomy: 'hold' }]));
+    check('the menu closes', menuItems().length === 0);
+    check('the new word shows while the call runs', word(T.row(row())) === 'Hold'
+      && T.row(row()).querySelector('.merge-setting').classList.contains('busy'));
+    current = 'hold';
+    rpc.release();
+    await settle();
+    check('and stays once crowd says so', word(T.row(T.sessions[0])) === 'Hold'
+      && !T.row(T.sessions[0]).querySelector('.merge-setting').classList.contains('busy'));
+
+    const header = T.header(row());
+    click(header.querySelector('.merge-setting'));
+    check('the header opens the same menu', menuItems().length === 3);
+    window.document.querySelector('.merge-setting-menu').remove();
+    node.remove();
+
+    T.selectionMode = true;
+    const picking = T.row(row());
+    window.document.body.appendChild(picking);
+    click(picking.querySelector('.merge-setting'));
+    check('in select mode a tap on it ticks the row instead', menuItems().length === 0);
+    T.selectionMode = false;
+    picking.remove();
+  }
+
+  console.log('\nAn approved Ask me PR:');
+  {
+    let ask = ASK;
+    let current = 'ask';
+    const row = () => work({ autonomy: current, merge_ask: ask });
+    const node = T.row(row());
+    const answers = (root) => [...root.querySelectorAll('.merge-ask-btn')].map((b) => b.textContent).join(' ');
+    check('the row asks, with Ship and Hold', /Ship it\?/.test(node.querySelector('.merge-ask').textContent)
+      && answers(node) === 'Ship Hold');
+    check('it reads as needing you', node.style.borderLeftColor === 'var(--orange)'
+      && node.querySelector('.dot').style.background === 'var(--orange)');
+    check('a folded line above it says Needs you', T.memberPill(row()).label === 'Needs you');
+    check('the header asks too', answers(T.header(row())) === 'Ship Hold');
+    check('an Ask me PR nobody approved asks nothing', answers(T.row(work({ autonomy: 'ask', merge_ask: null }))) === ''
+      && T.memberPill(work({ autonomy: 'ask', merge_ask: null })) === null);
+    const working = T.row(work({ autonomy: 'ask', merge_ask: ask, activity: 'working' }));
+    check('a working agent still reads Working, and the row still asks',
+      /Working/.test(working.textContent) && answers(working) === 'Ship Hold');
+
+    T.sessions = [row()];
+    const rpc = stubRPC(row, true);
+    window.document.body.appendChild(node);
+    click(node.querySelector('.merge-ask-ship'));
+    await settle();
+    check('Ship calls set-autonomy ship', JSON.stringify(rpc.set()) === JSON.stringify([{ session_id: ID, autonomy: 'ship' }]));
+    check('the question goes at once', answers(T.row(row())) === '' && word(T.row(row())) === 'Ship');
+    ask = null; current = 'ship';
+    rpc.release();
+    await settle();
+    node.remove();
   }
 
   console.log(failed ? `\n${failed} FAILED` : '\nall passed');

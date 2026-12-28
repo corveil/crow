@@ -25,6 +25,7 @@ const DEFAULT_EVENT_SOUND = {
   agentExited: 'Basso',
   agentRuntimeFallback: 'Basso',
   ciQueueDecision: 'Funk',
+  reviewFailed: 'Basso',
   configReloaded: 'Tink',
 };
 
@@ -34,7 +35,7 @@ const EVENT_LABEL = {
   taskComplete: 'Task Complete', agentWaiting: 'Agent Waiting',
   reviewRequested: 'Review Requested', changesRequested: 'Changes Requested',
   checksFailing: 'CI Failing',
-  autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'Auto-Merge Enabled',
+  autoWorkspaceCreated: 'Auto-Workspace Created', autoMergeEnabled: 'PR Merged by Crow',
   autoMergeBlocked: 'Auto-Merge Blocked',
   autoRebasePushed: 'Branch Rebased', autoRebaseConflicts: 'Rebase Conflicts',
   autoRebaseStuck: 'Rebase Stuck',
@@ -42,6 +43,7 @@ const EVENT_LABEL = {
   agentExited: 'Agent Exited',
   agentRuntimeFallback: 'SDK Runtime Fell Back',
   ciQueueDecision: 'CI Queue Needs You',
+  reviewFailed: 'Review Failed',
   configReloaded: 'Config Reloaded',
 };
 const EVENT_DESC = {
@@ -51,15 +53,16 @@ const EVENT_DESC = {
   changesRequested: 'A reviewer requested changes on your PR',
   checksFailing: 'CI checks started failing on your PR',
   autoWorkspaceCreated: 'Crow auto-created a workspace for an assigned issue',
-  autoMergeEnabled: 'Crow enabled auto-merge on a PR',
-  autoMergeBlocked: "Crow can't auto-merge a crow:merge PR and has stopped trying",
-  autoRebasePushed: 'Crow rebased a PR branch onto its base and pushed',
+  autoMergeEnabled: 'Crow merged a PR that was set to Ship',
+  autoMergeBlocked: "Crow can't merge a PR set to Ship and has stopped trying",
+  autoRebasePushed: 'Crow updated a PR branch from its base (rebase or merge) and pushed',
   autoRebaseConflicts: 'An auto-rebase hit conflicts that need attention',
   autoRebaseStuck: "An auto-rebase can't proceed and needs you",
   claudeOutsideReadsBlocked: 'A Claude auto-mode session will wait for approval on outside-path commands',
   agentExited: "A session's agent exited and its terminal is back at a shell",
   agentRuntimeFallback: 'An SDK session kept crashing, so Crow moved it back to the terminal',
   ciQueueDecision: 'The CI queue is waiting on a decision only you can make',
+  reviewFailed: 'A review stopped before it posted a verdict',
   configReloaded: 'Crow reloaded its configuration',
 };
 
@@ -68,7 +71,7 @@ const EVENT_DESC = {
 const AUTOMATION_EVENTS = [
   'autoWorkspaceCreated', 'autoMergeEnabled', 'autoMergeBlocked', 'autoRebasePushed',
   'autoRebaseConflicts', 'autoRebaseStuck', 'claudeOutsideReadsBlocked', 'agentExited',
-  'agentRuntimeFallback', 'ciQueueDecision', 'configReloaded',
+  'agentRuntimeFallback', 'ciQueueDecision', 'reviewFailed', 'configReloaded',
 ];
 // Every event the notification layer knows about, in the Settings tab's order.
 const ALL_EVENTS = [
@@ -371,15 +374,16 @@ const VOICE_DEFAULTS = {
   changesRequested: { enabled: true, template: 'Changes requested on {session}' },
   checksFailing: { enabled: true, template: 'CI failing on {session}' },
   autoWorkspaceCreated: { enabled: true, template: '{title}' },
-  autoMergeEnabled: { enabled: false, template: 'Auto-merge enabled on {session}' },
+  autoMergeEnabled: { enabled: false, template: 'Crow merged {session}' },
   autoMergeBlocked: { enabled: true, template: 'Auto-merge blocked on {session}' },
-  autoRebasePushed: { enabled: false, template: '{session} was rebased' },
-  autoRebaseConflicts: { enabled: true, template: 'Rebase conflicts on {session}' },
+  autoRebasePushed: { enabled: false, template: '{session} was updated from its base' },
+  autoRebaseConflicts: { enabled: true, template: 'Conflicts on {session}' },
   autoRebaseStuck: { enabled: true, template: 'Rebase stuck on {session}' },
   claudeOutsideReadsBlocked: { enabled: true, template: '{session} may stall on approvals' },
   agentExited: { enabled: true, template: 'Agent exited on {session}' },
   agentRuntimeFallback: { enabled: true, template: '{session} fell back to the terminal' },
   ciQueueDecision: { enabled: true, template: 'The CI queue needs you' },
+  reviewFailed: { enabled: true, template: '{session} failed' },
   configReloaded: { enabled: false, template: 'Config reloaded' },
 };
 // What a burst of 3+ of the same event says instead of reading each one.
@@ -874,7 +878,7 @@ async function onServerNotify(params) {
 // methods below may be called, whatever a frame (or a tampered localStorage
 // history) says: a button is a shortcut for a verb the operator could type,
 // never a way for a frame to reach an arbitrary RPC.
-const NOTIF_ACTION_METHODS = ['ci-queue-control', 'add-merge-label'];
+const NOTIF_ACTION_METHODS = ['ci-queue-control', 'set-autonomy'];
 
 // A frame's or a stored entry's actions, reduced to well-formed ones.
 function notifActions(list) {

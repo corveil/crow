@@ -7,7 +7,7 @@ import Foundation
 /// and persisted so weeks that age out of telemetry retention survive.
 ///
 /// Excluded from every OUTCOME surface — the shipped count, cost-per-shipped,
-/// the combined score, and the baseline — because ADR 0008's outcome flag is
+/// and the baseline — because ADR 0008's outcome flag is
 /// `status == .completed`, which a Manager can never reach. The
 /// outcome-independent EFFICIENCY grade *is* computed from these raws
 /// (CROW-983); see `EfficiencyGrading.efficiencyInput(for:)`.

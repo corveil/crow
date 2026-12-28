@@ -30,16 +30,14 @@ final class ReviewSessionController {
     /// SDK reviews whose kickoff (runner start and first message) is running
     /// now, so the startup re-drive never doubles one (crow#1635).
     var sdkKickoffsInFlight: Set<UUID> = []
-    /// "Budget spent" notices that failed to post (crow#1816), keyed by
-    /// ``ReviewSessionController/spentNoticeKey(prURL:budget:)``: when Crow
-    /// tries the PR again. In memory only: a `crowd` restart tries at once.
-    var spentNoticeRetryAfter: [String: Date] = [:]
     /// The review policy of the workspace claiming a repo slug, as a re-driven
     /// kickoff renders it (crow#1635). Tests inject one (ADR 0012).
     var reviewPolicy: (String) -> (blocking: [ReviewSeverity], instructions: String?) = { slug in
         guard let devRoot = ConfigStore.loadDevRoot() else { return (ReviewSeverity.defaultBlocking, nil) }
         return ReviewSessionController.workspaceReviewPolicy(repoSlug: slug, devRoot: devRoot)
     }
+    /// The dev root a kickoff runs under. Tests inject one (ADR 0012).
+    var devRootProvider: () -> String? = { ConfigStore.loadDevRoot() }
     private var providerManager: ProviderManager? { owner.providerManager }
     private var telemetryPort: UInt16? { owner.telemetryPort }
 
@@ -57,15 +55,15 @@ final class ReviewSessionController {
     ///
     /// `runtime` is the runtime the caller asked for (`crow start-review
     /// --runtime`, crow#1635); nil takes `sdkRuntime.byKind.review`. A review
-    /// runs on the SDK only when the flag is on and its agent is Claude Code.
+    /// runs on the SDK only when the flag is on and its agent is Claude Code,
+    /// or Codex on a host that can start it (crow#1875).
     /// An explicit `sdk` it can't use creates nothing (the RPCs refuse it
     /// first, with the reason: `SessionService.reviewRuntime(requested:settings:)`).
     ///
-    /// `origin` says who asked (crow#1816). A kickoff the budget binds (a
-    /// requested review, a self-review, or MCP `start_review`) starts no
-    /// round past the PR's review round budget: it says so on the PR and
-    /// returns nil. The operator's own request (the default) always runs, and
-    /// takes the PR's size now as the growth stop's new baseline.
+    /// A PR the `gh` viewer wrote starts nothing, whatever the `origin`,
+    /// unless a workspace opts its repo into self-review (crow#1916).
+    ///
+    /// `origin` says who asked (crow#1816), for the kickoff log.
     ///
     /// `parentSessionID` is the session that asked for the review, already
     /// resolved by `SessionLineage.parent` (crow#1820). It is recorded only
@@ -85,9 +83,14 @@ final class ReviewSessionController {
     /// with the reason a kickoff started nothing (crow#1863). The reason is
     /// what `crowd-automation.log` records as `[ReviewKickoff] error`, so
     /// `start-review` can tell the operator why rather than only that it failed.
+    ///
+    /// `choice` is the agent, model, effort and mode picked for this review
+    /// (crow#1988); its agent wins over the configured one and over
+    /// `crossModelReview`. A review already open for the PR keeps its own.
     public func startReviewSession(
         prURL: String, selectAfterCreate: Bool = false, runtime requestedRuntime: AgentRuntime? = nil,
-        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil
+        origin: ReviewKickoffOrigin = .operator, parentSessionID: UUID? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) async -> Result<UUID, ReviewKickoffFailure> {
         /// Log the failure as a kickoff `error` and return it.
         func fail(_ reason: String) -> Result<UUID, ReviewKickoffFailure> {
@@ -106,8 +109,15 @@ final class ReviewSessionController {
         let prNumber = parsed.number
         let repoSlug = "\(owner)/\(repoName)"
 
+        // An agent asked for is never swapped for the configured one.
+        do {
+            try choice.checkAgent()
+        } catch {
+            return fail(error.localizedDescription)
+        }
+
         // Determine clone path
-        guard let devRoot = ConfigStore.loadDevRoot() else {
+        guard let devRoot = devRootProvider() else {
             return fail("no devRoot")
         }
 
@@ -125,17 +135,9 @@ final class ReviewSessionController {
         // other model family from the one the PR's work session runs
         // (crow#1816), so it is resolved per PR, not once for every review.
         let config = ConfigStore.loadConfig(devRoot: devRoot)
-        let reviewAgentKind = reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
-        // The runtime, sampled with the agent for the same reason: the clone's
-        // prompt form and the session's launch must agree (crow#1635).
-        let runtime: AgentRuntime
-        do {
-            runtime = try Self.reviewRuntime(
-                requested: requestedRuntime, agent: reviewAgentKind,
-                settings: config?.sdkRuntime ?? SDKRuntimeSettings())
-        } catch {
-            return fail(error.localizedDescription)
-        }
+        let reviewAgentKind = choice.agent
+            ?? reviewAgentKind(forPRURL: prURL, config: config, devRoot: devRoot)
+        let sdkSettings = config?.sdkRuntime ?? SDKRuntimeSettings()
         // Which severities gate this review's verdict (CROW-963). Resolved by repo
         // slug, NOT by worktree path: a review clone lives at
         // `{devRoot}/crow-reviews/…`, whose first path component matches no
@@ -151,12 +153,28 @@ final class ReviewSessionController {
         // is read — `customInstructions` is work-session guidance and must never
         // reach a reviewer.
         let (reviewBlocking, reviewInstructions) = Self.workspaceReviewPolicy(repoSlug: repoSlug, devRoot: devRoot)
-        // The workspace's review round budgets (crow#1885), by the same repo
-        // slug lookup and from the same config sample. Nil means no budget: the
-        // workspace has it off (the default, crow#1894), none claims the repo,
-        // or there is no config.
-        let roundLimits = config?.reviewRoundLimits(forRepoSlug: repoSlug)
         let env = ShellEnvironment.shared.env
+
+        // The runtime, from the same config as the agent: the clone's prompt
+        // form and the session's launch must agree (crow#1635). Its host check
+        // is the first `await`, after everything above is sampled. Before
+        // crowd's first check answers, a review the default puts on the SDK
+        // for Codex waits for it, rather than take a terminal it can't leave
+        // (crow#1875). A default the check holds back is logged with why.
+        let host = await self.owner.sdkHost(
+            forDefault: requestedRuntime ?? sdkSettings.runtime(for: .review), agent: reviewAgentKind)
+        if requestedRuntime == nil,
+           let why = sdkSettings.heldBackDefaultReason(kind: .review, agent: reviewAgentKind, host: host) {
+            Self.logKickoff("terminal", "\(prURL) \(why)")
+        }
+        let runtime: AgentRuntime
+        do {
+            runtime = try Self.reviewRuntime(
+                requested: requestedRuntime, agent: reviewAgentKind, settings: sdkSettings, host: host)
+            try choice.check(agent: reviewAgentKind, runtime: runtime)
+        } catch {
+            return fail(error.localizedDescription)
+        }
 
         // Fetch PR metadata via the GitHub CodeBackend (ADR 0005) before
         // dispatching the heavyweight clone work to a detached task. Done
@@ -171,6 +189,16 @@ final class ReviewSessionController {
             prMetadata = try await backend.fetchPRMetadata(prURL: prURL)
         } catch {
             return fail(error.localizedDescription)
+        }
+
+        // Never a self-review unless the repo is opted in, whoever asked
+        // (crow#1916). Before anything below reuses, retires or counts a
+        // round, clones, or labels the PR.
+        if let refusal = await selfReviewRefusal(
+            prURL: prURL, repoSlug: repoSlug, author: prMetadata.author, config: config,
+            backend: providerManager?.codeBackend(for: .github)) {
+            Self.logKickoff("error", "\(prURL) \(refusal)")
+            return .failure(ReviewKickoffFailure(reason: refusal, isSelfReviewRefusal: true))
         }
 
         // Duplicate/round guard — the *one* kickoff decision, run through the
@@ -191,7 +219,6 @@ final class ReviewSessionController {
         // are serialized on the review kickoff queue, so this is belt and
         // braces.) The fetch is not extra work — the clone below needs it
         // regardless.
-        var staleRoundID: UUID?
         if let existing = appState.existingReviewSession(forPRURL: prURL) {
             let action = IssueTracker.reviewKickoffAction(
                 reviewSessionID: existing.id,
@@ -208,23 +235,6 @@ final class ReviewSessionController {
                 if selectAfterCreate { appState.selectedSessionID = existing.id }
                 return .success(existing.id)
             case .reReview(let staleID):
-                // Retired below, once the round budget lets a new round start.
-                staleRoundID = staleID
-            }
-        }
-
-        // The review round budget (crow#1816). Decided after the round guard,
-        // which may reuse a live round (no new round, nothing counted), and
-        // before the stale round is retired: an automatic kickoff past the
-        // budget starts nothing, so it must not end the round that is there.
-        // `openReviewRound` keeps that order and is what the tests drive. The
-        // labels are the PR's own, fetched just now, so a `crow:high-risk` the
-        // review added in round 1 counts.
-        guard let opened = await openReviewRound(
-            prURL: prURL, repoSlug: repoSlug, labels: prMetadata.labels, origin: origin, limits: roundLimits,
-            backend: providerManager?.codeBackend(for: .github),
-            retireStaleRound: {
-                guard let staleID = staleRoundID else { return }
                 // Retire the stale round before creating the new one. Called
                 // directly rather than through `appState.onCompleteSession`:
                 // that callback is optional and only CrowDaemon wires it, so a
@@ -235,32 +245,36 @@ final class ReviewSessionController {
                 // to `existingReviewSession`, which is what lets the create
                 // below proceed.
                 //
-                // Keep `crow:reviewing` across the handoff (CROW-1310). The
-                // new round starts in this same call; removing the label here
-                // would flash it off, and a poll during the clone would sweep
+                // Keep `crow/reviewing` across the handoff (CROW-1310). The
+                // new round starts in this same call; ending the status here
+                // would flash it off, and a poll during the clone would end
                 // it because the old session is already gone.
                 Self.logKickoff("reReview", "\(prURL) retiring \(staleID)")
-                self.owner.completeSession(id: staleID, keepReviewingLabel: true)
-            })
-        else {
-            // `openReviewRound` logged it as `budgetSpent`, not an error.
-            return .failure(ReviewKickoffFailure(reason: "its review round budget is spent"))
-        }
-        let (round, roundBudget) = opened
-        // What the round is told about itself: its number, the diff size, the
-        // growth stop's baseline and whether the stop fired, all from crowd's
-        // ledger and this fetch, never from the PR body. An operator round
-        // measures from its own size.
-        let roundArguments = reviewRoundArguments(
-            prURL: prURL, round: round, budget: roundBudget, diffLines: prMetadata.diffLines, origin: origin)
-        if roundArguments.growthStop {
-            Self.logKickoff("growthStop", "\(prURL) round \(round): \(roundArguments.rendered)")
+                self.owner.completeSession(id: staleID, keepReviewingStatus: true)
+            }
         }
 
-        // Held until the new session exists and the label add has been
-        // attempted, so the stale sweep doesn't see a gap (CROW-1310).
+        let round = nextReviewRound(forPRURL: prURL)
+        // What the round is told about itself: its number, the diff size, the
+        // growth note's baseline and whether the review carries the note, all
+        // from crowd's ledger and this fetch, never from the PR body.
+        let roundArguments = reviewRoundArguments(
+            prURL: prURL, round: round, diffLines: prMetadata.diffLines)
+        if roundArguments.growthNote {
+            Self.logKickoff("growthNote", "\(prURL) round \(round): \(roundArguments.rendered)")
+        }
+
+        // Held until the new session exists and the status has been
+        // attempted, so the board poll doesn't see a gap (CROW-1310).
         ReviewingLabelService.hold(prURL)
         defer { ReviewingLabelService.release(prURL) }
+
+        // The clone is in use from here on, though the session isn't registered
+        // until it is ready (crow#1921): deleting an older round of this PR
+        // must keep the folder. Waits for a removal that is already running.
+        let clonePath = Self.reviewClonePath(devRoot: devRoot, repoName: repoName, prNumber: prNumber)
+        await self.owner.cloneClaims.beginKickoff(path: clonePath)
+        defer { self.owner.cloneClaims.endKickoff(path: clonePath) }
 
         let prep: ReviewClonePrep
         // Detached so the clone stays off the main actor. Cancellation does
@@ -298,7 +312,7 @@ final class ReviewSessionController {
         }
 
         // Create session
-        let session = Session(
+        var newSession = Session(
             name: "review-\(repoName)-\(prNumber)",
             kind: .review,
             // Reuse the `reviewAgentKind` captured before the clone `await`s
@@ -319,6 +333,8 @@ final class ReviewSessionController {
             reviewAuthor: prMetadata.author.isEmpty ? nil : prMetadata.author,
             parentSessionID: parentSessionID
         )
+        choice.apply(to: &newSession)
+        let session = newSession
 
         let worktree = SessionWorktree(
             sessionID: session.id,
@@ -373,11 +389,8 @@ final class ReviewSessionController {
         // session's link, on every other `.pr` link to the PR (the owning
         // work session's included) and in the store's per-PR map, so neither
         // a restart nor the retention reaper resets the count. The PR's first
-        // measured round records the growth stop's baseline, and an operator
-        // round replaces it.
-        recordReviewRoundStarted(
-            prURL: prURL, round: round, baseline: roundArguments.baseline,
-            replacingBaseline: roundArguments.replacesBaseline, budgeted: roundBudget != nil)
+        // measured round records the growth note's baseline.
+        recordReviewRoundStarted(prURL: prURL, round: round, baseline: roundArguments.baseline)
 
         // Select the new session
         if selectAfterCreate {
@@ -387,7 +400,7 @@ final class ReviewSessionController {
         Self.logKickoff(
             "create",
             "\(prURL) session \(session.id) runtime \(runtime.rawValue) agent \(reviewAgentKind.rawValue) "
-                + "round \(round) of \(roundBudget) (\(origin.rawValue))")
+                + "round \(round) (\(origin.rawValue))")
         if runtime == .sdk {
             // Not awaited: the runner coming up and taking the first message
             // can take a while, and the kickoff serializer moves on. The
@@ -397,23 +410,49 @@ final class ReviewSessionController {
             let prompt = prep.initialPrompt
             Task { @MainActor [weak self] in await self?.launchSDKReview(sessionID: id, prompt: prompt) }
         }
-        // The daemon labels the PR. The review clone runs untrusted code, so
-        // it is never handed this write. A missing label permission is logged
+        // The daemon marks the PR. The review clone runs untrusted code, so
+        // it is never handed this write. A missing permission is logged
         // inside the service and does not fail the session we just created.
-        await ReviewingLabelService.addOnReviewStart(
-            prURL: prURL,
-            repo: repoSlug,
-            backend: providerManager?.codeBackend(for: .github)
-        )
+        await ReviewingLabelService.markStarted(
+            prURL: prURL, backend: providerManager?.codeBackend(for: .github))
         return .success(session.id)
+    }
+
+    /// Why a kickoff on `prURL` may not start, or nil when it may (crow#1916).
+    ///
+    /// A PR the `gh` viewer wrote is reviewed only in a repo some workspace
+    /// lists in ``WorkspaceInfo/selfReviewRepos``. In any other repo an unknown
+    /// author or viewer is refused too: Crow can't tell that it isn't a
+    /// self-review. An opted-in repo costs no call. The text reaches agents, so
+    /// it names no command that turns self-review on, and no `gh` output.
+    func selfReviewRefusal(
+        prURL: String, repoSlug: String, author: String, config: AppConfig?, backend: CodeBackend?
+    ) async -> String? {
+        if config?.selfReviews(repoSlug: repoSlug) == true { return nil }
+        let author = author.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !author.isEmpty else {
+            return "self-review is off for \(repoSlug), and Crow could not read who wrote this PR"
+        }
+        var viewer = ""
+        do {
+            viewer = try await backend?.viewerLogin(prURL: prURL)
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        } catch {
+            CrowLog.automation("[ReviewKickoff] \(prURL) gh viewer lookup failed: \(error.localizedDescription)")
+        }
+        guard !viewer.isEmpty else {
+            return "self-review is off for \(repoSlug), and Crow could not read which account gh is signed in as"
+        }
+        // GitHub logins are case-insensitive.
+        guard viewer.lowercased() == author.lowercased() else { return nil }
+        return "\(author) wrote this PR, and self-review is off for \(repoSlug)"
     }
 
     /// Kickoff decisions go to `crowd-automation.log`, not only stdout.
     /// Desktop-launched `crowd` leaves stdout on a TTY nobody tails, which
     /// is why a 10-hour wedge left no review-kickoff line (CROW-1323).
-    /// `decision` is `create`, `reReview`, `skip`, `budgetSpent` and
-    /// `growthStop` (crow#1816), or `error`. Timeout is
-    /// logged by `ReviewKickoffSerializer`.
+    /// `decision` is `create`, `reReview`, `skip`, `growthNote` (crow#1816)
+    /// or `error`. Timeout is logged by `ReviewKickoffSerializer`.
     static func logKickoff(_ decision: String, _ detail: String) {
         CrowLog.automation("[ReviewKickoff] \(decision) \(detail)")
     }
@@ -439,9 +478,14 @@ final class ReviewSessionController {
 /// `crowd-automation.log` records for it, for the RPC error.
 public struct ReviewKickoffFailure: Error, Sendable, Equatable {
     public let reason: String
+    /// Whether the self-review rule refused it (crow#1916). That reason is
+    /// Crow's own text, so an MCP caller may read it; other reasons can carry
+    /// `gh` output or local paths.
+    public let isSelfReviewRefusal: Bool
 
-    public init(reason: String) {
+    public init(reason: String, isSelfReviewRefusal: Bool = false) {
         self.reason = reason
+        self.isSelfReviewRefusal = isSelfReviewRefusal
     }
 
     /// `start-review`'s error: `Could not start a review for <url>: <reason>`,

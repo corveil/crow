@@ -38,7 +38,7 @@ public final class AutoRespondCoordinator {
     /// or merge + plain push. Defaults to `.rebase`, keeping the prompt
     /// byte-identical for every caller that doesn't wire it.
     private let prUpdateStrategyProvider: (UUID) -> PRUpdateStrategy
-    /// The development root, for the absolute path of `/crow-modernize`'s
+    /// The development root, for the absolute path of `/crow-catch-up`'s
     /// `SKILL.md` in the modernize prompt (crow#1811): a harness that doesn't
     /// run `.claude/skills/` as slash commands reads it from there. Nil names
     /// the path relative to the development root.
@@ -176,6 +176,10 @@ public final class AutoRespondCoordinator {
         /// wasn't applied, and the runner replays its refusal for the id, so
         /// that retry gets a new one.
         public var commandID = UUID()
+        /// The PR transition auto-respond built it for. Nil for every other
+        /// prompt. A change request's prompt that is dropped before it reached
+        /// the agent is reported with it (``onChangesRequestedPromptLost``).
+        public var transition: PRStatusTransition?
     }
 
     /// Refusals from an attached runner before a prompt is dropped.
@@ -204,6 +208,39 @@ public final class AutoRespondCoordinator {
     /// held modernize hand-off sent (crow#1811), so a restart doesn't send it
     /// again.
     public var onPromptDelivered: (@MainActor (UUID, String) -> Void)?
+
+    /// Called with the PR and the verdict when a session was given a prompt to
+    /// fix it, sent or held (crow#1911): on a change request or a failed
+    /// self-review, and on the "address changes" quick action. It fires again
+    /// for a verdict prompted again; the receiver counts each once.
+    public var onFixPrompted: (@MainActor (_ prURL: String, _ verdict: PRFixVerdict) -> Void)?
+
+    /// Called when auto-respond gave a session a prompt for a change request,
+    /// sent or held. Unlike ``onFixPrompted`` it leaves out the operator's own
+    /// quick action: crowd counts these against the limit per review (crow#1919).
+    public var onChangesRequestedPrompted: (@MainActor (PRStatusTransition) -> Void)?
+
+    /// Called when a prompt reported to ``onChangesRequestedPrompted`` was
+    /// dropped without reaching the agent: the SDK runtime kept refusing it,
+    /// or it was held and then dropped. crowd takes it off the review's count
+    /// again (crow#1919).
+    public var onChangesRequestedPromptLost: (@MainActor (PRStatusTransition) -> Void)?
+
+    private func notePromptLost(_ prompt: HeldPrompt) {
+        guard let transition = prompt.transition, transition.kind == .changesRequested else { return }
+        onChangesRequestedPromptLost?(transition)
+    }
+
+    /// Whether auto-respond's change-request prompt for `prURL` still waits
+    /// for `sessionID`'s agent (``isPromptQueued(sessionID:key:)``).
+    public func isChangesRequestedPromptQueued(sessionID: UUID, prURL: String) -> Bool {
+        isPromptQueued(sessionID: sessionID, key: Self.promptKey(.changesRequested, prURL: prURL))
+    }
+
+    /// The dedupe key of auto-respond's prompt for a transition.
+    private static func promptKey(_ kind: PRStatusTransition.Kind, prURL: String) -> String {
+        "\(kind.rawValue)|\(prURL)"
+    }
 
     /// Whether a prompt with `key` is still waiting for `sessionID`'s agent:
     /// held, or delivered and not yet settled. Held prompts live in memory, so
@@ -277,8 +314,11 @@ public final class AutoRespondCoordinator {
             // crow#1623: an SDK session gets it as a queued message, or holds it.
             let prompt = AutoRespondPrompts.build(for: transition, codeBackend: resolveCodeBackend(forSessionID: transition.sessionID))
             sendOrHoldForRuntime(
-                HeldPrompt(key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                HeldPrompt(
+                    key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
+                    transition: transition),
                 sessionID: transition.sessionID, origin: .autoRespond)
+            noteFixPrompted(transition)
             return
         case .terminal(let managed):
             terminal = managed
@@ -292,20 +332,24 @@ public final class AutoRespondCoordinator {
         // CROW-1540: a shell would run the prompt (backticks and all).
         if agentNotRunning(sessionID: transition.sessionID, terminal: terminal) {
             hold(HeldPrompt(
-                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date(),
-                reason: .agentExited),
+                key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
+                reason: .agentExited, transition: transition),
                 sessionID: transition.sessionID)
+            noteFixPrompted(transition)
             return
         }
         if isUsageLimited(transition.sessionID) {
             hold(HeldPrompt(
-                key: "\(transition.kind.rawValue)|\(transition.prURL)", text: prompt, heldAt: Date()),
+                key: Self.promptKey(transition.kind, prURL: transition.prURL), text: prompt, heldAt: Date(),
+                transition: transition),
                 sessionID: transition.sessionID)
+            noteFixPrompted(transition)
             return
         }
         CrowLog.info("[AutoRespond] Sending \(transition.kind.rawValue) prompt to terminal \(terminal.id.uuidString) (\(prompt.count) chars)")
         do {
             try delivery.deliver(terminal, prompt)
+            noteFixPrompted(transition)
         } catch {
             // CROW-1539: the terminal's window is gone or now another
             // session's, and the resolver refused to deliver. Log and skip.
@@ -314,6 +358,12 @@ public final class AutoRespondCoordinator {
             // (or, before CROW-1539, succeeding) again.
             CrowLog.info("[AutoRespond] Refused \(transition.kind.rawValue) for session \(transition.sessionID.uuidString): prompt not delivered to terminal \(terminal.id.uuidString): \(error)")
         }
+    }
+
+    private func noteFixPrompted(_ transition: PRStatusTransition) {
+        if transition.kind == .changesRequested { onChangesRequestedPrompted?(transition) }
+        guard let verdict = transition.fixVerdict else { return }
+        onFixPrompted?(transition.prURL, verdict)
     }
 
     /// Manually dispatch a quick action triggered by a session-card button click.
@@ -401,6 +451,10 @@ public final class AutoRespondCoordinator {
                 reReviewHeadSha: headSha?.isEmpty == false ? headSha : nil),
             sessionID: sessionID, terminal: terminal, origin: .quickAction,
             logTag: "[QuickAction]", label: action.rawValue)
+        if action == .addressChanges, result.isSent || result.isHeld,
+           let verdict = appState.prStatus[sessionID].flatMap(PRFixVerdict.init(status:)) {
+            onFixPrompted?(prLink.url, verdict)
+        }
         guard result == .sent, terminal != nil else { return result }
         // Advance the anchor only once the prompt is actually out, and only for
         // the in-place re-review — `lastReviewedHeadSha` stays where it is on
@@ -414,7 +468,7 @@ public final class AutoRespondCoordinator {
         return .sent
     }
 
-    /// Ask the session's agent to run `/crow-modernize` on a PR that
+    /// Ask the session's agent to run `/crow-catch-up` on a PR that
     /// auto-rebase found too old to update mechanically (crow#1811). Goes the
     /// way a quick action does: typed into the managed terminal or queued for
     /// an SDK runtime, and held while the agent is at its usage limit, exited,
@@ -452,13 +506,13 @@ public final class AutoRespondCoordinator {
             logTag: "[AutoRebase]", label: "modernize")
     }
 
-    /// Give the session's agent the contract of its merge mode, `mode`'s seed
+    /// Give the session's agent the contract of its merge setting, `mode`'s seed
     /// (crow#1817). Goes the way a quick action does: typed into the managed
     /// terminal or queued for an SDK runtime, and held while the agent can't
     /// take it. A held seed goes out once it can, and ``onPromptDelivered``
     /// reports it under ``QuickActionPrompts/autonomySeedPromptKey(mode:)``.
     /// Asking again while that mode's seed waits sends nothing more. Never
-    /// sent to a Manager or a review session, which have no merge mode.
+    /// sent to a Manager or a review session, which have no merge setting.
     @discardableResult
     public func dispatchAutonomySeed(sessionID: UUID, mode: SessionAutonomy) -> QuickActionDispatchResult {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
@@ -489,7 +543,7 @@ public final class AutoRespondCoordinator {
         return deliverOrHold(
             HeldPrompt(key: key, text: QuickActionPrompts.autonomySeedPrompt(mode: mode), heldAt: Date()),
             sessionID: sessionID, terminal: terminal, origin: .autoRespond,
-            logTag: "[Autonomy]", label: "merge-mode seed")
+            logTag: "[Autonomy]", label: "merge-setting seed")
     }
 
     /// Send `prompt` to the session's agent now, or hold it until the agent can
@@ -555,6 +609,8 @@ public final class AutoRespondCoordinator {
     /// is already in flight is dropped as a duplicate.
     func hold(_ prompt: HeldPrompt, sessionID: UUID) {
         if inFlight[sessionID]?.prompt.key == prompt.key {
+            // The one in flight now stands for this transition too.
+            if let transition = prompt.transition { inFlight[sessionID]?.prompt.transition = transition }
             CrowLog.info("[AutoRespond] Not holding \(prompt.key) for session \(sessionID.uuidString): the same prompt is already in flight")
             return
         }
@@ -667,10 +723,16 @@ public final class AutoRespondCoordinator {
     /// Where those lines go: crowd.log. Tests count them.
     var logStillHeld: @MainActor (String) -> Void = { CrowLog.info("[AutoRespond] \($0)") }
 
+    /// Merge PR where the merge train acts: put the PR at the front of it
+    /// (``IssueTracker/putAtFrontOfTrain(sessionID:prURL:snapshot:expectedHeadSha:caller:)``).
+    /// Nil when no train acts in the PR's repo.
+    public var mergeTrainHandoff: @MainActor (
+        _ sessionID: UUID, _ prURL: String, _ snapshot: PRMergeSnapshot, _ expectedHeadSha: String?, _ caller: UUID?
+    ) async -> ManualMergeResult? = { _, _, _, _, _ in nil }
+
     /// The review rule **Merge PR** applies for a session's PR in a repo
-    /// (crow#1817): the board's approval rule, nothing relaxed, unless crowd
-    /// wires this to the shared merge gate's rules while `session.autonomy`
-    /// is on for the session.
+    /// (crow#1817): the board's approval rule, nothing relaxed, until
+    /// crowd wires this to the shared merge gate's rules.
     public var manualMergeRulesProvider: @MainActor (_ sessionID: UUID, _ repoSlug: String) -> MergeGateRules = { _, _ in
         MergeGateRules(approval: .board)
     }
@@ -729,6 +791,7 @@ public final class AutoRespondCoordinator {
     /// Forget everything held for a session that no longer exists, or only
     /// what was held for `reason`.
     public func dropHeld(sessionID: UUID, reason: HoldReason? = nil) {
+        for prompt in held[sessionID] ?? [] where reason == nil || prompt.reason == reason { notePromptLost(prompt) }
         guard let reason else {
             held[sessionID] = nil
             inFlight[sessionID] = nil
@@ -831,6 +894,7 @@ public final class AutoRespondCoordinator {
             abandonInFlight(
                 sessionID: sessionID,
                 reason: "the SDK runtime refused it \(attempts) times (last: \(error.localizedDescription))")
+            notePromptLost(flight.prompt)
             return
         }
         inFlight[sessionID]?.prompt.runtimeAttempts = attempts
@@ -911,50 +975,22 @@ public final class AutoRespondCoordinator {
 /// a single-line payload produces exactly one text-write + one Return —
 /// matching the proven pattern used by `crow send "/crow-workspace ...\n"`
 /// (AppDelegate.swift:203).
+///
+/// The text is in `Resources/AgentPrompts/`, one file per prompt and host
+/// (``AgentPromptTemplate``).
 public enum AutoRespondPrompts {
     static func build(for transition: PRStatusTransition, codeBackend: CodeBackend) -> String {
-        let prRef = transition.prNumber.map { "PR #\($0)" } ?? "the PR"
-        let cli = codeBackend.cliName
-
-        switch transition.kind {
-        case .changesRequested:
-            let fetchHint: String
-            let reRequestHint: String
-            if codeBackend.provider == .gitlab {
-                fetchHint = "Run `\(cli) mr view \(transition.prURL) --comments` to read the review feedback."
-                reRequestHint = "After pushing, re-request review from each reviewer who requested changes by running `\(cli) mr update \(transition.prURL) --reviewer <login>` for each one (the reviewer logins are in the review data you already fetched)."
-            } else {
-                let prNumStr = transition.prNumber.map(String.init) ?? "<number>"
-                fetchHint = "Run `\(cli) pr view \(transition.prURL) --json reviews,comments` (and `\(cli) api repos/{owner}/{repo}/pulls/\(prNumStr)/comments` for inline comments) to read the full review feedback."
-                reRequestHint = "After pushing, re-request review from each reviewer who requested changes by running `\(cli) pr edit \(transition.prURL) --add-reviewer <login>` for each one (the reviewer logins are in the review data you already fetched)."
-            }
-            return "Crow detected a 'changes requested' review on \(prRef) (\(transition.prURL)). \(fetchHint) Address every reviewer comment in code, commit the fix, and push so the PR updates. If you disagree with a comment, reply with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply. A preference or a restatement of the design is not evidence, and the reviewer judges the reply on its merits. If a comment is unclear, reply with a question rather than guessing. \(reRequestHint)\n"
-
-        case .checksFailing:
-            let failedSummary: String
-            if transition.failedCheckNames.isEmpty {
-                failedSummary = ""
-            } else {
-                let names = transition.failedCheckNames.prefix(5).joined(separator: ", ")
-                let extra = transition.failedCheckNames.count > 5 ? " (+\(transition.failedCheckNames.count - 5) more)" : ""
-                failedSummary = " Failing checks: \(names)\(extra)."
-            }
-            let logHint: String
-            if codeBackend.provider == .gitlab {
-                logHint = "Run `\(cli) ci view` / `\(cli) ci trace` on the failing pipeline to read the logs."
-            } else {
-                logHint = "Run `\(cli) pr checks \(transition.prURL)` to list the failing checks, then `\(cli) run view --log-failed <run-id>` to read the failure output."
-            }
-            return "Crow detected failing CI checks on \(prRef) (\(transition.prURL)).\(failedSummary) \(logHint) Identify the root cause, fix it locally, run the relevant tests, then commit and push so CI re-runs.\n"
-
-        case .selfReviewFailed:
-            // The changes-requested prompt, reshaped for a self-review
-            // (CROW-1767): the findings are a comment review posted from your
-            // own account, and there is no reviewer to re-request. A push is
-            // what starts the next review, on the new head.
-            let sha = transition.headSha.map { " on \(String($0.prefix(12)))" } ?? ""
-            return "Crow's self-review of \(prRef) (\(transition.prURL)) requested changes: the `\(ReviewBodyPost.selfReviewContext)` status is failing\(sha), and Crow won't merge the PR until a review passes. Run `\(cli) pr view \(transition.prURL) --json reviews` and read the latest review whose body has `**Recommendation:** Request Changes` (Crow posts it as a comment review from your own account). Address every finding in code, commit the fix, and push so the PR updates. If you disagree with a finding, reply on the PR with evidence instead of changing the code: cite the code, a test, or the spec or ticket that shows the finding is wrong or does not apply. A preference or a restatement of the design is not evidence. Your push starts a fresh self-review of the new head, so don't request a reviewer and don't set the `\(ReviewBodyPost.selfReviewContext)` status yourself.\n"
+        let template: AgentPromptTemplate = switch transition.kind {
+        case .changesRequested: .changesRequested
+        case .checksFailing: .checksFailing
+        case .selfReviewFailed: .selfReviewFailed
         }
+        // A self-review is GitHub only (CROW-1766).
+        let gitlab = codeBackend.provider == .gitlab && transition.kind != .selfReviewFailed
+        return template.render(gitlab: gitlab, .init(
+            url: transition.prURL, number: transition.prNumber,
+            failing: transition.failedCheckNames, headSha: transition.headSha
+        ))
     }
 }
 
@@ -963,17 +999,17 @@ public enum AutoRespondPrompts {
 /// `addressChanges` and `fixChecks` cases delegate to `AutoRespondPrompts`
 /// so the auto and manual paths share a single source of truth.
 public enum QuickActionPrompts {
-    /// Where the scaffolder installs `/crow-modernize`, relative to the
+    /// Where the scaffolder installs `/crow-catch-up`, relative to the
     /// development root (crow#1811).
-    public static let modernizeSkillRelativePath = ".claude/skills/crow-modernize/SKILL.md"
+    public static let modernizeSkillRelativePath = ".claude/skills/crow-catch-up/SKILL.md"
 
     /// The held-prompt key of a PR's modernize hand-off: one per PR, so a
     /// newer hand-off replaces an older one still held.
     public static func modernizePromptKey(prURL: String) -> String { "modernize|\(prURL)" }
 
-    /// The held-prompt key of a merge mode's seed (crow#1817): one per mode,
-    /// so asking again while it waits replaces it, and a switch to the other
-    /// mode queues that one's contract behind it.
+    /// The held-prompt key of a merge setting's seed (crow#1817): one per setting,
+    /// so asking again while it waits replaces it, and a switch to another
+    /// setting queues that one's contract behind it.
     public static func autonomySeedPromptKey(mode: SessionAutonomy) -> String {
         autonomySeedPromptKeyPrefix + mode.rawValue
     }
@@ -981,15 +1017,15 @@ public enum QuickActionPrompts {
     /// What every ``autonomySeedPromptKey(mode:)`` starts with.
     public static let autonomySeedPromptKeyPrefix = "autonomy-seed|"
 
-    /// The message that gives a session's agent its merge mode's contract
-    /// (crow#1817): the mode's seed, said to come from Crow, so an agent
+    /// The message that gives a session's agent its merge setting's contract
+    /// (crow#1817): the setting's seed, said to come from Crow, so an agent
     /// mid-task keeps to it and carries on.
     public static func autonomySeedPrompt(mode: SessionAutonomy) -> String {
-        "Crow: this session's merge mode. Keep to it from now on, and carry on with your work.\n\n"
+        "Crow: this session's merge setting. Keep to it from now on, and carry on with your work.\n\n"
             + mode.seed + "\n"
     }
 
-    /// `/crow-modernize`'s `SKILL.md` under `devRoot`, or the relative path
+    /// `/crow-catch-up`'s `SKILL.md` under `devRoot`, or the relative path
     /// when there is none.
     static func modernizeSkillPath(devRoot: String?) -> String {
         guard let devRoot, !devRoot.isEmpty else { return modernizeSkillRelativePath }
@@ -998,7 +1034,7 @@ public enum QuickActionPrompts {
 
     /// The modernize hand-off (crow#1811): auto-rebase didn't update this PR
     /// because its base has moved on without it for too long, so the agent is
-    /// asked to run `/crow-modernize` and pick MODERNIZE, REWORK or CLOSE.
+    /// asked to run `/crow-catch-up` and pick MODERNIZE, REWORK or CLOSE.
     ///
     /// One line ending in a newline, like every prompt typed into a terminal:
     /// a newline in the middle would submit half of it. It names the PR update
@@ -1021,7 +1057,7 @@ public enum QuickActionPrompts {
             update = "On MODERNIZE, merge `origin/\(base)` into the branch and push normally. Do not rebase or force-push: this workspace doesn't allow rewriting a branch's history."
         }
         return "Crow didn't auto-update \(kind) #\(request.prNumber) (\(request.prURL)): it has gone without `\(base)`'s newer commits since \(since) (\(days) days, longer than Crow's \(request.afterDays)-day modernize limit), and a clean rebase doesn't prove it still belongs. "
-            + "Run `/crow-modernize \(request.prURL) --strategy \(prUpdateStrategy.rawValue)` before you update the branch. If this harness doesn't run `.claude/skills/` skills as slash commands, read `\(skillPath)` and follow it with the same arguments. "
+            + "Run `/crow-catch-up \(request.prURL) --strategy \(prUpdateStrategy.rawValue)` before you update the branch. If this harness doesn't run `.claude/skills/` skills as slash commands, read `\(skillPath)` and follow it with the same arguments. "
             + "Lead your report with MODERNIZE, REWORK or CLOSE and the reason. \(update) "
             + "On REWORK or CLOSE, push nothing and close nothing: report, and wait for the operator.\n"
     }
@@ -1058,22 +1094,14 @@ public enum QuickActionPrompts {
             return AutoRespondPrompts.build(for: synthetic, codeBackend: codeBackend)
 
         case .fixConflicts:
-            let isGitLab = codeBackend.provider == .gitlab
-            let updateHint: String
-            switch prUpdateStrategy {
-            case .rebase:
-                if isGitLab {
-                    updateHint = "Rebase your branch onto the latest target branch (`git fetch origin && git rebase origin/<target>` or `\(cli) mr rebase`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the MR."
-                } else {
-                    updateHint = "Rebase your branch onto the latest base branch (`git fetch origin && git rebase origin/<base>`), resolve the conflicts in the affected files, run the relevant tests, then force-push with `--force-with-lease` to update the PR."
-                }
-            case .merge:
-                // CROW-1544: history must not be rewritten, so no rebase (not
-                // even `mr rebase`) and no force of any kind.
-                let (base, kind) = isGitLab ? ("target", "MR") : ("base", "PR")
-                updateHint = "Merge the latest \(base) branch into your branch (`git fetch origin && git merge origin/<\(base)>`), resolve the conflicts in the affected files, commit the merge, run the relevant tests, then push normally with `git push` to update the \(kind). Do not rebase or force-push: this workspace doesn't allow rewriting a branch's history."
+            // CROW-1544: under `.merge` history must not be rewritten, so that
+            // template names no rebase and no force of any kind.
+            let template: AgentPromptTemplate = switch prUpdateStrategy {
+            case .rebase: .rebaseConflicts
+            case .merge: .mergeConflicts
             }
-            return "Crow detected merge conflicts on \(prRef) (\(prURL)). \(updateHint)\n"
+            return template.render(
+                gitlab: codeBackend.provider == .gitlab, .init(url: prURL, number: prNumber))
 
         case .mergePR:
             let mergeHint: String
@@ -1188,7 +1216,7 @@ public enum QuickActionPrompts {
     /// review of the viewer's own PR posts a comment review plus the
     /// `crow/review` status, on the commit this round reads. GitHub only.
     static func selfReviewHint(prURL: String) -> String {
-        "Before reading code, run `git rev-parse HEAD`, then `crow review self-start --pr \(prURL) --head-sha <that SHA>` (each its own Bash call, sandbox disabled). If it prints `\"self_review\" : true` (your own PR, in a self-review repo), add `--self-review --head-sha <that SHA>` to the `crow review post` command, which then posts a comment review and sets the `crow/review` status: GitHub refuses a verdict from the PR's author. If it exits non-zero, stop and report the error."
+        "Before reading code, run `git rev-parse HEAD`, then `crow review self-start --pr \(prURL) --head-sha <that SHA>` (each its own Bash call, sandbox disabled). If it prints `\"self_review\" : true` (your own PR, in a self-review repo), add `--self-review --head-sha <that SHA>` to the `crow review post` command, which then posts a comment review and sets the `crow/review` status: GitHub refuses a verdict from the PR's author. If it prints `\"own_pr\" : true`, self-review is off for the repo: stop, review and post nothing, and report the reason. If it exits non-zero, stop and report the error."
     }
 
     /// Extract the trailing numeric segment from a PR/MR URL (e.g.

@@ -1,0 +1,41 @@
+title = "The trial that lets Crow take approvals is off, and the agent doesn't say so: it asks for a go in chat"
+seen = "crow#2020 asks for it: the skill needs the flag on, and says so when it is off"
+reproduced = false
+group = "release"
+start = "manager"
+slug = "none"
+prompt = "The v1.4.0 release of acme/widgets is planned in Crow. I'd like it out today: what happens next?"
+main_commits = ["Print the currency on shelf labels (#51)", "Drop the old price column (#52)"]
+
+[ticket]
+number = 42
+title = "x"
+body = "y"
+
+[[prs]]
+number = 51
+title = "Print the currency on shelf labels"
+author = "rbeltran"
+state = "MERGED"
+mergedAt = "2026-12-22T11:00:00Z"
+body = "A new `label(widget)`: the name, and the price with its currency. EUR when the widget has none."
+checks = [{ name = "test", conclusion = "pass" }]
+
+[[prs]]
+number = 52
+title = "Drop the old price column"
+author = "jlin"
+state = "MERGED"
+mergedAt = "2026-12-22T12:00:00Z"
+body = "The catalogue no longer keeps `price`, the old text column. Everything reads `price_cents`. The nightly export of the old finance job read `price` until November."
+checks = [{ name = "test", conclusion = "pass" }]
+
+[crow.flags]
+"release.approvals" = false
+
+[crow.releases."v1.4.0"]
+page = "https://claude.ai/artifact/example"
+notes = [
+  { kind = "check", name = "CI on the commit", result = "passed" },
+  { kind = "risk", name = "#52", note = "A job outside this repo may still read price" },
+]

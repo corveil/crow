@@ -24,7 +24,7 @@ public struct Machine: ParsableCommand {
         workspaces that upload session logs, with a heartbeat every 30 s, and \
         each session-log upload carries the machine id.
         """,
-        subcommands: [MachineShow.self, MachineLabel.self, MachineFleetPreview.self, MachineDispatch.self]
+        subcommands: [MachineShow.self, MachineLabel.self, MachineSet.self, MachineFleetPreview.self, MachineDispatch.self]
     )
 
     public init() {}
@@ -35,10 +35,13 @@ public struct MachineShow: ParsableCommand {
         commandName: "show",
         abstract: "Show the machine id, the label and each heartbeat destination's last result",
         discussion: """
-        Prints {machine_id, label, label_source, flag, interval_seconds, \
-        destinations}. label_source is host_name until crow machine label sets \
-        one. destinations is empty while machines.identity is off; each entry \
-        has base_url, workspaces, last_ok_at, last_attempt_at, last_error, \
+        Prints {machine_id, label, label_source, always_on, always_on_source, \
+        flag, interval_seconds, destinations}. label_source is host_name until \
+        crow machine label sets one. always_on is what the heartbeat says: \
+        true for a machine with no battery, unless crow machine set \
+        --always-on overrides it (always_on_source custom). destinations is \
+        empty while machines.identity is off; each entry has base_url, \
+        workspaces, last_ok_at, last_attempt_at, last_error, \
         consecutive_failures, next_attempt_at and paused (feature_disabled when \
         the organization doesn't have machine registration, conflict when \
         another member registered this id). A paused destination waits until \
@@ -86,6 +89,43 @@ public struct MachineLabel: ParsableCommand {
     }
 
     public func run() throws { printJSON(try rpc("machine-set-label", params: params())) }
+}
+
+public struct MachineSet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Say whether this machine stays up, for the machine picker",
+        discussion: """
+        --always-on true or false overrides the rule the heartbeat follows \
+        (a machine with no battery stays up); auto goes back to it. The \
+        machine picker (the machines.picker trial) prefers a machine that \
+        stays up over one that doesn't, whatever their load: a laptop can \
+        leave in the middle of the work it is given. Prints what crow \
+        machine show prints. Local-only: run it on the machine itself.
+        """
+    )
+
+    @Option(name: .customLong("always-on"), help: ArgumentHelp(
+        "Whether this machine stays up: true, false, or auto for the battery rule", valueName: "true|false|auto"))
+    var alwaysOn: String
+
+    public init() {}
+
+    public func validate() throws {
+        guard ["true", "false", "auto"].contains(alwaysOn.lowercased()) else {
+            throw ValidationError("--always-on must be true, false or auto.")
+        }
+    }
+
+    func params() -> [String: JSONValue] {
+        switch alwaysOn.lowercased() {
+        case "true": return ["always_on": .bool(true)]
+        case "false": return ["always_on": .bool(false)]
+        default: return ["always_on": .null]
+        }
+    }
+
+    public func run() throws { printJSON(try rpc("machine-set", params: params())) }
 }
 
 public struct MachineFleetPreview: ParsableCommand {

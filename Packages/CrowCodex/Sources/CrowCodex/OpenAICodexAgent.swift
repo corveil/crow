@@ -139,16 +139,24 @@ public struct OpenAICodexAgent: CodingAgent {
     /// inject fixed answers and a scratch sessions dir.
     public let threadProviders: CodexThreadProviders
 
+    /// The override that turns on Crow's session skills
+    /// (``CodexSessionSkills``, crow#1989), read at each launch, empty when
+    /// they aren't installed. The daemon passes the live one; the default is
+    /// none, so a test never reads `$CODEX_HOME`. Never on a Manager.
+    public let skillsOverride: @Sendable () -> String
+
     public init(
         hookConfigWriter: any HookConfigWriter = CodexHookConfigWriter(),
         stateSignalSource: any StateSignalSource = CodexSignalSource(),
         threadProviders: CodexThreadProviders = .live,
-        autoReviewSupported: Bool = false
+        autoReviewSupported: Bool = false,
+        skillsOverride: @escaping @Sendable () -> String = { "" }
     ) {
         self.hookConfigWriter = hookConfigWriter
         self.stateSignalSource = stateSignalSource
         self.threadProviders = threadProviders
         self.autoReviewSupported = autoReviewSupported
+        self.skillsOverride = skillsOverride
         self.launcher = CodexLauncher()
     }
 
@@ -180,7 +188,7 @@ public struct OpenAICodexAgent: CodingAgent {
         telemetryPort: UInt16?,
         gatewayRoute: CodexGatewayArgs.Route?
     ) -> String? {
-        let codexPath = Self.launchPrefix(binary: launchBinary(), gatewayRoute: gatewayRoute)
+        let codexPath = Self.launchPrefix(binary: launchBinary(), gatewayRoute: gatewayRoute) + skillsOverride()
         // CROW-1319: render inline on every path (see `inlineRenderingFlag`).
         // A fresh launch takes the flag after the binary; a resume takes it
         // after `resume <id>`, whose arguments flatten Codex's TUI options.
@@ -349,7 +357,8 @@ public struct OpenAICodexAgent: CodingAgent {
             sessionID: sessionID,
             worktreePath: worktreePath,
             prompt: prompt,
-            gatewayRoute: gatewayRoute
+            gatewayRoute: gatewayRoute,
+            skillsOverride: skillsOverride()
         )
     }
 

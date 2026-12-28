@@ -55,7 +55,8 @@ struct DispatchLedgerEntry: Codable, Sendable, Equatable {
     /// Why, in full: it can name the session's pull request and local state,
     /// so it stays here.
     var autonomyDetail: String? = nil
-    /// The autonomy the run asked for (`full-send`, `full-stop`), so a crowd
+    /// The autonomy the run asked for (`ship`, `ask`, `hold`; an older crowd wrote
+    /// `full-send`, `full-stop`), so a crowd
     /// that restarts before the session appears still sets it.
     var autonomy: String? = nil
     /// The start RPC's own warning when the session opened but its agent

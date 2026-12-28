@@ -101,8 +101,8 @@ body {
   font-size: 10px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer;
 }
 .divider-selall:hover { color: var(--accent); border-color: var(--accent); }
-/* The Working shelf's heading (crow#1819): the whole label folds the section.
-   It reads as the other dividers, with a chevron and a count. */
+/* A section's heading: the whole label folds the section, with a chevron, a
+   count and, folded, its most urgent row's pill. */
 .shelf-toggle {
   flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
   background: none; border: 0; padding: 0; margin: 0; cursor: pointer;
@@ -110,12 +110,16 @@ body {
 }
 .shelf-toggle:hover { color: var(--accent); }
 .shelf-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+/* Needs you (crow#1987): the one heading that asks for something. */
+.divider-needs { color: var(--orange); }
+.divider-needs .shelf-count { border-color: var(--orange); }
 .shelf-chevron { flex: 0 0 auto; width: 10px; }
 .shelf-toggle .divider-label { flex: 0 1 auto; }
 .shelf-count {
   flex: 0 0 auto; font-variant-numeric: tabular-nums; letter-spacing: 0;
   border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
 }
+.shelf-toggle .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; letter-spacing: 0; text-transform: none; }
 .session-row.selecting { display: flex; align-items: flex-start; gap: 8px; }
 /* Circular multi-select checkboxes (sidebar) — native input kept for
    keyboard/a11y; appearance stripped so the control reads as a circle (CROW-614). */
@@ -166,41 +170,26 @@ body {
   border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 600;
 }
 .bulk-delete:hover { filter: brightness(1.08); }
-.bulk-group {
-  background: none; border: 1px solid var(--border-subtle); color: var(--text-secondary); cursor: pointer;
-  border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 600;
-}
-.bulk-group:hover { color: var(--accent); border-color: var(--accent); }
 
-/* Session groups (crow#1826): a heading inside a status section, over its
-   members, which sit indented under it. Quieter than the section dividers:
-   a name in sentence case, a count, and on a folded heading the most urgent
-   member's pill. */
-.group-heading {
+/* Sessions under the one that started them (crow#1984): a quiet line below the
+   parent's row with their count, then their rows, indented. On a folded line,
+   the most urgent one's pill. */
+.nested-heading {
   display: flex; align-items: center; gap: 4px;
-  margin: 6px 2px 0; padding: 2px 2px 2px 4px; border-radius: 6px;
-  color: var(--text-secondary); font-size: 12px;
+  margin: 0 2px 0 14px; padding: 0 2px 0 4px; border-radius: 6px;
+  color: var(--text-secondary); font-size: 11.5px;
 }
-.group-heading:hover { background: var(--accent-soft); }
-.group-toggle {
+.nested-heading:hover { background: var(--accent-soft); }
+.nested-toggle {
   flex: 1 1 auto; display: flex; align-items: center; gap: 6px; min-width: 0;
-  background: none; border: 0; padding: 2px 0; margin: 0; cursor: pointer;
+  background: none; border: 0; padding: 3px 0; margin: 0; cursor: pointer;
   color: inherit; font: inherit; text-align: left;
 }
-.group-toggle:hover { color: var(--text-primary); }
-.group-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
-.group-name { flex: 0 1 auto; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-count {
-  flex: 0 0 auto; font-size: 10px; font-variant-numeric: tabular-nums;
-  border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
-}
-.group-heading .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; }
-.group-more {
-  flex: 0 0 auto; background: none; border: 0; border-radius: 5px; padding: 0 6px;
-  color: var(--text-muted); font-size: 14px; line-height: 18px; cursor: pointer;
-}
-.group-more:hover { color: var(--accent); background: var(--accent-soft); }
-.session-row.in-group { margin-left: 12px; }
+.nested-toggle:hover { color: var(--text-primary); }
+.nested-toggle:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.nested-count { flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+.nested-heading .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; }
+.session-row.nested { margin-left: 14px; }
 
 .session-row {
   position: relative;
@@ -239,43 +228,22 @@ body {
   cursor: pointer;
 }
 .row-kebab:hover { color: var(--accent); background: var(--accent-soft); }
-/* Settle (crow#1827): revealed on hover with a precise pointer, where the
-   kebab is hidden; on touch the row menu offers it. */
-.row-settle {
-  position: absolute;
-  right: 5px;
-  bottom: 4px;
-  width: 24px;
-  height: 22px;
-  padding: 0;
-  display: none;
-  align-items: center;
-  justify-content: center;
-  background: var(--bg-card);
-  border: none;
-  border-radius: 6px;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.row-settle:hover { color: var(--accent); background: var(--accent-soft); }
-@media (hover: hover) and (pointer: fine) {
-  .session-row:hover .row-settle,
-  .row-settle:focus-visible { display: inline-flex; }
-}
-/* The Undo toast after a settle (crow#1827), bottom center for 5 s. */
-.settle-toast {
+/* A short message over the page, bottom center. */
+.app-toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 1000;
   display: flex; align-items: center; gap: 12px; max-width: min(420px, calc(100vw - 32px));
   padding: 8px 8px 8px 14px; border-radius: 10px; font-size: 12.5px;
   background: var(--bg-card); color: var(--text-primary);
   border: 1px solid var(--border-strong); box-shadow: var(--shadow-popover);
 }
-.settle-toast-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.settle-toast-undo {
-  flex: 0 0 auto; background: none; border: 1px solid var(--accent); color: var(--accent);
-  border-radius: 6px; padding: 3px 10px; font: inherit; font-weight: 600; cursor: pointer;
-}
-.settle-toast-undo:hover { background: var(--accent-soft); }
+.app-toast-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Where a new Manager went (crow#1832): the toast's look, wrapping. */
+.machine-pick-toast { cursor: pointer; padding-right: 14px; }
+.machine-pick-toast-text { white-space: normal; }
+/* A quick action's news (crow#1979), at the top: at the bottom it would cover
+   the message box. */
+.notice-toast { top: calc(12px + env(safe-area-inset-top)); bottom: auto; width: max-content; cursor: pointer; padding: 10px 14px; }
+.notice-toast-text { white-space: normal; }
 .row-kebab:active { transform: translateY(1px); }
 .session-row:hover { border-color: var(--border-strong); }
 /* Extra-Manager reorder grip (CROW-1294). The handle, not the whole row, so a
@@ -335,19 +303,62 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 .badge-closed { color: var(--purple); background: color-mix(in srgb, var(--purple) 14%, transparent); }
 .usage-limit-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 /* The session's agent exited to a shell (CROW-1540). */
-.agent-exited-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+.agent-exited-badge, .review-failed-badge { color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+/* Crow stopped prompting about a review, so it waits on the operator (crow#1919). */
+.review-stopped-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+/* Who merges the session's PR (crow#1977, merge-setting.js): one word on the
+   row and in the header, a button that opens the three choices. Drawn as an
+   outline, so it reads as a control beside the filled badges. */
+.merge-setting {
+  display: inline-flex; align-items: center; flex-shrink: 0;
+  padding: 1px 8px; border-radius: 10px;
+  background: transparent; color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+  font: inherit; font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.merge-setting:hover { border-color: currentColor; }
+.merge-setting.is-ship, .merge-setting-item-word.is-ship { color: var(--green); }
+.merge-setting.is-hold, .merge-setting-item-word.is-hold { color: var(--text-muted); }
+.merge-setting.busy { opacity: 0.6; cursor: progress; }
+.merge-ask { display: inline-flex; align-items: center; gap: 6px; }
+.merge-ask-badge { color: var(--orange); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.merge-ask-btn {
+  padding: 1px 10px; border-radius: 10px; border: 1px solid var(--border-strong);
+  background: transparent; color: var(--text-primary);
+  font: inherit; font-size: 10px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.merge-ask-btn:hover { background: var(--accent-soft); }
+.merge-ask-btn.merge-ask-ship { color: var(--green); border-color: var(--green); }
+.header-row .merge-setting, .header-row .merge-ask-btn, .header-row .merge-ask-badge { font-size: 12px; padding: 3px 10px; }
+.merge-setting-menu { min-width: 240px; }
+button.ctx-item.merge-setting-item {
+  display: flex; flex-direction: column; gap: 2px; width: 100%;
+  background: transparent; border: 0; text-align: left; font-family: inherit;
+}
+button.ctx-item.merge-setting-item:hover, button.ctx-item.merge-setting-item:focus-visible { background: var(--accent-soft); }
+.merge-setting-item-word { font-weight: 600; }
+.merge-setting-item-help { font-size: 11px; color: var(--text-secondary); }
+@media (max-width: 720px), (pointer: coarse) {
+  /* Finger-sized targets on phones. */
+  .merge-setting, .merge-ask-btn { min-height: 32px; padding: 4px 12px; border-radius: 16px; font-size: 12px; }
+}
 /* Snooze (crow#1828): a snoozed row's wake time, and the Woke pill a woken
    session carries until it is opened. */
 .snooze-badge { color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
-.snooze-woke-badge { color: var(--accent); background: var(--accent-soft); }
-/* Catch up (crow#1829): a pill-sized button on a work row idle 3 days or
-   more, shown without hover so a touch screen has it too. */
-.row-catch-up {
-  display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 10px;
-  font: inherit; font-size: 10px; font-weight: 600; line-height: 1.4; cursor: pointer;
-  color: var(--accent); background: transparent; border: 1px solid var(--accent);
+.need-badge { background: var(--bg-deep); }
+/* A job or a review: an icon beside its agent's (crow#1987). */
+.kind-icon { flex: 0 0 auto; display: inline-flex; color: var(--text-secondary); }
+/* What waits on you and is no session: opens the Inbox. */
+.needs-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; margin: 0 0 6px; padding: 7px 10px;
+  background: var(--bg-card); border: 1px solid var(--border-subtle); border-left: 3px solid var(--orange); border-radius: 8px;
+  color: var(--text-primary); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
 }
-.row-catch-up:hover, .row-catch-up:focus-visible { background: var(--accent-soft); }
+.needs-item:hover, .needs-item:focus-visible { border-color: var(--accent); border-left-color: var(--orange); outline: none; }
+.needs-item-kind { flex: 0 0 auto; color: var(--orange); font-size: 10px; font-weight: 600; }
+.needs-item-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.finish-close-ticket { display: flex; align-items: center; gap: 6px; margin-top: 10px; cursor: pointer; }
+.snooze-woke-badge { color: var(--accent); background: var(--accent-soft); }
 .row-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
 .pr-badge {
   display: inline-flex; align-items: center; gap: 3px; padding: 2px 8px; border-radius: 10px;
@@ -371,6 +382,23 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 .sdk-pill-label { min-width: 0; }
 /* Equal-width digits, so the ticking time doesn't jiggle the row. */
 .sdk-elapsed { font-variant-numeric: tabular-nums; }
+/* A parent's children (crow#1830): one chip per child after the parent's own
+   PR badge. A child's PR chip is colored and glyphed as the child's own badge,
+   with a dashed border so it doesn't read as the parent's PR; a child with no
+   PR yet is a plain chip with its pill. Each opens its child. */
+.child-chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; max-width: 100%; }
+.child-chip, .child-chips-more {
+  display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 10px;
+  font: inherit; font-size: 10px; font-weight: 600; line-height: 1.5; cursor: pointer;
+  background: var(--bg-surface); border: 1px dashed currentColor; max-width: 100%;
+}
+.child-chip .pr-ico { font-size: 9px; line-height: 1; }
+.child-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.child-chip-plain { border-color: transparent; background: color-mix(in srgb, currentColor 14%, transparent); }
+.child-chip-plain.pulse .sdk-pill-dot { animation: crow-pulse 1.5s ease-in-out infinite; }
+.child-chips-more { color: var(--text-secondary); border-style: solid; border-color: var(--border-subtle); }
+.child-chip:hover, .child-chips-more:hover { filter: brightness(1.15); }
+.child-chip:focus-visible, .child-chips-more:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .subagent-badge {
   display: inline-flex; align-items: center; gap: 3px;
   color: var(--text-secondary); background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
@@ -610,6 +638,7 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
 #app.tui-playback-active #tui-playback { display: flex; }
 #app.tui-playback-active #terminal-wrap,
 #app.tui-playback-active #tabbar,
+#app.tui-playback-active #detail-release,
 #app.tui-playback-active #detail-artifacts,
 #app.tui-playback-active #detail-recordings,
 #app.tui-playback-active #board { display: none; }
@@ -683,6 +712,9 @@ body.mgr-reordering, body.mgr-reordering * { cursor: grabbing; }
   z-index: 3;
 }
 #terminal-wrap.loading #terminal-skeleton { opacity: 1; transition: none; } /* instant show, smooth fade only on hide */
+/* Faded out is not gone: at opacity 0 the bars would still animate, and keep the
+   whole page drawing, for as long as a session or the home view is open. */
+#terminal-wrap:not(.loading) .term-skel-bar { animation: none; }
 .term-skel-bar { height: 12px; max-width: 78%; }
 /* #687: sustained-disconnect state. The overlay is a single steady surface (no
    strobe); the `.reconnecting` class calms the shimmer bars and reveals a
@@ -847,6 +879,7 @@ body.update-banner-visible #back-to-sidebar {
 #board { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 16px; }
 #app.board-active #board { display: block; }
 #app.board-active #detail-header,
+#app.board-active #detail-release,
 #app.board-active #detail-artifacts,
 #app.board-active #tabbar,
 #app.board-active #terminal-wrap { display: none; }
@@ -1071,8 +1104,6 @@ body.update-banner-visible #back-to-sidebar {
   padding: 1px 8px; border-radius: 9px; font-size: 10px; font-weight: 600; white-space: nowrap;
   color: var(--purple); border: 1px solid color-mix(in srgb, var(--purple) 40%, transparent);
 }
-/* What a job-starting New Manager dialog (Cascade) will do, above its fields. */
-.new-manager-job { color: var(--text-primary); word-break: break-word; }
 
 .board-empty { color: var(--text-muted); text-align: center; padding: 48px 12px; }
 
@@ -1445,7 +1476,7 @@ button.scratch-link:hover { border-color: var(--blue); }
 .ctx-item:hover { background: var(--accent-soft); }
 .ctx-item.ctx-danger { color: var(--red); }
 .ctx-item.ctx-danger:hover { background: color-mix(in srgb, var(--red) 14%, transparent); }
-/* Off-PATH agent in the new-manager menu: shown for discoverability but not
+/* Off-PATH agent in a menu: shown for discoverability but not
    selectable (#879). Dimmed, default cursor, no hover highlight. */
 .ctx-item.disabled { color: var(--text-secondary); opacity: 0.5; cursor: default; }
 .ctx-item.disabled:hover { background: transparent; }
@@ -1470,6 +1501,8 @@ button.scratch-link:hover { border-color: var(--blue); }
 .link-chip.link-pr { color: var(--accent); border-color: var(--border-strong); }
 .pr-status-inline { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-left: 4px; }
 .pr-stat { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; }
+a.pr-stat { text-decoration: none; }
+a.pr-stat:hover .pr-stat-label { text-decoration: underline; }
 .pr-stat-glyph { line-height: 1; }
 
 /* Artifacts — per-session generated images (CROW-593) and videos (#1592).
@@ -1893,11 +1926,33 @@ select.text-prompt-input { cursor: pointer; }
 .snooze-pr-item { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-primary); cursor: pointer; }
 .snooze-note { margin-top: 10px; font-size: 11px; color: var(--text-secondary); line-height: 1.4; }
 
-/* New-Manager dialog (CROW-1382): Agent + Workspace pickers. */
+/* Labelled pickers in a dialog card: Scratch's launch and Edit dialogs. */
 .new-manager-field { display: block; margin-bottom: 10px; }
 .new-manager-label { display: block; font-size: 11px; font-weight: 600; color: var(--text-secondary); margin-bottom: 4px; }
 .new-manager-hint { font-size: 11px; color: var(--text-secondary); line-height: 1.4; margin: 2px 0 10px; }
-.new-manager-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-primary); cursor: pointer; }
+/* Scratch's Edit dialog (crow#1947): the fields scroll, Save and Cancel don't. */
+.scratch-edit-card {
+  width: min(560px, 100%); max-height: 100%; box-sizing: border-box;
+  display: flex; flex-direction: column;
+}
+.scratch-edit-fields { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.scratch-edit-fields textarea { display: block; resize: vertical; line-height: 1.45; }
+.scratch-edit-picks { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.scratch-edit-picks .new-manager-field { flex: 1 1 130px; min-width: 0; }
+.scratch-edit-error { color: var(--red); font-size: 12px; line-height: 1.4; margin-top: 8px; overflow-wrap: anywhere; }
+.scratch-edit-error:empty { display: none; }
+.scratch-edit-card .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
+@media (max-width: 720px), (pointer: coarse) {
+  .scratch-edit-backdrop { padding: 12px; }
+  .scratch-edit-card { padding: 14px; }
+  .scratch-edit-card .text-prompt-input { font-size: 16px; } /* iOS zooms the page on focus below 16px */
+  .scratch-edit-card .text-prompt-btn { min-height: 44px; }
+}
+/* The Host field (crow#1832): a note under the select, red when it holds Create back. */
+.machine-host-note { margin-top: -6px; }
+.machine-host-note:empty { display: none; }
+.machine-host-note.machine-host-problem { color: var(--red); }
+.machine-host-prompt { resize: vertical; min-height: 56px; font-family: inherit; }
 .text-prompt-btn.danger:hover { border-color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
 
 /* The row kebab is a touch affordance — desktop uses right-click. Hide it (and
@@ -2149,8 +2204,7 @@ select.text-prompt-input { cursor: pointer; }
 .score-deduction-points { font-size: 12px; font-weight: 700; color: var(--red); font-variant-numeric: tabular-nums; }
 .score-deduction-hint { font-size: 11px; color: var(--text-muted); margin-top: 1px; line-height: 1.4; }
 
-.score-decomp { font-size: 12px; font-weight: 500; margin-top: 8px; font-variant-numeric: tabular-nums; }
-.score-decomp-sub { font-size: 11px; color: var(--text-muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+.score-outcomes { font-size: 12px; font-weight: 500; margin-top: 8px; font-variant-numeric: tabular-nums; }
 
 .score-insufficient { margin-top: 4px; }
 .score-insufficient-title { font-size: 20px; font-weight: 600; color: var(--text-secondary); }
@@ -2196,7 +2250,6 @@ select.text-prompt-input { cursor: pointer; }
 .score-prior-row { display: flex; align-items: center; gap: 10px; font-size: 12px; }
 .score-prior-week { color: var(--text-secondary); }
 .score-prior-shipped { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-.score-prior-combined { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
 .score-prior-cost { color: var(--text-muted); font-variant-numeric: tabular-nums; min-width: 56px; text-align: right; }
 
 /* Manager usage (#767, CROW-983). Same row rhythm and chip vocabulary as the
@@ -2251,6 +2304,41 @@ select.text-prompt-input { cursor: pointer; }
   padding: 1px 6px; border-radius: 10px;
   background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green);
 }
+
+/* Pipeline and Evals (crow#1982): what each merge costs, per repo, and the
+   last run of each eval suite. Everything wraps or shrinks: no sideways
+   scroll at phone width. */
+.merge-repo + .merge-repo { border-top: 1px solid var(--border-subtle); margin-top: 14px; padding-top: 14px; }
+.merge-repo-name { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.merge-recent, .eval-facts { margin-top: 2px; overflow-wrap: anywhere; }
+.merge-numbers { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
+.merge-number { min-width: 0; }
+.merge-number .score-chip-label { text-transform: none; letter-spacing: 0; font-size: 11px; }
+.merge-number .score-chip-value { font-size: 20px; }
+.merge-number-target { font-size: 11px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.merge-number.over .score-chip-value, .merge-table td.over, .eval-passed.over, .eval-case-note.over { color: var(--orange); }
+.merge-alert { font-size: 12px; line-height: 1.45; margin-top: 8px; color: var(--orange); overflow-wrap: anywhere; }
+.merge-details { margin-top: 10px; font-size: 12px; }
+.merge-details > summary { cursor: pointer; color: var(--text-secondary); padding: 4px 0; }
+.merge-table { width: 100%; border-collapse: collapse; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.merge-table th, .merge-table td { padding: 4px 3px; text-align: right; vertical-align: top; }
+.merge-table th:first-child, .merge-table td:first-child { text-align: left; padding-left: 0; white-space: nowrap; }
+.merge-table th { font-weight: 500; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
+.merge-table tbody tr + tr td { border-top: 1px solid var(--border-subtle); }
+.merge-th-target { display: block; font-size: 10px; font-weight: 400; color: var(--text-muted); white-space: nowrap; }
+.eval-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-top: 6px; }
+.eval-passed { font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.eval-change { font-size: 12px; color: var(--text-secondary); }
+.eval-command {
+  display: block; margin-top: 6px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+  background: var(--bg-surface); border: 1px solid var(--border-subtle); overflow-wrap: anywhere; user-select: all;
+}
+.eval-case { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 12px; padding: 4px 0; }
+.eval-case + .eval-case { border-top: 1px solid var(--border-subtle); }
+.eval-case-name { overflow-wrap: anywhere; min-width: 0; }
+.eval-case-tail { display: flex; gap: 10px; margin-left: auto; }
+.eval-case-note { color: var(--text-muted); }
+.eval-case-count { font-weight: 600; font-variant-numeric: tabular-nums; }
 
 .score-empty {
   display: flex; flex-direction: column; align-items: center; justify-content: center;
@@ -2754,7 +2842,7 @@ select.text-prompt-input { cursor: pointer; }
 @media (hover: hover) { .chat-meter:hover .chat-meter-detail { display: block; } }
 @media (prefers-reduced-motion: reduce) { .chat-meter-ring .fill { transition: none; } }
 
-/* The locked primary Manager's dispatch log (crow#1805, dispatch-log.js). */
+/* The dispatch log (crow#1805, dispatch-log.js). */
 .dispatch-log { display: flex; flex-direction: column; gap: 8px; }
 .dispatch-entry {
   background: var(--bg-surface);
@@ -2775,3 +2863,139 @@ select.text-prompt-input { cursor: pointer; }
 .dispatch-entry-detail { margin-top: 4px; color: var(--text-secondary); }
 .dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .dispatch-session-link { color: var(--accent); }
+
+/* The merge train (crow#1978, merge-train.js): one card per repo, one row per
+   PR in order. Rows wrap, so nothing scrolls sideways at phone width. */
+.train-note { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.train-note code { font-size: 12px; user-select: all; }
+.train-repo { margin-bottom: 14px; padding: 12px; background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px; }
+.train-repo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-bottom: 6px; }
+.train-repo-name { flex: 1 1 auto; margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.train-mode { font-size: 12px; color: var(--text-muted); }
+.train-cars { list-style: none; margin: 0; padding: 0; }
+.train-car { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 7px 0; font-size: 13px; }
+.train-car + .train-car { border-top: 1px solid var(--border-subtle); }
+.train-place { flex: 0 0 1.5em; color: var(--text-muted); font-variant-numeric: tabular-nums; text-align: right; }
+.train-title { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.train-pr { font-weight: 600; color: var(--accent); }
+.train-title .train-pr { margin-right: 6px; }
+.train-state { margin-left: auto; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.train-why { flex: 1 1 100%; padding-left: calc(1.5em + 10px); font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.train-heading { margin: 12px 0 2px; font-size: 12px; font-weight: 600; color: var(--text-secondary); }
+.train-table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.train-table th, .train-table td { padding: 4px 3px; text-align: right; vertical-align: top; }
+.train-table th:first-child, .train-table td:first-child { text-align: left; padding-left: 0; }
+.train-table th { font-weight: 500; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
+.train-table .over { color: var(--orange); }
+
+/* The CI queue on the Merge train page (crow#1787, ci-queue-view.js). */
+.ciq-repo { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }
+.ciq-repo-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.ciq-repo-name { font-weight: 600; font-size: 13px; color: var(--text-primary); }
+.ciq-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 5px 0; border-top: 1px solid var(--border-subtle); font-size: 12px; color: var(--text-primary); }
+.ciq-row .notif-actions { margin-top: 0; }
+.ciq-text { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+.ciq-pr { font-weight: 600; color: var(--accent); }
+.ciq-holder .ciq-text { font-weight: 600; }
+.ciq-decision { margin: 6px 0; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 4px; }
+.ciq-decision-title { font-size: 12px; font-weight: 600; color: var(--text-primary); }
+.ciq-note { margin: 4px 0; font-size: 12px; line-height: 1.45; color: var(--text-secondary); overflow-wrap: anywhere; }
+
+/* New (crow#1834, crow#1988; quick-spawn.js, new-box.js): one box in the board
+   pane, the line that says what Start will do, the pickers and the agent's
+   options, and the Starting rows in the sidebar. */
+.quick-spawn { max-width: 760px; display: flex; flex-direction: column; gap: 10px; }
+.quick-spawn .board-head { margin-bottom: 0; }
+.nb-plan { font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; min-height: 1.45em; }
+.nb-plan-problem { color: var(--orange); }
+.nb-pr-actions { display: flex; gap: 8px; }
+.nb-pr-action[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.nb-options { border: 1px solid var(--border-subtle); border-radius: 6px; }
+.nb-options-summary {
+  display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; font-size: 13px;
+  color: var(--text-primary); list-style: none; border-radius: 6px;
+}
+.nb-options-summary::-webkit-details-marker { display: none; }
+.nb-options-summary::after { content: '▾'; margin-left: auto; color: var(--text-muted); }
+.nb-options[open] > .nb-options-summary::after { content: '▴'; }
+.nb-options-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.nb-options-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.nb-options-grid { display: flex; flex-wrap: wrap; gap: 10px; padding: 2px 10px 10px; }
+.nb-options-grid .qs-field { flex: 1 1 150px; }
+.nb-options-grid select:disabled { opacity: 0.55; cursor: default; }
+.nb-options-note { padding: 0 10px 10px; font-size: 12px; color: var(--text-secondary); line-height: 1.45; }
+.nb-error-manager { color: var(--accent); }
+.qs-pickers[hidden], .nb-pr-actions[hidden], .nb-pr-action[hidden], .nb-options-note[hidden],
+.qs-host-note[hidden], .qs-send-next[hidden] { display: none; }
+.qs-pickers { display: flex; flex-wrap: wrap; gap: 10px; }
+.qs-field { flex: 1 1 200px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.qs-label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+.qs-note {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  font-size: 12px; color: var(--text-secondary); line-height: 1.45;
+  border: 1px dashed var(--border-strong); border-radius: 6px; padding: 8px 10px;
+}
+.qs-prompt { resize: vertical; min-height: 120px; line-height: 1.45; }
+.qs-error {
+  font-size: 12px; color: var(--red); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in srgb, var(--red) 50%, transparent); border-radius: 6px; padding: 8px 10px;
+}
+.qs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.qs-manager { margin-right: auto; font-size: 12px; color: var(--text-secondary); }
+.qs-manager:hover { color: var(--accent); }
+.qs-send { display: inline-flex; align-items: center; gap: 6px; }
+.quick-spawn .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
+.qs-note[hidden], .qs-error[hidden] { display: none; }
+/* The Host select's note (crow#1941, machine-picker.js), under the pickers. */
+.quick-spawn .qs-host-note { margin: -4px 0 0; font-size: 12px; line-height: 1.45; }
+@media (max-width: 720px), (pointer: coarse) {
+  .quick-spawn .text-prompt-input { font-size: 16px; } /* iOS zooms the page on focus below 16px */
+  .quick-spawn .text-prompt-btn, .nb-options-summary { min-height: 44px; }
+  .quick-spawn .qs-actions { flex-wrap: wrap; }
+}
+.quick-spawn-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-spawn-row:not(.qs-failed):not(.qs-lost) { cursor: default; }
+.qs-row-status { font-size: 11px; color: var(--text-muted); margin-top: 2px; overflow-wrap: anywhere; }
+.qs-failed .qs-row-status { color: var(--red); }
+.qs-lost .qs-row-status { color: var(--orange); }
+.qs-dismiss {
+  background: none; border: 0; border-radius: 5px; padding: 0 6px; cursor: pointer;
+  color: var(--text-muted); font-size: 15px; line-height: 18px;
+}
+.qs-dismiss:hover { color: var(--red); background: var(--accent-soft); }
+
+/* ---- Motion at rest (motion.js) ----
+   While nobody is using the window every pulse is held at full opacity, and a
+   working and an idle terminal row are then the same green dot. An outline, as
+   the held pulse owns box-shadow; it fades both ways. */
+.dot, .pill-dot { outline-color: transparent; transition: outline-color 0.3s ease; }
+.dot.pulse, .pill-dot.pulse { outline-style: solid; outline-width: 3px; }
+:root.motion-rest .dot.pulse, :root.motion-rest .pill-dot.pulse {
+  outline-color: color-mix(in srgb, var(--dot-color, currentColor) 35%, transparent);
+}
+
+/* ---- No motion on touch devices, or when the OS asks for less (crow#1922) ----
+   Keep this block last. On an iPad, running CSS animations made the whole UI
+   flicker and drop text; turning them all off stopped it. `any-pointer` keeps
+   matching an iPad with a trackpad attached (and matches a touchscreen laptop).
+   The !important rules also cover agent-view.css and settings.css, which load
+   after this file. What an animation said must still be readable without it:
+   - an active dot gets a still ring, since a working and an idle terminal row
+     (and the Manager pill) are otherwise the same green dot;
+   - the live "Thinking" label is solid text, not a gradient clipped to it. */
+@media (any-pointer: coarse), (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; }
+  .dot.pulse, .pill-dot.pulse {
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--dot-color, currentColor) 35%, transparent);
+  }
+  :root .dot.pulse, :root .pill-dot.pulse { outline: none; } /* the ring above says it */
+  .agent-thinking-live.shimmer .agent-row-label {
+    -webkit-background-clip: border-box !important; background-clip: border-box !important;
+    background: none !important; color: var(--text-secondary) !important;
+  }
+  .skel { background: var(--skel-still); }
+}
+@media (any-pointer: coarse) {
+  *, *::before, *::after { transition: none !important; }
+}

@@ -61,8 +61,8 @@ enum RPCWebSocketHandler {
             return (originOK && auth.isAuthorized) ? .upgrade() : .dontUpgrade
         } onUpgrade: { inbound, outbound, wsContext in
             // Captured at upgrade: first-run `run-setup` is a write+re-exec and
-            // must stay local-direct (loopback, no XFF) like SecretRoutes — on a
-            // non-loopback bind with auth still inert, Origin alone isn't enough
+            // must stay local-direct (loopback, no XFF) like SecretRoutes — a
+            // remote client with a valid session may use `/rpc`, but not this
             // (review Yellow / CROW-605).
             let localDirect = WebAuthGuard.isLocalDirect(
                 remoteAddress: wsContext.requestContext.remoteAddress,
@@ -99,7 +99,11 @@ enum RPCWebSocketHandler {
                 // by JSON-RPC id.
                 group.addTask {
                     for await frame in outStream {
-                        try await outbound.write(.text(frame.text))
+                        // Only `/rpc` frames are compressed, and not the ones
+                        // that carry a credential (`WebSocketDeflate`).
+                        try await WebSocketDeflate.$compressing.withValue(frame.compress) {
+                            try await outbound.write(.text(frame.text))
+                        }
                         frame.written?()
                     }
                 }
@@ -162,9 +166,21 @@ enum RPCWebSocketHandler {
                             }
 
                             let lane = RPCLanePolicy.lane(for: request)
-                            let accepted = await dispatcher.dispatch(lane: lane) {
-                                let response = await commandRouter.handle(request: request)
-                                Self.emit(response, to: outCont)
+                            let (routed, held) = RPCReplyDigest.take(from: request)
+                            let accepted = await dispatcher.dispatch(
+                                lane: lane, permit: RPCLanePolicy.permit(for: request)
+                            ) {
+                                let response = await RPCCaller.$isWebUI.withValue(true) {
+                                    await commandRouter.handle(request: routed)
+                                }
+                                if let held, let text = RPCReplyDigest.frame(
+                                    for: response, method: routed.method, held: held) {
+                                    outCont.yield(RPCOutboundFrame(text: text))
+                                } else {
+                                    Self.emit(
+                                        response, to: outCont,
+                                        compress: WebSocketDeflate.mayCompressReply(to: routed.method))
+                                }
                             }
                             // Answer rather than drop: a refused request that got no
                             // reply would sit until the client's deadline, which is
@@ -202,9 +218,8 @@ enum RPCWebSocketHandler {
                         // "fix" that by widening the catch; there is nothing to catch.
                         //
                         // The cause is not matchable by type from here either: `WSCore`'s
-                        // `InternalError` is package-private and `NIOWebSocket` is not a
-                        // declared dependency. So interpolate it — `messageTooLarge`
-                        // names itself. Do NOT branch on that string.
+                        // `InternalError` is package-private. So interpolate it —
+                        // `messageTooLarge` names itself. Do NOT branch on that string.
                         if !(error is CancellationError) {
                             CrowDaemon.log(
                                 "WARNING: /rpc read ended abnormally (per-message limit "
@@ -258,13 +273,14 @@ enum RPCWebSocketHandler {
     /// produced the response.
     private static func emit(
         _ response: JSONRPCResponse,
-        to continuation: AsyncStream<RPCOutboundFrame>.Continuation
+        to continuation: AsyncStream<RPCOutboundFrame>.Continuation,
+        compress: Bool = true
     ) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         guard let out = try? encoder.encode(response),
               let text = String(data: out, encoding: .utf8) else { return }
-        continuation.yield(RPCOutboundFrame(text: text))
+        continuation.yield(RPCOutboundFrame(text: text, compress: compress))
     }
 
     /// Methods / fields that must stay local-direct (loopback, no XFF), matching
@@ -273,8 +289,8 @@ enum RPCWebSocketHandler {
     ///
     /// - `run-setup`: write+re-exec of an arbitrary `dev_root`.
     /// - `set-config` when `defaults.binaries` change: absolute local binary paths
-    ///   that execute at the next agent launch (persistent RCE on an
-    ///   unauthenticated non-loopback bind). Other `set-config` fields flow through.
+    ///   that execute at the next agent launch (a remote web session must not
+    ///   choose what runs on the host). Other `set-config` fields flow through.
     /// - `open-in-vscode` / `open-terminal`: launch a GUI app on the daemon host
     ///   at the worktree path — a remote peer must not spawn host processes (CROW-749).
     /// - `gateway-*` / `web-password-*`: the CLI's route to the same secret
@@ -454,6 +470,31 @@ enum RPCWebSocketHandler {
             // Queues a session in Corveil with this machine's Corveil key
             // (crow#1824): a remote peer doesn't spend the key.
             return "sending a session to another machine is local-only"
+        case "machine-set":
+            // Whether this machine stays up, as its heartbeat tells Corveil
+            // (crow#1832). Gated like the label: a remote peer doesn't change
+            // what the machine it reaches says about itself.
+            return "setting whether this machine stays up is local-only"
+        case "create-manager":
+            // `host` (crow#1832) naming another machine, or `auto`, can send
+            // the Manager through Corveil dispatch with this machine's key,
+            // so it is gated like `dispatch-send`. Gated on the param, like
+            // `backfill-scan`'s `output_path`: a plain create-manager, and
+            // `host: local`, stay open to a signed-in browser.
+            guard let host = request.params?["host"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !host.isEmpty, host != "local", host != "this" else { return nil }
+            return "starting a Manager on another machine is local-only"
+        case "spawn-child":
+            // `host` (crow#1941) naming another machine, or `auto`: the same
+            // gate as `create-manager`'s, since another machine gets the
+            // session through Corveil dispatch with this machine's key. A
+            // plain spawn-child, which New sends with the
+            // picker off, and `host: this` stay open to a signed-in browser.
+            guard let host = request.params?["host"]?.stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !host.isEmpty, host != "local", host != "this" else { return nil }
+            return "starting a session on another machine is local-only"
         case "machine-fleet-preview":
             // The live-state push's next body (crow#1825). With the push off,
             // building it groups the workspaces into Corveil destinations by
@@ -461,6 +502,15 @@ enum RPCWebSocketHandler {
             // remote peer doesn't get to start that. `machine-get`'s fleet
             // status stays un-gated, like the heartbeat's.
             return "previewing the live-state push is local-only"
+        case "aws-profile-set", "aws-profile-remove":
+            // Which AWS profiles Crow asks about, and the account each should
+            // reach (crow#2014). Set once, on the machine whose profiles they
+            // are; a remote peer doesn't point it at another.
+            return "adding or removing an AWS profile is local-only"
+        case AWSSignInRPC.loginStartMethod:
+            // Gated on the mode: `browser` opens a window on the daemon host,
+            // like `open-terminal`. `device` stays open, so a phone can sign in.
+            return AWSSignInRPC.remoteDenial(request)
         case "notifications-add-sound":
             // Copies a file from a path on the daemon host into the sound library
             // (CROW-1147). A remote `/rpc` peer must not read arbitrary host

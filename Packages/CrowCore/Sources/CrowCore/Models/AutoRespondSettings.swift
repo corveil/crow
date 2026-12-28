@@ -30,7 +30,9 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
     /// Re-request review automatically when a CHANGES_REQUESTED PR's findings
     /// have been addressed and nobody has been asked to look again (CROW-921).
     /// Runs `gh pr edit --add-reviewer` from the daemon rather than asking the
-    /// agent to do it, so it works no matter which path fixed the PR.
+    /// agent to do it, so it works no matter which path fixed the PR. Also
+    /// asks the approvers again when the merge gate holds a Ship
+    /// session's PR only on `approval-stale` (crow#1973).
     ///
     /// Defaults to **true**, alongside `respondToChangesRequested`: the
     /// `addressChanges` prompt has always instructed the agent to re-request,
@@ -46,7 +48,7 @@ public struct AutoRespondSettings: Codable, Sendable, Equatable {
     public var prUpdateStrategy: PRUpdateStrategy
     /// How long, in days, a Crow PR may go without its base's newer commits
     /// before auto-rebase stops updating it mechanically and asks the agent to
-    /// run `/crow-modernize` instead (crow#1811): decide whether the PR still
+    /// run `/crow-catch-up` instead (crow#1811): decide whether the PR still
     /// belongs (MODERNIZE, REWORK or CLOSE) before it is rebased or merged
     /// onto a base that may have solved, moved or replaced what it changes.
     /// Measured from the oldest commit on the base that the PR doesn't have.

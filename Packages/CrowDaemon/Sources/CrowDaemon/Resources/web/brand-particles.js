@@ -25,8 +25,14 @@
 //   "Working…" ball, a pulse mark chat.js keeps and re-appends like the sidebar.
 // - One requestAnimationFrame loop drives every mark. It only runs while some
 //   mark is on screen (IntersectionObserver) and stops itself otherwise.
+// - It also stops while nobody is using the window (motion.js): a formation
+//   finishes and a beating ball stops at its brightest, then the marks' clock
+//   stands still, so they go on from the same frame when it starts again.
 // - prefers-reduced-motion: the formed crow (a pulse mark: the still sphere),
 //   drawn once, no loop.
+// - Touch devices (any-pointer: coarse) get no canvas at all: the static img, or
+//   the pulse marks' plain dot. An iPad flickered with CSS animations running
+//   (crow#1922), and particles are not yet shown to be safe there.
 // - setColor('gold'|'pink') recolors in place: the WebGL palette, the fallback
 //   imgs, the SVG favicon and any other `img[data-brand-static]`.
 (function () {
@@ -71,6 +77,13 @@
   let colorKnown = false;
   setTimeout(() => { if (!colorKnown) { colorKnown = true; kick(); } }, 2000);
 
+  // The marks' clock: the page's, less the time spent at rest.
+  let skew = 0;
+  let stoppedAt = null;
+  const clock = (now) => (stoppedAt === null ? now : stoppedAt) - skew;
+  const resting = () => !!window.crowMotion && window.crowMotion.resting();
+  if (window.crowMotion) window.crowMotion.onChange(() => kick());
+
   const motionQuery = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
   function motionOK() { return !(motionQuery && motionQuery.matches); }
   if (motionQuery && motionQuery.addEventListener) {
@@ -78,6 +91,10 @@
     // land on the formed crow, not freeze a half-formed one. A pulse mark has
     // no formation; draw() keeps it on the sphere.
     motionQuery.addEventListener('change', () => { for (const m of marks) { if (!m.pulsing) { m.anim = null; m.morph = 1; } } kick(); });
+  }
+
+  function touchDevice() {
+    return !!(window.matchMedia && window.matchMedia('(any-pointer: coarse)').matches);
   }
 
   function hash(i, salt, k) { const x = Math.sin((i + 1) * 12.9898 + salt * 78.233 + k * 37.719) * 43758.5453; return x - Math.floor(x); }
@@ -204,6 +221,7 @@
 
       this.morph = 1; this.anim = null; this.introPending = true;
       this.pulsing = false; this.beat0 = 0;
+      this.restAt = null; // at rest: when the ball's current beat peaks
       if (host.getAttribute('data-brand-mode') === 'pulse') this.holdSphere(0);
       this.visible = !('IntersectionObserver' in window); // assume on screen without IO
       this.sized = false;
@@ -274,7 +292,7 @@
     holdSphere(now) {
       const gl = this.gl;
       gl.bindBuffer(gl.ARRAY_BUFFER, this.bFrom); gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.spherePos);
-      this.pulsing = true; this.beat0 = now;
+      this.pulsing = true; this.beat0 = now; this.restAt = null;
       this.morph = 0; this.anim = null; this.introPending = false;
     }
 
@@ -285,8 +303,21 @@
       this.morph = 0; this.anim = { t0: now + delay, dur: INTRO_MS };
     }
 
+    // At rest: nothing left to finish. The crow holds any formed frame; the
+    // ball holds the peak of its beat, a quarter in, where it is brightest.
+    settled(now) {
+      if (this.introPending || this.anim) return false;
+      if (!this.pulsing) return true;
+      if (this.restAt === null) {
+        const beats = (now - this.beat0) / PULSE_MS;
+        this.restAt = this.beat0 + (Math.ceil(beats - 0.25) + 0.25) * PULSE_MS;
+      }
+      return now >= this.restAt;
+    }
+
     draw(now, motion) {
       const gl = this.gl;
+      if (this.restAt !== null) now = Math.min(now, this.restAt); // holds while another mark finishes
       if (!this.sized && !this.resize()) return;
       if (this.introPending) {
         this.introPending = false;
@@ -332,13 +363,15 @@
     raf = 0;
     if (!colorKnown) return;
     const motion = motionOK();
-    let drew = false;
-    for (const m of marks) {
-      if (!m.gl || !m.visible || !m.host.isConnected) continue;
-      m.draw(now, motion);
-      drew = true;
-    }
-    if (drew && motion) raf = requestAnimationFrame(frame);
+    const drawn = [...marks].filter((m) => m.gl && m.visible && m.host.isConnected);
+    const rest = resting();
+    if (!rest) for (const m of marks) m.restAt = null;
+    const moving = () => !rest || drawn.some((m) => !m.settled(clock(now)));
+    if (stoppedAt !== null && moving()) { skew += now - stoppedAt; stoppedAt = null; }
+    for (const m of drawn) m.draw(clock(now), motion);
+    if (!drawn.length || !motion) return;
+    if (moving()) raf = requestAnimationFrame(frame);
+    else if (stoppedAt === null) stoppedAt = now;
   }
   function kick() {
     if (!raf && marks.size && typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(frame);
@@ -359,9 +392,9 @@
     if (byHost.has(host)) return byHost.get(host);
     const img = host.querySelector('img');
     if (img) img.setAttribute('data-brand-static', '');
-    const m = new Mark(host);
-    const live = m.gl ? m : null;
-    byHost.set(host, live); // a failed mount stays failed: no retry loop of new contexts
+    const m = touchDevice() ? null : new Mark(host);
+    const live = m && m.gl ? m : null;
+    byHost.set(host, live); // a failed or skipped mount stays that way: no retry loop of new contexts
     if (live) { marks.add(live); kick(); }
     return live;
   }
@@ -375,9 +408,9 @@
   function replay(host) {
     const m = host ? byHost.get(host) : null;
     if (!m || !m.gl) return;
-    m.pulsing = false;
+    m.pulsing = false; m.restAt = null;
     m.anim = null; m.morph = 1; m.introPending = true; m.sized = false;
-    if (colorKnown && m.host.isConnected) m.draw(performance.now(), motionOK());
+    if (colorKnown && m.host.isConnected) m.draw(clock(performance.now()), motionOK());
     kick();
   }
 
@@ -388,7 +421,7 @@
   function pulse(host) {
     const m = host ? byHost.get(host) : null;
     if (!m || !m.gl) return;
-    const now = performance.now();
+    const now = clock(performance.now());
     m.holdSphere(now); m.sized = false;
     if (colorKnown && m.host.isConnected) m.draw(now, motionOK());
     kick();

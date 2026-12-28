@@ -138,7 +138,7 @@ public enum WorktreePathPolicy {
     /// `standardizingPath`: on Darwin those strip a leading `/private` only when
     /// the result exists, so the dev root and a not-yet-created child under it
     /// would resolve to different prefixes.
-    static func resolve(_ path: String) -> String {
+    public static func resolve(_ path: String) -> String {
         var existing = path
         var tail: [String] = []
         while !existing.isEmpty, existing != "/", !FileManager.default.fileExists(atPath: existing) {

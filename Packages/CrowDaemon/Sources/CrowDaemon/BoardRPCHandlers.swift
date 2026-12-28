@@ -13,7 +13,8 @@ func makeBoardHandlers(
     sessionService: SessionService?,
     reviewSerializer: ReviewKickoffSerializer,
     devRoot: String,
-    dispatcher: DeterministicDispatcher? = nil
+    dispatcher: DeterministicDispatcher? = nil,
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -31,10 +32,11 @@ func makeBoardHandlers(
                 // A failed deterministic dispatch shows on its row (crow#1806).
                 let failures = await dispatcher?.failureNotes() ?? [:]
                 return await MainActor.run {
-                    let fmt = ISO8601DateFormatter()
+                    let fmt = SharedISO8601.plain
+                    let linkedSessions = appState.linkedSessionLookup()
                     let issues: [JSONValue] = appState.filteredAssignedIssues.map { issue in
                         let status = issue.projectStatus == .unknown ? TicketStatus.backlog : issue.projectStatus
-                        let linked = appState.linkedSession(for: issue)
+                        let linked = linkedSessions.session(for: issue)
                         let row: [String: JSONValue] = [
                             "id": .string(issue.id),
                             "number": .int(issue.number),
@@ -91,68 +93,20 @@ func makeBoardHandlers(
             return empty
         },
 
-        // Board actions — forward-only (need the app's coordinators to spawn
-        // workspaces). Error when the app isn't running, like quick-action.
-        // Work-on-issue types `/crow-workspace <url>` (or `--explore` for an
-        // exploration session, CROW-1149) into the primary Manager terminal and
-        // lets that agent do the worktree/session setup. Forwarded to the app
-        // when it's running; with the app down the daemon drives its OWN Manager
-        // window directly — it registered that window, so it holds the live tmux
-        // binding (no stale-index adoption). (ADR 0007; M-E2)
+        // One ticket URL to crowd's `start-work` (crow#1804, #1988): no Manager
+        // is involved. See `dispatchWorkOnIssue`.
         "work-on-issue": { params in
             guard sessionService != nil else {
                 throw DaemonRPCError.applicationError(
                     "Working on an issue requires tmux on the daemon host")
             }
-            // Deterministic dispatch (crow#1804): with the flag on, the URL
-            // goes to crowd's `start-work` and nothing reaches the primary.
-            if deterministicDispatchEnabled(devRoot: devRoot) {
-                return try await dispatchWorkOnIssue(
-                    params, appState: appState, dispatcher: try requireDispatcher(dispatcher), devRoot: devRoot)
-            }
-            // MCP `start_work` (CROW-1563): only a tracked issue's canonical
-            // URL, and only into a primary whose agent owns its pane and
-            // whose operator hasn't blocked MCP writes. See
-            // `EngineMCPGuard.startWork`.
-            if let origin = try daemonMCPOrigin(params) {
-                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-                // A primary on the SDK runtime gets the line as a queued turn
-                // through its input route (crow#1634), with the same guards.
-                if let sessionService, let runtime = await sessionService.agentRuntime,
-                   await sessionService.isSDKManager(AppState.managerSessionID) {
-                    return try await EngineMCPGuard.startWorkOnRuntime(
-                        origin: origin, params: params, config: config, appState: appState,
-                        limiter: .shared, router: AgentInputRouter(appState: appState, runtime: runtime))
-                }
-                return try await MainActor.run {
-                    // Read next to the paste, as `send_prompt` does (CROW-1562).
-                    // Delivery defaults to `TerminalRouter.deliver`, which
-                    // throws when tmux doesn't take the line, so the client
-                    // and the audit never get a false `typed`.
-                    try EngineMCPGuard.startWork(
-                        origin: origin, params: params, config: config, appState: appState,
-                        limiter: .shared, paneCommands: TerminalRouter.paneCurrentCommands())
-                }
-            }
-            guard let url = params["url"]?.stringValue, !url.isEmpty else {
-                throw DaemonRPCError.invalidParams("url required")
-            }
-            guard isSafeIssueURL(url) else {
-                throw DaemonRPCError.invalidParams("url must be a well-formed http(s) URL with no control characters")
-            }
-            let explore = params["explore"]?.boolValue == true
-            return try await sendToPrimaryManager(
-                workspaceLaunchCommand(urls: [url], explore: explore), appState: appState,
-                sessionService: sessionService)
+            return try await dispatchWorkOnIssue(
+                params, appState: appState, dispatcher: try requireDispatcher(dispatcher), devRoot: devRoot)
         },
-        // Batch counterpart of work-on-issue (#752): types ONE
-        // `/crow-batch-workspace <url1> <url2> …` line, so the Manager runs the
-        // parallel batch skill once instead of N sequential `/crow-workspace`
-        // submissions. Single-line by construction — TerminalRouter turns
-        // newlines into Enter presses, so an embedded newline would split the
-        // prompt (cf. #161). Unsafe URLs are dropped and reported back in
-        // `rejected` rather than failing the whole batch, so one bad ticket
-        // can't block the rest.
+        // Batch counterpart of work-on-issue (#752): each URL runs its own
+        // `start-work`, in parallel up to the dispatcher's cap. Unsafe URLs are
+        // dropped and reported back in `rejected` rather than failing the
+        // whole batch, so one bad ticket can't block the rest.
         "batch-work-on-issues": { params in
             guard sessionService != nil else {
                 throw DaemonRPCError.applicationError(
@@ -175,19 +129,9 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("urls must be well-formed http(s) URLs with no control characters")
             }
             let explore = params["explore"]?.boolValue == true
-            // Deterministic dispatch (crow#1804): each URL runs its own
-            // `start-work`, in parallel up to the dispatcher's cap.
-            if deterministicDispatchEnabled(devRoot: devRoot) {
-                let acks = try await requireDispatcher(dispatcher).start(
-                    valid.map { DispatchRequest(url: $0, explore: explore, origin: .board) })
-                return batchDispatchResult(urls: valid, acks: acks, rejected: rejected)
-            }
-            var result = try await sendToPrimaryManager(
-                workspaceLaunchCommand(urls: valid, explore: explore), appState: appState,
-                sessionService: sessionService)
-            result["sent"] = .int(valid.count)
-            result["rejected"] = .array(rejected.map { .string($0) })
-            return result
+            let acks = try await requireDispatcher(dispatcher).start(
+                valid.map { DispatchRequest(url: $0, explore: explore, origin: .board) })
+            return batchDispatchResult(urls: valid, acks: acks, rejected: rejected)
         },
         // Starting a review forwards to the app when it's running; with the app
         // down it runs on the daemon's own SessionService — cloning the PR,
@@ -202,28 +146,38 @@ func makeBoardHandlers(
             // `terminal` or `sdk` (crow#1635); absent takes
             // `sdkRuntime.byKind.review`. An explicit `sdk` the review can't
             // run on is refused before anything is cloned.
-            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
+            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot, sdkHost: sdkHost)
             let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
             let origin = try daemonMCPOrigin(params)
             // The session that asked (crow#1820): the stdio caller's over MCP,
             // `from_session` from `crow start-review`. Resolved now, so it
             // names a session that exists when the review is asked for.
             let caller = EngineMCPGuard.lineageCaller(origin: origin, params: params)
-            let parent = await MainActor.run {
-                SessionLineage.parent(of: caller, sessions: appState.sessions, config: config)
+            // The kickoff log tells a work, review or job session's agent
+            // from the operator (crow#1916).
+            let (parent, kickoffOrigin) = await MainActor.run {
+                (SessionLineage.parent(of: caller, sessions: appState.sessions),
+                 ReviewKickoffOrigin.forCaller(caller, sessions: appState.sessions))
             }
+            // The serializer hands back only the id, so the reason a kickoff
+            // started nothing rides beside it (crow#1863).
+            let failure = KickoffFailureBox()
             // MCP `start_review` (CROW-1563): only a tracked GitHub pull
             // request, by its canonical URL. See `EngineMCPGuard.startReview`.
-            // An agent asking is not the operator: the review round budget
-            // binds it (crow#1816).
             if let origin {
                 return try await EngineMCPGuard.startReview(
-                    origin: origin, params: params, config: config, limiter: .shared
+                    origin: origin, params: params, config: config, limiter: .shared,
+                    refusal: { failure.value }
                 ) { url in
                     let task = await reviewSerializer.enqueue(url: url) {
-                        await sessionService.createReviewSession(
+                        switch await sessionService.startReviewSession(
                             prURL: url, selectAfterCreate: false, runtime: runtime, origin: .mcp,
-                            parentSessionID: parent)
+                            parentSessionID: parent) {
+                        case .success(let id): return id
+                        case .failure(let reason):
+                            if reason.isSelfReviewRefusal { failure.set(reason) }
+                            return nil
+                        }
                     }
                     return await task.value
                 }
@@ -231,12 +185,11 @@ func makeBoardHandlers(
             guard let url = params["url"]?.stringValue, !url.isEmpty else {
                 throw DaemonRPCError.invalidParams("url required")
             }
-            // The serializer hands back only the id, so the reason a kickoff
-            // started nothing rides beside it (crow#1863).
-            let failure = KickoffFailureBox()
+            let choice = try agentStartChoice(params)
             let task = await reviewSerializer.enqueue(url: url) {
                 switch await sessionService.startReviewSession(
-                    prURL: url, selectAfterCreate: false, runtime: runtime, parentSessionID: parent) {
+                    prURL: url, selectAfterCreate: false, runtime: runtime, origin: kickoffOrigin,
+                    parentSessionID: parent, choice: choice) {
                 case .success(let id): return id
                 case .failure(let reason):
                     failure.set(reason)
@@ -250,8 +203,7 @@ func makeBoardHandlers(
             return ["session_id": .string(id.uuidString)]
         },
         // Batch counterpart of start-review (CROW-865), backing the Reviews
-        // board's "Start Review (N)". Unlike batch-work-on-issues this types
-        // nothing at the Manager — it enqueues N kickoffs on the same
+        // board's "Start Review (N)". It enqueues N kickoffs on the same
         // serializer, so the dedupe stays race-free (the old desktop
         // `onBatchStartReview` fanned out in parallel and did race, #212/#266).
         //
@@ -285,7 +237,7 @@ func makeBoardHandlers(
                 throw DaemonRPCError.invalidParams("urls must be well-formed http(s) URLs with no control characters")
             }
             // One runtime for the batch (crow#1635), checked before any kickoff.
-            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot)
+            let runtime = try await reviewRuntimeParam(params, sessionService: sessionService, devRoot: devRoot, sdkHost: sdkHost)
             for url in valid {
                 _ = await reviewSerializer.enqueue(url: url) {
                     await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, runtime: runtime)
@@ -313,7 +265,8 @@ func makeBoardHandlers(
 /// resolved at kickoff). An explicit `sdk` is checked now, against the flag and
 /// the review agent, so a refusal reaches the caller before anything is cloned.
 func reviewRuntimeParam(
-    _ params: [String: JSONValue], sessionService: SessionService, devRoot: String
+    _ params: [String: JSONValue], sessionService: SessionService, devRoot: String,
+    sdkHost: @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) async throws -> AgentRuntime? {
     let requested: AgentRuntime
     switch params["runtime"] {
@@ -325,9 +278,12 @@ func reviewRuntimeParam(
         requested = runtime
     }
     let settings = ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime ?? SDKRuntimeSettings()
+    // Whether this host can start the review agent on the SDK: asked only
+    // of an agent the check holds back (crow#1875: Codex).
+    let host = requested == .sdk ? await sdkHost() : nil
     return try await MainActor.run {
         do {
-            return try sessionService.reviewRuntime(requested: requested, settings: settings)
+            return try sessionService.reviewRuntime(requested: requested, settings: settings, host: host)
         } catch {
             throw DaemonRPCError.applicationError(error.localizedDescription)
         }
@@ -358,12 +314,17 @@ func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
     ]
 }
 
-/// `work-on-issue` while deterministic dispatch is on (crow#1804). An MCP
+/// `work-on-issue` (crow#1804). An MCP
 /// call keeps `start_work`'s budget, URL rules and audit
-/// (``EngineMCPGuard/startWorkDispatched(origin:params:config:appState:limiter:dispatch:)``);
-/// a local one gets the board's URL check. Either way the answer comes once
-/// the dispatch is started: `status` is `dispatched` or `already_dispatching`,
-/// and the setup's own result goes to `crowd-automation.log`.
+/// (``EngineMCPGuard/startWork(origin:params:config:appState:limiter:dispatch:)``);
+/// a local one gets the board's URL check and the ``AgentStartChoice`` params.
+/// So are `cascade` and `cascade_flags` (``epicCascade(_:)``).
+/// The answer comes once the dispatch is started: `status` is `dispatched` or
+/// `already_dispatching`, and the setup's own result goes to the dispatch log.
+///
+/// `wait: true` (crow#1988, local callers) answers when the setup has
+/// finished instead, with what it did (``dispatchOutcomeResult(_:)``), so New
+/// can open the session, or keep the text and say what failed.
 func dispatchWorkOnIssue(
     _ params: [String: JSONValue], appState: AppState, dispatcher: DeterministicDispatcher, devRoot: String
 ) async throws -> [String: JSONValue] {
@@ -372,7 +333,7 @@ func dispatchWorkOnIssue(
         // A Corveil dispatch run names the workspace it was approved for
         // (crow#1824): `start-work` sets the ticket up there or nowhere.
         let pinned = params["workspace"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
-        return try await EngineMCPGuard.startWorkDispatched(
+        return try await EngineMCPGuard.startWork(
             origin: origin, params: params, config: config, appState: appState, limiter: .shared
         ) { url, explore in
             await dispatcher.start([
@@ -387,14 +348,49 @@ func dispatchWorkOnIssue(
         throw DaemonRPCError.invalidParams("url must be a well-formed http(s) URL with no control characters")
     }
     let explore = params["explore"]?.boolValue == true
-    let ack = await dispatcher.start([DispatchRequest(url: url, explore: explore, origin: .board)]).first ?? .dispatched
+    let request = DispatchRequest(
+        url: url, explore: explore, cascade: try epicCascade(params), origin: .board,
+        choice: try agentStartChoice(params))
+    if params["wait"]?.boolValue == true {
+        guard let outcome = await dispatcher.dispatch(request) else {
+            return [
+                "ok": .bool(false), "route": .string("start-work"), "url": .string(url),
+                "explore": .bool(explore), "status": .string(DispatchAck.alreadyDispatching.rawValue),
+            ]
+        }
+        return dispatchOutcomeResult(outcome)
+    }
+    let ack = await dispatcher.start([request]).first ?? .dispatched
     return [
         "ok": .bool(true), "route": .string("start-work"), "url": .string(url),
         "explore": .bool(explore), "status": .string(ack.rawValue),
     ]
 }
 
-/// `batch-work-on-issues`' answer while deterministic dispatch is on: one
+/// `work-on-issue --wait`'s answer: `status` is `ok`, with `session_id` and
+/// `session_name`, or `error`, with `step`, `message`, and either the
+/// `fallback_manager` finishing the setup (`id`, `name`) or `no_fallback_reason`.
+func dispatchOutcomeResult(_ outcome: DispatchOutcome) -> [String: JSONValue] {
+    var result: [String: JSONValue] = [
+        "ok": .bool(outcome.ok), "route": .string("start-work"), "url": .string(outcome.request.url),
+        "explore": .bool(outcome.request.explore), "status": .string(outcome.ok ? "ok" : "error"),
+    ]
+    if outcome.ok {
+        if let id = outcome.sessionID { result["session_id"] = .string(id.uuidString) }
+        if let name = outcome.sessionName { result["session_name"] = .string(name) }
+        if let warning = StartWorkRunner.warningText(outcome.result) { result["warning"] = .string(warning) }
+        return result
+    }
+    result["step"] = outcome.result["step"] ?? .string("?")
+    result["message"] = outcome.result["message"] ?? .string("")
+    if let manager = outcome.fallbackManager {
+        result["fallback_manager"] = .object(["id": .string(manager.id.uuidString), "name": .string(manager.name)])
+    }
+    if let reason = outcome.noFallbackReason { result["no_fallback_reason"] = .string(reason) }
+    return result
+}
+
+/// `batch-work-on-issues`' answer: one
 /// `results` row per accepted URL, plus the `sent` / `rejected` keys the board
 /// already reads.
 func batchDispatchResult(urls: [String], acks: [DispatchAck], rejected: [String]) -> [String: JSONValue] {
@@ -408,33 +404,6 @@ func batchDispatchResult(urls: [String], acks: [DispatchAck], rejected: [String]
         "sent": .int(acks.filter { $0 == .dispatched }.count),
         "rejected": .array(rejected.map { .string($0) }),
     ]
-}
-
-/// Hand a `/crow-workspace` line to the primary Manager: typed into its
-/// terminal, or, when it runs on the SDK, sent as one queued turn with a
-/// command id through its input route (crow#1634). `route` and, for the SDK,
-/// `command_id` say which.
-func sendToPrimaryManager(
-    _ text: String, appState: AppState, sessionService: SessionService?,
-    origin: AgentInputOrigin = .workOnIssue
-) async throws -> [String: JSONValue] {
-    let managerID = AppState.managerSessionID
-    if let sessionService, await sessionService.isSDKManager(managerID) {
-        do {
-            let receipt = try await sessionService.deliverToSDKManager(
-                sessionID: managerID, text: text, origin: origin)
-            return receipt.json.merging(["ok": .bool(true)]) { $1 }
-        } catch {
-            throw DaemonRPCError.applicationError(error.localizedDescription)
-        }
-    }
-    return try await MainActor.run {
-        guard let managerTerminal = appState.terminals[managerID]?.first else {
-            throw DaemonRPCError.applicationError("The Manager is still starting — try again in a moment")
-        }
-        TerminalRouter.send(managerTerminal, text: text)
-        return ["ok": .bool(true), "route": .string("terminal")]
-    }
 }
 
 /// The reason a serialized review kickoff started nothing (crow#1863). Set by

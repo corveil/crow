@@ -18,6 +18,25 @@ private func optionalUUIDParam(_ params: [String: JSONValue], _ key: String) thr
     return id
 }
 
+/// What `new-session` answers, for a session it just created or one an
+/// earlier call with the same `request_key` did (crow#1935).
+private func newSessionReply(_ session: Session) -> [String: JSONValue] {
+    var body: [String: JSONValue] = [
+        "session_id": .string(session.id.uuidString),
+        "name": .string(session.name),
+        "agent_kind": .string(session.agentKind.rawValue),
+        "agent_runtime": .string(session.agentRuntime.rawValue),
+    ]
+    if let setting = session.mergeSetting?.mode {
+        body["autonomy"] = .string(setting.rawValue)
+        // The setting's contract. crowd gives it to the session's agent
+        // itself once the agent is up (`deliverAutonomySeeds`), so a
+        // caller needn't pass it on.
+        body["seed"] = .string(setting.seed)
+    }
+    return body
+}
+
 /// Open Scratch items keyed by the Manager session they link. A done item is
 /// dropped so the header control disappears after "Mark Scratch Done". When
 /// several open items point at one session, the newest `updatedAt` wins; ties
@@ -46,7 +65,11 @@ func makeSessionHandlers(
     sessionService: SessionService?,
     autoRespond: AutoRespondCoordinator?,
     agentRuntime: (any AgentRuntimeControl)? = nil,
-    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
+    sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil },
+    sharedJobs: SharedJobsService? = nil,
+    mergeNumbers: MergeNumbersService? = nil,
+    awsSignIn: AWSSignInService? = nil,
+    releases: ReleaseRPC? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -96,9 +119,19 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
-            // The merge mode at creation (crow#1817): `send` or `stop`.
-            // Absent: none of its own, so `SessionAutonomy.resolve` derives it.
+            let isCascade = params["cascade"]?.boolValue == true
+            guard !(isExplore && isCascade) else {
+                throw DaemonRPCError.invalidParams("explore and cascade can't be combined")
+            }
+            // Model, effort and permission mode (crow#1988): `setup.sh` passes
+            // on what New picked. The agent is read above.
+            let choice = try agentStartChoice(params)
+            // The merge setting at creation (crow#1817, crow#1977). Absent:
+            // the default, which `SessionAutonomy.resolve` derives.
             let autonomy = try parseAutonomyParam(params["autonomy"])
+            // One per caller's attempt (crow#1935): a repeat with the same key
+            // gets the session the first call created.
+            let requestKey = try optionalUUIDParam(params, "request_key")
             // Read once, off the main actor, as `list-sessions` does.
             let config = ConfigStore.loadConfig(devRoot: devRoot)
             let sdkRuntime = config?.sdkRuntime ?? SDKRuntimeSettings()
@@ -117,36 +150,33 @@ func makeSessionHandlers(
             let host = sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agentKind)
                 ? await sdkHost() : nil
             return try await MainActor.run {
+                // Looked up in the same main-actor block that appends, so two
+                // calls with one key can't both create. The key alone
+                // decides: names aren't unique (crow#1935).
+                if let requestKey,
+                   let existing = appState.sessions.first(where: { $0.creationKey == requestKey }) {
+                    return newSessionReply(existing)
+                }
                 // Refused before anything is created: an explicit `sdk` the
                 // session can't run on never becomes a terminal session.
                 let runtime: AgentRuntime
                 do {
                     runtime = try sdkRuntime.newSessionRuntime(
                         requested: requestedRuntime, kind: .work, agent: agentKind, host: host)
+                    try choice.check(agent: agentKind, runtime: runtime)
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }
-                let parent = SessionLineage.parent(
-                    of: caller, sessions: appState.sessions, config: config ?? AppConfig())
-                let session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      agentRuntime: runtime, isExplore: isExplore, autonomy: autonomy,
-                                      parentSessionID: parent)
-                appState.sessions.append(session)
-                store.mutate { $0.sessions.append(session) }
-                var body: [String: JSONValue] = [
-                    "session_id": .string(session.id.uuidString),
-                    "name": .string(session.name),
-                    "agent_kind": .string(session.agentKind.rawValue),
-                    "agent_runtime": .string(session.agentRuntime.rawValue),
-                ]
-                if let autonomy {
-                    body["autonomy"] = .string(autonomy.rawValue)
-                    // The mode's contract. crowd gives it to the session's agent
-                    // itself once the agent is up (`deliverAutonomySeeds`), so a
-                    // caller needn't pass it on.
-                    body["seed"] = .string(autonomy.seed)
-                }
-                return body
+                let parent = SessionLineage.parent(of: caller, sessions: appState.sessions)
+                var session = Session(name: name, kind: .work, agentKind: agentKind,
+                                      agentRuntime: runtime, isExplore: isExplore, isCascade: isCascade,
+                                      mergeSetting: autonomy.map { StoredMergeSetting(mode: $0, source: .set) },
+                                      parentSessionID: parent, creationKey: requestKey)
+                choice.apply(to: &session)
+                let created = session
+                appState.sessions.append(created)
+                store.mutate { $0.sessions.append(created) }
+                return newSessionReply(created)
             }
         },
 
@@ -166,12 +196,12 @@ func makeSessionHandlers(
             // `recording`.
             let recording = await RecordingStatusJSON.Context.load(devRoot: devRoot, config: config)
             let largeContext = (config?.contextCompaction ?? ContextCompactionSettings()).effectiveMinContextTokens
-            let (rows, contextSources, groups): ([[String: JSONValue]], [SessionContextReport.Source], SessionGroupState) = await MainActor.run {
-                // The sidebar's session groups (crow#1826): place the sessions
-                // that qualify (while `threads.groups` is on) before reading
-                // each row's `group_id`, so a join shows on this poll. Writes
-                // only when something moved.
-                let groups = SessionGroupService(appState: appState, store: store).reconcile(config: config)
+            // The releases sessions work on (crow#2017), for each one's card and
+            // the Inbox. What one waits for is a reason its session needs you.
+            let releaseRows = releases?.sessionsJSON() ?? .array([])
+            let releaseWaits = releases.map { _ in ReleaseRPC.waits(in: releaseRows) }
+            let (rows, contextSources): ([[String: JSONValue]], [SessionContextReport.Source]) = await MainActor.run {
+                if let releaseWaits { appState.releaseWaits = releaseWaits }
                 // One pass per poll. Newest open item wins when more than one
                 // Scratch points at the same Manager (Explore itself is 1:1;
                 // a later `todo link` is the one just attached).
@@ -184,10 +214,11 @@ func makeSessionHandlers(
                 let contextSources = appState.sessions.compactMap {
                     SessionContextReport.source(for: $0, appState: appState)
                 }
-                let rows = appState.sessions.map { session -> [String: JSONValue] in
+                let issues = appState.assignedIssueLookup()
+                var rows = appState.sessions.map { session -> [String: JSONValue] in
                     // Board issue linked to this session (exact ticket URL, plus
                     // the Jira-key fallback). Also backs `labels` below.
-                    let issue = appState.assignedIssue(for: session)
+                    let issue = issues.issue(for: session)
                     var object: [String: JSONValue] = [
                         "id": .string(session.id.uuidString),
                         "name": .string(session.name),
@@ -201,6 +232,10 @@ func makeSessionHandlers(
                         "agent_kind": .string(session.agentKind.rawValue),
                         // `terminal` or `sdk` (#1614). Additive; older clients ignore it.
                         "agent_runtime": .string(session.agentRuntime.rawValue),
+                        // Whether `set-runtime` moves this session's kind and
+                        // harness (crow#1873): the web UI's runtime pill
+                        // reads it. Additive; older clients ignore it.
+                        "runtime_switchable": .bool(session.runtimeSwitchable),
                         // An SDK session's detached runner (crow#1618); null
                         // for terminal sessions.
                         "agent_runner": AgentRunnerInfo.field(for: session, runtime: agentRuntime),
@@ -235,6 +270,8 @@ func makeSessionHandlers(
                         // "Exploring" badge so a bootstrap-only session isn't
                         // mistaken for a build. Additive; older clients ignore it.
                         "is_explore": .bool(session.isExplore),
+                        // An epic's cascade session: its card on the board opens it.
+                        "is_cascade": .bool(session.isCascade),
                         // Extra-Manager workspace tag (CROW-1382) — drives the
                         // sidebar row's workspace label. Null for untagged and
                         // non-Manager sessions; the name is null when the tagged
@@ -252,13 +289,26 @@ func makeSessionHandlers(
                     ]
                     // The session that spawned it (crow#1820), whether or not
                     // that session still exists; null when none was recorded.
+                    // The web sidebar nests the row under it (crow#1984).
                     object["parent_session_id"] = session.parentSessionID.map { .string($0.uuidString) } ?? .null
+                    // Once that one is deleted, the nearest session above it
+                    // that still exists: the nesting goes on from there
+                    // (crow#2032). Null while the parent exists.
+                    object["family_parent_id"] = session.familyParentID.map { .string($0.uuidString) } ?? .null
+                    // Whether its parent gets child notices from it: true or
+                    // false for a child `spawn-child` started, null for every
+                    // other session (crow#1831). The web's Stop asks about the
+                    // first kind only.
+                    object["notify_parent"] = session.isSpawnedChild ? .bool(session.notifiesParent) : .null
                     // The Corveil dispatch run that started it and who asked
                     // (crow#1824), for the session header; null otherwise.
                     object["dispatch_run_id"] = session.dispatchRunID.map { .string($0) } ?? .null
                     object["dispatch_requested_by"] = session.dispatchRequestedBy.map { .string($0) } ?? .null
-                    // Its sidebar group (crow#1826), or null.
-                    object["group_id"] = SessionGroupRPC.rowField(session.id, in: groups)
+                    // Second PRs it opened that no session watches (crow#1833):
+                    // the Inbox's offer cards. Only when it has some.
+                    if let offers = appState.prOffers[session.id], !offers.isEmpty {
+                        object["pr_offers"] = .array(offers.map(SecondPROffers.json))
+                    }
                     // The session's snooze (crow#1828): the sidebar's Snoozed
                     // section and Woke pill read these.
                     object.merge(SessionSnoozeJSON.fields(for: session), uniquingKeysWith: { _, new in new })
@@ -266,14 +316,15 @@ func makeSessionHandlers(
                     // org names and text only — `list-sessions` is remote-readable
                     // (see the ⚠️ REDACTION note on `RecordingStatusJSON`).
                     if let recording { object["recording"] = recording.row(for: session, appState: appState) }
-                    // The merge mode (crow#1817): the web session menu's
-                    // "Merge mode" items read these.
+                    // The merge setting, and whether it waits on the operator
+                    // (crow#1977): the web's row, header and Inbox read these.
                     object.merge(
                         SessionAutonomyJSON.fields(for: session, appState: appState, config: config),
                         uniquingKeysWith: { _, new in new })
-                    // Settled as done for now (crow#1827): the sidebar's
-                    // Settled section and the session menu read these.
-                    object.merge(SessionSettlement.fields(for: session), uniquingKeysWith: { _, new in new })
+                    // Why a review ended without a verdict (crow#1921).
+                    object["review_failure"] = session.reviewFailure.map { .string($0) } ?? .null
+                    // Crow stopped prompting about its review (crow#1919).
+                    object["review_prompt_stop"] = ReviewPromptStopJSON.field(for: session, appState: appState)
                     if let worktree = appState.primaryWorktree(for: session.id) {
                         object["repo"] = .string(worktree.repoName)
                         object["branch"] = .string(worktree.branch)
@@ -295,7 +346,7 @@ func makeSessionHandlers(
                     // Ticket/review labels for the sidebar row's label pills —
                     // restores native `SessionRow`'s LabelPillsView, which read
                     // the same `labels(forSession:)` source (CROW-773).
-                    let labels = appState.labels(forSession: session)
+                    let labels = appState.labels(forSession: session, issue: issue)
                     if !labels.isEmpty {
                         object["labels"] = .array(labels.map { label in
                             .object([
@@ -326,12 +377,18 @@ func makeSessionHandlers(
                         // `list_stuck_sessions`). Additive — the web client ignores
                         // keys it doesn't read.
                         object["attention_since"] = .string(
-                            ISO8601DateFormatter().string(from: notification.timestamp))
+                            SharedISO8601.plain.string(from: notification.timestamp))
                     }
                     // Readiness for input (CROW-1475): the same fields, from the
                     // same code, as `get-session`.
                     object.merge(
                         AgentStateReport.fields(for: session, appState: appState, paneCommands: paneCommands),
+                        uniquingKeysWith: { _, new in new })
+                    // What it needs the operator for, and which of the four
+                    // sections that puts it in (crow#1987).
+                    object.merge(
+                        SessionNeeds.fields(for: session, needs: SessionNeeds.needs(
+                            for: session, appState: appState, config: config, paneCommands: paneCommands)),
                         uniquingKeysWith: { _, new in new })
                     // When the session last came back to the operator: the
                     // sidebar's inbox order (crow#1819). Every session kind.
@@ -339,7 +396,11 @@ func makeSessionHandlers(
                         SessionInboxTime.inboxAt(for: session, appState: appState))
                     return object
                 }
-                return (rows, contextSources, groups)
+                // A parent's children (crow#1830): read from the children's
+                // finished rows, so each child's `pill` is what its own row
+                // draws.
+                SessionChildren.attach(to: &rows, appState: appState)
+                return (rows, contextSources)
             }
             // Context size (CROW-1493), the same object `get-session` returns.
             // Read here, off the MainActor (#892); a session's transcript is
@@ -352,9 +413,24 @@ func makeSessionHandlers(
                     id.flatMap { contexts[$0] }, largeThreshold: largeContext)
                 return .object(object)
             }
+            // Jobs that keep failing (crow#1980), for the Inbox: this
+            // machine's own, then the shared ones it ran.
+            let local = (config?.jobs ?? []).compactMap { job in job.failing.map { (job: job, streak: $0) } }
+            let shared = await MainActor.run {
+                (sharedJobs?.definitions ?? []).compactMap { job in
+                    sharedJobs?.failing(job).map { (job: job, streak: $0) }
+                }
+            }
             return [
                 "sessions": .array(items), "flags": globalFlagsJSON(config),
-                "groups": SessionGroupRPC.sidebarJSON(groups),
+                "failing_jobs": JobRPC.failingJobsJSON(local + shared),
+                // Repos whose merges cost well above their normal, or whose
+                // held PR got an unasked suite (crow#1982), for the Inbox too.
+                "merge_alerts": await MainActor.run { mergeNumbers?.alertsJSON() } ?? .array([]),
+                // AWS profiles that sessions wait on (crow#2014), for the
+                // Inbox's sign-in cards.
+                "aws_waits": await MainActor.run { awsSignIn?.inboxJSON() } ?? .array([]),
+                "releases": releaseRows,
             ]
         },
 
@@ -379,11 +455,6 @@ func makeSessionHandlers(
             guard let tidStr = params["terminal_id"]?.stringValue, let tid = UUID(uuidString: tidStr) else {
                 throw DaemonRPCError.invalidParams("terminal_id required")
             }
-            // crow#1805: no agent launch into the locked primary's pane.
-            let owner = await MainActor.run {
-                appState.terminals.first { _, terminals in terminals.contains { $0.id == tid } }?.key
-            }
-            try lockRefusal("crow launch-agent on the primary Manager", owner, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Launching an agent requires tmux on the daemon host")
             }
@@ -401,8 +472,6 @@ func makeSessionHandlers(
             return ["ok": .bool(true)]
         },
         "restart-manager": { params in
-            // crow#1805: a restart stops the locked primary's agent.
-            try lockRefusal("crow restart-manager", AppState.managerSessionID, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Restarting the Manager requires tmux on the daemon host")
             }
@@ -419,9 +488,6 @@ func makeSessionHandlers(
             }
             let targetKind = AgentKind(rawValue: kindStr)
             let note = params["note"]?.stringValue
-            // crow#1805: a handoff replaces the locked primary's agent and
-            // types a handoff prompt into the new one.
-            try lockRefusal("crow handoff-agent on the primary Manager", id, devRoot: devRoot)
             guard let sessionService else {
                 throw DaemonRPCError.applicationError("Agent handoff requires tmux on the daemon host")
             }
@@ -577,20 +643,43 @@ func makeSessionHandlers(
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
                         throw DaemonRPCError.applicationError("Session not found")
                     }
-                    appState.sessions[idx].status = status
-                    appState.sessions[idx].updatedAt = Date()
-                    store.mutate { data in
-                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
-                            data.sessions[i].status = status
-                            data.sessions[i].updatedAt = Date()
+                    let snooze = sessionService?.snooze ?? SessionSnoozeController(appState: appState, store: store)
+                    // `paused` is an older Crow's word for setting a session
+                    // aside: it is snoozed with no end time (crow#1987), and
+                    // nothing stores it. One that is finished is reopened
+                    // first, as it was then.
+                    if status == .paused {
+                        if !SessionSnooze.isOpen(appState.sessions[idx]) {
+                            storeSessionStatus(id, .active, appState: appState, store: store)
                         }
+                        let paused: Session
+                        do { paused = try snooze.pause(sessionID: id) } catch {
+                            throw DaemonRPCError.applicationError(error.localizedDescription)
+                        }
+                        var result: [String: JSONValue] = [
+                            "session_id": .string(id.uuidString), "status": .string(paused.status.rawValue),
+                        ]
+                        result.merge(SessionSnoozeJSON.fields(for: paused), uniquingKeysWith: { _, new in new })
+                        return result
                     }
+                    storeSessionStatus(id, status, appState: appState, store: store)
+                    // Back to work ends a snooze, as it ended a pause.
+                    if status == .active { _ = try? snooze.unsnooze(sessionID: id) }
                     // The attention record's durable copy (crow#1812), as
                     // `updateSessionStatus` takes it.
                     if status == .completed || status == .archived {
                         sessionService?.attention.snapshot(sessionID: id)
                     }
-                    return ["session_id": .string(id.uuidString), "status": .string(status.rawValue)]
+                    var result: [String: JSONValue] = [
+                        "session_id": .string(id.uuidString), "status": .string(status.rawValue),
+                    ]
+                    // Completing it is the operator's call: the children
+                    // keep running, and the answer says how many there are
+                    // (crow#1830).
+                    if status == .completed {
+                        result["live_children"] = .int(SessionChildren.liveCount(of: id, in: appState.sessions))
+                    }
+                    return result
                 }
             }
             // MCP `set_session_status` (CROW-1564): the same write, behind the
@@ -609,7 +698,49 @@ func makeSessionHandlers(
                   let statusStr = params["status"]?.stringValue, let status = SessionStatus(rawValue: statusStr) else {
                 throw DaemonRPCError.invalidParams("session_id and status required")
             }
-            return try await write(id, status)
+            // crow#1831: archiving a parent with `with_children` archives the
+            // live children `spawn-child` started from it too; without it, the
+            // answer asks about them in a `warning`. Sessions that only record
+            // the parent are never touched.
+            let withChildren: Bool
+            do { withChildren = try ChildSpawn.withChildren(params) } catch let refusal as ChildSpawnRefusal {
+                throw DaemonRPCError.invalidParams(refusal.message)
+            }
+            if withChildren {
+                guard status == .archived else {
+                    throw DaemonRPCError.invalidParams(
+                        "with_children goes with archived: it archives the session's live children too.")
+                }
+            }
+            var result = try await write(id, status)
+            guard status == .archived else { return result }
+            let (parent, children) = await MainActor.run {
+                (appState.sessions.first(where: { $0.id == id }),
+                 ChildSpawn.spawnedLiveChildren(of: id, in: appState.sessions))
+            }
+            guard let parent, !children.isEmpty else { return result }
+            guard withChildren else {
+                result["live_children"] = .int(children.count)
+                result["warning"] = .string(ChildSpawn.archiveWarning(parent: parent, children: children))
+                return result
+            }
+            var archived: [JSONValue] = []
+            for child in children {
+                var row: [String: JSONValue] = [
+                    "session_id": .string(child.id.uuidString), "name": .string(child.name),
+                ]
+                do {
+                    _ = try await write(child.id, .archived)
+                    row["status"] = .string(SessionStatus.archived.rawValue)
+                } catch {
+                    row["error"] = .string(error.localizedDescription)
+                }
+                archived.append(.object(row))
+            }
+            CrowLog.info("[set-status] archived \(parent.name) (\(id.uuidString)) with "
+                + ChildSpawn.childCount(children.count))
+            result["children"] = .array(archived)
+            return result
         },
 
         // Lock/unlock a session (protects it from auto-cleanup). Mirrors
@@ -728,20 +859,27 @@ func makeSessionHandlers(
             // crow#1812: `crow quick-action` run inside a Crow session passes
             // `from_session`, like `crow send`: another session's, not a touch.
             let source: AttentionSource
+            let caller: UUID?
             switch params["from_session"] {
             case nil, .null?:
                 source = .operator
+                caller = nil
             case let value?:
-                guard let raw = value.stringValue, UUID(uuidString: raw) != nil else {
+                guard let raw = value.stringValue, let from = UUID(uuidString: raw) else {
                     throw DaemonRPCError.invalidParams("from_session must be a session UUID")
                 }
                 source = .session
+                caller = from
             }
             // Merge PR merges through the daemon when the session's code
             // backend can (CROW-1598): no agent turn, and it works with the
             // agent exited or rate-limited. `via_agent` is the web's "Ask agent
             // to merge" after a refusal, and GitLab always takes the prompt.
-            let viaAgent = params["via_agent"]?.boolValue ?? false
+            // Where the merge train acts, no agent merges either (crow#1983).
+            var viaAgent = params["via_agent"]?.boolValue ?? false
+            if viaAgent, action == .mergePR, await MainActor.run(body: { tracker?.mergesOnTrain(sessionID: id) == true }) {
+                viaAgent = false
+            }
             if action == .mergePR, !viaAgent,
                await MainActor.run(body: { autoRespond.supportsDirectMerge(sessionID: id) }) {
                 let headSha = params["head_sha"]?.stringValue
@@ -752,7 +890,7 @@ func makeSessionHandlers(
                 if let headSha, !PRMergeSnapshot.isCommitSha(headSha) {
                     throw DaemonRPCError.invalidParams("head_sha must be a commit SHA (7-64 hex characters)")
                 }
-                let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha)
+                let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha, caller: caller)
                 // The PR changed on the host. A merge already shows in
                 // `prStatus` (CROW-1602); refresh the board now so it, the
                 // stale-PR follow-up and auto-complete catch up without
@@ -974,10 +1112,17 @@ func makeSessionHandlers(
     return handlers
 }
 
-/// ``PrimaryManagerLock/refuse(_:sessionID:devRoot:)`` as the daemon's
-/// application error (crow#1805).
-private func lockRefusal(_ action: String, _ sessionID: UUID?, devRoot: String) throws {
-    if PrimaryManagerLock.applies(to: sessionID, devRoot: devRoot) {
-        throw DaemonRPCError.applicationError(PrimaryManagerLock.message(action))
+/// Write a session's status, for `set-status`. The operator has dealt with a
+/// review that failed, so its failure goes with it (crow#1987).
+@MainActor
+private func storeSessionStatus(_ id: UUID, _ status: SessionStatus, appState: AppState, store: JSONStore) {
+    let now = Date()
+    func write(_ sessions: inout [Session]) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        sessions[i].status = status
+        sessions[i].updatedAt = now
+        sessions[i].reviewFailure = nil
     }
+    write(&appState.sessions)
+    store.mutate { write(&$0.sessions) }
 }

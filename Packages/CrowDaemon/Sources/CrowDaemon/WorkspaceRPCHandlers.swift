@@ -1,5 +1,6 @@
 import CrowCore
 import CrowEngine
+import CrowGit
 import CrowIPC
 import CrowPersistence
 import Foundation
@@ -39,8 +40,22 @@ func makeWorkspaceHandlers(
                 return ["workspace": WorkspaceRPC.workspaceJSON(config.workspaces[index])]
             }
         },
+        // The repos cloned directly in one workspace's folder (crow#1834):
+        // the web UI's New picks its repo from these, and
+        // `spawn-child` takes any of them. Worktrees are not listed, so a repo
+        // `spawn-child` finds only through a worktree here (its clone lives
+        // elsewhere) isn't either.
+        "workspace-repos": { params in
+            try await mapRPCError {
+                let ref = try workspaceRefParam(params)
+                let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+                let workspace = config.workspaces[try WorkspaceRPC.resolveIndex(ref, in: config)]
+                return WorkspaceRPC.reposJSON(workspace, devRoot: devRoot)
+            }
+        },
         "workspace-add": { params in
             try await mapRPCError {
+                try await refuseSelfReviewChangeFromAgent(params, appState: appState)
                 guard let rawName = try WorkspaceRPC.patchString(params, "name") else {
                     throw RPCError.invalidParams("name is required")
                 }
@@ -75,6 +90,7 @@ func makeWorkspaceHandlers(
                 guard WorkspaceRPC.hasAnyField(params) else {
                     throw RPCError.invalidParams("Nothing to edit — provide at least one field")
                 }
+                try await refuseSelfReviewChangeFromAgent(params, appState: appState)
                 let force = try WorkspaceRPC.flag(params, "force")
 
                 // The rename guard needs AppState (session worktrees), which is
@@ -162,8 +178,8 @@ func makeWorkspaceHandlers(
                     let index = try WorkspaceRPC.resolveIndex(ref, in: config)
                     let removed = config.workspaces.remove(at: index)
                     // Removing the default Manager workspace clears the
-                    // default (CROW-1386), so "+" opens the dialog instead of
-                    // failing on a name that no longer exists.
+                    // default (CROW-1386), so creating a Manager doesn't
+                    // fail on a name that no longer exists.
                     return (removed, config.reconcileManagerWorkspaceDefault(previousWorkspaces: previous))
                 }
                 return [
@@ -278,4 +294,41 @@ private func workspaceReferenceDenial(
         parts.append("\(references.jobs) job\(references.jobs == 1 ? "" : "s")")
     }
     return "\(verb) '\(name)' orphans \(parts.joined(separator: " and ")). Re-run with force to proceed anyway."
+}
+
+extension WorkspaceRPC {
+    /// `workspace-repos`' answer (crow#1834): the workspace, its folder, and
+    /// the repos cloned directly in it (``GitManager/repos(inWorkspaceFolder:workspace:provider:cli:host:)``),
+    /// each as `{name, path}`, sorted by name.
+    static func reposJSON(_ workspace: WorkspaceInfo, devRoot: String) -> [String: JSONValue] {
+        let folder = (devRoot as NSString).appendingPathComponent(workspace.name)
+        let repos = GitManager.repos(
+            inWorkspaceFolder: folder, workspace: workspace.name, provider: workspace.provider,
+            cli: workspace.cli, host: workspace.host)
+        return [
+            "workspace": .string(workspace.name),
+            "workspace_id": .string(workspace.id.uuidString),
+            "path": .string(folder),
+            "repos": .array(repos.map { .object(["name": .string($0.name), "path": .string($0.path)]) }),
+        ]
+    }
+}
+
+/// Refuse a `self_review_repos` change from a work, review or job session
+/// (crow#1916): an agent could otherwise turn on reviews of its own PR. The
+/// CLI names its `$CROW_SESSION_ID` as `from_session`; Settings, the operator's
+/// terminal and Manager sessions pass. The text names no way round it.
+private func refuseSelfReviewChangeFromAgent(
+    _ params: [String: JSONValue], appState: AppState
+) async throws {
+    guard WorkspaceRPC.changesSelfReviewRepos(params) else { return }
+    let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
+    let isAgent = await MainActor.run {
+        SessionLineage.isAgentSession(caller, sessions: appState.sessions)
+    }
+    guard !isAgent else {
+        throw RPCError.applicationError(
+            "Refused: a work, review or job session can't change which repos allow self-review. "
+            + "That is the operator's choice.")
+    }
 }

@@ -16,7 +16,7 @@ private func makeAttribution(
     mergedAt: Date? = nil,
     closedAt: Date? = nil,
     reverts: [PRRevertRecord]? = nil,
-    postMergeFixes: [PostMergeFixRecord]? = nil
+    regressionFixes: [RegressionFixRecord]? = nil
 ) -> PRSessionAttribution {
     PRSessionAttribution(
         prURL: prURL,
@@ -29,7 +29,7 @@ private func makeAttribution(
         updatedAt: Date(timeIntervalSince1970: 1_752_000_100),
         closedAt: closedAt,
         reverts: reverts,
-        postMergeFixes: postMergeFixes
+        regressionFixes: regressionFixes
     )
 }
 
@@ -242,9 +242,9 @@ private func makeAttribution(
             PRRevertRecord(revertedCommitSHA: "aaaa1112223", revertCommitSHA: "bbbb4445556", detectedAt: inWindow),
             PRRevertRecord(revertedCommitSHA: "cccc7778889", revertCommitSHA: "dddd0001112", detectedAt: beforeWindow),
         ],
-        postMergeFixes: [
-            PostMergeFixRecord(fixPRURL: "https://github.com/corveil/crow/pull/9", overlappingFileCount: 2, detectedAt: inWindow),
-            PostMergeFixRecord(fixPRURL: "https://github.com/corveil/crow/pull/10", overlappingFileCount: 1, detectedAt: beforeWindow),
+        regressionFixes: [
+            RegressionFixRecord(fixCommitSHA: "eeee3334445", detectedAt: inWindow),
+            RegressionFixRecord(fixCommitSHA: "ffff6667778", detectedAt: beforeWindow),
         ])
 
     let store = JSONStore(directory: dir)
@@ -259,6 +259,47 @@ private func makeAttribution(
     #expect(metrics.mergeRate == 1.0)
     #expect(metrics.revertCount == 1)
     #expect(metrics.postMergeFixCount == 1)
+}
+
+// crow#1981: a store from before holds file-overlap guesses. It still loads, and
+// they count for nothing, so a week already recorded shows no false fixes.
+@Test func fileOverlapFixesFromOlderStoresAreIgnored() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let sessionID = UUID()
+    let old = """
+    {
+      "sessions": [], "worktrees": [], "links": [], "terminals": [],
+      "prAttributions": {
+        "https://github.com/acme/app/pull/7": {
+          "prURL": "https://github.com/acme/app/pull/7",
+          "repoNameWithOwner": "acme/app",
+          "prNumber": 7,
+          "sessionIDs": ["\(sessionID.uuidString)"],
+          "state": "MERGED",
+          "mergedAt": "2026-07-08T12:00:00Z",
+          "firstSeenAt": "2026-07-08T09:00:00Z",
+          "updatedAt": "2026-07-08T12:00:00Z",
+          "changedFiles": ["CHANGELOG.md"],
+          "postMergeFixes": [{
+            "fixPRURL": "https://github.com/acme/app/pull/8",
+            "overlappingFileCount": 1,
+            "detectedAt": "2026-07-08T13:00:00Z"
+          }]
+        }
+      }
+    }
+    """
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("store.json")
+    try old.write(to: file, atomically: true, encoding: .utf8)
+
+    let store = JSONStore(directory: dir)
+    let metrics = PRAttributionRepository(store: store)
+        .reworkMetrics(for: sessionID, in: DateInterval(start: .distantPast, end: .distantFuture))
+    #expect(metrics.mergedCount == 1)
+    #expect(metrics.postMergeFixCount == 0)
 }
 
 @Test func legacyAttributionWithoutReworkKeysDecodesCleanly() throws {
@@ -293,9 +334,8 @@ private func makeAttribution(
     #expect(attribution?.commitSHAs == nil)
     #expect(attribution?.mergeCommitSHA == nil)
     #expect(attribution?.closedAt == nil)
-    #expect(attribution?.changedFiles == nil)
     #expect(attribution?.reverts == nil)
-    #expect(attribution?.postMergeFixes == nil)
+    #expect(attribution?.regressionFixes == nil)
 
     let metrics = PRAttributionRepository(store: store)
         .reworkMetrics(for: sessionID, in: DateInterval(start: .distantPast, end: .distantFuture))

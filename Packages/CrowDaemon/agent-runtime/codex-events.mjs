@@ -42,7 +42,7 @@
 
 import {
   CODEX_CAPABILITIES, COALESCE_MS, CONTRACT_VERSION, MAX_TASK_SUMMARY_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES,
-  MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine,
+  MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_PROGRESS_CHARS, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine,
   redactSecrets, utf8Prefix, wireBytes,
 } from './runtime-events.mjs';
 
@@ -60,6 +60,8 @@ export const codexIds = {
 
 /** A running command's output goes out at most this often (a whole snapshot each time). */
 export const OUTPUT_FLUSH_MS = 250;
+/** A running MCP call's progress goes out at most this often, the newest message each time. */
+export const PROGRESS_FLUSH_MS = 250;
 /** Frames held for a turn or a thread not yet known: this many keys, this many frames each. */
 export const MAX_HELD_KEYS = 64;
 export const MAX_HELD_FRAMES = 256;
@@ -456,10 +458,15 @@ function promptTitle(prompt) {
  * @param {object}  [deps.limits]         `{maxToolInputBytes, maxToolOutputTextBytes, maxToolResultBytes, maxToolItemBytes}`.
  * @param {Function} [deps.onTurnClosed]  `(turnId, status) => void`.
  * @param {Function} [deps.log]
+ * @param {boolean}  [deps.imported]      A translator for a thread's earlier turns, read back from
+ *   Codex (`thread/turns/list`, crow#1874; codex-history.mjs): its turns are opened and closed with
+ *   `importedTurnStarted` and `importedTurnEnded`, already at their final status, both turn events
+ *   carry `imported: true`, and nothing outlives its turn: no Codex process runs what it holds.
  */
 export function createCodexTranslator(deps) {
   const {
     sessionId, emit, clock = realClock, limits = {}, onTurnClosed = () => {}, onRequestCancelled = () => {}, log = () => {},
+    imported = false,
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
@@ -483,6 +490,8 @@ export function createCodexTranslator(deps) {
   const coalescing = new Map();
   /** item id → timer: a command's output waiting to go out */
   const outputTimers = new Map();
+  /** item id → {text, timer}: an MCP call's newest progress, waiting to go out */
+  const pendingProgress = new Map();
   /** command id → {itemId, text, images, delivery, turnId, nativeItemId} for messages Crow sent */
   const messages = new Map();
   /** The message whose `turn/start` is on its way: the next turn Codex starts is its. */
@@ -512,6 +521,8 @@ export function createCodexTranslator(deps) {
   let unannounced = null;
   /** The thread `session.started` last named: one that has run a turn. */
   let announcedThread = null;
+  /** An imported turn's final status, which its `turn.started` already carries (importedTurnStarted). */
+  let importedStatus = null;
 
   // --- emission ---
 
@@ -564,10 +575,11 @@ export function createCodexTranslator(deps) {
   function finish(rec, status, at = nowIso()) {
     flushItem(rec.snap.item_id);
     flushOutput(rec.snap.item_id);
+    dropProgress(rec.snap.item_id);
     // A command Codex's reviewer still held never ran: it ends as Codex's `declined` (onReview).
     // So does a call still waiting on its request's answer.
     if (rec.meta.reviewing || rec.snap.status === 'waiting') status = 'cancelled';
-    const changes = { status, completed_at: rec.snap.completed_at || at };
+    const changes = { status, completed_at: rec.snap.completed_at || at, progress: undefined };
     if (rec.snap.tool_kind === 'command' && (status === 'cancelled' || status === 'failed')) changes.is_error = true;
     // A command cut short says so (commandItem's rule, for one Codex never finished).
     if (status === 'interrupted' && rec.snap.tool_kind === 'command' && !rec.snap.result) {
@@ -620,6 +632,14 @@ export function createCodexTranslator(deps) {
   function putOutput(rec) {
     const out = capOutputText(rec.meta.output || '', maxOutput);
     put(rec, { output_text: out.text, output_truncated: out.truncated || undefined });
+  }
+
+  /** Forget progress that hasn't gone out: its call ended. */
+  function dropProgress(itemId) {
+    const pending = pendingProgress.get(itemId);
+    if (!pending) return;
+    clock.clearTimeout(pending.timer);
+    pendingProgress.delete(itemId);
   }
 
   // --- threads and turns ---
@@ -741,8 +761,9 @@ export function createCodexTranslator(deps) {
       message.turnId = id;
       userItemFor(message, id);
     }
-    const payload = { turn_id: id, status: 'running' };
+    const payload = { turn_id: id, status: imported && importedStatus ? importedStatus : 'running' };
     if (message) payload.user_item_id = message.itemId;
+    if (imported) payload.imported = true;
     emitEvent('turn.started', payload);
     release(`turn:${nativeId}`);
     return turn;
@@ -771,12 +792,20 @@ export function createCodexTranslator(deps) {
       const { kind } = rec.snap;
       // A message queued behind this turn waits for its own; a plan stays as Codex left it.
       if (kind === 'user_message' || kind === 'todo_list') continue;
+      // Read back, a call Codex's history holds no end for never finished,
+      // whatever the turn did, as in Claude's import (crow#1686): no process
+      // runs it now. A subagent's call a later turn reports on is updated
+      // then (agentState).
+      if (imported && kind === 'tool_call') {
+        finish(rec, 'interrupted', at);
+        continue;
+      }
       // A subagent still at work, and what it is doing, outlive the turn
       // that launched it; so does a command still running (outlivesTurn).
       // The main thread's own become tasks; a subagent's do when its turn
       // ends (finishChildItems).
       const child = children.get(rec.meta.thread);
-      if (!processGone && outlivesTurn(rec)) {
+      if (!processGone && !imported && outlivesTurn(rec)) {
         if (!child) becomeTask(rec);
         continue;
       }
@@ -787,8 +816,10 @@ export function createCodexTranslator(deps) {
     }
     const payload = { turn_id: t.id, status, usage: codexTurnUsage(t.usage), duration_ms: 0 };
     if (failure) payload.failure = failure;
+    if (imported) payload.imported = true;
     payload.duration_ms = Math.max(0, Math.round(Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : clock.now() - t.startedMs));
     turn = null;
+    importedStatus = null;
     closedTurns.add(t.nativeId);
     if (closedTurns.size > MAX_CLOSED_TURNS) closedTurns.delete(closedTurns.values().next().value);
     emitEvent('turn.completed', payload);
@@ -1191,9 +1222,16 @@ export function createCodexTranslator(deps) {
     changes.is_error = failed || status === 'cancelled';
     changes.status = status === 'completed' && failed ? 'failed' : status;
     changes.completed_at = completedAt || nowIso();
-    // Codex merges the two streams, so a result would only repeat the output,
-    // except to say the command was cut short (the contract's rule).
-    if (status === 'interrupted') withResult(rec, changes, { type: 'command', stdout: out.text, stderr: '', interrupted: true });
+    // Codex merges the two streams, so a result carries them only to say the
+    // command was cut short (the contract's rule): else they would repeat
+    // the output. It carries the exit code whenever Codex reports one, for
+    // the view's command row (crow#1873).
+    const exitCode = Number.isInteger(item.exitCode) ? { exit_code: item.exitCode } : {};
+    if (status === 'interrupted') {
+      withResult(rec, changes, { type: 'command', stdout: out.text, stderr: '', interrupted: true, ...exitCode });
+    } else if (exitCode.exit_code !== undefined) {
+      withResult(rec, changes, { type: 'command', ...exitCode });
+    }
     put(rec, changes);
     // One that ended after its turn: nothing will change it again.
     settle(rec);
@@ -1296,16 +1334,44 @@ export function createCodexTranslator(deps) {
     const args = isRecord(item.arguments) ? item.arguments : item.arguments === undefined || item.arguments === null ? {} : { arguments: item.arguments };
     const changes = toolChanges(rec, `mcp__${str(item.server)}__${str(item.tool)}`, 'mcp', args);
     if (done) {
+      dropProgress(itemId);
       const status = CALL_STATUS[item.status] || 'completed';
       const error = isRecord(item.error) ? str(item.error.message) : '';
       const text = error || (isRecord(item.result) ? contentText(item.result.content) : '');
       const out = capOutputText(text, maxOutput);
       Object.assign(changes, {
         status, output_text: out.text, output_truncated: out.truncated || undefined,
-        is_error: status !== 'completed' || !!error, completed_at: completedAt || nowIso(),
+        is_error: status !== 'completed' || !!error, completed_at: completedAt || nowIso(), progress: undefined,
       });
     }
     put(rec, changes);
+  }
+
+  /**
+   * What a long-running MCP task says it is doing (`item/mcpToolCall/progress`,
+   * sent from Codex 0.180.0; crow#1931): the call's `progress`, the newest
+   * message in place of the last. Never its `output_text`, which is the
+   * result. It ends with the call: at `item/completed`, or with the turn
+   * (finish), since an interrupted turn can end before Codex completes the
+   * call. One for a call that has ended, or that Crow never saw start, is
+   * dropped.
+   */
+  function onMcpProgress(params) {
+    const ctx = route('item/mcpToolCall/progress', params);
+    if (!ctx) return;
+    const itemId = codexIds.item(ctx.thread, str(params.itemId));
+    const rec = items.get(itemId);
+    if (!rec || rec.snap.tool_kind !== 'mcp' || FINAL_ITEM.has(rec.snap.status)) return;
+    const text = oneLine(str(params.message), MAX_TOOL_PROGRESS_CHARS);
+    if (!text) return;
+    const pending = pendingProgress.get(itemId);
+    if (pending) { pending.text = text; return; }
+    const next = { text, timer: null };
+    next.timer = clock.setTimeout(() => {
+      pendingProgress.delete(itemId);
+      if (items.get(itemId) === rec && !FINAL_ITEM.has(rec.snap.status)) put(rec, { progress: next.text });
+    }, PROGRESS_FLUSH_MS);
+    pendingProgress.set(itemId, next);
   }
 
   function dynamicItem(ctx, itemId, item, done, startedAt, completedAt) {
@@ -1525,7 +1591,12 @@ export function createCodexTranslator(deps) {
   function onRateLimits(params) {
     const limits = codexRateLimits(params && params.rateLimits);
     if (!limits.length) return;
+    // Codex's update is sparse and each flush re-sends every window seen, so
+    // a window carries when Codex reported it: crowd keeps the newest reading
+    // of each across sessions (crow#1875), and a re-sent one isn't newer.
+    const at = nowIso();
     for (const limit of limits) {
+      limit.observed_at = at;
       rateLimits.delete(limit.window);
       rateLimits.set(limit.window, limit);
     }
@@ -1586,6 +1657,7 @@ export function createCodexTranslator(deps) {
       case 'item/commandExecution/outputDelta': return onCommandOutput(p);
       case 'item/autoApprovalReview/started': case 'item/autoApprovalReview/completed': return onReview(method, p);
       case 'item/fileChange/patchUpdated': return onPatchUpdated(p);
+      case 'item/mcpToolCall/progress': return onMcpProgress(p);
       case 'turn/plan/updated': return onPlan(p);
       case 'thread/tokenUsage/updated': return onTokenUsage(p);
       case 'account/rateLimits/updated': return onRateLimits(p);
@@ -1699,6 +1771,34 @@ export function createCodexTranslator(deps) {
 
   /** The bridge sends `turn/start` for `message`: the next turn Codex starts is its. */
   function expectTurn(message) { expecting = message; }
+
+  // --- earlier turns, read back (crow#1874) ---
+
+  /**
+   * An earlier turn read back from Codex (`thread/turns/list`) opens, already at
+   * its final `status`, with `message` (a userMessage made with
+   * `delivery: 'start'`) as its user item when one opened it. Its items
+   * follow as `item/completed` notifications, and importedTurnEnded closes
+   * it. Only an `imported` translator takes these.
+   */
+  function importedTurnStarted({ nativeTurnId, status = 'completed', message = null }) {
+    if (!imported) throw new Error('importedTurnStarted needs an imported translator');
+    if (turn) closeTurn('interrupted');
+    importedStatus = status;
+    announceSession();
+    openTurn(nativeTurnId, message);
+  }
+
+  /** The read-back turn ends: Codex's own status, duration and error, as `turn/completed` gives them. */
+  function importedTurnEnded({ status = 'completed', durationMs, error } = {}) {
+    if (!turn) return;
+    const duration = Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : undefined;
+    if (status === 'failed') {
+      closeTurn('failed', classifyCodexError(isRecord(error) ? error : { message: 'Codex reported the turn failed.' }), duration);
+    } else {
+      closeTurn(status === 'interrupted' ? 'interrupted' : 'completed', undefined, duration);
+    }
+  }
 
   /** `turn/start` answered: open its turn, unless `turn/started` already did. */
   function turnStarted(nativeId, message) {
@@ -1879,6 +1979,8 @@ export function createCodexTranslator(deps) {
     const toolName = (call && call.snap.tool_name) || desc.toolName;
     if (toolName) req.tool_name = toolName;
     if (desc.reason) req.reason = desc.reason;
+    if (desc.command) req.command = desc.command;
+    if (desc.cwd) req.cwd = desc.cwd;
     if (desc.blockedPath) req.blocked_path = desc.blockedPath;
     if (desc.offered) req.offered_decisions = [...desc.offered];
     if (desc.questions) req.questions = desc.questions.map((q) => ({ ...q, options: q.options.map((o) => ({ ...o })) }));
@@ -1944,6 +2046,8 @@ export function createCodexTranslator(deps) {
     announceSession,
     userMessage,
     expectTurn,
+    importedTurnStarted,
+    importedTurnEnded,
     turnStarted,
     turnStartFailed,
     messageCancelled,
@@ -2013,7 +2117,7 @@ export function createCodexTranslator(deps) {
       for (const list of held.values()) frames += list.length;
       let messageBytes = 0;
       for (const m of messages.values()) messageBytes += JSON.stringify(m).length;
-      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, messages: messages.size, messageBytes, requests: requests.size };
+      return { items: items.size, heldKeys: held.size, heldFrames: frames, coalescing: coalescing.size, progress: pendingProgress.size, messages: messages.size, messageBytes, requests: requests.size };
     },
   };
 }

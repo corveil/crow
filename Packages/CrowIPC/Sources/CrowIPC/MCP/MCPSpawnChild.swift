@@ -2,7 +2,7 @@ import CrowCore
 import Foundation
 
 /// `spawn_child` (crow#1823): start a ticketless child session that owns one
-/// PR, under `sessions:spawn`, behind the `threads.children` trial flag.
+/// PR, under `sessions:spawn`.
 ///
 /// Like the other spawn tools it only shapes arguments: a fixed set of keys,
 /// `task` checked as a prompt is, `pr_url` re-parsed and rebuilt from its
@@ -29,9 +29,11 @@ extension MCPToolCatalog {
             as its PR, and is told to keep it green and answer reviews. The \
             parent is parent_session_id, or the session this server runs in. \
             The child runs Claude Code on Crow's SDK runtime with the parent's \
-            model and effort. Refused when the threads.children trial is off, \
-            the parent has 5 live children, or the operator blocked the parent \
-            from MCP writes. Rate limited to 3 starts an hour per grant, shared \
+            model and effort. Crow tells the parent with a message when the \
+            child's run ends, its PR merges or closes, or it needs a person; \
+            notify false turns that off. Refused when the SDK runtime is off for \
+            work sessions, the parent already has 5 live children started this \
+            way, or the operator blocked the parent from MCP writes. Rate limited to 3 starts an hour per grant, shared \
             with every sessions:spawn tool. Returns the child's session_id, \
             name, worktree_path and branch.
             """,
@@ -74,6 +76,11 @@ extension MCPToolCatalog {
                     "type": .string("string"),
                     "description": .string("The parent session's UUID. Omitted: the session this server runs in, if any."),
                 ]),
+                "notify": .object([
+                    "type": .string("boolean"),
+                    "description": .string(
+                        "Tell the parent when the child's run ends, its PR merges or closes, or it needs a person. Omitted: true."),
+                ]),
             ]),
             "additionalProperties": .bool(false),
         ]),
@@ -84,15 +91,15 @@ extension MCPToolCatalog {
             let result = try await invoke("spawn-child", params)
             return .object(pick(result, [
                 "session_id", "name", "worktree_path", "branch", "workspace", "repo", "parent_session_id",
-                "permission_mode", "took_over_worktree", "pr_url", "pr_number", "pr_link_id", "agent_started",
+                "notify_parent", "permission_mode", "took_over_worktree", "pr_url", "pr_number", "pr_link_id", "agent_started",
                 "marked_as", "warning",
             ]))
         })
 
     /// Validate `spawn_child` arguments and build the `spawn-child` params:
     /// exactly one of `task` (with `repo`) or `pr_url` (canonical, never the
-    /// caller's string), and the optional `workspace`, `name`, `base_branch`
-    /// and `parent_session_id`. crowd re-checks all of it and marks `task`.
+    /// caller's string), and the optional `workspace`, `name`, `base_branch`,
+    /// `parent_session_id` and `notify`. crowd re-checks all of it and marks `task`.
     static func spawnChildParams(
         _ arguments: [String: JSONValue], caller: MCPCaller
     ) throws -> [String: JSONValue] {
@@ -149,6 +156,10 @@ extension MCPToolCatalog {
                 throw MCPToolInputError("parent_session_id must be a session UUID (got \"\(parent)\")")
             }
             params["parent_session_id"] = .string(id.uuidString)
+        }
+        if let raw = arguments["notify"], raw != .null {
+            guard let notify = raw.boolValue else { throw MCPToolInputError("notify must be true or false") }
+            params["notify"] = .bool(notify)
         }
         return params
     }

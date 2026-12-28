@@ -27,8 +27,8 @@ public struct AutoMergeRetryResult: Sendable, Equatable {
     public let current: AutoMergeState?
     /// Which latches were cleared, as stable tokens.
     public let cleared: [String]
-    /// The attempt the re-evaluation started: `none`, `enable`,
-    /// `updateBranch` or `directMerge`.
+    /// The attempt the re-evaluation started: `none`, `updateBranch`,
+    /// `fullSuite` or `directMerge`.
     public let dispatch: String
     /// Set when the retry ran but nothing will merge the PR: the watcher is
     /// off, or the re-evaluation hit the same permanent block.
@@ -64,8 +64,10 @@ extension AutoMergeController {
     /// it runs. Every dispatch in `evaluateAutoMerge` goes through here.
     func runAttempt(prURL: String, _ attempt: @escaping @MainActor (AutoMergeController) async -> Void) {
         attemptsRunning.insert(prURL)
-        Task { [weak self] in
-            guard let self else { return }
+        owner.mergeIO.spawn { [weak self, weak tracker = owner] in
+            guard let self, let tracker else { return }
+            // `owner` is unowned, and an attempt can outlast the caller.
+            defer { withExtendedLifetime(tracker) {} }
             await attempt(self)
             self.attemptsRunning.remove(prURL)
         }
@@ -87,7 +89,9 @@ extension AutoMergeController {
     /// the latches it cleared. Callers check ``retryRefusal(prURL:)`` first.
     ///
     /// Leaves `Session.autoMergeEnabledAt` alone: that records a merge GitHub
-    /// accepted or Crow made, which is not a latch on a stuck PR.
+    /// accepted or Crow made, which is not a latch on a stuck PR. A retry
+    /// clears it only if GitHub says auto-merge is off
+    /// (``noticeGitHubAutoMergeOff(sessionID:prURL:)``).
     @discardableResult
     func clearAutoMergeLatches(sessionID: UUID, prURL: String) -> [String] {
         var cleared: [String] = []
@@ -107,6 +111,13 @@ extension AutoMergeController {
         if !failed.isEmpty {
             for key in failed { autoUpdateBranchFailureCounts[key] = nil }
             cleared.append("update-branch-failures")
+        }
+        mergeFailureCounts = mergeFailureCounts.filter { !$0.key.hasPrefix(headPrefix) }
+        if fullSuiteFailures.keys.contains(where: { $0.hasPrefix(headPrefix) }) { cleared.append("ci-full-failures") }
+        fullSuiteFailures = fullSuiteFailures.filter { !$0.key.hasPrefix(headPrefix) }
+        fullSuiteAttempted = fullSuiteAttempted.filter { !$0.hasPrefix(headPrefix) }
+        if let (train, repo, number) = owner.actingTrain(forPR: prURL), train.retry(repo: repo, number: number) {
+            cleared.append("merge-train-failures")
         }
         // A block the retry hits again is announced again: the operator asked.
         clearAutoMergeBlockNotifications(prURL: prURL)
@@ -132,7 +143,19 @@ extension AutoMergeController {
         let wasInFlight = autoMergeInFlight.contains(prURL)
         retriesRunning.insert(prURL)
         autoMergeInFlight.insert(prURL)
-        let fetched = await fetchTargeted(prURL: prURL, assumeLabel: false)
+        var fetched = await fetchTargeted(session: session, prURL: prURL, assumeLabel: false)
+        // A setting Crow couldn't put in force on the PR is tried again now,
+        // before the PR is judged, so a Ship PR can merge on this retry.
+        let hadFailures = labelWriteFailures[prURL] != nil
+        if hadFailures, let work = mergeSettingWork(sessionID: session.id, byURL: fetched.byURL, now: true) {
+            await work(self)
+            if labelWriteFailures[prURL] == nil, let pr = fetched.byURL[prURL], !Self.hasAutoMergeLabel(pr: pr),
+               appState.sessions.first(where: { $0.id == session.id })?.mergeSetting?.mode == .ship {
+                fetched.byURL[prURL] = IssueTracker.withLabels(
+                    pr, labels: pr.labels + [LabelInfo(name: Self.autoMergeLabel)])
+            }
+        }
+        if !wasInFlight { await noticeGitHubAutoMergeOff(sessionID: session.id, prURL: prURL) }
         retriesRunning.remove(prURL)
 
         // The session may have changed (or gone) while the fetch ran.
@@ -142,6 +165,7 @@ extension AutoMergeController {
         }
         var cleared = clearAutoMergeLatches(sessionID: session.id, prURL: prURL)
         if !wasInFlight { cleared.removeAll { $0 == "in-flight" } }
+        if hadFailures, labelWriteFailures[prURL] == nil { cleared.append("setting-not-applied") }
         CrowLog.automation(
             "auto-merge: retry requested for \(prURL) (session \(session.id.uuidString)) — cleared "
             + (cleared.isEmpty ? "nothing" : cleared.joined(separator: ",")))
@@ -151,16 +175,23 @@ extension AutoMergeController {
         return .success(AutoMergeRetryResult(
             sessionID: session.id, prURL: prURL, previous: previous, current: state,
             cleared: cleared, dispatch: outcome.dispatch.rawValue,
-            warning: retryWarning(current: state)))
+            warning: retryWarning(sessionID: session.id, current: state)))
     }
 
-    /// The receipt's `warning`: the watcher is off, or the re-evaluation
-    /// landed on a permanent block again.
-    func retryWarning(current: AutoMergeState?) -> String? {
-        guard owner.autoMergeWatcherEnabledProvider() else {
+    /// The receipt's `warning`: the watcher is off, the PR isn't set to Ship,
+    /// or the re-evaluation landed on a permanent block again.
+    func retryWarning(sessionID: UUID, current: AutoMergeState?) -> String? {
+        guard owner.autoMergeWatcherEnabledProvider() || isOnTrain(sessionID) else {
             return "Crow's auto-merge watcher is off, so nothing will merge this PR. Turn it on in "
                 + "Settings → Automation, or run `crow automation set --auto-merge-watcher-enabled true`."
         }
+        // A Ship PR the fetch found always leaves a verdict here, and one
+        // crowd hasn't polled yet has no setting to name.
+        if current == nil, let session = appState.sessions.first(where: { $0.id == sessionID }),
+           session.mergeSetting != nil, let mode = owner.autonomy(for: session)?.mode, mode != .ship {
+            return "This PR is set to \(mode.displayName), so Crow won't merge it. Set it to Ship first."
+        }
+        if let current, current.reason == AutoMergeSkipReason.settingNotApplied.rawValue { return current.message }
         guard let current, current.phase == .blocked else { return nil }
         return "Retried, and auto-merge is blocked again: \(current.message)"
     }

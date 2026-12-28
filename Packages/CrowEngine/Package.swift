@@ -53,7 +53,7 @@ let package = Package(
             // One source for dev builds and the shipped app: SwiftPM copies it
             // into CrowEngine_CrowEngine.bundle, which the sidecar staging picks
             // up with every other `*.bundle`.
-            resources: [.copy("Resources/ManagerContext")]
+            resources: [.copy("Resources/ManagerContext"), .copy("Resources/AgentPrompts")]
         ),
         .testTarget(
             name: "CrowEngineTests",

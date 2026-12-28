@@ -80,11 +80,12 @@ extension AgentRuntimeSupervisor.Sessions {
             startOptions: { id in
                 await MainActor.run { sessionService?.agentRuntimeStartOptions(sessionID: id) ?? [:] }
             },
-            recordConversationID: { id, conversation in
-                // The same write a SessionStart hook makes (`hook-event`).
+            recordConversationID: { id, conversation, harness in
+                // The same write a SessionStart hook makes (`hook-event`), for
+                // a runner of the agent the session runs now (crow#1875).
                 await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),
-                          appState.sessions[idx].recordHarnessConversationID(conversation) else { return }
+                          appState.sessions[idx].recordHarnessConversationID(conversation, from: harness) else { return }
                     let updated = appState.sessions[idx]
                     store.mutate { data in
                         if let i = data.sessions.firstIndex(where: { $0.id == id }) {
@@ -125,10 +126,12 @@ extension AgentRuntimeSupervisor.Sessions {
                 await sessionService?.agentTurnEnded(sessionID: id, status: status)
             },
             fallBackToTerminal: { id in
-                let stayed: String? = await MainActor.run {
+                let notice: String? = await MainActor.run {
                     if let sessionService {
                         // The terminal half of a runtime switch (crow#1624): a
-                        // managed terminal that resumes the conversation by id.
+                        // managed terminal that resumes the conversation by id,
+                        // or the notice for a session that didn't get one
+                        // (crow#1635, crow#1874).
                         return sessionService.fallBackToTerminalRuntime(sessionID: id)
                     }
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else { return nil }
@@ -149,7 +152,7 @@ extension AgentRuntimeSupervisor.Sessions {
                     return nil
                 }
                 await eventHub.broadcast()
-                return stayed
+                return notice
             },
             notifyFallback: { id, body in
                 let name = await MainActor.run { appState.sessions.first { $0.id == id }?.name ?? "session" }
@@ -164,30 +167,10 @@ extension AgentRuntimeSupervisor.Sessions {
                 await sessionService.agentRunnerStatusChanged(sessionID: id)
                 await sessionService.agentQueue?.pump(id)
             },
-            idlePark: { session in
-                // Read afresh per reap, like the runtime flag (crow#1818).
-                let root = ConfigStore.loadDevRoot() ?? devRoot
-                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                return ExperimentFlags.isOn(.threadsIdlePark, session: session, in: config)
-            },
-            snoozed: { session in
-                // A snooze parks the runner at once (crow#1828). Most sessions
-                // aren't snoozed, so the trial is read only for one that is.
-                guard session.isSnoozed else { return false }
-                let root = ConfigStore.loadDevRoot() ?? devRoot
-                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                return ExperimentFlags.isOn(.threadsSnooze, session: session, in: config)
-            },
             autoRespondKeepsRunner: { id in
                 await MainActor.run { autoRespond?.keepsRunnerUp(sessionID: id) ?? false }
             },
             viewers: { id in await agentEvents?.subscriberCount(session: id) ?? 0 },
-            settlePark: { session in
-                // Read afresh per reap of a settled session (crow#1827).
-                let root = ConfigStore.loadDevRoot() ?? devRoot
-                guard let config = ConfigStore.loadConfig(devRoot: root) else { return false }
-                return ExperimentFlags.isOn(.threadsSettle, session: session, in: config)
-            },
             setParked: { id, at in
                 await MainActor.run {
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),

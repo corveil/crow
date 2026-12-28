@@ -83,11 +83,10 @@ struct WebSocketFrameSizeTests {
 
         return Application(
             router: Router(context: CrowHTTPContext.self),
-            // The line under test — same overload and same constant as
-            // `CrowDaemon.run`, deliberately not a literal.
+            // The line under test: the configuration `CrowDaemon.run` uses.
             server: .http1WebSocketUpgrade(
                 webSocketRouter: wsRouter,
-                configuration: .init(ws: .init(maxFrameSize: CrowDaemon.maxWebSocketFrameSize))),
+                configuration: .init(ws: CrowDaemon.webSocketConfiguration)),
             configuration: .init(
                 address: .hostname("127.0.0.1", port: 0),
                 serverName: "crowd-test"))
@@ -129,6 +128,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: clientConfig) { inbound, outbound, _ in
                 // `write(.text(_))` emits ONE unfragmented frame of any size,
                 // exactly as a browser does. `writeTextMessage` would instead
@@ -168,6 +168,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: bigClient) { inbound, outbound, _ in
                 try await outbound.write(.text(frame))
                 for try await message in inbound.messages(maxSize: ceiling) {
@@ -194,6 +195,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: clientConfig) { inbound, outbound, _ in
                 try await outbound.write(.binary(ByteBuffer(string: frame)))
                 try await readFirstReply(inbound, into: box)
@@ -231,6 +233,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/terminal", configuration: clientConfig) { inbound, outbound, _ in
                 try await outbound.write(.binary(paste))
                 try await readFirstReply(inbound, into: box)
@@ -268,6 +271,7 @@ struct WebSocketFrameSizeTests {
         let box = Recorder()
 
         try await makeApp().test(.live) { client in
+            try await client.finishConnecting()
             let close = try await client.ws("/rpc", configuration: clientConfig) { inbound, outbound, _ in
                 try await outbound.writeTextMessage(frame)
                 try await readFirstReply(inbound, into: box)

@@ -60,8 +60,7 @@ public enum AgentStateReport {
         let lastPrompt = hook?.lastPromptAt
         // Fractional seconds: `crow send --wait-ack` compares this before and
         // after a send, and two prompts can land in the same second.
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let fmt = SharedISO8601.fractional
         return [
             "agent_state": state.map { .string($0.rawValue) } ?? .null,
             "last_prompt_at": lastPrompt.map { .string(fmt.string(from: $0)) } ?? .null,
@@ -77,7 +76,7 @@ public enum AgentStateReport {
     /// `get-session` alike. Terminal sessions never have them.
     public static let runtimeFieldNames = [
         "pending_request", "doing_now", "running_subagents", "background_tasks", "last_error_class",
-        "working_since", "latest_run_completed_at", "unseen_completion", "parked_at",
+        "working_since", "latest_run_completed_at", "unseen_completion",
     ]
 
     /// The SDK session's derived status as crowd last published it, or nil
@@ -107,14 +106,13 @@ public enum AgentStateReport {
 
     /// `agent_state` from the runtime, `agent_terminal_id` always null (the
     /// agent runs in a detached runner, not a pane), and the runtime fields.
-    /// `parked_at` is when crowd parked the session's idle runner
-    /// (crow#1818), null unless it is parked now.
+    /// A session whose idle runner crowd parked (crow#1818) reads as idle, and
+    /// nothing here says it is parked: a message reaches it as it does any
+    /// idle session (crow#1986).
     static func runtimeFields(for session: Session, appState: AppState, now: Date) -> [String: JSONValue] {
         let status = runtimeStatus(for: session, appState: appState, now: now)
         let hook = appState.existingHookState(for: session.id)
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let parkedAt = session.isAgentParked ? session.agentParkedAt : nil
+        let fmt = SharedISO8601.fractional
         return [
             "agent_state": .string(status.agentState.rawValue),
             "last_prompt_at": hook?.lastPromptAt.map { .string(fmt.string(from: $0)) } ?? .null,
@@ -128,7 +126,6 @@ public enum AgentStateReport {
             "working_since": status.workingSince.map { .string($0) } ?? .null,
             "latest_run_completed_at": status.latestRunCompletedAt.map { .string($0) } ?? .null,
             "unseen_completion": .bool(status.unseenCompletion(since: session.lastVisitedAt ?? session.createdAt)),
-            "parked_at": parkedAt.map { .string(fmt.string(from: $0)) } ?? .null,
         ]
     }
 
@@ -136,6 +133,12 @@ public enum AgentStateReport {
     /// or null. `response_capability` is `live`, or `message` for a request
     /// that is answered by sending a message and so doesn't block the turn
     /// the way a live one does. With `questions`, a question's questions too.
+    /// An MCP server's form (an `mcp_elicitation` with questions, crow#1873)
+    /// always has its `questions`, each with its `default` when it has one
+    /// and `required` (true for a field the form can't send empty), and its
+    /// `reason` (the server's message, and the defaults a field can't show):
+    /// `crow approve --answer` names a field by its question's id, and
+    /// `--answer id=` sends it empty rather than with its default.
     public static func pendingRequestJSON(
         _ request: AgentRuntimeRequest?, questions: Bool = false
     ) -> JSONValue {
@@ -147,10 +150,11 @@ public enum AgentStateReport {
             "since": .string(request.createdAt),
             "response_capability": .string(request.responseCapability.type.rawValue),
         ]
-        if questions, !request.kind.isApproval {
+        let form = request.kind == .mcpElicitation && !(request.questions ?? []).isEmpty
+        if (questions && !request.kind.isApproval) || form {
             object["item_id"] = request.itemID.map { .string($0) } ?? .null
             object["questions"] = .array((request.questions ?? []).map { question in
-                .object([
+                var entry: [String: JSONValue] = [
                     "id": .string(question.id),
                     "header": question.header.map { .string($0) } ?? .null,
                     "question": .string(question.question),
@@ -161,9 +165,15 @@ public enum AgentStateReport {
                             "description": option.description.map { .string($0) } ?? .null,
                         ])
                     }),
-                ])
+                ]
+                if form {
+                    entry["default"] = question.defaultAnswer.map { .array($0.map { .string($0) }) } ?? .null
+                    entry["required"] = .bool(question.required == true)
+                }
+                return .object(entry)
             })
         }
+        if form { object["reason"] = request.reason.map { .string($0) } ?? .null }
         return .object(object)
     }
 
@@ -206,7 +216,7 @@ public enum AgentStateReport {
     /// limit. `resets_at` is null when Crow couldn't read a reset time.
     public nonisolated static func usageLimitJSON(_ limit: AgentUsageLimit?) -> JSONValue {
         guard let limit else { return .null }
-        let fmt = ISO8601DateFormatter()
+        let fmt = SharedISO8601.plain
         return .object([
             "since": .string(fmt.string(from: limit.detectedAt)),
             "resets_at": limit.resetsAt.map { .string(fmt.string(from: $0)) } ?? .null,

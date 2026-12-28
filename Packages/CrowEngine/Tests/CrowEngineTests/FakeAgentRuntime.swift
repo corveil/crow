@@ -39,6 +39,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _ownCatalog: [UUID: AgentRuntimeCatalog] = [:]
     private var _latestCatalogs: [AgentKind: AgentRuntimeCatalog] = [:]
     private var _onInterrupt: (@Sendable (UUID) async -> Void)?
+    private var _interruptError: Error?
     private var _onSend: (@Sendable (UUID) async -> Void)?
     private var _onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)?
     private var _starts: [UUID] = []
@@ -162,6 +163,12 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         set { locked { _onInterrupt = newValue } }
     }
 
+    /// `interrupt` and `forceStop` throw this, once recorded, while set.
+    var interruptError: Error? {
+        get { locked { _interruptError } }
+        set { locked { _interruptError = newValue } }
+    }
+
     /// Runs in `setOptions` after it is recorded: what the supervisor keeps
     /// on the session.
     var onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)? {
@@ -278,13 +285,16 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
             return _onInterrupt
         }
         await hook?(session)
+        if let error = interruptError { throw error }
     }
 
     func forceStop(session: UUID, commandID: String) async throws {
-        locked {
+        let error = locked { () -> Error? in
             _forceStops.append(session)
             _interruptIDs.append(commandID)
+            return _interruptError
         }
+        if let error { throw error }
     }
 
     func stopTask(session: UUID, taskID: String?, commandID: String) async throws -> [AgentTaskStopOutcome] {

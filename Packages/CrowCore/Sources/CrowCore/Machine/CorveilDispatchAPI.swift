@@ -86,7 +86,7 @@ public struct CrowSessionRun: Sendable, Equatable {
     }
 
     /// The autonomy mode word, when `autonomy` was a string or an object with a
-    /// string `mode`: `send`, `full-stop`, …. Nil otherwise.
+    /// string `mode`: `full-send`, `ask`, …. Nil otherwise.
     public var autonomyMode: String? {
         guard let text = autonomyJSON, let data = text.data(using: .utf8),
               let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])

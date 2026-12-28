@@ -31,6 +31,7 @@ async function refreshArtifacts(id) {
 // to the session being left. Re-selecting the current session leaves both.
 function showSelectedSessionStrips(previousId) {
   renderArtifactsStrip();
+  if (typeof releaseOnSession === 'function') releaseOnSession();
   if (previousId === selectedId) return;
   const rec = document.getElementById('detail-recordings');
   if (rec) { rec.innerHTML = ''; rec.classList.remove('has-recordings'); }
@@ -333,7 +334,9 @@ async function renameSession(id, current) {
     const s = sessions.find((x) => x.id === id);
     if (s) { s.name = name; renderSidebar(); if (id === selectedId) renderHeader(s); }
   } catch (e) {
-    if (term) term.write('\r\n\x1b[31m[crow] rename failed: ' + (e.message || e) + '\x1b[0m\r\n');
+    // Not a line in the terminal: the SDK view hides it, and a row's menu
+    // renames sessions other than the open one (crow#1979).
+    alertModal('Rename failed: ' + (e.message || e));
   }
 }
 
@@ -375,7 +378,7 @@ async function deleteSession(id, name) {
   if (!await confirmModal('Delete session "' + name + '"? This removes its worktree and terminals.', { okLabel: 'Delete', danger: true })) return;
   try {
     await rpc('delete-session', { session_id: id });
-    sessions = sessions.filter((x) => x.id !== id);
+    sessions = withoutSession(sessions, id);
     // `replace`: the session is gone, so Back must not offer to return to its
     // not-found card (review).
     if (selectedId === id) { navigate({ view: 'home' }, { replace: true }); showHome(); }

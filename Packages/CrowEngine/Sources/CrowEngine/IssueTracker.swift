@@ -1,6 +1,5 @@
 import Foundation
 import CrowCore
-import CrowGit
 import CrowPersistence
 import CrowProvider
 
@@ -30,8 +29,8 @@ public final class IssueTracker {
     /// — an ad-hoc `JSONStore()` write would be clobbered by the next
     /// mutation of the shared instance's older in-memory snapshot. Every
     /// attribution write is followed by `syncPRAttributionMirror()` so the
-    /// read-only `appState.prAttributions` mirror (the v2 combined score's
-    /// input, #699) stays current.
+    /// read-only `appState.prAttributions` mirror (the scorecard's
+    /// merged and rework counts) stays current.
     let store: JSONStore
     private var timer: Timer?
     private let pollInterval: TimeInterval = 60 // 1 minute
@@ -81,9 +80,41 @@ public final class IssueTracker {
     /// and the auto-respond coordinator.
     public var onPRStatusTransitions: (([PRStatusTransition]) -> Void)?
 
+    /// Whether auto-respond still holds a "changes requested" prompt for
+    /// `(sessionID, prURL)`, or has one in flight. That prompt hasn't had its
+    /// chance yet, so it is neither repeated nor given up on (crow#1919).
+    /// Defaults to `false`.
+    public var changesRequestedPromptQueuedProvider: (UUID, String) -> Bool = { _, _ in false }
+
+    /// Crow stopped prompting about a "changes requested" review: the session,
+    /// the PR's number and the sentence to show. Fires once per review
+    /// submission, restarts included (crow#1919).
+    public var onReviewPromptsStopped: ((UUID, Int, ReviewPromptStop) -> Void)?
+
+    /// An agent was given a "changes requested" prompt, sent or held: count
+    /// it against its review (crow#1919). A prompt that reached no agent isn't
+    /// reported here, so it doesn't use up the retry.
+    public func noteChangesRequestedPrompt(_ transition: PRStatusTransition, now: Date = Date()) {
+        prStatus.noteChangesRequestedPrompt(transition, now: now)
+    }
+
+    /// A counted "changes requested" prompt was dropped without reaching the
+    /// agent: take it off its review's count, so it doesn't use up the retry
+    /// (crow#1919).
+    public func noteChangesRequestedPromptLost(_ transition: PRStatusTransition) {
+        prStatus.noteChangesRequestedPromptLost(transition)
+    }
+    /// A session's PR merged (`true`) or closed without merging, as the board
+    /// poll completes the session for it: the session, how it ended, and the
+    /// PR's number when the poll read it. crowd sends a child's parent a
+    /// child notice from it (crow#1831).
+    public var onSessionPRFinished: ((UUID, Bool, Int?) -> Void)?
+
     /// Callback fired to delete a session during auto-cleanup.
     /// Wired in AppDelegate to call `appState.onDeleteSession`.
     public var onDeleteSession: ((UUID) async -> Void)?
+    /// Fail the open reviews whose clone was deleted (crow#1921), each poll.
+    public var onCheckReviewClones: (() -> Void)?
 
     /// Fired after every write to the PR attributions, once
     /// `appState.prAttributions` holds it. crowd snapshots the attention
@@ -97,6 +128,14 @@ public final class IssueTracker {
     /// `false` so the watcher is inert until AppDelegate wires it (CROW-299).
     public var autoMergeWatcherEnabledProvider: () -> Bool = { false }
 
+    /// The merge train. In the repos where it acts, the watchers leave merges,
+    /// branch updates and `ci:full` to it (``actingTrain(forPR:)``).
+    public weak var mergeTrain: MergeTrain?
+
+    /// Whether the CI queue is on. It then adds `ci:full` to the PRs it takes,
+    /// and the auto-merge watcher to the other Ship PRs (``isCIQueues(_:)``).
+    public var ciQueueEnabledProvider: @MainActor () -> Bool = { false }
+
     /// Reads the latest `AppConfig.autoCreateWatcherEnabled` snapshot on
     /// every poll. Closure-based so toggling the setting in Settings takes
     /// effect on the next refresh without re-initializing the tracker.
@@ -104,18 +143,17 @@ public final class IssueTracker {
     /// until AppDelegate wires it (CROW-312).
     public var autoCreateWatcherEnabledProvider: () -> Bool = { false }
 
-    /// Reads the latest config for the auto-merge watcher's per-repo
+    /// Reads the latest config for the merge gate's per-repo
     /// merge-without-review opt-in (CROW-1763,
     /// ``WorkspaceInfo/mergeWithoutReviewRepos``) and self-review opt-in
     /// (CROW-1767, ``WorkspaceInfo/selfReviewRepos``, which adds the
-    /// `crow/review` gate). Consulted only for a PR whose repo forbids GitHub
-    /// auto-merge, so the disk read is rare. Defaults to `nil`, which means
-    /// "no repo opted in": the direct-merge fallback keeps requiring an
+    /// `crow/review` gate), and for the setting a session starts with. Defaults
+    /// to `nil`, which means "no repo opted in": the gate keeps requiring an
     /// approval until crowd wires this.
     public var mergeWithoutReviewConfigProvider: () -> AppConfig? = { nil }
 
-    /// Fires after Crow has successfully enabled GitHub native auto-merge
-    /// on a PR. Wired in AppDelegate to post the user-facing notification.
+    /// Fires after Crow has merged a PR set to Ship (crow#1977; it used to
+    /// arm GitHub auto-merge, hence the name). Wired in AppDelegate to post the user-facing notification.
     /// (The durable audit-log line is `NSLog`'d at the call site so it
     /// lands in Console regardless of notification settings.)
     public var onAutoMergeEnabled: ((UUID, String, Int) -> Void)?
@@ -144,7 +182,7 @@ public final class IssueTracker {
 
     /// Reads `AutoRespondSettings.modernizeAfterDays` on every poll
     /// (crow#1811): how long a PR may go without its base's newer commits
-    /// before auto-rebase hands it to `/crow-modernize` instead of updating
+    /// before auto-rebase hands it to `/crow-catch-up` instead of updating
     /// it. Defaults to `0`, the check off, so auto-rebase behaves as it did
     /// before the setting until crowd wires the configured value.
     public var modernizeAfterDaysProvider: () -> Int = { 0 }
@@ -164,10 +202,12 @@ public final class IssueTracker {
     /// reason `wireTrackerAutomations` runs unconditionally.
     public var autoReRequestReviewProvider: () -> Bool = { false }
 
-    /// Fires after Crow updated a PR branch from its base and pushed it:
-    /// rebased and force-pushed, or, in `.merge` mode, merged and pushed
-    /// without force (CROW-1544). Wired by the daemon to post a notification.
-    public var onAutoRebasePushed: ((UUID, String, Int) -> Void)?
+    /// Fires after Crow updated a PR branch from its base and pushed it. The
+    /// last value is what was done, which isn't always the configured strategy:
+    /// `.rebase` is rebased and force-pushed, `.merge` is merged and pushed
+    /// without force (CROW-1544). A branch the base was already merged into is
+    /// merged in either mode. Wired by the daemon to post a notification.
+    public var onAutoRebasePushed: ((UUID, String, Int, PRUpdateStrategy) -> Void)?
 
     /// Fires when an auto-rebase hit conflicts that need a human/Claude.
     /// Wired in AppDelegate to delegate resolution to the session's Claude
@@ -177,7 +217,7 @@ public final class IssueTracker {
     /// Fires once per PR head when auto-rebase finds a PR whose base has been
     /// moving on without it for longer than `modernizeAfterDays` (crow#1811).
     /// Auto-rebase doesn't update that head. The daemon asks the session's
-    /// agent to run `/crow-modernize` (``AutoRespondCoordinator/dispatchModernize(_:)``)
+    /// agent to run `/crow-catch-up` (``AutoRespondCoordinator/dispatchModernize(_:)``)
     /// and returns what became of the prompt: auto-rebase waits on a prompt
     /// that was sent or is held, and retries one that went nowhere. Unwired, a
     /// hand-off counts as not sent.
@@ -189,21 +229,11 @@ public final class IssueTracker {
     /// prompts), so auto-rebase hands the head off again. Defaults to `false`.
     public var modernizePromptQueuedProvider: (UUID, String) -> Bool = { _, _ in false }
 
-    /// Gives a session's agent its merge mode's contract, the mode's seed
+    /// Gives a session's agent its merge setting's contract, its seed
     /// (crow#1817), and says what became of it: crowd wires it to
     /// ``AutoRespondCoordinator/dispatchAutonomySeed(sessionID:mode:)``.
     /// Unwired, no seed goes out. See ``deliverAutonomySeeds()``.
     public var onAutonomySeed: ((UUID, SessionAutonomy) -> QuickActionDispatchResult)?
-
-    /// Settles a session auto-settle chose (crow#1827): crowd wires it to
-    /// `SessionService.settleSession`. Unwired, auto-settle decides and
-    /// settles nothing.
-    public var onAutoSettle: ((UUID) -> Void)?
-
-    /// The sessions auto-respond holds a prompt for, or has one in flight to
-    /// (``AutoRespondCoordinator/sessionsWithHeldPrompts``). Auto-settle
-    /// leaves them alone (crow#1827). Defaults to none.
-    public var heldPromptSessionsProvider: () -> Set<UUID> = { [] }
 
     /// Fires when an auto-rebase has deferred often enough that only a human
     /// can unwedge it (#944) — a dirty worktree, or a branch holding commits
@@ -220,13 +250,17 @@ public final class IssueTracker {
     /// `conflicts-unresolved` the agent has already been asked and couldn't.
     public var onAutoRebaseStuck: ((UUID, String, Int, AutoRebaseState) -> Void)?
 
-    /// Runs `git rebase` / force-push for the auto-rebase watcher. Owns its
-    /// own instance (no `WorkspaceConfig` needed for path-scoped operations).
-    let gitManager = GitManager()
+    /// The PR host, git, the clock and the attempt tasks, as the auto-merge,
+    /// auto-rebase and re-request watchers use them. Tests replace it before the first
+    /// poll (crow#1974).
+    lazy var mergeIO = MergeControllerIO.live(providerManager: providerManager)
 
     /// Previously seen review request IDs for delta detection.
     private var previousReviewRequestIDs: Set<String> = []
     private var isFirstFetch = true
+    /// This launch has seen that none of the viewer's `crow:reviewing` labels
+    /// are left (crow#1975), so it stops looking for them.
+    private var oldReviewingLabelsGone = false
 
     /// Label that triggers the auto-create flow when present on an open
     /// assigned issue. Removed after a successful dispatch (best-effort) so
@@ -296,6 +330,10 @@ public final class IssueTracker {
     /// drive it in the current order. Auto-merge / auto-rebase / auto-re-review
     /// still run from this pass.
     lazy var prStatus = PRStatusController(owner: self)
+
+    /// PRs whose Ask me question was settled either way since crowd started,
+    /// by URL: a poll can come without the reviews that decide it (crow#1987).
+    var mergeAsksDecided: Set<String> = []
 
     public init(appState: AppState, providerManager: ProviderManager, store: JSONStore) {
         self.appState = appState
@@ -456,8 +494,8 @@ public final class IssueTracker {
             _ = await MissingWorktreeRecovery.recoverAll(
                 appState: appState, store: store, devRoot: devRoot)
         }
-        // Local too (crow#1817): each session's agent hears its merge mode's
-        // contract, with or without GitHub.
+        // Local too (crow#1817): each session's agent hears its merge
+        // setting's contract, with or without GitHub.
         deliverAutonomySeeds()
         // Recovery can suspend, so another refresh may have taken the poll
         // lock meanwhile. Re-check before taking it, or two polls could
@@ -498,16 +536,15 @@ public final class IssueTracker {
             await BoardPoller.fetchOffActor(snapshot: snapshot, providerManager: providerManager)
         }.value
 
-        applyFetchedBoard(fetch, config: config)
+        await applyPolledBoard(fetch, config: config)
 
-        // Rework signals (#694): capture file lists for fresh merges,
-        // stamp reverts, then post-merge fixes — in that order, so a
-        // revert never double-counts as a fix (heuristic rule 4). Runs
+        // Rework signals (#694, crow#1981): stamp reverts and named
+        // regression fixes from the default branches' commit messages. Runs
         // after the apply hop so attributions are already written; the
         // fetches themselves hop off MainActor. Skipped when the PR query
         // failed: attributions weren't updated, so there is nothing new.
         if fetch.ghResult?.prDataAvailable == true {
-            await captureReworkSignals()
+            await attribution.scanDefaultBranchesForRework()
         }
 
         // Canonicalize `.pr` links registered on a stale GitHub owner alias so
@@ -530,31 +567,58 @@ public final class IssueTracker {
         // workspaces — the GitHub branch is gated by candidate count.
         await reconciler.reconcileMissingPRLinks()
 
+        // Reviews whose clone was deleted under them (crow#1921). After
+        // auto-complete, so a round whose verdict just landed completes on it.
+        onCheckReviewClones?()
+
         // Auto-cleanup expired completed/archived sessions. Runs outside
         // the ghResult block so it fires even without GitHub data. Placed
         // after auto-complete so freshly completed sessions respect the
         // full retention window.
         await completion.autoCleanupExpiredSessions(config: config)
 
-        // Auto-settle (crow#1827, `threads.settle`): open sessions idle for
-        // 7 days with nothing pending. Local only, after auto-complete and
-        // cleanup, which it doesn't change.
-        completion.autoSettleIdleSessions(config: config)
-
-        // Stale `crow:reviewing` labels: the viewer added one and no live
-        // review session covers that PR (crash, abandoned round, restart).
-        // No-ops when the toggle is off. Runs after cleanup so a session this
-        // poll just deleted is already gone from the live set.
+        // `crow/reviewing` statuses the poll shows are wrong: a live review
+        // whose PR got a new head, or one this machine set with no live review
+        // session (crash, abandoned round, restart). Runs after cleanup so a
+        // session this poll just deleted is already gone from the live set.
         if config.reviewInProgressLabelEnabled {
-            let live = ReviewingLabelService.protectedPRURLs(appState: appState)
-            await ReviewingLabelService.sweep(
-                livePRURLs: live,
-                backend: providerManager.codeBackend(for: .github),
-                enabled: true
-            )
+            let backend = providerManager.codeBackend(for: .github)
+            if let ghResult = fetch.ghResult, ghResult.prDataAvailable {
+                await ReviewingLabelService.correct(
+                    polled: Self.reviewingPolled(ghResult, sessionPRs: fetch.staleFetch.prs),
+                    livePRURLs: ReviewingLabelService.protectedPRURLs(appState: appState),
+                    backend: backend, enabled: true)
+            }
+            // Labels from before crow#1975, until none of the viewer's is left.
+            if !oldReviewingLabelsGone {
+                oldReviewingLabelsGone = await ReviewingLabelService.cleanUpLabels(
+                    livePRURLs: ReviewingLabelService.protectedPRURLs(appState: appState),
+                    backend: backend, enabled: true)
+            }
         }
 
         logRefreshSummary(elapsed: Date().timeIntervalSince(startedAt))
+    }
+
+    /// Every open PR this poll read the head of, for the `crow/reviewing`
+    /// check: the viewer's, the sessions', and the Reviews board's.
+    static func reviewingPolled(
+        _ gh: BoardPoller.ConsolidatedGitHubResponse, sessionPRs: [ViewerPR]
+    ) -> [ReviewingLabel.PolledPR] {
+        (gh.viewerPRs + sessionPRs).filter { $0.state == "OPEN" }.map {
+            .init(url: $0.url, headSHA: $0.headRefOid, status: $0.reviewingStatus)
+        } + (gh.reviewRequests + gh.reviewedPRs).filter { !$0.isCompleted }.map {
+            .init(url: $0.url, headSHA: $0.headRefOid ?? "", status: $0.reviewingStatus)
+        }
+    }
+
+    /// Read what the apply needs from git, then apply `fetch`.
+    func applyPolledBoard(_ fetch: BoardPoller.BoardPollFetch, config: AppConfig) async {
+        // Each clone's `origin`, for the PR-link passes in the apply.
+        if let ghResult = fetch.ghResult, ghResult.prDataAvailable {
+            await reconciler.readOrigins(viewerPRs: ghResult.viewerPRs)
+        }
+        applyFetchedBoard(fetch, config: config)
     }
 
     /// One MainActor hop: warnings, `assignedIssues`, PR maps, rate-limit,
@@ -590,6 +654,12 @@ public final class IssueTracker {
         // Session PR link detection runs against open PRs only — we only
         // ever want to attach a fresh link when there's an open PR.
         reconciler.applySessionPRLinks(viewerPRs: ghResult.viewerPRs)
+
+        // Second PRs (crow#1833): open PRs of the viewer's that a live work
+        // session opened but no session holds as its `pr` link, offered to that
+        // session as a child. After the pass above, so a PR it just linked is
+        // held, not offered.
+        reconciler.applySecondPROffers(viewerPRs: ghResult.viewerPRs)
 
         // `complete == false` means at least one provider's follow-up errored
         // (rate limit, exit != 0, parse failure). We thread that through to
@@ -741,15 +811,6 @@ public final class IssueTracker {
             viewerLogin: ghResult.viewerLogin
         )
     }
-
-    /// Rework-signal fetches (#694) stay after the apply hop so a revert
-    /// never double-counts as a fix. They hop off MainActor internally.
-    private func captureReworkSignals() async {
-        await attribution.captureChangedFilesForNewMerges()
-        await attribution.scanDefaultBranchesForReverts()
-        attribution.detectPostMergeFixes()
-    }
-
 
     private func logRefreshSummary(elapsed: TimeInterval) {
         let elapsedStr = String(format: "%.2fs", elapsed)
@@ -1038,79 +1099,82 @@ public final class IssueTracker {
         return targets.count
     }
 
-    /// Add the `crow:merge` auto-merge label to a session's PR, ensuring the
-    /// label exists in the repo first. Capability-gated on `.autoMergeLabel`
-    /// (GitHub only today).
+    /// Set a session's PR to Ship by putting `crow:merge` on it (crow#1977):
+    /// `crow add-merge-label`, which is `set-autonomy ship` for a session whose
+    /// PR is already open. A PR with `ci:full` becomes Ship with no label.
+    /// Capability-gated on `.autoMergeLabel` (GitHub only today).
     ///
     /// Throws `SessionActionError` rather than swallowing failures, so
     /// `crow add-merge-label` can't report success for a label it never added
-    /// (CROW-816).
+    /// (CROW-816). A failed label leaves the setting as it was. `caller` is
+    /// the session the request came from: one asking to loosen its own setting
+    /// is refused.
     ///
-    /// Returns a warning sentence when the label landed but auto-merge
-    /// provably won't follow — the watcher is off, or the watcher has already
-    /// given up on this PR. That is not a failure (`ok` stays true, the label
-    /// really is on the PR), but reporting a bare success for a label nothing
-    /// will act on is precisely how #888 looked from the outside.
+    /// Returns a warning sentence when the label landed but a merge provably
+    /// won't follow — the watcher is off, or the watcher has already given up
+    /// on this PR. That is not a failure (`ok` stays true, the label really is
+    /// on the PR), but reporting a bare success for a label nothing will act on
+    /// is precisely how #888 looked from the outside.
     @discardableResult
-    public func addMergeLabel(sessionID: UUID) async throws -> String? {
+    public func addMergeLabel(sessionID: UUID, caller: UUID? = nil) async throws -> String? {
+        let verb = "add-merge-label"
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
-        // The web menu never offers this for a Manager; match that server-side.
-        guard !session.isManager else {
-            throw SessionActionError.managerSession("add-merge-label")
-        }
-        // Full-stop (crow#1817, `session.autonomy`): the label is how Crow
-        // would merge it, so crowd says no here rather than skipping it later.
-        if autonomy(for: session)?.mode == .stop {
-            throw SessionActionError.fullStop(verb: "add-merge-label")
+        guard !session.isManager else { throw SessionActionError.managerSession(verb) }
+        guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
+        let current = autonomy(for: session)?.mode
+        let sharing = sessionsSharingPR(of: session)
+        if SessionAutonomy.refusesSelfChange(
+            caller: Self.selfChangeCaller(caller, target: sessionID, sharing: sharing),
+            target: sessionID, from: current, to: .ship) {
+            throw SessionActionError.loosensOwnSetting(verb: verb, current: current ?? .ask)
         }
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
-            throw SessionActionError.noPRLink("add-merge-label")
+            throw SessionActionError.noPRLink(verb)
         }
         guard let backend = codeBackend(for: session) else {
-            throw SessionActionError.noProvider("add-merge-label")
+            throw SessionActionError.noProvider(verb)
         }
-        guard backend.capabilities.contains(.autoMergeLabel) else {
+        guard AutoMergeController.canMirrorLabel(backend) else {
             throw SessionActionError.unsupportedByProvider("auto-merge labels")
         }
 
         appState.isAddingMergeLabel[sessionID] = true
         defer { appState.isAddingMergeLabel[sessionID] = false }
 
-        let repo = Self.repoSlug(fromPRURL: prLink.url)
-        guard !repo.isEmpty else {
-            // Without a repo slug we can't `ensureMergeLabel`, and the bare
-            // `gh pr edit --add-label` would fail if the label doesn't already
-            // exist. Bail loudly rather than silently half-doing the action.
+        guard !Self.repoSlug(fromPRURL: prLink.url).isEmpty else {
+            // Without a repo slug the label can't be created first, and the bare
+            // `gh pr edit --add-label` would fail if it doesn't already exist.
+            // Bail loudly rather than silently half-doing the action.
             print("[IssueTracker] addMergeLabel: could not parse repo slug from \(prLink.url)")
             throw SessionActionError.unparseableRepo(prLink.url)
         }
         do {
-            try await autoMerge.ensureMergeLabelOnce(repo: repo, backend: backend)
-            try await backend.addMergeLabel(prURL: prLink.url)
-            CrowLog.info("[Crow] Added crow:merge to \(prLink.url)")
-            // `ci:full` is a different action, applied by the approver's
-            // `crow-review-pr` skill when `--approve` posts on a PR that
-            // already has a `CI Gate` check (CROW-1306). This path only
-            // records the author's merge intent.
-            // Optimistically flip the merge icon so the user sees the label
-            // land immediately, rather than waiting for — and getting stuck
-            // behind — the next full poll's snapshot (#838). The sticky marker
-            // keeps it lit across a poll that started *before* this add (which
-            // would otherwise overwrite `prStatus` with pre-label data) until a
-            // fetch confirms the label; `applyPRStatuses` clears it then.
-            pendingMergeLabelSessions.insert(sessionID)
-            appState.prStatus[sessionID]?.hasMergeLabel = true
+            // `ci:full` is a different action: the merge train, the CI queue or
+            // the auto-merge watcher adds it once the PR is approved (crow#1983).
+            let unlabeled = await autoMerge.readIfLabelWaits(session: session, prURL: prLink.url)
+            if unlabeled == nil {
+                try await autoMerge.writeMergeLabel(
+                    sessionID: sessionID, prURL: prLink.url, present: true, backend: backend)
+            }
+            for id in sharing {
+                storeMergeSetting(sessionID: id, StoredMergeSetting(
+                    mode: .ship, source: .set, label: .init(prURL: prLink.url, present: unlabeled == nil)))
+                appState.mergeAsks[id] = nil
+            }
+            autoMerge.labelWriteFailures[prLink.url] = nil
             // Targeted re-evaluation so the auto-merge watcher acts on this PR
             // now, with the label present, instead of on the next scheduled
             // poll — without paying for (or being silently skipped by) a full
             // multi-provider board refresh (#931, #888).
-            await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            if let unlabeled {
+                autoMerge.evaluateTargeted(session: session, prURL: prLink.url, fetched: unlabeled, trigger: verb)
+            } else {
+                await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+            }
             // Read the verdict *after* the re-evaluation: that pass is what
-            // populates `autoMergeState`, so asking before it would report the
-            // previous poll's answer — or nothing at all on a freshly linked
-            // PR (#888).
+            // populates `autoMergeState` (#888).
             return autoMergeWarning(sessionID: sessionID)
         } catch {
             let detail = String(error.localizedDescription.prefix(200))

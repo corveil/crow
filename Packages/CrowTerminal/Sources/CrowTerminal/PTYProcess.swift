@@ -20,8 +20,43 @@ public final class PTYProcess: @unchecked Sendable {
     static let linuxPosixSpawnSetsid: Int16 = 0x80
     #endif
 
-    private var masterFD: Int32 = -1
-    private var childPID: pid_t = -1
+    /// The open master and the child on its other end, from one `start()`.
+    /// The read source's cancel handler holds it, so teardown finishes even when
+    /// the last reference to the `PTYProcess` is already gone. After `start()`
+    /// it is only touched on `readQueue`.
+    private final class Attachment: @unchecked Sendable {
+        var masterFD: Int32
+        var childPID: pid_t
+
+        init(masterFD: Int32, childPID: pid_t) {
+            self.masterFD = masterFD
+            self.childPID = childPID
+        }
+
+        /// Close the master, then signal and reap a child that is still running.
+        /// The order matters. On macOS, closing a tty waits for its unread output
+        /// to drain. The tmux server closes this client's tty as soon as the
+        /// client is signalled, so if the master is still open and nobody reads
+        /// it, that `close` blocks the server, and every terminal on it freezes
+        /// until the SIGKILL `killGraceMilliseconds` later.
+        func tearDown() {
+            if masterFD >= 0 {
+                close(masterFD)
+                masterFD = -1
+            }
+            if childPID > 0 {
+                let pid = childPID
+                childPID = -1
+                kill(pid, SIGTERM)
+                PTYProcess.forceReap(pid)
+            }
+        }
+    }
+
+    /// How long a child gets between SIGTERM and SIGKILL.
+    static let killGraceMilliseconds = 500
+
+    private var attachment: Attachment?
     private var readSource: DispatchSourceRead?
     private let readQueue = DispatchQueue(label: "com.corveil.crow.pty-read", qos: .userInteractive)
     /// When true (default), `onOutput`/`onExit` fire on `DispatchQueue.main` —
@@ -39,25 +74,15 @@ public final class PTYProcess: @unchecked Sendable {
     }
 
     deinit {
+        // The cancel handler closes the master and reaps the child, on
+        // `readQueue`. Do NOT `sync` onto that queue to wait for it: `deinit`
+        // can run *on* `readQueue`, when the last strong reference is released
+        // by a `readQueue.async` block (write/resize/terminate all capture
+        // `self`), and `dispatch_sync` onto the current queue traps — the
+        // daemon's short-lived PTYs hit this on disconnect. Do not close the
+        // master here either: the source may still be watching the descriptor,
+        // whose number the next `open` can reuse.
         readSource?.cancel()
-        readSource = nil
-        // Do NOT hop onto `readQueue` here. `deinit` can run *on* `readQueue`
-        // when the last strong reference is released by a `readQueue.async`
-        // block (write/resize/terminate all capture `self`), and
-        // `dispatch_sync` onto the current queue traps — the daemon's
-        // short-lived PTYs hit this on disconnect. By `deinit` no other
-        // references or queued self-capturing blocks remain, so this state is
-        // ours to tear down directly without serialization.
-        if childPID > 0 {
-            let pid = childPID
-            childPID = -1
-            kill(pid, SIGTERM)
-            Self.forceReap(pid)
-        }
-        if masterFD >= 0 {
-            close(masterFD)
-            masterFD = -1
-        }
     }
 
     /// `initialSize` is the window size the child sees from its first read.
@@ -69,7 +94,7 @@ public final class PTYProcess: @unchecked Sendable {
         workingDirectory: String?,
         initialSize: (rows: UInt16, cols: UInt16)? = nil
     ) throws {
-        guard masterFD < 0 else { return }
+        guard (attachment?.masterFD ?? -1) < 0 else { return }
 
         var master: Int32 = 0
         var slave: Int32 = 0
@@ -83,7 +108,10 @@ public final class PTYProcess: @unchecked Sendable {
         guard opened == 0 else {
             throw PTYProcessError.openptyFailed
         }
-        masterFD = master
+        // Teardown hangs up by closing the master, which only works if no other
+        // child holds a copy. Linux has no CLOEXEC_DEFAULT (below), so without
+        // this every process spawned later would inherit one.
+        _ = fcntl(master, F_SETFD, FD_CLOEXEC)
 
         // Glibc types these as concrete structs (zero-initialized here); Darwin
         // as opaque optional pointers that `_init` allocates.
@@ -95,7 +123,6 @@ public final class PTYProcess: @unchecked Sendable {
         guard posix_spawn_file_actions_init(&actions) == 0 else {
             close(master)
             close(slave)
-            masterFD = -1
             throw PTYProcessError.spawnFailed(errno)
         }
         defer { posix_spawn_file_actions_destroy(&actions) }
@@ -119,7 +146,6 @@ public final class PTYProcess: @unchecked Sendable {
         guard posix_spawnattr_init(&attrs) == 0 else {
             close(master)
             close(slave)
-            masterFD = -1
             throw PTYProcessError.spawnFailed(errno)
         }
         defer { posix_spawnattr_destroy(&attrs) }
@@ -141,7 +167,6 @@ public final class PTYProcess: @unchecked Sendable {
         guard posix_spawnattr_setflags(&attrs, Int16(PTYProcess.linuxPosixSpawnSetsid)) == 0 else {
             close(master)
             close(slave)
-            masterFD = -1
             throw PTYProcessError.spawnFailed(errno)
         }
         #endif
@@ -176,36 +201,36 @@ public final class PTYProcess: @unchecked Sendable {
 
         if spawnResult != 0 {
             close(master)
-            masterFD = -1
             throw PTYProcessError.spawnFailed(spawnResult)
         }
 
-        childPID = pid
-        startReading()
+        let attachment = Attachment(masterFD: master, childPID: pid)
+        self.attachment = attachment
+        startReading(attachment)
     }
 
     public func resize(rows: UInt16, cols: UInt16) {
         readQueue.async { [rows, cols] in
-            guard self.masterFD >= 0 else { return }
+            guard let masterFD = self.attachment?.masterFD, masterFD >= 0 else { return }
             var win = winsize(ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0)
             #if canImport(Glibc)
             // glibc imports the ioctl request as an unsigned long.
-            _ = ioctl(self.masterFD, UInt(TIOCSWINSZ), &win)
+            _ = ioctl(masterFD, UInt(TIOCSWINSZ), &win)
             #else
-            _ = ioctl(self.masterFD, TIOCSWINSZ, &win)
+            _ = ioctl(masterFD, TIOCSWINSZ, &win)
             #endif
         }
     }
 
     public func write(_ data: Data) {
         readQueue.async {
-            guard self.masterFD >= 0 else { return }
+            guard let masterFD = self.attachment?.masterFD, masterFD >= 0 else { return }
             data.withUnsafeBytes { buffer in
                 guard let base = buffer.baseAddress else { return }
                 #if canImport(Glibc)
-                _ = Glibc.write(self.masterFD, base, buffer.count)
+                _ = Glibc.write(masterFD, base, buffer.count)
                 #else
-                _ = Darwin.write(self.masterFD, base, buffer.count)
+                _ = Darwin.write(masterFD, base, buffer.count)
                 #endif
             }
         }
@@ -215,38 +240,29 @@ public final class PTYProcess: @unchecked Sendable {
         write(Data(string.utf8))
     }
 
+    /// Hang up: close the master, then end the child, on `readQueue`. Output not
+    /// yet delivered is dropped and `onExit` does not fire. Safe to call again.
     public func terminate() {
         readQueue.async {
-            let pid = self.childPID
-            if pid > 0 {
-                self.childPID = -1
-                kill(pid, SIGTERM)
-                Self.forceReap(pid)
-            }
-
-            if let source = self.readSource {
-                self.readSource = nil
-                source.cancel()
-            }
+            // After this returns no read event runs, and the cancel handler
+            // (queued behind whatever is already on `readQueue`) does the rest.
+            self.readSource?.cancel()
+            self.readSource = nil
         }
     }
 
-    private func startReading() {
-        let source = DispatchSource.makeReadSource(fileDescriptor: masterFD, queue: readQueue)
-        source.setCancelHandler { [weak self] in
-            guard let self else { return }
-            if self.masterFD >= 0 {
-                close(self.masterFD)
-                self.masterFD = -1
-            }
-        }
+    private func startReading(_ attachment: Attachment) {
+        let source = DispatchSource.makeReadSource(fileDescriptor: attachment.masterFD, queue: readQueue)
+        // The only place an attached master is closed: the source is done with
+        // the descriptor by now. `attachment` is captured strongly on purpose.
+        source.setCancelHandler { attachment.tearDown() }
         source.setEventHandler { [weak self] in
-            guard let self, self.masterFD >= 0 else { return }
+            guard let self, attachment.masterFD >= 0 else { return }
             var buffer = [UInt8](repeating: 0, count: 65536)
             #if canImport(Glibc)
-            let count = Glibc.read(self.masterFD, &buffer, buffer.count)
+            let count = Glibc.read(attachment.masterFD, &buffer, buffer.count)
             #else
-            let count = Darwin.read(self.masterFD, &buffer, buffer.count)
+            let count = Darwin.read(attachment.masterFD, &buffer, buffer.count)
             #endif
             if count > 0 {
                 let data = Data(buffer.prefix(count))
@@ -258,27 +274,27 @@ public final class PTYProcess: @unchecked Sendable {
                 }
             } else if count == 0 {
                 source.cancel()
-                self.reapChild(notifyExit: true)
+                self.reapChild(attachment)
             } else {
                 let err = errno
                 if err == EINTR || err == EAGAIN {
                     return
                 }
                 source.cancel()
-                self.reapChild(notifyExit: true)
+                self.reapChild(attachment)
             }
         }
         source.resume()
         readSource = source
     }
 
-    private func reapChild(notifyExit: Bool) {
-        let pid = childPID
+    /// The child hung up first: collect its status and report the exit.
+    private func reapChild(_ attachment: Attachment) {
+        let pid = attachment.childPID
         guard pid > 0 else { return }
-        childPID = -1
+        attachment.childPID = -1
         var status: Int32 = 0
         waitpid(pid, &status, 0)
-        guard notifyExit else { return }
         let code = Self.decodeExitStatus(status)
         let handler = onExit
         if deliverOnMain {
@@ -292,7 +308,7 @@ public final class PTYProcess: @unchecked Sendable {
     private static func forceReap(_ pid: pid_t) {
         var status: Int32 = 0
         if waitpid(pid, &status, WNOHANG) == pid { return }
-        for _ in 0..<10 {
+        for _ in stride(from: 0, to: killGraceMilliseconds, by: 50) {
             usleep(50_000)
             if waitpid(pid, &status, WNOHANG) == pid { return }
         }

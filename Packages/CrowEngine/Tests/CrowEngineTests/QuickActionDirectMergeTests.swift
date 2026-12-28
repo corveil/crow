@@ -123,6 +123,26 @@ struct QuickActionDirectMergeTests {
         #expect(f.coordinator.held[f.session.id] == nil, "nothing is queued for an agent")
     }
 
+    /// crow#1983: the train merges it, so nothing here does.
+    @Test("Where the merge train acts, the click goes to it and merges nothing", arguments: [
+        ManualMergeResult.onTrain(prNumber: 7, next: "Crow merges it"),
+        .refusedByTrain(gate: .draft, reason: "it is a draft"),
+    ])
+    func handsOverToTheTrain(answer: ManualMergeResult) async {
+        let f = fixture()
+        var asked: [(String, String?, UUID?)] = []
+        f.coordinator.mergeTrainHandoff = { _, url, _, head, caller in
+            asked.append((url, head, caller))
+            return answer
+        }
+        let caller = UUID()
+        let result = await f.coordinator.mergePRDirectly(
+            sessionID: f.session.id, expectedHeadSha: Host.head, caller: caller)
+        #expect(result == answer && !result.offersAgentFallback)
+        #expect(asked.count == 1 && asked[0].0 == Self.prURL && asked[0].1 == Host.head && asked[0].2 == caller)
+        #expect(f.host.merges.isEmpty && f.host.updates.isEmpty && f.pane.delivered.isEmpty)
+    }
+
     @Test("A running agent gets one line saying its branch is gone")
     func notifiesARunningAgent() async {
         let f = fixture()

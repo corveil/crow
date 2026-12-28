@@ -124,7 +124,10 @@ function renderScorecard(root) {
     root.appendChild(scorecardEmpty(data));
     // The Attention card needs no telemetry (crow#1812): it is built from PR
     // attributions and the sessions' attention records, so it shows here too.
-    if (data.attention) root.appendChild(attentionCardEl(data.attention, data));
+    const rest = el('div', 'score-wrap');
+    if (data.attention) rest.appendChild(attentionCardEl(data.attention, data));
+    appendMergeCards(rest); // nor do these (crow#1982)
+    root.appendChild(rest);
     return;
   }
 
@@ -134,10 +137,10 @@ function renderScorecard(root) {
   top.appendChild(shippedCardEl(data.currentWeek));
   wrap.appendChild(top);
 
-  wrap.appendChild(combinedCardEl(data.currentWeek));
   wrap.appendChild(baselineCardEl(data));
   // Tolerates a daemon predating crow#1812, whose `get-scorecard` has no such block.
   if (data.attention) wrap.appendChild(attentionCardEl(data.attention, data));
+  appendMergeCards(wrap); // scorecard-merges.js
   wrap.appendChild(displayedStatsEl(data.currentWeek));
   if (manager.length) wrap.appendChild(managerUsageEl(manager));
   if (data.priorWeeks.length) wrap.appendChild(priorWeeksEl(data.priorWeeks));
@@ -226,35 +229,25 @@ function shippedCardEl(week) {
   } else {
     body.push(el('div', 'score-muted', 'Insufficient outcomes — nothing shipped this week.'));
   }
+  const outcomes = outcomeDetail(week);
+  if (outcomes) body.push(el('div', 'score-outcomes', outcomes));
   return scoreCard(body);
 }
 
-function combinedCardEl(week) {
-  const body = [scoreLabel('Combined Score (v2)')];
-  const c = week.combined;
-  if (c.scored) {
-    body.push(el('div', 'score-big-gold', Number(c.value).toFixed(1)));
-    body.push(el('div', 'score-decomp',
-      c.shippedCount + ' shipped × ' + Number(c.alignmentFactor).toFixed(2) + ' alignment × ' +
-      Number(c.efficiencyMultiplier).toFixed(2) + ' efficiency'));
-    body.push(el('div', 'score-decomp-sub',
-      'efficiency = grade ' + c.gradeScore + '/100 × hygiene ' + Number(c.hygieneFactor).toFixed(2) +
-      hygieneDetail(c)));
-    body.push(el('div', 'score-muted',
-      'Alignment-weighted throughput × efficiency, weekly grain — bad hygiene multiplies the score down and ' +
-      "can't be bought back with volume. Same private self-comparison posture and tunable priors as the grade."));
-  } else {
-    body.push(insufficientDataEl(c.promptCount, boardData.scorecard.minimumGradablePromptCount));
-  }
-  return scoreCard(body);
-}
-
-function hygieneDetail(c) {
+// What became of the week's work, shown under the count it belongs to and
+// never multiplied into anything (crow#1981). A fix is a merged PR that a later
+// commit names as a regression's cause.
+function outcomeDetail(week) {
+  const count = (n, one, many) => n + ' ' + (n === 1 ? one : many);
   const parts = [];
-  if (c.revertCount > 0) parts.push(c.revertCount + ' revert' + (c.revertCount === 1 ? '' : 's'));
-  if (c.postMergeFixCount > 0) parts.push(c.postMergeFixCount + ' post-merge fix' + (c.postMergeFixCount === 1 ? '' : 'es'));
-  if (c.mergeRate != null && c.mergeRate < 1) parts.push(Math.round(c.mergeRate * 100) + '% merge rate');
-  return parts.length ? '  (' + parts.join(', ') + ')' : '';
+  if (week.mergedPRCount > 0) parts.push(count(week.mergedPRCount, 'PR merged', 'PRs merged'));
+  if (week.mergeRate != null && week.mergeRate < 1) parts.push(Math.round(week.mergeRate * 100) + '% merge rate');
+  if (week.revertCount > 0) parts.push(count(week.revertCount, 'revert', 'reverts'));
+  if (week.postMergeFixCount > 0) parts.push(count(week.postMergeFixCount, 'PR needed a fix', 'PRs needed a fix'));
+  if (week.alignmentFactor != null && week.alignmentFactor !== 1) {
+    parts.push(Number(week.alignmentFactor).toFixed(2) + ' avg alignment');
+  }
+  return parts.join(' · ');
 }
 
 function baselineCardEl(data) {
@@ -279,7 +272,6 @@ function baselineCardEl(data) {
   add('Cache hit ratio', wk.cacheHitRatio, b.medianCacheHitRatio, true, (v) => (v * 100).toFixed(0) + '%');
   add('API error rate', wk.apiErrorRate, b.medianApiErrorRate, false, (v) => (v * 100).toFixed(1) + '%');
   add('Est. cost/shipped', wk.costPerShipped, b.medianCostPerShipped, false, fmtCost, COST_ESTIMATE_TOOLTIP);
-  if (wk.combined.scored) add('Combined score', wk.combined.value, b.medianCombinedScore, true, (v) => v.toFixed(1));
   body.push(rows);
   return scoreCard(body);
 }
@@ -389,7 +381,7 @@ function statChipEl(label, value, title) {
 
 // Manager usage (#745, #767, CROW-983). A Manager never reaches a terminal
 // status, so it produces no snapshot and no OUTCOME surface — no shipped
-// count, no cost-per-shipped, no combined score, and it never enters the
+// count and no cost-per-shipped, and it never enters the
 // baseline. It does carry an EFFICIENCY grade: that half of the rubric needs
 // no outcome, so it is computed from the same raws a work week uses.
 //
@@ -416,7 +408,7 @@ function managerUsageEl(weeks) {
   body.push(el('div', 'score-muted',
     'A Manager session never completes, so it is metered here rather than graded on ' +
     'outcomes: its efficiency is scored, but it never enters the shipped count, ' +
-    'cost-per-shipped, the combined score, or the baseline.'));
+    'cost-per-shipped, or the baseline.'));
   return scoreCard(body);
 }
 
@@ -476,8 +468,6 @@ function priorWeeksEl(weeks) {
     row.appendChild(el('span', 'score-prior-week', scoreWeekLabel(w.weekStartMillis)));
     row.appendChild(gradeBadgeEl(w.grade));
     row.appendChild(el('span', 'score-prior-shipped', w.sessionsShipped + ' shipped'));
-    row.appendChild(el('span', 'score-prior-combined',
-      w.combined.scored ? Number(w.combined.value).toFixed(1) : '—'));
     row.appendChild(estCostEl('score-prior-cost', w.totalCost));
     list.appendChild(row);
   }

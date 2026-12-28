@@ -69,10 +69,40 @@ Handy for Rust/window work, but each relaunch re-runs the launch logic and tears
 ## Testing
 
 ```bash
-make test     # or: swift test --package-path Packages/<name>
+make test                                               # every package
+bash scripts/swift-pkg.sh test CrowEngine               # one package
+bash scripts/swift-pkg.sh test CrowEngine --filter Foo  # extra arguments go to swift test
 ```
 
+`swift-pkg.sh` builds every package into one folder, `.build/packages`, so a module several packages depend on compiles once per worktree. Plain `swift test --package-path Packages/<name>` still works, but it compiles the package's whole dependency tree again into `Packages/<name>/.build`. The root build (`make daemon`) keeps its own `.build`: its settings differ, and in one folder the two would keep recompiling each other's output.
+
 Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/) framework (`@Test` macros). Test files live under `Packages/*/Tests/`. Tests must never touch live data — see [ADR 0012](adr/0012-tests-never-touch-live-data.md).
+
+### The merge pipeline simulator
+
+```bash
+bash scripts/swift-pkg.sh test CrowEngine --filter MergePipelineSimulator
+```
+
+It runs the real auto-merge, auto-rebase and re-request watchers and the CI queue controller against a fake GitHub that follows the `ci:full` convention, through a few invented afternoons: a red suite and a late push, a PR on Hold beside busy ones, a stale approval, eight PRs at once, two Crows in one repo. It prints what each one cost (suites per merged PR, suites nobody asked for, branch updates, wait) beside its limit, and fails when a number passes its limit or a PR merges that the merge gate would refuse. It is part of the normal CrowEngine tests.
+
+`bash evals/run-simulator.sh` runs the same tests and keeps the result for the Scorecard's [Evals card](merge-numbers.md#evals).
+
+`--filter MergeTrain` runs the [merge train](merge-train.md)'s tests, and among them the same afternoons with the train in charge: at most 1.5 suites per merged PR, none on a held PR, and no merge the gate would refuse.
+
+The limits in `MergePipelineSimulatorTests.swift` are what the code does today. When a change to the watchers, the queue or the merge gate lowers a number, lower its limit in the same PR. Raise one only when the extra CI is the point of the change, and say so in the PR. Keep every PR number, name and time in a scenario invented.
+
+### The parity gates
+
+```bash
+make parity                       # the gates whose files changed
+scripts/parity.sh --fresh         # all of them
+scripts/parity.sh queue diagnose  # only gates matching a word
+```
+
+`make parity` runs the source-level drift checks and the bundled skills' shell suites. A gate that already passed on exactly the same files is skipped, for a week, in every worktree of the clone; the passes are empty files in the clone's `.git/crow-parity/`. The skill suites launch tens of thousands of short processes, and on a Mac with an endpoint scanner each launch waits, so a full run takes from 3 to over 10 minutes. CI runs every suite on every PR and never skips.
+
+To add a gate, add a line to the list in `scripts/parity.sh` with every file it reads (and a step to `ci.yml`). The gate runs in a folder that holds only those files, so one you leave out fails the gate. The exception is a file the suite reads only `if [[ -f … ]]`: leaving that out skips the check, so list it too.
 
 ## Regenerating the CLI reference
 
@@ -82,4 +112,6 @@ Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/
 make docs
 ```
 
-and update the hand-written [CLI guide](cli-reference.md) to match. Agents learn verbs from the `crow-cli` skill's reference, `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/crow-cli/reference.md`, so add the verb there too; `CLIDocsTests` fails until every user-facing verb is in both. Don't add it to the Manager context (`manager-context.md` beside it) unless nearly every session needs it: every session loads that file on every turn, and a test caps it at 12KB.
+It builds `crow-docs`, a small executable in `Packages/CrowCLI` that runs the same command as `crow generate-docs`, in the folder `swift-pkg.sh` uses. Right after a CrowCLI test run through that script it has almost nothing left to compile. It writes only `docs/cli.md`.
+
+Then update the hand-written [CLI guide](cli-reference.md) to match. Agents learn verbs from the `crow-cli` skill's reference, `Packages/CrowEngine/Sources/CrowEngine/Resources/ManagerContext/crow-cli/reference.md`, so add the verb there too; `CLIDocsTests` fails until every user-facing verb is in both. Don't add it to the Manager context (`manager-context.md` beside it) unless nearly every session needs it: every session loads that file on every turn, and a test caps it at 12KB.

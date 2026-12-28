@@ -102,23 +102,18 @@
     body.appendChild(S.listField('Always include', d, 'alwaysInclude', 'One owner/repo per line — always listed in the prompt table.'));
     body.appendChild(S.listField('Auto-review repos', d, 'autoReviewRepos', 'One per line — review requests auto-create a review session.'));
     body.appendChild(S.listField('Exclude from reviews', d, 'excludeReviewRepos', 'One per line — hidden from the review board.'));
-    // CROW-1763: only matters for a repo with GitHub's "Allow auto-merge" off,
-    // where Crow merges crow:merge PRs itself and otherwise waits for approval.
-    body.appendChild(S.listField('Merge without review', d, 'mergeWithoutReviewRepos', 'One per line — for repos with GitHub auto-merge off, Crow merges green crow:merge PRs without waiting for an approval. Requested changes or a pending review request still block.'));
+    // CROW-1763: a Ship PR otherwise waits for an approval of its head.
+    body.appendChild(S.listField('Merge without review', d, 'mergeWithoutReviewRepos', 'One per line — Crow merges green PRs set to Ship in these repos without waiting for an approval. Requested changes or a pending review request still block.'));
     // CROW-1766: GitHub refuses a verdict on your own PR, so a review of it
     // posts a comment review plus a crow/review commit status instead.
     body.appendChild(S.listField('Self-review repos', d, 'selfReviewRepos', 'One per line — Crow reviews the PRs your work sessions open: a comment review plus the crow/review status (success for Approve, failure for Request Changes). A merge-without-review repo waits for success before merging.'));
-    // crow#1896: off by default. Crow holds the merge itself instead of asking
-    // GitHub for auto-merge, whatever the repo's API flag says.
-    const holdRow = el('label', 'st-switch-row');
-    const holdCb = el('input', 'st-switch');
-    holdCb.type = 'checkbox';
-    holdCb.checked = !!d.holdMergeForSelfReview;
-    holdCb.onchange = () => { d.holdMergeForSelfReview = holdCb.checked; S.markDirty(); };
-    holdRow.appendChild(holdCb);
-    holdRow.appendChild(el('span', 'st-switch-label', 'Hold merges in self-review repos'));
-    body.appendChild(S.field(null, holdRow,
-      'Crow holds crow:merge PRs in the self-review repos above until checks and the review pass, then merges them itself, even when GitHub reports auto-merge allowed. For crow/review alone to count, list the repo under Merge without review too; otherwise the PR also needs an approval.'));
+    // crow#1977. Unset is Ask me; a session's own choice, and the crow:merge
+    // label on its PR, come before it.
+    body.appendChild(S.group('Merging'));
+    body.appendChild(S.selectField('New sessions start as', d, 'defaultMergeSetting', [
+      ['', 'Use default (Ask me)'], ['ship', 'Ship: Crow merges once approved and green'],
+      ['ask', 'Ask me: Crow asks once approved'], ['hold', 'Hold: Crow leaves the PR alone'],
+    ], { nullable: true, help: 'The merge setting a session in this workspace starts with. Each session can change it, and a PR that is already open keeps the one it has.' }));
 
     // Cross-model review (crow#1816). A plain bool workspace field, saved with
     // the rest of the form (`set-config`).
@@ -194,64 +189,6 @@
       }
       body.appendChild(policyHint);
     }
-
-    // The review round budget's switch (crow#1894), off by default. While it is
-    // off the two number fields are disabled and keep their values.
-    const budgetRow = el('label', 'st-switch-row');
-    const budgetCb = el('input', 'st-switch');
-    const budgetInputs = [];
-    budgetCb.type = 'checkbox';
-    budgetCb.checked = !!d.reviewRoundBudgetEnabled;
-    budgetCb.onchange = () => {
-      d.reviewRoundBudgetEnabled = budgetCb.checked;
-      for (const input of budgetInputs) input.disabled = !budgetCb.checked;
-      S.markDirty();
-    };
-    budgetRow.appendChild(budgetCb);
-    budgetRow.appendChild(el('span', 'st-switch-label', 'Review round budget'));
-    body.appendChild(S.field(null, budgetRow,
-      'Cap how many review rounds Crow starts by itself on a PR in this workspace. At the cap it labels the PR crow:needs-human and stops. Off: no cap. Rounds you start by hand are never capped.'));
-
-    // Review round budgets (crow#1885). Bound to d.reviewRoundBudget and
-    // d.reviewHighRiskRoundBudget. A blank field DELETES the key (Crow's
-    // default, 3 / 5), never storing null. Only a whole number from 1 to 20 is
-    // stored, the range `crow workspace edit` accepts; anything else leaves the
-    // stored value alone and says why.
-    const roundBudgetField = (key, label, placeholder, help) => {
-      const input = el('input', 'st-input');
-      input.type = 'number';
-      input.min = '1';
-      input.max = '20';
-      input.step = '1';
-      input.placeholder = placeholder;
-      input.disabled = !budgetCb.checked;
-      budgetInputs.push(input);
-      input.value = typeof d[key] === 'number' ? String(d[key]) : '';
-      const hint = el('div', 'st-help', '');
-      input.oninput = () => {
-        const raw = input.value.trim();
-        if (raw === '') {
-          delete d[key];
-          hint.textContent = '';
-          S.markDirty();
-          return;
-        }
-        const n = Number(raw);
-        if (!Number.isInteger(n) || n < 1 || n > 20) {
-          hint.textContent = 'Enter a whole number from 1 to 20, or leave it blank for the default.';
-          return;
-        }
-        d[key] = n;
-        hint.textContent = '';
-        S.markDirty();
-      };
-      body.appendChild(S.field(label, input, help));
-      body.appendChild(hint);
-    };
-    roundBudgetField('reviewRoundBudget', 'Rounds per PR', 'Default (3)',
-      'The cap while the review round budget is on. Blank uses the default, 3.');
-    roundBudgetField('reviewHighRiskRoundBudget', 'Rounds per high-risk PR', 'Default (5)',
-      'The cap for a PR labeled crow:high-risk. Never below the rounds per PR. Blank uses the default, 5.');
 
     // PR update strategy override (CROW-1544). "Use global" DELETES the key, so
     // the workspace follows Settings → Automation again.

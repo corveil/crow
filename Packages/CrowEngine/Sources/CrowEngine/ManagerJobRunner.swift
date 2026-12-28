@@ -46,12 +46,16 @@ public struct ManagerJobIO {
 /// Runs jobs whose target is a Manager (CROW-1606): no repo, worktree, branch
 /// or job session.
 ///
-/// - `.manager(sessionID)`: looks the Manager's agent terminal up on each run,
-///   the way `crow send` addresses it, and types the first prompt once the
-///   Manager is ready (below). A scheduled run waits for a busy Manager
+/// - `.manager(sessionID)`: looks the Manager up on each run, and sends the
+///   first prompt once it is ready (below): typed into its agent terminal, the
+///   way `crow send` addresses it, or as one turn when it runs on the SDK
+///   (crow#1980, `ManagerJobRunner+SDK.swift`). A scheduled run waits for a busy Manager
 ///   (polling every `busyPoll`, up to `busyWaitLimit(for:)`) and then skips;
 ///   a manual run (`crow job run`, Run now) never waits. Either way the run
-///   record says which.
+///   record says which. When that Manager no longer exists, the run opens
+///   another in the job's workspace (else `defaults.managerWorkspace`), as
+///   `.newManager` does, and points the job at it, so later runs go there. With
+///   no workspace to open it in, the run fails.
 /// - `.newManager`: opens a fresh Manager tagged with the job's workspace,
 ///   `create-manager` style, with the first prompt as its launch argv (a
 ///   slash command wrapped so it still runs behind the workspace brief).
@@ -62,7 +66,9 @@ public struct ManagerJobIO {
 ///   it restored, and removed: the run is over (see `restoreState` /
 ///   `finishState`). crowd keeps a record of the restore in its own folder,
 ///   so a run cut off by a restart is saved on the next start
-///   (`resumeInterruptedSaves`).
+///   (`resumeInterruptedSaves`). The Manager runs on the runtime new Managers
+///   use, unless the job pins a terminal. On the SDK its first prompt is its
+///   brief, and the run ends when its last turn does.
 ///
 /// Later prompts go in one at a time, each once the Manager is ready again.
 /// One that never goes in adds a record to the job's history saying why.
@@ -71,7 +77,7 @@ public struct ManagerJobIO {
 /// retargeted, or a scheduled run's job is disabled, the run sends nothing
 /// more: a run still waiting for a busy Manager types nothing into it.
 ///
-/// Ready means:
+/// Ready, for a Manager in a terminal, means:
 /// - `agent_state` is idle (``AgentStateReport``, the detector
 ///   `crow send --wait-ready` and auto-compact use);
 /// - no other run holds the Manager. A run claims it from its first prompt
@@ -83,15 +89,42 @@ public struct ManagerJobIO {
 ///   operator's unsent draft. A Manager that the run saw busy gets one more
 ///   poll once it reads ready, so an operator replying to the turn that just
 ///   ended has started typing by the time the composer is read.
+///
+/// An SDK Manager is ready when `agent_state` is idle and no other run holds
+/// it. One whose runner stopped or was parked (crow#1818) is ready too: the
+/// send starts it. A run holds an SDK Manager until its last turn ends.
 @MainActor
 final class ManagerJobRunner {
     private let appState: AppState
-    private let io: ManagerJobIO
-    /// Opens a Manager: `(name, cwd, first prompt, workspace id, session id)
-    /// -> session id`. The run picks the session id, so a shared job's state
+    let io: ManagerJobIO
+    /// Opens a Manager: `(name, cwd, first prompt, workspace id, session id,
+    /// runtime) -> session id`. A nil runtime is the one new Managers use. The run picks the session id, so a shared job's state
     /// directory, named for it, exists before the Manager's terminal opens.
     /// A seam for tests; production calls `SessionService.createManagerSession`.
-    var createManager: (String, String, String, UUID, UUID) -> UUID
+    var createManager: (String, String, String, UUID, UUID, AgentRuntime?) async -> UUID
+    /// The SDK job runner, whose event store says what became of a turn. Nil:
+    /// this process can't follow SDK runs, so fresh Managers get a terminal.
+    var sdk: () -> SDKJobRunner? = { nil }
+    /// Send one queued turn to an SDK Manager, starting its runner when it is
+    /// stopped or parked: `(session, text, message id)`.
+    var sendToSDK: (UUID, String, UUID) async throws -> Void = { _, _, _ in
+        throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime")
+    }
+    /// Wait (bounded) for a fresh SDK Manager's launch.
+    var awaitLaunch: (UUID) async -> ManagerSDKLaunchOutcome? = { _ in nil }
+    /// A fresh Manager's whole first message: `(workspace id, first prompt)`.
+    var brief: (UUID, String) -> String = { $1 }
+    /// An SDK run is over: its record gets its end.
+    var onRunEnded: (ManagerSDKRun, JobRunEnd) -> Void = { _, _ in }
+    /// An SDK run goes on after a restart: recorded now if it wasn't yet.
+    var onRunResumed: (ManagerSDKRun) -> Void = { _ in }
+    /// A run opened a Manager in place of one that is gone: `(gone, new,
+    /// workspace name)`. Every job aimed at the first now runs in the second.
+    var onManagerReplaced: (UUID, UUID, String) -> Void = { _, _, _ in }
+    /// Managers opened in place of ones that are gone, and the runs waiting
+    /// for one being opened.
+    var replacements: [UUID: (id: UUID, workspace: String)] = [:]
+    var replacing: [UUID: [CheckedContinuation<Void, Never>]] = [:]
     /// Where a shared fresh-Manager run's state comes from and goes back to
     /// (#1709). The scheduler wires it to its `sharedJobs`. Nil: no shared
     /// jobs here, and such a run fails rather than start without its state.
@@ -99,9 +132,13 @@ final class ManagerJobRunner {
     /// Where crowd keeps its records of shared runs' restores (#1709): its own
     /// data folder, which the Manager's agent can't write.
     let recordsDirectory: URL
+    /// Where crowd keeps its records of SDK runs under way (crow#1980).
+    var runsDirectory: URL {
+        recordsDirectory.deletingLastPathComponent().appendingPathComponent("manager-job-runs", isDirectory: true)
+    }
     /// Sessions whose run still needs its state directory: from the restore
     /// until the save, so a prune can't take it.
-    private var pendingState: Set<UUID> = []
+    var pendingState: Set<UUID> = []
     /// Whether a fresh Manager's brief file (its first prompt, passed as
     /// launch argv) was written: the check `create-manager` reports as
     /// `seeded`. A seam for tests.
@@ -115,10 +152,6 @@ final class ManagerJobRunner {
     /// The scheduler wires it to its `jobsProvider`; unwired, every job reads
     /// as deleted, so a run fails closed and types nothing.
     var currentJob: (UUID) -> JobConfig? = { _ in nil }
-    /// Whether deterministic dispatch locks the primary Manager (crow#1805),
-    /// read before every paste. The scheduler wires it to the config; unwired,
-    /// the primary is open.
-    var primaryLocked: () -> Bool = { false }
 
     /// The run that holds each Manager (see the type's doc).
     private struct Claim {
@@ -141,7 +174,7 @@ final class ManagerJobRunner {
     init(
         appState: AppState,
         io: ManagerJobIO,
-        createManager: @escaping (String, String, String, UUID, UUID) -> UUID,
+        createManager: @escaping (String, String, String, UUID, UUID, AgentRuntime?) async -> UUID,
         recordsDirectory: URL,
         busyPoll: TimeInterval = 15,
         promptGap: TimeInterval = 20
@@ -160,101 +193,201 @@ final class ManagerJobRunner {
         let error: JobScheduler.RunNowError
     }
 
+    /// A run that started.
+    struct Started {
+        let record: JobRunRecord
+        let sessionID: UUID
+        /// Nil for a Manager on the SDK runtime, which has none.
+        let terminalID: UUID?
+        /// Sends the rest of the run. The caller records the run first, so its
+        /// end always finds its record.
+        let follow: @MainActor () -> Void
+    }
+
+    /// The Manager `id`, or nil when there is none.
+    func manager(_ id: UUID) -> Session? {
+        appState.sessions.first { $0.id == id && $0.isManager }
+    }
+
     /// Run `job` once. Returns the run's record and the Manager session /
     /// agent terminal it used; throws `NotRun` (carrying the record) when
     /// nothing was sent. `startedAt` is the record's `at`.
-    func run(
-        _ job: JobConfig, devRoot: String, manual: Bool, startedAt: Date
-    ) async throws -> (record: JobRunRecord, sessionID: UUID, terminalID: UUID) {
+    func run(_ job: JobConfig, devRoot: String, manual: Bool, startedAt: Date) async throws -> Started {
         let prompts = Self.nonEmptyPrompts(job)
-        guard let first = prompts.first else {
+        guard !prompts.isEmpty else {
             throw notRun(.failed, "The job has no non-empty prompts.", .launchFailed, startedAt, manual)
         }
         switch job.target {
         case .repo:
             preconditionFailure("ManagerJobRunner runs Manager jobs only")
         case .manager(let sessionID):
-            let (terminalID, waited, token) = try await sendFirst(
-                first, to: sessionID, job: job, manual: manual, startedAt: startedAt)
-            deliverFollowUps(prompts, to: sessionID, job: job, manual: manual, claim: token)
-            let record = JobRunRecord(
-                at: startedAt, outcome: .sent, sessionID: sessionID,
-                waitedSeconds: waited > 0 ? Int(waited.rounded()) : nil, manual: manual)
-            return (record, sessionID, terminalID)
+            // The primary is crowd's to make, never a job's.
+            guard manager(sessionID) == nil, sessionID != AppState.managerSessionID else {
+                return try await runInto(sessionID, prompts, job: job, manual: manual, startedAt: startedAt)
+            }
+            if let new = await replacement(for: sessionID) {
+                // The job may name the old one again (its config was put back).
+                // Unmoved, every run would be stopped as retargeted.
+                replace(sessionID, with: new.id, workspace: new.workspace)
+                var moved = job
+                moved.target = .manager(sessionID: new.id)
+                return try await runInto(new.id, prompts, job: moved, manual: manual, startedAt: startedAt)
+            }
+            defer { finishReplacing(sessionID) }
+            return try await runFresh(
+                prompts, job: job, devRoot: devRoot, manual: manual, startedAt: startedAt, replacing: sessionID)
         case .newManager:
-            // The first prompt rides the launch as argv, after the workspace
-            // brief: same cap as `create-manager --prompt`.
-            let seed = Self.freshManagerPrompt(first, jobName: job.name)
-            do {
-                _ = try ManagerCreation.validatedPrompt(seed)
-            } catch let error as ManagerCreation.InvalidRequest {
-                throw notRun(.failed, error.description, .launchFailed, startedAt, manual)
+            return try await runFresh(prompts, job: job, devRoot: devRoot, manual: manual, startedAt: startedAt)
+        }
+    }
+
+    /// A run into a Manager that is already there.
+    private func runInto(
+        _ sessionID: UUID, _ prompts: [String], job: JobConfig, manual: Bool, startedAt: Date
+    ) async throws -> Started {
+        let first = try await sendFirst(prompts, to: sessionID, job: job, manual: manual, startedAt: startedAt)
+        if let run = first.run {
+            return Started(record: run.record, sessionID: sessionID, terminalID: nil) {
+                self.follow(run, job: job, claim: first.claim)
             }
-            let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
-            let tag: ManagerWorkspaceTag.Decision
+        }
+        let record = JobRunRecord(
+            at: startedAt, outcome: .sent, sessionID: sessionID,
+            waitedSeconds: first.waited > 0 ? Int(first.waited.rounded()) : nil, manual: manual)
+        return Started(record: record, sessionID: sessionID, terminalID: first.terminalID) {
+            self.deliverFollowUps(
+                prompts, to: sessionID, job: job, manual: manual, claim: first.claim, startedAt: startedAt)
+        }
+    }
+
+    /// A run that opens a Manager: a `.newManager` job's, or one in place of
+    /// `gone`, which the job is then pointed at.
+    private func runFresh(
+        _ prompts: [String], job: JobConfig, devRoot: String, manual: Bool, startedAt: Date, replacing gone: UUID? = nil
+    ) async throws -> Started {
+        // The first prompt is the Manager's launch argv, or its first message
+        // on the SDK, after the workspace brief: same cap as `create-manager
+        // --prompt`.
+        let seed = Self.freshManagerPrompt(prompts[0], jobName: job.name)
+        do {
+            _ = try ManagerCreation.validatedPrompt(seed)
+        } catch let error as ManagerCreation.InvalidRequest {
+            throw notRun(.failed, error.description, .launchFailed, startedAt, manual)
+        }
+        let config = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
+        let tag: ManagerWorkspaceTag.Decision
+        do {
+            tag = gone == nil
+                ? try ManagerWorkspaceTag.resolve(requested: job.workspace, config: config)
+                : try ManagerWorkspaceTag.resolve(requested: nil, context: job.workspace, config: config)
+        } catch {
+            if let gone {
+                let why = "The Manager session \(gone.uuidString) no longer exists, and Crow can't tell which "
+                    + "workspace to open another in"
+                throw notRun(
+                    .failed, why + ". Point the job at a Manager or a workspace (`crow job edit --id \(job.id.uuidString) "
+                        + "--manager <session id|workspace>`), or set a default with `crow defaults set --manager-workspace NAME`.",
+                    .managerUnavailable(why), startedAt, manual, sessionID: gone)
+            }
+            throw notRun(.failed, "Couldn't open a Manager in workspace '\(job.workspace)': \(Self.describe(error))",
+                         .launchFailed, startedAt, manual)
+        }
+        // A shared job's run starts from the state its last run saved,
+        // on whichever machine that was (#1709). Restored into a
+        // directory named for the Manager about to open, so its agent
+        // gets `$CROW_JOB_STATE_DIR`.
+        let sessionID = UUID()
+        var state: RestoredState?
+        var savesState = false
+        pendingState.insert(sessionID)
+        defer { if !savesState { pendingState.remove(sessionID) } }
+        if job.shared {
             do {
-                tag = try ManagerWorkspaceTag.resolve(requested: job.workspace, config: config)
+                state = try await restoreState(job, sessionID: sessionID, devRoot: devRoot)
             } catch {
-                throw notRun(.failed, "Couldn't open a Manager in workspace '\(job.workspace)': \(Self.describe(error))",
-                             .launchFailed, startedAt, manual)
-            }
-            // A shared job's run starts from the state its last run saved,
-            // on whichever machine that was (#1709). Restored into a
-            // directory named for the Manager about to open, so its
-            // terminals get `$CROW_JOB_STATE_DIR`.
-            let sessionID = UUID()
-            var state: RestoredState?
-            var savesState = false
-            pendingState.insert(sessionID)
-            defer { if !savesState { pendingState.remove(sessionID) } }
-            if job.shared {
-                do {
-                    state = try await restoreState(job, sessionID: sessionID, devRoot: devRoot)
-                } catch {
-                    let why = "The job's state couldn't be restored from the shared jobs repo: \(Self.describe(error))"
-                    CrowLog.info("[JobScheduler] Job '\(job.name)': \(why)")
-                    throw notRun(.failed, why + "; no Manager was opened.", .stateUnavailable(why), startedAt, manual)
-                }
-                if let why = withdrawal(of: job, manual: manual) {
-                    discardState(sessionID: sessionID, devRoot: devRoot)
-                    throw notRun(.skipped, "\(why) before its Manager opened; nothing was sent.",
-                                 .jobWithdrawn(why), startedAt, manual)
-                }
-            }
-            let name = Self.managerName(
-                jobName: job.name, at: startedAt, existing: Set(appState.managerSessions.map(\.name)))
-            let id = createManager(name, devRoot, seed, tag.workspaceID, sessionID)
-            // `create-manager`'s `seeded` check: the brief file was written
-            // and the pane came up. Without it the Manager launched with no
-            // prompt, so the run failed, whatever the agent does next. Its
-            // state, if any, is dropped unsaved: the run never started.
-            let seeded = ManagerCreation.seeded(
-                promptGiven: true, briefWritten: briefWritten(id),
-                paneUp: appState.terminals[id]?.first != nil)
-            guard seeded,
-                  let session = appState.sessions.first(where: { $0.id == id }),
-                  let terminal = AgentStateReport.agentTerminal(for: session, appState: appState) else {
-                let why = "The new Manager '\(name)' launched without its first prompt "
-                    + "(\(TodoRPC.explorePromptPath(sessionID: id)) was not written, or its agent pane never came up)"
+                let why = "The job's state couldn't be restored from the shared jobs repo: \(Self.describe(error))"
                 CrowLog.info("[JobScheduler] Job '\(job.name)': \(why)")
-                if state != nil { discardState(sessionID: sessionID, devRoot: devRoot) }
-                throw notRun(.failed, why + "; nothing was sent. Close it, or `crow send` it the prompt.",
-                             .managerUnavailable(why), startedAt, manual, sessionID: id)
+                throw notRun(.failed, why + "; no Manager was opened.", .stateUnavailable(why), startedAt, manual)
             }
-            let token = claim(id, for: job)
-            savesState = state != nil
-            deliverFollowUps(prompts, to: id, job: job, manual: manual, claim: token, state: state)
-            CrowLog.info("[JobScheduler] Job '\(job.name)': opened Manager '\(name)' (\(id.uuidString))")
-            return (JobRunRecord(at: startedAt, outcome: .sent, sessionID: id, manual: manual), id, terminal.id)
+        }
+        if job.shared || gone != nil, let why = withdrawal(of: job, manual: manual) {
+            if state != nil { discardState(sessionID: sessionID, devRoot: devRoot) }
+            throw notRun(.skipped, "\(why) before its Manager opened; nothing was sent.",
+                         .jobWithdrawn(why), startedAt, manual)
+        }
+        let names = Set(appState.managerSessions.map(\.name))
+        // A replacement outlives this run, so it is named for the job alone.
+        let name = gone == nil
+            ? Self.managerName(jobName: job.name, at: startedAt, existing: names)
+            : Self.uniqueName(Self.baseName(job.name), existing: names)
+        let run = ManagerSDKRun(
+            jobID: job.id, jobName: job.name, sessionID: sessionID, prompts: prompts, startedAt: startedAt,
+            manual: manual, shared: job.shared,
+            detail: gone == nil ? nil : "The job's Manager no longer exists, so Crow opened '\(name)' and pointed the job at it.",
+            seededIn: tag.workspaceID, replacing: gone, workspace: tag.workspaceName)
+        // Written before the Manager exists, so no restart loses its prompt.
+        if sdk() != nil { remember(run) }
+        let runtime: AgentRuntime? = sdk() == nil || job.agentRuntime == .terminal ? .terminal : nil
+        let id = await createManager(name, devRoot, seed, tag.workspaceID, sessionID, runtime)
+        // `create-manager`'s `seeded` check: the runner took the brief, or
+        // the brief file was written and the pane came up. Without it the
+        // Manager launched with no prompt, so the run failed, whatever the
+        // agent does next. Its state, if any, is dropped unsaved: the run
+        // never started.
+        var unseeded: String?
+        var terminal: SessionTerminal?
+        if manager(id)?.agentRuntime == .sdk { unseeded = await awaitSeed(id) }
+        let onSDK = manager(id)?.agentRuntime == .sdk
+        if !onSDK {
+            forget(run)
+            terminal = manager(id).flatMap { AgentStateReport.agentTerminal(for: $0, appState: appState) }
+            if !ManagerCreation.seeded(promptGiven: true, briefWritten: briefWritten(id), paneUp: terminal != nil) {
+                unseeded = "\(TodoRPC.explorePromptPath(sessionID: id)) was not written, or its agent pane never came up"
+            }
+        }
+        if let unseeded {
+            forget(run)
+            let why = "The new Manager '\(name)' launched without its first prompt (\(unseeded))"
+            CrowLog.info("[JobScheduler] Job '\(job.name)': \(why)")
+            if state != nil { discardState(sessionID: sessionID, devRoot: devRoot) }
+            throw notRun(.failed, why + "; nothing was sent. Close it, or `crow send` it the prompt.",
+                         .managerUnavailable(why), startedAt, manual, sessionID: id)
+        }
+        // The job as it now is, so the rest of the run isn't stopped as
+        // retargeted.
+        var job = job
+        if let gone {
+            job.target = .manager(sessionID: id)
+            replace(gone, with: id, workspace: tag.workspaceName)
+        }
+        let token = claim(id, for: job)
+        savesState = state != nil
+        CrowLog.info("[JobScheduler] Job '\(job.name)': opened Manager '\(name)' (\(id.uuidString))")
+        if onSDK {
+            return Started(record: run.record, sessionID: id, terminalID: nil) {
+                self.follow(run, job: job, claim: token, state: state)
+            }
+        }
+        let record = JobRunRecord(at: startedAt, outcome: .sent, sessionID: id, detail: run.detail, manual: manual)
+        return Started(record: record, sessionID: id, terminalID: terminal?.id) {
+            self.deliverFollowUps(
+                prompts, to: id, job: job, manual: manual, claim: token, startedAt: startedAt, state: state)
         }
     }
 
     // MARK: - Readiness
 
+    /// The way into a Manager.
+    enum Route {
+        /// Type into this terminal.
+        case terminal(SessionTerminal)
+        /// Send a turn to its SDK runtime.
+        case sdk
+    }
+
     /// Whether a Manager can take a prompt now.
     private enum Readiness {
-        /// Type into this terminal.
-        case ready(SessionTerminal)
+        case ready(Route)
         /// Not yet: what it is doing, as "The Manager is …" finishes it, and
         /// the error a manual run gets.
         case busy(String, JobScheduler.RunNowError)
@@ -265,7 +398,14 @@ final class ManagerJobRunner {
     /// `session`'s readiness for a run of `job` that holds `token` (nil
     /// before the run's first prompt).
     private func readiness(_ session: Session, job: JobConfig, holding token: UUID?) -> Readiness {
-        switch Self.dispatch(for: agentState(of: session)) {
+        let onSDK = session.agentRuntime == .sdk
+        if onSDK, sdk() == nil {
+            return .unavailable("The Manager runs on the SDK runtime, which this Crow process doesn't run")
+        }
+        var state = agentState(of: session)
+        // No runner: the send starts one.
+        if onSDK, state == .exited { state = .idle }
+        switch Self.dispatch(for: state) {
         case .unavailable(let why):
             return .unavailable(why)
         case .wait(let state):
@@ -277,6 +417,7 @@ final class ManagerJobRunner {
                     : "taking the prompts of job '\(holder.jobName)'"
                 return .busy(what, .managerNotReady(what))
             }
+            if onSDK { return .ready(.sdk) }
             guard let terminal = AgentStateReport.agentTerminal(for: session, appState: appState) else {
                 return .unavailable("The Manager has no agent terminal")
             }
@@ -285,29 +426,23 @@ final class ManagerJobRunner {
             if let what = Self.composerHold(composer) {
                 return .busy(what, .managerNotReady(what))
             }
-            return .ready(terminal)
+            return .ready(.terminal(terminal))
         }
     }
 
     // MARK: - Existing Manager
 
-    /// Wait (scheduled runs only) for the Manager to be ready, then type
-    /// `prompt` into its agent terminal and claim the Manager. Returns that
-    /// terminal, how long the run waited, and the claim.
+    /// Wait (scheduled runs only) for the Manager to be ready, then send it the
+    /// first of `prompts` and claim the Manager. Returns its agent terminal, or
+    /// the SDK run to follow; how long the run waited; and the claim.
     private func sendFirst(
-        _ prompt: String, to sessionID: UUID, job: JobConfig, manual: Bool, startedAt: Date
-    ) async throws -> (terminalID: UUID, waited: TimeInterval, claim: UUID) {
+        _ prompts: [String], to sessionID: UUID, job: JobConfig, manual: Bool, startedAt: Date
+    ) async throws -> (terminalID: UUID?, run: ManagerSDKRun?, waited: TimeInterval, claim: UUID) {
         let waitLimit = manual ? 0 : Self.busyWaitLimit(for: job.schedule)
         var waited: TimeInterval = 0
         // Whether the Manager has had its settle poll since it last read busy.
         var settled = false
         while true {
-            // crow#1805: a run aimed at the locked primary types nothing.
-            if let why = lockRefusal(sessionID) {
-                CrowLog.info("[JobScheduler] Job '\(job.name)': the primary Manager is locked; nothing was sent")
-                throw notRun(.skipped, why, .primaryManagerLocked, startedAt, manual,
-                             sessionID: sessionID, waited: waited)
-            }
             // Re-read the session every poll: it can be deleted, or its
             // agent relaunched on a new pane, while the run waits.
             if let why = withdrawal(of: job, manual: manual) {
@@ -315,7 +450,7 @@ final class ManagerJobRunner {
                 throw notRun(.skipped, "\(why) before its prompt went in; nothing was sent.",
                              .jobWithdrawn(why), startedAt, manual, sessionID: sessionID, waited: waited)
             }
-            guard let session = appState.sessions.first(where: { $0.id == sessionID && $0.isManager }) else {
+            guard let session = manager(sessionID) else {
                 throw notRun(.failed, "The Manager session \(sessionID.uuidString) no longer exists.",
                              .managerUnavailable("The Manager session no longer exists"),
                              startedAt, manual, sessionID: sessionID, waited: waited)
@@ -323,7 +458,33 @@ final class ManagerJobRunner {
             let busy: String
             let busyError: JobScheduler.RunNowError
             switch readiness(session, job: job, holding: nil) {
-            case .ready(let terminal):
+            case .ready(.sdk):
+                let run = ManagerSDKRun(
+                    jobID: job.id, jobName: job.name, sessionID: sessionID, prompts: prompts, startedAt: startedAt,
+                    manual: manual, shared: job.shared, waitedSeconds: waited > 0 ? Int(waited.rounded()) : nil)
+                // Claimed and written down before the send, which may take a
+                // while (it can start the runner): no other run slips in, and
+                // a restart in the middle doesn't send the prompt twice.
+                let token = claim(sessionID, for: job)
+                remember(run)
+                do {
+                    try await deliver(run, index: 0)
+                    CrowLog.info("[JobScheduler] Job '\(job.name)': sent to Manager '\(session.name)' as a turn"
+                        + (waited > 0 ? " after waiting \(Int(waited))s" : ""))
+                    return (nil, run, waited, token)
+                } catch {
+                    release(sessionID, token: token)
+                    forget(run)
+                    guard Self.isTransient(error) else {
+                        let why = Self.sentence(error)
+                        throw notRun(.failed, "The Manager didn't take the prompt: \(why).",
+                                     .managerUnavailable("The Manager didn't take the prompt (\(why))"),
+                                     startedAt, manual, sessionID: sessionID, waited: waited)
+                    }
+                    busy = "not taking messages (\(Self.sentence(error)))"
+                    busyError = .managerNotReady(busy)
+                }
+            case .ready(.terminal(let terminal)):
                 if waited > 0, !settled {
                     // It just came back from a turn the run waited out.
                     settled = true
@@ -332,7 +493,7 @@ final class ManagerJobRunner {
                     continue
                 }
                 do {
-                    try io.send(terminal, prompt + "\n")
+                    try io.send(terminal, prompts[0] + "\n")
                 } catch {
                     throw notRun(.failed, "The prompt did not reach the Manager's terminal: \(error)",
                                  .managerUnavailable("The prompt did not reach the Manager's terminal"),
@@ -343,7 +504,7 @@ final class ManagerJobRunner {
                 let token = claim(sessionID, for: job)
                 CrowLog.info("[JobScheduler] Job '\(job.name)': sent to Manager '\(session.name)'"
                     + (waited > 0 ? " after waiting \(Int(waited))s" : ""))
-                return (terminal.id, waited, token)
+                return (terminal.id, nil, waited, token)
             case .unavailable(let why):
                 throw notRun(.failed, why + ".", .managerUnavailable(why),
                              startedAt, manual, sessionID: sessionID, waited: waited)
@@ -368,14 +529,14 @@ final class ManagerJobRunner {
     // MARK: - Claims
 
     /// Claim `sessionID` for `job`'s run. Returns the token that releases it.
-    private func claim(_ sessionID: UUID, for job: JobConfig) -> UUID {
+    func claim(_ sessionID: UUID, for job: JobConfig) -> UUID {
         let token = UUID()
         claims[sessionID] = Claim(token: token, jobID: job.id, jobName: job.name)
         return token
     }
 
     /// Release `sessionID` if `token` still holds it.
-    private func release(_ sessionID: UUID, token: UUID) {
+    func release(_ sessionID: UUID, token: UUID) {
         if claims[sessionID]?.token == token { claims[sessionID] = nil }
     }
 
@@ -396,35 +557,41 @@ final class ManagerJobRunner {
     /// `followUpWaitLimit`, or the paste failed. A run with `state` then
     /// saves it once the Manager's last turn ends, however delivery went.
     private func deliverFollowUps(
-        _ prompts: [String], to sessionID: UUID, job: JobConfig, manual: Bool, claim: UUID,
+        _ prompts: [String], to sessionID: UUID, job: JobConfig, manual: Bool, claim: UUID, startedAt: Date,
         state: RestoredState? = nil
     ) {
         Task { @MainActor in
-            if await self.sendFollowUps(prompts, to: sessionID, job: job, manual: manual, claim: claim) {
+            if await self.sendFollowUps(
+                prompts, to: sessionID, job: job, manual: manual, claim: claim, startedAt: startedAt) {
                 // Hold the Manager until the agent has picked the last prompt
                 // up and no longer reads as idle.
                 await self.io.sleep(self.promptGap)
             }
             self.release(sessionID, token: claim)
-            if let state {
-                await self.finishState(state, jobID: job.id, jobName: job.name)
-                self.pendingState.remove(sessionID)
-            }
+            if let state { await self.saveState(state, jobID: job.id, jobName: job.name) }
         }
+    }
+
+    /// Save a finished run's state, and let a prune have its directory.
+    func saveState(_ state: RestoredState, jobID: UUID, jobName: String) async {
+        await finishState(state, jobID: jobID, jobName: jobName)
+        pendingState.remove(state.sessionID)
     }
 
     /// The body of `deliverFollowUps`. Returns whether every prompt went in.
     private func sendFollowUps(
-        _ prompts: [String], to sessionID: UUID, job: JobConfig, manual: Bool, claim: UUID
+        _ prompts: [String], to sessionID: UUID, job: JobConfig, manual: Bool, claim: UUID, startedAt: Date
     ) async -> Bool {
         for (index, prompt) in prompts.enumerated().dropFirst() {
             await io.sleep(promptGap)
             let why: String
             var outcome = JobRunRecord.Outcome.failed
             switch await waitForReady(sessionID, job: job, manual: manual, holding: claim) {
-            case .ready(let terminal):
+            case .ready(.sdk):
+                why = "The Manager moved to the SDK runtime"
+            case .ready(.terminal(let terminal)):
                 // Checked again in the same main-actor turn as the paste.
-                if let withdrawn = lockRefusal(sessionID) ?? withdrawal(of: job, manual: manual) {
+                if let withdrawn = withdrawal(of: job, manual: manual) {
                     why = withdrawn
                     outcome = .skipped
                     break
@@ -444,36 +611,39 @@ final class ManagerJobRunner {
             let detail = Self.followUpFailure(number: index + 1, of: prompts.count, why: why)
             CrowLog.info("[JobScheduler] Job '\(job.name)': \(detail)")
             onFollowUpNotSent(job.id, JobRunRecord(
-                at: Date(), outcome: outcome, sessionID: sessionID, detail: detail, manual: manual))
+                at: Date(), outcome: outcome, sessionID: sessionID, detail: detail, manual: manual,
+                runStartedAt: startedAt))
             return false
         }
         return true
     }
 
-    private enum FollowUpWait {
-        case ready(SessionTerminal)
+    enum FollowUpWait {
+        case ready(Route)
         /// The job was deleted, retargeted or disabled.
         case withdrawn(String)
         case gaveUp(String)
     }
 
-    /// Wait for the Manager to be ready for a run's next prompt: idle, with
-    /// an empty composer, after one settle poll. Stops as soon as the job is
+    /// Wait for the Manager to be ready for a run's next prompt: idle, and in a
+    /// terminal with an empty composer after one settle poll. Stops as soon as the job is
     /// withdrawn.
-    private func waitForReady(
+    func waitForReady(
         _ sessionID: UUID, job: JobConfig, manual: Bool, holding token: UUID
     ) async -> FollowUpWait {
         var waited: TimeInterval = 0
         var settled = false
         var busy = "busy"
         while waited <= Self.followUpWaitLimit {
-            if let why = lockRefusal(sessionID) ?? withdrawal(of: job, manual: manual) { return .withdrawn(why) }
-            guard let session = appState.sessions.first(where: { $0.id == sessionID && $0.isManager }) else {
+            if let why = withdrawal(of: job, manual: manual) { return .withdrawn(why) }
+            guard let session = manager(sessionID) else {
                 return .gaveUp("The Manager session no longer exists")
             }
             switch readiness(session, job: job, holding: token) {
-            case .ready(let terminal):
-                if settled { return .ready(terminal) }
+            case .ready(.sdk):
+                return .ready(.sdk)
+            case .ready(.terminal(let terminal)):
+                if settled { return .ready(.terminal(terminal)) }
                 settled = true
             case .unavailable(let why):
                 return .gaveUp(why)
@@ -614,7 +784,7 @@ final class ManagerJobRunner {
         var waited: TimeInterval = 0
         var settled = false
         while waited <= Self.followUpWaitLimit {
-            guard let session = appState.sessions.first(where: { $0.id == sessionID && $0.isManager }) else { return }
+            guard let session = manager(sessionID) else { return }
             switch Self.dispatch(for: agentState(of: session)) {
             case .unavailable:
                 return
@@ -634,13 +804,14 @@ final class ManagerJobRunner {
     /// restored with the session, and its pane still points at the
     /// directory. Each is saved once that Manager's turn ends, as if the run
     /// had never stopped, or reported unsaved when the record can't be read.
-    /// The scheduler calls this once, on its first tick.
-    func resumeInterruptedSaves(devRoot: String) {
+    /// The scheduler calls this once, on its first tick. `skipping`: the
+    /// Managers whose run goes on (`resumeRuns`), which saves its state itself.
+    func resumeInterruptedSaves(devRoot: String, skipping: Set<UUID> = []) {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: recordsDirectory.path) else { return }
         for name in names.sorted() where name.hasSuffix(".json") {
             guard let sessionID = UUID(uuidString: String(name.dropLast(".json".count))),
-                  !pendingState.contains(sessionID) else { continue }
+                  !skipping.contains(sessionID), !pendingState.contains(sessionID) else { continue }
             let record: JobStateRunRecord
             do {
                 record = try JobStateRunRecord.load(from: recordURL(sessionID))
@@ -652,15 +823,19 @@ final class ManagerJobRunner {
             }
             CrowLog.info("[JobScheduler] Job '\(record.jobName)': its run in Manager \(sessionID.uuidString) "
                 + "was cut off by a restart; its state will be saved when that Manager's turn ends")
-            pendingState.insert(sessionID)
-            let state = RestoredState(
-                sessionID: sessionID, devRoot: devRoot, handle: nil, identity: record.directory,
-                version: record.version, files: nil)
-            Task { @MainActor in
-                await self.finishState(state, jobID: record.jobID, jobName: record.jobName)
-                self.pendingState.remove(sessionID)
-            }
+            guard let state = resumedState(sessionID, devRoot: devRoot) else { continue }
+            Task { @MainActor in await self.saveState(state, jobID: record.jobID, jobName: record.jobName) }
         }
+    }
+
+    /// The state of a run a previous crowd restored, from crowd's record of it,
+    /// held from a prune until it is saved. Nil when there is no readable one.
+    func resumedState(_ sessionID: UUID, devRoot: String) -> RestoredState? {
+        guard let record = try? JobStateRunRecord.load(from: recordURL(sessionID)) else { return nil }
+        pendingState.insert(sessionID)
+        return RestoredState(
+            sessionID: sessionID, devRoot: devRoot, handle: nil, identity: record.directory,
+            version: record.version, files: nil)
     }
 
     /// Drop a run's state directory and crowd's record of it.
@@ -724,8 +899,7 @@ final class ManagerJobRunner {
 
     /// A fresh Manager's first prompt. It follows the workspace brief
     /// (``ManagerWorkspaceBrief``), so a slash command isn't at the start of
-    /// the message and the harness won't expand it, the hazard
-    /// `AutoDispatchController.freshPrompt` works around. A slash command is
+    /// the message and the harness won't expand it. A slash command is
     /// wrapped in an instruction to run it; anything else goes as written.
     nonisolated static func freshManagerPrompt(_ prompt: String, jobName: String) -> String {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -753,9 +927,10 @@ final class ManagerJobRunner {
         return name.allSatisfy { $0.isLetter || $0.isNumber || "-_:.".contains($0) }
     }
 
-    /// The `detail` of a run whose later prompt never went in.
+    /// The `detail` of a run one of whose prompts never went in.
     nonisolated static func followUpFailure(number: Int, of total: Int, why: String) -> String {
-        "Prompt \(number) of \(total) was not sent, nor any after it (the ones before it were): \(why)."
+        if number == 1 { return "Nothing was sent: \(why)." }
+        return "Prompt \(number) of \(total) was not sent, nor any after it (the ones before it were): \(why)."
     }
 
     /// How long a scheduled run waits for a busy Manager: `maxBusyWait`, or
@@ -777,8 +952,17 @@ final class ManagerJobRunner {
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = timeZone
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return uniqueName("\(baseName(jobName)) \(formatter.string(from: date))", existing: existing)
+    }
+
+    /// A job's name as a Manager's, short enough to add to.
+    nonisolated static func baseName(_ jobName: String) -> String {
         let trimmed = jobName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = "\(trimmed.isEmpty ? "job" : String(trimmed.prefix(200))) \(formatter.string(from: date))"
+        return trimmed.isEmpty ? "job" : String(trimmed.prefix(200))
+    }
+
+    /// `base`, with a ` (2)`, ` (3)`, … suffix when it is taken.
+    nonisolated static func uniqueName(_ base: String, existing: Set<String>) -> String {
         guard existing.contains(base) else { return base }
         var n = 2
         while existing.contains("\(base) (\(n))") { n += 1 }
@@ -808,20 +992,14 @@ final class ManagerJobRunner {
         Self.withdrawal(original: job, current: currentJob(job.id), manual: manual)
     }
 
-    /// Why nothing may be typed into `sessionID`: it is the primary Manager,
-    /// locked while deterministic dispatch is on (crow#1805). The run record's
-    /// detail, naming the flag.
-    private func lockRefusal(_ sessionID: UUID) -> String? {
-        guard PrimaryManagerLock.isPrimary(sessionID), primaryLocked() else { return nil }
-        return Self.primaryLockedDetail
-    }
-
-    /// A run's detail when the primary is locked (crow#1805).
-    nonisolated static let primaryLockedDetail =
-        PrimaryManagerLock.message("Typing this job's prompt into the primary Manager") + " Nothing was sent."
-
-    private func agentState(of session: Session) -> AgentReadinessState? {
-        AgentReadiness.state(
+    func agentState(of session: Session) -> AgentReadinessState? {
+        if session.agentRuntime == .sdk {
+            // Until crowd has reattached the runners a previous crowd left, a
+            // stopped one may only not be known yet.
+            guard sdk()?.ready == true else { return .starting }
+            return AgentStateReport.runtimeStatus(for: session, appState: appState).agentState
+        }
+        return AgentReadiness.state(
             AgentStateReport.inputs(for: session, appState: appState, paneCommands: io.paneCommands()))
     }
 
@@ -837,11 +1015,17 @@ final class ManagerJobRunner {
             error: error)
     }
 
-    private static func minutes(_ seconds: TimeInterval) -> String {
+    static func minutes(_ seconds: TimeInterval) -> String {
         seconds < 60 ? "\(Int(seconds))s" : "\(Int((seconds / 60).rounded()))m"
     }
 
     private static func describe(_ error: Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? "\(error)"
+    }
+
+    /// `error` as a clause of a longer sentence: no closing full stop.
+    static func sentence(_ error: Error) -> String {
+        let text = describe(error)
+        return text.hasSuffix(".") ? String(text.dropLast()) : text
     }
 }

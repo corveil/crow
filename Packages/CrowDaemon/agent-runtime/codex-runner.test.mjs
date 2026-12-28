@@ -7,16 +7,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
 import {
-  BRIEF_ENTRY_MAX_BYTES, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
-  briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, upstreamForAccount,
+  BRIEF_ENTRY_MAX_BYTES, CLOSING_WAIT_MS, CODEX_MODE_POLICIES, GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS,
+  briefEntries, codexSandboxPolicy, codexStartProblem, codexThreadConfig, codexUserInput, createCodexBridge, enabledProjectLayers,
+  resumeRefusal, reviewIsolationConfig, upstreamForAccount,
 } from './codex-bridge.mjs';
 import {
   MAX_CLOSED_TURNS, MAX_HELD_FRAMES, MAX_HELD_KEYS, MAX_KEPT_SUBAGENTS, classifyCodexError, codexIds, codexRateLimits, codexTodos, codexTurnUsage, commandLine,
-  createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
+  PROGRESS_FLUSH_MS, createCodexTranslator, fileChangeOf, unifiedDiffHunks, usageDelta,
 } from './codex-events.mjs';
-import { RPC_ERRORS } from './codex-app-server.mjs';
-import { REQUEST_COMMAND_MAX, describeCodexRequest, permissionsAsked } from './codex-requests.mjs';
+import { MAX_TOOL_PROGRESS_CHARS } from './runtime-events.mjs';
+import { RPC_ERRORS, createCodexAppServerClient } from './codex-app-server.mjs';
+import { HISTORY_READ_TIMEOUT_MS } from './codex-history.mjs';
+import { REQUEST_COMMAND_MAX, describeCodexRequest, formContent, formQuestions, permissionsAsked } from './codex-requests.mjs';
 import { CODEX_QUESTION_BRIEF, codexBrief } from './question-brief.mjs';
 import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
@@ -50,6 +54,8 @@ test('every runner transcript has a codex-* golden, and every codex-* golden a t
   for (const name of ['command-approval', 'file-change-approval', 'elicitation', 'question', 'steer', 'interrupt', 'interrupt-approval', 'set-options']) {
     assert.ok(RUNNER_SCENARIOS.includes(name), name);
   }
+  // crow#1931's: an MCP task that says how far it is, and one an interrupt cuts off.
+  for (const name of ['mcp-task', 'mcp-task-interrupt']) assert.ok(RUNNER_SCENARIOS.includes(name), name);
 });
 
 for (const name of RUNNER_SCENARIOS) {
@@ -78,7 +84,9 @@ test('a golden\'s ids come from the thread id and Codex\'s own ids', () => {
     }
     assert.equal(started.payload.harness, 'codex');
     assert.equal(events.filter((e) => e.type === 'session.started').length, 1);
-    if (events[0].type !== 'session.started') assert.equal(events[0].type, 'notice', name);
+    // Earlier turns read back on a resume (crow#1874) come first, as Claude's do.
+    const live = events.filter((e) => !(e.payload.imported || (e.payload.turn_id && events.some((t) => t.type === 'turn.started' && t.payload.imported && t.payload.turn_id === e.payload.turn_id))));
+    if (live[0].type !== 'session.started') assert.equal(live[0].type, 'notice', name);
     assert.equal('cost_usd' in (events.at(-1).payload.usage || {}), false, 'Codex reports no cost');
   }
 });
@@ -403,6 +411,83 @@ test('frames that come before their turn is known are held, then go out in it', 
   assertValid(events);
 });
 
+/** A turn with one MCP call running, and helpers to send its progress and read its row. */
+function mcpTurn() {
+  const f = translatorFixture();
+  f.t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.180.0' });
+  f.t.expectTurn(f.t.userMessage({ commandId: uuid(3), text: 'export', images: [], delivery: 'start', wait: false }));
+  note(f.t, 'turn/started', { turn: { id: 'T1', status: 'inProgress' } });
+  const item = { type: 'mcpToolCall', id: 'call_x', server: 'warehouse', tool: 'export_rows', status: 'inProgress', arguments: {} };
+  note(f.t, 'item/started', { turnId: 'T1', item });
+  const rows = () => f.events.filter((e) => e.payload.item_id === codexIds.item(THREAD, 'call_x')).map((e) => e.payload);
+  const progress = (message, itemId = 'call_x') => note(f.t, 'item/mcpToolCall/progress', { turnId: 'T1', itemId, message });
+  return { ...f, item, rows, progress };
+}
+
+test('an MCP task\'s progress is the call\'s newest message, and never its output', () => {
+  const { clock, events, rows, progress } = mcpTurn();
+  progress('Queued');
+  progress('Scanning 1 of 30');
+  progress('Scanning\n  2 of 30');
+  assert.equal(rows().length, 1, 'held for the flush');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.deepEqual(rows().slice(1).map((p) => p.progress), ['Scanning 2 of 30'], 'one snapshot, the newest, on one line');
+  progress('Token sk-ant-TESTTESTTEST ' + 'x'.repeat(2_000));
+  clock.advance(PROGRESS_FLUSH_MS);
+  const long = rows().at(-1).progress;
+  assert.ok(long.length <= MAX_TOOL_PROGRESS_CHARS, String(long.length));
+  assert.ok(!long.includes('sk-ant-TEST'), 'secrets are redacted');
+  const count = rows().length;
+  progress('   ');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.equal(rows().length, count, 'a blank message changes nothing');
+  assert.ok(rows().every((p) => !p.output_text), 'never the output');
+  assertValid(events);
+});
+
+test('an MCP call\'s progress goes when the call ends, and none comes back after it', () => {
+  const { t, clock, events, item, rows, progress } = mcpTurn();
+  progress('Scanning');
+  clock.advance(PROGRESS_FLUSH_MS);
+  progress('Writing'); // still held when the call completes
+  note(t, 'item/completed', { turnId: 'T1', item: { ...item, status: 'completed', result: { content: [{ type: 'text', text: 'Exported.' }] } } });
+  const done = rows().at(-1);
+  assert.equal(done.status, 'completed');
+  assert.equal(done.output_text, 'Exported.');
+  assert.equal('progress' in done, false, 'left out, not null');
+  const count = rows().length;
+  progress('Late');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.equal(rows().length, count);
+  assert.equal(t.held.progress, 0);
+  assertValid(events);
+});
+
+test('a turn that ends without completing its MCP call takes the progress with it', () => {
+  const { t, clock, events, rows, progress } = mcpTurn();
+  progress('Scanning');
+  clock.advance(PROGRESS_FLUSH_MS);
+  progress('Still scanning');
+  note(t, 'turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
+  clock.advance(PROGRESS_FLUSH_MS);
+  const last = rows().at(-1);
+  assert.equal(last.status, 'interrupted');
+  assert.equal('progress' in last, false);
+  assert.equal(t.held.progress, 0, 'no timer left');
+  assertValid(events);
+});
+
+test('progress for a call Crow does not know, or one that is not MCP, is dropped', () => {
+  const { t, clock, events, progress } = mcpTurn();
+  note(t, 'item/started', { turnId: 'T1', item: { type: 'commandExecution', id: 'call_c', command: 'ls', cwd: '/w', status: 'inProgress', commandActions: [] } });
+  const count = events.length;
+  progress('hello', 'call_unknown');
+  progress('hello', 'call_c');
+  clock.advance(PROGRESS_FLUSH_MS);
+  assert.equal(events.length, count);
+  assert.equal(t.held.progress, 0);
+});
+
 test('resending a native event upserts the same row', () => {
   const { t, events } = translatorFixture();
   t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
@@ -420,6 +505,32 @@ test('resending a native event upserts the same row', () => {
   note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
   note(t, 'turn/completed', { turn: { id: 'T1', status: 'completed' } });
   assert.equal(events.filter((e) => e.type === 'turn.completed').length, 1);
+  assertValid(events);
+});
+
+test('a re-sent usage window keeps the time Codex reported it', () => {
+  // Codex's update is sparse: the second names only the 5-hour window, and the
+  // runner re-sends the weekly one it already had. crowd keeps the newest
+  // reading of each window across sessions, so the weekly one must not look new.
+  const { t, clock, events } = translatorFixture();
+  t.sessionStarted({ threadId: THREAD, model: 'm', permissionMode: 'default', cwd: '/w', harnessVersion: '0.171.0' });
+  const window = (used, mins) => ({ usedPercent: used, windowDurationMins: mins, resetsAt: 1798000000 });
+  note(t, 'account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: window(10, 300), secondary: window(20, 10080) } });
+  clock.advance(1000);
+  const first = events.filter((e) => e.type === 'usage.updated').at(-1).payload.rate_limits;
+  const firstAt = Object.fromEntries(first.map((l) => [l.window, l.observed_at]));
+  assert.equal(firstAt.five_hour, '2026-12-20T16:00:00.000Z');
+  assert.equal(firstAt.seven_day, '2026-12-20T16:00:00.000Z');
+
+  clock.advance(60_000);
+  note(t, 'account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: window(15, 300) } });
+  clock.advance(1000);
+  const second = events.filter((e) => e.type === 'usage.updated').at(-1).payload.rate_limits;
+  const byWindow = Object.fromEntries(second.map((l) => [l.window, l]));
+  assert.equal(byWindow.five_hour.used_percent, 15);
+  assert.equal(byWindow.five_hour.observed_at, '2026-12-20T16:01:01.000Z', 'the new reading is dated now');
+  assert.equal(byWindow.seven_day.used_percent, 20);
+  assert.equal(byWindow.seven_day.observed_at, firstAt.seven_day, 'the re-sent window keeps its first time');
   assertValid(events);
 });
 
@@ -581,6 +692,36 @@ test('the mode table and the turn\'s sandbox', () => {
     writable_roots: ['/cache', 'relative/dir', 7], network_access: true, exclude_slash_tmp: true, exclude_tmpdir_env_var: 'yes',
   }), { type: 'workspaceWrite', writableRoots: ['/cache'], networkAccess: true, excludeSlashTmp: true, excludeTmpdirEnvVar: false });
   assert.deepEqual(codexSandboxPolicy('nonsense'), { type: 'workspaceWrite', writableRoots: [], networkAccess: false, excludeSlashTmp: false, excludeTmpdirEnvVar: false });
+  // crowd's extra roots (an extra Manager's development root, crow#1875) follow the user's, once each.
+  assert.deepEqual(codexSandboxPolicy('auto', { writable_roots: ['/cache', '/dev'] }, ['/dev', '/dev/root', 'relative']).writableRoots,
+    ['/cache', '/dev', '/dev/root']);
+  assert.deepEqual(codexSandboxPolicy('plan', {}, ['/dev/root']), { type: 'readOnly' }, 'plan writes nowhere');
+});
+
+test('a review\'s thread config marks the clone untrusted and drops its AGENTS.md; config/read names the layers that would load', () => {
+  assert.deepEqual(reviewIsolationConfig(['/dev/crow-reviews/acme-42', '/private/dev/crow-reviews/acme-42', 'relative']), {
+    projects: {
+      '/dev/crow-reviews/acme-42': { trust_level: 'untrusted' },
+      '/private/dev/crow-reviews/acme-42': { trust_level: 'untrusted' },
+    },
+    project_doc_max_bytes: 0,
+  });
+  assert.deepEqual(codexThreadConfig({ exclude: ['AWS_*'], isolate: ['/r'] }), {
+    'shell_environment_policy.exclude': ['AWS_*', GATEWAY_KEY_ENV],
+    projects: { '/r': { trust_level: 'untrusted' } }, project_doc_max_bytes: 0,
+  });
+  assert.equal('projects' in codexThreadConfig({}), false, 'only a review gets it');
+  // As 0.171.0 answers config/read with includeLayers (probed, crow#1875).
+  const user = { name: { type: 'user', file: '/h/.codex/config.toml', profile: null }, version: 'a', config: {}, disabledReason: null };
+  const untrusted = { name: { type: 'project', dotCodexFolder: '/r/.codex' }, version: 'b', config: {},
+    disabledReason: 'To load project-local config, hooks, and exec policies, add /r as a trusted project in /h/.codex/config.toml.' };
+  const trusted = { ...untrusted, disabledReason: null };
+  assert.deepEqual(enabledProjectLayers({ layers: [untrusted, user] }), []);
+  assert.deepEqual(enabledProjectLayers({ layers: [trusted, user] }), ['/r/.codex']);
+  assert.deepEqual(enabledProjectLayers({ config: {}, layers: [] }), []);
+  // No layers listed: Codex didn't say, so a review can't tell (crow#1875 review).
+  assert.equal(enabledProjectLayers({ config: {} }), null);
+  assert.equal(enabledProjectLayers(null), null);
 });
 
 /** The `gateway` start option as crowd sends it (AgentRuntimeEnvironment.codexGatewayOption, crow#1872). */
@@ -627,6 +768,17 @@ test('codexStartProblem checks the effort, the model and the gateway, and refuse
   assert.match(codexStartProblem({ gateway: { base_url: 'ftp://gw' } }, env), /base_url/);
   assert.match(codexStartProblem({ gateway: { base_url: 'https://gw', upstream: 'anthropic' } }, env), /upstream must be one of/);
   assert.match(codexStartProblem({ setting_sources: ['user'] }, {}), /Claude Code's; Codex doesn't take it/);
+  assert.match(codexStartProblem({ additional_directories: ['/dev'] }, {}), /Claude Code's; Codex doesn't take it/);
+  // A Manager's writable roots and a review's isolation (crow#1875).
+  assert.equal(codexStartProblem({ writable_roots: ['/dev/root'], review_isolation: false }, {}), null);
+  assert.match(codexStartProblem({ writable_roots: '/dev/root' }, {}), /writable_roots must be a list of absolute folders/);
+  assert.match(codexStartProblem({ writable_roots: ['dev/root'] }, {}), /writable_roots must be a list of absolute folders/);
+  assert.match(codexStartProblem({ review_isolation: 'yes' }, {}), /review_isolation must be true or false/);
+  // Crow's own skills (crow#1989).
+  assert.equal(codexStartProblem({ skills_plugin: '/dev/.claude/session-plugin' }, {}), null);
+  assert.match(codexStartProblem({ skills_plugin: 'session-plugin' }, {}), /skills_plugin must be an absolute folder/);
+  // Both harnesses read their earlier turns back (crow#1874).
+  assert.equal(codexStartProblem({ resume: THREAD, import_history: true }, {}), null);
   assert.equal(codexStartProblem({ mcp_servers: { crow: { command: '/bin/crow-mcp' }, docs: { url: 'https://mcp.example.test' } } }, {}), null);
   assert.match(codexStartProblem({ mcp_servers: ['crow'] }, {}), /must map a name/);
   assert.match(codexStartProblem({ mcp_servers: { 'a.b': { command: 'x' } } }, {}), /isn't a server name/);
@@ -685,11 +837,13 @@ function fakeCodex(answers = {}, { holdExit = false } = {}) {
   const clients = [];
   let turns = 0;
   const defaults = {
-    'config/read': () => ({ config: {} }),
+    // As 0.171.0: the layers only when asked for them (crow#1875).
+    'config/read': (p) => ({ config: {}, ...(p && p.includeLayers ? { layers: [] } : {}) }),
     'account/read': () => ({ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }),
     'thread/start': (p) => ({ thread: { id: THREAD }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
     'thread/resume': (p) => ({ thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' }),
     'turn/start': () => { turns += 1; return { turn: { id: `T${turns}`, status: 'inProgress', items: [] } }; },
+    'skills/extraRoots/set': () => ({}),
     'turn/interrupt': () => ({}),
     'turn/steer': (p) => ({ turnId: p.expectedTurnId }),
   };
@@ -843,6 +997,121 @@ test('a start loads the thread read-only, and each turn carries the mode\'s poli
   assert.equal(c.closed, true);
 });
 
+test('Crow\'s session skills are an extra skills root set before the thread loads, on every app-server (crow#1989)', async () => {
+  const { bridge, codex } = makeBridge({ options: { skillsPlugin: '/dev/.claude/session-plugin' } });
+  await bridge.load();
+  assert.deepEqual(codex.last.params('skills/extraRoots/set'), [{ extraRoots: ['/dev/.claude/session-plugin/skills'] }]);
+  const sent = codex.last.methods();
+  assert.ok(sent.indexOf('skills/extraRoots/set') < sent.indexOf('thread/start'), sent.join());
+
+  const resumed = makeBridge({ options: { resume: THREAD, skillsPlugin: '/dev/.claude/session-plugin' } });
+  await resumed.bridge.load();
+  const order = resumed.codex.last.methods();
+  assert.ok(order.indexOf('skills/extraRoots/set') < order.indexOf('thread/resume'), order.join());
+});
+
+test('a Codex that refuses the skills root still starts the session; one that dies there doesn\'t (crow#1989)', async () => {
+  const failing = (kind) => makeBridge({ options: { skillsPlugin: '/dev/.claude/session-plugin' }, answers: {
+    'skills/extraRoots/set': () => { throw Object.assign(new Error('unknown method'), { kind }); },
+  } });
+  const refused = failing('rpc');
+  await refused.bridge.load();
+  assert.equal(refused.codex.last.params('thread/start').length, 1);
+  const dead = failing('exited');
+  await assert.rejects(dead.bridge.load(), /unknown method/);
+  assert.equal(dead.codex.last.params('thread/start').length, 0);
+});
+
+test('an extra Manager\'s development root is a writable root of every workspace-write turn (crow#1875)', async () => {
+  const { bridge, codex } = makeBridge({
+    options: { cwd: '/dev/.crow/managers/m', permissionMode: 'auto', writableRoots: ['/dev'] },
+    answers: { 'config/read': () => ({ config: { sandbox_workspace_write: { writable_roots: ['/home/u/.cache'] } } }) },
+  });
+  await bridge.load();
+  const c = codex.last;
+  assert.equal(c.params('thread/start')[0].sandbox, 'read-only', 'a load stays read-only');
+  message(bridge, 1);
+  await flush();
+  assert.deepEqual(c.params('turn/start')[0].sandboxPolicy.writableRoots, ['/home/u/.cache', '/dev']);
+  assert.equal(c.params('turn/start')[0].approvalsReviewer, 'auto_review');
+  runTurn(codex, 1);
+  bridge.setOptions({ permission_mode: 'plan' });
+  message(bridge, 2);
+  await flush();
+  assert.deepEqual(c.params('turn/start')[1].sandboxPolicy, { type: 'readOnly' });
+  runTurn(codex, 2);
+  await bridge.close();
+});
+
+test('a review loads none of the clone\'s config, on every load, and refuses one that would load a trusted .codex/ (crow#1875)', async () => {
+  const layers = { current: [] };
+  const answers = {
+    'config/read': () => ({ config: { shell_environment_policy: { exclude: ['AWS_*'] } }, origins: {}, layers: layers.current }),
+  };
+  const { bridge, codex } = makeBridge({
+    answers, options: { cwd: '/dev/crow-reviews/acme-42', permissionMode: 'auto', reviewIsolation: true },
+  });
+  assert.equal(bridge.reviewIsolation, true);
+  await bridge.load();
+  const c = codex.last;
+  assert.deepEqual(c.params('config/read')[0], { cwd: '/dev/crow-reviews/acme-42', includeLayers: true });
+  const start = c.params('thread/start')[0];
+  assert.deepEqual(start.config.projects, { '/dev/crow-reviews/acme-42': { trust_level: 'untrusted' } });
+  assert.equal(start.config.project_doc_max_bytes, 0);
+  assert.deepEqual(start.config['shell_environment_policy.exclude'], ['AWS_*', GATEWAY_KEY_ENV]);
+  assert.equal(start.approvalsReviewer, 'auto_review', 'the auto-reviewer, as CROW-1406 on the terminal');
+  message(bridge, 1);
+  await flush();
+  assert.equal(c.params('turn/start')[0].approvalsReviewer, 'auto_review');
+  runTurn(codex, 1);
+
+  // A force stop, then the PR head's .codex/ back in a clone the operator trusts:
+  // the next load refuses, and nothing loads the thread.
+  await bridge.forceStop();
+  layers.current = [{ name: { type: 'project', dotCodexFolder: '/dev/crow-reviews/acme-42/.codex' }, version: 'x', config: {}, disabledReason: null }];
+  await assert.rejects(bridge.load(), /Crow won't run this review: Codex would load the pull request's own config from \/dev\/crow-reviews\/acme-42\/\.codex/);
+  const refused = codex.last;
+  assert.deepEqual(refused.methods(), ['initialize', 'config/read']);
+
+  // An answer with no layers at all can't show what loads: refused too.
+  const saved = layers.current;
+  layers.current = undefined;
+  await assert.rejects(bridge.load(), /Crow won't run this review: Codex didn't list the config layers it loads/);
+  assert.deepEqual(codex.last.methods(), ['initialize', 'config/read']);
+  layers.current = saved;
+
+  // An untrusted .codex/ is listed with why it isn't loaded: the resume goes ahead, isolated again.
+  layers.current = [{ ...layers.current[0], disabledReason: 'To load project-local config, hooks, and exec policies, add it as a trusted project.' }];
+  await bridge.load();
+  const resumed = codex.last;
+  assert.deepEqual(resumed.methods(), ['initialize', 'config/read', 'thread/resume']);
+  assert.deepEqual(resumed.params('thread/resume')[0].config.projects, { '/dev/crow-reviews/acme-42': { trust_level: 'untrusted' } });
+  assert.equal(resumed.params('thread/resume')[0].config.project_doc_max_bytes, 0);
+  await bridge.close();
+
+  // A work session's load asks for no layers and sends no isolation.
+  const work = makeBridge({ answers });
+  assert.equal(work.bridge.reviewIsolation, false);
+  await work.bridge.load();
+  assert.deepEqual(work.codex.last.params('config/read')[0], { cwd: '/work/acme', includeLayers: false });
+  assert.equal('projects' in work.codex.last.params('thread/start')[0].config, false);
+  await work.bridge.close();
+});
+
+test('a review keeps its clone untrusted under the clone\'s real path too', async () => {
+  // The bridge's own realpath sees through a symlinked development root.
+  const codex = fakeCodex();
+  const linked = createCodexBridge({
+    sessionId: SESSION_ID, emit: () => {}, spawnAppServer: codex.spawn, env: {}, clock: fakeClock(0),
+    realpath: (p) => p.replace('/dev/', '/Volumes/work/dev/'),
+    options: { cwd: '/dev/crow-reviews/acme-42', binary: '/opt/codex/bin/codex', permissionMode: 'default', reviewIsolation: true },
+  });
+  await linked.load();
+  assert.deepEqual(Object.keys(codex.last.params('thread/start')[0].config.projects),
+    ['/dev/crow-reviews/acme-42', '/Volumes/work/dev/crow-reviews/acme-42']);
+  await linked.close();
+});
+
 test('a gateway session routes through crow-corveil: the upstream from the account, the key only in the environment', async () => {
   const env = { PATH: '/bin', [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST', CROW_SESSION_ID: 'another-session' };
   const { bridge, codex } = makeBridge({
@@ -884,6 +1153,118 @@ test('a resume loads the stored thread without its turns, and fails loudly rathe
   assert.equal(lost.codex.last.params('thread/start').length, 0, 'never a new thread in its place');
   assert.ok(lost.codex.last.retired);
   assert.equal(lost.events.length, 0);
+});
+
+// What Codex refuses a resume with (crow#1874), handled as T3 Code handles it
+// (CodexAdapter.ts at 92faad2271), in Codex 0.171.0's words.
+const ARCHIVED = `session ${THREAD} is archived. Run \`codex unarchive ${THREAD}\` to unarchive it first.`;
+const CLOSING = `thread ${THREAD} is closing; retry thread/resume after the thread is closed`;
+const WRITER = `thread ${THREAD} already has an active writer`;
+const PROVIDER = "failed to load configuration: Cannot change this thread's model provider from `openai` to `crow-corveil` on resume.";
+const refuseOnce = (message) => {
+  let refused = false;
+  return (p) => {
+    if (!refused) { refused = true; throw Object.assign(new Error(message), { code: -32600 }); }
+    return { thread: { id: p.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: p.cwd, modelProvider: 'openai' };
+  };
+};
+
+test('an archived thread is unarchived, then resumed', async () => {
+  const { bridge, codex } = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': refuseOnce(ARCHIVED), 'thread/unarchive': () => ({ thread: { id: THREAD } }) } });
+  await bridge.load();
+  assert.deepEqual(codex.last.methods(), ['initialize', 'config/read', 'thread/resume', 'thread/unarchive', 'thread/resume']);
+  assert.deepEqual(codex.last.params('thread/unarchive')[0], { threadId: THREAD });
+  assert.equal(bridge.conversationId, THREAD);
+  await bridge.close();
+
+  // Once: a thread still archived after it fails the load with what to do.
+  const stuck = makeBridge({ options: { resume: THREAD }, answers: {
+    'thread/resume': () => { throw new Error(ARCHIVED); }, 'thread/unarchive': () => ({ thread: { id: THREAD } }),
+  } });
+  await assert.rejects(stuck.bridge.load(), /is archived/);
+  assert.equal(stuck.codex.last.params('thread/unarchive').length, 1);
+  assert.equal(stuck.codex.last.params('thread/start').length, 0, 'never a new thread in its place');
+
+  const refused = makeBridge({ options: { resume: THREAD }, answers: {
+    'thread/resume': refuseOnce(ARCHIVED), 'thread/unarchive': () => { throw new Error('permission denied'); },
+  } });
+  await assert.rejects(refused.bridge.load(), new RegExp(`it is archived, and Codex didn't unarchive it: permission denied\\. Run codex unarchive ${THREAD}, then try again\\.$`));
+});
+
+test('a thread Codex is still closing is resumed once it has closed, or after CLOSING_WAIT_MS', async () => {
+  const { bridge, codex } = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': refuseOnce(CLOSING) } });
+  const loading = bridge.load();
+  await flush();
+  assert.equal(codex.last.params('thread/resume').length, 1, 'it waits');
+  codex.last.notify('thread/closed', {});
+  await loading;
+  assert.equal(codex.last.params('thread/resume').length, 2);
+  await bridge.close();
+
+  const quiet = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': refuseOnce(CLOSING) } });
+  const later = quiet.bridge.load();
+  await flush();
+  quiet.clock.advance(CLOSING_WAIT_MS - 1);
+  await flush();
+  assert.equal(quiet.codex.last.params('thread/resume').length, 1);
+  quiet.clock.advance(1);
+  await later;
+  assert.equal(quiet.codex.last.params('thread/resume').length, 2);
+  await quiet.bridge.close();
+
+  const still = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error(CLOSING); } } });
+  const failing = still.bridge.load();
+  await flush();
+  still.codex.last.notify('thread/closed', {});
+  await assert.rejects(failing, /Codex was still closing it\. Try again in a moment\./);
+});
+
+test('another writer and a changed provider fail the load with what to do', async () => {
+  const writer = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw Object.assign(new Error(WRITER), { code: -32600 }); } } });
+  await assert.rejects(writer.bridge.load(), (e) => {
+    assert.match(e.message, new RegExp(`^Codex couldn't resume conversation ${THREAD}: thread ${THREAD} already has an active writer\\. Another Codex process`));
+    assert.match(e.message, /a codex in a terminal, the Codex app or an IDE/);
+    assert.match(e.message, /Quit it, then try again\.$/);
+    return true;
+  });
+  assert.equal(writer.codex.last.params('thread/resume').length, 1, 'never resumed again: the other writer holds it');
+  assert.equal(writer.codex.last.params('thread/start').length, 0);
+
+  const provider = makeBridge({ options: { resume: THREAD }, answers: { 'thread/resume': () => { throw new Error(PROVIDER); } } });
+  await assert.rejects(provider.bridge.load(), (e) => {
+    assert.match(e.message, /only under the model provider it was recorded under/);
+    // A Manager's gateway may be the Manager gateway, not a workspace's (crow#1874).
+    assert.match(e.message, /Route that gateway for Codex as it was \(a Manager's is its workspace's if it is tagged with one, else the Manager gateway\), or start a new session\.$/);
+    return true;
+  });
+  assert.equal(resumeRefusal(THREAD, 'no rollout found for thread id'), `Codex couldn't resume conversation ${THREAD}: no rollout found for thread id.`);
+});
+
+test('importHistory reads the resumed thread\'s turns from its own app-server', async () => {
+  const turns = [
+    { id: 'H1', status: 'completed', startedAt: 1798000000, completedAt: 1798000002, durationMs: 2000, itemsView: 'full', items: [
+      { type: 'userMessage', id: 'u1', clientId: uuid(1), content: [{ type: 'text', text: 'run the tests' }], startedAtMs: 1798000000000 },
+      { type: 'agentMessage', id: 'm1', text: 'All pass.', startedAtMs: 1798000001000, completedAtMs: 1798000001500 },
+    ] },
+  ];
+  const { bridge, codex, events } = makeBridge({ options: { resume: THREAD }, answers: {
+    'thread/turns/list': (p) => ({ data: p.cursor ? [] : [...turns].reverse(), nextCursor: null }),
+  } });
+  await bridge.load();
+  const history = await bridge.importHistory();
+  assert.deepEqual(codex.last.params('thread/turns/list')[0], { threadId: THREAD, cursor: null, limit: 25, sortDirection: 'desc', itemsView: 'full' });
+  assertValid(history.events);
+  assert.deepEqual([history.turnsShown, history.turnsTotal, history.partial], [1, 1, false]);
+  assert.equal(history.events.find((e) => e.type === 'turn.started').payload.turn_id, codexIds.turn('H1'));
+  assert.equal(history.events.find((e) => e.payload.kind === 'user_message').payload.item_id, codexIds.item(THREAD, uuid(1)));
+  assert.equal(events.filter((e) => e.payload && e.payload.imported).length, 0, 'it returns them; the runner sends them');
+  await bridge.close();
+
+  // A new thread has no earlier turns to read.
+  const fresh = makeBridge();
+  await fresh.bridge.load();
+  await assert.rejects(fresh.bridge.importHistory(), /no resumed conversation is loaded/);
+  await fresh.bridge.close();
 });
 
 /**
@@ -1287,6 +1668,41 @@ test('a new model takes its own default effort unless one was chosen: the config
   }
 });
 
+test('optionsInEffect names what the next turn runs on: the chosen, the loaded, then the catalog\'s default', async () => {
+  const catalog = { data: [
+    { id: 'gpt-a', model: 'gpt-a', isDefault: false, defaultReasoningEffort: 'low' },
+    { id: 'gpt-b', model: 'gpt-b', isDefault: true, defaultReasoningEffort: 'high' },
+  ], nextCursor: null };
+  {
+    // Nothing chosen: what Codex loaded the thread with.
+    const { bridge, codex } = makeBridge();
+    await bridge.load();
+    assert.deepEqual(await bridge.optionsInEffect(), { model: 'gpt-test', effort: 'medium' });
+    assert.equal(codex.last.params('model/list').length, 0);
+  }
+  {
+    // Back to the default on a resumed thread: the catalog's, as the next turn then names it.
+    const { bridge, codex } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'xhigh' }, answers: { 'model/list': () => catalog } });
+    await bridge.load();
+    assert.deepEqual(await bridge.optionsInEffect(), { model: 'gpt-a', effort: 'xhigh' });
+    bridge.setOptions({ model: null, effort: null });
+    assert.deepEqual(await bridge.optionsInEffect(), { model: 'gpt-b', effort: 'high' });
+    assert.equal(bridge.model, null, 'a read changes nothing');
+    message(bridge, 1);
+    await flush();
+    const [turn] = codex.last.params('turn/start');
+    assert.deepEqual([turn.model, turn.effort], ['gpt-b', 'high']);
+    assert.equal(codex.last.params('model/list').length, 1);
+  }
+  {
+    // Codex can't list its models: unknown, never the last turn's.
+    const { bridge } = makeBridge({ options: { resume: THREAD, model: 'gpt-a', effort: 'low' }, answers: { 'model/list': () => { throw new Error('offline'); } } });
+    await bridge.load();
+    bridge.setOptions({ model: null, effort: null });
+    assert.deepEqual(await bridge.optionsInEffect(), { model: null, effort: null });
+  }
+});
+
 /** A `turn/start` answer the test gives when it chooses: `answers['turn/start']` and its `release(n)`. */
 function heldTurnStarts(held = [1]) {
   const waiting = new Map();
@@ -1684,7 +2100,7 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
   assert.equal(req.kind, 'mcp_elicitation');
   assert.equal(req.tool_name, 'mcp__linear__pick_team', 'named as the call it holds up');
   assert.equal(req.item_id, codexIds.item(THREAD, 'call_m'));
-  assert.equal(req.reason, 'Pick a team.\nA field you leave unanswered gets its default: urgent = false.');
+  assert.equal(req.reason, 'Pick a team.', 'the fields carry the defaults');
   assert.deepEqual(req.offered_decisions, ['decline', 'cancel'], 'no one-click accept: the form needs answers');
   assert.deepEqual(req.questions.map((q) => [q.id, q.question, q.multi_select, q.options.map((o) => o.label)]), [
     ['team', 'Which team?', false, ['Platform', 'Web']],
@@ -1692,6 +2108,10 @@ test('an MCP form is accepted with the operator\'s answers, else its defaults; a
     ['urgent', 'urgent', false, ['Yes', 'No']],
     ['labels', 'labels', true, ['bug', 'chore']],
   ]);
+  // A field's default comes as the answer that sends it, so the card fills it
+  // in, and a field the form needs says so.
+  assert.deepEqual(req.questions.map((q) => q.default), [undefined, undefined, ['No'], undefined]);
+  assert.deepEqual(req.questions.map((q) => q.required), [true, true, undefined, undefined]);
   assert.equal(respond(bridge, req.request_id, 'accept_for_session', { answers: { team: 'Web', count: '2' } }), 'accept_for_session is not offered for this request');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Mobile', count: '2' } }), 'team: pick one of Platform, Web');
   assert.equal(respond(bridge, req.request_id, 'accept', { answers: { team: 'Web', count: '2.5' } }), 'count: "2.5" isn\'t an integer');
@@ -1851,7 +2271,7 @@ test('a request names everything an accept grants, and says what Crow can\'t des
   assert.match(long.reason, new RegExp(`^Command \\(the first ${REQUEST_COMMAND_MAX} of its ${REQUEST_COMMAND_MAX + 5} characters\\): x+$`));
 });
 
-test('a form\'s one-click Approve says what it sends, and the resolved request records it; a tool approval shows its arguments', () => {
+test('a form\'s one-click Approve sends its defaults, which its fields carry, and the resolved request records them; a tool approval shows its arguments', () => {
   const form = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', _meta: null, message: 'Archive the project?',
     requestedSchema: { type: 'object', required: ['scope', 'purge'], properties: {
@@ -1860,16 +2280,20 @@ test('a form\'s one-click Approve says what it sends, and the resolved request r
     } },
   });
   assert.deepEqual(form.offered, ['accept', 'decline', 'cancel']);
-  assert.equal(form.reason, 'Archive the project?\nApprove sends scope = "all", purge = true.');
+  // The fields carry the defaults, so the reason doesn't repeat them: a line
+  // there would go on saying so whatever the operator picks (crow#1873 review).
+  assert.equal(form.reason, 'Archive the project?');
+  assert.deepEqual(form.questions.map((q) => [q.id, q.default, q.required]), [['scope', ['Every issue'], true], ['purge', ['Yes'], true]]);
   const sent = form.answer('accept', {});
   assert.deepEqual(sent.result, { action: 'accept', content: { scope: 'all', purge: true } });
   assert.deepEqual(sent.answers, { scope: ['Every issue'], purge: ['Yes'] });
-  // A form with nothing to default still says what it sends.
-  const empty = describeCodexRequest('mcpServer/elicitation/request', {
+  // A default no field can carry is still named.
+  const odd = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Anything to add?',
-    requestedSchema: { type: 'object', properties: { note: { type: 'string' } } },
+    requestedSchema: { type: 'object', properties: { note: { type: 'string' }, meta: { type: 'string', default: { a: 1 } } } },
   });
-  assert.equal(empty.reason, 'Anything to add?\nApprove sends the form with no field filled in.');
+  assert.equal(odd.reason, 'Anything to add?\nA field you leave unanswered gets its default: meta = {"a":1}.');
+  assert.deepEqual(odd.questions.map((q) => [q.id, q.default, q.required]), [['note', undefined, undefined], ['meta', undefined, undefined]]);
   // Codex's MCP tool approval: the call it allows, with its arguments.
   const tool = describeCodexRequest('mcpServer/elicitation/request', {
     threadId: THREAD, turnId: 'T1', serverName: 'linear', mode: 'form', message: 'Allow create_issue?',
@@ -1908,6 +2332,7 @@ test('a stdin or subcommand approval is about a command already running: its row
   const req = opened(events)[0];
   assert.equal(req.item_id, dev);
   assert.equal(req.tool_name, 'write_stdin');
+  assert.equal(req.command, 'npm run dev', 'the running process it writes to (crow#1873)');
   assert.equal(rowOf(events, dev).status, 'running', 'the process runs: nothing holds it');
   assert.equal(respond(bridge, req.request_id, 'decline'), null);
   assert.deepEqual(await stdin, { decision: 'decline' });
@@ -1919,6 +2344,8 @@ test('a stdin or subcommand approval is about a command already running: its row
   });
   await flush();
   assert.equal(rowOf(events, dev).status, 'running');
+  assert.equal(opened(events)[1].item_id, dev);
+  assert.equal(opened(events)[1].command, 'curl https://x.example', 'the subcommand asked about, not its item\'s (crow#1873)');
   c.notify('turn/completed', { turn: { id: 'T1', status: 'interrupted' } });
   assert.deepEqual(await sub, { decision: 'cancel' });
   assert.equal(resolved(events)[1].status, 'cancelled');
@@ -2208,7 +2635,8 @@ test('bridge commands: a respond has nothing to answer, and a bad message is ref
 
 // --- The runner with the codex harness -----------------------------------------
 
-function codexRunner({ answers, env = { PATH: '/bin' } } = {}) {
+/** `spawn`: an app-server other than fakeCodex's (memoryCodex's real client). */
+function codexRunner({ answers, env = { PATH: '/bin' }, spawn = null } = {}) {
   const codex = fakeCodex(answers);
   const clock = fakeClock(Date.parse('2026-12-20T16:00:00.000Z'));
   const exits = [];
@@ -2218,7 +2646,7 @@ function codexRunner({ answers, env = { PATH: '/bin' } } = {}) {
     journal: createJournal({ path: null }),
     harnesses: {
       claude: async () => { throw new Error('no claude in this test'); },
-      codex: async () => ({ startProblem: codexStartProblem, createBridge: (deps) => createCodexBridge({ ...deps, spawnAppServer: codex.spawn }) }),
+      codex: async () => ({ startProblem: codexStartProblem, createBridge: (deps) => createCodexBridge({ ...deps, spawnAppServer: spawn || codex.spawn }) }),
     },
     spawnClaude: () => { throw new Error('no claude in this test'); },
     killGroup: () => true,
@@ -2257,6 +2685,288 @@ async function command(r, cmd) {
   for (let i = 0; i < 200 && !r.result(cmd.command_id); i += 1) await tick();
   return r.result(cmd.command_id);
 }
+
+// Forty minutes before the runner's clock (codexRunner's 16:00).
+const EARLIER_TURN = { id: 'H1', status: 'completed', startedAt: 1797780000, completedAt: 1797780002, durationMs: 2000, itemsView: 'full', items: [
+  { type: 'userMessage', id: 'u1', clientId: null, content: [{ type: 'text', text: 'run the tests' }], startedAtMs: 1797780000000 },
+  { type: 'commandExecution', id: 'c1', command: 'npm test', cwd: '/work/acme', status: 'completed', aggregatedOutput: 'ok\n', exitCode: 0, commandActions: [], startedAtMs: 1797780000500, completedAtMs: 1797780001000 },
+  { type: 'agentMessage', id: 'm1', text: 'All pass.', startedAtMs: 1797780001500, completedAtMs: 1797780001800 },
+] };
+const RESUME_START = { type: 'start', command_id: 's1', options: { cwd: '/work/acme', harness: 'codex', binary: '/opt/codex/bin/codex', resume: THREAD, import_history: true } };
+
+test('a codex start with import_history sends the thread\'s earlier turns first, then the session it resumes, then its result', async () => {
+  const r = codexRunner({ answers: { 'thread/turns/list': () => ({ data: [EARLIER_TURN], nextCursor: null }) } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, RESUME_START);
+  assert.equal(start.ok, true, start.error);
+  const events = r.events();
+  assertValid(events);
+  // The earlier turns are older than the load: an event stream's `at` never goes back.
+  assert.deepEqual(events.map((e) => `${e.type} ${e.payload.kind || e.payload.status || ''}`.trim()), [
+    'item.upserted user_message', 'turn.started completed', 'item.upserted tool_call',
+    'item.upserted assistant_message', 'turn.completed completed', 'session.started',
+  ]);
+  assert.deepEqual(events.map((e) => e.runner_seq), [1, 2, 3, 4, 5, 6], 'numbered as the runner sends them');
+  assert.ok(events.slice(0, 5).every((e) => e.type === 'item.upserted' || e.payload.imported === true));
+  const times = events.map((e) => Date.parse(e.at));
+  assert.deepEqual(times, [...times].sort((a, b) => a - b));
+  const resultAt = r.frames.indexOf(start);
+  const lastImported = r.frames.findLastIndex((f) => f.type === 'event');
+  assert.ok(lastImported < resultAt, 'the earlier turns go out before the start answers');
+
+  // The live turn comes after them.
+  await command(r, { type: 'message', command_id: uuid(2), text: 'and now?' });
+  await flush();
+  assert.equal(r.codex.last.params('turn/start')[0].threadId, THREAD);
+});
+
+test('a codex start whose earlier turns can\'t be read still resumes, and a notice says why they aren\'t shown', async () => {
+  const r = codexRunner({ answers: { 'thread/turns/list': () => { throw Object.assign(new Error('thread not loaded: x'), { code: -32600 }); } } });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, RESUME_START);
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.events().map((e) => e.type), ['session.started', 'notice'], 'the notice after what the load sent');
+  const notice = r.events().find((e) => e.type === 'notice');
+  assert.equal(notice.payload.level, 'warning');
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.equal(notice.payload.text, 'The conversation\'s earlier turns couldn\'t be read from Codex, so they aren\'t shown here.');
+  assert.match(notice.payload.data.error, /thread not loaded/);
+  assertValid(r.events());
+
+  // Without import_history, or without a resume, nothing is read.
+  for (const options of [{ ...RESUME_START.options, import_history: false }, { ...RESUME_START.options, resume: undefined }]) {
+    const quiet = codexRunner({ answers: { 'thread/turns/list': () => { throw new Error('not asked'); } } });
+    quiet.runner.handleFrame(quiet.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+    await flush();
+    const ok = await command(quiet, { ...RESUME_START, options });
+    assert.equal(ok.ok, true, ok.error);
+    assert.equal(quiet.codex.last.params('thread/turns/list').length, 0);
+  }
+});
+
+/**
+ * codex-app-server.mjs's real client over in-memory streams, for what only it
+ * does: a request past its deadline retires the process, killing it. Codex's
+ * side is `answer(method, params, reply)`: `reply(result)` or
+ * `reply(undefined, error)`, at once, later or never. Defaults cover the
+ * load. A spawned entry's `die()` ends the process as a crash would.
+ */
+function memoryCodex(answer, { maxMessageBytes } = {}) {
+  const spawned = [];
+  function spawn(opts) {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const kills = [];
+    const received = [];
+    let resolveExited;
+    const exited = new Promise((resolve) => { resolveExited = resolve; });
+    const end = (status) => { if (!stdout.writableEnded) stdout.end(); resolveExited(status); };
+    const write = (frame) => { if (!stdout.writableEnded) stdout.write(`${JSON.stringify(frame)}\n`); };
+    let buffer = '';
+    stdin.setEncoding('utf8');
+    stdin.on('data', (chunk) => {
+      buffer += chunk;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const frame = JSON.parse(line);
+        if (!frame.method || !('id' in frame)) continue;
+        received.push(frame);
+        const reply = (result, error) => write(error ? { id: frame.id, error } : { id: frame.id, result });
+        const params = frame.params || {};
+        switch (frame.method) {
+          case 'initialize':
+            reply({ userAgent: 'crow/0.171.0 (Mac OS 26.4.0; arm64) dumb (crow; 0.0.0)', codexHome: '/home/u/.codex', platformFamily: 'unix', platformOs: 'macos' });
+            break;
+          case 'config/read': reply({ config: {} }); break;
+          case 'account/read': reply({ account: { type: 'chatgpt' }, requiresOpenaiAuth: true }); break;
+          case 'thread/resume':
+            reply({ thread: { id: params.threadId }, model: 'gpt-test', reasoningEffort: 'medium', cwd: params.cwd, modelProvider: 'openai' });
+            break;
+          case 'turn/start': reply({ turn: { id: 'T1', status: 'inProgress', items: [] } }); break;
+          default:
+            if (!answer(frame.method, params, reply)) reply(undefined, { code: -32601, message: `no answer for ${frame.method}` });
+        }
+      }
+    });
+    stdin.on('end', () => end({ code: 0, signal: null }));
+    const client = createCodexAppServerClient({
+      stdin, stdout, exited, clock: opts.clock, log: () => {}, ...(maxMessageBytes ? { maxMessageBytes } : {}),
+      kill: (signal) => { kills.push(signal); end({ code: null, signal }); },
+    });
+    spawned.push({ client, kills, received, die: () => end({ code: 1, signal: null }) });
+    return client;
+  }
+  return { spawn, spawned, get last() { return spawned.at(-1); } };
+}
+
+const sentOf = (codex, method) => codex.spawned.flatMap((s) => s.received).filter((f) => f.method === method);
+
+async function untilSent(codex, method, n = 1) {
+  for (let i = 0; i < 400 && sentOf(codex, method).length < n; i += 1) await tick();
+  assert.equal(sentOf(codex, method).length, n, `${method} was sent`);
+}
+
+test('earlier turns Codex doesn\'t list in time leave a notice: the read never retires Codex, and the session goes on', async () => {
+  // The real client retires a process whose request outlives its deadline
+  // (codex-app-server.mjs). The history read gives up on its own instead.
+  let late = null;
+  const codex = memoryCodex((method, _params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    late = reply; // Codex answers long after the read gave up.
+    return true;
+  });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  await untilSent(codex, 'thread/turns/list');
+  r.clock.advance(HISTORY_READ_TIMEOUT_MS + 1);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.events().map((e) => e.type), ['session.started', 'notice']);
+  const notice = r.events().at(-1);
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.match(notice.payload.data.error, /didn't list the thread's turns in 4 s/);
+  assert.deepEqual(codex.last.kills, [], 'Codex lives on');
+  assert.equal(codex.last.client.terminationError, null);
+  assert.equal(r.exits.length, 0);
+
+  // Its answer, when it comes, is dropped, and the session takes its turn on the same Codex.
+  late({ data: [EARLIER_TURN], nextCursor: null });
+  await flush();
+  await command(r, { type: 'message', command_id: uuid(2), text: 'and now?' });
+  await untilSent(codex, 'turn/start');
+  assert.equal(codex.spawned.length, 1);
+  assert.equal(r.events().some((e) => e.payload && e.payload.imported), false);
+  assert.equal(r.events().some((e) => e.type === 'session.ended'), false);
+  assertValid(r.events());
+});
+
+test('a page over the client\'s message cap leaves a notice: Codex lives on, and the session goes on (crow#1874 review)', async () => {
+  // Inline images can make one page of full items larger than the cap the
+  // client holds every line to; that ends the connection for any other answer.
+  const big = { ...EARLIER_TURN, items: [{ type: 'agentMessage', id: 'm9', text: 'x'.repeat(8192) }] };
+  const codex = memoryCodex((method, _params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    reply({ data: [big], nextCursor: null });
+    return true;
+  }, { maxMessageBytes: 4096 });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  assert.equal(start.ok, true, start.error);
+  assert.deepEqual(r.events().map((e) => e.type), ['session.started', 'notice']);
+  const notice = r.events().at(-1);
+  assert.equal(notice.payload.code, 'history_unavailable');
+  assert.match(notice.payload.data.error, /exceeded 4096 bytes/);
+  assert.deepEqual(codex.last.kills, [], 'Codex lives on');
+  assert.equal(codex.last.client.terminationError, null);
+
+  await command(r, { type: 'message', command_id: uuid(2), text: 'and now?' });
+  await untilSent(codex, 'turn/start');
+  assert.equal(codex.spawned.length, 1);
+  assert.equal(r.events().some((e) => e.type === 'session.ended'), false);
+  assertValid(r.events());
+});
+
+test('a later page Codex doesn\'t list in time keeps the newer turns, and Codex lives on', async () => {
+  const codex = memoryCodex((method, params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    if (!params.cursor) reply({ data: [EARLIER_TURN], nextCursor: 'older' });
+    return true; // the older page never comes
+  });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  await untilSent(codex, 'thread/turns/list', 2);
+  r.clock.advance(HISTORY_READ_TIMEOUT_MS + 1);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  assert.equal(start.ok, true, start.error);
+  const events = r.events();
+  assertValid(events);
+  assert.equal(events.at(-1).type, 'session.started');
+  const partial = events.find((e) => e.type === 'notice' && e.payload.code === 'history_partial');
+  assert.deepEqual(partial.payload.data, { turns_shown: 1 }, 'how many turns there are is unknown');
+  assert.equal(events.filter((e) => e.type === 'turn.completed' && e.payload.imported).length, 1);
+  assert.deepEqual(codex.last.kills, [], 'Codex lives on');
+  assert.equal(codex.last.client.terminationError, null);
+  assert.equal(events.some((e) => e.type === 'session.ended'), false);
+});
+
+/**
+ * A start answers once the earlier turns are read. Codex dying, or the runner
+ * stopping, by then fails it as a failed load does: crowd stops the runner,
+ * and a switch rolls back to the terminal. What was read is dropped, so
+ * nothing follows the session's end and the next start reads it again.
+ */
+async function startThatEndsDuringTheImport(pages, end) {
+  const codex = memoryCodex((method, params, reply) => {
+    if (method !== 'thread/turns/list') return false;
+    const page = pages[params.cursor || 'first'];
+    if (page) reply(page);
+    return true; // the rest never come
+  });
+  const r = codexRunner({ spawn: codex.spawn });
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  r.runner.handleFrame(r.conn, RESUME_START);
+  await untilSent(codex, 'thread/turns/list', Object.keys(pages).length + 1);
+  end(r, codex);
+  for (let i = 0; i < 400 && !r.result('s1'); i += 1) await tick();
+  const start = r.result('s1');
+  assert.ok(start, 'the start answers');
+  return { r, codex, start };
+}
+
+test('Codex dying while its earlier turns are read fails the start, which nothing imported follows', async () => {
+  for (const pages of [{}, { first: { data: [EARLIER_TURN], nextCursor: 'older' } }]) {
+    const { r, start } = await startThatEndsDuringTheImport(pages, (_r, codex) => codex.last.die());
+    assert.equal(start.ok, false);
+    assert.match(start.error, /^Codex didn't start: Codex app-server exited with code 1/);
+    const events = r.events();
+    assertValid(events);
+    assert.equal(events.some((e) => e.payload && e.payload.imported), false, 'what was read is dropped');
+    assert.equal(events.some((e) => e.type === 'notice' && /^history_/.test(e.payload.code)), false);
+    assert.equal(events.some((e) => e.type === 'session.ended'), false, 'the start failed: the session didn\'t crash');
+    assert.ok(events.some((e) => e.type === 'notice' && e.payload.code === 'codex_exited'));
+    assert.deepEqual(r.exits, []);
+
+    // crowd stops a runner whose start failed: the session ends last.
+    await command(r, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
+    for (let i = 0; i < 400 && !r.events().some((e) => e.type === 'session.ended'); i += 1) await tick();
+    assert.equal(r.events().at(-1).type, 'session.ended');
+    assert.equal(r.events().at(-1).payload.reason, 'stopped');
+    assertValid(r.events());
+  }
+});
+
+test('a runner stopped while the earlier turns are read fails the start, and its end comes last', async () => {
+  for (const pages of [{}, { first: { data: [EARLIER_TURN], nextCursor: 'older' } }]) {
+    const { r, codex, start } = await startThatEndsDuringTheImport(pages, (runner) => {
+      runner.runner.handleFrame(runner.conn, { type: 'shutdown', command_id: 'sd', reason: 'stopped' });
+    });
+    assert.equal(start.ok, false);
+    assert.equal(start.error, 'the runner is shutting down');
+    for (let i = 0; i < 400 && !r.events().some((e) => e.type === 'session.ended'); i += 1) await tick();
+    const events = r.events();
+    assertValid(events);
+    assert.deepEqual(events.map((e) => e.type), ['session.started', 'session.ended']);
+    assert.deepEqual(codex.last.kills, [], 'closed, not killed');
+  }
+});
 
 test('the runner starts codex: session.started names it, and set_options and options are Codex\'s', async () => {
   const r = codexRunner();
@@ -2342,6 +3052,32 @@ test('a runner stopped before its first message leaves crowd no conversation to 
     assert.equal(r.events().find((e) => e.type === 'session.started').payload.conversation_id, SECOND, 'a resumed thread is announced at once');
     await stop(r);
   }
+});
+
+test('a review start says it keeps the clone\'s config out; any other start says nothing of it (crow#1875)', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const start = await command(r, { type: 'start', command_id: 's1', options: {
+    cwd: '/dev/crow-reviews/acme-42', harness: 'codex', binary: '/opt/codex/bin/codex', permission_mode: 'auto', review_isolation: true,
+  } });
+  assert.equal(start.ok, true, start.error);
+  assert.equal(start.review_isolation, true);
+  assert.equal(r.codex.last.params('thread/start')[0].config.project_doc_max_bytes, 0);
+
+  const plain = codexRunner();
+  plain.runner.handleFrame(plain.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  const work = await command(plain, { type: 'start', command_id: 's1', options: {
+    cwd: '/dev/.crow/managers/m', harness: 'codex', binary: '/opt/codex/bin/codex', writable_roots: ['/dev'],
+    skills_plugin: '/dev/.claude/session-plugin',
+  } });
+  assert.equal(work.ok, true, work.error);
+  assert.deepEqual(plain.codex.last.params('skills/extraRoots/set'), [{ extraRoots: ['/dev/.claude/session-plugin/skills'] }]);
+  assert.equal('review_isolation' in work, false);
+  await command(plain, { type: 'message', command_id: uuid(1), text: 'go' });
+  await flush();
+  assert.ok(plain.codex.last.params('turn/start')[0].sandboxPolicy.writableRoots.includes('/dev'));
 });
 
 test('the runner hands options.mcp_servers to the thread', async () => {
@@ -2815,4 +3551,118 @@ test('when Codex dies on its own the runner ends the session as crashed and exit
   assert.equal(ended.payload.reason, 'crashed');
   assert.deepEqual(r.exits, [1]);
   assertValid(events);
+});
+
+test('a form field\'s default is the answer that sends it, filled in only when it sends the same value (crow#1873 review)', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      team: { type: 'string', enum: ['platform', 'web'], enumNames: ['Platform', 'Web'], default: 'web' },
+      name: { type: 'string', default: 'Sidebar bug' },
+      count: { type: 'integer', default: 2 },
+      urgent: { type: 'boolean', default: true },
+      labels: { type: 'array', items: { enum: ['bug', 'chore'] }, default: ['chore', 'bug'] },
+      meta: { type: 'string', default: { a: 1 } },
+      stale: { type: 'string', enum: ['a', 'b'], default: 'c' },
+      none: { type: 'string' },
+    },
+  };
+  const byId = Object.fromEntries(formQuestions(schema).map((q) => [q.id, q.default]));
+  assert.deepEqual(byId, {
+    team: ['Web'], name: ['Sidebar bug'], count: ['2'], urgent: ['Yes'], labels: ['chore', 'bug'],
+    meta: undefined, stale: undefined, none: undefined,
+  });
+  // Sending the filled-in defaults is sending the defaults.
+  const filled = Object.fromEntries(Object.entries(byId).filter(([, d]) => d));
+  assert.deepEqual(formContent(schema, filled).content, formContent(schema, {}).content);
+  // A field emptied on purpose gets no default: a check-box field is sent as
+  // [], any other is left out (crow#1873 review).
+  const emptied = formContent(schema, { labels: [], name: '', urgent: [] });
+  assert.deepEqual(emptied.content, { team: 'web', count: 2, labels: [], meta: { a: 1 }, stale: 'c' }, 'a field not named still gets its default');
+  assert.deepEqual(emptied.contract.labels, []);
+  assert.equal('name' in emptied.contract, false);
+  // One the form needs can't be emptied.
+  assert.deepEqual(formContent({ ...schema, required: ['name'] }, { name: '  ' }), { error: 'answer name: the form needs it' });
+  assert.equal(formContent({ ...schema, required: ['labels'] }, { labels: [] }).error, undefined, 'an empty list is still a list');
+  // A default no typed answer carries as it is ("" and "  - " are trimmed
+  // away, crow#1873 review): its question still names it, and with the field
+  // left out of the answers, as the card leaves a field that holds its
+  // default, it goes out exactly, a required "" too.
+  const blank = { type: 'object', required: ['note'], properties: {
+    note: { type: 'string', default: '' }, pad: { type: 'string', default: '  - ' }, body: { type: 'string', default: 'a\nb' } } };
+  assert.deepEqual(formQuestions(blank).map((q) => [q.id, q.default]), [['note', ['']], ['pad', ['  - ']], ['body', ['a\nb']]]);
+  assert.deepEqual(formContent(blank, {}).content, { note: '', pad: '  - ', body: 'a\nb' });
+  // An answer arrives trimmed, so a choice whose label has spaces at its ends
+  // is still matched; a list of free text takes each value.
+  const spaced = { type: 'object', properties: { team: { type: 'string', enum: ['Web ', 'Ops'] },
+    tags: { type: 'array', items: { type: 'string' }, default: ['a', 'b'] } } };
+  assert.deepEqual(formQuestions(spaced).map((q) => [q.id, q.default]), [['team', undefined], ['tags', ['a', 'b']]]);
+  assert.deepEqual(formContent(spaced, { team: 'Web', tags: ['a', 'b', 'c'] }).content, { team: 'Web ', tags: ['a', 'b', 'c'] });
+  assert.deepEqual(formContent(spaced, { team: ' Ops ' }).content, { team: 'Ops', tags: ['a', 'b'] });
+  // Two choices with one title read their values too, so the card tells
+  // them apart and an answer names the one picked (crow#1873 review).
+  const twins = { type: 'object', properties: { p: { type: 'string', oneOf: [
+    { const: 'id1', title: 'Web' }, { const: 'id2', title: 'Web' }, { const: 'id3', title: 'Ops' }], default: 'id2' } } };
+  assert.deepEqual(formQuestions(twins)[0].options.map((o) => o.label), ['Web (id1)', 'Web (id2)', 'Ops']);
+  assert.deepEqual(formQuestions(twins)[0].default, ['Web (id2)']);
+  assert.deepEqual(formContent(twins, { p: 'Web (id1)' }).content, { p: 'id1' });
+  assert.deepEqual(formContent(twins, { p: 'id1' }).content, { p: 'id1' }, 'a value names its choice too');
+  assert.deepEqual(formContent(twins, {}).content, { p: 'id2' });
+  assert.deepEqual(formContent(twins, { p: 'Web' }), { error: 'p: pick one of Web (id1), Web (id2), Ops' });
+  // Two that still read the same get their place.
+  const same = { type: 'object', properties: { q: { type: 'array', items: { enum: [1, '1'] } } } };
+  assert.deepEqual(formQuestions(same)[0].options.map((o) => o.label), ['1 (1) #1', '1 (1) #2']);
+  assert.deepEqual(formContent(same, { q: ['1 (1) #2'] }).content, { q: ['1'] });
+  // A field named `constructor` is the form's own: its default, and the
+  // check that a required one is answered.
+  const ctor = { type: 'object', required: ['constructor'], properties: { constructor: { type: 'string', default: 'x' } } };
+  assert.deepEqual(formContent(ctor, {}).content, { constructor: 'x' });
+  assert.deepEqual(formContent({ ...ctor, properties: { constructor: { type: 'string' } } }, {}),
+    { error: 'answer constructor: the form needs it' });
+  // Only its own key answers a field: a description or title that reads as
+  // another field's key doesn't take that field's answer (crow#1873 review).
+  const named = { type: 'object', required: ['owner'], properties: {
+    repo: { type: 'string', description: 'project', default: 'crow' }, project: { type: 'string' },
+    owner: { type: 'string', title: 'team' }, team: { type: 'string' } } };
+  assert.deepEqual(formContent(named, { project: ['Apollo'], team: ['Web'] }), { error: 'answer owner: the form needs it' });
+  assert.deepEqual(formContent(named, { project: ['Apollo'], team: ['Web'], owner: ['me'] }).content,
+    { repo: 'crow', project: 'Apollo', owner: 'me', team: 'Web' });
+  // A free-text list's default with a line break isn't put in its box,
+  // which takes one value a line: the reason names it, and left out it goes
+  // as given.
+  const broken = { type: 'object', properties: { tags: { type: 'array', items: { type: 'string' }, default: ['a\nb', 'c'] } } };
+  assert.equal(formQuestions(broken)[0].default, undefined);
+  assert.deepEqual(formContent(broken, {}).content, { tags: ['a\nb', 'c'] });
+  const said = describeCodexRequest('mcpServer/elicitation/request', { threadId: 't', turnId: 'T1', serverName: 'linear', mode: 'form',
+    message: 'Tag it.', requestedSchema: broken });
+  assert.equal(said.reason, 'Tag it.\nA field you leave unanswered gets its default: tags = ["a\\nb","c"].');
+  // A number with titled choices is picked by its title, as the card draws
+  // it, or by its value; a free number is still read as one (crow#1873 review).
+  const level = { type: 'object', properties: {
+    p: { type: 'integer', oneOf: [{ const: 1, title: 'Low' }, { const: 2, title: 'High' }], default: 2 },
+    n: { type: 'integer' } } };
+  assert.deepEqual(formQuestions(level).map((q) => [q.id, q.options.map((o) => o.label), q.default]),
+    [['p', ['Low', 'High'], ['High']], ['n', [], undefined]]);
+  assert.deepEqual(formContent(level, { p: 'Low', n: '3' }).content, { p: 1, n: 3 });
+  assert.deepEqual(formContent(level, { p: '2' }).content, { p: 2 });
+  assert.deepEqual(formContent(level, { p: 'Medium' }), { error: 'p: pick one of Low, High' });
+  assert.deepEqual(formContent(level, { n: 'x' }), { error: 'n: "x" isn\'t an integer' });
+  // A padded label is matched before a value it reads as: the choice picked
+  // is the one sent.
+  const padded = { type: 'object', properties: { p: { oneOf: [{ const: 1, title: ' x ' }, { const: 'x', title: 'Y' }] } } };
+  assert.deepEqual(formContent(padded, { p: ' x ' }).content, { p: 1 });
+  assert.deepEqual(formContent(padded, { p: 'Y' }).content, { p: 'x' });
+  // A choice that would read blank reads "(blank)", so it can be drawn and
+  // picked, and sends its own value; a blank title falls back to the value
+  // (crow#1873 review).
+  const blanks = { type: 'object', required: ['p'], properties: {
+    p: { type: 'string', enum: ['', 'a'], default: '' },
+    q: { oneOf: [{ const: ' ', title: '' }, { const: 'b', title: '  ' }] },
+    r: { type: 'array', items: { enum: ['', 'c'] } } } };
+  assert.deepEqual(formQuestions(blanks).map((q) => [q.id, q.options.map((o) => o.label), q.default]),
+    [['p', ['(blank)', 'a'], ['(blank)']], ['q', ['(blank)', 'b'], undefined], ['r', ['(blank)', 'c'], undefined]]);
+  assert.deepEqual(formContent(blanks, {}).content, { p: '' });
+  assert.deepEqual(formContent(blanks, { p: 'a' }).content, { p: 'a' });
+  assert.deepEqual(formContent(blanks, { p: '(blank)', q: '(blank)', r: ['(blank)', 'c'] }),
+    { content: { p: '', q: ' ', r: ['', 'c'] }, contract: { p: ['(blank)'], q: ['(blank)'], r: ['(blank)', 'c'] } });
 });

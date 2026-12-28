@@ -16,8 +16,7 @@ import Foundation
 ///   caller's prompt (3b);
 /// - 3 calls an hour per grant, shared by every spawn tool, `spawn_child`
 ///   (crow#1823, MCPSpawnChild.swift) included (3c);
-/// - for `start_work`, which types into the primary Manager, the primary's
-///   `mcpWritesBlocked` opt-out (3d) and the agent-pane check (3e);
+/// - for `start_work`, the primary Manager's `mcpWritesBlocked` opt-out (3d);
 /// - for `start_work` and `start_review`, only issue and pull request URLs a
 ///   configured workspace tracks, rebuilt from their validated parts (3g);
 /// - for `explore_todo` and `ticket_todo` (decision 4(b)), the Scratch item's
@@ -122,17 +121,17 @@ extension MCPToolCatalog {
         name: "start_work",
         title: "Start work on an issue",
         description: """
-            Start a Crow work session on an issue: Crow types /crow-workspace <url> \
-            into the primary Manager, which sets up a worktree and a coding agent \
-            for it. With explore, /crow-workspace --explore <url> starts a \
-            read-only exploration instead. Takes a GitHub \
+            Start a Crow work session on an issue: Crow sets up a worktree and a \
+            coding agent for it. With explore, it starts a read-only exploration \
+            instead. Takes a GitHub \
             (https://github.com/<owner>/<repo>/issues/<n>), GitLab \
             (…/<group>/<project>/-/issues/<n>) or Jira (…/browse/<KEY>-<n>) issue \
             URL in a repository or project one of the operator's workspaces \
             tracks; Crow rebuilds the URL from its parts, so a query or fragment is \
-            dropped. Refused when the primary Manager's agent isn't running, waits \
-            on a prompt, or the operator blocked it from MCP writes. The new \
-            session appears in list_sessions once the Manager has set it up. Rate \
+            dropped. Refused when the operator blocked the primary Manager from \
+            MCP writes. Returns once the setup is under way; the new session \
+            appears in list_sessions when it is done, and a setup that fails opens \
+            a Manager to finish it. Rate \
             limited to 3 starts an hour per grant, shared with every \
             sessions:spawn tool.
             """,
@@ -189,10 +188,7 @@ extension MCPToolCatalog {
             /files suffix is dropped. Rate limited to 3 starts an hour per grant, \
             shared with every sessions:spawn tool. \
             Returns the review's session_id; if a review of that pull request is \
-            already open, that session's id. Bound by the pull request's review \
-            round budget (3 rounds, 5 with crow:high-risk): past it, it starts \
-            nothing and is refused; only the operator's own crow start-review \
-            runs another round. runtime picks where the review agent \
+            already open, that session's id. runtime picks where the review agent \
             runs: terminal (a tmux pane) or sdk (Crow's SDK runtime, which loads \
             none of the pull request's own .claude/ config); omitted, the \
             operator's default for reviews applies.
@@ -414,9 +410,8 @@ public enum MCPSpawnGuard {
 /// An issue or pull request URL a `sessions:spawn` tool will open (ADR 0019,
 /// CROW-1561 3g), parsed into the parts it was validated from.
 ///
-/// The page at the URL becomes a new agent's brief, and `start_work` types the
-/// URL into the primary Manager's pane. So a caller's string is never
-/// forwarded: ``parse(_:expecting:)`` checks the shape, ``trackingWorkspace(in:)``
+/// The page at the URL becomes a new agent's brief, and the URL an argument of
+/// `setup.sh`. So a caller's string is never forwarded: ``parse(_:expecting:)`` checks the shape, ``trackingWorkspace(in:)``
 /// checks that a configured workspace tracks the repository, and only
 /// ``canonical``, rebuilt from scheme, host, repository and an integer number,
 /// reaches the RPC. Userinfo and ports are refused; a query or fragment is
@@ -498,11 +493,11 @@ public struct MCPSpawnURL: Sendable, Equatable {
         guard !segments.contains("") else { throw refuse("its path has an empty segment") }
 
         // GitHub: owner/repo/(issues|pull)/n, and for a pull request an
-        // optional tab after the number (/files, /commits), which is dropped.
+        // optional tab after the number, which is dropped.
         if host == githubHost {
             let marker = kind == .issue ? "issues" : "pull"
             let fits = segments.count == 4
-                || (kind == .pullRequest && segments.count == 5 && ["files", "commits", "checks"].contains(segments[4]))
+                || (kind == .pullRequest && segments.count > 4 && isPullRequestTab(segments.dropFirst(4)))
             guard fits, segments[2] == marker else {
                 throw refuse("the path isn't /<owner>/<repo>/\(marker)/<number>")
             }
@@ -536,6 +531,16 @@ public struct MCPSpawnURL: Sendable, Equatable {
                                number: try number(segments[segments.count - 1], refuse))
         }
         throw refuse("the path isn't an issue's")
+    }
+
+    /// What GitHub puts after a pull request's number: a tab (`/changes` is the
+    /// Files changed page's address now, `/files` its older one), and on some a
+    /// commit or a range of them. new-box.js and setup.sh's `link_url_key` know
+    /// the same ones.
+    private static func isPullRequestTab(_ rest: ArraySlice<String>) -> Bool {
+        rest.joined(separator: "/").range(
+            of: #"^(files|changes|commits|checks|conflicts)(/[0-9A-Za-z]+(\.{2,3}[0-9A-Za-z]+)?)?$"#,
+            options: .regularExpression) != nil
     }
 
     /// Parse `raw`, then require a configured workspace to track it. What crowd

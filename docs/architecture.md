@@ -74,7 +74,7 @@ crow/
 There are two `CrowCLI` directories:
 
 - **`Packages/CrowCLI/`** is a library package (`CrowCLILib`) that defines every subcommand as a `ParsableCommand` struct plus the `CrowCommand` root. This is where you add new commands or edit existing ones.
-- **`Sources/CrowCLI/main.swift`** is a thin executable target that imports `CrowCLILib` and calls `CrowCommand.main()`. Keeping the command logic in a package lets tests in `Packages/CrowCLI/Tests/` exercise commands directly without building the executable. `Sources/crowd/main.swift` is the analogous thin entrypoint for the daemon.
+- **`Sources/CrowCLI/main.swift`** is a thin executable target that imports `CrowCLILib` and calls `CrowCommand.main()`. Keeping the command logic in a package lets tests in `Packages/CrowCLI/Tests/` exercise commands directly without building the executable. The package's one executable, `crow-docs`, only regenerates `docs/cli.md` for `make docs` and isn't shipped. `Sources/crowd/main.swift` is the analogous thin entrypoint for the daemon.
 
 ## Key Components
 
@@ -134,6 +134,17 @@ User selects a session in the browser
   → select-window control frames switch the view without disturbing other clients
 ```
 
+### Starting a session from a link or a request
+
+```
+User pastes an issue link in New, or clicks Start Working on the board
+  → crowd's DeterministicDispatcher runs start-work (no LLM, no Manager)
+  → setup.sh: crow new-session → crow add-worktree → crow new-terminal --managed
+  → the outcome goes to the dispatch log; a failure opens a Manager to finish it
+User types a request in New
+  → spawn-child with no parent: crowd makes the worktree and the session itself
+```
+
 ### Creating a session from the Manager
 
 ```
@@ -153,8 +164,23 @@ Every 60 seconds (crowd's board poll):
   → IssueTracker.fetchPRStatus for linked PRs
   → fetchGitHubProjectStatuses (GraphQL, needs the write `project` scope)
   → Auto-complete sessions whose PR is merged or issue is closed
+    (not while the ticket is still open, as after a PR that says `Part of #N`)
   → EventHub broadcast → clients re-fetch the boards
 ```
+
+### A browser re-fetching the boards
+
+```
+EventHub pushes `changed` (up to once a second while agents work)
+  → each open tab re-reads its boards over /rpc, sending `if_digest`: the digest
+    of the reply it holds
+  → crowd runs each read, hashes the fresh reply, and answers `unchanged` when
+    the digests match, or the whole reply with its new digest (RPCReplyDigest)
+  → /rpc frames are compressed with permessage-deflate, except replies that can
+    carry a credential (WebSocketDeflate)
+```
+
+A client that sends no `if_digest` gets the whole reply every time.
 
 ### Moving a ticket to "In Progress" / "In Review"
 
@@ -208,5 +234,5 @@ The review board triages PRs queued for AI review:
 - **Bulk delete** — selection mode that removes multiple sessions at once.
 - **Multi-select + batch Start Review** — kick off several reviews in one action.
 - **Filtering** — inline filter on the tickets list, mirrored across the review board.
-- **Quick action buttons on the session detail header** — open PR, mark in review, copy branch.
-- **Move to Active** — return a completed session to active without deleting it.
+- **Quick action buttons on the session detail header** — open PR, finish, snooze, copy branch.
+- **Reopen** — return a finished session to active without deleting it.

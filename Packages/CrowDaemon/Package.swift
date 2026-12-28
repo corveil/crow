@@ -33,6 +33,9 @@ let package = Package(
         .package(path: "../CrowTelemetry"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.0.0"),
         .package(url: "https://github.com/hummingbird-project/hummingbird-websocket.git", from: "2.0.0"),
+        // Both already resolved transitively (via hummingbird-websocket).
+        .package(url: "https://github.com/adam-fowler/compress-nio.git", from: "1.3.0"),
+        .package(url: "https://github.com/apple/swift-nio.git", from: "2.0.0"),
         // Already resolved transitively (via NIO/Hummingbird); declared directly
         // for the web-auth password hashing (PBKDF2-HMAC-SHA256) (CROW-593).
         .package(url: "https://github.com/apple/swift-crypto.git", "3.0.0" ..< "5.0.0"),
@@ -61,6 +64,11 @@ let package = Package(
                 .product(name: "CrowTelemetry", package: "CrowTelemetry", condition: .when(platforms: [.macOS])),
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "HummingbirdWebSocket", package: "hummingbird-websocket"),
+                // permessage-deflate on `/rpc` (`WebSocketDeflate`). CompressNIO
+                // and NIOWebSocket are for its error types.
+                .product(name: "HummingbirdWSCompression", package: "hummingbird-websocket"),
+                .product(name: "CompressNIO", package: "compress-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
                 .product(name: "Crypto", package: "swift-crypto"),
             ],
             resources: [
@@ -82,6 +90,7 @@ let package = Package(
                 // what re-exports WSClient/WSCore's configuration + close types.
                 .product(name: "HummingbirdWSTesting", package: "hummingbird-websocket"),
                 .product(name: "HummingbirdWSClient", package: "hummingbird-websocket"),
+                .product(name: "HummingbirdWSCompression", package: "hummingbird-websocket"),
                 .product(name: "CrowClaude", package: "CrowClaude"),
                 .product(name: "CrowCodex", package: "CrowCodex"),
                 .product(name: "CrowEngine", package: "CrowEngine"),

@@ -53,7 +53,7 @@ public struct DispatchFailureNote: Equatable, Sendable {
 }
 
 /// What a failed dispatch does next (crow#1806), as pure functions the
-/// dispatcher calls. While deterministic dispatch is on, a failure is never
+/// dispatcher calls. A failure is never
 /// handed to the primary Manager: it goes to a fresh extra Manager tagged with
 /// the ticket's workspace, or, when no workspace can be found, nowhere but the
 /// board row and a notification.
@@ -73,6 +73,10 @@ public enum DispatchFallback {
             // A Manager would set the ticket up wherever it could, which is
             // the workspace the start was refused for.
             return "the ticket would be set up outside the workspace its start was for"
+        }
+        if step == StartWorkRunner.optionsStep {
+            // Nothing to finish: the same start works without the option.
+            return "the agent, model, effort or permission mode it asked for can't be used, so start it again without that"
         }
         return collidingSteps.contains(step)
             ? "the ticket already has a worktree or is being set up, so a Manager would collide with it"
@@ -127,7 +131,7 @@ public enum DispatchFallback {
         let step = result["step"]?.stringValue ?? "?"
         let sessionID = result["partial"]?.objectValue?["session_id"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 }
         var error: [String: JSONValue] = [:]
-        for key in ["status", "step", "message", "partial", "retries"] {
+        for key in ["status", "step", "message", "partial", "retries", "cloned_path"] {
             if let value = result[key] { error[key] = value }
         }
         let json = Self.prettyJSON(.object(error))
@@ -150,6 +154,10 @@ public enum DispatchFallback {
         lines.append(json)
         lines.append(fence)
         lines.append("")
+        if let cascade = request.cascade {
+            lines.append(contentsOf: cascadeSteps(cascade, request: request, sessionID: sessionID))
+            return lines.joined(separator: "\n") + "\n"
+        }
         lines.append(
             "Finish the setup with the crow-workspace skill. `crow start-work` already failed for this URL, "
                 + "so skip the skill's start-work fast path and run its full flow. Run this skill command now, "
@@ -163,11 +171,44 @@ public enum DispatchFallback {
                     + "to `setup.sh` so it finishes that session instead of creating a second one.")
             lines.append("")
         }
+        let chosen = request.choice.setupArguments
+        if !chosen.isEmpty {
+            lines.append(
+                "The operator picked how the session's agent runs. Pass these to `setup.sh` too, unless the error "
+                    + "above is about them: `\(chosen.map(ChildSpawnRunner.shellWord).joined(separator: " "))`.")
+            lines.append("")
+        }
         lines.append(
             "Fix the cause first when the message names it (a branch checked out elsewhere, a missing clone, "
                 + "an unreachable tracker). If it can't be fixed from here, tell the operator what is needed and stop. "
                 + "Once the work session is running, report its name and stop: the ticket's work happens there, not in this Manager.")
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// The rest of the brief when it was an epic's cascade session that
+    /// couldn't be set up. The cascade itself never runs in this Manager.
+    static func cascadeSteps(_ cascade: EpicCascade, request: DispatchRequest, sessionID: String?) -> [String] {
+        var command = ["crow", "start-work", "--cascade", "--url", request.url]
+        if !cascade.flags.isEmpty { command += ["--cascade-flags", cascade.flags.joined(separator: " ")] }
+        // `start-work` names the agent `--agent`; `setup.sh`, `--agent-kind`.
+        command += request.choice.setupArguments.map { $0 == "--agent-kind" ? "--agent" : $0 }
+        var lines = [
+            "It was starting the **cascade session** of this epic: the session that starts one child session per "
+                + "sub-ticket. Fix the cause when the message names it, then start it again:",
+            "",
+            "```bash",
+        ]
+        if let sessionID {
+            lines.append("crow delete-session --session \(sessionID)   # what the failed start left: no work is in it")
+        }
+        lines += [
+            command.map(ChildSpawnRunner.shellWord).joined(separator: " "),
+            "```",
+            "",
+            "Don't run the cascade, or start any sub-ticket, from this Manager. If the cause can't be fixed from here, "
+                + "tell the operator what is needed and stop. Once the cascade session is running, report its name and stop.",
+        ]
+        return lines
     }
 
     /// A fence longer than any run of backticks in `text`, so a message that

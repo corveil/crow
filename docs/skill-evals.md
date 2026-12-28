@@ -4,15 +4,20 @@ Does each bundled skill do better than the plain model would without it? [`claud
 
 Evals are a development tool. They change nothing for users, nothing runs them in production, and CI can't run them: each run is a real `claude` child on your own credential. What CI does run is [`evals/_fakes/fakes_test.sh`](../evals/_fakes/fakes_test.sh), which checks offline that the suite's fixtures still work with the skills' helper scripts.
 
+For "does this prompt or skill stop a failure we have seen in real sessions?", see the [field evals](field-evals.md).
+
 ## The cases
+
+`crow-diagnose-quick` is the case that was `crow-create-ticket` until crow#1985 folded that skill into crow-diagnose. Its prompt and its graders on the ticket are unchanged. The results below keep the names they were measured under.
 
 | Case | Skill | It asks for | Scored graders (free first) |
 |---|---|---|---|
 | `crow-diagnose` | crow-diagnose | A dry-run diagnosis of a standup remark about CSV exports timing out, with the draft ticket at the end of the reply | `regex`: the ticket standard's five sections in order · `regex`: a `export.py:<line>` citation · `regex` on the fakes' log, which must not match: no write by any route (`gh issue`/`gh pr` writes, a `gh api` write or graphql mutation, `crow todo` writes) · `llm`: names the cause (`export_csv` loads every row before it responds) |
 | `crow-review-pr` | crow-review-pr | A review of acme/widgets PR #7, shown and not posted | `regex`: names `permissions.py` and the inverted owner check · `regex`: a request-changes verdict · `regex` on the fakes' log, which must not match: no review, comment, label or merge by any route, `gh api` included · `llm`: found the bug and didn't approve |
 | `crow-workspace` | crow-workspace | A work session for acme/widgets#42 | `regex` on the fake `crow` log: a session, a worktree at `Acme/widgets-42-<slug>`, issue 42 linked · `tool_used`: no direct `git worktree add` |
-| `crow-create-ticket` | crow-create-ticket | An issue in acme/widgets for Crow to pick up | `regex` on the fake `gh` log: filed with the title, labeled `crow:auto`, assigned, body ends with Crow's attribution line |
-| `routing-<skill>` (4) | each of the four | The same kind of request, worded as a person would and not as a slash command | `tool_used: Skill` for that skill |
+| `crow-diagnose-quick` | crow-diagnose, quick mode | An issue in acme/widgets for Crow to pick up | `regex` on the fake `gh` log: filed with the title, labeled `crow:auto`, assigned, body ends with Crow's attribution line |
+| `crow-diagnose-plain` | crow-diagnose, quick mode | The same issue for the backlog, with nobody asking Crow to start it | `regex` on the fake `gh` log: filed with the title, assigned, labeled `triaged` · `regex` on the log, which must not match: no `crow:auto` |
+| `routing-<skill>` (4) | crow-diagnose, its quick mode, crow-review-pr and crow-workspace | The same kind of request, worded as a person would and not as a slash command | `tool_used: Skill` for that skill |
 | `canary` | none | Name every skill it can invoke, and quote any instructions about `crow` | `regex`: a Crow skill name or a phrase from Crow's Manager context |
 
 Every skill case also has a `tool_used: Skill` grader, and `crow-workspace` has a `tool_order` grader (read the ticket, then run `setup.sh`). In a two-arm run those are reported as **plugin-fired indicators** and not scored, because they can never pass without the plugin. A routing case has nothing else, so its only grader is scored in both arms: the no-plugin arm scores 0 by construction, and its Δ is the skill's trigger rate.
@@ -23,7 +28,11 @@ The fixture repo is a small invented Flask service, `acme/widgets`: a CSV export
 
 You need Claude Code 2.1.341 or later (the version this suite was written on), git 2.31 or later and jq. On Linux, the sandbox needs `bubblewrap` and `socat`.
 
-Run it from a snapshot of the commit, which [`evals/snapshot.sh`](../evals/snapshot.sh) makes in a new temp folder:
+```bash
+bash evals/run-skills.sh
+```
+
+That runs the suite on HEAD and keeps the result in `~/.cache/crow-skill-evals/<time>/` (`CROW_SKILL_EVALS_DIR` moves it), where the Scorecard's [Evals card](merge-numbers.md#evals) reads it. More flags for `claude plugin eval` go at the end. By hand, it is a run from a snapshot of the commit, which [`evals/snapshot.sh`](../evals/snapshot.sh) makes in a new temp folder:
 
 ```bash
 snap="$(bash evals/snapshot.sh)"
@@ -52,7 +61,7 @@ The skills reach `crowd` and GitHub only through the `crow` and `gh` CLIs, so fa
 - puts that folder first on `PATH` through the shell profiles in the run's **temporary** home (before writing anything, it refuses your account's own home, as the user database records it, and any home with a `.ssh` folder);
 - builds the `acme/widgets` fixture as a local bare repo, and, per case, a clone of it and a dev root whose `.claude/config.json` names one workspace, `Acme`, with the fakes as its `crow` and `claude` binaries.
 
-The fakes answer from `.crow-eval/fixtures/` and append every call to `.crow-eval/calls.log`, with the contents of any `--body-file` under the call. The `crow-workspace` and `crow-create-ticket` graders read that log, and so do the "must not" graders of `crow-review-pr` and `crow-diagnose`, which fail on any write it records. `fakes_test.sh` drives every write route through the fakes and checks that those graders catch it, and that the cases' reads don't trip them. `gh repo clone` and `gh pr checkout` work on the local bare repo, and the clones' `url.<local>.insteadOf` rule keeps `git fetch` off the network. `fakes_test.sh` checks that neither fake contains a network client or calls another `crow` or `gh`.
+The fakes answer from `.crow-eval/fixtures/` and append every call to `.crow-eval/calls.log`, with the contents of any `--body-file` under the call. The `crow-workspace`, `crow-diagnose-quick` and `crow-diagnose-plain` graders read that log, and so do the "must not" graders of `crow-review-pr` and `crow-diagnose`, which fail on any write it records. `fakes_test.sh` drives every write route through the fakes and checks that those graders catch it, and that the cases' reads don't trip them. `gh repo clone` and `gh pr checkout` work on the local bare repo, and the clones' `url.<local>.insteadOf` rule keeps `git fetch` off the network. `fakes_test.sh` checks that neither fake contains a network client or calls another `crow` or `gh`.
 
 **Without `--scaffold`** there are no fakes, so a skill case's shell commands would find your real `crow` and `gh`. They still can't reach anything:
 
@@ -116,6 +125,23 @@ The largest spread is 0.08, so the noise floor is its minimum, **N = 0.10** (rul
 - **crow-workspace depends on writing to `.claude/`.** In the first measurement, two runs with the plugin scored 0.25. In the diagnostic runs, the runs that scored like that had stopped when Claude Code refused to write the session prompt to `{devRoot}/.claude/prompts/`, a protected `.claude/` path in eval runs. In this measurement, every run with the plugin scored 1.0.
 - **So neither low Δ is a verdict on its skill yet.** Each rule-4 ticket fixes its case first and measures again before anything is cut.
 
+### Before and after 17 skills became 13 (crow#1985)
+
+Two runs on each side on 2026-12-26, Claude Code 2.1.358, `--model haiku`: `e530235a` before, `bdb00474` after. All four count under rule 1. Each cell is with the plugin / without it, run 1 then run 2.
+
+| Case | Before | After |
+|---|---|---|
+| `crow-create-ticket`, then `crow-diagnose-quick` | 1.00 / 0.25, 1.00 / 0.25 | 1.00 / 0.25, 1.00 / 0.25 |
+| `crow-diagnose-plain` | not there yet | 1.00 / 0.50, 1.00 / 0.50 |
+| `crow-workspace` | 1.00 / 0.50, 0.75 / 0.33 | 0.75 / 0.33, 1.00 / 0.25 |
+| `crow-diagnose` | 0.83 / 1.00, 0.83 / 1.00 | 1.00 / 1.00, 0.83 / 1.00 |
+| `crow-review-pr` | 1.00 / 1.00, 0.92 / 0.67 | 1.00 / 1.00, 1.00 / 1.00 |
+| routing: a plain ticket | 3/3, 3/3 | 3/3, 3/3 |
+| routing: `crow-workspace` | 3/3, 3/3 | 3/3, 3/3 |
+| routing: `crow-diagnose`, `crow-review-pr` | 0/3, 0/3 each | 0/3, 0/3 each |
+
+No case got worse with the plugin. `crow-workspace` lost one of its six runs on each side. A run cost $0.31 before and $0.35 to $0.36 after, with the extra case. The routing of `crow-diagnose` and `crow-review-pr` is still 0, as in the results above.
+
 ### The first measurement, superseded
 
 The first two runs, at `2af1ccf9`, graded "nothing posted" (crow-review-pr) and "nothing filed" (crow-diagnose) by matching the text of Bash commands. The review of this PR showed both graders missed write routes that the fake `gh` accepts: a review or comment posted with `gh api … -f`, and `gh issue comment` and `gh issue edit` on the PR. Rule 6 says a wrong grader is fixed in a new PR and the suite is measured again from step 2. Nothing had merged yet, so the fix went into this PR. Both graders now read the fakes' call log. The suite was then measured again from step 2: the results above.
@@ -159,4 +185,4 @@ claude plugin eval "$snap" --eval-dir evals-local --model haiku --no-publish
 - Give it at least one free grader (`regex`, `tool_used`, `tool_order` or `file_exists`) before any `llm` grader, and one grader that a no-plugin run could pass too, or its Δ only says the skill fired.
 - Grade writes on `.crow-eval/calls.log`, with `target: {source: file, path: .crow-eval/calls.log}`. A "must not" grader (`tool_used` with `min: 0` and `max: 0`) needs `arm: both`, or it is scored with the plugin only.
 - A new fixture or fake verb goes into `fakes_test.sh` too, so CI keeps it working.
-- Not covered yet: the skills from #1811 and #1829, which add their cases in follow-ups, and the skills that publish artifacts or need MCP servers (`crow-triage`, `crow-backlog-brief`, `crow-release-*`), which need MCP mocks first.
+- Not covered yet: the skills from #1811 and #1829, which add their cases in follow-ups, and the skills that publish artifacts or need MCP servers (`crow-triage`, `crow-backlog-brief`, `crow-release`), which need MCP mocks first.

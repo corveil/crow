@@ -58,8 +58,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// footers (`… via Claude Code · claude-opus-5-5`). Defaults to true; set
     /// false to keep the harness-only footer (CROW-1533).
     public var attributionModel: Bool
-    /// When true, the IssueTracker watches for PRs labeled `crow:merge`
-    /// and enables GitHub native auto-merge (squash) — but only on PRs
+    /// When true, the IssueTracker merges PRs set to Ship (squash) once the
+    /// merge gate passes (crow#1977) — but only PRs
     /// authored by Crow (Crow-Session trailer matching a known session).
     /// Opt-in: defaults to false (CROW-299).
     public var autoMergeWatcherEnabled: Bool
@@ -71,11 +71,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// disabled, labels are left alone so a later opt-in can still pick
     /// up previously-labeled issues. `crow:auto` wins when both are present.
     public var autoCreateWatcherEnabled: Bool
-    /// When true, the daemon adds `crow:reviewing` to a PR when a Crow review
-    /// session starts and removes it when that review ends (CROW-1310).
-    /// Opt-in: defaults to false. A reviewer without permission to label the
-    /// repo gets no label; the review still starts. Identity is the latest
-    /// `LabeledEvent` actor, not a per-user label.
+    /// When true, the daemon says on GitHub that a Crow review of a PR is
+    /// running, with a `crow/reviewing` commit status on its head (CROW-1310).
+    /// Opt-in: defaults to false. A reviewer without write access to the repo
+    /// posts none; the review still starts. The name is from when the signal
+    /// was a label (crow#1975).
     public var reviewInProgressLabelEnabled: Bool
     /// Auto kick-off for the backlog brief (#1608): whether a brief round may
     /// label `crow:auto` on tickets that pass its litmus, and how many in any
@@ -118,12 +118,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// status`, written by `crow ci-queue set --enabled`. See
     /// ``CIQueueSettings``.
     public var ciQueue: CIQueueSettings
-    /// Deterministic dispatch (crow#1802, experimental): URL dispatches run
-    /// `crowd`'s `start-work` instead of typing `/crow-workspace` into the
-    /// primary Manager. Off by default. Read by `crow automation get`, written
-    /// by `crow automation set --deterministic-dispatch`. See
-    /// ``DeterministicDispatchSettings``.
-    public var deterministicDispatch: DeterministicDispatchSettings
+    /// The repos where the merge train acts instead of only planning
+    /// (crow#1983). None by default. Read by `crow merge-train status`,
+    /// written by `crow merge-train set`. See ``MergeTrainSettings``.
+    public var mergeTrain: MergeTrainSettings
     /// Trial flags' state (crow#1810), keyed by flag key: on, when the trial
     /// started and expires, and its keep-or-kill verdict. The flags themselves
     /// are defined in code (``ExperimentRegistry``); read them only through
@@ -147,9 +145,11 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// `config.json`. When nil, the "Fetch from Jira" status button is disabled.
     public var jiraCredential: JiraCredential?
 
-    /// Optional web-access password (CROW-593). When set, non-local access to the
-    /// daemon's HTTP/WS surface requires logging in with this password; loopback
-    /// (localhost) access stays unauthenticated. Stored as a PBKDF2 hash + salt so
+    /// Optional web-access password (CROW-593). When nil, remote web access is off:
+    /// the daemon's HTTP/WS surface refuses every request that isn't local. When
+    /// set, remote access works through an HTTPS proxy on the same machine and
+    /// requires logging in with this password. Loopback (localhost) access never
+    /// needs it, and `/mcp` takes its own bearer token. Stored as a PBKDF2 hash + salt so
     /// the plaintext never lands in `config.json`, and stripped from the config
     /// sent to clients (they only learn that a password is set). Set/cleared via
     /// the `set-web-password` RPC, never through `set-config`.
@@ -235,24 +235,14 @@ public struct AppConfig: Codable, Sendable, Equatable {
             repoSlug: repoSlug, patterns: workspaces.flatMap(\.selfReviewRepos))
     }
 
-    /// Whether Crow holds a `crow:merge` PR whose **base** repo is `repoSlug`
-    /// on the merge gate itself, whatever GitHub's `autoMergeAllowed` says
-    /// (crow#1896): a workspace with ``WorkspaceInfo/holdMergeForSelfReview``
-    /// on lists the repo in its own ``WorkspaceInfo/selfReviewRepos``.
-    public func holdsMergeForSelfReview(repoSlug: String) -> Bool {
-        ReviewBodyPost.selfReviewOptedIn(
-            repoSlug: repoSlug,
-            patterns: workspaces.filter(\.holdMergeForSelfReview).flatMap(\.selfReviewRepos))
-    }
-
-    /// Whether a ticketless session working in one of these repos defaults to
-    /// full-send (crow#1817).
+    /// Whether a ticketless session working in one of these repos starts as
+    /// Ship (crow#1817, crow#1977).
     ///
     /// The session's own workspace decides. `workspaceNames` are the folders
     /// its worktrees sit in (`{devRoot}/{workspace}/{dir}`); when one names a
     /// configured workspace, only that workspace's ``WorkspaceInfo/fullSendRepos``
     /// count, so one workspace's list never makes another workspace's session
-    /// full-send. `repoSlugs` (the session's PR repos) match with
+    /// Ship. `repoSlugs` (the session's PR repos) match with
     /// ``repoMatchesPatterns``. `repoNames` (bare worktree repo names, for a
     /// session with no PR yet) match a pattern whose repo half is that name
     /// exactly (`acme/tools` matches `tools`); globs never match a bare name.
@@ -261,7 +251,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// workspace's folder) matches its PR slugs against every workspace's
     /// list, as the merge-without-review and self-review lists do, and never
     /// a bare name: nothing then says whose `tools` it is.
-    public func defaultsToFullSend(
+    public func defaultsToShip(
         repoSlugs: [String], repoNames: [String] = [], workspaceNames: [String] = []
     ) -> Bool {
         let wanted = Set(workspaceNames.map { $0.lowercased() })
@@ -277,6 +267,18 @@ public struct AppConfig: Codable, Sendable, Equatable {
             guard !pattern.contains("*"), let name = pattern.split(separator: "/").last else { return false }
             return names.contains(name.lowercased())
         }
+    }
+
+    /// The merge setting the workspace gives its sessions to start with
+    /// (crow#1977): ``WorkspaceInfo/defaultMergeSetting`` of the workspace whose
+    /// folder the session's worktree sits in. Nil when it sets none, or the
+    /// workspace isn't known. With worktrees in two workspaces that disagree,
+    /// the tighter setting.
+    public func defaultMergeSetting(workspaceNames: [String]) -> SessionAutonomy? {
+        let wanted = Set(workspaceNames.map { $0.lowercased() })
+        return workspaces.filter { wanted.contains($0.name.lowercased()) }
+            .compactMap(\.defaultMergeSetting)
+            .min { $1.isLooser(than: $0) }
     }
 
     /// The PR update strategy for a session in the workspace named `name`
@@ -324,14 +326,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         return globMatch
     }
 
-    /// The review round budgets for a PR in `slug` (crow#1885): those of the
-    /// workspace that claims the repo (``workspace(forRepoSlug:)``). Nil, no
-    /// budget, when that workspace has it off or no workspace claims the repo
-    /// (crow#1894).
-    public func reviewRoundLimits(forRepoSlug slug: String) -> ReviewRoundBudget.Limits? {
-        workspace(forRepoSlug: slug)?.reviewRoundLimits
-    }
-
     public init(
         workspaces: [WorkspaceInfo] = [],
         defaults: ConfigDefaults = ConfigDefaults(),
@@ -363,7 +357,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         agentsByKind: [String: AgentKind] = [:],
         sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
         ciQueue: CIQueueSettings = CIQueueSettings(),
-        deterministicDispatch: DeterministicDispatchSettings = DeterministicDispatchSettings(),
+        mergeTrain: MergeTrainSettings = MergeTrainSettings(),
         experiments: [String: ExperimentState] = [:],
         managerGateway: WorkspaceGateway? = nil,
         jiraCredential: JiraCredential? = nil,
@@ -405,7 +399,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.agentsByKind = agentsByKind
         self.sdkRuntime = sdkRuntime
         self.ciQueue = ciQueue
-        self.deterministicDispatch = deterministicDispatch
+        self.mergeTrain = mergeTrain
         self.experiments = experiments
         self.managerGateway = managerGateway
         self.jiraCredential = jiraCredential
@@ -469,9 +463,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         // Same tolerance: a bad block reads as "off", never a failed config.
         ciQueue = (try? container.decodeIfPresent(CIQueueSettings.self, forKey: .ciQueue))
             ?? CIQueueSettings()
-        deterministicDispatch = (try? container.decodeIfPresent(
-            DeterministicDispatchSettings.self, forKey: .deterministicDispatch))
-            ?? DeterministicDispatchSettings()
+        mergeTrain = (try? container.decodeIfPresent(MergeTrainSettings.self, forKey: .mergeTrain))
+            ?? MergeTrainSettings()
         // A malformed block reads as "every flag off", never a failed config.
         experiments = ExperimentState.decodeMap(from: container, forKey: .experiments)
         managerGateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .managerGateway)
@@ -520,7 +513,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, deterministicDispatch, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, mergeTrain, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

@@ -48,11 +48,19 @@
 //     them; it starts over only when it missed more than that can cover.
 //     Each open request's call and the calls above it come beside the page
 //     (`request_items`), so an approval a subagent asks for shows its command
-//     and its subagent before that subagent's thread is loaded.
+//     and its subagent before that subagent's thread is loaded. So does what
+//     is still at work above the page (`open_items`): a running call shows
+//     running, and ends in its place, however small the first page. One it
+//     had no room for is named (`open_items_left_out`), and stays if held.
 //   - Suggested next message (crow#1734): `suggestion.updated`, and the
 //     snapshot's status row, set `view.suggestion`; a new turn, a
 //     `session.started` or a send clears it. agent-suggestion.js shows it in
 //     the empty composer and puts it in the box when taken.
+//   - The harness (crow#1873): the snapshot's status row and each
+//     `session.started` name the session's harness (`claude`, `codex`) and
+//     what it can do (`capabilities`). Tool rows and cards read each call
+//     through that harness's reader (agent-tools.js), and the composer hides
+//     a control the capabilities say the harness lacks (`agentCan`).
 
 function sessionUsesAgentView(s) {
   return !!s && s.agent_runtime === 'sdk';
@@ -91,6 +99,8 @@ function newAgentViewState(sessionId) {
     // Thread ('main', or a subagent's task call id) → its pager: how far
     // back it is loaded, and the page on its way (agent-history.js).
     pages: new Map(),
+    // How large the next older page is asked for (agent-history.js).
+    pageBytes: AGENT_FIRST_PAGE_BYTES,
     // The page request on its way, if any: one at a time.
     paging: null,
     // Bumped when the model starts over, so a page answer for the old one
@@ -99,6 +109,8 @@ function newAgentViewState(sessionId) {
     // Set when a page went in above what is on screen: the next render
     // keeps the reader where they were.
     anchorTop: false,
+    // The items then held only from beside a page: no place to measure from.
+    anchorBeside: new Set(),
     // turn_id → { status, started_at, ended_at, duration_ms, failure, imported,
     // cause }
     turns: new Map(),
@@ -112,6 +124,10 @@ function newAgentViewState(sessionId) {
     backgroundOpen: false,
     // request_id → the open request.
     requests: new Map(),
+    // What the latest snapshot couldn't carry for its open requests
+    // (agentLeftOutOf, crow#1873): a change's files the card says it can't
+    // show.
+    requestItemsLeftOut: new Set(),
     // request_id → a request this view saw settle, for its outcome.
     resolved: new Map(),
     // False until the first subscribe syncs: the log shows "Loading…".
@@ -153,7 +169,129 @@ function newAgentViewState(sessionId) {
     // The suggested next message ({ text, turn_id }), until a turn starts
     // (crow#1734, agent-suggestion.js).
     suggestion: null,
+    // The harness behind the conversation and what it can do (crow#1873),
+    // from the snapshot's status row and each `session.started`. Null until
+    // a runner has started the conversation.
+    harness: null,
+    capabilities: null,
+    // The snapshot's `usage_total` ({ tokens }),
+    // and turn_id → the tokens it counted that turn at (crow#1873,
+    // `agentSessionUsage`). Null from a crowd that sends none.
+    usageTotal: null,
+    usageCounted: new Map(),
   };
+}
+
+// ---------------------------------------------------------------------------
+// The harness (crow#1873)
+// ---------------------------------------------------------------------------
+
+// The harness each agent kind runs on the SDK runtime, for a session whose
+// own harness the view hasn't heard yet (the Inbox, a session not open).
+const AGENT_HARNESS_OF_KIND = { 'claude-code': 'claude', codex: 'codex' };
+
+// Takes the harness and capabilities a snapshot's status row or a
+// `session.started` names. Returns whether either changed.
+function agentSetHarness(view, from) {
+  if (!view || !from || typeof from !== 'object') return false;
+  const harness = typeof from.harness === 'string' && from.harness ? from.harness : null;
+  const caps = from.capabilities && typeof from.capabilities === 'object' ? from.capabilities : null;
+  if (!harness && !caps) return false;
+  const changed = (harness && harness !== view.harness)
+    || (caps && JSON.stringify(caps) !== JSON.stringify(view.capabilities));
+  if (harness) view.harness = harness;
+  if (caps) view.capabilities = caps;
+  return !!changed;
+}
+
+// The harness of a session: the open view's, once it has heard it, else the
+// one its agent kind runs on. Null for a session the view can't place.
+function agentHarnessForSession(sessionId) {
+  if (agentView && agentView.sessionId === sessionId && agentView.harness) return agentView.harness;
+  const s = typeof sessions !== 'undefined' && Array.isArray(sessions) ? sessions.find((x) => x.id === sessionId) : null;
+  return (s && AGENT_HARNESS_OF_KIND[s.agent_kind]) || null;
+}
+
+// Whether the session's harness does `flag` of its `group` of capabilities
+// (`agentCan(view, 'turns', 'supports_active_steering')`). Only an explicit
+// false says no: before a runner has started the conversation, and from a
+// crowd older than crow#1868, every control shows, as it did.
+function agentCan(view, group, flag) {
+  const caps = view && view.capabilities;
+  const g = caps && typeof caps[group] === 'object' ? caps[group] : null;
+  return !(g && g[flag] === false);
+}
+
+// Harnesses whose turns never carry `cost_usd` (crow#1873): Codex reports
+// tokens only, so the header shows no estimated cost for it. Any other
+// harness keeps the chip whatever its turns carry: Claude leaves the cost
+// out of a resumed query's first result on purpose (runtime-events.mjs), so
+// a missing cost says nothing about Claude.
+const AGENT_HARNESSES_WITHOUT_COST = new Set(['codex']);
+
+// Whether a session's harness reports no cost: its view's harness once that
+// knows it, else the session row's agent kind, so the header can tell before
+// the view has synced (crow#1873 review).
+function agentHarnessReportsNoCost(sessionId) {
+  return AGENT_HARNESSES_WITHOUT_COST.has(agentHarnessForSession(sessionId));
+}
+
+// The open SDK session's runtime usage, for the header (session-header.js):
+// { tokens, context: { used_tokens, window_tokens } | null, noCost }.
+// `noCost`: the session's harness reports no cost (by the harness, which the
+// view knows before any turn ends, never by what the turns held carry). Null
+// unless the view is open on the session and synced.
+//
+// `tokens` is the whole session's, whatever page of turns is loaded: the
+// snapshot's `usage_total`, read by crowd from every turn, plus what each
+// turn held has used since (`agentUsageDelta`). Without that total (a crowd
+// older than crow#1873, or a stream that only replayed), the turns held are
+// summed when they are the whole conversation; else `tokens` is null, and
+// the header leaves it out rather than show part of it as the total.
+function agentSessionUsage(sessionId) {
+  const view = agentView;
+  if (!view || view.sessionId !== sessionId || !view.synced) return null;
+  const base = view.usageTotal;
+  let tokens = base ? base.tokens : 0;
+  for (const [id, t] of view.turns) tokens += base ? agentUsageDelta(view, id, t) : agentTurnTokens(t);
+  if (!base) {
+    // No snapshot means the stream replayed from the session's start; a
+    // snapshot's page with older items left means part of it.
+    const main = view.pages && view.pages.get('main');
+    if (main && main.more) tokens = null;
+  }
+  const s = sessions.find((x) => x.id === sessionId) || {};
+  const held = typeof agentComposerOpenState !== 'undefined' && agentComposerOpenState
+    && agentComposerOpenState.sessionId === sessionId ? agentComposerOpenState.usage : null;
+  const ctx = held || (s.agent_runner && s.agent_runner.context) || null;
+  const context = ctx && typeof ctx.used_tokens === 'number'
+    ? { used_tokens: ctx.used_tokens, window_tokens: typeof ctx.window_tokens === 'number' ? ctx.window_tokens : null }
+    : null;
+  return { tokens, context, noCost: agentHarnessReportsNoCost(sessionId) };
+}
+
+// What a turn used: its input and output tokens, 0 before it reports usage.
+function agentTurnTokens(t) {
+  const u = t && t.usage;
+  if (!u || typeof u !== 'object') return 0;
+  return (Number(u.total_input_tokens) || 0) + (Number(u.output_tokens) || 0);
+}
+
+// What a turn used beyond what the snapshot's total already counts. Every
+// turn held when the snapshot came, and every one a page adds, counts in it
+// as it stood (`view.usageCounted`); a turn started since counts in full.
+function agentUsageDelta(view, id, t) {
+  const counted = view.usageCounted.get(id);
+  return agentTurnTokens(t) - (typeof counted === 'number' ? counted : 0);
+}
+
+// Takes a snapshot's `usage_total` (crow#1873): what every turn of the
+// session used up to it. The turns held now are all in it, as they stand.
+function agentTakeUsageTotal(view, total) {
+  view.usageTotal = total && typeof total === 'object' && typeof total.tokens === 'number'
+    ? { tokens: total.tokens } : null;
+  view.usageCounted = new Map();
+  for (const [id, t] of view.turns) view.usageCounted.set(id, agentTurnTokens(t));
 }
 
 function agentViewOpen() {
@@ -341,7 +479,44 @@ function agentTurnFromRow(t) {
     started_at: t.started_at || null, ended_at: t.ended_at || null,
     duration_ms: typeof t.duration_ms === 'number' ? t.duration_ms : null, failure: t.failure || null,
     imported: t.imported === true, cause: t.cause || null,
+    // What the turn used: the header's tokens read it (crow#1873).
+    usage: t.usage && typeof t.usage === 'object' ? t.usage : null,
+    // Its place among the session's turns. A turn seen only live has none.
+    ordinal: typeof t.ordinal === 'number' ? t.ordinal : null,
   };
+}
+
+// Puts a snapshot's or a page's turns into the model and keeps the turns in
+// the session's order, whatever order their pages load in: the composer and
+// the status line read the last one as the current turn. A turn held takes a
+// snapshot's row, but keeps its own against a page's (`fromPage`), which may
+// be older. A turn not held goes after the last one it follows. Turns seen
+// live since have no ordinal: a page's turn is older than those, a
+// snapshot's newer. Returns the ids that weren't held.
+function agentPlaceTurns(view, rows, fromPage) {
+  const fresh = [];
+  for (const t of rows || []) {
+    if (!t || !t.turn_id) continue;
+    const held = view.turns.get(t.turn_id);
+    const turn = agentTurnFromRow(t);
+    if (!held) fresh.push(turn);
+    else if (!fromPage) view.turns.set(t.turn_id, turn);
+    else if (held.ordinal == null) held.ordinal = turn.ordinal;
+  }
+  if (!fresh.length) return [];
+  const order = [...view.turns.values()];
+  for (const turn of fresh) {
+    let to = turn.ordinal == null && !fromPage ? order.length : 0;
+    if (turn.ordinal != null) {
+      for (let i = order.length; i > 0 && !to; i--) {
+        if (order[i - 1].ordinal != null && order[i - 1].ordinal < turn.ordinal) to = i;
+      }
+      while (!fromPage && to < order.length && order[to].ordinal == null) to++;
+    }
+    order.splice(to, 0, turn);
+  }
+  view.turns = new Map(order.map((t) => [t.turn_id, t]));
+  return fresh.map((t) => t.turn_id);
 }
 
 // Puts a snapshot's or a page's rows ({ item, ordinal, updated_session_seq })
@@ -381,6 +556,28 @@ function agentMergeCarried(view, rows) {
     .map((r) => r.item.item_id).filter((id) => !view.items.has(id) || view.carried.has(id));
   agentMergeRows(view, rows, false);
   for (const id of carried) view.carried.add(id);
+}
+
+// Drops the open items held only from beside an earlier page, before a later
+// snapshot merges. They sit where nothing is loaded, so once the snapshot
+// doesn't name one again, nothing says how it ended: it would stay drawn as
+// running. The older page that holds it brings it back. One the snapshot had
+// no room for (`open_items_left_out`, `request_items_left_out`) is still at
+// work, and stays.
+function agentDropCarriedOpen(view, snap) {
+  const working = new Set([].concat(snap.open_items_left_out || [], snap.request_items_left_out || []));
+  const drop = new Set([...view.carried].filter((id) => {
+    const item = view.items.get(id);
+    return item && AGENT_OPEN_ITEM.has(item.status) && !working.has(id);
+  }));
+  if (!drop.size) return;
+  for (const id of drop) {
+    view.items.delete(id);
+    view.ordinals.delete(id);
+    view.itemSeq.delete(id);
+    view.carried.delete(id);
+  }
+  view.order = view.order.filter((id) => !drop.has(id));
 }
 
 // Orders the items by ordinal. An item with none (first seen live, or a
@@ -424,6 +621,7 @@ function agentOnSnapshot(view, snapshot) {
     ? agentSnapshotKeeps(view, rows, snap)
     : { meets: !snap.has_more_before, gap: false };
   if (!(keeps.meets || keeps.gap) || !view.items.size) agentResetModel(view);
+  agentDropCarriedOpen(view, snap);
   view.requests = new Map();
   view.todoList = null;
   // The live tasks, and the ended ones the page's calls launched or its
@@ -439,18 +637,22 @@ function agentOnSnapshot(view, snapshot) {
   // long run pushes it out of the newest items (crow#1628). So does each
   // open request's call, and the calls above it: a subagent's call is never
   // in the main thread's page, and the request bar reads its command and
-  // its subagent from them.
+  // its subagent from them. And so does what still works above the page.
   const held = new Set(rows.map((r) => r.item.item_id));
-  const beside = [snap.task_list].concat(snap.request_items || [])
+  const beside = [snap.task_list].concat(snap.request_items || [], snap.open_items || [])
     .filter((r) => r && r.item && r.item.item_id && !held.has(r.item.item_id));
   agentMergeCarried(view, beside);
-  for (const t of snap.turns || []) {
-    if (t && t.turn_id) view.turns.set(t.turn_id, agentTurnFromRow(t));
-  }
+  view.requestItemsLeftOut = agentLeftOutOf(snap);
+  agentPlaceTurns(view, snap.turns, false);
+  // What every turn used, the ones the page leaves out too (crow#1873).
+  agentTakeUsageTotal(view, snap.usage_total);
   for (const r of snap.open_requests || []) {
     const req = r && r.request ? r.request : r;
     if (req && req.request_id) view.requests.set(req.request_id, req);
   }
+  // The harness and its capabilities, from the latest session.started
+  // (crow#1868), even once that event is pruned.
+  agentSetHarness(view, snap.status);
   // crowd keeps the latest suggestion on the status row (crow#1734).
   view.suggestion = typeof agentSuggestionOf === 'function'
     ? agentSuggestionOf(snap.status && snap.status.prompt_suggestion) : null;
@@ -477,13 +679,17 @@ function agentOnEvent(view, event, stream) {
       if (held) agentUpsertItem(view, held, event.session_seq);
       break;
     }
-    case 'session.started':
+    case 'session.started': {
       // Paths in tool rows read relative to it (agent-tools.js).
       if (typeof p.cwd === 'string' && p.cwd) view.cwd = p.cwd;
+      // The harness and what it can do: rows, cards and controls follow it
+      // (crow#1873).
+      const harness = agentSetHarness(view, p);
       // A runner starting the conversation again, or a new one (`/clear`).
-      if (!view.suggestion) return;
+      if (!view.suggestion && !harness) return;
       view.suggestion = null;
       break;
+    }
     case 'turn.started':
       // An earlier turn read back from the transcript (crow#1686) starts
       // already over: it folds like any finished turn and never reads working.
@@ -503,6 +709,7 @@ function agentOnEvent(view, event, stream) {
       const patch = {
         status: p.status || 'completed', ended_at: event.at || null,
         duration_ms: typeof p.duration_ms === 'number' ? p.duration_ms : null, failure: p.failure || null,
+        usage: p.usage && typeof p.usage === 'object' ? p.usage : null,
       };
       if (p.cause) patch.cause = p.cause;
       agentSetTurn(view, p.turn_id, patch);
@@ -540,6 +747,7 @@ function agentOnSync(view) {
   view.synced = true;
   view.error = null;
   view.errorPermanent = false;
+  if (typeof agentPagesOnSync === 'function') agentPagesOnSync(view);
   scheduleAgentRender();
 }
 
@@ -663,7 +871,10 @@ function renderAgentView() {
 // Where the reader is before a page goes in: the first row on screen below
 // the history row (older pages go in right under it, so it and any prompt
 // above it move off), and the scroll. A page that filled a stretch the view
-// missed goes in further down: above what is on screen, or below it.
+// missed goes in further down: above what is on screen, or below it. A row
+// with an item from beside the page is no place to measure from: the page
+// goes in below it. With only such rows on screen, the distance from the
+// bottom stays.
 function agentScrollAnchor(view, log, prefix) {
   const at = { scrollTop: log.scrollTop, height: log.scrollHeight, node: null, top: 0 };
   const kids = Array.from(log.children);
@@ -672,9 +883,17 @@ function agentScrollAnchor(view, log, prefix) {
   const viewTop = log.getBoundingClientRect().top;
   for (let i = from; i < kids.length; i++) {
     const rect = kids[i].getBoundingClientRect();
-    if (rect.bottom > viewTop) { at.node = kids[i]; at.top = rect.top; break; }
+    if (rect.bottom > viewTop && !agentRowDrawsAny(kids[i], view.anchorBeside)) { at.node = kids[i]; at.top = rect.top; break; }
   }
   return at;
+}
+
+// Whether a row draws one of the items `ids`.
+function agentRowDrawsAny(node, ids) {
+  if (!ids.size) return false;
+  if (ids.has(node.dataset.itemId)) return true;
+  for (const n of node.querySelectorAll('[data-item-id]')) if (ids.has(n.dataset.itemId)) return true;
+  return false;
 }
 
 // That row back where it was. The browser's own scroll anchoring may have
@@ -809,7 +1028,7 @@ function agentReconcile(container, rows, view, prefix, seen) {
     const key = prefix + row.key;
     seen.add(key);
     const held = view.nodes.get(key);
-    const sig = agentRowSig(row) + '|' + (view.root || '');
+    const sig = agentRowSig(row) + '|' + (view.root || '') + '|' + (view.harness || '');
     let node;
     if (held && held.type === row.type && held.sig === sig) {
       node = held.node;
@@ -837,6 +1056,8 @@ function agentRenderCtx(view, key, previous) {
     key,
     previous,
     root: view.root || null,
+    // Rows read each call through this harness's reader (agent-tools.js).
+    harness: view.harness || null,
     isOpen: (k) => view.open.has(k),
     setOpen: (k, open) => { if (open) view.open.add(k); else view.open.delete(k); },
   };
@@ -983,6 +1204,10 @@ function ensureAgentDom() {
     if (typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(agentView);
   }, { passive: true });
   root.appendChild(log);
+  // A window made taller may show the top of what is loaded.
+  window.addEventListener('resize', () => {
+    if (agentView && typeof agentMaybeLoadOlder === 'function') agentMaybeLoadOlder(agentView);
+  }, { passive: true });
 
   const jump = el('button', 'agent-jump', '↓ Latest');
   jump.id = 'agent-jump';

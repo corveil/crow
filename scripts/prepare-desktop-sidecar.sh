@@ -37,7 +37,7 @@ host_triple() {
     rustc --print host-tuple
     return 0
   fi
-  rustc -Vv | awk '/^host:/{print $2; exit}'
+  rustc -Vv | awk '/^host:/{print $2}'
 }
 
 resolve_build_dir() {

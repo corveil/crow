@@ -10,11 +10,18 @@
 // In-page confirm/alert modal → Promise<boolean> (true = OK/confirm). Replaces
 // window.confirm/alert, which render as native chrome (and are jarring inside the
 // desktop wrapper). cancelLabel:null makes it an alert (single OK). (CROW-593)
-function modalDialog({ title, body, okLabel = 'OK', cancelLabel = 'Cancel', danger = false, token = null } = {}) {
+// careful: for what can't be taken back (crow#2018). It opens on Cancel, and
+// Enter presses the button that has the focus instead of always confirming.
+function modalDialog({ title, body, okLabel = 'OK', cancelLabel = 'Cancel', danger = false, token = null, careful = false } = {}) {
   return new Promise((resolve) => {
     let done = false;
     const backdrop = el('div', 'text-prompt-backdrop modal-dialog-backdrop');
     const card = el('div', 'text-prompt-card');
+    if (careful) {
+      card.setAttribute('role', 'dialog');
+      card.setAttribute('aria-modal', 'true');
+      card.setAttribute('aria-label', title);
+    }
     if (title) card.appendChild(el('div', 'text-prompt-title', title));
     // A string body is text; a DOM node is mounted as is, for a dialog that
     // needs its own controls (the minted-token dialog's copy buttons, CROW-1705).
@@ -40,10 +47,12 @@ function modalDialog({ title, body, okLabel = 'OK', cancelLabel = 'Cancel', dang
     backdrop.__token = token;
     function onKey(e) {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+      else if (e.key === 'Enter' && careful) { if (!actions.contains(e.target)) e.preventDefault(); e.stopPropagation(); }
       else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); finish(true); }
     }
+    let cancel = null;
     if (cancelLabel != null) {
-      const cancel = el('button', 'text-prompt-btn', cancelLabel);
+      cancel = el('button', 'text-prompt-btn', cancelLabel);
       cancel.onclick = () => finish(false);
       actions.appendChild(cancel);
     }
@@ -65,7 +74,7 @@ function modalDialog({ title, body, okLabel = 'OK', cancelLabel = 'Cancel', dang
       .forEach((b) => (b.__finish ? b.__finish(false) : b.remove()));
     document.addEventListener('keydown', onKey, true);
     document.body.appendChild(backdrop);
-    ok.focus();
+    (careful && cancel ? cancel : ok).focus();
   });
 }
 function confirmModal(body, { title = 'Confirm', okLabel = 'OK', danger = false } = {}) {
@@ -73,6 +82,30 @@ function confirmModal(body, { title = 'Confirm', okLabel = 'OK', danger = false 
 }
 function alertModal(body, { title = 'Crow', token = null } = {}) {
   return modalDialog({ title, body, okLabel: 'OK', cancelLabel: null, token });
+}
+
+// A line of news at the top of the page, over whatever view is open: a click
+// or a few seconds takes it away. One at a time. For what went as asked;
+// something the operator has to read before going on is an `alertModal`.
+const NOTICE_TOAST_MS = 6000;
+let noticeToast = null; // { node, timer }
+
+function dismissNoticeToast() {
+  if (!noticeToast) return;
+  clearTimeout(noticeToast.timer);
+  noticeToast.node.remove();
+  noticeToast = null;
+}
+
+function showNoticeToast(text) {
+  dismissNoticeToast();
+  const node = el('div', 'app-toast notice-toast');
+  node.setAttribute('role', 'status');
+  node.appendChild(el('span', 'app-toast-text notice-toast-text', text));
+  node.title = 'Dismiss';
+  node.onclick = dismissNoticeToast;
+  document.body.appendChild(node);
+  noticeToast = { node, timer: setTimeout(dismissNoticeToast, NOTICE_TOAST_MS) };
 }
 
 // Take down the on-screen modalDialog iff it is the one created with `token`.

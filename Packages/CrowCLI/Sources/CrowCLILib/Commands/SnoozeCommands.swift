@@ -10,27 +10,38 @@ import Foundation
 public struct SnoozeSession: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "snooze-session",
-        abstract: "Hide a session until a time; it wakes early only when it needs you",
+        abstract: "Set a session aside until a time; it wakes early only when it needs you",
         discussion: """
-        Behind the threads.snooze trial flag (crow#1828); with it off, this \
-        refuses. The session moves to the sidebar's folded Snoozed section, and \
-        an SDK session's runner parks as soon as nothing holds it. It keeps \
-        working: Crow's own prompts (a failing check, a change request) still \
-        reach its agent and don't end the snooze.
+        The session moves to Later in the sidebar, folded by default, and an SDK \
+        session's runner parks as soon as nothing holds it. It keeps working: \
+        Crow's own prompts (a failing check, a change request) still reach its \
+        agent and don't end the snooze.
 
         crowd checks every 30 s, browsers or not, and ends the snooze at its \
         time, or earlier on the first of these that happens after it was \
         snoozed: an approval, a question, a failed run, a message you send it \
-        (not another session's, an MCP client's or Crow's), or a PR event named \
-        in --wake-on (review: a change request or a failing self-review; checks: \
-        a check newly failing; closed: merged or closed). A finished run never \
-        wakes it. A woken session shows a Woke pill until you open it.
+        (not another session's, an MCP client's or Crow's), its agent stopping, \
+        anything else that puts a session under Needs you (a merge or rebase \
+        Crow gave up on, an approved PR set to Ask me, a second PR, a release \
+        that waits on you), or a PR event named in --wake-on (review: a change \
+        request or a failing self-review; checks: a check newly failing; \
+        closed: merged or closed). A finished run never wakes it. A woken session shows a Woke pill until you open it.
 
         Give one of --until (ISO 8601; with no zone it is local time), --for \
         (90m, 3h, 1h30m, 2d, 1w) or --indefinitely. It is refused while the \
         agent waits on an approval; with a question open it is allowed, and the \
         question stays open. The primary Manager and a completed or archived \
         session can't be snoozed.
+
+        With --indefinitely Crow also starts no work in the session by itself: \
+        it doesn't continue a turn a runner's exit cut short, a job run's \
+        remaining prompts wait until the snooze ends, and its PR isn't on the \
+        CI queue. A PR set to Ship still merges.
+
+        Crow snoozes a session by itself, with no end time, once it has been \
+        idle for 7 days (snoozed_for_idle: true). Such a snooze also ends when \
+        the agent works again. Turn it off with crow ui set \
+        --move-idle-to-later false.
         """
     )
 
@@ -110,10 +121,10 @@ public struct UnsnoozeSession: ParsableCommand {
         commandName: "unsnooze-session",
         abstract: "End a session's snooze now",
         discussion: """
-        Behind the threads.snooze trial flag (crow#1828). The session goes back \
-        to its own sidebar section. This is your choice, not a wake, so it \
-        shows no Woke pill and last_snooze_wake_at stays as it was. A session \
-        that isn't snoozed is left as it is (was_snoozed: false).
+        The session goes back to Needs you or Working in the sidebar. This is your choice, \
+        not a wake, so it shows no Woke pill and last_snooze_wake_at stays as \
+        it was. A session that isn't snoozed is left as it is (was_snoozed: \
+        false).
         """
     )
 

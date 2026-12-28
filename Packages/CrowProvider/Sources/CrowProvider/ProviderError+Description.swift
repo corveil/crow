@@ -71,7 +71,8 @@ extension ProviderError: LocalizedError {
         "(?i)\\b(?:bearer|basic|token)\\s+[A-Za-z0-9._~+/=-]{16,}",
     ]
 
-    private static func redactSecrets(_ text: String) -> String {
+    /// `text` with anything token-shaped replaced.
+    public static func redactSecrets(_ text: String) -> String {
         secretPatterns.reduce(text) {
             $0.replacingOccurrences(of: $1, with: "[REDACTED]", options: .regularExpression)
         }

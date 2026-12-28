@@ -217,6 +217,7 @@ function scratchRow(item) {
   work.disabled = !ticketURL;
   work.onclick = (e) => { e.stopPropagation(); scratchSpawn(work, 'todo-work', { todo_id: item.id }, 'Work'); };
   actions.appendChild(work);
+  actions.appendChild(scratchAction('Edit', () => scratchEdit(item)));
   if (item.state !== 'done') {
     actions.appendChild(scratchAction('Done', async (btn) => {
       btn.disabled = true;
@@ -246,6 +247,9 @@ function startScratchTitleEdit(titleEl, item) {
   input.value = original;
   input.autocomplete = 'off';
   input.setAttribute('aria-label', 'Edit title');
+  // The input drops line breaks, so an untouched multi-line text is compared
+  // as the input holds it, not as the item does.
+  const untouched = input.value.trim();
   titleEl.textContent = '';
   titleEl.appendChild(input);
   input.focus();
@@ -257,7 +261,7 @@ function startScratchTitleEdit(titleEl, item) {
     if (done) return;
     done = true;
     const next = (input.value || '').trim();
-    if (!save || !next || next === original) {
+    if (!save || !next || next === untouched) {
       restore();
       return;
     }
@@ -439,5 +443,181 @@ function scratchLaunchDialog(item, pickers, label) {
     document.addEventListener('keydown', onKey, true);
     document.body.appendChild(backdrop);
     ok.focus();
+  });
+}
+
+const SCRATCH_PRIORITIES = ['p1', 'p2', 'p3', 'p4']; // TodoItem.validPriorities
+
+// Edit (crow#1947): every field of an item in one dialog.
+async function scratchEdit(item) {
+  const pickers = await loadScratchPickers();
+  if (document.querySelector('.scratch-edit-card')) return; // pressed twice while loading
+  if (await scratchEditDialog(item, pickers)) await refreshBoard('scratch');
+}
+
+// Select the item's own value, adding an option when the list doesn't have it:
+// an unset, renamed or removed agent or workspace must not read as another one.
+function scratchKeepChoice(sel, current, unsetLabel, listed) {
+  const value = current || '';
+  if (![...sel.options].some((o) => o.value === value)) {
+    const label = value ? value + (listed ? ' (not found)' : '') : unsetLabel;
+    const opt = el('option', null, label);
+    opt.value = value;
+    sel.insertBefore(opt, sel.firstChild);
+  }
+  sel.value = value;
+}
+
+function scratchSplitTags(raw) {
+  return raw.split(',').map((t) => t.trim()).filter(Boolean);
+}
+
+// Resolves true once a change is saved, false when closed without one. Only
+// the fields the user changed are sent, so a note a Manager appends while the
+// dialog is open survives an edit to another field. `pickers` is null when the
+// lists couldn't be read: the selects then offer only the item's own values.
+function scratchEditDialog(item, pickers) {
+  return new Promise((resolve) => {
+    // Not `.modal-dialog-backdrop`: an alert would then close this dialog, and
+    // what was typed with it. An alert opens on top instead.
+    const backdrop = el('div', 'text-prompt-backdrop scratch-edit-backdrop');
+    const card = el('div', 'text-prompt-card scratch-edit-card');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', 'Edit Scratch item');
+    card.appendChild(el('div', 'text-prompt-title', 'Edit Scratch item'));
+
+    const area = (value, rows) => {
+      const node = el('textarea', 'text-prompt-input');
+      node.rows = rows;
+      node.value = value || '';
+      return node;
+    };
+    const text = area(item.text, 3);
+    const note = area(item.note, 5);
+    const agent = scratchAgentSelect(pickers ? pickers.agents : [], null);
+    scratchKeepChoice(agent, item.agent_kind, 'No agent', !!pickers);
+    const workspace = scratchWorkspaceSelect(pickers ? pickers.workspaces : [], null, null);
+    scratchKeepChoice(workspace, item.workspace, 'No workspace', !!pickers);
+    const priority = el('select');
+    for (const p of [''].concat(SCRATCH_PRIORITIES)) {
+      const opt = el('option', null, p || 'None');
+      opt.value = p;
+      priority.appendChild(opt);
+    }
+    scratchKeepChoice(priority, item.priority, 'None', true);
+    for (const sel of [agent, workspace, priority]) sel.className = 'text-prompt-input';
+    const tags = el('input', 'text-prompt-input');
+    tags.type = 'text';
+    tags.autocomplete = 'off';
+    tags.placeholder = 'Comma-separated';
+    tags.value = (item.tags || []).join(', ');
+
+    // What each field would send. Read back from the controls, which normalize
+    // line breaks, so an untouched field always compares equal.
+    const read = () => ({
+      text: text.value.trim(),
+      note: note.value.trim(),
+      agent_kind: agent.value,
+      workspace: workspace.value,
+      priority: priority.value,
+      tags: scratchSplitTags(tags.value),
+    });
+    const before = read();
+
+    const field = (label, control) => {
+      const row = el('label', 'new-manager-field');
+      row.appendChild(el('span', 'new-manager-label', label));
+      row.appendChild(control);
+      return row;
+    };
+    const fields = el('div', 'scratch-edit-fields');
+    const picks = el('div', 'scratch-edit-picks');
+    picks.append(field('Agent', agent), field('Workspace', workspace), field('Priority', priority));
+    fields.append(field('Text', text), field('Note', note), picks, field('Tags', tags));
+    card.appendChild(fields);
+
+    const error = el('div', 'scratch-edit-error');
+    error.setAttribute('role', 'alert');
+    card.appendChild(error);
+    const actions = el('div', 'text-prompt-actions');
+    const cancel = el('button', 'text-prompt-btn', 'Cancel');
+    const save = el('button', 'text-prompt-btn primary', 'Save');
+    actions.append(cancel, save);
+    card.appendChild(actions);
+    backdrop.appendChild(card);
+
+    // The phone keyboard covers a fixed backdrop instead of shrinking it, so
+    // follow the visible part of the page and keep Save and Cancel above it.
+    const vv = window.visualViewport;
+    function fit() {
+      const zoomed = Math.abs(vv.scale - 1) > 0.01;
+      backdrop.style.top = zoomed ? '' : vv.offsetTop + 'px';
+      backdrop.style.bottom = zoomed ? '' : 'auto';
+      backdrop.style.height = zoomed ? '' : vv.height + 'px';
+    }
+
+    let saving = false;
+    let done = false;
+    function finish(saved) {
+      if (done) return;
+      done = true;
+      document.removeEventListener('keydown', onKey, true);
+      if (vv) {
+        vv.removeEventListener('resize', fit);
+        vv.removeEventListener('scroll', fit);
+      }
+      backdrop.remove();
+      resolve(saved);
+    }
+    function setSaving(on) {
+      saving = on;
+      for (const c of [text, note, agent, workspace, priority, tags, cancel, save]) c.disabled = on;
+      save.textContent = on ? 'Saving…' : 'Save';
+    }
+    async function submit() {
+      if (saving || done) return;
+      const now = read();
+      if (!now.text) {
+        error.textContent = 'Text can’t be blank.';
+        text.focus();
+        return;
+      }
+      const params = { todo_id: item.id };
+      for (const key of Object.keys(now)) {
+        if (JSON.stringify(now[key]) !== JSON.stringify(before[key])) params[key] = now[key];
+      }
+      if (Object.keys(params).length === 1) { finish(false); return; }
+      error.textContent = '';
+      setSaving(true);
+      try {
+        await rpc('todo-edit', params);
+        finish(true);
+      } catch (err) {
+        setSaving(false);
+        error.textContent = 'Save failed: ' + (err.message || err);
+        save.focus();
+      }
+    }
+    // Escape only: Enter is a new line in Text and Note. While a save is out
+    // the dialog stays, so a failure still has somewhere to show.
+    function onKey(e) {
+      if (e.key !== 'Escape' || e.isComposing) return;
+      if (document.querySelector('.modal-dialog-backdrop')) return; // an alert on top takes it
+      e.preventDefault();
+      e.stopPropagation();
+      if (!saving) finish(false);
+    }
+    cancel.onclick = () => finish(false);
+    save.onclick = submit;
+    // No close on a backdrop press: a stray tap would drop what was typed.
+    document.addEventListener('keydown', onKey, true);
+    if (vv) {
+      vv.addEventListener('resize', fit);
+      vv.addEventListener('scroll', fit);
+      fit();
+    }
+    document.body.appendChild(backdrop);
+    text.focus();
   });
 }

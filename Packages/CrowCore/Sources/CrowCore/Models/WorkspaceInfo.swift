@@ -40,18 +40,20 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// older config decodes to) changes nothing: a review of your own PR still
     /// can't post.
     public var selfReviewRepos: [String]
-    /// Repos whose work sessions default to **full-send** (crow#1817).
+    /// Repos whose ticketless sessions start as **Ship** (crow#1817,
+    /// crow#1977), whatever ``defaultMergeSetting`` says.
     ///
-    /// Read only while the `session.autonomy` trial flag is on for a session,
-    /// and only for a session with no ticket and no mode of its own: such a
-    /// session is full-stop (Crow never merges its PR) unless its repo is
-    /// listed here, in which case it is full-send (Crow adds `crow:merge` once
-    /// the PR is ready for review, and merges it once the merge gate passes).
     /// Same `owner/repo` glob syntax as ``mergeWithoutReviewRepos``, matched
     /// against the session's PR repo (or, before it has a PR, its worktree's
-    /// repo name). Empty (the default, and what an older config decodes to)
-    /// leaves every ticketless session full-stop.
+    /// repo name). Empty is the default, and what an older config decodes to.
+    /// The key keeps the name it had while Ship was called full-send, so an
+    /// older build still reads it.
     public var fullSendRepos: [String]
+    /// The merge setting this workspace's sessions start with (crow#1977):
+    /// Ship, Ask me or Hold. Nil, the default and what an older config decodes
+    /// to, is Ask me. A `crow:merge` label already on the PR, or a setting
+    /// someone chose for the session, wins over it.
+    public var defaultMergeSetting: SessionAutonomy?
     /// Review a PR with an agent from the other model family (crow#1816).
     ///
     /// When on, a review of a PR whose owning local work session runs Claude
@@ -63,15 +65,11 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// its gateway is: the worktree path first, then the repo slug. Off (the
     /// default, and what an older config decodes to) changes nothing.
     public var crossModelReview: Bool
-    /// Hold `crow:merge` in Crow for this workspace's ``selfReviewRepos``
-    /// until the merge gate passes, whatever GitHub's `autoMergeAllowed` says
-    /// (crow#1896).
-    ///
-    /// Without it, a repo that reports auto-merge allowed gets
-    /// `gh pr merge --auto`, which merges at once when nothing is required, so
-    /// a PR can merge before its `crow/review` finishes. With it, the watcher
-    /// never arms auto-merge there: it merges the head the gate checked. Off
-    /// (the default, and what an older config decodes to) changes nothing.
+    /// Does nothing since crow#1977. It held `crow:merge` in this workspace's
+    /// ``selfReviewRepos`` on Crow's own merge gate (crow#1896) instead of
+    /// arming GitHub auto-merge, and Crow holds every Ship PR that way now.
+    /// Kept so a config that sets it, and the older Crow that reads it, still
+    /// work.
     public var holdMergeForSelfReview: Bool
     public var customInstructions: String? // free-text instructions appended to session prompts
     /// Standing guidance for this workspace's **review** sessions (CROW-1340),
@@ -98,23 +96,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
     /// sees the call and cannot validate the posted verdict against this policy.
     /// The field configures a prompt, not a gate.
     public var reviewBlockingSeverities: [ReviewSeverity]?
-    /// Whether Crow caps the review rounds it starts by itself on a PR in this
-    /// workspace's repos (crow#1894). Off by default, also for a config that
-    /// already sets a number below: the number is kept and takes effect when
-    /// this is turned on.
-    public var reviewRoundBudgetEnabled: Bool
-    /// How many review rounds Crow starts by itself on a PR in this
-    /// workspace's repos (crow#1885), when ``reviewRoundBudgetEnabled``. `nil` means Crow's default,
-    /// ``ReviewRoundBudget/standardBudget``. Resolved by repo slug, like
-    /// ``reviewBlockingSeverities``, into ``reviewRoundLimits``. Writes accept
-    /// ``ReviewRoundBudget/configurableRange`` only, and clearing removes the
-    /// key rather than storing null.
-    public var reviewRoundBudget: Int?
-    /// The budget for this workspace's PRs that carry `crow:high-risk`
-    /// (crow#1885). `nil` means Crow's default,
-    /// ``ReviewRoundBudget/highRiskBudget``. Never in force below the
-    /// effective ``reviewRoundBudget`` (``ReviewRoundBudget/Limits``).
-    public var reviewHighRiskRoundBudget: Int?
     /// Optional AI gateway. When set, `claude` launches into this workspace
     /// inherit `ANTHROPIC_BASE_URL`/`ANTHROPIC_CUSTOM_HEADERS` derived from it;
     /// when nil, those env vars are explicitly unset so a global `~/.zshrc`
@@ -200,14 +181,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         reviewBlockingSeverities ?? ReviewSeverity.defaultBlocking
     }
 
-    /// The review round budgets in force for this workspace's PRs (crow#1885):
-    /// its own where set, Crow's defaults where not. Nil while
-    /// ``reviewRoundBudgetEnabled`` is off: no budget (crow#1894).
-    public var reviewRoundLimits: ReviewRoundBudget.Limits? {
-        guard reviewRoundBudgetEnabled else { return nil }
-        return ReviewRoundBudget.Limits(standard: reviewRoundBudget, highRisk: reviewHighRiskRoundBudget)
-    }
-
     public init(
         id: UUID = UUID(),
         name: String,
@@ -220,14 +193,12 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         mergeWithoutReviewRepos: [String] = [],
         selfReviewRepos: [String] = [],
         fullSendRepos: [String] = [],
+        defaultMergeSetting: SessionAutonomy? = nil,
         crossModelReview: Bool = false,
         holdMergeForSelfReview: Bool = false,
         customInstructions: String? = nil,
         reviewInstructions: String? = nil,
         reviewBlockingSeverities: [ReviewSeverity]? = nil,
-        reviewRoundBudgetEnabled: Bool = false,
-        reviewRoundBudget: Int? = nil,
-        reviewHighRiskRoundBudget: Int? = nil,
         taskProvider: String? = nil,
         jiraProjectKey: String? = nil,
         jiraJQL: String? = nil,
@@ -249,14 +220,12 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         self.mergeWithoutReviewRepos = mergeWithoutReviewRepos
         self.selfReviewRepos = selfReviewRepos
         self.fullSendRepos = fullSendRepos
+        self.defaultMergeSetting = defaultMergeSetting
         self.crossModelReview = crossModelReview
         self.holdMergeForSelfReview = holdMergeForSelfReview
         self.customInstructions = customInstructions
         self.reviewInstructions = reviewInstructions
         self.reviewBlockingSeverities = reviewBlockingSeverities.map(ReviewSeverity.canonicalize)
-        self.reviewRoundBudgetEnabled = reviewRoundBudgetEnabled
-        self.reviewRoundBudget = reviewRoundBudget
-        self.reviewHighRiskRoundBudget = reviewHighRiskRoundBudget
         self.taskProvider = taskProvider
         self.jiraProjectKey = jiraProjectKey
         self.jiraJQL = jiraJQL
@@ -287,6 +256,7 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
         // Absent in every config written before crow#1817: no repo defaults to
         // full-send. `try?`: a wrong-typed value reads as empty, the safe side.
         fullSendRepos = (try? container.decodeIfPresent([String].self, forKey: .fullSendRepos)) ?? []
+        defaultMergeSetting = (try? container.decodeIfPresent(SessionAutonomy.self, forKey: .defaultMergeSetting)) ?? nil
         // Absent in every config written before crow#1816: the configured
         // review agent reviews every PR. `try?`: a wrong-typed value reads as
         // off rather than failing the whole config.
@@ -316,16 +286,6 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
                 })
             }
             .flatMap { $0.isEmpty ? nil : $0 }
-        // Absent in every config written before crow#1894: off, whatever
-        // numbers the workspace set. A wrong-typed value reads as off too.
-        reviewRoundBudgetEnabled =
-            (try? container.decodeIfPresent(Bool.self, forKey: .reviewRoundBudgetEnabled)) ?? false
-        // Absent in every config written before crow#1885: Crow's default
-        // budgets. `try?` and the range check: a wrong-typed or out-of-range
-        // value (a hand edit) reads as unset rather than failing the whole
-        // config, the same reason `reviewBlockingSeverities` decodes leniently.
-        reviewRoundBudget = Self.decodeRoundBudget(container, .reviewRoundBudget)
-        reviewHighRiskRoundBudget = Self.decodeRoundBudget(container, .reviewHighRiskRoundBudget)
         taskProvider = try container.decodeIfPresent(String.self, forKey: .taskProvider)
         // CROW-1068: the `corveil` task provider was removed with `CorveilTaskBackend`
         // (the Corveil Tasks API it wrapped was retired, corveil/corveil#2440). A
@@ -347,24 +307,13 @@ public struct WorkspaceInfo: Identifiable, Codable, Sendable, Equatable {
             lenient: try? container.decodeIfPresent(String.self, forKey: .prUpdateStrategy))
     }
 
-    /// A round budget key, or nil when it is absent, not an integer, or
-    /// outside ``ReviewRoundBudget/configurableRange``.
-    private static func decodeRoundBudget(
-        _ container: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys
-    ) -> Int? {
-        guard let value = (try? container.decodeIfPresent(Int.self, forKey: key)) ?? nil,
-              ReviewRoundBudget.configurableRange.contains(value) else { return nil }
-        return value
-    }
-
     // `encode(to:)` is synthesized from this list, so a key missing here is a
     // key *deleted* from config.json on the next save — not merely one the app
     // ignores. That is how `sessionEnv` was being dropped (CROW-809).
     private enum CodingKeys: String, CodingKey {
         case id, name, provider, cli, host, alwaysInclude, autoReviewRepos, excludeReviewRepos, customInstructions
         case reviewInstructions, reviewBlockingSeverities, mergeWithoutReviewRepos, selfReviewRepos, crossModelReview
-        case fullSendRepos, holdMergeForSelfReview
-        case reviewRoundBudgetEnabled, reviewRoundBudget, reviewHighRiskRoundBudget
+        case fullSendRepos, defaultMergeSetting, holdMergeForSelfReview
         case taskProvider, jiraProjectKey, jiraJQL, jiraSite, jiraStatusMap, sessionEnv, uploadSessionLogs, gateway
         case prUpdateStrategy
     }

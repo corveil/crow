@@ -44,7 +44,7 @@ struct AutoMergeRetryTests {
     }
 
     /// Labeled and open, repo forbids GitHub auto-merge, checks still running:
-    /// evaluates to `.repoDisallowsAutoMergePending`, which publishes a verdict
+    /// evaluates to `.mergeGateHold`, which publishes a verdict
     /// and dispatches nothing.
     private func labeledPendingPR(url: String = prURL) -> PRRecord {
         PRRecord(
@@ -81,7 +81,7 @@ struct AutoMergeRetryTests {
         #expect(tracker.autoMergePermanentSkips[Self.prURL] == nil)
 
         tracker.evaluateAutoMerge(session: session, byURL: [Self.prURL: pr])
-        #expect(state.autoMergeState[session.id]?.reason == "repo-disallows-auto-merge-not-yet-mergeable",
+        #expect(state.autoMergeState[session.id]?.reason == "merge-gate-hold",
                 "the PR is judged on its current state, not the latched one")
         #expect(state.autoMergeState[session.id]?.phase == .stalled)
     }
@@ -228,7 +228,7 @@ struct AutoMergeRetryTests {
 
         await tracker.autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: Self.prURL)
 
-        #expect(state.autoMergeState[session.id]?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(state.autoMergeState[session.id]?.reason == "merge-gate-hold")
     }
 
     @Test("a labeled PR is re-judged on the fetched state")
@@ -241,7 +241,7 @@ struct AutoMergeRetryTests {
 
         #expect(result.previous == nil)
         #expect(result.cleared == ["permanent-skip:direct-merge-failed", "in-flight"])
-        #expect(result.current?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(result.current?.reason == "merge-gate-hold")
         #expect(result.dispatch == "none")
     }
 
@@ -273,7 +273,7 @@ struct AutoMergeRetryTests {
         await gate.open()
         let result = try await retry.value
         #expect(result.cleared == ["permanent-skip:direct-merge-failed", "in-flight"])
-        #expect(state.autoMergeState[session.id]?.reason == "repo-disallows-auto-merge-not-yet-mergeable")
+        #expect(state.autoMergeState[session.id]?.reason == "merge-gate-hold")
         #expect(tracker.autoMerge.retriesRunning.isEmpty)
     }
 
@@ -290,12 +290,15 @@ struct AutoMergeRetryTests {
 
     @Test("a block the re-evaluation hits again is a warning")
     func blockedAgainWarns() {
-        let (tracker, _, _) = makeTracker()
-        let blocked = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMerge.state(repo: "corveil/crow")
-        #expect(tracker.autoMerge.retryWarning(current: blocked)?.hasPrefix("Retried, and auto-merge is blocked again") == true)
-        let stalled = IssueTracker.AutoMergeSkipReason.repoDisallowsAutoMergePending.state(repo: "corveil/crow")
-        #expect(tracker.autoMerge.retryWarning(current: stalled) == nil)
-        #expect(tracker.autoMerge.retryWarning(current: nil) == nil)
+        let (tracker, session, state) = makeTracker()
+        state.sessions[0].mergeSetting = .chosen(.ship)
+        let blocked = IssueTracker.AutoMergeSkipReason.directMergeFailed.state(repo: "corveil/crow")
+        #expect(tracker.autoMerge.retryWarning(sessionID: session.id, current: blocked)?.hasPrefix("Retried, and auto-merge is blocked again") == true)
+        let stalled = IssueTracker.AutoMergeSkipReason.mergeGateHold.state(repo: "corveil/crow")
+        #expect(tracker.autoMerge.retryWarning(sessionID: session.id, current: stalled) == nil)
+        // Crow merges only Ship, so a retry changes nothing until it is.
+        state.sessions[0].mergeSetting = .chosen(.hold)
+        #expect(tracker.autoMerge.retryWarning(sessionID: session.id, current: nil)?.contains("set to Hold") == true)
     }
 
     @Test("an attempt run through runAttempt is marked running until it ends")

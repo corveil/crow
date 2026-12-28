@@ -44,6 +44,16 @@ public enum ReviewSDKLaunch {
     /// The only settings source a review runner loads.
     public static let settingSources = ["user"]
 
+    /// A Codex review's form of ``settingSources`` (crow#1875): the start
+    /// option that has the runner's thread mark the clone (by its path and
+    /// its real path) an untrusted project and read no project docs, so
+    /// Codex loads none of its `.codex/` config, hooks, exec policies or
+    /// `AGENTS.md`. The runner checks with `config/read` on every load that
+    /// no project layer is enabled, and refuses the review if one is. The
+    /// supervisor refuses a Codex review start without it, and a runner
+    /// that doesn't report it applied it.
+    public static let codexIsolationOption = "review_isolation"
+
     /// The flag-settings object: the bundled settings (`permissions` and the
     /// rest of the file) with Crow's hooks for this session. Hooks are left
     /// out only when Crow has no `crow` binary to name in them, as a terminal

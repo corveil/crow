@@ -8,10 +8,10 @@ import CrowProvider
 import CrowEngine
 @testable import CrowDaemon
 
-/// Deterministic dispatch routing (crow#1804): with
-/// `deterministicDispatch.enabled` on, `work-on-issue`,
+/// Deterministic dispatch routing (crow#1804, crow#1988): `work-on-issue`,
 /// `batch-work-on-issues`, `todo-work` and MCP `start_work` hand their URLs to
-/// the dispatcher, and never type into the primary Manager.
+/// the dispatcher, and never type into the primary Manager. There is no flag:
+/// a config from before crow#1988 that turned it off changes nothing.
 ///
 /// The primary here has no terminal and is not on the SDK runtime. Typing into
 /// it would answer "The Manager is still starting", so an ok answer proves
@@ -27,15 +27,21 @@ struct DeterministicDispatchRoutingTests {
         var all: [StartWorkRequest] { lock.lock(); defer { lock.unlock() }; return items }
     }
 
-    private func devRoot(flag: Bool) -> String {
+    private func devRoot() -> String {
         let dir = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("crowd-dispatch-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         var config = AppConfig()
         config.workspaces = [WorkspaceInfo(name: "corveil", alwaysInclude: ["corveil/*"])]
         config.defaults.managerWorkspace = "corveil"
-        config.deterministicDispatch.enabled = flag
         try? ConfigStore.saveConfig(config, devRoot: dir)
+        // As a config last saved by an older crowd with the flag off.
+        let file = URL(fileURLWithPath: dir).appendingPathComponent(".claude/config.json")
+        if let data = try? Data(contentsOf: file),
+           var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            json["deterministicDispatch"] = ["enabled": false]
+            try? JSONSerialization.data(withJSONObject: json).write(to: file)
+        }
         return dir
     }
 
@@ -79,8 +85,8 @@ struct DeterministicDispatchRoutingTests {
 
     static let url = "https://github.com/corveil/crow/issues/1804"
 
-    @Test @MainActor func workOnIssueDispatchesWithTheFlagOn() async throws {
-        let root = devRoot(flag: true)
+    @Test @MainActor func workOnIssueDispatches() async throws {
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let runs = Runs()
         let d = dispatcher(runs)
@@ -94,23 +100,91 @@ struct DeterministicDispatchRoutingTests {
         #expect(runs.all == [StartWorkRequest(url: Self.url, explore: true, unattended: false)])
     }
 
-    /// The flag off: the same call takes today's path, to the primary, which
-    /// has no terminal here, and nothing is dispatched.
-    @Test @MainActor func workOnIssueTypesIntoThePrimaryWithTheFlagOff() async {
-        let root = devRoot(flag: false)
+    /// The board's Cascade starts a work session, and makes no Manager.
+    @Test @MainActor func workOnIssueStartsACascadeAndNoManager() async throws {
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let runs = Runs()
-        let d = dispatcher(runs)
-        let (router, _, _) = harness(devRoot: root, dispatcher: d)
+        let (router, _, appState) = harness(devRoot: root, dispatcher: dispatcher(runs))
 
-        let resp = await call(router, "work-on-issue", ["url": .string(Self.url)])
-        #expect(resp.error?.message.contains("The Manager is still starting") == true)
-        await d.waitUntilIdle()
+        let resp = await call(router, "work-on-issue", [
+            "url": .string(Self.url), "wait": .bool(true), "cascade": .bool(true), "cascade_flags": .string("--gate human"),
+        ])
+        #expect(resp.error == nil, "\(resp.error?.message ?? "")")
+        #expect(resp.result?["status"] == .string("ok"))
+        #expect(runs.all == [StartWorkRequest(url: Self.url, cascade: try EpicCascade(flags: "--gate human"))])
+        #expect(appState.sessions.filter(\.isManager).count == 1)
+
+        let bad = await call(router, "work-on-issue", [
+            "url": .string(Self.url), "cascade": .bool(true), "cascade_flags": .string("; rm"),
+        ])
+        #expect(bad.error != nil)
+        #expect(runs.all.count == 1)
+    }
+
+    /// New (crow#1988): the agent, model, effort and mode reach `start-work`,
+    /// and `wait` answers with what the setup did.
+    @Test @MainActor func workOnIssueTakesNewsChoiceAndWaits() async throws {
+        let root = devRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let runs = Runs()
+        let (router, _, _) = harness(devRoot: root, dispatcher: dispatcher(runs))
+
+        let resp = await call(router, "work-on-issue", [
+            "url": .string(Self.url), "wait": .bool(true), "agent_kind": .string("codex"),
+            "model": .string("gpt-x"), "effort": .string("high"), "permission_mode": .string("auto"),
+        ])
+        #expect(resp.error == nil, "\(resp.error?.message ?? "")")
+        #expect(resp.result?["status"] == .string("ok"))
+        #expect(resp.result?["route"] == .string("start-work"))
+        #expect(resp.result?["session_id"]?.stringValue.flatMap(UUID.init(uuidString:)) != nil)
+        let choice = try #require(runs.all.first).choice
+        #expect(choice.agent == .codex)
+        #expect(choice.model == "gpt-x")
+        #expect(choice.effort == "high")
+        #expect(choice.permissionMode == "auto")
+    }
+
+    /// A failed setup is an answer, not an error: New keeps the link and says
+    /// what failed.
+    @Test @MainActor func aWaitedFailureSaysWhatFailed() async throws {
+        let root = devRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let failing = DeterministicDispatcher(io: .init(
+            run: { _ in
+                [
+                    "status": .string("error"), "step": .string("git_worktree_add"),
+                    "message": .string("fatal: unexpected"), "partial": .object([:]), "retries": .array([]),
+                ]
+            },
+            sessionName: { _ in nil }, notify: { _, _, _ in },
+            config: { ConfigStore.loadConfig(devRoot: root) },
+            createManager: { base, _, _ in DispatchFallbackManager(id: UUID(), name: base) }, log: { _ in }))
+        let (router, _, _) = harness(devRoot: root, dispatcher: failing)
+        let resp = await call(router, "work-on-issue", ["url": .string(Self.url), "wait": .bool(true)])
+        #expect(resp.error == nil, "\(resp.error?.message ?? "")")
+        #expect(resp.result?["status"] == .string("error"))
+        #expect(resp.result?["step"] == .string("git_worktree_add"))
+        #expect(resp.result?["message"] == .string("fatal: unexpected"))
+        #expect(resp.result?["fallback_manager"]?.objectValue?["name"]?.stringValue?.isEmpty == false)
+    }
+
+    @Test @MainActor func aMalformedChoiceStartsNothing() async {
+        let root = devRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let runs = Runs()
+        let (router, _, _) = harness(devRoot: root, dispatcher: dispatcher(runs))
+        for bad: [String: JSONValue] in [
+            ["model": .string("--dangerous")], ["model": .int(4)], ["effort": .string("hi\ngh")],
+        ] {
+            let resp = await call(router, "work-on-issue", bad.merging(["url": .string(Self.url)]) { a, _ in a })
+            #expect(resp.error?.code == RPCErrorCode.invalidParams, "\(bad)")
+        }
         #expect(runs.all.isEmpty)
     }
 
-    @Test @MainActor func workOnIssueKeepsItsURLCheckWithTheFlagOn() async {
-        let root = devRoot(flag: true)
+    @Test @MainActor func workOnIssueKeepsItsURLCheck() async {
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let runs = Runs()
         let (router, _, _) = harness(devRoot: root, dispatcher: dispatcher(runs))
@@ -120,7 +194,7 @@ struct DeterministicDispatchRoutingTests {
     }
 
     @Test @MainActor func batchDispatchesEachURLAndReportsEach() async throws {
-        let root = devRoot(flag: true)
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let runs = Runs()
         let d = dispatcher(runs)
@@ -143,8 +217,8 @@ struct DeterministicDispatchRoutingTests {
         #expect(runs.all.allSatisfy { !$0.explore && !$0.unattended })
     }
 
-    @Test @MainActor func theFlagOnWithoutADispatcherIsAnErrorNotATypedLine() async {
-        let root = devRoot(flag: true)
+    @Test @MainActor func noDispatcherIsAnErrorNotATypedLine() async {
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let (router, _, _) = harness(devRoot: root, dispatcher: nil)
         for (method, params) in [
@@ -152,12 +226,12 @@ struct DeterministicDispatchRoutingTests {
             ("batch-work-on-issues", ["urls": .array([.string(Self.url)])]),
         ] {
             let resp = await call(router, method, params)
-            #expect(resp.error?.message.contains("--deterministic-dispatch") == true, "\(method)")
+            #expect(resp.error?.message.contains("has no dispatcher") == true, "\(method)")
         }
     }
 
-    @Test @MainActor func scratchWorkDispatchesWithTheFlagOn() async throws {
-        let root = devRoot(flag: true)
+    @Test @MainActor func scratchWorkDispatches() async throws {
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let runs = Runs()
         let d = dispatcher(runs)
@@ -176,8 +250,8 @@ struct DeterministicDispatchRoutingTests {
         #expect(runs.all.map(\.url) == [Self.url])
     }
 
-    @Test @MainActor func mcpStartWorkDispatchesWithTheFlagOn() async throws {
-        let root = devRoot(flag: true)
+    @Test @MainActor func mcpStartWorkDispatches() async throws {
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let runs = Runs()
         let d = dispatcher(runs)
@@ -195,10 +269,53 @@ struct DeterministicDispatchRoutingTests {
         #expect(runs.all.map(\.url) == [Self.url])
     }
 
+    /// `list-dispatch-log` serves the persisted log, the Dispatch log page's.
+    @Test @MainActor func listDispatchLogServesThePersistedLog() async throws {
+        let root = devRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let log = DispatchLog(directory: URL(fileURLWithPath: root).appendingPathComponent("log"))
+        try log.record(DispatchLogEntry(
+            at: Date(), url: "https://github.com/corveil/crow/issues/1", origin: DispatchOrigin.auto.rawValue,
+            explore: false, status: "ok", sessionID: UUID(), sessionName: "crow-1-fix"))
+        func router(_ log: DispatchLog?) -> CommandRouter {
+            makeCommandRouter(
+                appState: AppState(), store: JSONStore.temporary(), git: GitManager(), devRoot: root, cockpit: nil,
+                dispatchLog: log)
+        }
+        let resp = await call(router(log), "list-dispatch-log")
+        #expect(resp.error == nil, "\(resp.error?.message ?? "")")
+        #expect(resp.result?["locked"] == nil)
+        let entries = try #require(resp.result?["entries"]?.arrayValue)
+        #expect(entries.count == 1)
+        #expect(entries.first?.objectValue?["origin"] == .string("crow:auto"))
+        // A router built without a log says so.
+        #expect(await call(router(nil), "list-dispatch-log").error != nil)
+    }
+
+    /// The live dispatcher records each finished dispatch in the log it was
+    /// given, failures included.
+    @Test func theLiveDispatcherRecordsIntoTheLog() async throws {
+        let root = devRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let log = DispatchLog(directory: URL(fileURLWithPath: root).appendingPathComponent("log"))
+        let d = await MainActor.run {
+            makeLiveDispatcher(
+                appState: AppState(), devRoot: root, eventHub: EventHub(), io: StartWorkRPCHandlerTests.offline,
+                log: log)
+        }
+        _ = await d.dispatch(DispatchRequest(url: "https://github.com/acme/api/issues/45", origin: .scratch))
+        let entry = try #require(log.entries().first)
+        #expect(entry.status == "error")
+        #expect(entry.step == "resolve_workspace")
+        #expect(entry.origin == "scratch")
+        // A new instance on the same folder, as after a crowd restart.
+        #expect(DispatchLog(directory: log.directory).entries() == log.entries())
+    }
+
     /// The live dispatcher reads config.json fresh, and a ticket no workspace
     /// can place comes back as `start-work`'s structured error.
     @Test func liveDispatcherRunsStartWork() async throws {
-        let root = devRoot(flag: true)
+        let root = devRoot()
         defer { try? FileManager.default.removeItem(atPath: root) }
         let d = await MainActor.run {
             makeLiveDispatcher(

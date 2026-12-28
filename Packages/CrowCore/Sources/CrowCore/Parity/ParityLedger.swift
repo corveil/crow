@@ -175,12 +175,15 @@ public enum ParityLedger {
         "corveil-detect-gateways",
         "corveil-link-gateway",
         "machine-set-label",
+        "machine-set",
         "machine-fleet-preview",
         "machine-dispatch-set",
         "dispatch-send",
         "notifications-add-sound",
         "skin-add",
         "page-register",
+        "aws-profile-set",
+        "aws-profile-remove",
     ]
 
     /// Why the Claude sign-in writes have no `crow` verb (crow#1616).
@@ -188,6 +191,40 @@ public enum ParityLedger {
         The CLI path is Claude Code's own `claude auth login` / `claude auth \
         logout`, which this runs unmodified for the Settings card (a phone has \
         no terminal to run them in).
+        """
+
+    /// Why an AWS profile can't be added or removed with a `crow` verb (crow#2014).
+    static let awsProfileNoCLI = """
+        Adding a profile is the operator's yes to Crow asking AWS about it, and \
+        its account number is what a sign-in is checked against. An agent \
+        drives the CLI, so a verb would let it give that yes itself. The web \
+        UI's Settings → Integrations → AWS is the only way in, and `crow aws \
+        status` reads the result.
+        """
+
+    /// Why the Inbox's AWS sign-in has no `crow` verb (crow#2014).
+    static let awsLoginNoCLI = """
+        The CLI path is the AWS CLI's own `aws sso login`, which this runs \
+        unmodified for the Inbox (a phone has no terminal to run it in). A verb \
+        would print a one-time sign-in link and code into an agent's transcript.
+        """
+
+    /// Why a release's version URL can't be allowed with a `crow` verb (crow#2016).
+    static let releaseURLNoCLI = """
+        Allowing an address is the operator's yes to Crow reading it. An agent \
+        writes the recipe the address is in and drives the CLI, so a verb would \
+        let it give that yes itself. The web UI's Settings → Integrations → \
+        Releases is the only way in, and `crow release urls` reads the result.
+        """
+
+    /// Why nothing on a release's card that approves has a `crow` verb or an
+    /// MCP tool (crow#2018).
+    static let releaseApprovalNoCLI = """
+        An approval is the operator's yes to exactly what the release's card \
+        shows, and for a tag it makes crowd push. An agent plans the release and \
+        drives the CLI and MCP, so a verb or a tool would let it give that yes \
+        itself. The card in the web UI is the only way in, `crow release show` \
+        reads the result, and `crow release hold` stops a tag from the CLI.
         """
 
     /// Why the live agent-event stream has no `crow` verb (crow#1620).
@@ -261,23 +298,16 @@ public enum ParityLedger {
         // latches on a stuck PR and re-evaluates it, under the same guards as
         // `set_session_status`. No agent runs.
         .write("retry-auto-merge", cli: "retry-auto-merge", mcp: .write(scope: .sessionsStatus)),
-        // crow#1817, behind the `session.autonomy` trial flag: the one merge
-        // gate the watcher, Merge PR and the CI queue share (read-only), the
-        // session's full-send / full-stop mode, and full-stop's pushback
-        // mechanics (the PR becomes a draft titled `WIP: …`). Not exported
-        // over MCP.
+        // crow#1817, crow#1977: the one merge gate the watcher, Merge PR and
+        // the CI queue share (read-only), the session's merge setting (Ship,
+        // Ask me or Hold), and the pushback mechanics (the PR becomes a draft
+        // titled `WIP: …`). Not exported over MCP.
         .read("merge-gate", cli: "merge-gate"),
         .write("set-autonomy", cli: "set-autonomy"),
         .write("mark-wip", cli: "mark-wip"),
-        // crow#1827, behind the `threads.settle` trial flag: set a session
-        // aside as done for now (Settled), bring it back, and keep auto-settle
-        // off it. Not exported over MCP.
-        .write("settle-session", cli: "settle-session"),
-        .write("unsettle-session", cli: "unsettle-session"),
-        .write("set-auto-settle", cli: "set-auto-settle"),
-        // crow#1828, behind the `threads.snooze` trial flag: hide a session
-        // until a time, or until something newer than the snooze needs the
-        // operator, and end a snooze early. Not exported over MCP.
+        // crow#1828: hide a session until a time, or until something newer than
+        // the snooze needs the operator, and end a snooze early. Not exported
+        // over MCP.
         .write("snooze-session", cli: "snooze-session"),
         .write("unsnooze-session", cli: "unsnooze-session"),
 
@@ -383,15 +413,24 @@ public enum ParityLedger {
         .write("work-on-issue", cli: "work-on-issue", mcp: .write(scope: .sessionsSpawn)),
         .write("batch-work-on-issues", cli: "batch-work-on-issues"),
         .write("start-review", cli: "start-review", mcp: .write(scope: .sessionsSpawn)),
-        // Deterministic `/crow-workspace <url>` in crowd (crow#1803). Not on
-        // MCP yet: #1802 routes `start_work` through it behind a flag.
+        // Deterministic `/crow-workspace <url>` in crowd (crow#1803). MCP's
+        // `start_work` reaches it through `work-on-issue`.
         .write("start-work", cli: "start-work"),
-        // A ticketless child session that owns its next PR (crow#1823),
-        // behind the threads.children trial flag. MCP `spawn_child` under
-        // `sessions:spawn`, with the ADR 0019 CROW-1561 guards (`mcp_origin`).
+        // What New shows before Start (crow#1988): what a link is, and the
+        // agents, models, efforts and modes it offers.
+        .read("start-preview", cli: "start-preview"),
+        .read("start-options", cli: "start-options"),
+        // A ticketless child session that owns its next PR (crow#1823). MCP
+        // `spawn_child` under `sessions:spawn`, with the ADR 0019 CROW-1561
+        // guards (`mcp_origin`).
         .write("spawn-child", cli: "spawn-child", mcp: .write(scope: .sessionsSpawn)),
-        // The deterministic dispatch log the locked primary Manager's view
-        // reads (crow#1805).
+        // Second PRs a session opened that no session watches (crow#1833): the
+        // open offers, and "not separate work". Accepting one is `spawn-child
+        // --pr`.
+        .read("pr-offer-list", cli: "pr-offer list"),
+        .write("pr-offer-dismiss", cli: "pr-offer dismiss"),
+        // Every start from a ticket link, which the Dispatch log page reads
+        // (crow#1805).
         .read("list-dispatch-log", cli: "dispatch-log"),
         // `create-manager --runtime terminal|sdk` (crow#1634) is a param of
         // the same verb.
@@ -422,6 +461,7 @@ public enum ParityLedger {
 
         // Analytics
         .read("get-scorecard", cli: "get-scorecard"),
+        .read("get-merge-numbers", cli: "get-merge-numbers"),
         .write("rebuild-scorecard", cli: "rebuild-scorecard"),
         .read("get-state", cli: "get-state"),
         .read("list-artifacts", cli: "list-artifacts"),
@@ -462,7 +502,8 @@ public enum ParityLedger {
             Pages the browser's SDK session view back through older items, one \
             thread at a time (`thread_id`: `main`, the default, or a subagent's \
             task call), from the main thread's snapshot `agent-events-subscribe` \
-            answers with; a subagent's thread opens on its newest page from here \
+            answers with, about `max_bytes` of items a page; a subagent's thread \
+            opens on its newest page from here \
             (crow#1732). The CLI reads the same session by cursor with \
             `crow agent-events`.
             """),
@@ -476,6 +517,16 @@ public enum ParityLedger {
         .write("claude-auth-login-code", noCLI: claudeAuthNoCLI),
         .write("claude-auth-login-cancel", noCLI: claudeAuthNoCLI),
         .write("claude-auth-logout", noCLI: claudeAuthNoCLI),
+        // Noticing an AWS sign-in (crow#2014): what a session waits on, and
+        // whether a profile is signed in. Not exported over MCP.
+        .read("get-aws-sign-in", cli: "aws status"),
+        .write("aws-check", cli: "aws check"),
+        .write("aws-wait", cli: "aws wait"),
+        .write("aws-wait-cancel", cli: "aws cancel-wait"),
+        .write("aws-profile-set", noCLI: awsProfileNoCLI),
+        .write("aws-profile-remove", noCLI: awsProfileNoCLI),
+        .write("aws-login-start", noCLI: awsLoginNoCLI),
+        .write("aws-login-cancel", noCLI: awsLoginNoCLI),
         // CROW-812. Ledgered here rather than in #884 because that PR and the
         // gate itself (#883) landed concurrently, so neither saw the other —
         // `main` fails this check without these two rows.
@@ -489,6 +540,12 @@ public enum ParityLedger {
         .read("get-ci-queue", cli: "ci-queue status"),
         .write("ci-queue-set", cli: "ci-queue set"),
         .write("ci-queue-control", cli: "ci-queue hold"),
+        // crow#1978, crow#1983: the merge train, and where it acts. Un-gated on
+        // `/rpc` like the CI queue: no secrets, and the page's buttons must work
+        // from a phone.
+        .read("get-merge-train", cli: "merge-train status"),
+        .read("get-merge-train-comparison", cli: "merge-train compare"),
+        .write("merge-train-set", cli: "merge-train set"),
         // crow#1810: trial flags. Un-gated on `/rpc`, like the CI queue: no
         // secrets, and Settings → Experimental → Trials toggles them from any
         // browser. Not exported over MCP. `flag-set` backs `flag on`, `flag
@@ -511,6 +568,9 @@ public enum ParityLedger {
         // the per-workspace gateway is excluded from them rather than gated.
         .read("workspace-list", cli: "workspace list"),
         .read("workspace-get", cli: "workspace get"),
+        // crow#1834: the repos cloned in one workspace, for the web
+        // New's repo picker.
+        .read("workspace-repos", cli: "workspace repos"),
         .write("workspace-add", cli: "workspace add"),
         .write("workspace-edit", cli: "workspace edit"),
         .write("workspace-remove", cli: "workspace remove"),
@@ -553,6 +613,38 @@ public enum ParityLedger {
         .read("page-list", cli: "page list", mcp: .read(scope: .sessionsRead)),
         .read("page-get", cli: "page get", mcp: .read(scope: .sessionsRead)),
         .write("page-remove", cli: "page remove"),
+        // Release records and recipes (crow#2015, ADR 0046), kept in
+        // Application Support. Those with a verb record and read: none tags,
+        // approves or deploys. What the operator approves on the card has no
+        // verb at all, with the reason on its rows (crow#2018). Not exported
+        // over MCP.
+        .write("release-plan", cli: "release plan"),
+        .read("release-changes", cli: "release changes"),
+        .write("release-hold", cli: "release hold"),
+        .write("release-ask", cli: "release ask"),
+        .write("release-clear", cli: "release clear"),
+        .write("release-order", cli: "release order"),
+        .read("release-list", cli: "release list"),
+        .read("release-get", cli: "release show"),
+        .write("release-recipe-set", cli: "release recipe set"),
+        .read("release-recipe-get", cli: "release recipe show"),
+        // Following a planned release (crow#2016). It only reads GitHub.
+        .write("release-watch", cli: "release watch"),
+        .write("release-read-add", cli: "release add-read"),
+        // What the release's card shows (crow#2017).
+        .write("release-note", cli: "release note"),
+        .read("release-urls", cli: "release urls"),
+        .write("release-version-url-allow", noCLI: releaseURLNoCLI),
+        .write("release-approve", noCLI: releaseApprovalNoCLI),
+        .write("release-tag-cancel", noCLI: releaseApprovalNoCLI),
+        .write("release-stop", noCLI: releaseApprovalNoCLI),
+        // Going on after a failure, and closing without tests (crow#2019). The
+        // session only writes down a roll-back, and how it went.
+        .write("release-choose", noCLI: releaseApprovalNoCLI),
+        .write("release-close", noCLI: releaseApprovalNoCLI),
+        // How a check that waited for its date went, when a person says so (crow#2021).
+        .write("release-later-answer", noCLI: releaseApprovalNoCLI),
+        .write("release-rollback", cli: "release rollback"),
         .read(
             "get-config",
             noCLI: """
@@ -675,6 +767,18 @@ public enum ParityLedger {
         .write("dispatch-send", cli: "dispatch"),
         .read("dispatch-get", cli: "dispatch-status"),
 
+        // crow#1832: picking the machine a session runs on. `machine-set`
+        // (whether this machine stays up) is local-only, like the label. The
+        // weights are this crowd's own preferences and carry no secret, so
+        // Settings sets them from any signed-in browser; the pick log is a
+        // read. `create-manager --host` is a param of `create-manager`, gated
+        // local-only on /rpc when it names another machine or `auto`, and so is
+        // `spawn-child --host` (crow#1941) of `spawn-child`. None is exported
+        // over MCP, and both params are refused over it.
+        .write("machine-set", cli: "machine set"),
+        .write("machines-weight-set", cli: "machines weight"),
+        .read("machines-picks-get", cli: "machines picks"),
+
         // Jobs
         .read("job-list", cli: "job list"),
         .read("job-get", cli: "job get"),
@@ -727,18 +831,6 @@ public enum ParityLedger {
         .write("todo-ticket", cli: "todo ticket", mcp: .write(scope: .sessionsSpawn)),
         .write("todo-work", cli: "todo work"),
         .write("todo-talk", cli: "todo talk"),
-
-        // Sidebar session groups (crow#1826). Un-gated on `/rpc`: names and
-        // session ids only, and the web sidebar's row and heading menus call
-        // them from any browser. Not exported over MCP yet (agents organizing
-        // groups is a later ticket). The groups live in `store.json`, not
-        // `AppConfig`, so they have no `configFields` row.
-        .read("group-list", cli: "group list"),
-        .write("group-create", cli: "group create"),
-        .write("group-rename", cli: "group rename"),
-        .write("group-delete", cli: "group delete"),
-        .write("group-add", cli: "group add"),
-        .write("group-remove", cli: "group remove"),
 
         // Agent hooks — emitted by agent hook processes over the 0600 Unix
         // socket only; local-only on `/rpc` (RPCWebSocketHandler.localOnlyDenial,
@@ -815,6 +907,7 @@ public enum ParityLedger {
         .field("versionUpdate.intervalHours", read: "version get", write: "version set"),
 
         .field("sidebar.hideSessionDetails", read: "ui get", write: "ui set"),
+        .field("sidebar.moveIdleToLater", read: "ui get", write: "ui set"),
         .field("sidebar.brandmarkColor", read: "ui get", write: "ui set"),
 
         .field("webDefaultSkin", read: "skin list", write: "skin default set"),
@@ -1108,6 +1201,10 @@ public enum ParityLedger {
         .field("jobs[].runs[].waitedSeconds", read: "job get", writeNoCLI: jobRunHistoryWhy),
         .field("jobs[].runs[].detail", read: "job get", writeNoCLI: jobRunHistoryWhy),
         .field("jobs[].runs[].manual", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].running", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].finishedAt", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].runStartedAt", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        .field("jobs[].runs[].repeated", read: "job get", writeNoCLI: jobRunHistoryWhy),
 
         // MARK: Covered — global defaults (CROW-810)
 
@@ -1126,6 +1223,9 @@ public enum ParityLedger {
         .field("defaults.managerWorkspace", read: "defaults get", write: "defaults set"),
         // The live-children cap `spawn-child` enforces (crow#1823).
         .field("defaults.maxLiveChildren", read: "defaults get", write: "defaults set"),
+        // How often one child may add a line to its parent's child notices
+        // (crow#1831).
+        .field("defaults.childNoticeMinutes", read: "defaults get", write: "defaults set"),
         .field(
             "defaults.corveilAutoUpdateOptOut",
             noCLI: """
@@ -1164,6 +1264,7 @@ public enum ParityLedger {
         // `--review-runtime` (crow#1635) / `--job-runtime` /
         // `--manager-runtime` (crow#1634) write it.
         .field("ciQueue.enabled", read: "ci-queue status", write: "ci-queue set"),
+        .field("mergeTrain.actingRepos", read: "merge-train status", write: "merge-train set"),
         // Trial flags (crow#1810): `flag on` starts a trial (enabled, the two
         // dates), `flag off` clears it, and `flag verdict` writes the rest.
         .field("experiments[].enabled", read: "flag list", write: "flag on"),
@@ -1219,14 +1320,12 @@ public enum ParityLedger {
         .field("workspaces[].mergeWithoutReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].selfReviewRepos", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].fullSendRepos", read: "workspace get", write: "workspace edit"),
+        .field("workspaces[].defaultMergeSetting", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].crossModelReview", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].holdMergeForSelfReview", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].customInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewInstructions", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].reviewBlockingSeverities", read: "workspace get", write: "workspace edit"),
-        .field("workspaces[].reviewRoundBudgetEnabled", read: "workspace get", write: "workspace edit"),
-        .field("workspaces[].reviewRoundBudget", read: "workspace get", write: "workspace edit"),
-        .field("workspaces[].reviewHighRiskRoundBudget", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].taskProvider", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].jiraProjectKey", read: "workspace get", write: "workspace edit"),
         .field("workspaces[].jiraJQL", read: "workspace get", write: "workspace edit"),
@@ -1271,7 +1370,7 @@ public enum ParityLedger {
         .field("autoRespond.autoReRequestReview", read: "automation get", write: "automation set"),
         // Rebase vs merge for behind/conflicting PRs (CROW-1544).
         .field("autoRespond.prUpdateStrategy", read: "automation get", write: "automation set"),
-        // Old PRs go to /crow-modernize instead of being rebased (crow#1811).
+        // Old PRs go to /crow-catch-up instead of being rebased (crow#1811).
         .field("autoRespond.modernizeAfterDays", read: "automation get", write: "automation set"),
         // Context size + pre-expiry compaction (CROW-1493), the same tab and verbs.
         .field("contextCompaction.autoCompact", read: "automation get", write: "automation set"),
@@ -1280,8 +1379,6 @@ public enum ParityLedger {
         // The backlog brief's auto kick-off (#1608), the same tab and verbs.
         .field("autoKickoff.enabled", read: "automation get", write: "automation set"),
         .field("autoKickoff.dailyLimit", read: "automation get", write: "automation set"),
-        // Deterministic dispatch (crow#1804, experimental), the same tab and verbs.
-        .field("deterministicDispatch.enabled", read: "automation get", write: "automation set"),
 
         // Terminal wheel-scroll tuning (CROW-835), CLI-covered since CROW-1085.
         .field("terminal.wheelScrollLines", read: "terminal get", write: "terminal set"),

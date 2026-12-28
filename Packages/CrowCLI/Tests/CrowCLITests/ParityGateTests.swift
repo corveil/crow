@@ -156,14 +156,12 @@ struct ParityGateTests {
                     mergeWithoutReviewRepos: ["owner/repo"],
                     selfReviewRepos: ["owner/repo"],
                     fullSendRepos: ["owner/repo"],
+                    defaultMergeSetting: .hold,
                     crossModelReview: true,
                     holdMergeForSelfReview: true,
                     customInstructions: "probe",
                     reviewInstructions: "probe",
                     reviewBlockingSeverities: [.red],
-                    reviewRoundBudgetEnabled: true,
-                    reviewRoundBudget: 2,
-                    reviewHighRiskRoundBudget: 4,
                     taskProvider: "jira",
                     jiraProjectKey: "PROBE",
                     jiraJQL: "project = PROBE",
@@ -181,7 +179,8 @@ struct ParityGateTests {
                 ignoreReviewLabels: ["wip"],
                 binaries: ["claude": "/usr/local/bin/claude"],
                 managerWorkspace: "probe",
-                maxLiveChildren: 7
+                maxLiveChildren: 7,
+                childNoticeMinutes: 15
             ),
             notifications: NotificationSettings(
                 eventSettings: [.taskComplete: EventNotificationConfig(voiceEnabled: true, voiceTemplate: "{session} is done")],
@@ -201,7 +200,8 @@ struct ParityGateTests {
                     lastRunAt: Date(),
                     runs: [JobRunRecord(
                         at: Date(), outcome: .sent, sessionID: UUID(),
-                        waitedSeconds: 60, detail: "probe", manual: true)],
+                        waitedSeconds: 60, detail: "probe", manual: true,
+                        running: true, finishedAt: Date(), runStartedAt: Date(), repeated: true)],
                     timeZone: "UTC",
                     sharedRecord: SharedJobRecord(
                         periodsFrom: Date(), editedBy: "probe", editedOn: "probe", editedAt: Date()),
@@ -211,6 +211,7 @@ struct ParityGateTests {
             sharedJobs: SharedJobsSettings(workspace: "probe", repo: "owner/repo"),
             agentsByKind: ["work": .claudeCode],
             sdkRuntime: SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]),
+            mergeTrain: MergeTrainSettings(actingRepos: ["owner/repo"]),
             experiments: [
                 "sample.trial": ExperimentState(
                     enabled: true, startedAt: Date(), expiresAt: Date(), verdict: .keep,
@@ -343,6 +344,10 @@ struct ParityGateTests {
         // a read — but `corveil-list-orgs` is neither `list-`-prefixed nor
         // `-list`-suffixed, so the heuristic presumes a write (CROW-1121).
         "corveil-list-orgs",
+        // `workspace-repos` lists the repos cloned in one workspace — a read,
+        // no mutation — named after its CLI path `crow workspace repos`, so
+        // the heuristic presumes a write (crow#1834).
+        "workspace-repos",
         // `corveil-detect-gateways` reports manual x-citadel-api-key gateways — a
         // read of config, no mutation — but `detect-` isn't `get-`/`list-` shaped,
         // so the heuristic presumes a write (CROW-1126).
@@ -378,6 +383,17 @@ struct ParityGateTests {
         // presumes writes (crow#1620).
         "agent-events-subscribe",
         "agent-events-unsubscribe",
+        // `start-preview` says what a link is and `start-options` lists the
+        // agents New offers — reads that create nothing — but neither name is
+        // `get-`/`list-` shaped, so the heuristic presumes writes (crow#1988).
+        "start-preview",
+        "start-options",
+        // `release-changes` lists what a release would ship and records nothing
+        // — a read — but it is named after its CLI path `crow release changes`,
+        // so the heuristic presumes a write (crow#2015).
+        "release-changes",
+        // The same for `crow release urls`, a list (crow#2016).
+        "release-urls",
     ]
 
     /// `isWrite` is hand-set per row, deliberately, because a `get-`/`list-`
@@ -411,6 +427,12 @@ struct ParityGateTests {
     /// — is what makes adding one a deliberate, visible act instead of a single
     /// `.noCLI(…)` row lost among 85.
     static let knownWriteExemptions: Set<String> = [
+        // crow#2014: AWS profiles are the operator's to add, in Settings; the
+        // Inbox's sign-in runs `aws sso login`, which is also the CLI path.
+        "aws-login-cancel",
+        "aws-login-start",
+        "aws-profile-remove",
+        "aws-profile-set",
         "batch-start-review",
         // crow#1616: Claude sign-in for SDK sessions. The CLI path is Claude
         // Code's own `claude auth login` / `logout`, which these run unmodified.
@@ -418,6 +440,10 @@ struct ParityGateTests {
         "claude-auth-login-code",
         "claude-auth-login-start",
         "claude-auth-logout",
+        // crow#2016: the operator's yes to reading a release's version URL. An
+        // agent writes the recipe the address is in, so it gets no verb.
+        "release-version-url-allow",
+        "release-approve", "release-tag-cancel", "release-stop", "release-choose", "release-close", "release-later-answer",
         "run-job",
         "run-setup",
         "set-config",

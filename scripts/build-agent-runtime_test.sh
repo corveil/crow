@@ -108,37 +108,37 @@ bundle() {
   printf '%s\n' "$2" > "$TMP/smoke/$1/agent-runtime.mjs"
   echo "$TMP/smoke/$1"
 }
-HELLO='console.log(JSON.stringify({type: "hello", protocol: 1, sdk_version: "0.3.348", node_version: process.version}));'
+HELLO='console.log(JSON.stringify({type: "hello", protocol: 1, sdk_version: "0.3.357", node_version: process.version}));'
 GOOD="$(bundle good "$HELLO")"
-check_rc "a bundle that says hello and exits 0 passes" 0 agent_runtime_smoke "$GOOD" 1 0.3.348 18.14.0
+check_rc "a bundle that says hello and exits 0 passes" 0 agent_runtime_smoke "$GOOD" 1 0.3.357 18.14.0
 check "it says so" "agent-runtime: agent-runtime.mjs starts" \
-  "$(agent_runtime_smoke "$GOOD" 1 0.3.348 18.14.0 2>/dev/null | cut -c1-39)"
+  "$(agent_runtime_smoke "$GOOD" 1 0.3.357 18.14.0 2>/dev/null | cut -c1-39)"
 # What esbuild's ESM output does when a bundled package requires a non-built-in.
 DIES="$(bundle dies 'throw new Error("Dynamic require of \"fsevents\" is not supported");')"
-check_rc "a bundle that throws while loading fails" 1 agent_runtime_smoke "$DIES" 1 0.3.348 18.14.0
-smoke_message() { { agent_runtime_smoke "$1" 1 0.3.348 18.14.0 >/dev/null; } 2>&1 || true; }
+check_rc "a bundle that throws while loading fails" 1 agent_runtime_smoke "$DIES" 1 0.3.357 18.14.0
+smoke_message() { { agent_runtime_smoke "$1" 1 0.3.357 18.14.0 >/dev/null; } 2>&1 || true; }
 check "the failure says it died before hello" \
   "ERROR: the built agent-runtime.mjs exited (status 1) before it said hello" \
   "$(smoke_message "$DIES" | head -1)"
 check "and quotes its stderr" "1" "$(smoke_message "$DIES" | grep -c 'Dynamic require of "fsevents"')"
-check_rc "another protocol fails" 1 agent_runtime_smoke "$GOOD" 2 0.3.348 18.14.0
+check_rc "another protocol fails" 1 agent_runtime_smoke "$GOOD" 2 0.3.357 18.14.0
 check_rc "another SDK version fails" 1 agent_runtime_smoke "$GOOD" 1 0.3.400 18.14.0
 NOT_HELLO="$(bundle not-hello 'console.log(JSON.stringify({kind: "ready"}));')"
-check_rc "a first line that isn't hello fails" 1 agent_runtime_smoke "$NOT_HELLO" 1 0.3.348 18.14.0
+check_rc "a first line that isn't hello fails" 1 agent_runtime_smoke "$NOT_HELLO" 1 0.3.357 18.14.0
 CRASHES="$(bundle crashes "$HELLO process.exit(4);")"
-check_rc "hello, then a non-zero exit, fails" 1 agent_runtime_smoke "$CRASHES" 1 0.3.348 18.14.0
+check_rc "hello, then a non-zero exit, fails" 1 agent_runtime_smoke "$CRASHES" 1 0.3.357 18.14.0
 ARGS="$(bundle args 'const a = process.argv.slice(2); if (a[0] !== "--cwd" || a[2] !== "--claude" || a[4] !== "--session-id") process.exit(9);
 '"$HELLO")"
-check_rc "it is started as a stdio session: --cwd, --claude and --session-id" 0 agent_runtime_smoke "$ARGS" 1 0.3.348 18.14.0
-check_rc "a node older than node_min can't run it: 3" 3 agent_runtime_smoke "$GOOD" 1 0.3.348 999.0.0
+check_rc "it is started as a stdio session: --cwd, --claude and --session-id" 0 agent_runtime_smoke "$ARGS" 1 0.3.357 18.14.0
+check_rc "a node older than node_min can't run it: 3" 3 agent_runtime_smoke "$GOOD" 1 0.3.357 999.0.0
 # The runner bundle is run with --check, never with a session.
 mkdir -p "$TMP/smoke/runner"
 printf '%s\n' 'if (process.argv[2] !== "--check") process.exit(9);
 '"$HELLO" > "$TMP/smoke/runner/agent-runner.mjs"
-check_rc "agent-runner.mjs is started with --check" 0 agent_runtime_smoke "$TMP/smoke/runner" 1 0.3.348 18.14.0 agent-runner.mjs
+check_rc "agent-runner.mjs is started with --check" 0 agent_runtime_smoke "$TMP/smoke/runner" 1 0.3.357 18.14.0 agent-runner.mjs
 check "and named in what it says" "agent-runtime: agent-runner.mjs starts" \
-  "$(agent_runtime_smoke "$TMP/smoke/runner" 1 0.3.348 18.14.0 agent-runner.mjs 2>/dev/null | cut -c1-38)"
-check_rc "a runner bundle that isn't there fails" 1 agent_runtime_smoke "$GOOD" 1 0.3.348 18.14.0 agent-runner.mjs
+  "$(agent_runtime_smoke "$TMP/smoke/runner" 1 0.3.357 18.14.0 agent-runner.mjs 2>/dev/null | cut -c1-38)"
+check_rc "a runner bundle that isn't there fails" 1 agent_runtime_smoke "$GOOD" 1 0.3.357 18.14.0 agent-runner.mjs
 # shellcheck disable=SC2016 # the script is single-quoted for the child bash.
 check_rc "the real bundle, when built" 0 bash -c '
   dir="$1/../Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime"

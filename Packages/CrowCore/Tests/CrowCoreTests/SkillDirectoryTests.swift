@@ -49,21 +49,21 @@ struct SkillDirectoryTests {
 
     @Test func aSiblingsFilesBecomeTheSiblingsScaffoldedPath() {
         let body = "${CLAUDE_SKILL_DIR}/../crow-workspace/setup.sh \\"
-        #expect(SkillDirectory.expand(body, skill: "crow-batch-workspace") == ".claude/skills/crow-workspace/setup.sh \\")
+        #expect(SkillDirectory.expand(body, skill: "crow-cascade-epic") == ".claude/skills/crow-workspace/setup.sh \\")
     }
 
     @Test func expandIsIdempotent() {
-        let once = SkillDirectory.expand("bash ${CLAUDE_SKILL_DIR}/queue.sh status", skill: "crow-ci-queue")
-        #expect(SkillDirectory.expand(once, skill: "crow-ci-queue") == once)
-        #expect(SkillDirectory.expand("no variable here", skill: "crow-ci-queue") == "no variable here")
+        let once = SkillDirectory.expand("bash ${CLAUDE_SKILL_DIR}/triage.sh status", skill: "crow-triage")
+        #expect(SkillDirectory.expand(once, skill: "crow-triage") == once)
+        #expect(SkillDirectory.expand("no variable here", skill: "crow-triage") == "no variable here")
     }
 
     /// The source is plugin-safe: no skill names a dev-root skill path. A
     /// plugin install has no `.claude/skills/` to find them in.
     @Test func noSkillHardCodesAScaffoldedSkillPath() throws {
         let skills = try bundledSkills()
-        #expect(skills.count >= 15)
-        let names = skills.map(\.name) + ["crow-attribution"]
+        #expect(skills.count >= 11)
+        let names = skills.map(\.name) + ["crow-attribution", "crow-decision-pages"]
         for skill in skills {
             for name in names {
                 #expect(!skill.body.contains(".claude/skills/\(name)/"),
@@ -103,7 +103,7 @@ struct SkillDirectoryTests {
                         "\(skill.name): `\(script)` is not pre-approved in settings.json")
             }
         }
-        #expect(checked > 20)
+        #expect(checked > 15)
     }
 }
 

@@ -38,8 +38,7 @@ const epilogue = `
   setHighlightedId(id){ switcherState.highlightedId = id; },
   getIndex(){ return switcherState.index; },
   setSessions(v){ sessions = v; },
-  // crow#1826: session groups behind the threads.groups trial flag.
-  setGroups(on, list){ applySessionGroups(on, list); },
+  renderSwitcherCard(s){ return renderSwitcherCard(s, false); },
   // Commit calls selectSession(), which drags in routing, the WebSocket and the
   // DOM. Swap it for a recorder so these tests stay about the key handling.
   stubSelectSession(){
@@ -112,62 +111,66 @@ console.log('CROW-976 session switcher helpers:');
   check('binding is case-insensitive', T.eventMatchesSwitcherBinding(e, 'Shift+Tab'));
 }
 
-// crow#1813: with switcher.order = sidebar the list is built from the sidebar's
-// groups, which used to drop paused work sessions and jobs even with
-// include.paused on.
-console.log('\ncrow#1813 sidebar order keeps paused sessions:');
+// crow#1813, crow#1987: with switcher.order = sidebar the list is built from
+// the sidebar's headings, and `include.paused` is about the ones under Later.
+console.log('\ncrow#1987 sidebar order keeps snoozed sessions:');
 {
+  const snoozed_until = '9999-12-31T23:59:59.000Z';
   const list = [
+    { id: 'w', kind: 'work', status: 'active', snoozed_until },
+    { id: 'j', kind: 'job', status: 'active', snoozed_until },
+    { id: 'r', kind: 'review', status: 'inReview', snoozed_until },
     { id: 'a', kind: 'work', status: 'active' },
-    { id: 'pw', kind: 'work', status: 'paused' },
-    { id: 'pj', kind: 'job', status: 'paused' },
-    { id: 'pr', kind: 'review', status: 'paused' },
+    { id: 'q', kind: 'work', status: 'active', needs_you: [{ kind: 'question', message: 'm' }] },
   ];
   const withJobs = Object.assign({}, DEFAULT_INCLUDE, { jobs: true });
   const on = T.switcherSidebarOrdered(list, withJobs).map((s) => s.id);
-  check('sidebar order lists a paused work session', on.includes('pw'));
-  check('sidebar order lists a paused job', on.includes('pj'));
-  check('sidebar order still lists a paused review', on.includes('pr'));
-  check('sidebar order lists each paused session once',
-    on.filter((id) => id === 'pw').length === 1 && on.filter((id) => id === 'pj').length === 1);
-  check('paused rows follow the sidebar: after Active and Reviews',
-    on.join(',') === 'a,pr,pw,pj');
-  const off = T.switcherSidebarOrdered(list, Object.assign({}, withJobs, { paused: false }))
-    .map((s) => s.id);
-  check('include.paused off drops paused sessions in sidebar order',
-    off.join(',') === 'a');
+  check('the headings\' order: Needs you, Working, Later', on.join(',') === 'q,a,w,j,r');
+  const off = T.switcherSidebarOrdered(list, Object.assign({}, withJobs, { paused: false })).map((s) => s.id);
+  check('include.paused off drops the ones under Later', off.join(',') === 'q,a');
   const mru = T.switcherMruOrdered(list, withJobs).map((s) => s.id);
-  check('MRU order lists the same sessions as sidebar order',
-    mru.slice().sort().join(',') === on.slice().sort().join(','));
+  check('MRU order lists the same sessions as sidebar order', mru.slice().sort().join(',') === on.slice().sort().join(','));
+  const mgr = { id: 'm', kind: 'manager', status: 'active', needs_you: [{ kind: 'question', message: 'm' }] };
+  check('a Manager that needs you is listed once, under Needs you',
+    T.switcherSidebarOrdered([list[3], mgr], Object.assign({}, withJobs, { managers: true })).map((s) => s.id).join() === 'm,a');
 }
 
-// crow#1826: with threads.groups on, the sidebar draws each section's groups
-// (members clustered, group by group) above its ungrouped rows. Sidebar order
-// follows it.
-console.log('\ncrow#1826 sidebar order follows the session groups:');
+// crow#1984: the sidebar draws a session under the one that started it, and an
+// extra Manager's sessions under its row at the top. Sidebar order follows it.
+console.log('\ncrow#1984 sidebar order follows the nesting:');
 {
-  const groups = [{ id: 'g-1', name: 'Threads', origin: 'epic' }, { id: 'g-2', name: 'Release', origin: 'manual' }];
   const list = [
     { id: 'loose', kind: 'work', status: 'active' },
-    { id: 'a', kind: 'work', status: 'active', group_id: 'g-1' },
-    { id: 'b', kind: 'work', status: 'active', group_id: 'g-2' },
-    { id: 'c', kind: 'work', status: 'active', group_id: 'g-1' },
-    { id: 'p', kind: 'work', status: 'paused', group_id: 'g-1' },
-    { id: 'p-loose', kind: 'work', status: 'paused' },
+    { id: 'c', kind: 'work', status: 'inReview', parent_session_id: 'p' },
+    { id: 'p', kind: 'work', status: 'active' },
+    { id: 'last', kind: 'work', status: 'active' },
+    { id: 'm', kind: 'manager', status: 'active' },
+    { id: 'mc', kind: 'work', status: 'active', parent_session_id: 'm' },
   ];
-  T.setGroups(false, groups);
-  check('flag off: each section in store order, as before',
-    T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id).join(',') === 'loose,a,b,c,p,p-loose');
-  T.setGroups(true, groups);
-  const on = T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id);
-  check('flag on: in each section, each group\'s members in first-member order, then the ungrouped rows',
-    on.join(',') === 'a,c,b,loose,p,p-loose');
-  check('a group split over two sections stays in each section',
-    on.indexOf('p') > on.indexOf('loose'));
-  T.setGroups(true, []);
-  check('a group_id the groups list doesn\'t name orders as ungrouped',
-    T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id).join(',') === 'loose,a,b,c,p,p-loose');
-  T.setGroups(false, []);
+  const withManagers = Object.assign({}, DEFAULT_INCLUDE, { managers: true });
+  check('a child follows its parent, and a Manager\'s sessions follow it',
+    T.switcherSidebarOrdered(list, withManagers).map((s) => s.id).join(',') === 'm,mc,loose,p,c,last');
+  check('Managers left out: their sessions stay, once each',
+    T.switcherSidebarOrdered(list, DEFAULT_INCLUDE).map((s) => s.id).join(',') === 'mc,loose,p,c,last');
+  const underReview = [
+    { id: 'x', kind: 'work', status: 'active' },
+    { id: 'rv', kind: 'review', status: 'active' },
+    { id: 'a', kind: 'work', status: 'active', parent_session_id: 'rv' },
+    { id: 'z', kind: 'work', status: 'inReview' },
+    { id: 'y', kind: 'work', status: 'active' },
+  ];
+  check('a review left out: its session keeps the place the sidebar gives it',
+    T.switcherSidebarOrdered(underReview, Object.assign({}, DEFAULT_INCLUDE, { reviews: false })).map((s) => s.id).join(',') === 'x,a,z,y');
+  const links = [{ label: 'PR #1', url: 'https://github.com/acme/api/pull/1', type: 'pr' }];
+  const pr = [
+    { id: 'rc', kind: 'review', status: 'completed', links },
+    { id: 'w', kind: 'work', status: 'archived', links },
+  ];
+  const finished = Object.assign({}, DEFAULT_INCLUDE, { completed: true });
+  check('a finished review stays when the row it folds into isn\'t listed',
+    T.switcherSidebarOrdered(pr, finished).map((s) => s.id).join(',') === 'rc');
+  check('…and folds when it is',
+    T.switcherSidebarOrdered(pr, Object.assign({}, finished, { archived: true })).map((s) => s.id).join(',') === 'w');
 }
 
 // CROW-980: the default is a *sequence*, not a chord — Esc is a prefix key, so
@@ -357,6 +360,21 @@ console.log('\nCROW-1002 cmd+/ default and the reserved chord:');
   T.setHighlightedId('d');
   T.switcherClampIndex(entries);
   check('index tracks highlighted session after shrink', T.getIndex() === 2);
+}
+
+// crow#1979: a card says Working by the sidebar's own test.
+{
+  const says = (over) => {
+    const card = T.renderSwitcherCard(Object.assign({ id: 'a', name: 'a', kind: 'work', status: 'active',
+      agent_runtime: 'sdk', activity: 'working', agent_state: 'idle' }, over));
+    const label = card.querySelector('.switcher-activity');
+    return label && label.textContent;
+  };
+  const task = (kind) => ({ task_id: kind, kind, parent_task_id: null });
+  check('a card with a turn running says Working', says({ agent_state: 'working' }) === 'Working');
+  check('a card with only a background command or Monitor left says nothing',
+    says({ background_tasks: [task('shell')] }) === null && says({ background_tasks: [task('monitor')] }) === null);
+  check('a card with a background subagent says Working', says({ background_tasks: [task('shell'), task('subagent')] }) === 'Working');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

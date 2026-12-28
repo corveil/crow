@@ -63,6 +63,9 @@ func makeCommandRouter(
     // Claude sign-in and account status (crow#1616). Nil: its RPCs answer
     // with an application error.
     claudeAuth: ClaudeAuthService? = nil,
+    // Noticing an AWS sign-in (crow#2014): the `aws-*` RPCs, and `aws_waits`
+    // on `list-sessions`. Nil: they answer with an application error.
+    awsSignIn: AWSSignInService? = nil,
     // The SDK runtime supervisor (crow#1618): `agent_runner` on
     // `list-sessions` rows, and `start-agent` (crow#1622). Nil reports a
     // stopped runner for SDK sessions, and `start-agent` answers with an
@@ -87,15 +90,21 @@ func makeCommandRouter(
     // The CI queue controller (crow#1787). Nil: `get-ci-queue` reports the
     // flag only and `ci-queue-control` answers with an application error.
     ciQueue: CIQueueController? = nil,
+    // The merge train (crow#1978). Nil: `get-merge-train` and
+    // `get-merge-train-comparison` say it is off and list nothing.
+    mergeTrain: MergeTrain? = nil,
+    // What each merge costs, per repo and day (crow#1982). Nil, the default:
+    // `get-merge-numbers` answers with the evals only, and `list-sessions`
+    // has no merge alerts.
+    mergeNumbers: MergeNumbersService? = nil,
     // The web client's diagnostic log (crow#1801). Nil, the default, keeps a
     // test router off `~/.local/share/crow`: `web-diag` and `list-web-diag`
     // then answer with an application error. Production passes `.live`.
     webDiag: WebDiagLog? = nil,
-    // Deterministic dispatch (crow#1804). Nil, the default: with the flag on,
-    // the URL entry points answer with an application error instead of
-    // typing into the primary. Production passes `makeLiveDispatcher`'s.
+    // Starts every ticket link (crow#1804). Nil, the default: the URL entry
+    // points answer with an application error. Production passes `makeLiveDispatcher`'s.
     dispatcher: DeterministicDispatcher? = nil,
-    // The dispatch log the primary Manager's locked view reads (crow#1805).
+    // The log the Dispatch log page reads (crow#1805).
     // Nil, the default: `list-dispatch-log` answers with an application error.
     // Production passes `.live`, the one the dispatcher records into.
     dispatchLog: DispatchLog? = nil,
@@ -110,8 +119,19 @@ func makeCommandRouter(
     // answer with an application error, and `machine-dispatch-get` reports
     // the opt-in with no poller state.
     machineDispatch: MachineDispatchService? = nil,
+    // This machine's host sampler (crow#1832), shared with the heartbeat.
+    // Nil, the default: the picker scores this machine with no sample, so
+    // Automatic passes it over.
+    hostSampler: HostResourceSampler? = nil,
+    // The release records and recipes (crow#2015). Nil, the default: every
+    // `release-*` RPC answers with an application error, so a test router
+    // stays off the operator's records. Production passes `.live`.
+    releases: ReleaseRPC? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
+    // The machine picker (crow#1832): `machines-list`, `dispatch-send`, its own
+    // verbs and `create-manager --host` share its key cache and pick log.
+    let machinePicker = MachineHostPicker(devRoot: devRoot, sampler: hostSampler)
     // First-wins on a key collision. Groups are disjoint today; the uniquing
     // closure is the same one the pre-split merges used, so a future overlap
     // keeps the earlier registration rather than silently swapping bodies.
@@ -123,31 +143,36 @@ func makeCommandRouter(
             autoRespond: autoRespond, agentRuntime: agentRuntime,
             // `new-session` asks the host check whether Codex can start on
             // the SDK here (crow#1872). No status service: it can't.
-            sdkHost: { await agentRuntimeStatus?.status() })
+            sdkHost: { await agentRuntimeStatus?.status() }, sharedJobs: sharedJobs,
+            mergeNumbers: mergeNumbers, awsSignIn: awsSignIn, releases: releases)
     ) { existing, _ in existing }
     handlers.merge(
         makeBoardHandlers(
             appState: appState, tracker: tracker,
             sessionService: sessionService, reviewSerializer: reviewSerializer, devRoot: devRoot,
-            dispatcher: dispatcher)
+            dispatcher: dispatcher,
+            // An explicit `--runtime sdk` for a Codex review asks the host
+            // check first (crow#1875), as `new-session` does.
+            sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
     handlers.merge(
         makeSnapshotHandlers(
-            appState: appState, rebuildScorecard: rebuildScorecard, devRoot: devRoot)
+            appState: appState, store: store, rebuildScorecard: rebuildScorecard, devRoot: devRoot,
+            ciQueue: ciQueue, mergeTrain: mergeTrain)
     ) { existing, _ in existing }
     handlers.merge(makeSecretsHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
         makeLifecycleHandlers(
             appState: appState, store: store, sessionService: sessionService,
-            jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot)
+            jobScheduler: jobScheduler, sharedJobs: sharedJobs, tracker: tracker, devRoot: devRoot,
+            // So does `create-manager --runtime sdk` for a Codex Manager.
+            sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
     handlers.merge(makeSharedJobHandlers(sharedJobs: sharedJobs, devRoot: devRoot)) { existing, _ in existing }
     // crow#1817: session merge modes and the shared merge gate.
     handlers.merge(
-        makeAutonomyHandlers(appState: appState, sessionService: sessionService, tracker: tracker, devRoot: devRoot)
+        makeAutonomyHandlers(appState: appState, tracker: tracker, devRoot: devRoot)
     ) { existing, _ in existing }
-    // crow#1826: the sidebar's session groups.
-    handlers.merge(makeGroupHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     // crow#1828: session snoozes.
     handlers.merge(makeSnoozeHandlers(sessionService: sessionService)) { existing, _ in existing }
     handlers.merge(
@@ -186,19 +211,51 @@ func makeCommandRouter(
             status: agentRuntimeStatus, appState: appState, agentRuntime: agentRuntime, sessionService: sessionService)
     ) { existing, _ in existing }
     handlers.merge(makeClaudeAuthHandlers(service: claudeAuth)) { existing, _ in existing }
+    handlers.merge(makeAWSSignInHandlers(service: awsSignIn)) { existing, _ in existing }
     handlers.merge(makeAgentEventsHandlers(store: agentEventStore, appState: appState)) { existing, _ in existing }
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeMergeTrainHandlers(train: mergeTrain, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }
+    handlers.merge(makeReleaseHandlers(releases: releases)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, fleet: fleetPush, devRoot: devRoot)) { existing, _ in existing }
-    handlers.merge(makeMachineDispatchHandlers(service: machineDispatch, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(
+        makeMachineDispatchHandlers(service: machineDispatch, devRoot: devRoot, picker: machinePicker)
+    ) { existing, _ in existing }
+    handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
-    handlers.merge(makeStartWorkHandlers(devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeStartWorkHandlers(
+        devRoot: devRoot, sdkHost: { await agentRuntimeStatus?.status() })) { existing, _ in existing }
+    // crow#1988: what New says a link is, and the agents it offers.
+    handlers.merge(
+        makeStartPreviewHandlers(
+            appState: appState, devRoot: devRoot, agentRuntime: agentRuntime,
+            sdkHost: { await agentRuntimeStatus?.status() })
+    ) { existing, _ in existing }
     // crow#1823: a ticketless child session that owns its next PR.
     handlers.merge(
         makeChildSpawnHandlers(
             appState: appState, store: store, devRoot: devRoot, agentRuntime: agentRuntime,
-            sessionService: sessionService)
+            sessionService: sessionService, notifyAgent: agentNotifier(autoRespond),
+            sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
-    handlers.merge(makeDispatchLogHandlers(log: dispatchLog, devRoot: devRoot)) { existing, _ in existing }
+    handlers.merge(makeDispatchLogHandlers(log: dispatchLog)) { existing, _ in existing }
+    // crow#1832: `create-manager` with `host` starts the Manager on the
+    // machine it names or the picker chooses; without it, as before.
+    if let createManager = handlers["create-manager"] {
+        handlers["create-manager"] = makeCreateManagerHostRoute(
+            original: createManager, picker: machinePicker,
+            workspaceContext: { raw in
+                guard let raw, let id = UUID(uuidString: raw) else { return nil }
+                return await MainActor.run {
+                    appState.sessions.first { $0.id == id }?.managerWorkspaceTag?.uuidString
+                }
+            })
+    }
+    // crow#1941: `spawn-child` with `host` starts a session with no parent
+    // on the machine it names; without it, as before.
+    if let spawnChild = handlers["spawn-child"] {
+        handlers["spawn-child"] = makeSpawnChildHostRoute(original: spawnChild, picker: machinePicker)
+    }
     return CommandRouter(handlers: handlers, fallback: fallback)
 }

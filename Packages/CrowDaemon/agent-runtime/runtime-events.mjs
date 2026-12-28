@@ -28,7 +28,7 @@ export const CONTRACT_VERSION = 1;
 /** The harness this translator produces events for. */
 export const HARNESS = 'claude';
 /** Every harness the contract knows: `AgentRuntimeHarness.knownCases`, and schema.json's `harness` (tested). */
-export const HARNESSES = Object.freeze(['claude', 'codex']);
+export const HARNESSES = Object.freeze(['claude', 'codex', 'opencode']);
 
 /** `AgentRuntimeLimits` in CrowCore. */
 export const MAX_TOOL_INPUT_BYTES = 1_048_576;
@@ -38,6 +38,8 @@ export const MAX_TOOL_RESULT_BYTES = 262_144;
 // the rest of the item leaves below this, so adding it never pushes an item
 // over; the gap is room for the event around the item.
 export const MAX_TOOL_ITEM_BYTES = 917_504;
+/** Most characters of a running call's `progress` (`AgentRuntimeLimits.maxToolProgressCharacters`). */
+export const MAX_TOOL_PROGRESS_CHARS = 1_000;
 
 /** Text and thinking are flushed at most once per item per this many ms. */
 export const COALESCE_MS = 50;
@@ -129,8 +131,41 @@ export const CODEX_CAPABILITIES = Object.freeze({
   components: { supported: false },
 });
 
+/**
+ * `AgentRuntimeCapabilities.opencode` (crow#2036): Claude's set without a todo
+ * list (OpenCode's own is off unless its user turns it on, and then shows as
+ * any other tool) or components (no `show_component` tool for OpenCode yet).
+ * Queued messages are the runner's: only a steer goes to OpenCode's own inbox.
+ */
+export const OPENCODE_CAPABILITIES = Object.freeze({
+  turns: {
+    supports_interrupt: true,
+    supports_active_steering: true,
+    supports_queued_messages: true,
+    terminal_status_quality: 'strong',
+  },
+  streaming: { streams_assistant_text: true, streams_reasoning: true },
+  tools: {
+    exposes_tool_item_ids: true,
+    emits_tool_started: true,
+    emits_tool_completed: true,
+    emits_tool_output: true,
+  },
+  approvals: {
+    supports_command_approval: true,
+    supports_file_read_approval: true,
+    supports_file_change_approval: true,
+    approval_callbacks_are_live_only: true,
+  },
+  planning: { emits_todo_list: false, supports_structured_questions: true, emits_proposed_plan: false },
+  subagents: { supports_subagents: true, emits_subagent_lifecycle: true },
+  input: { images_as_content_blocks: true },
+  checkpointing: { supported: false },
+  components: { supported: false },
+});
+
 /** Each known harness's set: `AgentRuntimeCapabilities.known(for:)`. */
-export const CAPABILITIES = Object.freeze({ claude: CLAUDE_CAPABILITIES, codex: CODEX_CAPABILITIES });
+export const CAPABILITIES = Object.freeze({ claude: CLAUDE_CAPABILITIES, codex: CODEX_CAPABILITIES, opencode: OPENCODE_CAPABILITIES });
 
 /** `AgentRuntimeID`: every id is derived from Claude's own ids, never random. */
 export const ids = {
@@ -626,6 +661,15 @@ function uncheckedMessage(denials) {
 }
 
 /**
+ * `terminal_reason: 'conversation_ended'` (Agent SDK 0.3.357's types): Claude
+ * closed the conversation with its EndConversation tool, and Claude Code sends
+ * no further request for it. The turn fails with this text whatever `is_error`
+ * or a pending interrupt says: read as completed, a job would look done and
+ * the next message would go nowhere with no reason given.
+ */
+const CONVERSATION_ENDED = 'Claude ended this conversation. Start a new session, or send /clear, to continue.';
+
+/**
  * How a `result` ends its turn: `{status, failure?}`. `facts` is what the turn
  * saw before it: an interrupt the operator asked for, a plan limit that
  * blocked it (`blockedResetAt`), and the error a synthetic assistant message
@@ -633,6 +677,9 @@ function uncheckedMessage(denials) {
  */
 export function classifyResult(result, facts = {}) {
   const r = result || {};
+  if (r.terminal_reason === 'conversation_ended') {
+    return { status: 'failed', failure: { class: 'unknown', message: CONVERSATION_ENDED, code: 'conversation_ended', retryable: false } };
+  }
   if (facts.interruptRequested && r.terminal_reason !== 'completed') return { status: 'interrupted' };
   const status = typeof r.api_error_status === 'number' ? r.api_error_status : null;
   const assistantError = facts.assistantError || null;
@@ -2504,6 +2551,8 @@ export function createRuntimeTranslator(deps) {
     /** The permission mode and model Claude Code last reported (init and status frames), or null. */
     get permissionMode() { return reportedMode; },
     get model() { return reportedModel; },
+    /** The model changed since that report: `model` is null until Claude Code reports again. */
+    forgetModel() { reportedModel = null; },
     get sessionStarted() { return sessionStarted; },
     request(id) { return requests.get(id) || null; },
     get bufferedParents() { return buffers.size; },

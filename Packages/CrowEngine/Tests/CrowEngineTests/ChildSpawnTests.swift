@@ -27,6 +27,44 @@ struct ChildSpawnTests {
         #expect(pr == ChildSpawnRequest(parentSessionID: nil, work: .pr(url: "https://github.com/acme/widgets/pull/7")))
     }
 
+    // crow#1831: `notify` defaults to true; only a boolean is taken.
+    @Test func notifyDefaultsOnAndTakesABoolean() throws {
+        let base: [String: JSONValue] = ["task": .string("x"), "repo": .string("crow")]
+        #expect(try ChildSpawn.request(from: base).notifyParent)
+        var quiet = base
+        quiet["notify"] = .bool(false)
+        #expect(try !ChildSpawn.request(from: quiet).notifyParent)
+        quiet["notify"] = .null
+        #expect(try ChildSpawn.request(from: quiet).notifyParent)
+        quiet["notify"] = .string("no")
+        #expect(throws: ChildSpawnRefusal.self) { _ = try ChildSpawn.request(from: quiet) }
+    }
+
+    // Review of #1906: `--with-children` reaches spawn-child children only.
+    @Test func onlySpawnChildChildrenAreReachedWithTheParent() {
+        let parent = UUID()
+        let spawned = Session(name: "a", parentSessionID: parent, notifyParent: true)
+        let quiet = Session(name: "b", parentSessionID: parent, notifyParent: false)
+        let lineage = Session(name: "c", parentSessionID: parent)
+        let archived = Session(name: "d", status: .archived, parentSessionID: parent, notifyParent: true)
+        let all = [spawned, quiet, lineage, archived]
+        #expect(spawned.isSpawnedChild && quiet.isSpawnedChild && !lineage.isSpawnedChild)
+        #expect(ChildSpawn.spawnedLiveChildren(of: parent, in: all).map(\.id) == [spawned.id, quiet.id])
+    }
+
+    @Test func withChildrenAndTheArchiveQuestion() throws {
+        #expect(try !ChildSpawn.withChildren([:]))
+        #expect(try ChildSpawn.withChildren(["with_children": .bool(true)]))
+        #expect(throws: ChildSpawnRefusal.self) { _ = try ChildSpawn.withChildren(["with_children": .int(1)]) }
+        let parent = Session(name: "api-work")
+        let one = [Session(name: "api-retry-backoff", parentSessionID: parent.id)]
+        let two = one + [Session(name: "infra-terraform", parentSessionID: parent.id)]
+        #expect(ChildSpawn.archiveWarning(parent: parent, children: one).contains("its 1 child still runs"))
+        let warning = ChildSpawn.archiveWarning(parent: parent, children: two)
+        #expect(warning.contains("its 2 children still run: api-retry-backoff ("))
+        #expect(warning.hasSuffix("crow set-status --session \(parent.id.uuidString) archived --with-children"))
+    }
+
     @Test(arguments: [
         (["task": JSONValue.string("x")], "task needs repo"),
         (["pr_url": .string("https://github.com/a/b/pull/1"), "repo": .string("b")], "repo goes with task"),
@@ -42,21 +80,6 @@ struct ChildSpawnTests {
             guard let refusal = error as? ChildSpawnRefusal else { return false }
             return refusal.code == "bad_request" && refusal.message.contains(says)
         }
-    }
-
-    @Test func theFlagOffRefusalNamesTheFlag() {
-        #expect(ChildSpawnRefusal.flagOff.code == "flag_off")
-        #expect(ChildSpawnRefusal.flagOff.message.contains("threads.children"))
-        #expect(ChildSpawnRefusal.flagOff.message.contains("crow flag on threads.children"))
-    }
-
-    @Test func theFlagIsRegisteredGlobalWithAnOwnerAndAMetric() {
-        let spec = ExperimentSpec.threadsChildren
-        #expect(spec.key == "threads.children")
-        #expect(spec.scope == .global)
-        #expect(!spec.owner.isEmpty)
-        #expect(spec.metric.contains("target 0"))
-        #expect(ExperimentRegistry.all.contains { $0.key == spec.key })
     }
 
     // MARK: Names
@@ -93,11 +116,11 @@ struct ChildSpawnTests {
     private func session(
         _ name: String, kind: SessionKind = .work, agent: AgentKind = .claudeCode, mode: String? = nil,
         model: String? = nil, effort: String? = nil, parent: UUID? = nil, status: SessionStatus = .active,
-        createdAt: Date = Date()
+        createdAt: Date = Date(), spawned: Bool = false
     ) -> Session {
         Session(
             name: name, status: status, kind: kind, agentKind: agent, agentPermissionMode: mode, agentModel: model,
-            agentEffort: effort, createdAt: createdAt, parentSessionID: parent)
+            agentEffort: effort, createdAt: createdAt, parentSessionID: parent, notifyParent: spawned ? true : nil)
     }
 
     @Test func aChildNeverStartsInAutoUnlessItsParentIsInAuto() {
@@ -138,13 +161,14 @@ struct ChildSpawnTests {
         let old = Date(timeIntervalSince1970: 1_000)
         var sessions = [parent]
         for i in 0..<5 {
-            sessions.append(session("child-\(i)", parent: parent.id, createdAt: old.addingTimeInterval(Double(i))))
+            sessions.append(session(
+                "child-\(i)", parent: parent.id, createdAt: old.addingTimeInterval(Double(i)), spawned: true))
         }
-        sessions.append(session("done", parent: parent.id, status: .completed))
-        sessions.append(session("gone", parent: parent.id, status: .archived))
-        sessions.append(session("someone else's", parent: UUID()))
+        sessions.append(session("done", parent: parent.id, status: .completed, spawned: true))
+        sessions.append(session("gone", parent: parent.id, status: .archived, spawned: true))
+        sessions.append(session("someone else's", parent: UUID(), spawned: true))
 
-        #expect(ChildSpawn.liveChildren(of: parent.id, in: sessions).map(\.name)
+        #expect(ChildSpawn.spawnedLiveChildren(of: parent.id, in: sessions).map(\.name)
             == ["child-0", "child-1", "child-2", "child-3", "child-4"])
         let refusal = try #require(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 5))
         #expect(refusal.code == "child_cap")
@@ -152,6 +176,24 @@ struct ChildSpawnTests {
         #expect(!refusal.message.contains("done"))
         #expect(refusal.message.contains("--max-live-children"))
         #expect(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 6) == nil)
+    }
+
+    /// Review of #2012: every ticket a Manager starts records it as parent.
+    /// Those sessions, in review and paused ones included, take no room.
+    @Test func sessionsThatOnlyRecordTheirParentDontCountAgainstTheCap() {
+        let extra = session("Manager 2", kind: .manager)
+        for parent in [Session(id: AppState.managerSessionID, name: "Manager", kind: .manager), extra] {
+            var sessions = [parent]
+            for status in [SessionStatus.active, .active, .inReview, .inReview, .inReview, .paused] {
+                sessions.append(session("ticket", parent: parent.id, status: status))
+            }
+            #expect(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 5) == nil)
+            #expect(ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 1) == nil)
+            sessions.append(session("spawned", parent: parent.id, spawned: true))
+            let refusal = ChildSpawn.capRefusal(parent: parent, sessions: sessions, cap: 1)
+            #expect(refusal?.message.contains("spawned (") == true)
+            #expect(refusal?.message.contains("ticket (") == false)
+        }
     }
 
     // MARK: Held PRs
@@ -193,7 +235,7 @@ struct ChildSpawnTests {
         #expect(pr.contains("Keep it green and answer its reviews"))
         for prompt in [task, pr] {
             #expect(prompt.contains("One session, one PR."))
-            #expect(prompt.contains("crow spawn-child"))
+            #expect(prompt.contains("crow spawn-child --repo <repo>"))
         }
     }
 

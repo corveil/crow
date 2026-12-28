@@ -206,7 +206,7 @@ struct MCPLedgerExportTests {
         // approval and stop its turn, under the same guards, and their MCP
         // tools refuse accept-for-session and force stop. `retry-auto-merge`
         // is `sessions:status` too (CROW-1793): no agent runs; it clears the
-        // auto-merge watcher's latches on a PR already labeled `crow:merge` and
+        // auto-merge watcher's latches on a PR already set to Ship and
         // re-runs the watcher's own gates, with set_session_status's guards.
         // `spawn-child` is `sessions:spawn` too (crow#1823): it starts a
         // session's ticketless child, behind the same guards, the task marked

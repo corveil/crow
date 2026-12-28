@@ -1,6 +1,6 @@
 'use strict';
 // Crow web UI — Tickets card, Scratch/Reviews nav pills, status bar, icon column,
-// New Manager, notification panel. Extracted from sidebar.js (CROW-1238).
+// the notification panel. Extracted from sidebar.js (CROW-1238).
 
 function scratchPill() {
   const pill = navPill('Scratch', selectedBoard === 'scratch', () => selectBoard('scratch'));
@@ -66,23 +66,31 @@ function ticketsCard() {
 // required a login. Localhost is always trusted without a session, so no logout
 // affordance is shown there (CROW-593).
 function signedInOverWeb() {
-  const h = (location.hostname || '').toLowerCase();
-  const loopback = h === 'localhost' || h === '::1' || h === '' || h.startsWith('127.');
-  return uiConfig.webPasswordSet && !loopback;
+  return uiConfig.webPasswordSet && !onLoopbackHost();
 }
 
-// Whether the current web-session cookie is invalid. Only meaningful for a remote
-// (non-loopback) session with a web password — loopback is always authorized, so it
-// returns false there. Probes /auth/check, which the auth middleware answers 204 when
-// authorized and 401 when not. Returns true ONLY on a definitive 401: a thrown fetch
-// means crowd is down (not an auth failure), so we keep reconnecting (CROW-593).
-async function sessionExpired() {
-  if (!signedInOverWeb()) return false;
+function onLoopbackHost() {
+  const h = (location.hostname || '').toLowerCase();
+  return h === 'localhost' || h === '::1' || h === '' || h.startsWith('127.');
+}
+
+// Whether crowd has definitively shut this remote page out, and why. Probes
+// /auth/check, which the auth middleware answers 204 when authorized, 401 when the
+// session cookie is invalid, and 403 when no web password is set (remote access is
+// off). Returns 'expired', 'off' or null. Null means keep reconnecting: a thrown
+// fetch is crowd being down, not an auth failure (CROW-593), and a 403 without
+// crowd's own `remote_access_off` body is the proxy's. Loopback is always
+// authorized, so it never probes. It doesn't ask uiConfig.webPasswordSet: that
+// turns false in an open tab when the password is removed, the case 'off' is for.
+async function webAccessLost() {
+  if (onLoopbackHost()) return null;
   try {
     const res = await fetch('/auth/check', { cache: 'no-store', headers: { Accept: 'application/json' } });
-    return res.status === 401;
+    if (res.status === 401) return 'expired';
+    if (res.status !== 403) return null;
+    return (await res.json()).error === 'remote_access_off' ? 'off' : null;
   } catch (_) {
-    return false;
+    return null;
   }
 }
 
@@ -130,12 +138,15 @@ function syncDisconnectCover() {
 let authProbeInFlight = false;
 // On a /rpc disconnect, check once whether the session cookie is still valid; if it's
 // gone, mark the session dead so the status bar shows "Log in" and reconnects stop.
+// The same when remote access was turned off, with a message in place of "Log in".
 async function handleAuthOnDisconnect() {
   if (sessionDead || authProbeInFlight) return;
   authProbeInFlight = true;
   try {
-    if (await sessionExpired()) {
+    const lost = await webAccessLost();
+    if (lost) {
       sessionDead = true;
+      remoteAccessOff = lost === 'off';
       // Parity with explicit logout: drop cached session/ticket payloads AND the
       // notification history when the remote web cookie dies (crowd restart) so
       // they don't linger in a shared browser (CROW-613 review / CROW-909).
@@ -162,7 +173,10 @@ function renderStatusBar() {
   // Full-app scrim (#679): block interaction with #app once the session is
   // definitively dead. Opaque since CROW-1460, so nothing behind it is readable.
   const scrim = document.getElementById('session-scrim');
-  if (scrim) scrim.hidden = !sessionDead;
+  if (scrim) {
+    if (remoteAccessOff) paintRemoteOffScrim(scrim);
+    scrim.hidden = !sessionDead;
+  }
   syncDisconnectCover();
   const bar = document.getElementById('statusbar');
   if (bar) paintStatusBar(bar);
@@ -170,6 +184,25 @@ function renderStatusBar() {
   // it again only on a forced rebuild; a connect/disconnect lands here.
   const foot = document.getElementById('sidebar-status');
   if (foot) paintStatusBar(foot);
+}
+
+// The expired scrim, reworded for remote access being off: no password is set, so
+// the login page can't help. Same words as remote-off.html, which the reload shows
+// until a password is set. Never reverted, because sessionDead is final.
+function paintRemoteOffScrim(scrim) {
+  const card = scrim.querySelector('.scrim-card');
+  if (card) card.setAttribute('aria-label', 'Remote access is off');
+  const title = scrim.querySelector('.scrim-title');
+  if (title) title.textContent = 'Remote access is off';
+  const msg = scrim.querySelector('.scrim-msg');
+  if (msg) {
+    msg.textContent = 'This Crow has no web password. On the machine that runs crowd, run '
+      + 'crow web-password set (or open Settings → Web access in a browser on that machine). '
+      + 'Then, if this page’s address starts with https://, reload it. If it starts with http://, a password '
+      + 'won’t help here: remote access works only through an HTTPS proxy on that machine, such as tailscale serve.';
+  }
+  const btn = scrim.querySelector('.scrim-login');
+  if (btn) { btn.textContent = 'Reload'; btn.onclick = () => location.reload(); }
 }
 
 // The sidebar's copy of the status bar (CROW-1584), appended last by
@@ -190,13 +223,22 @@ function paintStatusBar(bar) {
   bar.classList.toggle('disconnected', !wsConnected && !sessionDead);
   bar.classList.toggle('session-expired', sessionDead);
   const label = bar.querySelector('.conn-label');
-  if (label) label.textContent = sessionDead ? 'Session expired' : (wsConnected ? 'Connected' : 'Connecting…');
+  const deadLabel = remoteAccessOff ? 'Remote access is off' : 'Session expired';
+  if (label) label.textContent = sessionDead ? deadLabel : (wsConnected ? 'Connected' : 'Connecting…');
   const actions = bar.querySelector('.statusbar-actions');
   if (!actions) return;
   actions.textContent = '';
   // Session died (a crowd restart wiped the cookie's token): offer an explicit login
   // instead of looping on "Connecting…" (CROW-593).
   if (sessionDead) {
+    if (remoteAccessOff) {
+      const reload = el('button', 'sb-login', 'Reload');
+      reload.type = 'button';
+      reload.title = 'Reload once a web password is set on the machine that runs crowd';
+      reload.onclick = () => location.reload();
+      actions.appendChild(reload);
+      return;
+    }
     const login = el('button', 'sb-login', 'Log in');
     login.type = 'button';
     login.title = 'Your web session expired — log in again';
@@ -230,7 +272,7 @@ async function logOutOfWebSession() {
 }
 
 // Far-right sidebar column (CROW-917): the four global icon buttons stacked
-// vertically — Notifications bell, Settings gear, "+" new-manager, and the
+// vertically — Notifications bell, Settings gear, "+" new-session, and the
 // Select-sessions toggle. Fixed-size and centered as a block in the column
 // (CROW-922), not stretched to divide its height.
 function sidebarIconColumn() {
@@ -254,19 +296,19 @@ function sidebarIconColumn() {
   col.appendChild(gear);
 
   const plus = el('button', 'nav-plus', '+');
-  plus.title = 'New Manager session';
-  plus.setAttribute('aria-label', 'New Manager session');
-  // Plain click creates straight away when a default workspace is set, and
-  // opens the Agent + Workspace dialog when not (CROW-1386). ⌥-click,
-  // right-click or a long press always opens the dialog (CROW-1382) — the long
-  // press because a phone has neither ⌥ nor a right button.
+  // New (quick-spawn.js): one box for a session, a ticket, a pull request or a
+  // Manager (crow#1988). ⌥-click, right-click or a long press opens it with "No
+  // repo" picked, which makes a Manager.
+  plus.title = 'New (⌥-click or right-click: a Manager)';
+  plus.setAttribute('aria-label', 'New');
   plus.onclick = (ev) => {
-    if (plus.__longPressed) { plus.__longPressed = false; return; }
-    if (ev.altKey) { openNewManagerDialog(); return; }
-    newManagerFastPath();
+    if (ev.altKey) openNewBox({ manager: true });
+    else openNewBox({ manager: false });
   };
-  plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewManagerDialog(); };
-  attachLongPress(plus, () => { plus.__longPressed = true; openNewManagerDialog(); });
+  plus.oncontextmenu = (ev) => { ev.preventDefault(); openNewBox({ manager: true }); };
+  // session-menu.js's: it swallows the click after the hold, so a hold never
+  // also runs onclick.
+  attachLongPress(plus, () => openNewBox({ manager: true }));
   col.appendChild(plus);
 
   // Select-sessions toggle (CROW-913 → moved into this column, CROW-917): toggles
@@ -283,8 +325,8 @@ function sidebarIconColumn() {
 
 // Left sidebar-top stack (CROW-917 / CROW-1237 / CROW-1241): the Tickets card over
 // the nav pills, two to a row: Scorecard · Reviews, Scratch · Inbox, then
-// Manager (crow#1857). The Inbox and the Manager may be
-// absent, and the pills after them close up, so Scorecard never sits alone on a
+// Merge train · Manager (crow#1857). The Inbox, the Merge train and the
+// Manager may be absent, and the pills after them close up, so Scorecard never sits alone on a
 // row. Four pills on one row ellipsize at the default sidebar width.
 // Equal-size rows are CSS (`.nav-pills-row > .nav-pill`); badges append here
 // without a layout branch.
@@ -301,9 +343,13 @@ function sidebarLeftStack() {
   pills.push(rev);
   pills.push(scratchPill());
 
-  // The Inbox (crow#1714), with its count of open questions and approvals,
-  // shows only where the SDK runtime is (inboxOffered).
-  if (inboxOffered()) pills.push(inboxPill());
+  // The Inbox (crow#1714), with the same count as the Needs you heading.
+  pills.push(inboxPill());
+
+  // The Merge train page (crow#1978), while the train or the CI queue is on.
+  if (mergeTrainOffered()) {
+    pills.push(navPill('Merge train', selectedBoard === 'merge-train', () => selectBoard('merge-train')));
+  }
 
   // The primary Manager pill shows only when a primary Manager exists. It is
   // the primary Manager (`is_primary_manager` / the well-known id), not
@@ -311,15 +357,12 @@ function sidebarLeftStack() {
   // the extra rows must not move this pill (CROW-1294).
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
-    // While deterministic dispatch locks it (crow#1805), the pill opens the
-    // dispatch log (selectSession sends it there) and is active on it.
-    const mgr = navPill('Manager',
-      selectedId === primaryManager.id || selectedBoard === 'dispatch-log',
-      () => selectSession(primaryManager.id));
+    const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
     mgr.dataset.sessionId = primaryManager.id;
     const ind = activityIndicator(primaryManager);
     const dot = el('span', 'pill-dot' + (ind.pulse ? ' pulse' : ''));
     dot.style.background = ind.color;
+    dot.style.setProperty('--dot-color', ind.color); // the still ring (app.css, crow#1922)
     mgr.insertBefore(dot, mgr.firstChild);
     if (liveFor(primaryManager.id).remote_control_active) mgr.appendChild(rcGlyph());
     // The primary never uploads transcripts (by design), so only its
@@ -359,20 +402,6 @@ function rcGlyph() {
   return span;
 }
 
-// `workspace` is omitted to let the daemon apply `defaults.managerWorkspace`.
-// Every extra Manager needs a workspace (CROW-1386), so the daemon refuses
-// when neither resolves; the fast path below only omits it once the default
-// is known to resolve. `extra` carries `name` / `prompt` for a Manager started
-// on a job, like the board's Cascade (CROW-1609). Resolves to the RPC result,
-// or null when it failed (already reported).
-async function createManager(agentKind, workspace, extra) {
-  const params = Object.assign({}, extra || {});
-  if (agentKind) params.agent_kind = agentKind;
-  if (workspace) params.workspace = workspace;
-  try { return await rpc('create-manager', Object.keys(params).length ? params : undefined); }
-  catch (e) { alertModal('New manager failed: ' + (e.message || e)); return null; }
-}
-
 // The workspace `defaults.managerWorkspace` names, or null when it is unset
 // or names no workspace any more — matched like the daemon matches it.
 function resolveDefaultWorkspace(defaultName, workspaces) {
@@ -381,188 +410,8 @@ function resolveDefaultWorkspace(defaultName, workspaces) {
   return workspaces.find((ws) => ws.name.toLowerCase() === want || ws.id === defaultName) || null;
 }
 
-// "+" plain click (CROW-1386): with a default Manager workspace that still
-// resolves, create straight away with the default agent and that workspace.
-// Otherwise — no default, a stale one, or no workspaces at all — open the
-// dialog, which says what is missing.
-async function newManagerFastPath() {
-  let known = null;
-  try {
-    const [d, w] = await Promise.all([rpc('defaults-get'), rpc('workspace-list')]);
-    known = resolveDefaultWorkspace(d && d.defaults && d.defaults.manager_workspace, (w && w.workspaces) || []);
-  } catch (_) { /* app down — the dialog reports it */ }
-  if (known) { createManager(); return; }
-  openNewManagerDialog();
-}
-
-// Fire `onLongPress` after a held touch, for the touch screens that have no
-// right-click or ⌥ to reach the dialog with. Moving or lifting early cancels.
-function attachLongPress(target, onLongPress, ms = 550) {
-  let timer = null;
-  const cancel = () => { if (timer) { clearTimeout(timer); timer = null; } };
-  target.addEventListener('touchstart', () => {
-    cancel();
-    timer = setTimeout(() => { timer = null; onLongPress(); }, ms);
-  }, { passive: true });
-  target.addEventListener('touchend', cancel);
-  target.addEventListener('touchmove', cancel, { passive: true });
-  target.addEventListener('touchcancel', cancel);
-}
-
-// New-Manager dialog (CROW-1382): Agent and Workspace pickers, both seeded from
-// the configured defaults, plus "Make default" to write the choice back. The
-// workspace tag is permanent for that Manager, which the hint says. A
-// workspace is required (CROW-1386): there is no "none" choice, nothing is
-// preselected without a resolving default, and with no workspaces configured
-// the dialog points at Settings → Workspaces instead of offering Create.
-// Android fires both `contextmenu` and the long press for one hold, so a
-// second open while the first is still loading is dropped.
-let newManagerDialogPending = false;
-// `opts` (CROW-1609) turns the dialog into "start a Manager on a job": `title`
-// and `okLabel` relabel it, `hint` says what the Manager will do, `params`
-// (`name`, `prompt`) ride the `create-manager` call, `workspace` names the
-// workspace to preselect, and `onCreated(result)` runs once it succeeds. With
-// no `opts` it is the plain New Manager dialog.
-async function openNewManagerDialog(opts) {
-  opts = opts || {};
-  closeContextMenu();
-  if (newManagerDialogPending || document.querySelector('.new-manager-card')) return;
-  newManagerDialogPending = true;
-  let agents = [], workspaces = [], defaultAgent = null, defaultWorkspace = null;
-  try {
-    const [a, w, g, d] = await Promise.all([
-      rpc('list-agents'), rpc('workspace-list'), rpc('agents-get'), rpc('defaults-get'),
-    ]);
-    agents = (a && a.agents) || [];
-    workspaces = (w && w.workspaces) || [];
-    defaultAgent = g && g.agents && g.agents.effective && g.agents.effective.manager;
-    defaultWorkspace = d && d.defaults && d.defaults.manager_workspace;
-  } catch (e) {
-    alertModal('Could not load agents and workspaces: ' + (e.message || e));
-    return;
-  } finally { newManagerDialogPending = false; }
-  if (!defaultAgent) { const d = agents.find((x) => x.default); defaultAgent = d && d.kind; }
-  const known = resolveDefaultWorkspace(defaultWorkspace, workspaces);
-
-  const backdrop = el('div', 'text-prompt-backdrop modal-dialog-backdrop');
-  const card = el('div', 'text-prompt-card new-manager-card');
-  card.appendChild(el('div', 'text-prompt-title', opts.title || 'New Manager'));
-  if (opts.hint) card.appendChild(el('div', 'new-manager-hint new-manager-job', opts.hint));
-
-  let done = false;
-  function close() {
-    if (done) return;
-    done = true;
-    document.removeEventListener('keydown', onKey, true);
-    backdrop.remove();
-  }
-  function show(focusEl) {
-    // `.modal-dialog-backdrop` so a later modalDialog supersedes this one.
-    backdrop.__finish = close;
-    document.querySelectorAll('.modal-dialog-backdrop')
-      .forEach((b) => (b.__finish ? b.__finish(false) : b.remove()));
-    document.addEventListener('keydown', onKey, true);
-    backdrop.addEventListener('mousedown', (e) => { if (e.target === backdrop) close(); });
-    document.body.appendChild(backdrop);
-    focusEl.focus();
-  }
-  let submit = close;
-  function onKey(e) {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
-    else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submit(); }
-  }
-
-  if (!workspaces.length) {
-    card.appendChild(el('div', 'new-manager-hint',
-      'Every extra Manager needs a workspace, and none are configured yet. Add one in Settings → Workspaces, then try again.'));
-    const actions = el('div', 'text-prompt-actions');
-    const cancel = el('button', 'text-prompt-btn', 'Cancel');
-    const go = el('button', 'text-prompt-btn primary', 'Open Settings → Workspaces');
-    actions.append(cancel, go);
-    card.appendChild(actions);
-    backdrop.appendChild(card);
-    cancel.onclick = close;
-    go.onclick = () => { close(); if (window.openSettings) window.openSettings('workspaces'); };
-    submit = go.onclick;
-    show(go);
-    return;
-  }
-
-  const agentSel = el('select', 'text-prompt-input');
-  for (const a of agents) {
-    const enabled = a.available !== false;
-    const opt = el('option', null, (a.name || a.kind) + (enabled ? '' : ' (not installed)'));
-    opt.value = a.kind;
-    opt.disabled = !enabled;
-    if (!enabled) opt.title = agentUnavailableHint(a);
-    if (a.kind === defaultAgent) opt.selected = true;
-    agentSel.appendChild(opt);
-  }
-  const wsSel = el('select', 'text-prompt-input');
-  // A placeholder, not a guess: without a resolving default the operator
-  // picks, and Create stays disabled until they do.
-  const placeholder = el('option', null, 'Choose a workspace…');
-  placeholder.value = '';
-  placeholder.disabled = true;
-  wsSel.appendChild(placeholder);
-  for (const ws of workspaces) {
-    const opt = el('option', null, ws.name);
-    opt.value = ws.name;
-    wsSel.appendChild(opt);
-  }
-  // `opts.workspace` (crow#1829: Catch up passes the session's own) is
-  // preselected when it names a configured workspace; else the default.
-  const preferred = opts.workspace ? resolveDefaultWorkspace(opts.workspace, workspaces) : null;
-  wsSel.value = preferred ? preferred.name : (known ? known.name : '');
-
-  const field = (label, control) => {
-    const row = el('label', 'new-manager-field');
-    row.appendChild(el('span', 'new-manager-label', label));
-    row.appendChild(control);
-    return row;
-  };
-  card.appendChild(field('Agent', agentSel));
-  card.appendChild(field('Workspace', wsSel));
-  card.appendChild(el('div', 'new-manager-hint',
-    'A workspace sets this Manager’s AI gateway, transcript upload and starting context. It can’t be changed later.'));
-  const makeDefault = el('input');
-  makeDefault.type = 'checkbox';
-  const check = el('label', 'new-manager-check');
-  check.append(makeDefault, el('span', null, 'Make default'));
-  card.appendChild(check);
-
-  const actions = el('div', 'text-prompt-actions');
-  const cancel = el('button', 'text-prompt-btn', 'Cancel');
-  const ok = el('button', 'text-prompt-btn primary', opts.okLabel || 'Create');
-  actions.append(cancel, ok);
-  card.appendChild(actions);
-  backdrop.appendChild(card);
-
-  const syncOk = () => { ok.disabled = !wsSel.value; };
-  wsSel.onchange = syncOk;
-  syncOk();
-  submit = async function () {
-    if (done) return;
-    const agent = agentSel.value || undefined;
-    const workspace = wsSel.value;
-    if (!workspace) { wsSel.focus(); return; }
-    close();
-    if (makeDefault.checked) {
-      try {
-        await rpc('defaults-set', { manager_workspace: workspace });
-        if (agent && agent !== defaultAgent) await rpc('agents-set', { by_kind: { manager: agent } });
-      } catch (e) { alertModal('Could not save the defaults: ' + (e.message || e)); }
-    }
-    const result = await createManager(agent, workspace, opts.params);
-    if (result && opts.onCreated) opts.onCreated(result);
-  };
-  cancel.onclick = close;
-  ok.onclick = () => submit();
-  show(ok.disabled ? wsSel : ok);
-}
-
 // Help copy for an agent whose binary wasn't found on the daemon's PATH at
-// boot. Shared by the new-Manager dialog and the Settings agent selectors so the
+// boot. Shared by New and the Settings agent selectors so the
 // "why is this disabled" hint reads identically (#879). Availability is a
 // boot-time snapshot, hence "restart Crow".
 function agentUnavailableHint(a) {

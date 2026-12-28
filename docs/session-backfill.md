@@ -134,7 +134,8 @@ workspace's gateway.
   `~/.cursor/chats/<id>/<sub>/store.db` globally but records the `cwd` in the
   sibling `meta.json`; OpenCode (1.17.10+) keeps every session in the
   `~/.local/share/opencode/opencode.db` SQLite store, each `session` row recording
-  the `directory` it ran in; and Muse pools its
+  the `directory` it ran in (a database OpenCode 2 creates has other tables and isn't
+  read yet, crow#2038); and Muse pools its
   `~/.local/share/muse/sessions/**/session.jsonl` globally but records the cwd in
   each journal's line-1 `runtime.session.metadata` record
   (`payload.record.workspace_root`), so the scan reconstructs those from the file

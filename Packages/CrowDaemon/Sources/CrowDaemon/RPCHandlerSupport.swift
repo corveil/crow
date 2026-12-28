@@ -10,17 +10,25 @@ import Foundation
 enum DaemonRPCError: Error, LocalizedError, RPCErrorCoded {
     case invalidParams(String)
     case applicationError(String)
+    /// The call may have done what it was asked, its answer lost: the caller
+    /// checks before trying again (``outcomeUnknownCode``).
+    case outcomeUnknown(String)
+
+    /// `outcomeUnknown`'s JSON-RPC code, a server error in the spec's
+    /// reserved range. `machine-picker.js` reads it.
+    static let outcomeUnknownCode = -32010
 
     var rpcErrorCode: Int {
         switch self {
         case .invalidParams: return RPCErrorCode.invalidParams
         case .applicationError: return RPCErrorCode.applicationError
+        case .outcomeUnknown: return Self.outcomeUnknownCode
         }
     }
 
     var errorDescription: String? {
         switch self {
-        case let .invalidParams(message), let .applicationError(message):
+        case let .invalidParams(message), let .applicationError(message), let .outcomeUnknown(message):
             return message
         }
     }
@@ -52,10 +60,6 @@ func daemonMCPOrigin(_ params: [String: JSONValue]) throws -> MCPWriteOrigin? {
         throw DaemonRPCError.invalidParams(error.localizedDescription)
     }
 }
-
-// `workspaceLaunchCommand(urls:explore:)` lives in CrowEngine
-// (`WorkspaceLaunchCommand.swift`), so MCP `start_work`'s guard types the same
-// line the board does (CROW-1563).
 
 /// The `session.status` transitions behind `mark-in-review` / `complete-session`
 /// / `set-session-active` (and their `crow` verbs, CROW-816).
@@ -121,9 +125,8 @@ func prStatusJSON(_ pr: PRStatus) -> [String: JSONValue] {
         // from `session.auto_merge` (Crow already enabled it). The web row
         // renders them as two indicators (CROW-773).
         "has_merge_label": .bool(pr.hasMergeLabel),
-        // Who last added `crow:reviewing` (CROW-1310). Null when the label
-        // isn't on the PR. The work-session row renders this as
-        // "being reviewed by @x".
+        // Whose Crow is reviewing the PR (CROW-1310). Null when nobody's is.
+        // The work-session row renders this as "being reviewed by @x".
         "reviewing_by": pr.reviewingBy.map { .string($0) } ?? .null,
         // The head the card was built from. The web sends it with a Merge PR
         // click so the merge is pinned to what the operator saw (CROW-1598).
@@ -132,8 +135,8 @@ func prStatusJSON(_ pr: PRStatus) -> [String: JSONValue] {
 }
 
 /// The `quick-action` result for a direct **Merge PR** (CROW-1598). `result`
-/// is what to branch on: `merged`, `refused` (with `gate`), `branch_updating`
-/// or `merge_failed`; `no_pr_link` keeps the prompt path's reason. `dispatched`
+/// is what to branch on: `merged`, `refused` (with `gate`), `branch_updating`,
+/// `on_train` (the merge train merges it, crow#1983) or `merge_failed`; `no_pr_link` keeps the prompt path's reason. `dispatched`
 /// is true only for a merge, so a script that only knows `dispatched` never
 /// reads a refusal as success. `can_ask_agent` says whether the prompt path
 /// (`via_agent: true`) is worth offering.
@@ -151,7 +154,7 @@ func quickActionMergeJSON(_ result: ManualMergeResult) -> [String: JSONValue] {
         out["pr_number"] = .int(number)
         out["method"] = .string(method.rawValue)
         out["agent_notified"] = .bool(notified)
-    case .refused(let gate, let reason):
+    case .refused(let gate, let reason), .refusedByTrain(let gate, let reason):
         out["result"] = .string("refused")
         out["gate"] = .string(gate.rawValue)
         out["reason"] = .string(reason)
@@ -160,6 +163,10 @@ func quickActionMergeJSON(_ result: ManualMergeResult) -> [String: JSONValue] {
         out["pr_number"] = .int(number)
         out["reason"] = .string("PR #\(number) was behind its base branch, so Crow asked GitHub to update it. "
             + "Merge again once its checks pass.")
+    case .onTrain(let number, let next):
+        out["result"] = .string("on_train")
+        out["pr_number"] = .int(number)
+        out["reason"] = .string("PR #\(number) is at the front of the merge train. \(next).")
     case .failed(let reason):
         out["result"] = .string("merge_failed")
         out["reason"] = .string(reason)

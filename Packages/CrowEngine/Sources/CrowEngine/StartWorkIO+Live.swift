@@ -18,11 +18,19 @@ extension StartWorkIO {
         }
     ) -> StartWorkIO {
         @Sendable func gh(_ args: [String]) async -> Result<String, StartWorkIOError> {
-            await StartWorkProcess.output(["gh"] + args, cwd: NSTemporaryDirectory())
+            await StartWorkReadLimit.gh.run {
+                await StartWorkProcess.output(["gh"] + args, cwd: NSTemporaryDirectory())
+            }
         }
+        // One at a time in each start, as before the runner read things at
+        // once: `glab` renews an expired OAuth token itself, and GitLab takes a
+        // refresh token only once, so two at once could sign it out.
+        let glabLimit = StartWorkReadLimit(1)
         @Sendable func glab(_ host: String, _ args: [String]) async -> Result<String, StartWorkIOError> {
-            await StartWorkProcess.output(
-                ["glab"] + args + ["--hostname", host], env: ["GITLAB_HOST": host], cwd: NSTemporaryDirectory())
+            await glabLimit.run {
+                await StartWorkProcess.output(
+                    ["glab"] + args + ["--hostname", host], env: ["GITLAB_HOST": host], cwd: NSTemporaryDirectory())
+            }
         }
         @Sendable func project(_ slug: String) -> String {
             slug.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._"))) ?? slug
@@ -33,6 +41,9 @@ extension StartWorkIO {
                 switch ticket.provider {
                 case .github:
                     let path = "repos/\(ticket.repoSlug)/issues/\(ticket.number)"
+                    // A Task, not `async let`: a failed issue read must not
+                    // wait for this one.
+                    let comments = withComments ? Task { await gh(["api", "\(path)/comments", "--paginate"]) } : nil
                     let text: String
                     switch await gh(["api", path]) {
                     case .failure(let error): return .failure(error)
@@ -46,8 +57,8 @@ extension StartWorkIO {
                         body: json["body"] as? String,
                         author: (json["user"] as? [String: Any])?["login"] as? String,
                         isPullRequest: json["pull_request"] != nil)
-                    if withComments {
-                        switch await gh(["api", "\(path)/comments", "--paginate"]) {
+                    if let comments {
+                        switch await comments.value {
                         case .success(let text): issue.comments = StartWorkLiveParse.githubComments(text)
                         case .failure: issue.commentsFailed = true
                         }
@@ -122,24 +133,17 @@ extension StartWorkIO {
                     return json["default_branch"] as? String
                 }
             },
-            openPRs: { code, search in
-                switch code.provider {
-                case .github:
-                    return await gh([
-                        "pr", "list", "--repo", code.slug, "--search", search, "--state", "open",
-                        "--json", "number,title,headRefName,url", "--limit", "5",
-                    ]).map(StartWorkLiveParse.githubPRList)
-                case .gitlab:
-                    let query = search.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? search
-                    return await glab(code.host, [
-                        "api", "projects/\(project(code.slug))/merge_requests?state=opened&search=\(query)&per_page=5",
-                    ]).map(StartWorkLiveParse.gitlabMRList)
-                }
+            openPRs: { code, ticket in
+                await StartWorkPRSearch.openPRs(code: code, ticket: ticket, gh: gh, glab: glab)
             },
             fetchPR: { code, number, withComments in
                 switch code.provider {
                 case .github:
-                    switch await gh(["api", "repos/\(code.slug)/pulls/\(number)"]) {
+                    let repo = "repos/\(code.slug)"
+                    let comments = withComments ? (
+                        conversation: Task { await gh(["api", "\(repo)/issues/\(number)/comments", "--paginate"]) },
+                        reviews: Task { await gh(["api", "\(repo)/pulls/\(number)/reviews", "--paginate"]) }) : nil
+                    switch await gh(["api", "\(repo)/pulls/\(number)"]) {
                     case .failure(let error): return .failure(error)
                     case .success(let text):
                         guard let json = StartWork.jsonObject(text) else { return .failure(StartWorkIOError("unreadable response")) }
@@ -147,10 +151,9 @@ extension StartWorkIO {
                             title: json["title"] as? String ?? "PR #\(number)",
                             body: json["body"] as? String,
                             author: (json["user"] as? [String: Any])?["login"] as? String)
-                        if withComments {
-                            let conversation = await gh(["api", "repos/\(code.slug)/issues/\(number)/comments", "--paginate"])
-                            let reviews = await gh(["api", "repos/\(code.slug)/pulls/\(number)/reviews", "--paginate"])
-                            if case .success(let c) = conversation, case .success(let r) = reviews {
+                        if let comments {
+                            if case .success(let c) = await comments.conversation.value,
+                               case .success(let r) = await comments.reviews.value {
                                 pr.comments = (StartWorkLiveParse.githubComments(c) + StartWorkLiveParse.githubReviews(r))
                                     .sorted { $0.createdAt < $1.createdAt }
                             } else {
@@ -192,8 +195,58 @@ extension StartWorkIO {
             },
             runSetup: { script, args, env, cwd in
                 await StartWorkProcess.run(["bash", script] + args, env: env, cwd: cwd)
+            },
+            fetchOrigin: { script, clone in
+                await StartWorkProcess.run(["bash", script, "--fetch-only", "--repo-path", clone], cwd: clone)
+            },
+            currentNames: { slugs in
+                await StartWorkRepoNames.live(slugs) { args in
+                    await StartWorkReadLimit.gh.run {
+                        await StartWorkProcess.run(["gh"] + args, cwd: NSTemporaryDirectory(), killOnCancel: true)
+                    }
+                }
+            },
+            cloneRepo: { slug, workspaceDir, name in
+                await StartWorkRepoCloner.live.clone(slug, into: workspaceDir, as: name)
             }
         )
+    }
+}
+
+/// Runs at most `limit` reads at once; the rest wait their turn, in order.
+///
+/// `start-work` makes its reads at once, so a batch of starts would send
+/// GitHub dozens. It refuses more than 100 at a time from one account
+/// (a secondary rate limit), and the other sessions' `gh` calls count too.
+actor StartWorkReadLimit {
+    /// Every start's `gh` reads: three starts' worth, which is also how many
+    /// dispatches run at once (``DeterministicDispatcher/defaultMaxConcurrent``).
+    static let gh = StartWorkReadLimit(18)
+
+    private let limit: Int
+    private var running = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(_ limit: Int) { self.limit = max(1, limit) }
+
+    nonisolated func run<T: Sendable>(_ read: @Sendable () async -> T) async -> T {
+        await enter()
+        let result = await read()
+        await leave()
+        return result
+    }
+
+    private func enter() async {
+        if running < limit {
+            running += 1
+            return
+        }
+        // `leave` hands its place straight to the first one waiting.
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func leave() {
+        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
     }
 }
 
@@ -230,22 +283,6 @@ enum StartWorkLiveParse {
         }
     }
 
-    static func githubPRList(_ text: String) -> [StartWorkPR] {
-        StartWork.jsonObjects(text).compactMap { object in
-            guard let number = object["number"] as? Int, let head = object["headRefName"] as? String,
-                  let url = object["url"] as? String else { return nil }
-            return StartWorkPR(number: number, title: object["title"] as? String ?? "", headRefName: head, url: url)
-        }
-    }
-
-    static func gitlabMRList(_ text: String) -> [StartWorkPR] {
-        StartWork.jsonObjects(text).compactMap { object in
-            guard let number = object["iid"] as? Int, let head = object["source_branch"] as? String,
-                  let url = object["web_url"] as? String else { return nil }
-            return StartWorkPR(number: number, title: object["title"] as? String ?? "", headRefName: head, url: url)
-        }
-    }
-
     static func jiraIssue(_ data: Data, withComments: Bool) -> StartWorkIssue? {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let fields = json["fields"] as? [String: Any] else { return nil }
@@ -272,7 +309,53 @@ enum StartWorkLiveParse {
 enum StartWorkProcess {
     private final class DataBox: @unchecked Sendable { var data = Data() }
 
-    static func run(_ args: [String], env: [String: String] = [:], cwd: String?) async -> StartWorkSetupRun {
+    /// The process a run started, so a cancelled task can stop it.
+    private final class Stopper: @unchecked Sendable {
+        private let lock = NSLock()
+        private var process: Process?
+        private var stopped = false
+
+        var isStopped: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return stopped
+        }
+
+        /// Called once the process runs. False when the run was cancelled
+        /// meanwhile: the caller stops it.
+        func started(_ process: Process) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            guard !stopped else { return false }
+            self.process = process
+            return true
+        }
+
+        func stop() {
+            lock.lock(); defer { lock.unlock() }
+            stopped = true
+            // `terminate()`, not a SIGTERM to the pid: it stops what the
+            // process started too, such as the `ssh` of a fetch over SSH,
+            // which outlives a git sent SIGTERM alone (crow#1834).
+            if let process, process.isRunning { process.terminate() }
+        }
+    }
+
+    /// `killOnCancel`: cancelling the calling task terminates the process (a
+    /// run cancelled before it starts doesn't start). Off by default: most
+    /// callers mean their commands to finish.
+    static func run(
+        _ args: [String], env: [String: String] = [:], cwd: String?, killOnCancel: Bool = false
+    ) async -> StartWorkSetupRun {
+        let stopper = Stopper()
+        return await withTaskCancellationHandler {
+            await runUntilExit(args, env: env, cwd: cwd, stopper: stopper)
+        } onCancel: {
+            if killOnCancel { stopper.stop() }
+        }
+    }
+
+    private static func runUntilExit(
+        _ args: [String], env: [String: String], cwd: String?, stopper: Stopper
+    ) async -> StartWorkSetupRun {
         await withCheckedContinuation { (continuation: CheckedContinuation<StartWorkSetupRun, Never>) in
             // A Thread, not the cooperative pool: `setup.sh` can run for a
             // minute, and the drains must not starve (see ReviewBodyPost).
@@ -287,11 +370,16 @@ enum StartWorkProcess {
                 process.standardError = err
                 process.standardInput = FileHandle.nullDevice
                 do {
+                    if stopper.isStopped {
+                        continuation.resume(returning: StartWorkSetupRun(exitCode: -1, stdout: "", stderr: "cancelled"))
+                        return
+                    }
                     try process.run()
                 } catch {
                     continuation.resume(returning: StartWorkSetupRun(exitCode: -1, stdout: "", stderr: "\(error)"))
                     return
                 }
+                if !stopper.started(process) { process.terminate() }
                 let errBox = DataBox()
                 let drained = DispatchSemaphore(value: 0)
                 let reader = err.fileHandleForReading
@@ -311,8 +399,10 @@ enum StartWorkProcess {
     }
 
     /// stdout on a zero exit; otherwise the error with stderr's tail.
-    static func output(_ args: [String], env: [String: String] = [:], cwd: String?) async -> Result<String, StartWorkIOError> {
-        let run = await run(args, env: env, cwd: cwd)
+    static func output(
+        _ args: [String], env: [String: String] = [:], cwd: String?, killOnCancel: Bool = false
+    ) async -> Result<String, StartWorkIOError> {
+        let run = await run(args, env: env, cwd: cwd, killOnCancel: killOnCancel)
         guard run.exitCode == 0 else {
             let detail = run.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
             return .failure(StartWorkIOError("\(args.first ?? "") exited \(run.exitCode): \(String(detail.suffix(300)))"))

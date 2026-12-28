@@ -189,8 +189,8 @@ public final class AppState {
 
     /// Read-only mirror of the store's persisted PR→session attributions
     /// (#693/#694), keyed by PR URL — hydrated by SessionService on load and
-    /// resynced by IssueTracker after every attribution write. The v2
-    /// combined score (#699) computes its weekly rework/hygiene factor from
+    /// resynced by IssueTracker after every attribution write. The
+    /// scorecard counts its weekly merges, reverts and named fixes from
     /// this; the web client cannot read the store directly.
     public var prAttributions: [String: PRSessionAttribution] = [:]
 
@@ -309,6 +309,17 @@ public final class AppState {
     /// session is deleted (see `SessionService.deleteSession`).
     public var autoRebaseState: [UUID: AutoRebaseState] = [:]
 
+    /// Sessions whose "changes requested" review Crow has stopped prompting
+    /// about (crow#1919), so they wait on the operator. In-memory only: each
+    /// poll derives it again from the PR and the count kept on its link.
+    /// Cleared alongside `prStatus` when a session is deleted.
+    public var reviewPromptStops: [UUID: ReviewPromptStop] = [:]
+
+    /// Ask me sessions whose PR is approved, so they wait on the operator
+    /// (crow#1977). In-memory only: each poll derives it again. Read it through
+    /// `SessionAutonomyJSON`, which drops one whose setting changed since the poll.
+    public var mergeAsks: [UUID: MergeAsk] = [:]
+
     // MARK: - Review Requests
 
     /// PRs where the current user has been requested as a reviewer.
@@ -339,6 +350,12 @@ public final class AppState {
     /// vanished and the board read "No review requests" while GitHub's queue
     /// was not empty. A count makes hidden ≠ absent.
     public var hiddenReviewCount: Int = 0
+
+    /// Open second-PR offers per session (crow#1833): PRs a live work
+    /// session opened that no session watches. Worked out again by the PR-link
+    /// pass on every poll, so they are kept in memory only. `list-sessions`
+    /// carries them as `pr_offers`, and `crow pr-offer list` reads them.
+    public var prOffers: [UUID: [SessionPROffer]] = [:]
 
     public var excludeReviewRepos: [String] = []
     public var excludeTicketRepos: [String] = []
@@ -416,6 +433,18 @@ public final class AppState {
     /// pane after a `crowd` restart. Cleared when an agent owns the pane again
     /// or a new launch is typed.
     public var agentExitedTerminals: [UUID: AgentExitMark] = [:]
+    /// The releases that wait on the operator (crow#2017), newest first, as
+    /// crowd last read the records.
+    public var releaseWaits: [ReleaseWait] = []
+
+    /// SDK sessions whose turn was stopped (Stop or Force stop, by
+    /// `AgentInputRouter.interrupt`), each with when, until the next message
+    /// from the operator, another session or MCP reaches the session's agent
+    /// (crow#1831). A child notice waits on it, so a Stop isn't undone by
+    /// Crow's own prompt starting the next turn. In memory: a `crowd` restart
+    /// forgets it, and the waiting notices with it, so news that arrives
+    /// after the restart can start the session's next turn.
+    public var agentStoppedAt: [UUID: Date] = [:]
 
     /// Terminal IDs eligible for auto-launch of `claude --continue`.
     /// Only restored (hydrated) and recovered orphan terminals are added here,
@@ -777,8 +806,8 @@ public final class AppState {
     public var canAddMergeLabelResolver: ((Session) -> Bool)?
 
     /// Whether the session's provider supports adding the `crow:merge` label to
-    /// its PR, based on the `CodeBackend` capability set. Used to gate the
-    /// "Add label crow:merge to PR" sidebar context-menu item.
+    /// its PR, based on the `CodeBackend` capability set. Without it the merge
+    /// setting has no label to mirror.
     public func canAddMergeLabel(for session: Session) -> Bool {
         canAddMergeLabelResolver?(session) ?? false
     }
@@ -894,6 +923,14 @@ public final class AppState {
         return assignedIssues.first { ticketMatches(session: session, issue: $0) }
     }
 
+    /// ``assignedIssue(for:)`` for many sessions at once, from the state as it
+    /// is now. Don't keep it past the main-actor turn that built it.
+    public func assignedIssueLookup() -> AssignedIssueLookup { AssignedIssueLookup(appState: self) }
+
+    /// ``linkedSession(for:)`` for many issues at once, from the state as it is
+    /// now. Don't keep it past the main-actor turn that built it.
+    public func linkedSessionLookup() -> LinkedSessionLookup { LinkedSessionLookup(appState: self) }
+
     /// The pull request a session PRODUCED, for the `crow_sessions` PR sidecar
     /// (CROW-1115) — the write-side of Corveil's AgentSession PR-outcome scoring
     /// (corveil#2569 sidecar, consumed by corveil#2702). Resolved from the PR Crow
@@ -968,7 +1005,13 @@ public final class AppState {
 
     /// Labels for a session, sourced from its linked AssignedIssue or ReviewRequest.
     public func labels(forSession session: Session) -> [LabelInfo] {
-        if let issue = assignedIssue(for: session) {
+        labels(forSession: session, issue: assignedIssue(for: session))
+    }
+
+    /// ``labels(forSession:)`` for a caller that already has the session's
+    /// ``assignedIssue(for:)``.
+    public func labels(forSession session: Session, issue: AssignedIssue?) -> [LabelInfo] {
+        if let issue {
             return issue.labels
         }
         if let review = reviewRequest(for: session) {
@@ -1027,6 +1070,11 @@ public final class SessionHookState {
     /// fires after the user's turn has ended. Cleared on the next
     /// UserPromptSubmit, which marks the start of a new real turn.
     public var lastTopLevelStopAt: Date?
+    /// The turn that ended at ``lastTopLevelStopAt`` failed (`StopFailure`).
+    /// `activityState` can't say so by itself: a background subagent's
+    /// permission prompt, once answered, leaves `waiting` behind a turn that
+    /// ended well.
+    public private(set) var lastTurnFailed: Bool = false
     /// The agent was (re)launched and no hook event has arrived since
     /// (CROW-1475). Set by ``AppState/noteAgentLaunch(sessionID:)`` and by
     /// ``resetForAgentRelaunch()``; cleared by the next hook event. False for
@@ -1061,6 +1109,21 @@ public final class SessionHookState {
     public var runtimeStatus: RuntimeSessionStatus?
 
     public init() {}
+
+    /// Apply what a hook event says about the end of the turn. A failure is
+    /// the event that both ends the turn and leaves the agent waiting.
+    public func applyTurnEnd(_ transition: AgentStateTransition) {
+        switch transition.lastTopLevelStopAt {
+        case .leave:
+            break
+        case .clear:
+            lastTopLevelStopAt = nil
+            lastTurnFailed = false
+        case .set(let date):
+            lastTopLevelStopAt = date
+            lastTurnFailed = transition.newActivityState == .waiting
+        }
+    }
 
     /// How long after Crow sends `/compact` a `PostCompact` is still taken as
     /// its result. A compaction of a very large context takes about a minute;
@@ -1115,6 +1178,7 @@ public final class SessionHookState {
         lastToolActivity = nil
         hookEvents = []
         lastTopLevelStopAt = nil
+        lastTurnFailed = false
         // `usageLimit` stays: the account is still limited after a relaunch
         // (CROW-1541). The usage-limit monitor clears it on a new turn, at
         // the reset time, or when the session leaves Codex.
@@ -1137,15 +1201,19 @@ public struct PersistedHookState: Codable, Sendable, Equatable {
     public var activityState: AgentActivityState
     public var pendingNotification: HookNotification?
     public var lastTopLevelStopAt: Date?
+    /// Nil in a store written before it existed, which reads as not failed.
+    public var lastTurnFailed: Bool?
 
     public init(
         activityState: AgentActivityState = .idle,
         pendingNotification: HookNotification? = nil,
-        lastTopLevelStopAt: Date? = nil
+        lastTopLevelStopAt: Date? = nil,
+        lastTurnFailed: Bool? = nil
     ) {
         self.activityState = activityState
         self.pendingNotification = pendingNotification
         self.lastTopLevelStopAt = lastTopLevelStopAt
+        self.lastTurnFailed = lastTurnFailed
     }
 }
 
@@ -1156,7 +1224,8 @@ extension SessionHookState {
         PersistedHookState(
             activityState: activityState,
             pendingNotification: pendingNotification,
-            lastTopLevelStopAt: lastTopLevelStopAt
+            lastTopLevelStopAt: lastTopLevelStopAt,
+            lastTurnFailed: lastTurnFailed ? true : nil
         )
     }
 
@@ -1165,6 +1234,7 @@ extension SessionHookState {
         activityState = snapshot.activityState
         pendingNotification = snapshot.pendingNotification
         lastTopLevelStopAt = snapshot.lastTopLevelStopAt
+        lastTurnFailed = snapshot.lastTurnFailed ?? false
     }
 }
 

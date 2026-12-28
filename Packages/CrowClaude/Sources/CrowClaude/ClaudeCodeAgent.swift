@@ -22,6 +22,11 @@ public struct ClaudeCodeAgent: CodingAgent {
     public let hookConfigWriter: any HookConfigWriter
     public let stateSignalSource: any StateSignalSource
 
+    /// The folder of the skills a work, review or job session gets
+    /// (``SessionSkills``, crow#1989), read at each launch. The daemon passes
+    /// its dev root's; the default is none, so a test never reads the live one.
+    public let skillsPlugin: @Sendable () -> String?
+
     private let launcher: ClaudeLauncher
 
     /// Last-resort search paths for the `claude` binary, used only when the
@@ -37,10 +42,12 @@ public struct ClaudeCodeAgent: CodingAgent {
 
     public init(
         hookConfigWriter: any HookConfigWriter = ClaudeHookConfigWriter(),
-        stateSignalSource: any StateSignalSource = ClaudeHookSignalSource()
+        stateSignalSource: any StateSignalSource = ClaudeHookSignalSource(),
+        skillsPlugin: @escaping @Sendable () -> String? = { nil }
     ) {
         self.hookConfigWriter = hookConfigWriter
         self.stateSignalSource = stateSignalSource
+        self.skillsPlugin = skillsPlugin
         self.launcher = ClaudeLauncher()
     }
 
@@ -73,7 +80,9 @@ public struct ClaudeCodeAgent: CodingAgent {
         autoPermissionMode: Bool,
         telemetryPort: UInt16?
     ) -> String? {
-        let claudePath = launchBinary() ?? "claude"
+        // A Manager reads the dev root's own skills, so it gets no plugin.
+        let claudePath = (launchBinary() ?? "claude")
+            + (session.kind == .manager ? "" : ClaudeLaunchArgs.skillsPluginSuffix(skillsPlugin()))
         // CROW-1215: `argsSuffix` must not grow `--permission-prompts none`.
         // That flag is print-mode only (`claude -p`); this path is the
         // interactive TUI. Launch tests pin the omission.
@@ -159,7 +168,8 @@ public struct ClaudeCodeAgent: CodingAgent {
         try await launcher.launchCommand(
             sessionID: sessionID,
             worktreePath: worktreePath,
-            prompt: prompt
+            prompt: prompt,
+            skillsPlugin: skillsPlugin()
         )
     }
 

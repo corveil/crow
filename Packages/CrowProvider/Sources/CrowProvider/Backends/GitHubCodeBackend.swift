@@ -11,7 +11,6 @@ import CrowCore
 /// Capabilities:
 /// - `.autoMergeLabel` — supports `gh label create crow:merge`.
 /// - `.batchedPRStates` — batches multiple PR states in one GraphQL call.
-/// - `.autoMerge` — supports `gh pr merge --auto --squash --delete-branch`.
 /// - `.updateBranch` — supports `gh pr update-branch`.
 /// - `.directMerge` — supports `gh pr merge --squash --delete-branch` (no `--auto`).
 /// - `.requestReviewers` — supports `gh pr edit --add-reviewer`.
@@ -27,7 +26,6 @@ public struct GitHubCodeBackend: CodeBackend {
     public static let declaredCapabilities: Set<CodeCapability> = [
         .autoMergeLabel,
         .batchedPRStates,
-        .autoMerge,
         .updateBranch,
         .directMerge,
         .requestReviewers,
@@ -244,6 +242,7 @@ public struct GitHubCodeBackend: CodeBackend {
                   mergeCommit { oid }
                   repository { nameWithOwner autoMergeAllowed }
                   labels(first: 20) { nodes { name color } }
+                  head: \(Self.reviewingStatusSelection)
                   timelineItems(last: 30, itemTypes: [LABELED_EVENT]) {
                     nodes {
                       ... on LabeledEvent {
@@ -343,21 +342,6 @@ public struct GitHubCodeBackend: CodeBackend {
         }
     }
 
-    // MARK: - fetchPRChangedFiles
-
-    /// File paths changed by a PR, for post-merge-fix overlap (#694).
-    /// Single page of 100 paths — the caller caps what it stores anyway,
-    /// and overlap detection only needs a representative set.
-    public func fetchPRChangedFiles(repoSlug: String, prNumber: Int) async throws -> [String] {
-        let endpoint = "/repos/\(repoSlug)/pulls/\(prNumber)/files?per_page=100"
-        let output = try await shellRunner.run(args: ["gh", "api", endpoint], env: [:], cwd: nil)
-        guard let data = output.data(using: .utf8),
-              let nodes = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
-            return []
-        }
-        return nodes.compactMap { $0["filename"] as? String }
-    }
-
     // MARK: - findRecentPRsForBranches
 
     public func findRecentPRsForBranches(_ candidates: [BranchCandidate]) async throws -> [BranchPRMatch] {
@@ -435,7 +419,7 @@ public struct GitHubCodeBackend: CodeBackend {
         return out
     }
 
-    // MARK: - enableAutoMerge / updateBranch
+    // MARK: - addMergeLabel / updateBranch
 
     public func addMergeLabel(prURL: String) async throws {
         // Direct argv (not `sh -c`) eliminates shell interpolation around
@@ -447,25 +431,67 @@ public struct GitHubCodeBackend: CodeBackend {
         )
     }
 
-    public func ensureReviewingLabel(repo: String) async throws {
-        do {
+    public func addFullSuiteLabel(prURL: String) async throws {
+        let label = CIGateConvention.fullSuiteLabel
+        func add() async throws {
             _ = try await shellRunner.run(
-                "gh", "label", "create", ReviewingLabel.name,
-                "--repo", repo,
-                "--color", "FBCA04",
-                "--description", "Crow review in progress"
-            )
-        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("already exists") {
-            return
+                args: ["gh", "pr", "edit", prURL, "--add-label", label], env: [:], cwd: NSTemporaryDirectory())
+        }
+        do {
+            try await add()
+        } catch ShellRunnerError.nonZeroExit(_, let output)
+            where output.localizedCaseInsensitiveContains("'\(label)' not found") {
+            guard let target = ReviewBodyPost.Target(prURL: prURL) else {
+                throw ProviderError.commandFailed("addFullSuiteLabel: could not parse \(prURL)")
+            }
+            do {
+                _ = try await shellRunner.run(
+                    args: ["gh", "label", "create", label, "--repo", "\(target.host)/\(target.owner)/\(target.repo)",
+                           "--color", "0E8A16", "--description", "Run the full CI suite"],
+                    env: [:], cwd: NSTemporaryDirectory())
+            } catch ShellRunnerError.nonZeroExit(_, let output)
+                where output.localizedCaseInsensitiveContains("already exists") {}
+            try await add()
         }
     }
 
-    public func addReviewingLabel(prURL: String) async throws {
-        // Same direct-argv + $TMPDIR convention as `addMergeLabel`: the review
-        // clone's cwd is untrusted PR code, so the daemon labels from a temp
-        // directory and never hands this to the review agent.
+    // MARK: - A review is running (CROW-1310, crow#1975)
+
+    // Direct argv from `$TMPDIR`, like `addMergeLabel`: the review clone's cwd
+    // is untrusted PR code, so the daemon makes these calls itself, from a temp
+    // directory, and never hands them to the review agent.
+
+    public func reviewingStatus(prURL: String) async throws -> ReviewingStatus {
+        guard let target = ReviewBodyPost.Target(prURL: prURL) else {
+            throw ProviderError.commandFailed("reviewingStatus: could not parse \(prURL)")
+        }
+        let output = try await shellRunner.run(
+            args: [
+                "gh", "api", "graphql", "--hostname", target.host,
+                "-f", "query=\(Self.reviewingStatusQuery)",
+                // `-f`, not `-F`: `-F` would send an all-digit name as an Int.
+                "-f", "owner=\(target.owner)", "-f", "name=\(target.repo)", "-F", "number=\(target.number)",
+            ],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+        return try Self.parseReviewingStatus(output)
+    }
+
+    public func setReviewingStatus(prURL: String, headSHA: String, machine: String, inProgress: Bool) async throws {
+        guard let target = ReviewBodyPost.Target(prURL: prURL),
+              let sha = ReviewBodyPost.normalizedHeadSHA(headSHA) else {
+            throw ProviderError.commandFailed("setReviewingStatus: could not parse \(prURL) at \(headSHA)")
+        }
+        let description = inProgress ? ReviewingLabel.inProgressDescription : ReviewingLabel.finishedDescription
         _ = try await shellRunner.run(
-            args: ["gh", "pr", "edit", prURL, "--add-label", ReviewingLabel.name],
+            args: [
+                "gh", "api", "--hostname", target.host,
+                "--method", "POST", "repos/\(target.repoSlug)/statuses/\(sha)",
+                "-f", "state=success", "-f", "context=\(ReviewingLabel.statusContext)",
+                "-f", "description=\(description)",
+                "-f", "target_url=\(ReviewingLabel.statusLink(prURL: prURL, machine: machine))",
+            ],
             env: [:],
             cwd: NSTemporaryDirectory()
         )
@@ -479,20 +505,6 @@ public struct GitHubCodeBackend: CodeBackend {
         )
     }
 
-    public func reviewingLabelActor(prURL: String) async throws -> ReviewingLabelActor {
-        guard let parsed = Session.parseReviewPR(url: prURL) else {
-            throw ProviderError.commandFailed("reviewingLabelActor: could not parse \(prURL)")
-        }
-        let output = try await shellRunner.run(
-            "gh", "api", "graphql",
-            "-f", "query=\(Self.reviewingLabelActorQuery)",
-            "-F", "owner=\(parsed.owner)",
-            "-F", "name=\(parsed.repo)",
-            "-F", "number=\(parsed.number)"
-        )
-        return try Self.parseReviewingLabelActor(output)
-    }
-
     public func listOpenReviewingLabels() async throws -> ReviewingLabelListing {
         let output = try await shellRunner.run(
             "gh", "api", "graphql",
@@ -500,30 +512,6 @@ public struct GitHubCodeBackend: CodeBackend {
             "-f", "q=\(Self.openReviewingLabelsSearch)"
         )
         return try Self.parseOpenReviewingLabels(output)
-    }
-
-    public func enableAutoMerge(prURL: String) async throws {
-        // Run inside $TMPDIR so gh doesn't pick up the cwd's git config when
-        // detecting the repo. Direct argv (not `sh -c`) eliminates any shell
-        // interpolation surface around `prURL`.
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "merge", prURL, "--auto", "--squash", "--delete-branch"],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
-    }
-
-    /// Same invocation as `enableAutoMerge` minus `--auto`, which is the whole
-    /// difference: `--auto` queues the merge behind GitHub's required checks
-    /// and reviews, while this merges immediately. GitHub still refuses if the
-    /// PR is genuinely unmergeable, but it will NOT wait for pending checks —
-    /// so callers must have verified greenness themselves (#888).
-    public func mergeNow(prURL: String) async throws {
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "merge", prURL, "--squash", "--delete-branch"],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
     }
 
     /// One GraphQL read of everything the manual merge gates need, plus the
@@ -550,7 +538,7 @@ public struct GitHubCodeBackend: CodeBackend {
     /// `gh pr merge` with the repo's method, `--delete-branch`, and
     /// `--match-head-commit`, so GitHub itself refuses if the head moved
     /// after the caller's snapshot (CROW-1598). No `--admin`, no `--auto`.
-    /// Direct argv from `$TMPDIR`, like `mergeNow`.
+    /// Direct argv from `$TMPDIR`, so gh doesn't infer the repo from the cwd.
     public func merge(prURL: String, method: PRMergeMethod, matchHeadCommit: String) async throws {
         guard Self.isSafeCommitSha(matchHeadCommit) else {
             throw ProviderError.commandFailed("merge: refusing malformed head SHA \(matchHeadCommit)")
@@ -567,6 +555,27 @@ public struct GitHubCodeBackend: CodeBackend {
     /// out of `gh`'s argv, where `--…` would read as a flag.
     nonisolated static func isSafeCommitSha(_ sha: String) -> Bool {
         PRMergeSnapshot.isCommitSha(sha)
+    }
+
+    /// One GraphQL read of the base branch's rulesets and classic branch
+    /// protection (crow#1972), on the PR's own host.
+    public func baseRequiresUpToDateBranch(prURL: String, baseBranch: String) async throws -> Bool? {
+        guard let parsed = Session.parseReviewPR(url: prURL),
+              let host = URL(string: prURL)?.host, !host.isEmpty, !baseBranch.isEmpty else {
+            throw ProviderError.commandFailed("baseRequiresUpToDateBranch: could not parse \(prURL)")
+        }
+        let output = try await shellRunner.run(
+            args: [
+                "gh", "api", "graphql", "--hostname", host,
+                "-f", "query=\(Self.baseUpToDateRuleQuery)",
+                "-f", "owner=\(parsed.owner)",
+                "-f", "name=\(parsed.repo)",
+                "-f", "ref=refs/heads/\(baseBranch)",
+            ],
+            env: [:],
+            cwd: NSTemporaryDirectory()
+        )
+        return try Self.parseBaseUpToDateRule(output)
     }
 
     public func updateBranch(prURL: String) async throws {
@@ -622,7 +631,7 @@ public struct GitHubCodeBackend: CodeBackend {
     public func fetchPRMetadata(prURL: String) async throws -> PRMetadata {
         let output = try await shellRunner.run(
             "gh", "pr", "view", prURL,
-            "--json", "title,headRefName,headRefOid,baseRefName,number,author,labels,additions,deletions"
+            "--json", "title,headRefName,headRefOid,baseRefName,number,author,additions,deletions"
         )
         guard let metadata = Self.parsePRMetadata(output) else {
             throw ProviderError.commandFailed("fetchPRMetadata: failed to parse `gh pr view` output")
@@ -630,16 +639,14 @@ public struct GitHubCodeBackend: CodeBackend {
         return metadata
     }
 
-    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,labels,additions,deletions`.
-    /// `labels` is an array of `{name, …}` objects; a missing one reads as no
-    /// labels, and a missing `additions` or `deletions` as an unknown diff
-    /// size (crow#1816).
+    /// Parse `gh pr view --json title,headRefName,headRefOid,baseRefName,number,author,additions,deletions`.
+    /// A missing `additions` or `deletions` reads as an unknown diff size
+    /// (crow#1816).
     static func parsePRMetadata(_ output: String) -> PRMetadata? {
         guard let data = output.data(using: .utf8),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
-        let labels = ((json["labels"] as? [[String: Any]]) ?? []).compactMap { $0["name"] as? String }
         return PRMetadata(
             title: (json["title"] as? String) ?? "",
             number: (json["number"] as? Int) ?? 0,
@@ -647,49 +654,74 @@ public struct GitHubCodeBackend: CodeBackend {
             headRefOid: (json["headRefOid"] as? String) ?? "",
             baseRefName: (json["baseRefName"] as? String) ?? "",
             author: ((json["author"] as? [String: Any])?["login"] as? String) ?? "",
-            labels: labels,
             additions: json["additions"] as? Int,
             deletions: json["deletions"] as? Int
         )
     }
 
-    // MARK: - Review round budget (crow#1816)
-
-    public func ensureLabel(repo: String, name: String, color: String, description: String) async throws {
-        do {
-            _ = try await shellRunner.run(
-                "gh", "label", "create", name,
-                "--repo", repo,
-                "--color", color,
-                "--description", description
-            )
-        } catch ShellRunnerError.nonZeroExit(_, let output) where output.localizedCaseInsensitiveContains("already exists") {
-            return
+    /// `gh api user` on the PR's own host: a GitHub Enterprise PR has a
+    /// different viewer from github.com. The login's line is marked, because
+    /// the runner merges stderr in: a `gh` notice beside a bare login would
+    /// read as somebody else's.
+    public func viewerLogin(prURL: String) async throws -> String {
+        guard let host = URL(string: prURL)?.host, !host.isEmpty else {
+            throw ProviderError.commandFailed("viewerLogin: no host in \(prURL)")
         }
-    }
-
-    public func addLabel(prURL: String, name: String) async throws {
-        // Direct argv from a temp directory, like `addReviewingLabel`: the
-        // review clone is untrusted PR code, and the daemon never labels from it.
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "edit", prURL, "--add-label", name],
+        let output = try await shellRunner.run(
+            args: ["gh", "api", "--hostname", host, "user", "--jq", "\"\(Self.viewerMark)\" + .login"],
             env: [:],
             cwd: NSTemporaryDirectory()
         )
+        let logins = output.split(whereSeparator: \.isNewline)
+            .filter { $0.hasPrefix(Self.viewerMark) }
+            .map { $0.dropFirst(Self.viewerMark.count).trimmingCharacters(in: .whitespaces) }
+        guard logins.count == 1, let login = logins.first, !login.isEmpty else {
+            throw ProviderError.commandFailed("viewerLogin: gh printed no login")
+        }
+        return login
     }
 
-    public func commentOnPR(prURL: String, body: String) async throws {
-        // Direct argv, never a shell: the body goes to `gh` as one argument.
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "comment", prURL, "--body", body],
-            env: [:],
-            cwd: NSTemporaryDirectory()
-        )
+    private static let viewerMark = "crow-viewer:"
+
+    // MARK: - A review that can't finish (crow#1921)
+
+    public func failPendingSelfReview(
+        prURL: String, shas: [String], description: String
+    ) async throws -> [String] {
+        guard let target = ReviewBodyPost.Target(prURL: prURL) else { return [] }
+        // Direct argv from a temp directory, like `addMergeLabel`.
+        func gh(_ args: [String]) async throws -> String {
+            try await shellRunner.run(args: ["gh"] + args, env: [:], cwd: NSTemporaryDirectory())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let api = ["api", "--hostname", target.host]
+        let viewer = try await gh(api + ["user", "--jq", ".login"])
+        // The round may have read a commit pushed after it started.
+        let head = try await gh(["pr", "view", prURL, "--json", "headRefOid", "--jq", ".headRefOid"])
+        var seen: Set<String> = []
+        var changed: [String] = []
+        for sha in (shas + [head]).compactMap(ReviewBodyPost.normalizedHeadSHA) where seen.insert(sha).inserted {
+            // Newest first, so the first `crow/review` is the one that counts.
+            let latest = try await gh(api + [
+                "repos/\(target.repoSlug)/commits/\(sha)/statuses?per_page=100",
+                "--jq", "[.[] | select(.context == \"\(ReviewBodyPost.selfReviewContext)\")][0] "
+                    + "| select(. != null) | .state + \" \" + (.creator.login // \"\")",
+            ])
+            guard !viewer.isEmpty, latest.lowercased() == "pending \(viewer.lowercased())" else { continue }
+            _ = try await gh(api + [
+                "--method", "POST", "repos/\(target.repoSlug)/statuses/\(sha)",
+                "-f", "state=error", "-f", "context=\(ReviewBodyPost.selfReviewContext)",
+                "-f", "description=\(description)", "-f", "target_url=\(target.url)",
+            ])
+            changed.append(sha)
+        }
+        return changed
     }
 
-    // MARK: - Session merge modes (crow#1817)
+    // MARK: - Merge settings (crow#1817)
 
-    /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like `addLabel`.
+    /// `gh pr edit --remove-label`, direct argv from `$TMPDIR` like
+    /// `addMergeLabel`.
     /// Removing a label the PR doesn't carry is already a no-op on GitHub; the
     /// one failure that also means "nothing to remove" is gh's label lookup,
     /// `'<name>' not found`, when the repo has no such label at all. Every
@@ -711,12 +743,28 @@ public struct GitHubCodeBackend: CodeBackend {
         output.localizedCaseInsensitiveContains("'\(name)' not found")
     }
 
+    /// gh also fails when auto-merge is already off (someone turned it off on
+    /// GitHub, or GitHub did). Its message doesn't say which, so a failure
+    /// counts only if the PR doesn't read as off.
     public func disableAutoMerge(prURL: String) async throws {
-        _ = try await shellRunner.run(
-            args: ["gh", "pr", "merge", prURL, "--disable-auto"],
+        do {
+            _ = try await shellRunner.run(
+                args: ["gh", "pr", "merge", prURL, "--disable-auto"],
+                env: [:],
+                cwd: NSTemporaryDirectory()
+            )
+        } catch {
+            guard (try? await isAutoMergeOff(prURL: prURL)) == true else { throw error }
+        }
+    }
+
+    public func isAutoMergeOff(prURL: String) async throws -> Bool {
+        let output = try await shellRunner.run(
+            args: ["gh", "pr", "view", prURL, "--json", "autoMergeRequest", "--jq", ".autoMergeRequest == null"],
             env: [:],
             cwd: NSTemporaryDirectory()
         )
+        return output.trimmingCharacters(in: .whitespacesAndNewlines) == "true"
     }
 
     /// `gh pr ready --undo`: back to a draft.

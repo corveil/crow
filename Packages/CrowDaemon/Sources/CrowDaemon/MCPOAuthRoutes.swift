@@ -22,8 +22,8 @@ import NIOCore
 /// its own auth, the way `/mcp` does. The gate that matters is the consent POST:
 /// it **always** requires the web password — from loopback too — and with no
 /// password configured the page refuses and issues nothing. Leaning on
-/// `WebAuthMiddleware` instead would issue tokens to anyone on a daemon with no
-/// password, because that gate is opt-in.
+/// `WebAuthMiddleware` instead would issue tokens to any local-direct peer without
+/// a password, and refuse the connectors, which have no session cookie.
 ///
 /// Access tokens are ordinary `MCPTokenRecord`s carrying their grant's id, so
 /// `MCPRoutes` validates them exactly as it validates minted ones, and they reach
@@ -358,8 +358,7 @@ enum MCPOAuthRoutes {
     }
 
     static func hasWebPassword(_ config: AppConfig) -> Bool {
-        guard let webAuth = config.webAuth else { return false }
-        return !webAuth.hashB64.isEmpty
+        WebAuthGuard.hasPassword(config)
     }
 
     // MARK: - Responses

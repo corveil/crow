@@ -477,8 +477,8 @@ import CrowPersistence
 }
 
 /// The per-request/-upgrade authorize() matrix — the crux of the model: local is
-/// always trusted, the gate is inert until a password is set, and once set only a
-/// loopback https proxy with a valid session gets in.
+/// always trusted, everything else is refused until a password is set, and once set
+/// only a loopback https proxy with a valid session gets in.
 @Suite struct WebAuthGuardTests {
     private func peer(_ ip: String) -> SocketAddress? { try? SocketAddress(ipAddress: ip, port: 8787) }
     private func withPassword() -> AppConfig {
@@ -496,12 +496,56 @@ import CrowPersistence
         #expect(d.reason == "local")
     }
 
-    @Test func noPasswordIsInertForRemote() {
-        // Opt-in: with no password configured a proxied peer is still allowed.
-        let d = WebAuthGuard.authorize(
-            remoteAddress: peer("127.0.0.1"), cookieHeader: nil, forwardedFor: "1.2.3.4", forwardedProto: "https",
-            configProvider: { AppConfig() }, sessions: SessionStore())
-        #expect(d.isAuthorized)
+    @Test func noPasswordDeniesProxiedPeer() {
+        // Remote access is off until a password exists, https or not.
+        for proto in ["https", "http", nil] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer("127.0.0.1"), cookieHeader: nil, forwardedFor: "1.2.3.4", forwardedProto: proto,
+                configProvider: { AppConfig() }, sessions: SessionStore())
+            #expect(!d.isAuthorized)
+            #expect(d == .remoteAccessOff)
+            #expect(d.reason == "no web password — remote access off")
+        }
+    }
+
+    @Test func noPasswordDeniesDirectNonLoopbackPeer() {
+        for ip in ["192.168.1.9", "100.64.0.5", "8.8.8.8"] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer(ip), cookieHeader: nil, forwardedFor: nil, forwardedProto: nil,
+                configProvider: { AppConfig() }, sessions: SessionStore())
+            #expect(d == .remoteAccessOff, "\(ip) must be refused")
+        }
+        // An unknown peer address is not loopback either.
+        #expect(WebAuthGuard.authorize(
+            remoteAddress: nil, cookieHeader: nil, forwardedFor: nil, forwardedProto: nil,
+            configProvider: { AppConfig() }, sessions: SessionStore()) == .remoteAccessOff)
+    }
+
+    @Test func noPasswordStillTrustsLocalDirectWithoutLoadingConfig() {
+        for ip in ["127.0.0.1", "::1"] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer(ip), cookieHeader: nil, forwardedFor: nil, forwardedProto: nil,
+                configProvider: { Issue.record("local-direct must not load the config"); return AppConfig() },
+                sessions: SessionStore())
+            #expect(d.isAuthorized)
+            #expect(d.reason == "local")
+        }
+    }
+
+    @Test func passwordGoneMeansOffEvenWithALiveSession() {
+        // The password was cleared while a session was open, its hash is blank, or
+        // the config can't be read: each counts as no password.
+        let sessions = SessionStore()
+        let token = sessions.issue()
+        var blank = AppConfig()
+        blank.webAuth = WebAuthConfig(hashB64: "", saltB64: "", iterations: 0)
+        for config in [AppConfig(), blank, nil] {
+            let d = WebAuthGuard.authorize(
+                remoteAddress: peer("127.0.0.1"), cookieHeader: "crow_session=\(token)",
+                forwardedFor: "9.9.9.9", forwardedProto: "https",
+                configProvider: { config }, sessions: sessions)
+            #expect(d == .remoteAccessOff)
+        }
     }
 
     @Test func nonLoopbackDeniedOncePasswordSet() {
@@ -1187,6 +1231,55 @@ import CrowPersistence
         }
     }
 
+    @Test func pickingAnotherMachineAndSayingThisOneStaysUpAreLocalOnly() {
+        // crow#1832: a Manager sent to another machine (or to whichever
+        // Automatic picks) is queued with this machine's Corveil key, like
+        // `dispatch-send`; `always_on` goes into every heartbeat, like the
+        // label. A plain create-manager, or one started here, stays open.
+        for host in ["auto", " AUTO ", "Mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
+            let req = JSONRPCRequest(id: 1, method: "create-manager", params: [
+                "workspace": .string("Acme"), "host": .string(host), "prompt": .string("Hello"),
+            ])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "starting a Manager on another machine is local-only", "\(host)")
+        }
+        for params: [String: JSONValue] in [
+            ["workspace": .string("Acme")], ["host": .string("this")], ["host": .string(" Local ")],
+            ["host": .string("  ")], ["host": .null],
+        ] {
+            let req = JSONRPCRequest(id: 1, method: "create-manager", params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(params)")
+        }
+        // crow#1941: a session with no parent sent elsewhere is queued the same
+        // way. New's plain spawn-child, and one started
+        // here, stay open.
+        for host in ["auto", " AUTO ", "Mini", "BBBB0000-0000-4000-8000-0000000000B1"] {
+            let req = JSONRPCRequest(id: 1, method: "spawn-child", params: [
+                "workspace": .string("Acme"), "repo": .string("widgets"), "task": .string("Fix it"),
+                "host": .string(host),
+            ])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "starting a session on another machine is local-only", "\(host)")
+        }
+        for params: [String: JSONValue] in [
+            ["workspace": .string("Acme"), "repo": .string("widgets"), "task": .string("Fix it")],
+            ["host": .string("this")], ["host": .string(" Local ")], ["host": .string("  ")], ["host": .null],
+        ] {
+            let req = JSONRPCRequest(id: 1, method: "spawn-child", params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(params)")
+        }
+        for value: JSONValue in [.bool(true), .null] {
+            let req = JSONRPCRequest(id: 1, method: "machine-set", params: ["always_on": value])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "setting whether this machine stays up is local-only")
+        }
+        // Weights stay on this machine and spend no key; the pick log is a read.
+        for method in ["machines-weight-set", "machines-picks-get"] {
+            let req = JSONRPCRequest(id: 1, method: method, params: ["machine": .string("this"), "weight": .string("prefer")])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
+        }
+    }
+
     @Test func previewingTheLiveStatePushIsLocalOnly() {
         // crow#1825: the preview resolves the gateway keys (possibly an
         // `op read`) to pick a destination, and prints every opted-in
@@ -1537,7 +1630,9 @@ import CrowPersistence
         defer { try? FileManager.default.removeItem(atPath: devRoot) }
         try ConfigStore.saveConfig(AppConfig(), devRoot: devRoot)
 
-        for method in ["workspace-list", "workspace-get", "workspace-add",
+        // `workspace-repos` (crow#1834) too: the web sidebar's new-session
+        // draft, used from a phone, picks its repo from it.
+        for method in ["workspace-list", "workspace-get", "workspace-repos", "workspace-add",
                        "workspace-edit", "workspace-remove"] {
             let req = JSONRPCRequest(id: 1, method: method, params: [
                 "workspace": .string("Acme"), "name": .string("Acme"),

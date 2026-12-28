@@ -42,6 +42,8 @@ SKIP_LAUNCH=false
 SKIP_ASSIGN=false
 SKIP_PROJECT_STATUS=false
 EXPLORE=false
+# The session runs an epic's cascade (`crow start-work --cascade`).
+CASCADE=false
 BASE_BRANCH=""
 # How the agent runs (#1622): --runtime terminal|sdk, or empty for the
 # configured default. SESSION_RUNTIME is what crowd resolved for the session.
@@ -52,10 +54,45 @@ RUNTIME=""
 SESSION_RUNTIME=""
 SDK_AGENT_KIND=""
 SESSION_AGENT_KIND=""
+# An SDK session's model, effort and permission mode (crow#1988), passed to
+# `crow new-session`, which checks them. Empty: the session's defaults.
+MODEL=""
+EFFORT=""
+PERMISSION_MODE=""
 
 # Runtime state
 TERMINAL_ID=""
 CROW_BIN=""
+
+# Known errors this run retried, as JSON string elements (`"git-fetch"`). They
+# go out as `retries` in the result; `crow start-work` adds its own to them.
+RETRIES=""
+
+# After a `new-session` crowd didn't answer (crow#1935): how long to wait for
+# it to answer again, and the pause between checks, in seconds.
+CROWD_WAIT=60
+CROWD_POLL=2
+
+# One `git fetch` at a time per clone (crow#1934): how long to wait for the
+# clone's lock, and the pause before a failed fetch's one retry, in seconds.
+FETCH_LOCK_WAIT=60
+FETCH_RETRY_DELAY=1
+# --origin-fetched: the caller fetched origin moments ago (`crow start-work`
+# does, while it reads the ticket). --fetch-only: do that fetch, nothing else.
+ORIGIN_FETCHED=false
+FETCH_ONLY=false
+
+# Assigning the ticket and moving its board card run beside the launch
+# (start_housekeeping): how long one call may take, and how long to wait for
+# the lot once the agent has started, in seconds.
+HOUSEKEEPING_CALL_LIMIT=45
+HOUSEKEEPING_WAIT=20
+HOUSEKEEPING_PID=""
+HOUSEKEEPING_LOG=""
+
+# What went wrong without failing the run, as JSON string elements. They go out
+# as `warnings` in the result.
+WARNINGS=""
 
 # Cached login-shell PATH (mirrors ShellEnvironment in Packages/CrowCore).
 LOGIN_PATH=""
@@ -527,17 +564,62 @@ codex_gateway_overrides() {
   log "Codex gateway: routing through $base (X-Corveil-Upstream: $upstream)"
 }
 
+# The text of a JSON string. It can hold any tool's output, so backslashes are
+# escaped too and control characters become spaces: either would make the
+# result invalid JSON.
+json_escape() {
+  printf '%s' "$1" | LC_ALL=C tr '\000-\037' ' ' | LC_ALL=C sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
 die() {
   local step="$1" msg="$2"
   local partial=""
   if [[ -n "$SESSION_ID" ]]; then
     partial=", \"partial\": {\"session_id\": \"$SESSION_ID\"}"
   fi
-  printf '{"status":"error","step":"%s","message":"%s"%s}\n' \
+  printf '{"status":"error","step":"%s","message":"%s"%s%s}\n' \
     "$step" \
-    "$(echo "$msg" | sed 's/"/\\"/g' | tr '\n' ' ')" \
-    "$partial"
+    "$(json_escape "$msg")" \
+    "$partial" \
+    "$(retries_field)"
   exit 1
+}
+
+# The result's `retries` field, or nothing when nothing was retried.
+retries_field() {
+  [[ -z "$RETRIES" ]] || printf ', "retries": [%s]' "$RETRIES"
+}
+
+# Add one line to the result's `warnings`.
+add_warning() {
+  WARNINGS="${WARNINGS:+$WARNINGS, }\"$(json_escape "$1")\""
+}
+
+# The result's `warnings` field, or nothing when there are none.
+warnings_field() {
+  [[ -z "$WARNINGS" ]] || printf ', "warnings": [%s]' "$WARNINGS"
+}
+
+# Run a command for at most HOUSEKEEPING_CALL_LIMIT seconds, then stop it and
+# return 124. `gh` has no timeout of its own, macOS has no timeout(1), and Go
+# programs ignore the SIGALRM a perl `alarm` would send. The command gets its
+# own process group (`set -m`), so whatever it started stops with it.
+run_bounded() {
+  local limit="$HOUSEKEEPING_CALL_LIMIT" pid watcher status=0
+  set -m
+  "$@" </dev/null &
+  pid=$!
+  ( sleep "$limit"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) </dev/null >/dev/null 2>&1 &
+  watcher=$!
+  set +m
+  wait "$pid" 2>/dev/null || status=$?
+  kill -TERM -- "-$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  if [[ "$status" -eq 143 || "$status" -eq 137 ]]; then
+    log "$1 ${2:-} didn't answer within ${limit}s; stopped it"
+    return 124
+  fi
+  return "$status"
 }
 
 # ─── Argument Parsing ────────────────────────────────────────────────────────
@@ -579,6 +661,11 @@ Optional:
                              runtime on and claude-code or codex, and takes no
                              --agent-binary / --claude-binary. Defaults to the
                              configured runtime for work sessions.
+  --model <model>            The SDK session's model.
+  --effort <level>           The SDK session's effort level.
+  --permission-mode <mode>   The SDK session's permission mode: plan | default |
+                             acceptEdits | auto. These three are refused for a
+                             session that runs in a terminal.
   --session-id <uuid>        Existing session ID (for secondary repos)
   --session-env KEY=VALUE    Inject KEY=VALUE into the new session's per-worktree
                              .claude/settings.local.json .env (repeatable).
@@ -592,7 +679,13 @@ Optional:
   --skip-launch              Skip agent launch
   --skip-assign              Skip auto-assign
   --skip-project-status      Skip project status mutation
+  --origin-fetched           The caller just fetched origin in --repo-path, so
+                             don't fetch it again unless a branch is missing
+  --fetch-only               Fetch origin in --repo-path (the only argument it
+                             needs), one at a time per clone, and exit
   --explore                  Exploration session (read/explain seed; skips assign + board status)
+  --cascade                  An epic's cascade session: marks it, never uses a PR's
+                             branch, and pre-approves the commands the cascade runs
   --help                     Show this help
 EOF
   exit 0
@@ -623,6 +716,9 @@ parse_args() {
       --agent-binary)      AGENT_BINARY="$2"; shift 2 ;;
       --claude-binary)     CLAUDE_BINARY="$2"; shift 2 ;;
       --runtime)           RUNTIME="$2"; shift 2 ;;
+      --model)             MODEL="$2"; shift 2 ;;
+      --effort)            EFFORT="$2"; shift 2 ;;
+      --permission-mode)   PERMISSION_MODE="$2"; shift 2 ;;
       --session-id)        SESSION_ID="$2"; shift 2 ;;
       --session-env)
         [[ "$2" == *=* ]] || die "parse_args" "--session-env expects KEY=VALUE, got: $2"
@@ -634,10 +730,18 @@ parse_args() {
       --skip-assign)       SKIP_ASSIGN=true; shift ;;
       --skip-project-status) SKIP_PROJECT_STATUS=true; shift ;;
       --explore)           EXPLORE=true; shift ;;
+      --cascade)           CASCADE=true; shift ;;
+      --origin-fetched)    ORIGIN_FETCHED=true; shift ;;
+      --fetch-only)        FETCH_ONLY=true; shift ;;
       --help)              usage ;;
       *)                   die "parse_args" "Unknown argument: $1" ;;
     esac
   done
+
+  if [[ "$FETCH_ONLY" == true ]]; then
+    [[ -n "$REPO_PATH" ]] || die "parse_args" "Missing required arguments: --repo-path"
+    return
+  fi
 
   # Validate required args
   local missing=()
@@ -692,6 +796,14 @@ parse_args() {
   if [[ "$EXPLORE" == "true" ]]; then
     SKIP_ASSIGN=true
     SKIP_PROJECT_STATUS=true
+    PR_BRANCH=""
+    PR_URL=""
+    PR_NUMBER=""
+  fi
+
+  # A cascade session opens no PR, and a sub-ticket's PR can name the epic.
+  if [[ "$CASCADE" == "true" ]]; then
+    [[ "$EXPLORE" != "true" ]] || die "parse_args" "--cascade can't be combined with --explore"
     PR_BRANCH=""
     PR_URL=""
     PR_NUMBER=""
@@ -1076,13 +1188,124 @@ validate_worktree_path() {
   die "validate_worktree_path" "Worktree path '$WORKTREE_PATH' is not allowed: $reason. Expected $display_root/{workspace}/{dir} (one folder directly inside a configured workspace) or $display_root/crow-reviews/{dir}. Configured workspaces: $configured. Fix: create the worktree under one of those workspaces, or add its folder as a workspace with \`crow workspace add --name <folder>\`."
 }
 
+# Remove credentials from the URLs in a tool's output: everything between
+# `://` and the last `@` of that word, and an http(s) URL's query. Greedy on
+# purpose, since a raw password can itself hold `/` or `@`.
+scrub_url_credentials() {
+  LC_ALL=C sed -E \
+    -e "s#://[^[:space:]'\"]*@#://#g" \
+    -e "s#(https?://[^[:space:]'\"?]*)\?[^[:space:]'\"]*#\1#g"
+}
+
+# `git fetch origin` in $REPO_PATH, one at a time per clone (crow#1934). When a
+# remote ref has moved, concurrent fetches in one clone race to update it and
+# the losers exit 1 with "cannot lock ref". The lock file sits in the git common
+# dir, so linked worktrees share it and other clones don't.
+#
+# macOS has no flock(1), so perl takes the flock(2). The kernel drops it when
+# perl exits, however it exits, so a setup that dies leaves no stale lock. git
+# doesn't inherit the descriptor (perl opens it close-on-exec), so a background
+# `git maintenance` or ssh master can't keep it. The wait is bounded: past
+# FETCH_LOCK_WAIT, or with no usable perl or lock file, the fetch just runs,
+# and setup_worktree's retry covers a lost race.
+fetch_origin() {
+  local fetch=(git -C "$REPO_PATH" fetch --quiet origin)
+  local common_dir=""
+  common_dir=$(cd "$REPO_PATH" 2>/dev/null \
+    && dir=$(git rev-parse --git-common-dir 2>/dev/null) \
+    && cd "$dir" 2>/dev/null && pwd -P) || common_dir=""
+  if [[ -z "$common_dir" ]] || ! perl -MFcntl=:flock -MErrno -e 1 >/dev/null 2>&1; then
+    "${fetch[@]}"
+    return
+  fi
+  # shellcheck disable=SC2016  # perl's variables, not the shell's
+  perl -MFcntl=:flock -MErrno -e '
+    my ($path, $wait) = splice(@ARGV, 0, 2);
+    my $lock;
+    if (open($lock, ">>", $path)) {
+      my $deadline = time + $wait;
+      until (flock($lock, LOCK_EX | LOCK_NB)) {
+        last unless $!{EWOULDBLOCK} || $!{EINTR};
+        if (time >= $deadline) {
+          print STDERR "another fetch held $path for ${wait}s; fetching anyway\n";
+          last;
+        }
+        select(undef, undef, undef, 0.1);
+      }
+    }
+    my $status = system { $ARGV[0] } @ARGV;
+    exit($status == -1 ? 127 : $status & 127 ? 128 + ($status & 127) : $status >> 8);
+  ' "$common_dir/crow-fetch.lock" "$FETCH_LOCK_WAIT" "${fetch[@]}"
+}
+
+# Fetch origin, retrying a failure once: a fetch outside setup.sh (an agent's,
+# the operator's) doesn't take our lock. A second failure ends the run with the
+# tail of git's own error.
+fetch_origin_or_die() {
+  local output attempt
+  for attempt in 1 2; do
+    if output=$(fetch_origin 2>&1); then
+      [[ -z "$output" ]] || scrub_url_credentials <<< "$output" >&2
+      return 0
+    fi
+    output=$(scrub_url_credentials <<< "$output")
+    log "git fetch origin failed (attempt $attempt of 2): $output"
+    if [[ "$attempt" == 1 ]]; then
+      RETRIES="${RETRIES:+$RETRIES, }\"git-fetch\""
+      sleep "$FETCH_RETRY_DELAY"
+    fi
+  done
+  if [[ ${#output} -gt 400 ]]; then output="...${output: -400}"; fi
+  die "git_fetch" "git fetch origin failed: ${output:-git printed no error}"
+}
+
+# --fetch-only: one try, no retry. `crow start-work` runs this while it reads the
+# ticket; when it fails, the setup that follows fetches again, with its retry.
+fetch_only() {
+  local output
+  if ! output=$(fetch_origin 2>&1); then
+    output=$(scrub_url_credentials <<< "$output")
+    die "git_fetch" "git fetch origin failed: ${output:-git printed no error}"
+  fi
+  printf '{"status":"ok"}\n'
+}
+
+# True when $REPO_PATH has origin's branch $1.
+has_origin_branch() {
+  git -C "$REPO_PATH" show-ref --verify --quiet "refs/remotes/origin/$1"
+}
+
+# True when origin has $BRANCH. Asks origin only when the clone can't tell:
+# after a fetch of every head, a branch the clone doesn't have isn't there. One
+# it does have may since have been deleted (a fetch doesn't prune), and a clone
+# that fetches only some branches knows nothing about the others.
+branch_on_origin() {
+  local refspecs
+  if ! has_origin_branch "$BRANCH"; then
+    refspecs=$(git -C "$REPO_PATH" config --get-all remote.origin.fetch 2>/dev/null) || refspecs=""
+    if grep -qxF '+refs/heads/*:refs/remotes/origin/*' <<< "$refspecs" && ! grep -q '^\^' <<< "$refspecs"; then
+      return 1
+    fi
+  fi
+  [[ -n "$(git -C "$REPO_PATH" ls-remote --heads origin "$BRANCH" 2>/dev/null)" ]]
+}
+
 setup_worktree() {
-  log "Fetching origin..."
-  if ! git -C "$REPO_PATH" fetch origin >&2 2>&1; then
-    die "git_fetch" "git fetch origin failed"
+  if [[ "$ORIGIN_FETCHED" == true ]]; then
+    log "Origin was just fetched by the caller"
+  else
+    log "Fetching origin..."
+    fetch_origin_or_die
   fi
 
   resolve_base_branch
+
+  # The caller's fetch ran beside its search for the ticket's PR, so a branch
+  # pushed in between can be missing.
+  if [[ "$ORIGIN_FETCHED" == true ]] && ! has_origin_branch "${PR_BRANCH:-$BASE_BRANCH}"; then
+    log "origin/${PR_BRANCH:-$BASE_BRANCH} is missing; fetching origin again..."
+    fetch_origin_or_die
+  fi
 
   # Determine which branch and tracking mode to use
   local use_branch="$BRANCH"
@@ -1097,9 +1320,7 @@ setup_worktree() {
     log "Using PR branch: $PR_BRANCH"
   else
     # Check if branch already exists on remote
-    local remote_check
-    remote_check=$(git -C "$REPO_PATH" ls-remote --heads origin "$BRANCH" 2>/dev/null) || true
-    if [[ -n "$remote_check" ]]; then
+    if branch_on_origin; then
       track_flag="--track"
       base_ref="origin/$BRANCH"
       log "Branch $BRANCH exists on remote, will track"
@@ -1139,16 +1360,35 @@ setup_worktree() {
 # ─── Crow Session ────────────────────────────────────────────────────────────
 
 # The form link URLs are compared in: no fragment, query or trailing slash,
-# no PR tab (`/files`, `/commits`, `/checks`), and lowercase, since GitHub
-# owners and repos ignore case. For comparing only: links keep the URL given.
+# no PR tab (`/files`, `/changes`, `/commits/<sha>`, …), and lowercase, since
+# GitHub owners and repos ignore case. For comparing only: links keep the URL given.
 link_url_key() {
   local url="${1%%#*}"
+  local pull='^(.*/pull/[0-9]+)/(files|changes|commits|checks|conflicts)(/[^/]+)?$'
   url="${url%%\?*}"
   while [[ "$url" == */ ]]; do url="${url%/}"; done
-  case "$url" in
-    */files|*/commits|*/checks) url="${url%/*}" ;;
-  esac
+  if [[ "$url" =~ $pull ]]; then url="${BASH_REMATCH[1]}"; fi
   printf '%s' "$url" | tr '[:upper:]' '[:lower:]'
+}
+
+# A fresh UUID, or nothing when this host can't make one.
+new_request_key() {
+  uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid 2>/dev/null || true
+}
+
+# Ask crowd about this run's request key until it answers, for up to CROWD_WAIT
+# seconds (a check already under way finishes first). Prints its answer.
+# 0: crowd knows request keys, so sending new-session again is safe.
+# 75: crowd never answered. Anything else: it answered but doesn't know request
+# keys (an older crowd), and would create a second session.
+find_by_request_key() {
+  local key="$1" deadline=$((SECONDS + CROWD_WAIT)) status
+  while true; do
+    status=0
+    "$CROW_BIN" find-session --request-key "$key" 2>/dev/null || status=$?
+    [[ "$status" -eq 75 && $SECONDS -lt $deadline ]] || return "$status"
+    sleep "$CROWD_POLL"
+  done
 }
 
 create_session() {
@@ -1158,6 +1398,7 @@ create_session() {
     local result
     local ns_args=("$CROW_BIN" new-session --name "$SESSION_NAME")
     [[ "$EXPLORE" == "true" ]] && ns_args+=(--explore)
+    [[ "$CASCADE" == "true" ]] && ns_args+=(--cascade)
     # The runtime and the agent (#1622). crowd resolves the session's runtime
     # from these: an explicit --runtime wins, else the configured default,
     # which only applies to an agent the SDK runs (Claude Code, and Codex for
@@ -1168,7 +1409,45 @@ create_session() {
       [[ -n "$RUNTIME" ]] && ns_args+=(--runtime "$RUNTIME")
       [[ -n "$AGENT_KIND" ]] && ns_args+=(--agent "$AGENT_KIND")
     fi
-    if ! result=$("${ns_args[@]}" 2>&1); then
+    [[ -n "$MODEL" ]] && ns_args+=(--model "$MODEL")
+    [[ -n "$EFFORT" ]] && ns_args+=(--effort "$EFFORT")
+    [[ -n "$PERMISSION_MODE" ]] && ns_args+=(--permission-mode "$PERMISSION_MODE")
+    # crowd may create the session and its reply still get lost (crow#1935).
+    # The key is this run's own: sent again, it returns the session the first
+    # request created, or creates it if that one never arrived.
+    local request_key status=0
+    local keyed_args=("${ns_args[@]}")
+    request_key=$(new_request_key)
+    [[ -n "$request_key" ]] && keyed_args+=(--request-key "$request_key")
+    result=$("${keyed_args[@]}" 2>&1) || status=$?
+    # A crow CLI from before the key refuses the flag without asking crowd
+    # anything: create the session as that CLI always has, with no retry.
+    if [[ "$status" -ne 0 && "$result" == *"Unknown option '--request-key'"* ]]; then
+      log "This crow CLI has no --request-key; creating the session without one"
+      status=0
+      result=$("${ns_args[@]}" 2>&1) || status=$?
+      request_key=""
+    fi
+    # 75: crowd didn't answer. Any other failure is a refusal, and stays one.
+    if [[ "$status" -eq 75 && -n "$request_key" ]]; then
+      log "crowd didn't answer new-session; checking whether it can be sent again: $result"
+      local find_status=0
+      find_by_request_key "$request_key" >/dev/null || find_status=$?
+      if [[ "$find_status" -eq 0 ]]; then
+        RETRIES="${RETRIES:+$RETRIES, }\"new-session-reply-lost\""
+        status=0
+        result=$("${keyed_args[@]}" 2>&1) || status=$?
+      elif [[ "$find_status" -ne 75 ]]; then
+        die "new_session" "crow new-session got no answer: $result. It wasn't sent again, because this crowd is older than request keys and could create a second session. Look for '$SESSION_NAME' in crow list-sessions before creating another."
+      fi
+      if [[ "$status" -eq 75 ]]; then
+        # One look, so the error names the session when crowd can say.
+        CROWD_WAIT=0
+        SESSION_ID=$(find_by_request_key "$request_key" | json_val "session_id") || true
+        die "new_session" "crow new-session got no answer: $result. The session may exist: once crowd answers, 'crow find-session --request-key $request_key' says whether it does. Pass its session_id as --session-id."
+      fi
+    fi
+    if [[ "$status" -ne 0 ]]; then
       die "new_session" "crow new-session failed: $result"
     fi
     SESSION_ID=$(json_val "session_id" <<< "$result")
@@ -1265,6 +1544,48 @@ create_session() {
 
 # ─── Per-Worktree Settings (attribution trailer) ─────────────────────────────
 
+# What a cascade session may run without a prompt, as a JSON array: what the
+# crow-cascade-epic skill runs in a cascade that goes well. Everything else asks:
+# posting a comment, editing a PR, `crow send`, deleting anything, and the `crow`
+# verbs that can print a gateway key. `gh api repos/*` and `glab api` can write as
+# well as read, which is one reason a cascade reads only trusted people's comments.
+#
+# The files it writes are in {devRoot}/crow-cascades/, not in .claude: Claude Code
+# asks about each write under .claude, whatever these rules say.
+#
+# A rule names each GitLab host the configured workspaces use. A `*` in its place
+# would do nothing beside the trailing `:*`, and without that would match any text,
+# other programs included.
+cascade_gitlab_hosts() {
+  local config_path="$DEV_ROOT/.claude/config.json" hosts=""
+  if [[ -f "$config_path" ]]; then
+    hosts=$(jq -c '[.workspaces[]? | select(.provider == "gitlab" or .taskProvider == "gitlab")
+      | (.host // "") | sub("^https?://"; "") | sub("/.*$"; "") | if . == "" then "gitlab.com" else . end
+      | (., ascii_downcase) | select(test("^[A-Za-z0-9.-]+(:[0-9]+)?$"))] | unique' "$config_path" 2>/dev/null) || hosts=""
+  fi
+  printf '%s' "${hosts:-[]}"
+}
+
+cascade_allow_rules() {
+  # `//` starts an absolute path in a file rule.
+  jq -n --arg dev "$DEV_ROOT" --arg abs "/$DEV_ROOT" --argjson gitlab "$(cascade_gitlab_hosts)" '[
+    "Bash(bash \($dev)/.claude/skills/crow-cascade-epic/cascade.sh *)",
+    "Bash(bash \($dev)/.claude/skills/crow-workspace/setup.sh *)",
+    "Bash(crow list-sessions:*)", "Bash(crow get-session:*)",
+    "Bash(crow list-worktrees:*)", "Bash(crow add-worktree:*)",
+    "Bash(crow list-terminals:*)", "Bash(crow set-autonomy:*)",
+    "Bash(crow merge-gate:*)", "Bash(crow automation get:*)", "Bash(crow defaults get:*)",
+    "Bash(crow workspace list:*)", "Bash(crow workspace get:*)", "Bash(crow workspace repos:*)",
+    "Bash(gh issue view:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh repo view:*)",
+    "Bash(gh api repos/*)", "Bash(gh api user --jq .login)",
+    ($gitlab[] | "Bash(GITLAB_HOST=\(.) glab \("issue view", "mr view", "mr list", "repo view", "api"):*)"),
+    "mcp__jira__jira_search", "mcp__jira__jira_get_issue",
+    "Bash(sleep:*)",
+    "Read(\($abs)/.claude/skills/**)", "Read(\($abs)/.claude/cascades/**)",
+    "Read(\($abs)/crow-cascades/**)", "Edit(\($abs)/crow-cascades/**)"
+  ]'
+}
+
 # Write a per-worktree .claude/settings.local.json that overrides Claude Code's
 # attribution.commit so commits include a `Crow-Session: <uuid>` trailer
 # alongside the standard `Co-Authored-By: Claude` line, and — when this workspace
@@ -1357,8 +1678,14 @@ Crow-Session: $SESSION_ID"
     log "Could not write $CROW_TOOL_ENV_SCRIPT; Bash tool commands will inherit ANTHROPIC_CUSTOM_HEADERS"
   fi
 
+  local allow_rules="[]"
+  if [[ "$CASCADE" == true ]]; then
+    allow_rules=$(cascade_allow_rules) || die "settings_local" "jq failed to build the cascade's permission rules"
+  fi
+
   local merged
   if ! merged=$(jq \
+    --argjson allow "$allow_rules" \
     --argjson want_attr "$want_attribution" \
     --arg commit "$commit_trailer" \
     --argjson want_gw "$WS_HAS_GATEWAY" \
@@ -1370,7 +1697,9 @@ Crow-Session: $SESSION_ID"
      | (if ($session_env | length) > 0 then .env = (.env // {}) + $session_env else . end)
      | (if $want_gw then .env.ANTHROPIC_BASE_URL = $base_url
                        | .env.ANTHROPIC_CUSTOM_HEADERS = $headers
-                       | .env.CLAUDE_ENV_FILE = $tool_env else . end)' \
+                       | .env.CLAUDE_ENV_FILE = $tool_env else . end)
+     | (if ($allow | length) > 0
+        then .permissions.allow = ((.permissions.allow // []) | . + ($allow - .)) else . end)' \
     <<< "$base"); then
     die "settings_local" "jq failed to build settings.local.json"
   fi
@@ -1556,6 +1885,59 @@ remove_commit_hook() {
 
 # ─── GitHub Housekeeping (best-effort) ───────────────────────────────────────
 
+# Assign the ticket and move its board card, beside the agent's launch. The
+# agent needs neither, and `gh` can be slow or stuck, so they don't hold it up.
+#
+# They run in their own process group with SIGHUP ignored, so they finish even
+# when this script, or whoever ran it, is gone. Nothing of theirs keeps our
+# stdout or stderr open: crowd reads both to the end. finish_housekeeping passes
+# their log on. With no log to write, they run here, as they always did.
+start_housekeeping() {
+  if [[ -z "$TICKET_URL" || ( "$SKIP_ASSIGN" == "true" && "$SKIP_PROJECT_STATUS" == "true" ) ]]; then
+    github_ops
+    jira_ops
+    return
+  fi
+  local dir="$DEV_ROOT/.claude/logs"
+  local path="$dir/housekeeping-$SESSION_NAME-$$.log"
+  if ! ( umask 077; mkdir -p "$dir" && : > "$path" ) 2>/dev/null; then
+    log "Can't write $path; assigning the ticket before the launch"
+    github_ops >&2
+    jira_ops >&2
+    return
+  fi
+  HOUSEKEEPING_LOG="$path"
+  log "Assigning the ticket and moving its board card in the background..."
+  set -m
+  ( trap '' HUP; github_ops; jira_ops ) </dev/null >>"$HOUSEKEEPING_LOG" 2>&1 &
+  HOUSEKEEPING_PID=$!
+  set +m
+}
+
+# Once the agent has started, wait up to HOUSEKEEPING_WAIT seconds for
+# start_housekeeping's work and pass on what it logged. Its warnings also go in
+# the result: `crow start-work` shows the operator the result, not this log.
+finish_housekeeping() {
+  [[ -n "$HOUSEKEEPING_PID" ]] || return 0
+  local deadline=$((SECONDS + HOUSEKEEPING_WAIT)) running=true line
+  while true; do
+    kill -0 "$HOUSEKEEPING_PID" 2>/dev/null || { running=false; break; }
+    [[ $SECONDS -lt $deadline ]] || break
+    sleep 0.1
+  done
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >&2
+    [[ "$line" != "[setup.sh] Warning: "* ]] || add_warning "${line#"[setup.sh] Warning: "} (log: $HOUSEKEEPING_LOG)"
+  done < "$HOUSEKEEPING_LOG"
+  if [[ "$running" == true ]]; then
+    line="assigning the ticket and moving its board card is still running in the background (log: $HOUSEKEEPING_LOG)"
+    log "Warning: $line"
+    add_warning "$line"
+  elif [[ -z "$WARNINGS" ]]; then
+    rm -f "$HOUSEKEEPING_LOG"
+  fi
+}
+
 github_ops() {
   if [[ "$PROVIDER" != "github" ]]; then
     return
@@ -1575,7 +1957,7 @@ github_ops() {
   # Auto-assign
   if [[ "$SKIP_ASSIGN" != "true" && -n "$TICKET_URL" ]]; then
     log "Auto-assigning issue..."
-    gh issue edit "$TICKET_URL" --add-assignee @me 2>/dev/null || log "Warning: auto-assign failed"
+    run_bounded gh issue edit "$TICKET_URL" --add-assignee @me >/dev/null || log "Warning: auto-assign failed"
   fi
 
   # Project status mutation
@@ -1598,7 +1980,7 @@ jira_ops() {
   [[ "$SKIP_PROJECT_STATUS" != "true" ]] || return 0
   [[ -n "$TICKET_URL" && -n "$SESSION_ID" ]] || return 0
   log "Transitioning Jira work item to In Progress..."
-  "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress \
+  run_bounded "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress >/dev/null \
     || log "Warning: Jira status transition failed (non-fatal)"
 }
 
@@ -1629,7 +2011,7 @@ GRAPHQL
   )
 
   local item_result
-  item_result=$(gh api graphql -f query="$item_query" 2>/dev/null) || return 1
+  item_result=$(run_bounded gh api graphql -f query="$item_query") || return 1
   local item_id project_id
   item_id=$(echo "$item_result" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
   project_id=$(echo "$item_result" | grep -o '"id":"[^"]*"' | tail -1 | cut -d'"' -f4)
@@ -1640,7 +2022,7 @@ GRAPHQL
     # dropping the transition on the floor. Best-effort, never fatal.
     if [[ -n "$CROW_BIN" && -n "$SESSION_ID" ]]; then
       log "Issue not on any project, using the crow:in-progress label fallback"
-      "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress >/dev/null 2>&1 \
+      run_bounded "$CROW_BIN" transition-ticket --session "$SESSION_ID" --to inProgress >/dev/null \
         || log "Warning: in-progress label fallback failed (non-fatal)"
     else
       log "Issue not on any project, skipping status update"
@@ -1667,7 +2049,7 @@ GRAPHQL
   )
 
   local field_result
-  field_result=$(gh api graphql -f query="$field_query" 2>/dev/null) || return 1
+  field_result=$(run_bounded gh api graphql -f query="$field_query") || return 1
 
   local field_id option_id
   field_id=$(echo "$field_result" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
@@ -1696,7 +2078,7 @@ mutation {
 GRAPHQL
   )
 
-  gh api graphql -f query="$mutation" >/dev/null 2>&1 || return 1
+  run_bounded gh api graphql -f query="$mutation" >/dev/null || return 1
   log "Project status set to In progress"
 }
 
@@ -1739,6 +2121,24 @@ write_prompt() {
 # $token (or full path). Echoes the resolved path, or empty on failure.
 # Usage: resolve_binary <path_token> <config_key> <candidate1> [candidate2 ...]
 # (Implementation lives in the Binary discovery section above — CROW-484.)
+
+# " --plugin-dir '<dir>'" when Crow's session skills are installed (crow#1989):
+# a worktree is its own repository, so Claude Code never finds the skills in
+# {devRoot}/.claude/skills. Keep the path in step with SessionSkills in Swift.
+claude_skills_args() {
+  local plugin="$DEV_ROOT/.claude/session-plugin"
+  [[ -f "$plugin/.claude-plugin/plugin.json" ]] || return 0
+  printf ' --plugin-dir %s' "$(posix_quote "$plugin")"
+}
+
+# The same skills for Codex: crowd keeps a copy in Codex's plugin cache, and
+# only a launch with this override loads it. Keep it in step with
+# CodexSessionSkills in Swift.
+codex_skills_override() {
+  local cache="${CODEX_HOME:-$HOME/.codex}/plugins/cache/crow-sessions/crow/local"
+  [[ -f "$cache/.claude-plugin/plugin.json" ]] || return 0
+  printf ' -c plugins.crow@crow-sessions.enabled=true'
+}
 
 launch_claude_code() {
   local prompt_path="$1"
@@ -1791,7 +2191,7 @@ launch_claude_code() {
     perm_mode="auto"
     log "coderViewAutoPermissionMode enabled — launching with --permission-mode auto"
   fi
-  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "${gw_prefix}$bin --permission-mode $perm_mode$rc_args" "$prompt_path")"
+  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "${gw_prefix}$bin$(claude_skills_args) --permission-mode $perm_mode$rc_args" "$prompt_path")"
   create_agent_terminal "Claude Code" "$launch_cmd"
 }
 
@@ -1854,7 +2254,7 @@ launch_codex() {
   # a Codex launch, which is what arms the daemon's watch for the
   # model-migration screen. Keep it in step with
   # CodexStartupNotices.configOverrides; it goes before the gateway overrides.
-  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "$bin -c check_for_update_on_startup=false$(codex_gateway_overrides) --no-alt-screen" "$prompt_path")"
+  local launch_cmd="cd $WORKTREE_PATH && $(eval_prompt_launch "$bin -c check_for_update_on_startup=false$(codex_gateway_overrides)$(codex_skills_override) --no-alt-screen" "$prompt_path")"
   create_agent_terminal "OpenAI Codex" "$launch_cmd"
 }
 
@@ -2185,18 +2585,24 @@ emit_result() {
   # `sdk` or `terminal` (#1622). An SDK session has no terminal_id.
   resolve_session_runtime || true
 
-  printf '{"status":"ok","session_id":"%s"%s,"runtime":"%s","worktree_path":"%s","branch":"%s"}\n' \
+  printf '{"status":"ok","session_id":"%s"%s,"runtime":"%s","worktree_path":"%s","branch":"%s"%s%s}\n' \
     "$SESSION_ID" \
     "$terminal_field" \
     "${SESSION_RUNTIME:-terminal}" \
     "$WORKTREE_PATH" \
-    "$BRANCH"
+    "$BRANCH" \
+    "$(retries_field)" \
+    "$(warnings_field)"
 }
 
 # ─── Main ────────────────────────────────────────────────────────────────────
 
 main() {
   parse_args "$@"
+  if [[ "$FETCH_ONLY" == true ]]; then
+    fetch_only
+    return
+  fi
   preflight
 
   validate_worktree_path
@@ -2204,10 +2610,10 @@ main() {
   create_session
   write_settings_local
   install_commit_hook
-  github_ops
-  jira_ops
+  start_housekeeping
   write_prompt
   launch_agent
+  finish_housekeeping
   emit_result
 }
 

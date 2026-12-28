@@ -18,6 +18,9 @@ public enum ManualMergeGate: String, Sendable, Equatable {
     case cannotUpdateBranch = "cannot-update-branch"
     case unsupported = "unsupported"
     case inProgress = "in-progress"
+    /// Where the merge train acts, Merge PR sets the PR to Ship, and a session
+    /// may not loosen its own setting (crow#1983).
+    case mergeSetting = "merge-setting"
 
     /// Whether handing the merge to the agent could help. Not for a PR that
     /// is already closed or merged, a merge already running, or a head that
@@ -25,7 +28,7 @@ public enum ManualMergeGate: String, Sendable, Equatable {
     /// merging them would skip that look.
     public var offersAgentFallback: Bool {
         switch self {
-        case .notOpen, .headChanged, .inProgress: return false
+        case .notOpen, .headChanged, .inProgress, .mergeSetting: return false
         default: return true
         }
     }
@@ -41,6 +44,13 @@ public enum ManualMergeResult: Sendable, Equatable {
     /// The PR was `BEHIND` its base, so Crow asked GitHub to update the
     /// branch instead. The operator merges again once checks pass.
     case branchUpdating(prNumber: Int)
+    /// The merge train acts in the PR's repo, so the click set the PR to Ship
+    /// and put it at the front of the train, which merges it (crow#1983).
+    /// `next` is what it waits for, in words.
+    case onTrain(prNumber: Int, next: String)
+    /// The same, for a PR the train couldn't merge. An agent mustn't merge it
+    /// either, so it gets no fallback.
+    case refusedByTrain(gate: ManualMergeGate, reason: String)
     /// The host call itself failed (snapshot read, merge or branch update).
     case failed(reason: String)
     /// The session has no `.pr` link.
@@ -56,7 +66,7 @@ public enum ManualMergeResult: Sendable, Equatable {
     public var changedHost: Bool {
         switch self {
         case .merged, .branchUpdating: return true
-        case .refused, .failed, .noPRLink: return false
+        case .refused, .failed, .noPRLink, .onTrain, .refusedByTrain: return false
         }
     }
 
@@ -65,13 +75,13 @@ public enum ManualMergeResult: Sendable, Equatable {
         switch self {
         case .refused(let gate, _): return gate.offersAgentFallback
         case .failed: return true
-        case .merged, .branchUpdating, .noPRLink: return false
+        case .merged, .branchUpdating, .noPRLink, .onTrain, .refusedByTrain: return false
         }
     }
 }
 
 /// The gates a manual merge passes before Crow merges a PR itself
-/// (CROW-1598). A manual twin of `AutoMergePolicy.directMergeGatesPass`
+/// (CROW-1598). A manual twin of the watcher's merge gate
 /// without its `crow:merge` label and `Crow-Session` trailer gates, which
 /// exist to keep the watcher off PRs nobody asked it to merge. A person
 /// clicking **Merge PR** is that ask. Every green-state gate stays, and the
@@ -91,10 +101,9 @@ public enum ManualMergePolicy {
     /// read.
     ///
     /// `rules` is the review half's rule (crow#1817, ``MergeGate``). The
-    /// default is the board's approval rule and nothing relaxed, as before.
-    /// With the `session.autonomy` flag on, the caller passes the repo's
-    /// merge-without-review and self-review lists, so Merge PR follows the
-    /// watcher's rule.
+    /// default is the board's approval rule and nothing relaxed. The caller
+    /// passes the repo's merge-without-review and self-review lists, so Merge
+    /// PR follows the watcher's rule.
     public nonisolated static func decide(
         _ pr: PRMergeSnapshot, expectedHeadSha: String?, canUpdateBranch: Bool,
         rules: MergeGateRules = MergeGateRules(approval: .board)

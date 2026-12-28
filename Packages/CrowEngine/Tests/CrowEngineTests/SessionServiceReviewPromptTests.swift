@@ -345,7 +345,7 @@ struct SessionServiceReviewPromptTests {
                         "\(agentKind.rawValue)/\(blocking) lost the accepted-risk rule")
                 #expect(prompt.contains("Judge a declined finding on its merits."),
                         "\(agentKind.rawValue)/\(blocking) lost the declined-finding rule")
-                #expect(prompt.contains("`crow:needs-human`"),
+                #expect(prompt.contains("**Green (needs a human)**"),
                         "\(agentKind.rawValue)/\(blocking) lost the two-round hand-off to a human")
                 #expect(prompt.contains("Grade by the consequence if this merges as-is."),
                         "\(agentKind.rawValue)/\(blocking) lost the consequence principle")

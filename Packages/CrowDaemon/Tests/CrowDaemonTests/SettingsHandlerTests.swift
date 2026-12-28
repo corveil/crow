@@ -57,6 +57,7 @@ import CrowEngine
         #expect(ui.result?["ui"] == .object([
             "sidebar": .object([
                 "hide_session_details": .bool(false), "brandmark_color": .string("gold"),
+                "move_idle_to_later": .bool(true),
             ]),
             "switcher": SettingsRPC.switcherJSON(SwitcherSettings()),
             "chat_view": .object(["enabled": .bool(false)]),
@@ -65,6 +66,19 @@ import CrowEngine
     }
 
     // MARK: - Patch semantics
+
+    /// The move to Later after a week idle (crow#1987) can be turned off.
+    @Test @MainActor func uiSetTurnsMoveIdleToLaterOff() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        let off = await call("ui-set", ["move_idle_to_later": .bool(false)], devRoot: devRoot)
+        #expect(off.error == nil)
+        #expect(ConfigStore.loadConfig(devRoot: devRoot)?.sidebar.moveIdleToLater == false)
+        let read = await call("ui-get", devRoot: devRoot)
+        #expect(read.result?["ui"]?.objectValue?["sidebar"]?.objectValue?["move_idle_to_later"] == .bool(false))
+        let bad = await call("ui-set", ["move_idle_to_later": .string("no")], devRoot: devRoot)
+        #expect(bad.error != nil)
+    }
 
     @Test @MainActor func telemetrySetPatchesOnlyProvidedFields() async throws {
         let devRoot = tempDevRoot()
@@ -217,6 +231,7 @@ import CrowEngine
         #expect(resp.result?["ui"] == .object([
             "sidebar": .object([
                 "hide_session_details": .bool(false), "brandmark_color": .string("gold"),
+                "move_idle_to_later": .bool(true),
             ]),
             "switcher": .object([
                 "enabled": .bool(false),

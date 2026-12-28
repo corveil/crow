@@ -69,10 +69,14 @@ public struct PRRecord: Sendable {
     public let failedCheckNames: [String]
     public let latestReviewStates: [String]
     /// The commit each latest APPROVED review was given on (crow#1817). A
-    /// full-send merge counts only an approval of the head: a repo that
+    /// Ship merge counts only an approval of the head: a repo that
     /// requires no review keeps an approval through later pushes. Empty when
     /// not fetched (the stale-PR query, GitLab).
     public let approvedCommitOids: [String]
+    /// Logins of the reviewers whose latest review is APPROVED, whichever
+    /// commit it was given on: who to ask again when none of them approved the
+    /// head (crow#1973). People only, no Apps. Empty when not fetched, like ``approvedCommitOids``.
+    public let approvedReviewerLogins: [String]
     /// Max `submittedAt` across CHANGES_REQUESTED reviews currently visible
     /// on the PR. Drives the stateless "needs refine" rule in `IssueTracker`
     /// (CROW-508): compared against `lastSubstantiveCommitAt` to decide
@@ -186,10 +190,18 @@ public struct PRRecord: Sendable {
     /// `failedCheckNames` can miss (ADR 0082, CROW-3716). `false` ⇒ a lone
     /// `CI Gate` red is the stale pre-label conclusion, not a real failure.
     public let hasNonGateTerminalNonSuccess: Bool
+    /// Whether the latest `CI Gate` run on the head concluded `SUCCESS`: the
+    /// full suite passed on it (crow#2007). `false` also when the gate is
+    /// absent, red, cancelled or still running.
+    public let ciGatePassed: Bool
     /// Login of whoever last added `crow:reviewing`, when that label is on the
     /// PR right now (CROW-1310). Nil when the label is absent, or when the
-    /// query didn't select the timeline.
+    /// query didn't select the timeline. Only older builds write the label.
     public let reviewingBy: String?
+    /// The review the head's `crow/reviewing` status says is running
+    /// (crow#1975), which can be another PR's with the same head. Nil when none
+    /// is, and on paths that don't fetch it.
+    public let reviewingStatus: ReviewingLabel.Running?
     /// Whether the PR's head branch lives in a different repository than its
     /// base — a PR opened from a fork (GraphQL `isCrossRepository`; GitLab
     /// `source_project_id != target_project_id`). `false` means "same repo or
@@ -240,6 +252,7 @@ public struct PRRecord: Sendable {
         failedCheckNames: [String] = [],
         latestReviewStates: [String] = [],
         approvedCommitOids: [String] = [],
+        approvedReviewerLogins: [String] = [],
         lastChangesRequestedAt: Date? = nil,
         lastSubstantiveCommitAt: Date? = nil,
         changesRequestedReviewerLogins: [String] = [],
@@ -253,7 +266,9 @@ public struct PRRecord: Sendable {
         ciGatePresent: Bool = false,
         anyCheckPending: Bool = false,
         hasNonGateTerminalNonSuccess: Bool = false,
+        ciGatePassed: Bool = false,
         reviewingBy: String? = nil,
+        reviewingStatus: ReviewingLabel.Running? = nil,
         isCrossRepository: Bool = false,
         headRepoNameWithOwner: String = "",
         headRepoURL: String = "",
@@ -277,6 +292,7 @@ public struct PRRecord: Sendable {
         self.failedCheckNames = failedCheckNames
         self.latestReviewStates = latestReviewStates
         self.approvedCommitOids = approvedCommitOids
+        self.approvedReviewerLogins = approvedReviewerLogins
         self.lastChangesRequestedAt = lastChangesRequestedAt
         self.lastSubstantiveCommitAt = lastSubstantiveCommitAt
         self.changesRequestedReviewerLogins = changesRequestedReviewerLogins
@@ -290,7 +306,9 @@ public struct PRRecord: Sendable {
         self.ciGatePresent = ciGatePresent
         self.anyCheckPending = anyCheckPending
         self.hasNonGateTerminalNonSuccess = hasNonGateTerminalNonSuccess
+        self.ciGatePassed = ciGatePassed
         self.reviewingBy = reviewingBy
+        self.reviewingStatus = reviewingStatus
         self.isCrossRepository = isCrossRepository
         self.headRepoNameWithOwner = headRepoNameWithOwner
         self.headRepoURL = headRepoURL
@@ -443,18 +461,15 @@ public struct PRMetadata: Sendable {
     /// PR author login (e.g. "octocat"). Empty when the provider didn't surface
     /// it. Used to show "PR by @author" on a review session (CROW-593).
     public let author: String
-    /// The PR's label names. The review round budget reads `crow:high-risk`
-    /// from them (crow#1816). Empty when the provider didn't surface them.
-    public let labels: [String]
     /// Lines the PR adds and deletes against its merge-base, as the forge
-    /// reports them. The review growth stop measures them (crow#1816). Nil
+    /// reports them. The review growth note measures them (crow#1816). Nil
     /// when the provider didn't surface them.
     public let additions: Int?
     public let deletions: Int?
 
     public init(
         title: String, number: Int, headRefName: String, headRefOid: String, baseRefName: String,
-        author: String = "", labels: [String] = [], additions: Int? = nil, deletions: Int? = nil
+        author: String = "", additions: Int? = nil, deletions: Int? = nil
     ) {
         self.title = title
         self.number = number
@@ -462,7 +477,6 @@ public struct PRMetadata: Sendable {
         self.headRefOid = headRefOid
         self.baseRefName = baseRefName
         self.author = author
-        self.labels = labels
         self.additions = additions
         self.deletions = deletions
     }

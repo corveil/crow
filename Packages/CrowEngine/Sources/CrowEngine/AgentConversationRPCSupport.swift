@@ -22,7 +22,7 @@ public enum AgentConversationRPC {
     /// The timestamps are null for a conversation recorded before Crow stamped
     /// them.
     public static func conversationJSON(_ ref: HarnessConversationRef) -> JSONValue {
-        let fmt = ISO8601DateFormatter()
+        let fmt = SharedISO8601.plain
         return .object([
             "id": .string(ref.id),
             "agent_kind": .string(ref.agentKind.rawValue),

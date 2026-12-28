@@ -131,9 +131,6 @@ public enum SettingsRPC {
             "auto_create_watcher_enabled": .bool(config.autoCreateWatcherEnabled),
             "auto_merge_watcher_enabled": .bool(config.autoMergeWatcherEnabled),
             "review_in_progress_label_enabled": .bool(config.reviewInProgressLabelEnabled),
-            // Experimental (crow#1804): URL dispatches run `start-work`
-            // instead of typing into the primary Manager.
-            "deterministic_dispatch": .bool(config.deterministicDispatch.enabled),
             "auto_respond": .object([
                 "respond_to_changes_requested":
                     .bool(config.autoRespond.respondToChangesRequested),
@@ -142,7 +139,7 @@ public enum SettingsRPC {
                     .bool(config.autoRespond.autoRebaseAndResolveConflicts),
                 "auto_re_request_review": .bool(config.autoRespond.autoReRequestReview),
                 "pr_update_strategy": .string(config.autoRespond.prUpdateStrategy.rawValue),
-                // Old PRs go to `/crow-modernize` instead of being rebased
+                // Old PRs go to `/crow-catch-up` instead of being rebased
                 // (crow#1811). 0 = off.
                 "modernize_after_days": .int(config.autoRespond.modernizeAfterDays),
             ]),
@@ -250,6 +247,7 @@ public enum SettingsRPC {
             "sidebar": .object([
                 "hide_session_details": .bool(sidebar.hideSessionDetails),
                 "brandmark_color": .string(sidebar.brandmarkColor.rawValue),
+                "move_idle_to_later": .bool(sidebar.moveIdleToLater),
             ]),
             "switcher": switcherJSON(switcher),
             "chat_view": .object([

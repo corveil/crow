@@ -93,11 +93,14 @@ refreshBoard('scratch');
 // Keep the open ticket/review/scratch board fresh.
 // Slow fallback — board changes are push-driven via the daemon's poll nudge.
 setInterval(() => {
-  if (selectedBoard === 'tickets' || selectedBoard === 'reviews' || selectedBoard === 'scratch') {
+  if (selectedBoard === 'tickets' || selectedBoard === 'reviews' || selectedBoard === 'scratch'
+      || selectedBoard === 'merge-train') {
     refreshBoard(selectedBoard);
   }
   // The Inbox follows list-sessions; only its waiting times move here.
   if (selectedBoard === 'inbox') tickInboxWaited();
+  // An open New box with nothing to offer looks again (crow#1834).
+  if (typeof quickSpawnRetryLoad === 'function') quickSpawnRetryLoad();
 }, 20000);
 // Poll the selected session's images — new files aren't store-backed, so no
 // `changed` nudge fires for them; a light 5s scan makes drops appear live.

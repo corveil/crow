@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval. Amendment crow#1823 (`spawn_child` under `sessions:spawn`) proposed, awaiting approval.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval. Amendment crow#1823 (`spawn_child` under `sessions:spawn`) proposed, awaiting approval. Since crow#1988 ([ADR 0048](./0048-one-new-box-and-one-path-for-ticket-links.md)), `start_work` types nothing into the primary Manager: `crowd` sets the session up. Its opt-out on the primary still applies.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -70,8 +70,8 @@ when an exported method is local-only.
 socket with no token: a caller who can run it can already run every `crow` verb, so a
 token would gate nothing. `POST /mcp` requires a scoped bearer token that expires by
 default. The endpoint is exempt from `WebAuthMiddleware` and authenticates itself,
-which is *stricter* than the middleware — that gate is opt-in and inert when no web
-password is set, while `/mcp` never has a tokenless path.
+which is *stricter* than the middleware — that gate trusts any request from the
+machine itself, while `/mcp` never has a tokenless path.
 
 *Amended by CROW-1465:* `POST /mcp` also accepts OAuth access tokens, a third
 credential path for clients that cannot send a fixed header. See
@@ -152,9 +152,9 @@ third credential path beside stdio (locality) and minted tokens:
   never grow `config.json`. Client ID Metadata Documents are not supported, because
   they would have the daemon fetch an arbitrary URL on an unauthenticated request.
 - **Consent is the gate, and it requires the web password.** Once the OAuth paths
-  are public, consent is the only check between a stranger and a token. Web auth is
-  opt-in, so a consent that leaned on `WebAuthMiddleware` would approve anyone on a
-  daemon with no password. The consent POST therefore always verifies the web
+  are public, consent is the only check between a stranger and a token.
+  `WebAuthMiddleware` trusts any request from the machine itself, so a consent that
+  leaned on it could be approved there without a password. The consent POST therefore always verifies the web
   password, from loopback too, and with none configured it refuses and issues
   nothing. It has its own rate limit, separate from `/login`'s, so a stranger
   hammering the public consent page cannot lock the operator out of the web UI.
@@ -742,8 +742,8 @@ the stuck PR can't act on it) unsolved.
 ## Amendment: child sessions over MCP (crow#1823)
 
 **Status of this amendment:** proposed, awaiting approval. crow#1823 implements
-option (a) below, behind the `threads.children` trial flag; this records what that
-widens.
+option (a) below, at first behind the `threads.children` trial flag (kept, and removed with
+crow#1986, so the tool is now always on); this records what that widens.
 
 **What it adds.** One tool under `sessions:spawn`:
 
@@ -769,7 +769,8 @@ one under a parent the caller may name, and the parent shapes it:
   should stop working there, but over MCP the answer goes to the caller, not to the
   parent's agent, so a running parent isn't told. The parent's 3d opt-out is how the
   operator keeps a session's worktrees out of a grant's reach.
-- **The parent's cap.** A parent has `defaults.maxLiveChildren` live children (5).
+- **The parent's cap.** A parent has `defaults.maxLiveChildren` live children (5),
+  counting only those `spawn-child` started.
   Children a grant starts count against it, so they can leave the parent's own agent
   refused until one finishes. 3c bounds how fast a grant can fill it.
 - A token or OAuth caller that names no parent starts a top-level ticketless session.
@@ -782,8 +783,7 @@ one under a parent the caller may name, and the parent shapes it:
 - **3b.** `task` is checked as `create_manager`'s prompt is, and the child's first
   message starts with the `[via MCP: <label> <id>] ` marker. The marker stays out of
   the worktree's slug and branch.
-- **3c.** The shared budget of 3 starts an hour per grant. The trial flag is checked
-  before it, so a call the trial refuses costs no budget.
+- **3c.** The shared budget of 3 starts an hour per grant.
 - **3d.** The named parent's `mcpWritesBlocked` refuses the spawn.
 - **3g.** `pr_url` must be a GitHub pull request in a repository a workspace tracks,
   and is rebuilt from its parts. crowd then requires the PR to be open, not from a
@@ -794,9 +794,8 @@ one under a parent the caller may name, and the parent shapes it:
 - **3e doesn't apply.** Nothing is typed into a pane. The child gets its first
   message as the SDK runtime's prompt.
 
-The tool is listed whenever the grant holds `sessions:spawn`, even while the trial is
-off: `MCPToolCatalog.tools(for:)` filters by scope alone and reads no config. Its
-description says it is refused while the trial is off.
+The tool is listed whenever the grant holds `sessions:spawn`:
+`MCPToolCatalog.tools(for:)` filters by scope alone and reads no config.
 
 **Options.** (a) under `sessions:spawn`; (b) a new write scope for it (say
 `sessions:children`); (c) not over MCP, CLI only.
@@ -835,8 +834,8 @@ that converts inward at one point is smaller and safer.
 **Gating MCP behind the web password instead of tokens.** One credential, already
 built. Rejected because it is all-or-nothing (no scopes, no expiry, no revoking one
 client), because the cookie is a browser affordance a bot would have to emulate, and
-because it is opt-in — a daemon with no web password would serve MCP to anyone who
-could reach it.
+because it would make every MCP client depend on a web password: without one, remote
+web requests are refused.
 
 ## References
 

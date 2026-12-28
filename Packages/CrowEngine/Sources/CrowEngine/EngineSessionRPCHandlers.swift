@@ -57,8 +57,10 @@ func makeEngineSessionHandlers(
 
         // The operator opened the session (#1621). A run that completed
         // after this is an unseen completion (`unseen_completion` on SDK
-        // sessions). The web UI calls it when it opens an SDK session, and
-        // when a refresh finds the open one with an unseen completion.
+        // sessions), and the week before an idle session moves to Later
+        // counts from it (crow#1987). The web UI calls it when it opens a
+        // session, when a refresh finds something unseen in the open one, and
+        // hourly while one stays open.
         "mark-session-visited": { @Sendable params in
             guard let idStr = params["session_id"]?.stringValue,
                   let id = UUID(uuidString: idStr) else {
@@ -169,6 +171,7 @@ func makeEngineSessionHandlers(
                     "ticket_priority": s.ticketPriority.map { .string($0.rawValue) } ?? .null,
                     "alignment_weight": .double(s.alignmentWeight),
                     "is_explore": .bool(s.isExplore),
+                    "is_cascade": .bool(s.isCascade),
                     // ⚠️ REDACTION. `get-session` is NOT in
                     // `RPCWebSocketHandler.localOnlyDenial`, so a remote /rpc
                     // peer reads this. These fields therefore match
@@ -182,8 +185,8 @@ func makeEngineSessionHandlers(
                     "workspace_match": match.map { .string($0.source.rawValue) } ?? .null,
                     "gateway_set": .bool(!(match?.gateway?.isEmpty ?? true)),
                     "gateway_base_url": match?.gateway.map { .string($0.baseURL) } ?? .null,
-                    // Who last added `crow:reviewing` on this session's PR
-                    // (CROW-1310). Null when the label isn't there, or when
+                    // Whose Crow is reviewing this session's PR
+                    // (CROW-1310). Null when nobody's is, or when
                     // this session has no PR status yet.
                     "reviewing_by": capturedAppState.prStatus[id]?.reviewingBy.map { .string($0) } ?? .null,
                     // Every agent conversation this session ran, oldest first
@@ -198,30 +201,48 @@ func makeEngineSessionHandlers(
                 // The session that spawned this one (crow#1820), whether or not
                 // that session still exists; null when none was recorded.
                 result["parent_session_id"] = s.parentSessionID.map { .string($0.uuidString) } ?? .null
+                // True or false for a child `spawn-child` started (whether its
+                // parent gets child notices), null otherwise (crow#1831).
+                result["notify_parent"] = s.isSpawnedChild ? .bool(s.notifiesParent) : .null
                 // The Corveil dispatch run that started it and who asked
                 // (crow#1824); null for every session no run started.
                 result["dispatch_run_id"] = s.dispatchRunID.map { .string($0) } ?? .null
                 result["dispatch_requested_by"] = s.dispatchRequestedBy.map { .string($0) } ?? .null
                 // The session's snooze (crow#1828), as on `list-sessions`.
                 result.merge(SessionSnoozeJSON.fields(for: s), uniquingKeysWith: { _, new in new })
+                // Second PRs it opened that no session watches (crow#1833),
+                // as on `list-sessions`.
+                if let offers = capturedAppState.prOffers[id], !offers.isEmpty {
+                    result["pr_offers"] = .array(offers.map(SecondPROffers.json))
+                }
                 // Did the agent's traffic reach the gateway, and has its
                 // transcript reached Corveil? Base URL, key ids/names, org names
                 // and text only (the same redaction line as above).
                 if let recording {
                     result["recording"] = recording.row(for: s, appState: capturedAppState)
                 }
-                // The session's merge mode (crow#1817), as on `list-sessions`.
+                // The session's merge setting (crow#1977), as on `list-sessions`.
                 result.merge(
                     SessionAutonomyJSON.fields(for: s, appState: capturedAppState, config: recConfig),
                     uniquingKeysWith: { _, new in new })
-                // Settled as done for now (crow#1827), as on `list-sessions`.
-                result.merge(SessionSettlement.fields(for: s), uniquingKeysWith: { _, new in new })
+                // Why a review ended without a verdict (crow#1921).
+                result["review_failure"] = s.reviewFailure.map { .string($0) } ?? .null
+                // Crow stopped prompting about its review (crow#1919).
+                result["review_prompt_stop"] = ReviewPromptStopJSON.field(for: s, appState: capturedAppState)
                 // Can the agent take input, and when did it last accept a
                 // prompt (CROW-1475)? One tmux read for the pane command.
+                let paneCommands = TerminalRouter.paneCurrentCommands()
                 result.merge(
                     AgentStateReport.fields(
                         for: s, appState: capturedAppState,
-                        paneCommands: TerminalRouter.paneCurrentCommands()),
+                        paneCommands: paneCommands),
+                    uniquingKeysWith: { _, new in new })
+                // What it needs the operator for, and which of the sidebar's
+                // four sections that puts it in (crow#1987), as on
+                // `list-sessions`.
+                result.merge(
+                    SessionNeeds.fields(for: s, needs: SessionNeeds.needs(
+                        for: s, appState: capturedAppState, config: recConfig, paneCommands: paneCommands)),
                     uniquingKeysWith: { _, new in new })
                 return result
             }
@@ -231,6 +252,22 @@ func makeEngineSessionHandlers(
         // conversation id (a full id, a unique prefix, or a transcript path)
         // to the Crow session that ran it.
         "find-session": { @Sendable params in
+            // By `new-session`'s request key (crow#1935). No match is an
+            // answer, `session_id: null`, not an error: a crowd from before
+            // the key fails this call, which is how setup.sh tells them apart.
+            if let value = params["request_key"] {
+                guard let key = value.stringValue.flatMap(UUID.init(uuidString:)) else {
+                    throw RPCError.invalidParams("request_key must be a UUID")
+                }
+                return await MainActor.run {
+                    let found = capturedAppState.sessions.first { $0.creationKey == key }
+                    return [
+                        "request_key": .string(key.uuidString),
+                        "session_id": found.map { .string($0.id.uuidString) } ?? .null,
+                        "name": found.map { .string($0.name) } ?? .null,
+                    ]
+                }
+            }
             let raw = params["agent_session"]?.stringValue
             return try await MainActor.run {
                 try AgentConversationRPC.findSession(agentSession: raw, in: capturedAppState.sessions)

@@ -36,11 +36,17 @@ function selectBoard(key) {
 async function refreshBoard(key) {
   // The Inbox reads each waiting session's requests itself (inbox.js).
   if (key === 'inbox') { refreshInbox(); return; }
+  // New loads its workspaces and repos (quick-spawn.js).
+  if (key === 'new-session') { refreshQuickSpawnDraft(); return; }
+  // The Merge train page reads three things at once (merge-train.js).
+  if (key === 'merge-train') { refreshMergeTrain(); return; }
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
     : key === 'dispatch-log' ? 'list-dispatch-log'
     : 'get-scorecard';
+  // The Pipeline and Evals cards read their own numbers (crow#1982).
+  if (key === 'scorecard') refreshMergeNumbers();
   let data;
   try { data = await rpc(method); } catch (_) {
     // A failed read leaves us with no fresh word on the daemon's in-flight
@@ -67,12 +73,15 @@ function renderBoard() {
   // The Inbox keeps its cards across renders, so a half-typed answer
   // survives a poll (inbox.js).
   if (selectedBoard === 'inbox') { renderInboxBoard(root); return; }
+  // So does New, so a poll never drops what is typed.
+  if (selectedBoard === 'new-session') { renderQuickSpawnDraft(root); return; }
   root.innerHTML = '';
   if (selectedBoard === 'tickets') renderTicketBoard(root);
   else if (selectedBoard === 'reviews') renderReviewBoard(root);
   else if (selectedBoard === 'scorecard') renderScorecard(root);
   else if (selectedBoard === 'scratch') renderScratchBoard(root);
   else if (selectedBoard === 'dispatch-log') renderDispatchLogBoard(root);
+  else if (selectedBoard === 'merge-train') renderMergeTrainBoard(root);
 }
 
 // -- shared card helpers --

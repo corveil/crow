@@ -315,46 +315,22 @@ const check = (name, cond) => {
     check('session-log upload is disabled with no gateway', !!cb && cb.disabled === true);
   }
 
-  console.log('\ncrow#1894: the review round budget is a switch, off by default:');
+  console.log('\ncrow#1977: the merge setting new sessions start with:');
   {
-    const cfg = JSON.parse(connectedConfig());
-    cfg.workspaces[0].reviewRoundBudget = 2;
-    const h = load({ config: JSON.stringify(cfg) });
-    await openWorkspaceForm(h);
-    const row = Array.from(h.window.document.querySelectorAll('.st-switch-row')).find(
-      (r) => /^Review round budget$/.test(r.textContent));
-    const cb = row && row.querySelector('input');
-    const numbers = () => Array.from(h.window.document.querySelectorAll('input[type="number"][max="20"]'));
-    check('the switch is off for a workspace that only set a number', !!cb && cb.checked === false);
-    check('both number fields are disabled while it is off',
-      numbers().length === 2 && numbers().every((i) => i.disabled));
-    check('the stored number is kept', numbers()[0].value === '2');
-    cb.checked = true;
-    cb.onchange();
-    check('turning it on enables both fields', numbers().every((i) => !i.disabled));
-    cb.checked = false;
-    cb.onchange();
-    check('turning it off again keeps the number',
-      numbers().every((i) => i.disabled) && numbers()[0].value === '2');
-  }
-
-  console.log('\ncrow#1896: holding merges in self-review repos is a switch, off by default:');
-  {
+    const pick = (h) => Array.from(h.window.document.querySelectorAll('select'))
+      .find((n) => Array.from(n.options).some((o) => /^Use default \(Ask me\)$/.test(o.textContent)));
     const h = load({ config: connectedConfig() });
     await openWorkspaceForm(h);
-    const doc = h.window.document;
-    const row = Array.from(doc.querySelectorAll('.st-switch-row')).find(
-      (r) => /^Hold merges in self-review repos$/.test(r.textContent));
-    const cb = row && row.querySelector('input');
-    check('the switch is off when the config has no key', !!cb && cb.checked === false);
+    const sel = pick(h);
+    check('unset reads as the default, and all three are offered', !!sel && sel.value === ''
+      && Array.from(sel.options).map((o) => o.value).join(' ') === ' ship ask hold');
+    check('the switch it replaced is gone', !/Hold merges in self-review repos/.test(h.window.document.body.textContent));
 
     const cfg = JSON.parse(connectedConfig());
-    cfg.workspaces[0].holdMergeForSelfReview = true;
+    cfg.workspaces[0].defaultMergeSetting = 'hold';
     const on = load({ config: JSON.stringify(cfg) });
     await openWorkspaceForm(on);
-    const onRow = Array.from(on.window.document.querySelectorAll('.st-switch-row')).find(
-      (r) => /^Hold merges in self-review repos$/.test(r.textContent));
-    check('it shows a stored true', !!onRow && onRow.querySelector('input').checked === true);
+    check('it shows a stored one', !!pick(on) && pick(on).value === 'hold');
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

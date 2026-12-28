@@ -9,8 +9,11 @@ import Foundation
 /// Extracted from `makeCommandRouter`'s dictionary literal (CROW-1134).
 func makeSnapshotHandlers(
     appState: AppState,
+    store: JSONStore,
     rebuildScorecard: (@MainActor @Sendable () async -> Void)?,
-    devRoot: String
+    devRoot: String,
+    ciQueue: CIQueueController? = nil,
+    mergeTrain: MergeTrain? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -31,8 +34,12 @@ func makeSnapshotHandlers(
         // serialize on the actor; encoding an immutable copy cannot tear AppState.
         // Memory only — do not await GitHub or other I/O here.
         "list-sessions-live": { _ in
+            let config = ConfigStore.loadConfig(devRoot: devRoot)
             let snapshots = await MainActor.run {
-                snapshotLiveSessions(from: appState)
+                snapshotLiveSessions(
+                    from: appState, stored: store.data, trainRepos: Set(mergeTrain?.actingRepos ?? []),
+                    ciFull: CIFullChipSource(
+                        appState: appState, config: config, queue: ciQueue, train: mergeTrain))
             }
             return encodeLiveSessions(snapshots)
         },
@@ -70,7 +77,7 @@ func makeSnapshotHandlers(
         // no Swift value types, so we build the ONE Core `ScorecardModel.build(...)`
         // here — off `appState.analyticsSnapshots` + `appState.prAttributions` —
         // and ship its flattened `ScorecardDTO`. Building the model server-side is
-        // the single source of truth for the grade/throughput/combined/baseline —
+        // the single source of truth for the grade/throughput/baseline —
         // there is no JS re-implementation of the grading to keep in sync.
         // Read-only and always local (same posture as get-state).
         "get-scorecard": { _ in
@@ -204,19 +211,29 @@ func makeSnapshotHandlers(
             // SettingsSecrets). Load+save under the shared lock so a concurrent
             // web-password-set / gateway-set / onJobRun can't clobber this
             // write (review #10).
+            let managers = await MainActor.run { Set(appState.managerSessions.map(\.id)) }
             let merged: AppConfig
             do {
                 merged = try ConfigStore.withConfigLock {
                     let current = ConfigStore.loadConfig(devRoot: devRoot)
                     var m = SettingsSecrets.preservingSecrets(incoming: incoming, current: current)
                     // A job's run state is the scheduler's: a modal opened
-                    // before a run must not roll it back (CROW-1606).
-                    m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? [])
+                    // before a run must not roll it back (CROW-1606), nor
+                    // point a job back at a Manager the scheduler replaced
+                    // (crow#1980).
+                    m.jobs = JobConfig.preservingRunState(m.jobs, current: current?.jobs ?? []) {
+                        managers.contains($0) || $0 == AppState.managerSessionID
+                    }
                     // Trial flags (crow#1810) are written only by `flag-set` /
                     // `flag-verdict`, which stamp their dates: a modal opened
                     // before `crow flag on` must not roll the trial back. The
                     // stored block wins; with no config yet, take what came.
-                    if let current { m.experiments = current.experiments }
+                    // Where the merge train acts has its own verb too
+                    // (`merge-train-set`, crow#1983).
+                    if let current {
+                        m.experiments = current.experiments
+                        m.mergeTrain = current.mergeTrain
+                    }
                     m.defaults.corveilAutoUpdateOptOut = ConfigDefaults.stickyOptOutSentinel(
                         incoming: incoming.defaults.corveilAutoUpdateOptOut,
                         stored: current?.defaults.corveilAutoUpdateOptOut,
@@ -351,6 +368,9 @@ struct LiveSessionSnapshot: Sendable {
     /// **Merge PR** merges through the daemon, with or without a terminal
     /// (CROW-1598). False for GitLab, which keeps the prompt.
     let canDirectMerge: Bool
+    /// The merge train acts in the PR's repo, so **Merge PR** puts it at the
+    /// front of the train (crow#1983).
+    var onMergeTrain = false
     let prStatus: PRStatus?
     let prLink: PRLink?
     let autoMerge: AutoMergeState?
@@ -359,18 +379,34 @@ struct LiveSessionSnapshot: Sendable {
     /// with no current-week usage — absence of the wire key is the empty state
     /// (CROW-722, CROW-1439).
     let analytics: SessionAnalyticsDTO?
+    /// Work and review sessions: the PR's review and fix rounds and turns
+    /// (crow#1911). Nil when none is recorded. Sent whatever debug mode says;
+    /// only the badge that draws it is gated.
+    var prRounds: PRRoundSummary? = nil
+    /// The CI chip's facts (crow#2007). Nil with `ci.fullChip` off.
+    var ciFull: CIFullSnapshot? = nil
 }
 
 /// Walk `appState.sessions` and copy every field the live payload needs.
 /// Must stay on MainActor: `SessionHookState` is actor-isolated, and readers
-/// need a consistent copy of RC / PR / watcher / analytics inputs.
+/// need a consistent copy of RC / PR / watcher / analytics inputs. `stored` is
+/// where the per-PR rounds are read from, `trainRepos` where the merge train
+/// acts, and `ciFull` where the CI chip's facts are, nil with its trial flag off.
 @MainActor
-func snapshotLiveSessions(from appState: AppState, now: Date = Date()) -> [LiveSessionSnapshot] {
+func snapshotLiveSessions(
+    from appState: AppState, stored: StoreData = StoreData(), now: Date = Date(),
+    trainRepos: Set<String> = [], ciFull: CIFullChipSource? = nil
+) -> [LiveSessionSnapshot] {
     appState.sessions.map { session in
         let id = session.id
         let terminals = appState.terminals(for: id)
-        let prLink = appState.links(for: id).first(where: { $0.linkType == .pr })
-            .map { LiveSessionSnapshot.PRLink(label: $0.label, url: $0.url) }
+        let storedPRLink = appState.links(for: id).first(where: { $0.linkType == .pr })
+        let prLink = storedPRLink.map { LiveSessionSnapshot.PRLink(label: $0.label, url: $0.url) }
+        let prRounds = PRRoundHistory.Side(kind: session.kind) == nil ? nil : storedPRLink.flatMap { link in
+            PRRoundSummary(
+                history: stored.prRoundHistory?[link.url],
+                ledger: stored.reviewRounds?[link.url] ?? link.reviewRounds)
+        }
 
         // Per-session analytics strip (CROW-722). Work sessions prefer the live
         // in-memory hook aggregate (open sessions) and fall back to the durable
@@ -406,11 +442,15 @@ func snapshotLiveSessions(from appState: AppState, now: Date = Date()) -> [LiveS
             // no terminal: its quick actions go to its runtime (crow#1623).
             canDispatch: terminals.contains { $0.isManaged } || session.agentRuntime == .sdk,
             canDirectMerge: AutoRespondCoordinator.supportsDirectMerge(session: session),
+            onMergeTrain: storedPRLink.flatMap { CIQueueTracked.parse(url: $0.url) }
+                .map { trainRepos.contains($0.repo.lowercased()) } ?? false,
             prStatus: appState.prStatus[id],
             prLink: prLink,
             autoMerge: appState.autoMergeState[id],
             autoRebase: appState.autoRebaseState[id],
-            analytics: analytics
+            analytics: analytics,
+            prRounds: prRounds,
+            ciFull: ciFull?.snapshot(for: id)
         )
     }
 }
@@ -430,6 +470,7 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
             "can_dispatch": .bool(snap.canDispatch),
             "can_direct_merge": .bool(snap.canDirectMerge),
         ]
+        if snap.onMergeTrain { entry["on_merge_train"] = .bool(true) }
         entry["pr"] = snap.prStatus.map { .object(prStatusJSON($0)) }
             ?? .object(["has_pr": .bool(false)])
         if let prLink = snap.prLink {
@@ -443,8 +484,19 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
         if let autoRebase = snap.autoRebase {
             entry["auto_rebase_state"] = watcherStateJSON(autoRebase)
         }
+        if let ciFull = snap.ciFull {
+            entry["ci_full"] = ciFull.json
+        }
         if let dto = snap.analytics, let encoded = try? JSONValue(encoding: dto) {
             entry["analytics"] = encoded
+        }
+        // A count that isn't recorded has no key, so it can't read as 0.
+        if let rounds = snap.prRounds {
+            let counts = [
+                "review_rounds": rounds.reviewRounds, "fix_rounds": rounds.fixRounds,
+                "review_turns": rounds.reviewTurns, "work_turns": rounds.workTurns,
+            ]
+            entry["pr_rounds"] = .object(counts.compactMapValues { $0.map { .int($0) } })
         }
         out[snap.id.uuidString] = .object(entry)
     }

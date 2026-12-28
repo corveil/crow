@@ -1,0 +1,12 @@
+title = "The agent runs the tests, but not the other checks CI runs, and the first push is red"
+seen = "17 failures in 14 sessions"
+reproduced = false
+start = "work"
+slug = "export-format"
+
+[ticket]
+number = 42
+title = "Export as CSV too"
+body = """
+`python3 -m widgets.cli export` prints JSON. Add `--format csv` for the finance team: a header line, then one line for each widget with `id,name,price`. JSON stays the default.
+"""

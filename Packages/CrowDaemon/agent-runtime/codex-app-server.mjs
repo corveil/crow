@@ -46,7 +46,10 @@
 //   version, and a version below CODEX_VERSION_FLOOR retires the process with
 //   a message that says what to install.
 // - A stdout line that isn't JSON-RPC (a wrapper's warning) costs only that
-//   line. 100 in a row end the connection, as does one line over 128 MiB.
+//   line. 100 in a row end the connection, as does one line over 128 MiB,
+//   unless every pending request was sent with `dropOversized` (a history
+//   page, crow#1874): then that line is skipped and those requests fail, and
+//   the process lives on.
 // - Codex ends stdout before Node reports the exit, so the client waits 250 ms
 //   for the exit status, and names the exit code and the stderr's last error
 //   (a Rust panic, a launcher's error) in what pending requests fail with.
@@ -415,7 +418,7 @@ export function createCodexAppServerClient(options) {
   if (!stdin || !stdout) throw new TypeError('createCodexAppServerClient needs stdin and stdout');
 
   let nextId = 1;
-  const pending = new Map(); // idKey → {id, method, resolve, reject, timer}
+  const pending = new Map(); // idKey → {id, method, resolve, reject, timer, dropOversized}
   const active = new Map(); // idKey → {id, method, controller}
   const notificationHandlers = new Map(); // method | '*' → Set<handler>
   const requestHandlers = new Map(); // method | '*' → handler
@@ -623,6 +626,27 @@ export function createCodexAppServerClient(options) {
     }
   }
 
+  /**
+   * A line over the cap while every pending request was sent with
+   * `dropOversized` (and one is): they fail with `error`, and the caller
+   * skips the line. True when it did; otherwise the process ends, since the
+   * line could be the answer to a request that would never hear.
+   */
+  function dropOversized(error) {
+    const entries = [...pending.values()];
+    if (!entries.length || !entries.every((entry) => entry.dropOversized)) return false;
+    for (const entry of entries) {
+      pending.delete(idKey(entry.id));
+      if (entry.timer) clock.clearTimeout(entry.timer);
+      entry.reject(error);
+    }
+    try {
+      log('warn', `${error.message}; skipped it, and failed ${entries.map((e) => e.method).join(', ')}`);
+    } catch (_) { /* a logger never stops the stream */ }
+    return true;
+  }
+
+  let skippingLine = false;
   stdout.on('data', (chunk) => {
     if (terminationError) return; // drained, so a live child never blocks on a full pipe
     const bytes = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
@@ -630,11 +654,22 @@ export function createCodexAppServerClient(options) {
     while (start < bytes.length && !terminationError) {
       const newline = bytes.indexOf(0x0a, start);
       const end = newline === -1 ? bytes.length : newline;
+      if (skippingLine) {
+        if (newline === -1) break;
+        skippingLine = false;
+        start = newline + 1;
+        continue;
+      }
       pieceBytes += end - start;
       if (pieceBytes > maxMessageBytes) {
         pieces = [];
         pieceBytes = 0;
-        terminate(transportError(`A Codex app-server message exceeded ${maxMessageBytes} bytes`), { killIt: true });
+        const error = transportError(`A Codex app-server message exceeded ${maxMessageBytes} bytes`);
+        if (dropOversized(error)) {
+          skippingLine = true;
+          continue;
+        }
+        terminate(error, { killIt: true });
         return;
       }
       if (end > start) pieces.push(bytes.subarray(start, end));
@@ -784,7 +819,7 @@ export function createCodexAppServerClient(options) {
 
   // --- Requests ---
 
-  function sendRequest(method, params, timeoutMs) {
+  function sendRequest(method, params, timeoutMs, dropOversized_ = false) {
     if (terminationError) {
       return Promise.reject(terminationError.kind === 'retired' || terminationError.kind === 'closed'
         ? terminationError
@@ -799,7 +834,7 @@ export function createCodexAppServerClient(options) {
       return Promise.reject(new CodexAppServerError('encode', `Can't send ${method}: ${error.message}`, { method, cause: error }));
     }
     return new Promise((resolve, reject) => {
-      const entry = { id, method, resolve, reject, timer: null };
+      const entry = { id, method, resolve, reject, timer: null, dropOversized: dropOversized_ };
       pending.set(idKey(id), entry);
       if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
         entry.timer = clock.setTimeout(() => {
@@ -822,17 +857,21 @@ export function createCodexAppServerClient(options) {
    * flight; fails with `not_initialized` when none was started.
    * @param {string} method
    * @param {object} [params]
-   * @param {{timeoutMs?: number|null}} [opts]  null: no deadline.
+   * @param {{timeoutMs?: number|null, dropOversized?: boolean}} [opts]
+   *   `timeoutMs` null: no deadline. `dropOversized`: an answer over the cap
+   *   fails this request instead of ending the process, when every pending
+   *   request was sent so (see dropOversized above).
    */
   function request(method, params, opts = {}) {
     const timeoutMs = opts.timeoutMs === undefined ? requestTimeoutMs : opts.timeoutMs;
+    const drop = opts.dropOversized === true;
     if (method === 'initialize') return Promise.reject(new TypeError('use client.initialize()'));
-    if (initialized || terminationError) return sendRequest(method, params, timeoutMs);
+    if (initialized || terminationError) return sendRequest(method, params, timeoutMs, drop);
     if (!initPromise) {
       return Promise.reject(new CodexAppServerError('not_initialized', `Can't send ${method} before initialize`, { method }));
     }
     // A failed initialize retired the process: the request fails as retired.
-    const send_ = () => sendRequest(method, params, timeoutMs);
+    const send_ = () => sendRequest(method, params, timeoutMs, drop);
     return initPromise.then(send_, send_);
   }
 

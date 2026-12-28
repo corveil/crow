@@ -6,7 +6,7 @@ import Foundation
 /// CROW-1386).
 ///
 /// Shared by every surface that creates one — `create-manager` (CLI and the
-/// web "+" button) and Scratch `todo explore` / `todo ticket` — so the rule
+/// web UI's New) and Scratch `todo explore` / `todo ticket` — so the rule
 /// has one implementation. Pure: config in, decision out.
 ///
 /// Every new extra Manager has a workspace (CROW-1386). Crow never guesses
@@ -63,8 +63,7 @@ public enum ManagerWorkspaceTag {
     }
 
     /// The workspace `defaults.managerWorkspace` names, or nil when it is
-    /// unset or stale. The web "+" fast path keys off this: a stale default
-    /// opens the dialog instead of creating.
+    /// unset or stale.
     public static func resolvedDefault(in config: AppConfig) -> WorkspaceInfo? {
         trimmed(config.defaults.managerWorkspace).flatMap { lenient($0, in: config) }
     }

@@ -10,9 +10,18 @@ import Testing
 @Test func workspaceGroupRoutesToSubcommands() throws {
     #expect(try Workspace.parseAsRoot(["list"]) is WorkspaceList)
     #expect(try Workspace.parseAsRoot(["get", "--workspace", "Acme"]) is WorkspaceGet)
+    #expect(try Workspace.parseAsRoot(["repos", "--workspace", "Acme"]) is WorkspaceRepos)
     #expect(try Workspace.parseAsRoot(["add", "--name", "Acme"]) is WorkspaceAdd)
     #expect(try Workspace.parseAsRoot(["edit", "--workspace", "Acme", "--jira-jql", "x"]) is WorkspaceEdit)
     #expect(try Workspace.parseAsRoot(["remove", "--workspace", "Acme"]) is WorkspaceRemove)
+}
+
+// MARK: - repos (crow#1834)
+
+@Test func workspaceReposRequiresAWorkspace() throws {
+    #expect(try WorkspaceRepos.parse(["--workspace", "Acme"]).workspace == "Acme")
+    #expect(throws: (any Error).self) { _ = try WorkspaceRepos.parse([]) }
+    #expect(throws: (any Error).self) { _ = try WorkspaceRepos.parse(["--workspace", "  "]) }
 }
 
 // MARK: - add
@@ -105,6 +114,15 @@ import Testing
     let params = try cmd.fields.paramsJSON()
     #expect(params["self_review_repos"] == .array([.string("dgershman/pndr"), .string("solo/*")]))
     #expect(params["clear_self_review_repos"] == nil)
+
+    // crow#1916: inside a Crow session both verbs name it, so crowd can refuse.
+    let caller = UUID().uuidString
+    let add = try WorkspaceAdd.parse(["--name", "rm", "--self-review-repo", "a/b"])
+    let edit = try WorkspaceEdit.parse(["--workspace", "rm", "--self-review-repo", "a/b"])
+    for sent in [add.sentParams, edit.sentParams] {
+        #expect(try sent(["CROW_SESSION_ID": caller])["from_session"] == .string(caller))
+        #expect(try sent([:])["from_session"] == nil)
+    }
 
     let clear = try WorkspaceEdit.parse(["--workspace", "rm", "--clear-self-review-repos"])
     #expect(clear.fields.hasAnyField)
@@ -230,88 +248,6 @@ import Testing
         "--workspace", "Acme", "--review-blocking-severity", "red",
     ])
     #expect(cmd.fields.hasAnyField)
-}
-
-// MARK: - review round budgets (crow#1885)
-
-@Test func workspaceReviewRoundBudgetFlagsSendIntegers() throws {
-    let cmd = try WorkspaceEdit.parse([
-        "--workspace", "Acme", "--review-round-budget", "2", "--review-high-risk-round-budget", "6",
-    ])
-    #expect(cmd.fields.hasAnyField)
-    let params = try cmd.fields.paramsJSON()
-    #expect(params["review_round_budget"] == .int(2))
-    #expect(params["review_high_risk_round_budget"] == .int(6))
-    #expect(params["clear_review_round_budget"] == nil)
-}
-
-/// crow#1894: the budget's switch, sent as a bool, alone too.
-@Test func workspaceReviewRoundBudgetEnabledSendsABool() throws {
-    for value in [true, false] {
-        let cmd = try WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget-enabled", "\(value)"])
-        #expect(cmd.fields.hasAnyField)
-        #expect(try cmd.fields.paramsJSON()["review_round_budget_enabled"] == .bool(value))
-    }
-    let untouched = try WorkspaceAdd.parse(["--name", "Acme", "--review-round-budget", "2"])
-    #expect(try untouched.fields.paramsJSON()["review_round_budget_enabled"] == nil)
-    #expect(throws: (any Error).self) {
-        try WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget-enabled", "maybe"])
-    }
-}
-
-@Test func workspaceClearReviewRoundBudgetsSendTheirClearKeys() throws {
-    let cmd = try WorkspaceEdit.parse([
-        "--workspace", "Acme", "--clear-review-round-budget", "--clear-review-high-risk-round-budget",
-    ])
-    #expect(cmd.fields.hasAnyField)
-    let params = try cmd.fields.paramsJSON()
-    #expect(params["clear_review_round_budget"] == .bool(true))
-    #expect(params["clear_review_high_risk_round_budget"] == .bool(true))
-    #expect(params["review_round_budget"] == nil)
-    #expect(params["review_high_risk_round_budget"] == nil)
-}
-
-@Test func workspaceReviewRoundBudgetsRejectOutOfRangeValues() {
-    for args in [
-        ["--review-round-budget", "0"], ["--review-round-budget", "21"],
-        ["--review-high-risk-round-budget", "0"], ["--review-high-risk-round-budget", "21"],
-        ["--review-round-budget", "two"],
-    ] {
-        #expect(throws: (any Error).self, "\(args)") {
-            try WorkspaceEdit.parse(["--workspace", "Acme"] + args)
-        }
-    }
-    // The range's ends are accepted.
-    #expect((try? WorkspaceEdit.parse(["--workspace", "Acme", "--review-round-budget", "1"])) != nil)
-    #expect((try? WorkspaceEdit.parse(["--workspace", "Acme", "--review-high-risk-round-budget", "20"])) != nil)
-}
-
-@Test func workspaceReviewRoundBudgetAndItsClearAreExclusive() {
-    #expect(throws: (any Error).self) {
-        try WorkspaceEdit.parse([
-            "--workspace", "Acme", "--review-round-budget", "2", "--clear-review-round-budget",
-        ])
-    }
-    #expect(throws: (any Error).self) {
-        try WorkspaceAdd.parse([
-            "--name", "Acme", "--review-high-risk-round-budget", "2", "--clear-review-high-risk-round-budget",
-        ])
-    }
-}
-
-/// `crow review line --round N/M` takes the line's budget from `M`, which
-/// carries the workspace's budget (crow#1885).
-@Test func reviewLineRoundCarriesTheBudget() {
-    #expect(ReviewLineCommand.roundNumber("2/6") == 2)
-    #expect(ReviewLineCommand.roundBudget("2/6") == 6)
-    #expect(ReviewLineCommand.roundBudget("2") == nil)
-    // `--round N` is a round with no budget (crow#1894).
-    #expect(ReviewLineCommand.roundNumber("4") == 4)
-    for bad in ["0", "2/0", "2/", "/3", "2/3/4", "a", ""] {
-        #expect(ReviewLineCommand.roundNumber(bad) == nil, "\(bad)")
-    }
-    #expect(ReviewLineCommand.roundBudget("2/0") == nil)
-    #expect(ReviewLineCommand.roundBudget("a/b") == nil)
 }
 
 // MARK: - jira status map

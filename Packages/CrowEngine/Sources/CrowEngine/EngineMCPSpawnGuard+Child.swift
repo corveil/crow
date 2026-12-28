@@ -5,9 +5,7 @@ import Foundation
 /// `spawn-child` in its MCP mode (`spawn_child`, crow#1823), under
 /// `sessions:spawn` with the same guards as the other spawn tools:
 ///
-/// - the `threads.children` trial flag, checked first, so a call the trial
-///   would refuse anyway costs no budget;
-/// - the shared budget of 3 starts an hour per grant, counted next (3c);
+/// - the shared budget of 3 starts an hour per grant, counted first (3c);
 /// - one audit line per call, whatever the outcome (3a);
 /// - `task` checked as a prompt is and marked `[via MCP: …] ` (3b);
 /// - `pr_url` re-parsed, rebuilt from its parts, and tracked by a configured
@@ -29,11 +27,14 @@ extension EngineMCPGuard {
         let task = params["task"]?.stringValue
         var extra: [(String, String)] = []
         do {
-            guard ExperimentFlags.isOn(.threadsChildren, in: config) else {
-                throw Refusal(message: ChildSpawnRefusal.flagOff.message)
-            }
             try admitSpawn(origin, limiter: limiter)
             var request: ChildSpawnRequest
+            // An MCP caller doesn't pick how much the agent may do unasked:
+            // the child starts as `crow spawn-child` with no options would
+            // (crow#1988).
+            if let key = AgentStartChoice.paramKeys.first(where: { params[$0].map { $0 != .null } ?? false }) {
+                throw Refusal(message: "spawn_child takes no \(key): the child's agent and its mode are Crow's to pick.")
+            }
             do {
                 request = try ChildSpawn.request(from: params)
             } catch let refusal as ChildSpawnRefusal {

@@ -87,7 +87,7 @@ public enum RecordingStatusJSON {
                 "state": .string(traffic.state.rawValue),
                 "count": .int(traffic.count),
             ]
-            if let at = traffic.lastAt { v["last_seen_at"] = .string(ISO8601DateFormatter().string(from: at)) }
+            if let at = traffic.lastAt { v["last_seen_at"] = .string(SharedISO8601.plain.string(from: at)) }
             if let org = traffic.seenOrganizationName { v["seen_org"] = .string(org) }
             if let key = traffic.seenAPIKeyName { v["seen_key_name"] = .string(key) }
             if let id = traffic.seenAPIKeyID { v["seen_key_id"] = .string(id) }
@@ -95,7 +95,7 @@ public enum RecordingStatusJSON {
             g["traffic"] = .object(v)
         }
         if let launched = session.launchedGateway {
-            g["launched_at"] = .string(ISO8601DateFormatter().string(from: launched.at))
+            g["launched_at"] = .string(SharedISO8601.plain.string(from: launched.at))
             g["launched_via"] = .string(launched.via.rawValue)
         }
         var t: [String: JSONValue] = [

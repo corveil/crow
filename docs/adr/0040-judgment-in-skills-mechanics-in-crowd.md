@@ -1,6 +1,6 @@
 # 0040 — Judgment in skills, mechanics in crowd
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0044](./0044-session-skills-plugin.md) (Codex sessions, and every other session, get a few of the skills)
 - **Date:** 2026-12-20
 - **Deciders:** @dhilgaertner
 
@@ -38,7 +38,7 @@ The skills also could not leave Crow. The scaffolder (`Scaffolder.scaffold`) was
 
 **Harder.** A skill's text has to read correctly with nothing filled in, so each Crow-specific rendering needs a default in the file and a marker or variable around it. Two homes means a feature with both halves is designed twice: the skill and the `crowd` contract it calls.
 
-**Live with.** Plugin users get a permission prompt for each helper script until a separate change pre-approves them. A plugin install outside Crow is mostly a reader's copy today: most skills stop at once without `crowd`. The skills still exist twice in this repo (`skills/` and `Resources/*.template`), now checked byte for byte. Codex gets no skills yet.
+**Live with.** Plugin users get a permission prompt for each helper script until a separate change pre-approves them. A plugin install outside Crow is mostly a reader's copy today: most skills stop at once without `crowd`. The skills still exist twice in this repo (`skills/` and `Resources/*.template`), now checked byte for byte. Codex got no skills until [0044](./0044-session-skills-plugin.md).
 
 ## Alternatives considered
 

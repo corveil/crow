@@ -99,12 +99,33 @@ final class SessionDeletionController {
             await logUploadBeforeDeleteProvider(id)
         }
 
+        // Every round of a PR shares one clone, so a review removes it only
+        // when no other session has it and no round is preparing it
+        // (crow#1921). Decided here, right before the disk work and with no
+        // suspension in between, so a kickoff can't slip past the check.
+        var removable = items
+        if isReview {
+            removable = items.filter { item in
+                let mayRemove = owner.cloneClaims.beginRemoval(
+                    path: item.worktreePath, sessionID: id, appState: appState)
+                if !mayRemove {
+                    CrowLog.info("[SessionService] Keeping review clone \(item.worktreePath): another review is using it")
+                }
+                return mayRemove
+            }
+        }
+        defer { if isReview { owner.cloneClaims.endDeletion(sessionID: id) } }
+
         // Slow git + filesystem work runs on a background thread so the main actor
         // stays free to render the spinner and respond to other input.
+        let itemsToRemove = removable
         let cleanupError: String? = await Task.detached(priority: .utility) {
             Self.performDiskCleanup(
-                items: items, isReview: isReview, ownership: ownershipAfterDelete)
+                items: itemsToRemove, isReview: isReview, ownership: ownershipAfterDelete)
         }.value
+        if isReview {
+            for item in itemsToRemove { owner.cloneClaims.endRemoval(path: item.worktreePath) }
+        }
 
         if let cleanupError {
             // Leave session, terminals, and persisted state intact so the user can
@@ -119,23 +140,28 @@ final class SessionDeletionController {
             return
         }
 
-        // Cleanup succeeded — the review has left the active set, so drop
-        // `crow:reviewing` if this viewer added it (CROW-1310). Retention
+        // Cleanup succeeded — the review has left the active set, so end
+        // `crow/reviewing` if this viewer set it (CROW-1310). Retention
         // cleanup deletes through this same path.
         if let reviewingPRURL {
-            owner.clearReviewingLabel(prURL: reviewingPRURL, end: .deleted)
+            owner.clearReviewingStatus(prURL: reviewingPRURL, end: .deleted)
         }
 
         // The session's attention record outlives it (crow#1812): the
         // Scorecard rolls it up by the week its PR merged.
         owner.attention.snapshot(sessionID: id)
 
+        // So do its turns, under its PR (crow#1911): the event store drops
+        // them once the session is gone.
+        await owner.prRounds.recordTurns(sessionID: id)
+
         // Cleanup succeeded — destroy live terminal surfaces and tear down state.
         for terminal in terminals {
             TerminalRouter.destroy(terminal)
         }
 
-        appState.sessions.removeAll { $0.id == id }
+        // The sessions below it stay in its family in the sidebar (crow#2032).
+        SessionLineage.remove(id, from: &appState.sessions)
         appState.worktrees.removeValue(forKey: id)
         appState.links.removeValue(forKey: id)
         // Clean up auto-launch and remote-control sets for deleted session's terminals
@@ -152,13 +178,15 @@ final class SessionDeletionController {
         appState.pendingMergedPRs.removeValue(forKey: id)
         appState.autoMergeState.removeValue(forKey: id)
         appState.autoRebaseState.removeValue(forKey: id)
+        appState.reviewPromptStops.removeValue(forKey: id)
+        appState.mergeAsks.removeValue(forKey: id)
         appState.isMarkingInReview.removeValue(forKey: id)
         appState.isMarkingIssueDone.removeValue(forKey: id)
         appState.isAddingMergeLabel.removeValue(forKey: id)
         appState.isDeletingSession.removeValue(forKey: id)
 
         store.mutate { data in
-            data.sessions.removeAll { $0.id == id }
+            SessionLineage.remove(id, from: &data.sessions)
             data.worktrees.removeAll { $0.sessionID == id }
             data.links.removeAll { $0.sessionID == id }
             data.terminals.removeAll { $0.sessionID == id }

@@ -27,6 +27,23 @@ final class FakeShellRunner: ShellRunner, @unchecked Sendable {
 }
 
 final class BackendsTests: XCTestCase {
+    // MARK: - The viewer's login (crow#1916)
+
+    func testViewerLoginAsksThePRsOwnHost() async throws {
+        let fake = FakeShellRunner()
+        // stderr is merged in: a notice must not become part of the login.
+        fake.responses = [.success("A new release of gh is available\ncrow-viewer:octocat\n"), .success("just a notice\n")]
+        let backend = GitHubCodeBackend(shellRunner: fake)
+        let login = try await backend.viewerLogin(prURL: "https://ghe.example.com/acme/api/pull/1")
+        XCTAssertEqual(login, "octocat")
+        XCTAssertEqual(
+            fake.calls.first?.args, ["gh", "api", "--hostname", "ghe.example.com", "user", "--jq", #""crow-viewer:" + .login"#])
+        do {
+            _ = try await backend.viewerLogin(prURL: "https://github.com/acme/api/pull/1")
+            XCTFail("expected throw with no login")
+        } catch {}
+    }
+
     // MARK: - GitHubTaskBackend
 
     func testGitHubTaskBackendDeclaresCapabilities() {
@@ -62,6 +79,34 @@ final class BackendsTests: XCTestCase {
             XCTFail("expected throw for PR URL")
         } catch ProviderError.invalidURL {
             // expected
+        } catch {
+            XCTFail("expected invalidURL, got \(error)")
+        }
+    }
+
+    /// crow#1830: auto-complete reads a held parent's ticket state directly
+    /// once the ticket has left the recently-closed search.
+    func testGitHubTaskBackendIssueStateReadsGhIssueView() async throws {
+        let fake = FakeShellRunner()
+        fake.responses = [.success(#"{"state":"CLOSED"}"#), .success(#"{"state":"OPEN"}"#), .success("not json")]
+        let backend = GitHubTaskBackend(shellRunner: fake)
+        let url = "https://github.com/acme/api/issues/42"
+        let closed = try await backend.issueState(url: url)
+        let open = try await backend.issueState(url: url)
+        let unreadable = try await backend.issueState(url: url)
+        XCTAssertEqual(closed, "closed")
+        XCTAssertEqual(open, "open")
+        XCTAssertNil(unreadable)
+        XCTAssertEqual(fake.calls.first?.args, ["gh", "issue", "view", url, "--json", "state"])
+    }
+
+    func testGitHubTaskBackendIssueStateRejectsPullRequestURL() async {
+        let fake = FakeShellRunner()
+        do {
+            _ = try await GitHubTaskBackend(shellRunner: fake).issueState(url: "https://github.com/acme/api/pull/7")
+            XCTFail("expected throw for PR URL")
+        } catch ProviderError.invalidURL {
+            XCTAssertTrue(fake.calls.isEmpty)
         } catch {
             XCTFail("expected invalidURL, got \(error)")
         }
@@ -1098,7 +1143,6 @@ final class BackendsTests: XCTestCase {
         let backend = GitHubCodeBackend(shellRunner: FakeShellRunner())
         XCTAssertTrue(backend.capabilities.contains(.autoMergeLabel))
         XCTAssertTrue(backend.capabilities.contains(.batchedPRStates))
-        XCTAssertTrue(backend.capabilities.contains(.autoMerge))
         XCTAssertTrue(backend.capabilities.contains(.updateBranch))
     }
 
@@ -1222,38 +1266,14 @@ final class BackendsTests: XCTestCase {
         XCTAssertTrue(endpoint.contains("per_page=100"))
     }
 
-    func testGitHubCodeBackendFetchPRChangedFilesParsesFilenames() async throws {
-        let fake = FakeShellRunner()
-        fake.responses = [.success(#"[{"filename":"Sources/App/Foo.swift"},{"filename":"README.md"},{"status":"no filename key"}]"#)]
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        let files = try await backend.fetchPRChangedFiles(repoSlug: "a/b", prNumber: 7)
-        XCTAssertEqual(files, ["Sources/App/Foo.swift", "README.md"])
-        XCTAssertEqual(fake.calls[0].args.last, "/repos/a/b/pulls/7/files?per_page=100")
-    }
-
     func testNonGitHubBackendsInheritReworkFetchNoOps() async throws {
-        // GitLab inherits the protocol defaults — revert scan and file
-        // overlap degrade to no data, no calls.
+        // GitLab inherits the protocol default — the rework scan degrades to
+        // no data, no calls.
         let fake = FakeShellRunner()
         let backend = GitLabCodeBackend(shellRunner: fake, host: nil)
         let commits = try await backend.fetchRecentDefaultBranchCommits(repoSlug: "a/b", since: Date())
-        let files = try await backend.fetchPRChangedFiles(repoSlug: "a/b", prNumber: 1)
         XCTAssertTrue(commits.isEmpty)
-        XCTAssertTrue(files.isEmpty)
         XCTAssertTrue(fake.calls.isEmpty)
-    }
-
-    func testGitHubCodeBackendEnableAutoMergeRunsGhPrMerge() async throws {
-        let fake = FakeShellRunner()
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        try await backend.enableAutoMerge(prURL: "https://github.com/a/b/pull/1")
-        XCTAssertEqual(fake.calls.count, 1)
-        // Direct argv (not sh -c) into NSTemporaryDirectory — no shell
-        // interpolation surface around prURL.
-        XCTAssertEqual(fake.calls[0].args.prefix(3), ArraySlice(["gh", "pr", "merge"]))
-        XCTAssertTrue(fake.calls[0].args.contains("--auto"))
-        XCTAssertTrue(fake.calls[0].args.contains("https://github.com/a/b/pull/1"))
-        XCTAssertEqual(fake.calls[0].cwd, NSTemporaryDirectory())
     }
 
     func testGitHubCodeBackendUpdateBranchRunsGhPrUpdateBranch() async throws {
@@ -1336,6 +1356,7 @@ final class BackendsTests: XCTestCase {
         XCTAssertFalse(rec.anyCheckPending)                // settled
         XCTAssertEqual(rec.failedCheckNames, ["CI Gate"])  // TIMED_OUT is not FAILURE
         XCTAssertTrue(rec.hasNonGateTerminalNonSuccess)    // …but it corroborates
+        XCTAssertFalse(rec.ciGatePassed)
     }
 
     func testGitHubCodeBackendPRStatesCIGateAbsentWhenNoSuchCheck() async throws {
@@ -1372,26 +1393,14 @@ final class BackendsTests: XCTestCase {
         XCTAssertEqual(meta.baseRefName, "main")
     }
 
-    /// crow#1816: the review round budget reads `crow:high-risk` from the
-    /// metadata's labels, so `fetchPRMetadata` asks for them.
-    func testGitHubCodeBackendFetchPRMetadataParsesLabels() async throws {
-        let fake = FakeShellRunner()
-        fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main","labels":[{"id":"L1","name":"crow:high-risk","color":"B60205"},{"name":"bug"}]}"#)]
-        let backend = GitHubCodeBackend(shellRunner: fake)
-        let meta = try await backend.fetchPRMetadata(prURL: "https://github.com/a/b/pull/7")
-        XCTAssertEqual(meta.labels, ["crow:high-risk", "bug"])
-        XCTAssertTrue(fake.calls.first?.args.joined(separator: " ").contains("labels") == true)
-    }
-
-    func testGitHubCodeBackendFetchPRMetadataWithoutLabelsReadsEmpty() async throws {
+    func testGitHubCodeBackendFetchPRMetadataWithoutADiffSizeReadsNil() async throws {
         let fake = FakeShellRunner()
         fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main"}"#)]
         let meta = try await GitHubCodeBackend(shellRunner: fake).fetchPRMetadata(prURL: "https://github.com/a/b/pull/7")
-        XCTAssertEqual(meta.labels, [])
         XCTAssertNil(meta.diffLines)
     }
 
-    /// The growth stop's diff size (crow#1816): additions plus deletions.
+    /// The growth note's diff size (crow#1816): additions plus deletions.
     func testGitHubCodeBackendFetchPRMetadataReadsTheDiffSize() async throws {
         let fake = FakeShellRunner()
         fake.responses = [.success(#"{"title":"T","number":7,"headRefName":"f","headRefOid":"abc","baseRefName":"main","additions":150,"deletions":40}"#)]
@@ -1403,26 +1412,25 @@ final class BackendsTests: XCTestCase {
         XCTAssertTrue(args.contains("additions,deletions"), args)
     }
 
-    /// The budget-spent notice's three calls go to `gh` as direct argv.
-    func testGitHubCodeBackendLabelAndCommentArgv() async throws {
-        let fake = FakeShellRunner()
-        fake.responses = [.success(""), .success(""), .success("")]
-        let backend = GitHubCodeBackend(shellRunner: fake)
+    /// A dead review's `pending` turns to `error` (crow#1921), and only the
+    /// viewer's own `pending`.
+    func testGitHubCodeBackendFailPendingSelfReview() async throws {
+        let a = String(repeating: "a", count: 40), b = String(repeating: "b", count: 40)
+        let c = String(repeating: "c", count: 40)
         let url = "https://github.com/a/b/pull/7"
-        try await backend.ensureLabel(repo: "a/b", name: "crow:needs-human", color: "D93F0B", description: "d")
-        try await backend.addLabel(prURL: url, name: "crow:needs-human")
-        try await backend.commentOnPR(prURL: url, body: "body with `code` and $(x)")
-        XCTAssertEqual(fake.calls.count, 3)
-        XCTAssertEqual(fake.calls[0].args, ["gh", "label", "create", "crow:needs-human", "--repo", "a/b", "--color", "D93F0B", "--description", "d"])
-        XCTAssertEqual(fake.calls[1].args, ["gh", "pr", "edit", url, "--add-label", "crow:needs-human"])
-        XCTAssertEqual(fake.calls[2].args, ["gh", "pr", "comment", url, "--body", "body with `code` and $(x)"])
-    }
-
-    func testGitHubCodeBackendEnsureLabelTreatsAlreadyExistsAsSuccess() async throws {
         let fake = FakeShellRunner()
-        fake.responses = [.failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: "label with name \"crow:needs-human\" already exists"))]
-        try await GitHubCodeBackend(shellRunner: fake)
-            .ensureLabel(repo: "a/b", name: "crow:needs-human", color: "D93F0B", description: "d")
+        fake.responses = [
+            .success("Me\n"), .success(b), .success("pending me\n"), .success("{}"),
+            .success("pending other"), .success("success me"),
+        ]
+        let changed = try await GitHubCodeBackend(shellRunner: fake)
+            .failPendingSelfReview(prURL: url, shas: [a, a, c, "short"], description: "stopped")
+        XCTAssertEqual(changed, [a])
+        XCTAssertEqual(fake.calls.count, 6)
+        XCTAssertEqual(fake.calls[3].args, [
+            "gh", "api", "--hostname", "github.com", "--method", "POST", "repos/a/b/statuses/\(a)",
+            "-f", "state=error", "-f", "context=crow/review", "-f", "description=stopped", "-f", "target_url=\(url)",
+        ])
     }
 
     func testGitHubCodeBackendFindRecentPRsForBranchesParses() async throws {
@@ -1707,18 +1715,6 @@ final class BackendsTests: XCTestCase {
             XCTFail("expected throw")
         } catch ProviderError.unimplemented {
             // expected — GitLab has no autoMergeLabel capability today
-        } catch {
-            XCTFail("unexpected error \(error)")
-        }
-    }
-
-    func testGitLabCodeBackendEnableAutoMergeThrowsUnimplemented() async {
-        let backend = GitLabCodeBackend(shellRunner: FakeShellRunner(), host: nil)
-        do {
-            try await backend.enableAutoMerge(prURL: "https://gitlab.example.com/g/p/-/merge_requests/1")
-            XCTFail("expected throw")
-        } catch ProviderError.unimplemented {
-            // expected
         } catch {
             XCTFail("unexpected error \(error)")
         }

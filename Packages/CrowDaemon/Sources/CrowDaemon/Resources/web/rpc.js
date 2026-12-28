@@ -33,7 +33,8 @@ const RPC_TIMEOUTS_MS = {
   'batch-start-review': 120000, // no CLI twin; at least as slow as start-review
   'job-run': 120000,
   'run-job': 120000,
-  // Board reads and Manager-keystroke writes (the CLI's `boardTimeout`).
+  // Board reads and starts (the CLI's `boardTimeout`). New waits for the
+  // setup itself (`wait`), with its own limit (quick-spawn.js).
   'work-on-issue': 60000,
   'batch-work-on-issues': 60000,
   'create-manager': 60000,
@@ -48,6 +49,8 @@ const RPC_TIMEOUTS_MS = {
   'get-state': 60000,
   'mark-issue-done': 60000,
   'add-merge-label': 60000,
+  // The label, ci:full, GitHub auto-merge, then a fresh read of the PR.
+  'set-autonomy': 60000,
   // Types a question card's answers into the picker key by key, checking the
   // screen after each one (CROW-1512). No CLI twin.
   'answer-question': 60000,
@@ -61,10 +64,39 @@ const RPC_TIMEOUTS_MS = {
   // A task stop waits for its task's end (about 5 s), and crowd holds it
   // behind a runner start in flight (crow#1697). CLI: 90s.
   'stop-agent-task': 90000,
+  // A git fetch, a worktree add, and the SDK runner's start up to its first
+  // message (crow#1823). The New (crow#1834) and the Inbox's
+  // Spawn a child (crow#1833) send it. CLI: 180s.
+  'spawn-child': 180000,
+  // The host check runs `claude --version` and `codex --version` (20 s), then
+  // Codex's sign-in probe (15 s, crow#1875). CLI: 60s.
+  'agent-runtime-status': 60000,
+  // What New shows before Start (crow#1988): a gh, glab or Jira read, and the
+  // same host check.
+  'start-preview': 60000,
+  'start-options': 60000,
 };
 function rpcTimeoutFor(method) {
   const ms = RPC_TIMEOUTS_MS[method];
   return typeof ms === 'number' ? ms : RPC_DEFAULT_TIMEOUT_MS;
+}
+
+// Board reads that every `changed` nudge repeats, mostly for the same answer.
+// Each is sent with the digest of the reply this socket last brought, and crowd
+// answers `unchanged` when the fresh one matches, instead of sending the board
+// again. crowd keeps the same list (RPCReplyDigest.swift). A crowd from before
+// this ignores `if_digest` and sends no `digest`, so nothing is ever held.
+const RPC_DIGEST_METHODS = new Set([
+  'list-sessions', 'list-sessions-live', 'list-tickets', 'list-reviews', 'version-update-get',
+]);
+
+// A reply's result. `unchanged` means the one whose digest went out with this
+// very request, so it is read from the waiter: a reply that landed in between
+// may have replaced the newest one. It is parsed again each time because
+// callers keep, and change, what they are given (clearDaemonRefreshFlag).
+function rpcResultOf(msg, waiter) {
+  if (msg.unchanged === true && waiter.held) return JSON.parse(waiter.held.text).result;
+  return msg.result || {};
 }
 
 // A timed-out request keeps its `pending` entry, flagged `settled`, so the
@@ -99,6 +131,10 @@ let wsConnected = false;
 // disconnect + /auth/check probe confirms 401 (a crowd restart wiped its in-memory
 // sessions). Stops the reconnect loop and flips the status bar to "Log in" (CROW-593).
 let sessionDead = false;
+// Set along with sessionDead when the probe answers 403: the web password was
+// removed, so remote access is off and there is nothing to log in to. The scrim
+// and status bar then say so and offer a reload instead of "Log in".
+let remoteAccessOff = false;
 // True once any /rpc socket has closed — a drop, or a boot connect that failed
 // while crowd was down — so the next open must re-fetch. A first connect that
 // simply succeeds needs nothing: boot already queued its own fetches.
@@ -131,6 +167,10 @@ function rpcConnect() {
   const p = new Promise((resolve, reject) => {
     let opened = false;
     const ws = new WebSocket(wsURL('/rpc'));
+    // Method -> { digest, text }: the last board reply this socket brought. It
+    // goes with the socket, so a reconnect (a new crowd, a new login) starts
+    // by fetching every board whole.
+    ws.heldReplies = new Map();
     ws.onopen = () => { opened = true; setWsConnected(true); resolve(ws); };
     ws.onmessage = (event) => {
       let msg;
@@ -163,6 +203,9 @@ function rpcConnect() {
       if (!waiter) return;
       rpcState.pending.delete(msg.id);
       if (waiter.timer) clearTimeout(waiter.timer);
+      if (msg.digest && !msg.unchanged && !msg.error && RPC_DIGEST_METHODS.has(waiter.method)) {
+        ws.heldReplies.set(waiter.method, { digest: msg.digest, text: event.data });
+      }
       const rpcErr = msg.error ? new Error(msg.error.message || 'rpc error') : null;
       // The error's code and its JSON-RPC `data`, for callers that act on
       // them: `data.retry === false` means trying again won't help.
@@ -173,13 +216,13 @@ function rpcConnect() {
       // once the daemon does answer (#931).
       if (waiter.settled) {
         if (waiter.onLate) {
-          try { waiter.onLate(rpcErr ? null : (msg.result || {}), rpcErr); }
+          try { waiter.onLate(rpcErr ? null : rpcResultOf(msg, waiter), rpcErr); }
           catch (_) { /* a caller's late-handler must not kill the socket pump */ }
         }
         return;
       }
       if (rpcErr) waiter.reject(rpcErr);
-      else waiter.resolve(msg.result || {});
+      else waiter.resolve(rpcResultOf(msg, waiter));
     };
     ws.onclose = (event) => {
       setWsConnected(false);
@@ -202,7 +245,14 @@ function rpcConnect() {
       rpcState.pending.forEach((w) => {
         if (w.timer) clearTimeout(w.timer);
         if (w.settled) return;
-        if (!tooLarge) { w.reject(new Error('rpc: connection closed')); return; }
+        if (!tooLarge) {
+          const closed = new Error('rpc: connection closed');
+          // Tagged too: crowd may have acted on the call before it went away.
+          closed.rpcClosed = true;
+          closed.rpcMethod = w.method;
+          w.reject(closed);
+          return;
+        }
         const err = new Error(
           'rpc: ' + w.method
           + ' was too large for the daemon, which closed the connection (1009)');
@@ -243,22 +293,26 @@ function rpcConnect() {
 async function rpc(method, params, opts) {
   // Session is dead (cookie invalid): don't spin up doomed reconnects — fail fast so
   // background pollers stop churning and the "Log in" affordance stands (CROW-593).
-  if (sessionDead) throw new Error('session expired — log in');
+  if (sessionDead) throw new Error(remoteAccessOff ? 'remote access is off' : 'session expired — log in');
   if (!rpcState.ready) rpcState.ready = rpcConnect();
   const ws = await rpcState.ready;
   const id = rpcState.nextId++;
   const o = opts || {};
   const ms = typeof o.timeoutMs === 'number' ? o.timeoutMs : rpcTimeoutFor(method);
   gcSettledRPCs();
+  // Only for a call without params: a reply is held per method.
+  const digests = RPC_DIGEST_METHODS.has(method) && !Object.keys(params || {}).length;
+  const held = digests ? ws.heldReplies.get(method) : undefined;
+  const sent = digests ? { if_digest: held ? held.digest : '' } : (params || {});
   return new Promise((resolve, reject) => {
     const waiter = {
-      method, resolve, reject,
+      method, resolve, reject, held,
       settled: false, settledAt: 0,
       onLate: typeof o.onLate === 'function' ? o.onLate : null,
       timer: 0,
     };
     rpcState.pending.set(id, waiter);
-    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: params || {} }));
+    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: sent }));
     waiter.timer = setTimeout(() => {
       const w = rpcState.pending.get(id);
       if (!w || w.settled) return;
@@ -294,6 +348,8 @@ function onServerChanged() {
     refreshLive();
     refreshBoard('tickets');
     refreshBoard('reviews');
+    // crow#1834: an open New box with nothing to offer looks again.
+    if (typeof quickSpawnRetryLoad === 'function') quickSpawnRetryLoad();
     if (selectedId) refreshArtifacts(selectedId);
     refreshVersionUpdateBanner();
   }, 50);
@@ -434,6 +490,9 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // sessions may run on the Agent SDK. Separate from the Chat view above. null
   // until the config loads, like chatViewEnabled.
   sdkRuntimeEnabled: null,
+  // Whether new work sessions run on it (`--work-runtime sdk`), which the
+  // New box needs (crow#1834). null until the config loads.
+  sdkWorkRuntime: null,
   // Suggested next message in an SDK session's composer (#1734, `crow agents
   // set --sdk-prompt-suggestions`): on unless the config turns it off. null
   // until the config loads.
@@ -441,10 +500,11 @@ const uiConfig = { hideSessionDetails: false, brandmarkColor: 'gold', notificati
   // Debug mode (Settings → About, `crow ui set --debug-mode`): gates
   // diagnostic features such as the sidebar recording indicator.
   debugMode: false,
-  // Deterministic dispatch (crow#1804, `crow automation set
-  // --deterministic-dispatch`): while on, the primary Manager is locked and
-  // its pill opens the dispatch log, not its terminal (crow#1805).
-  deterministicDispatch: false };
+  // The CI queue controller (crow#1787): while on, the sidebar has the Merge
+  // train pill, whose page shows its queues.
+  ciQueueEnabled: false,
+  // The merge train acts in some repo (crow#1983): the same pill.
+  mergeTrainActs: false };
 async function loadUIConfig() {
   try {
     const res = await rpc('get-config');
@@ -454,6 +514,14 @@ async function loadUIConfig() {
     uiConfig.brandmarkColor = (cfg.sidebar && cfg.sidebar.brandmarkColor === 'pink') ? 'pink' : 'gold';
     uiConfig.chatViewEnabled = !!(cfg.chatView && cfg.chatView.enabled);
     uiConfig.sdkRuntimeEnabled = !!(cfg.sdkRuntime && cfg.sdkRuntime.enabled === true);
+    const workRuntime = uiConfig.sdkRuntimeEnabled && !!cfg.sdkRuntime.byKind && cfg.sdkRuntime.byKind.work === 'sdk';
+    if (uiConfig.sdkWorkRuntime !== workRuntime) {
+      uiConfig.sdkWorkRuntime = workRuntime;
+      // An open New box and the Inbox's second-PR cards say when
+      // it is off.
+      if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
+      if (typeof inboxChanged === 'function') inboxChanged();
+    }
     uiConfig.sdkPromptSuggestions = !(cfg.sdkRuntime && cfg.sdkRuntime.promptSuggestions === false);
     // Off hides a suggestion already shown at once; the runner stops asking
     // for new ones when it next starts (#1734).
@@ -463,14 +531,9 @@ async function loadUIConfig() {
     if (window.CrowSettingsTabs && typeof window.CrowSettingsTabs.syncSdkRuntime === 'function') {
       window.CrowSettingsTabs.syncSdkRuntime(cfg.sdkRuntime);
     }
+    uiConfig.ciQueueEnabled = !!(cfg.ciQueue && cfg.ciQueue.enabled === true);
+    uiConfig.mergeTrainActs = !!(cfg.mergeTrain && (cfg.mergeTrain.actingRepos || []).length);
     uiConfig.debugMode = !!(cfg.debugMode && cfg.debugMode.enabled);
-    uiConfig.deterministicDispatch = !!(cfg.deterministicDispatch && cfg.deterministicDispatch.enabled === true);
-    // The flag turned on while the primary's terminal is open: lock it now
-    // (crow#1805). Turned off on the locked view: the next click opens it.
-    if (typeof primaryManagerLocked === 'function' && typeof selectedId !== 'undefined'
-        && primaryManagerLocked(selectedId) && typeof selectBoard === 'function') {
-      selectBoard('dispatch-log');
-    }
     const sw = cfg.switcher || {};
     uiConfig.switcherEnabled = sw.enabled !== false;
     uiConfig.switcherBinding = (sw.binding && String(sw.binding)) || 'cmd+/';
@@ -527,6 +590,9 @@ async function loadUIConfig() {
   if (window.crowBrand) window.crowBrand.setColor(uiConfig.brandmarkColor);
   renderSidebar();
   renderStatusBar();
+  // A New box drawn before `isLocal` was known offers the other
+  // machines now (crow#1941).
+  if (typeof quickSpawnRerender === 'function') quickSpawnRerender();
   // An open SDK session isn't Chat's to re-apply (agent-view.js, crow#1626);
   // its header still follows the config.
   const open = selectedId && !selectedBoard ? sessions.find((x) => x.id === selectedId) : null;

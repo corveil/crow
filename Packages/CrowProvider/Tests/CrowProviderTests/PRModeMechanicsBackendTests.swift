@@ -4,7 +4,7 @@ import CrowCore
 
 /// crow#1817: what session merge modes need from GitHub. The merge snapshot
 /// reads the merge gate's merge-without-review facts, and four small writes
-/// do full-stop's mechanics: take `crow:merge` off, turn off armed
+/// do what leaving Ship needs: take `crow:merge` off, turn off armed
 /// auto-merge, turn the PR back into a draft, and retitle it.
 final class PRModeMechanicsBackendTests: XCTestCase {
     static let snapshotJSON = """
@@ -88,6 +88,40 @@ final class PRModeMechanicsBackendTests: XCTestCase {
             prURL: "https://github.com/acme/app/pull/7", name: "crow:merge")
     }
 
+    // MARK: ci:full (crow#1983)
+
+    func testCIFullIsAddedWithOneCallWhereTheRepoHasTheLabel() async throws {
+        let url = "https://github.com/acme/app/pull/7"
+        let fake = FakeShellRunner()
+        try await GitHubCodeBackend(shellRunner: fake).addFullSuiteLabel(prURL: url)
+        XCTAssertEqual(fake.calls.map(\.args), [["gh", "pr", "edit", url, "--add-label", "ci:full"]])
+    }
+
+    func testCIFullIsCreatedInThePRsRepoWhenItIsMissingThere() async throws {
+        let url = "https://github.com/acme/app/pull/7"
+        let missing = ShellRunnerError.nonZeroExit(exitCode: 1, output: "failed to update \(url): 'ci:full' not found")
+        let exists = ShellRunnerError.nonZeroExit(exitCode: 1, output: "label with name \"ci:full\" already exists")
+        for created in [Result<String, Error>.success(""), .failure(exists)] {
+            let fake = FakeShellRunner()
+            fake.responses = [.failure(missing), created, .success("")]
+            try await GitHubCodeBackend(shellRunner: fake).addFullSuiteLabel(prURL: url)
+            XCTAssertEqual(fake.calls.map { Array($0.args.prefix(4)) }, [
+                ["gh", "pr", "edit", url], ["gh", "label", "create", "ci:full"], ["gh", "pr", "edit", url],
+            ])
+            XCTAssertTrue(fake.calls[1].args.contains("github.com/acme/app"))
+        }
+    }
+
+    func testAnyOtherFailureToAddCIFullThrowsAndCreatesNothing() async {
+        let fake = FakeShellRunner()
+        fake.responses = [.failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: "HTTP 404: Not Found"))]
+        do {
+            try await GitHubCodeBackend(shellRunner: fake).addFullSuiteLabel(prURL: "https://github.com/acme/app/pull/7")
+            XCTFail("reported as added")
+        } catch {}
+        XCTAssertEqual(fake.calls.count, 1)
+    }
+
     /// Only gh's missing-label error passes: a PR or repo gh can't resolve
     /// also says "not found", and a disarm against it must report failure.
     func testAnyOtherNotFoundStillThrows() async {
@@ -104,6 +138,42 @@ final class PRModeMechanicsBackendTests: XCTestCase {
                     prURL: "https://github.com/acme/app/pull/7", name: "crow:merge")
                 XCTFail("treated as removed: \(output)")
             } catch {}
+        }
+    }
+
+    /// gh fails when nothing is armed. The PR reads as off, so that is success.
+    func testTurningOffAutoMergeThatIsAlreadyOffIsFine() async throws {
+        let url = "https://github.com/acme/app/pull/7"
+        let fake = FakeShellRunner()
+        fake.responses = [
+            .failure(ShellRunnerError.nonZeroExit(
+                exitCode: 1, output: "GraphQL: Can't disable auto-merge for this pull request (disablePullRequestAutoMerge)")),
+            .success("true\n"),
+        ]
+        try await GitHubCodeBackend(shellRunner: fake).disableAutoMerge(prURL: url)
+        XCTAssertEqual(fake.calls.map(\.args), [
+            ["gh", "pr", "merge", url, "--disable-auto"],
+            ["gh", "pr", "view", url, "--json", "autoMergeRequest", "--jq", ".autoMergeRequest == null"],
+        ])
+    }
+
+    /// Still armed, or not readable: the first error is the one reported.
+    func testAFailureThatLeavesItArmedStillThrows() async {
+        let refused = ShellRunnerError.nonZeroExit(exitCode: 1, output: "refused")
+        let reads: [Result<String, Error>] = [
+            .success("false\n"), .success(""),
+            .failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: "read failed")),
+        ]
+        for read in reads {
+            let fake = FakeShellRunner()
+            fake.responses = [.failure(refused), read]
+            do {
+                try await GitHubCodeBackend(shellRunner: fake).disableAutoMerge(
+                    prURL: "https://github.com/acme/app/pull/7")
+                XCTFail("treated as turned off")
+            } catch ShellRunnerError.nonZeroExit(_, let output) {
+                XCTAssertEqual(output, "refused")
+            } catch { XCTFail("\(error)") }
         }
     }
 

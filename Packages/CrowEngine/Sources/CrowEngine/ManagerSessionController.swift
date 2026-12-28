@@ -57,7 +57,10 @@ final class ManagerSessionController {
     var sdkReadyWaiters: [CheckedContinuation<Void, Never>] = []
 
     // MARK: - Ensure / restart Manager
-    public func ensureManagerSession(devRoot: String) {
+    /// `sdkHost` is the host check a new primary's runtime is picked by
+    /// (``sdkHostForNewPrimaryManager()``, which crowd awaits first); nil
+    /// reads ``SessionService/sdkHostStatus``.
+    public func ensureManagerSession(devRoot: String, sdkHost: AgentRuntimeStatus? = nil) {
         let managerID = AppState.managerSessionID
         // Configured Manager agent — used both for new sessions and to
         // refresh an existing Manager whose agent setting changed across
@@ -94,7 +97,7 @@ final class ManagerSessionController {
                 status: .active,
                 kind: .manager,
                 agentKind: configuredKind,
-                agentRuntime: newManagerRuntime(agentKind: configuredKind)
+                agentRuntime: newManagerRuntime(agentKind: configuredKind, host: sdkHost)
             )
             appState.sessions.insert(manager, at: 0)
 
@@ -922,7 +925,10 @@ final class ManagerSessionController {
     ///
     /// `runtime` is an explicit `--runtime` the caller already validated
     /// (`SDKRuntimeSettings.newSessionRuntime`); nil takes
-    /// `sdkRuntime.byKind.manager`. An SDK Manager gets no terminal: its
+    /// `sdkRuntime.byKind.manager`, for Codex where `sdkHost` (else
+    /// ``SessionService/sdkHostStatus``) says Codex starts here: the caller
+    /// gets it from ``SessionService/sdkHostForNewManager(agentKind:)``
+    /// (crow#1875). An SDK Manager gets no terminal: its
     /// runner starts and takes `initialPrompt` as its first message
     /// (crow#1634); ``SessionService/awaitManagerLaunch(sessionID:)`` waits
     /// for that.
@@ -933,14 +939,19 @@ final class ManagerSessionController {
     ///
     /// `parentSessionID` is the session that asked for this Manager, already
     /// resolved by `SessionLineage.parent` (crow#1820); nil records none.
+    ///
+    /// `choice` is an SDK Manager's model, effort and permission mode, already
+    /// checked (``AgentStartChoice/check(agent:runtime:)``, crow#1988). Its
+    /// agent isn't read: `agentKind` is.
     @discardableResult
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
         initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime requested: AgentRuntime? = nil,
-        sessionID: UUID? = nil, parentSessionID: UUID? = nil
+        sessionID: UUID? = nil, parentSessionID: UUID? = nil, sdkHost: AgentRuntimeStatus? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) -> UUID {
         let agentKind = resolvedManagerAgentKind(override)
-        let runtime = newManagerRuntime(agentKind: agentKind, requested: requested)
+        let runtime = newManagerRuntime(agentKind: agentKind, requested: requested, host: sdkHost)
         // The live pointer in production; a temp tree in tests (ADR 0012).
         let devRoot = owner.managerDevRoot()
         let workspace = workspaceID.flatMap { id in
@@ -951,7 +962,10 @@ final class ManagerSessionController {
             id: sessionID ?? UUID(), name: name, status: .active, kind: .manager, agentKind: agentKind,
             agentRuntime: runtime, workspaceID: workspace?.id, parentSessionID: parentSessionID)
         // Every later terminal launch of an SDK Manager resumes by id.
-        if runtime == .sdk { session.resumeByID = true }
+        if runtime == .sdk {
+            session.resumeByID = true
+            choice.apply(to: &session)
+        }
         let prompt = workspace.map {
             ManagerWorkspaceBrief.prompt(workspace: $0, devRoot: devRoot, followUp: initialPrompt)
         } ?? initialPrompt
@@ -1236,7 +1250,37 @@ extension SessionService {
 // MARK: - SessionService facades (CROW-1113)
 
 extension SessionService {
-    public func ensureManagerSession(devRoot: String) { manager.ensureManagerSession(devRoot: devRoot) }
+    public func ensureManagerSession(devRoot: String, sdkHost: AgentRuntimeStatus? = nil) {
+        manager.ensureManagerSession(devRoot: devRoot, sdkHost: sdkHost)
+    }
+    /// The host check a new primary Manager's runtime is picked by: waits
+    /// for crowd's first check only where that decides it (crow#1875).
+    public func sdkHostForNewPrimaryManager() async -> AgentRuntimeStatus? {
+        await manager.sdkHostForNewPrimaryManager()
+    }
+    /// The same for a new extra Manager on `agentKind` with no `--runtime`.
+    public func sdkHostForNewManager(agentKind: AgentKind) async -> AgentRuntimeStatus? {
+        await manager.sdkHostForNewManager(agentKind: agentKind)
+    }
+
+    /// ``createManagerSession(name:cwd:agentKind:initialPrompt:workspaceID:runtime:sessionID:parentSessionID:sdkHost:)``
+    /// for a caller that leaves the runtime to the Manager default: Explore
+    /// and Ticket on a to-do, a `crow:auto` Manager, a failed dispatch's
+    /// Manager. It waits for crowd's first host check where that decides the
+    /// runtime (``sdkHostForNewManager(agentKind:)``), then creates the
+    /// Manager with the answer (crow#1875 review round 5). Every crowd caller
+    /// passes `runtime:` or `sdkHost:`, or comes through here
+    /// (`ManagerCreationHostCheckTests` scans for it).
+    @discardableResult
+    public func createManagerSessionOnTheDefaultRuntime(
+        name: String, cwd: String, agentKind override: AgentKind? = nil,
+        initialPrompt: String? = nil, workspaceID: UUID? = nil, parentSessionID: UUID? = nil
+    ) async -> UUID {
+        let host = await sdkHostForNewManager(agentKind: resolvedManagerAgentKind(override))
+        return createManagerSession(
+            name: name, cwd: cwd, agentKind: override, initialPrompt: initialPrompt, workspaceID: workspaceID,
+            parentSessionID: parentSessionID, sdkHost: host)
+    }
     public func restartManager(devRoot: String) { manager.restartManager(devRoot: devRoot) }
     func armManagerExitMonitor() { manager.armManagerExitMonitor() }
 
@@ -1274,11 +1318,13 @@ extension SessionService {
     public func createManagerSession(
         name: String, cwd: String, agentKind override: AgentKind? = nil,
         initialPrompt: String? = nil, workspaceID: UUID? = nil, runtime: AgentRuntime? = nil,
-        sessionID: UUID? = nil, parentSessionID: UUID? = nil
+        sessionID: UUID? = nil, parentSessionID: UUID? = nil, sdkHost: AgentRuntimeStatus? = nil,
+        choice: AgentStartChoice = AgentStartChoice()
     ) -> UUID {
         manager.createManagerSession(
             name: name, cwd: cwd, agentKind: override, initialPrompt: initialPrompt,
-            workspaceID: workspaceID, runtime: runtime, sessionID: sessionID, parentSessionID: parentSessionID)
+            workspaceID: workspaceID, runtime: runtime, sessionID: sessionID, parentSessionID: parentSessionID,
+            sdkHost: sdkHost, choice: choice)
     }
     func resolvedManagerAgentKind(_ explicit: AgentKind?) -> AgentKind {
         manager.resolvedManagerAgentKind(explicit)

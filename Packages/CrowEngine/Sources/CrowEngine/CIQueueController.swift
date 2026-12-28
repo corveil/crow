@@ -2,8 +2,9 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-/// The CI queue controller (crow#1787, experimental): what `/crow-ci-queue`
-/// does, in `crowd`, with no agent in the loop.
+/// The CI queue controller (crow#1787, experimental): what the
+/// retired `crow-ci-queue` skill did, in `crowd`, with no agent in the loop. It
+/// leaves the repos where the merge train acts alone (crow#1983).
 ///
 /// Per repo that follows the CI Gate convention, at most one queued session
 /// PR carries `ci:full`. Every event the skill's watcher reported maps to a
@@ -156,10 +157,18 @@ public final class CIQueueController {
     public var enabledProvider: @MainActor () -> Bool
     /// `AppConfig.autoMergeWatcherEnabled`: without it no holder merges.
     public var autoMergeWatcherEnabledProvider: @MainActor () -> Bool = { false }
+    /// The session's merge setting (crow#1977): a PR on Hold is never queued and
+    /// never asked about.
+    public var mergeSettingProvider: @MainActor (_ session: Session) -> SessionAutonomy? = { _ in nil }
+
+    /// Whether the merge train acts in a repo (crow#1983). The queue leaves such
+    /// a repo alone: it takes it off its status, and writes nothing there.
+    public var trainActsProvider: @MainActor (_ repo: String) -> Bool = { _ in false }
+    /// Puts a session's PR on Hold: what `leave` does.
+    public var holdMerge: (@MainActor (_ sessionID: UUID) async throws -> Void)?
     /// The merge gate's review rule for a queued PR, by its session and repo
-    /// (crow#1817). `reviewDecision == APPROVED` unless crowd wires the
-    /// repo's merge-without-review rule while `session.autonomy` is on for
-    /// the session.
+    /// (crow#1817). `reviewDecision == APPROVED` until crowd wires in the
+    /// repo's merge-without-review and self-review lists (crow#1909).
     public var mergeGateRulesProvider: @MainActor (_ sessionID: UUID, _ repo: String) -> MergeGateRules = { _, _ in
         .approvedOnly
     }
@@ -189,6 +198,11 @@ public final class CIQueueController {
         /// Manual-merge PRs already seen (asked, or there at first read).
         var seenManual: Set<Int> = []
         var seeded = false
+        /// The operator stopped this repo's queue, as last read or set.
+        var stopped = false
+        /// The PR labeled since ``state`` was read, which still lists it as
+        /// waiting. For ``CIQueueController/place(repo:number:)`` only.
+        var labeled: Int?
         var events: [(at: Date, text: String)] = []
     }
 
@@ -222,6 +236,29 @@ public final class CIQueueController {
         self.io = io
         self.timing = timing
         self.enabledProvider = enabledProvider
+    }
+
+    // MARK: Writes
+
+    /// Every write goes through one of these three, which ask again: the train
+    /// can be turned on while a pass reads GitHub.
+    private func addLabel(_ repo: String, _ number: Int, _ label: String) async -> CIQueueIOError? {
+        if let left = leftToTrain(repo) { return left }
+        return await io.addLabel(repo, number, label)
+    }
+
+    private func removeLabel(_ repo: String, _ number: Int, _ label: String) async -> CIQueueIOError? {
+        if let left = leftToTrain(repo) { return left }
+        return await io.removeLabel(repo, number, label)
+    }
+
+    private func updateBranch(_ repo: String, _ number: Int) async -> CIQueueIOError? {
+        if let left = leftToTrain(repo) { return left }
+        return await io.updateBranch(repo, number)
+    }
+
+    private func leftToTrain(_ repo: String) -> CIQueueIOError? {
+        trainActsProvider(repo) ? CIQueueIOError("the merge train acts in \(repo)") : nil
     }
 
     // MARK: Loop
@@ -284,6 +321,11 @@ public final class CIQueueController {
         for repo in byRepo.keys.sorted() {
             // The flag may go off mid-pass: stop writing at once.
             guard enabledProvider() else { return }
+            if trainActsProvider(repo) {
+                leaveToTrain(repo)
+                newIgnored += (byRepo[repo] ?? []).map { ($0.url, "the merge train acts in \(repo)") }
+                continue
+            }
             if let reason = await tickRepo(repo, tracked: byRepo[repo] ?? []) {
                 newIgnored.append(contentsOf: reason)
             }
@@ -294,13 +336,33 @@ public final class CIQueueController {
         ignored = newIgnored
     }
 
-    /// The PR links of live work sessions, by repo; and the links skipped.
+    /// Forget what the queue knew of a repo the train took over, the holder it
+    /// saved included: given back, the queue would take the label the train
+    /// moved for one the operator removed.
+    private func leaveToTrain(_ repo: String) {
+        if runtimes.removeValue(forKey: repo) != nil {
+            CrowLog.automation("ci-queue: \(repo): left to the merge train")
+        }
+        if (try? store.load(repo: repo))?.holder != nil { saveHolder(repo, nil) }
+    }
+
+    /// The PR links of live work sessions, by repo; and the links skipped. A
+    /// held session (`Session.isHeld`) is left out, as a paused one was: the
+    /// queue would update its branch, run its suite and have its agent fix it.
     func trackedPRs() -> ([String: [CIQueueTracked]], [(url: String, reason: String)]) {
+        Self.trackedPRs(in: appState, mergeSetting: mergeSettingProvider)
+    }
+
+    /// Shared with the merge train, which keeps only the Ship ones.
+    static func trackedPRs(
+        in appState: AppState, mergeSetting: @MainActor (Session) -> SessionAutonomy?
+    ) -> ([String: [CIQueueTracked]], [(url: String, reason: String)]) {
         var byRepo: [String: [CIQueueTracked]] = [:]
         var skipped: [(url: String, reason: String)] = []
         var seen = Set<String>()
         for session in appState.sessions
-        where session.kind == .work && (session.status == .active || session.status == .inReview) {
+        where session.kind == .work && !session.isHeld
+            && (session.status == .active || session.status == .inReview) {
             for link in appState.links(for: session.id) where link.linkType == .pr {
                 guard let (repo, number) = CIQueueTracked.parse(url: link.url) else {
                     skipped.append((link.url, "not a github.com pull request URL"))
@@ -314,12 +376,22 @@ public final class CIQueueController {
                 let branch = worktrees.first { $0.repoName.lowercased() == name }?.branch
                     ?? appState.primaryWorktree(for: session.id)?.branch
                 let ref = CIQueueSessionRef(
-                    id: session.id, name: session.name, status: session.status.rawValue, branch: branch)
+                    id: session.id, name: session.name, status: session.status.rawValue, branch: branch,
+                    mergeSetting: mergeSetting(session))
                 byRepo[repo, default: []].append(
                     CIQueueTracked(repo: repo, number: number, url: link.url, session: ref))
             }
         }
         return (byRepo, skipped)
+    }
+
+    /// Whether the queue, while it is on, takes the PR at `prURL`: one of
+    /// ``trackedPRs(in:mergeSetting:)``, from its session's own branch.
+    static func tracks(prURL: String, headRef: String, in appState: AppState) -> Bool {
+        guard let (repo, number) = CIQueueTracked.parse(url: prURL),
+              let tracked = trackedPRs(in: appState, mergeSetting: { _ in nil }).0[repo]?
+                .first(where: { $0.number == number }) else { return false }
+        return tracked.session.branch.map { $0 == headRef } ?? true
     }
 
     // MARK: One repo
@@ -334,8 +406,8 @@ public final class CIQueueController {
         for t in tracked.sorted(by: { $0.number < $1.number }) {
             switch await io.readPR(repo, t.number) {
             case .success(var pr):
-                // The review rule for this PR (crow#1817): approved, unless
-                // `session.autonomy` is on for its session.
+                // The review rule for this PR (crow#1817): approved, or what
+                // its repo's lists accept instead.
                 pr.gate = mergeGateRulesProvider(t.session.id, repo)
                 entries.append(CIQueueEntry(tracked: t, facts: pr))
             case .failure(let e): entries.append(CIQueueEntry(tracked: t, facts: nil, error: e.message))
@@ -369,6 +441,8 @@ public final class CIQueueController {
 
         var state = CIQueuePolicy.build(repo: repo, entries: entries, controls: controls, keep: controls?.holder)
         rt.state = state
+        rt.stopped = controls?.stopped ?? false
+        rt.labeled = nil
         rt.error = nil
         let tracked = Set(entries.map(\.tracked.number))
         rt.foreign = await io.labeledOpen(repo).map { $0.filter { !tracked.contains($0.number) } }
@@ -468,7 +542,7 @@ public final class CIQueueController {
                   let label = item.pr.fullLabelName else { continue }
             // Removing the label cancels the PR's in-flight suite (`test.yml`
             // runs with cancel-in-progress), which frees its runners at once.
-            if let error = await io.removeLabel(repo, number, label) {
+            if let error = await removeLabel(repo, number, label) {
                 CrowLog.automation("ci-queue: \(repo): could not strip ci:full from #\(number): \(error.message)")
                 continue
             }
@@ -533,7 +607,7 @@ public final class CIQueueController {
                 ]), now: now)
         case .greenBehind(let sha):
             guard rt.done.insert("update:\(pr.number):\(sha)").inserted else { return }
-            if let error = await io.updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
+            if let error = await updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
                 // The once-per-head key blocks a retry, and holderEvent keeps
                 // saying greenBehind while GitHub says BEHIND, so stuckAfterGreen
                 // never fires either: hold it and ask, as a failed advance does.
@@ -548,7 +622,7 @@ public final class CIQueueController {
             let why: String
             if !armed {
                 why = autoMergeWatcherEnabledProvider()
-                    ? "GitHub auto-merge isn't armed on it. Check that it still carries crow:merge."
+                    ? "Crow's merge gate doesn't pass it: crow merge-gate --pr \(pr.url) says why."
                     : "Crow's auto-merge watcher is off, so nothing will merge it "
                         + "(crow automation set --auto-merge-watcher-enabled true)."
             } else {
@@ -565,12 +639,12 @@ public final class CIQueueController {
                   let label = pr.fullLabelName else { return }
             // A push raced the label: take it off and put it back to run the
             // suite on this head.
-            if let error = await io.removeLabel(repo, pr.number, label) {
+            if let error = await removeLabel(repo, pr.number, label) {
                 note(&rt, now, "#\(pr.number)'s suite didn't run; could not relabel: \(error.message)")
                 return
             }
             rt.selfWrites[pr.number] = now
-            if let error = await io.addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
+            if let error = await addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
                 note(&rt, now, "#\(pr.number)'s suite didn't run; removed ci:full but could not re-add it: "
                     + error.message)
                 return
@@ -622,7 +696,7 @@ public final class CIQueueController {
             if behind > 0 {
                 // Update first: labeling a branch that's behind runs the suite
                 // once, then auto-merge updates it and the suite runs again.
-                if let error = await io.updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
+                if let error = await updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
                     holdAfterFailedUpdate(repo, &rt, pr: pr, why: "gh pr update-branch: \(error.message)", now: now)
                     continue
                 }
@@ -647,12 +721,13 @@ public final class CIQueueController {
         }
         let started = CIQueuePolicy.headRunStarted(pr, gated: adv.gated)
         guard started || now.timeIntervalSince(adv.since) >= timing.runStartTimeout else { return }
-        if let error = await io.addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
+        if let error = await addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
             note(&rt, now, "could not add ci:full to #\(pr.number): \(error.message)")
             rt.advancing = nil
             return
         }
         rt.selfWrites[pr.number] = now
+        rt.labeled = pr.number
         rt.advancing = nil
         saveHolder(repo, pr.number)
         let updated = pr.head != adv.startSHA ? " (updated from \(pr.base) first)" : ""
@@ -672,6 +747,8 @@ public final class CIQueueController {
         _ repo: String, _ rt: inout Runtime, pr: CIQueuePR, why: String, now: Date
     ) {
         rt.advancing = nil
+        // Turned over to the train meanwhile: nothing failed.
+        guard !trainActsProvider(repo) else { return }
         do {
             try store.update(repo: repo) { c in
                 if !c.hold.contains(pr.number) { c.hold.append(pr.number) }
@@ -702,23 +779,28 @@ public final class CIQueueController {
     private func askManual(_ repo: String, _ rt: inout Runtime, state: CIQueueRepoState) {
         let manualList = Set((try? store.load(repo: repo))?.manual ?? [])
         for item in state.manualMerge
-        where !manualList.contains(item.number) && rt.seenManual.insert(item.number).inserted {
+        where item.session.mergeSetting != .hold
+            && !manualList.contains(item.number) && rt.seenManual.insert(item.number).inserted {
             let pr = item.pr
-            var body = "#\(pr.number) \(pr.title) (session \(item.session.name)) has no crow:merge, "
-                + "so it merges by hand, outside \(repo)'s queue. Queue it?"
+            let sid = item.session.id.uuidString
+            var body = "#\(pr.number) \(pr.title) (session \(item.session.name)) isn't set to Ship, "
+                + "so it's outside \(repo)'s queue and Crow won't merge it. Ship queues it. Hold leaves it alone."
             if pr.fullLabel, let holder = state.holder {
-                body += " Queuing it strips its ci:full until its turn: #\(holder.number) holds the repo."
+                body += " Shipping it strips its ci:full until its turn: #\(holder.number) holds the repo."
             }
             raise(&rt, CIQueueDecision(
                 id: "manual:\(pr.number)", kind: .newManualPR, repo: repo, pr: pr.number, url: pr.url,
-                title: "CI queue: new session PR #\(pr.number) without crow:merge",
+                title: "CI queue: new session PR #\(pr.number) isn't set to Ship",
                 body: body,
                 actions: [
                     CIQueueAction(
-                        label: "Queue it (add crow:merge)", method: "add-merge-label",
-                        params: ["session_id": .string(item.session.id.uuidString)],
-                        cli: "crow add-merge-label --session \(item.session.id.uuidString)"),
-                    .control("Leave by hand", action: "leave", repo: repo, pr: pr.number),
+                        label: "Ship", method: "set-autonomy",
+                        params: ["session_id": .string(sid), "autonomy": .string("ship")],
+                        cli: "crow set-autonomy --session \(sid) ship"),
+                    CIQueueAction(
+                        label: "Hold", method: "set-autonomy",
+                        params: ["session_id": .string(sid), "autonomy": .string("hold")],
+                        cli: "crow set-autonomy --session \(sid) hold"),
                 ]), now: io.now())
         }
     }
@@ -752,7 +834,7 @@ public final class CIQueueController {
                 let sha = id.split(separator: ":").last.map(String.init)
                 keep = state.holder?.number == d.pr && state.holder?.pr.head == sha
             case .newManualPR:
-                keep = state.manualMerge.contains { $0.number == d.pr }
+                keep = state.manualMerge.contains { $0.number == d.pr && $0.session.mergeSetting != .hold }
                     && !(controls?.manual.contains(d.pr) ?? false)
             }
             if !keep { rt.decisions[id] = nil }
@@ -808,6 +890,10 @@ extension CIQueueController {
         let repo = rawRepo.lowercased()
         guard CIQueueControlsStore.isRepoSlug(repo) else { throw ActionError("repo must be owner/name (got \(rawRepo))") }
         if action.needsPR, pr == nil { throw ActionError("\(action.rawValue) needs a PR number") }
+        guard !trainActsProvider(repo) else {
+            throw ActionError("the merge train acts in \(repo), so the CI queue leaves it alone. Set a PR to Ship or "
+                + "Hold instead, or press Merge PR to put it at the front (crow merge-train status --repo \(repo))")
+        }
         let n = pr ?? 0
         var rt = runtimes[repo] ?? Runtime()
         defer { runtimes[repo] = rt; kick() }
@@ -837,11 +923,13 @@ extension CIQueueController {
             summary = "moved #\(n) to the front"
         case .stop:
             try store.update(repo: repo) { $0.stopped = true }
+            rt.stopped = true
             rt.advancing = nil
             rt.decisions.removeAll()
             summary = "stopped \(repo)'s queue: no more queue writes there"
         case .start:
             try store.update(repo: repo) { $0.stopped = false }
+            rt.stopped = false
             summary = "started \(repo)'s queue"
         case .ack:
             guard let holder = rt.state?.holder, holder.number == n else {
@@ -861,10 +949,11 @@ extension CIQueueController {
             guard state.holder?.number == n || state.queue.contains(where: { $0.number == n }) else {
                 throw ActionError("#\(n) isn't a queued session PR in \(repo) (open, on its session's branch, with crow:merge)")
             }
-            if let error = await io.addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
+            if let error = await addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
                 throw ActionError("could not add ci:full to #\(n): \(error.message)")
             }
             rt.selfWrites[n] = now
+            rt.labeled = n
             try store.update(repo: repo) { c in
                 c.holder = n
                 c.hold.removeAll { $0 == n }
@@ -872,11 +961,18 @@ extension CIQueueController {
             rt.decisions = rt.decisions.filter { !($0.value.pr == n && $0.value.kind == .labelRemoved) }
             summary = "re-added ci:full to #\(n)"
         case .leave:
-            try store.update(repo: repo) { c in
-                if !c.manual.contains(n) { c.manual.append(n) }
+            // "Merge this one by hand" is the PR's own setting, Hold, since
+            // crow#1977. The queue file's `manual` list is only read.
+            let items = rt.state.map { $0.queue + $0.manualMerge + $0.letRun + [$0.holder].compactMap { $0 } } ?? []
+            guard let item = items.first(where: { $0.number == n }) else {
+                throw ActionError("#\(n) isn't a session PR the queue has read in \(repo). Put its session on Hold: "
+                    + "crow set-autonomy --session <uuid> hold")
             }
-            rt.decisions = rt.decisions.filter { !($0.value.pr == n && $0.value.kind == .newManualPR) }
-            summary = "#\(n) stays merged by hand"
+            guard let holdMerge else { throw ActionError("this queue can't change a PR's merge setting") }
+            try await holdMerge(item.session.id)
+            rt.decisions = rt.decisions.filter { $0.value.pr != n }
+            if rt.advancing?.pr == n { rt.advancing = nil }
+            summary = "#\(n) is on Hold: never queued, never merged by Crow"
         case .letRun:
             let state = try queueState(repo)
             let candidates = state.queue + state.letRun + [state.holder].compactMap { $0 }
@@ -889,7 +985,7 @@ extension CIQueueController {
             }
             // A fresh read: the last pass's snapshot predates its own strip.
             if case .success(let pr) = await io.readPR(repo, n), pr.isOpen, !pr.fullLabel {
-                if let error = await io.addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
+                if let error = await addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
                     throw ActionError("let #\(n) run, but could not put ci:full back: \(error.message)")
                 }
                 rt.selfWrites[n] = now

@@ -20,14 +20,17 @@ enum StaticAssets {
     /// catch-all. Settings tab bodies load before the Settings shell;
     /// `settings.js` is last. `session-modals.js` precedes sidebar callers.
     static let uiJavaScriptFiles = [
-        "theme.js", "rpc.js", "web-diag.js", "notifications.js", "session-modals.js",
-        "brand-points.js", "brand-particles.js", "dom-morph.js", "sidebar.js", "sidebar-chrome.js",
-        "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "session-groups.js",
-        "session-snooze.js", "session-catch-up.js", "switcher.js",
-        "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "boards.js", "scorecard-board.js",
-        "tickets-board.js", "reviews-board.js", "scratch-board.js", "dispatch-log.js",
+        "theme.js", "rpc.js", "motion.js", "web-diag.js", "notifications.js", "session-modals.js",
+        "brand-points.js", "brand-particles.js", "dom-morph.js", "session-needs.js", "sidebar.js", "sidebar-chrome.js",
+        "machine-picker.js",
+        "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "merge-setting.js",
+        "session-nesting.js",
+        "session-snooze.js", "switcher.js",
+        "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "boards.js", "scorecard-board.js", "scorecard-merges.js",
+        "tickets-board.js", "reviews-board.js", "scratch-board.js", "dispatch-log.js", "ci-queue-view.js",
+        "merge-train.js", "new-box.js", "quick-spawn.js",
         "terminal.js", "message-copy.js", "composer-viewport.js", "chat.js", "agent-stream.js", "agent-timeline.js", "agent-view.js", "agent-history.js", "agent-requests.js", "agent-subagents.js", "agent-tools.js", "agent-background.js", "agent-composer.js", "agent-slash.js", "agent-suggestion.js",
-        "agent-components.js", "composer-focus.js", "inbox.js",
+        "agent-components.js", "composer-focus.js", "inbox.js", "release-card.js", "release-approve.js",
         "tui-record.js", "setup.js",
         "router.js", "app.js",
         "settings-general.js", "settings-automation.js", "settings-notifications.js",
@@ -53,19 +56,18 @@ enum StaticAssets {
         // skin's CSS generated from web/skins/<id>.json. Auth-exempt with
         // theme.css so the login page paints in the chosen skin too.
         router.get("/skins.json") { req, _ in
-            fileResponse(WebSkinCatalog.catalogJSON(skinSources), name: "skins.json",
-                         request: req, revalidate: true)
+            fileResponse(WebSkinCatalog.catalogJSON(skinSources), name: "skins.json", request: req)
         }
         router.get("/skins/:file") { req, context -> Response in
             guard let file = context.parameters.get("file"), let id = skinID(fromCSSFile: file),
                   let listed = WebSkinCatalog.skin(id: id, sources: skinSources) else {
                 return Response(status: .notFound)
             }
-            return fileResponse(Data(listed.skin.css().utf8), name: file, request: req, revalidate: true)
+            return fileResponse(Data(listed.skin.css().utf8), name: file, request: req)
         }
         router.get("/app.css") { req, _ in webResponse("app.css", webDir: webDir, request: req) }
         // Classic client scripts (CROW-1155). Each is an exact literal path with
-        // the CROW-1024 revalidate policy; `webResponse` already sets `revalidate`.
+        // the CROW-1024 revalidate policy, which `fileResponse` applies.
         for name in uiJavaScriptFiles {
             let file = name
             router.get("/\(file)") { req, _ in webResponse(file, webDir: webDir, request: req) }
@@ -104,8 +106,9 @@ enum StaticAssets {
         // stays buildable without it — CROW-581).
         router.get("/version.json") { req, _ in webResponse("version.json", webDir: webDir, request: req) }
         // Session-validity probe, gated by WebAuthMiddleware: 204 when the session
-        // cookie is valid (or loopback), 401 when it isn't. The web UI polls this on
-        // disconnect to tell "session expired" from "crowd is down" (CROW-593).
+        // cookie is valid (or loopback), 401 when it isn't, 403 when no web password
+        // is set and the peer is remote. The web UI polls this on disconnect to tell
+        // "session expired" and "remote access is off" from "crowd is down" (CROW-593).
         router.get("/auth/check") { _, _ in Response(status: .noContent) }
         // The standalone single-terminal page from M1, kept for debugging.
         router.get("/terminal.html") { req, _ in webResponse("terminal.html", webDir: webDir, request: req) }
@@ -119,7 +122,7 @@ enum StaticAssets {
             return fontResponse(file, webDir: webDir, request: req)
         }
 
-        router.get("/xterm/:file") { _, context -> Response in
+        router.get("/xterm/:file") { req, context -> Response in
             // Basename-only guard against path traversal.
             guard let file = context.parameters.get("file"), isSafeAssetName(file) else {
                 return Response(status: .badRequest)
@@ -128,7 +131,7 @@ enum StaticAssets {
                   let data = try? Data(contentsOf: dir.appendingPathComponent(file)) else {
                 return Response(status: .notFound)
             }
-            return fileResponse(data, name: file)
+            return fileResponse(data, name: file, request: req)
         }
     }
 
@@ -164,13 +167,34 @@ enum StaticAssets {
         webResponse("login.html", webDir: webDir, request: request)
     }
 
+    /// The "Remote access is off" page as a 403: what a remote page load gets while
+    /// no web password is set. Never cached, so the reload after setting a password
+    /// reaches the login page.
+    static func remoteAccessOffPage(webDir: String?) -> Response {
+        let page = webResponse("remote-off.html", webDir: webDir)
+        guard page.status == .ok else {
+            return Response(
+                status: .forbidden,
+                headers: [.contentType: "text/plain; charset=utf-8", .cacheControl: "no-store"],
+                body: .init(byteBuffer: ByteBuffer(string: "Remote access is off. This Crow has no web password.\n")))
+        }
+        return Response(
+            status: .forbidden,
+            headers: [
+                .contentType: "text/html; charset=utf-8",
+                .xContentTypeOptions: "nosniff",
+                .cacheControl: "no-store",
+            ],
+            body: page.body)
+    }
+
     /// Load a web UI file — from `webDir` on disk when set (live/hot-reload),
     /// otherwise from the daemon bundle's `web/` resource directory.
     private static func webResponse(_ name: String, webDir: String?, request: Request? = nil) -> Response {
         if let webDir {
             let url = URL(fileURLWithPath: webDir).appendingPathComponent(name)
             if let data = try? Data(contentsOf: url) {
-                return fileResponse(data, name: name, request: request, revalidate: true)
+                return fileResponse(data, name: name, request: request)
             }
         }
         let base = (name as NSString).deletingPathExtension
@@ -179,7 +203,7 @@ enum StaticAssets {
               let data = try? Data(contentsOf: url) else {
             return Response(status: .notFound)
         }
-        return fileResponse(data, name: name, request: request, revalidate: true)
+        return fileResponse(data, name: name, request: request)
     }
 
     /// A face or the OFL text under `web/fonts/`. `webDir` is the live source
@@ -188,7 +212,7 @@ enum StaticAssets {
         if let webDir {
             let url = URL(fileURLWithPath: webDir).appendingPathComponent("fonts").appendingPathComponent(name)
             if let data = try? Data(contentsOf: url) {
-                return fileResponse(data, name: name, request: request, revalidate: true)
+                return fileResponse(data, name: name, request: request)
             }
         }
         let base = (name as NSString).deletingPathExtension
@@ -197,12 +221,10 @@ enum StaticAssets {
               let data = try? Data(contentsOf: url) else {
             return Response(status: .notFound)
         }
-        return fileResponse(data, name: name, request: request, revalidate: true)
+        return fileResponse(data, name: name, request: request)
     }
 
-    private static func fileResponse(_ data: Data, name: String,
-                                     request: Request? = nil,
-                                     revalidate: Bool = false) -> Response {
+    private static func fileResponse(_ data: Data, name: String, request: Request?) -> Response {
         var headers: HTTPFields = [
             .contentType: contentType(for: name),
             .xContentTypeOptions: "nosniff",
@@ -217,32 +239,47 @@ enum StaticAssets {
         if appliesCSP(to: name) {
             headers[.contentSecurityPolicy] = contentSecurityPolicy
         }
-        // The app's own HTML/JS/CSS must always be revalidated so a fresh build lands
-        // on a normal reload instead of the browser running a stale heuristically
-        // cached `app.js` (CROW-1024). `no-cache` = "may cache, but revalidate before
-        // reuse"; the strong ETag lets that revalidation return an empty 304 when the
-        // bytes are unchanged, so it stays cheap. The `/xterm/*` vendor bundle keeps
-        // its long-lived heuristic cache (revalidate == false).
-        if revalidate {
-            let tag = strongETag(for: data)
-            headers[.cacheControl] = "no-cache"
-            headers[.eTag] = tag
-            if let request, ifNoneMatch(request, matches: tag) {
-                return Response(status: .notModified, headers: headers)
-            }
+        // Every file here, `/xterm/*` included, must be revalidated so a fresh build
+        // lands on a normal reload instead of the browser running a stale
+        // heuristically cached `app.js` (CROW-1024). `no-cache` = "may cache, but
+        // revalidate before reuse"; the strong ETag lets that revalidation return an
+        // empty 304 when the bytes are unchanged, so it stays cheap. Without a tag there
+        // is nothing to revalidate with, and browsers download the file again on every
+        // load, as they did with `/xterm/*` (1 MB).
+        headers[.cacheControl] = "no-cache"
+
+        // The compressed and the plain body are different bytes, so each has its own
+        // strong tag (RFC 9110 §8.8.3.3). Both name the same content, so a client that
+        // may be sent gzip gets a 304 for either, and the 304 repeats the tag the
+        // client holds. One that refuses gzip is never told its gzip copy is good.
+        let hash = contentHash(data)
+        let plainTag = "\"\(hash)\"", gzipTag = "\"\(hash)-gzip\""
+        let compressible = StaticAssetGzip.isCompressible(name)
+        if compressible { headers[.vary] = "Accept-Encoding" }
+        let gzipAllowed = compressible && StaticAssetGzip.isAccepted(request?.headers[.acceptEncoding])
+        if let request,
+           let held = (gzipAllowed ? [gzipTag, plainTag] : [plainTag])
+               .first(where: { ifNoneMatch(request, matches: $0) }) {
+            headers[.eTag] = held
+            return Response(status: .notModified, headers: headers)
         }
+        if gzipAllowed, let body = StaticGzipCache.shared.body(for: data, hash: hash) {
+            headers[.eTag] = gzipTag
+            headers[.contentEncoding] = "gzip"
+            return Response(status: .ok, headers: headers, body: .init(byteBuffer: body))
+        }
+        headers[.eTag] = plainTag
         return Response(
             status: .ok,
             headers: headers,
             body: .init(byteBuffer: ByteBuffer(bytes: data)))
     }
 
-    /// A strong ETag for `data`: the hex SHA-256 of the bytes, quoted. Content-based
-    /// (not mtime/path), so identical bytes validate identically across installs and
+    /// The hex SHA-256 of `data`, which the ETags are made of. Content-based (not
+    /// mtime/path), so identical bytes validate identically across installs and
     /// between the `webDir` and bundle sources (CROW-1024).
-    private static func strongETag(for data: Data) -> String {
-        let hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return "\"\(hex)\""
+    private static func contentHash(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Whether the request's `If-None-Match` matches `etag` (or is `*`). Handles a

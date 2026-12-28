@@ -312,7 +312,7 @@ __CONTROL_ROOM_DATA__
   if (pages.length === 0) {
     var empty = el("div", "empty");
     empty.appendChild(el("h2", null, "No pages registered yet"));
-    empty.appendChild(el("p", null, "Decision pages appear here once /crow-triage, /crow-backlog-brief or /crow-release-review publishes one on this machine."));
+    empty.appendChild(el("p", null, "Decision pages appear here once /crow-triage, /crow-backlog-brief or /crow-release publishes one on this machine."));
     groups.appendChild(empty);
     return;
   }

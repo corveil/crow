@@ -60,7 +60,7 @@ extension CrowDaemon {
                 forSessionID: sessionID, appState: appState, config: config(), devRoot: devRoot)
         }
         tracker.prUpdateStrategyProvider = { session in prUpdateStrategy(session.id) }
-        // Old PRs go to /crow-modernize instead of being updated (crow#1811).
+        // Old PRs go to /crow-catch-up instead of being updated (crow#1811).
         tracker.modernizeAfterDaysProvider = {
             config()?.autoRespond.modernizeAfterDays ?? AutoRespondSettings.defaultModernizeAfterDays
         }
@@ -73,9 +73,10 @@ extension CrowDaemon {
         // Auto-rebase outcomes. The conflict hand-off dispatches to the session's
         // agent when a coordinator exists, but the notification fires either way —
         // conflicts need a human's attention even with no terminal to paste into.
-        tracker.onAutoRebasePushed = { sessionID, _, number in
-            // Same event name in both modes; only the copy says what happened.
-            switch prUpdateStrategy(sessionID) {
+        tracker.onAutoRebasePushed = { sessionID, _, number, update in
+            // Same event name for both; only the copy says what happened. Not
+            // read from the setting: `rebase` mode merges some branches too.
+            switch update {
             case .rebase:
                 notify(.autoRebasePushed, key: sessionID.uuidString,
                        title: "Branch rebased — \(sessionName(sessionID))",
@@ -108,12 +109,12 @@ extension CrowDaemon {
                 body = "PR #\(number) has conflicts that need attention."
             }
             notify(.autoRebaseConflicts, key: sessionID.uuidString,
-                   title: "\(prUpdateStrategy(sessionID) == .merge ? "Merge" : "Rebase") conflicts — "
-                       + sessionName(sessionID),
+                   // Not "rebase" or "merge": the setting doesn't decide which.
+                   title: "Conflicts with base — \(sessionName(sessionID))",
                    body: body)
         }
         // An old PR auto-rebase didn't update (crow#1811): ask the agent to run
-        // /crow-modernize, and tell auto-rebase what became of the prompt. It
+        // /crow-catch-up, and tell auto-rebase what became of the prompt. It
         // waits on a prompt that was sent or is held, and retries one that
         // reached no agent, so a PR is never held for an agent nobody asked.
         tracker.onAutoRebaseModernize = { request in
@@ -141,7 +142,7 @@ extension CrowDaemon {
             autoRespond?.isPromptQueued(
                 sessionID: sessionID, key: QuickActionPrompts.modernizePromptKey(prURL: prURL)) ?? false
         }
-        // crow#1817: each session's agent hears its merge mode's contract from
+        // crow#1817: each session's agent hears its merge setting's contract from
         // crowd (`IssueTracker.deliverAutonomySeeds`), sent the way auto-respond
         // prompts are and held while the agent can't take it. Without a
         // coordinator there is nowhere to send it, so nothing is marked given.
@@ -151,7 +152,7 @@ extension CrowDaemon {
             }
         }
         autoRespond?.onPromptDelivered = { [weak tracker] sessionID, key in
-            // A held merge-mode seed reached the agent: it has that contract now.
+            // A held merge-setting seed reached the agent: it has that contract now.
             let seedPrefix = QuickActionPrompts.autonomySeedPromptKeyPrefix
             if key.hasPrefix(seedPrefix) {
                 if let mode = SessionAutonomy(rawValue: String(key.dropFirst(seedPrefix.count))) {
@@ -162,6 +163,13 @@ extension CrowDaemon {
             let prefix = QuickActionPrompts.modernizePromptKey(prURL: "")
             guard key.hasPrefix(prefix) else { return }
             tracker?.markModernizePromptDelivered(sessionID: sessionID, prURL: String(key.dropFirst(prefix.count)))
+        }
+        // Two prompts about one review and no commit (crow#1919): the agent
+        // left it as it was, so only the operator can move it on.
+        tracker.onReviewPromptsStopped = { sessionID, number, stop in
+            notify(.agentWaiting, key: sessionID.uuidString,
+                   title: "Review needs you — \(sessionName(sessionID))",
+                   body: "PR #\(number): \(stop.message)")
         }
         // The third auto-rebase outcome, and the one with no automated next
         // step: a dirty worktree, or a branch holding commits `origin` doesn't.
@@ -179,22 +187,23 @@ extension CrowDaemon {
                    body: "PR #\(number): \(state.message)")
         }
 
-        // Auto-merge (enable GitHub native auto-merge on eligible Crow PRs). The
+        // Auto-merge (Crow merges a Ship PR once the merge gate passes). The
         // audit line goes to the automation log at the tracker's call site
         // regardless of whether any client is connected to receive the notification.
         tracker.autoMergeWatcherEnabledProvider = { (config()?.autoMergeWatcherEnabled ?? false) }
+        // The queue adds `ci:full` while it is on, so the watcher doesn't.
+        tracker.ciQueueEnabledProvider = { config()?.ciQueue.enabled ?? false }
         // Per-repo merge-without-review opt-in (CROW-1763); read fresh so a
         // `crow workspace edit` takes effect on the next poll.
         tracker.mergeWithoutReviewConfigProvider = { config() }
-        // crow#1817: with `session.autonomy` on for the session, Merge PR
-        // follows the watcher's merge-without-review rule too.
+        // crow#1817: Merge PR follows the watcher's merge-without-review rule.
         autoRespond?.manualMergeRulesProvider = { sessionID, repo in
             .forSession(sessionID, repoSlug: repo, approval: .board, appState: appState, config: config())
         }
         tracker.onAutoMergeEnabled = { sessionID, _, number in
             notify(.autoMergeEnabled, key: sessionID.uuidString,
-                   title: "Auto-merge enabled — \(sessionName(sessionID))",
-                   body: "PR #\(number) will merge once required reviews and checks pass.")
+                   title: "Merged — \(sessionName(sessionID))",
+                   body: "PR #\(number) was set to Ship and passed the merge gate, so Crow merged it.")
         }
         // The counterpart, and the one that actually needed a channel: a
         // permanent skip latches, so no later poll re-announces it. Before #888
@@ -219,9 +228,11 @@ extension CrowDaemon {
     @MainActor
     static func startCIQueueController(
         appState: AppState,
+        tracker: IssueTracker,
         devRoot: String,
         autoRespond: AutoRespondCoordinator?,
-        eventHub: EventHub
+        eventHub: EventHub,
+        train: MergeTrain
     ) -> CIQueueController {
         func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
         let controller = CIQueueController(
@@ -229,8 +240,15 @@ extension CrowDaemon {
             store: CIQueueControlsStore(devRoot: devRoot),
             enabledProvider: { config()?.ciQueue.enabled ?? false })
         controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
-        // crow#1817: with `session.autonomy` on for a PR's session, the queue
-        // follows the watcher's merge-without-review rule.
+        // The queue leaves a repo the merge train acts in alone (crow#1983).
+        controller.trainActsProvider = { [weak train] in train?.acts(in: $0) ?? false }
+        // A PR on Hold is never queued, and `leave` is Hold (crow#1977).
+        controller.mergeSettingProvider = { [weak tracker] in tracker?.autonomy(for: $0)?.mode }
+        controller.holdMerge = { [weak tracker] sessionID in
+            _ = try await tracker?.setMergeSetting(sessionID: sessionID, to: .hold, verb: "ci-queue leave")
+        }
+        // The queue follows the repo's merge-without-review and self-review
+        // lists (crow#1909).
         controller.mergeGateRulesProvider = { sessionID, repo in
             .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
         }
@@ -249,6 +267,47 @@ extension CrowDaemon {
         // Holds itself through its loop, like the daemon's other polls.
         controller.start()
         return controller
+    }
+
+    /// Build and start the merge train (crow#1978). It acts in the repos of
+    /// `mergeTrain.actingRepos`, and only plans in the others while the
+    /// `merge.trainShadow` trial is on. Both are read fresh, on every tick and
+    /// before every write, so `crow merge-train set` needs no restart.
+    ///
+    /// Started before the watchers and the CI queue get their settings, so none
+    /// of them ever runs without knowing where the train acts.
+    @MainActor
+    static func startMergeTrain(
+        appState: AppState, tracker: IssueTracker, autoRespond: AutoRespondCoordinator?, storeURL: URL,
+        devRoot: String
+    ) -> MergeTrain {
+        func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
+        let train = MergeTrain(
+            appState: appState, directory: storeURL.deletingLastPathComponent(),
+            enabledProvider: { ExperimentFlags.isOn(.mergeTrainShadow, in: config() ?? AppConfig()) })
+        train.settingsProvider = { config()?.mergeTrain ?? MergeTrainSettings() }
+        tracker.attach(train, autoRespond: autoRespond)
+        train.mergeGateRulesProvider = { sessionID, repo in
+            .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
+        }
+        train.start()
+        return train
+    }
+
+    /// Start counting what each merge costs (crow#1982). A changed alert is
+    /// broadcast, so an open Inbox shows it without a reload.
+    @MainActor
+    static func startMergeNumbers(
+        appState: AppState, storeURL: URL, devRoot: String, eventHub: EventHub
+    ) -> MergeNumbersService {
+        let service = MergeNumbersService(
+            appState: appState,
+            url: storeURL.deletingLastPathComponent().appendingPathComponent("merge-numbers.json"),
+            io: .live(),
+            configProvider: { ConfigStore.loadConfig(devRoot: devRoot) })
+        service.onAlertsChanged = { Task { await eventHub.broadcast() } }
+        service.start()
+        return service
     }
 
     /// Wire the automation hooks that need somewhere to act: the daemon's Manager
@@ -319,58 +378,16 @@ extension CrowDaemon {
         // Holds itself through its loop, like the daemon's other polls.
         agentExitMonitor.start()
 
-        // crow:auto — run /crow-workspace for a newly-labeled assigned issue
-        // (the tracker strips the label after, so once-only). Usually on the
-        // primary Manager; when its context is large and its prompt cache has
-        // expired, on an extra `auto-dispatch` Manager instead, so the dispatch
-        // doesn't pay to rebuild the primary's cache (CROW-1501).
-        let autoDispatch = AutoDispatchController(
-            appState: appState,
-            configProvider: { config() },
-            launchCommand: { urls, explore in autoDispatchLaunchCommand(urls: urls, explore: explore) },
-            io: AutoDispatchController.IO(
-                send: { terminal, text in TerminalRouter.send(terminal, text: text) },
-                paneCommands: { TerminalRouter.paneCurrentCommands() },
-                createManager: { name, prompt, workspaceID in
-                    sessionService.createManagerSession(
-                        name: name, cwd: devRoot, initialPrompt: prompt, workspaceID: workspaceID)
-                },
-                // An SDK Manager takes each line as a queued turn, held until
-                // its runner can take it (crow#1634).
-                deliverToRuntime: { sessionID, text, commandID in
-                    try await sessionService.deliverToSDKManager(
-                        sessionID: sessionID, text: text, origin: .autoDispatch, commandID: commandID)
-                }),
-            onRouted: { dispatch in
-                // A dropped dispatch (no Manager terminal) announces nothing, as before.
-                guard let target = dispatch.sessionID else { return }
-                let onPrimary = target == AppState.managerSessionID
-                for request in dispatch.requests {
-                    // No session exists yet — key the notification on the issue URL.
-                    notify(.autoWorkspaceCreated, key: request.url,
-                           title: request.explore
-                            ? "Auto-creating exploration — \(request.repo)"
-                            : "Auto-creating workspace — \(request.repo)",
-                           body: "#\(request.number): \(request.title)"
-                            + (onPrimary ? "" : " (on \(sessionName(target)))"))
-                }
-            })
+        // crow:auto / crow:explore: a newly labeled assigned issue runs
+        // `start-work --unattended` (the tracker strips the label after, so
+        // once only). The dispatcher logs the line and sends the notification
+        // once the session exists.
         tracker.onAutoCreateRequest = { issue, kind in
-            // Deterministic dispatch (crow#1804): with the flag on, the label
-            // runs `start-work --unattended` and CROW-1501's routing above is
-            // bypassed; nothing is typed into any Manager. The dispatcher logs
-            // the line and sends the notification once the session exists.
-            if config()?.deterministicDispatch.enabled == true {
-                let request = DispatchRequest(
-                    url: issue.url, explore: kind == .explore, unattended: true,
-                    origin: kind == .explore ? .explore : .auto,
-                    label: "#\(issue.number): \(issue.title)")
-                Task { await dispatcher.start([request]) }
-                return
-            }
-            autoDispatch.enqueue(.init(
-                url: issue.url, repo: issue.repo, number: issue.number, title: issue.title,
-                explore: kind == .explore))
+            let request = DispatchRequest(
+                url: issue.url, explore: kind == .explore, unattended: true,
+                origin: kind == .explore ? .explore : .auto,
+                label: "#\(issue.number): \(issue.title)")
+            Task { await dispatcher.start([request]) }
         }
 
         // Auto-respond to PR transitions (changes-requested / checks-failing) and
@@ -379,6 +396,13 @@ extension CrowDaemon {
         if let autoRespond {
             tracker.onPRStatusTransitions = { transitions in
                 autoRespond.handle(transitions)
+            }
+            // The limit on prompts per review (crow#1919) counts what reached
+            // an agent, or is held for one.
+            autoRespond.onChangesRequestedPrompted = { [weak tracker] in tracker?.noteChangesRequestedPrompt($0) }
+            autoRespond.onChangesRequestedPromptLost = { [weak tracker] in tracker?.noteChangesRequestedPromptLost($0) }
+            tracker.changesRequestedPromptQueuedProvider = {
+                autoRespond.isChangesRequestedPromptQueued(sessionID: $0, prURL: $1)
             }
         }
         // Note: the auto-rebase/auto-merge OUTCOME hooks (onAutoRebasePushed,
@@ -409,13 +433,8 @@ extension CrowDaemon {
             await sessionService.deleteSession(id: id)
         }
 
-        // Auto-settle (crow#1827): the tracker's pass decides, the session
-        // service settles. A session auto-respond holds a prompt for, or has
-        // one in flight to, is left alone.
-        tracker.onAutoSettle = { id in
-            sessionService.settleSession(id: id, why: "idle for 7 days with nothing pending")
-        }
-        tracker.heldPromptSessionsProvider = { autoRespond?.sessionsWithHeldPrompts ?? [] }
+        // Each poll, fail the reviews whose clone was deleted (crow#1921).
+        tracker.onCheckReviewClones = { sessionService.failReviewsWithLostClone() }
 
         // Review auto-kickoff — for review requests on repos opted into
         // `autoReviewRepos`, spawn a review session (mirrors the desktop's
@@ -447,29 +466,21 @@ extension CrowDaemon {
         // (CROW-1323). In-memory only — a daemon restart can re-ask, and
         // `createReviewSession` still refuses to duplicate a live round.
         //
-        // Both automatic paths pass their origin, so a PR past its review
-        // round budget starts no round (crow#1816), and both drop a PR whose
-        // budget is spent and already announced before it reaches the queue:
-        // otherwise its nil kickoff would clear the fingerprint and fetch the
-        // PR again on every poll, only to stop again.
+        // Both automatic paths pass their origin, for the kickoff log.
         let kickoffs = AutoReviewKickoffQueue(serializer: reviewSerializer)
-        /// The review round budgets for a PR URL's repo (crow#1885), nil when
-        /// its budget is off (crow#1894).
-        func roundLimits(_ cfg: AppConfig?, _ prURL: String) -> ReviewRoundBudget.Limits? {
-            guard let cfg, let parsed = Session.parseReviewPR(url: prURL) else { return nil }
-            return cfg.reviewRoundLimits(forRepoSlug: "\(parsed.owner)/\(parsed.repo)")
+        // A review whose clone was deleted (crow#1921): say so, and let the
+        // watchers start the PR's next round on the same head.
+        sessionService.onReviewFailed = { session, prURL in
+            if let prURL { kickoffs.allowRetry(url: prURL) }
+            notify(.reviewFailed, key: session.id.uuidString,
+                   title: "Review failed — \(session.name)",
+                   body: "Its checkout was deleted before the review was posted. "
+                       + "Start it again, unless Crow reviews this repo automatically.")
         }
-        // Each PR is held against its own workspace's budgets (crow#1885),
-        // read from the config this poll loads once.
         tracker.onReviewRequestsRefreshed = { requests in
-            let cfg = config()
-            let patterns = (cfg?.workspaces ?? []).flatMap { $0.autoReviewRepos }
+            let patterns = (config()?.workspaces ?? []).flatMap { $0.autoReviewRepos }
             guard !patterns.isEmpty else { return }
-            let open = requests.filter {
-                !sessionService.automaticReviewHeld(
-                    prURL: $0.url, labels: $0.labels.map(\.name), limits: roundLimits(cfg, $0.url))
-            }
-            kickoffs.schedule(requests: open, patterns: patterns) { url in
+            kickoffs.schedule(requests: requests, patterns: patterns) { url in
                 await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .requested)
             }
         }
@@ -481,13 +492,8 @@ extension CrowDaemon {
         // added: the review session finds it is a self-review on its own
         // (`crow review self-start`, CROW-1766).
         tracker.onSelfReviewCandidates = { candidates in
-            let cfg = config()
-            let open = candidates.filter {
-                !sessionService.automaticReviewHeld(
-                    prURL: $0.url, labels: $0.labels, limits: roundLimits(cfg, $0.url))
-            }
-            guard !open.isEmpty else { return }
-            kickoffs.schedule(selfReviews: open) { url in
+            guard !candidates.isEmpty else { return }
+            kickoffs.schedule(selfReviews: candidates) { url in
                 await sessionService.createReviewSession(prURL: url, selectAfterCreate: false, origin: .selfReview)
             }
         }

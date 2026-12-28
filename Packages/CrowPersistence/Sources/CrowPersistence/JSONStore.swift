@@ -8,7 +8,8 @@ import CrowCore
 /// stateless "needs refine" rule derives the answer from the PR on every
 /// poll, so cross-restart state isn't needed. Older `store.json` files may
 /// still carry that key; JSON decoding silently ignores unknown keys, so
-/// existing stores keep loading cleanly without a migration step.
+/// existing stores keep loading cleanly without a migration step. So does
+/// `sessionGroups`, the sidebar groups an earlier Crow stored (crow#1984).
 public struct StoreData: Codable, Sendable {
     public var sessions: [Session]
     public var worktrees: [SessionWorktree]
@@ -51,15 +52,25 @@ public struct StoreData: Codable, Sendable {
     /// `hookStates`. The same ledger rides on the PR's `.pr` links; this copy
     /// deliberately outlives session deletion, so the retention reaper
     /// removing every review session of somebody else's PR can't reset its
-    /// round budget.
+    /// count.
     public var reviewRounds: [String: ReviewRoundLedger]?
-    /// The web sidebar's session groups and where each session sits in them
-    /// (crow#1826). Optional for the same backward-compat reason as
-    /// `hookStates`, and decoded leniently inside (`SessionGroupState`), so a
-    /// bad entry drops that entry, never the store. Read and written through
-    /// `SessionGroupRepository`. A deleted session's membership is pruned by
-    /// the next reconcile (`SessionGroupRules.reconcile`).
-    public var sessionGroups: SessionGroupState?
+    /// Each PR's review rounds, fix rounds and agent turns, keyed by PR URL
+    /// (crow#1911). Optional for the same backward-compat reason as
+    /// `hookStates`. Entries deliberately outlive session deletion and, unlike
+    /// `reviewRounds`, are never pruned.
+    public var prRoundHistory: [String: PRRoundHistory]?
+    /// When crow#1817's merge modes were moved to the merge setting
+    /// (crow#1977, `MergeSettingMigration`), so it happens once. Optional for
+    /// the same backward-compat reason as `hookStates`. An older build that
+    /// writes this store drops it, and the next start migrates again, which
+    /// touches only sessions with no setting.
+    public var mergeSettingsMigratedAt: Date?
+    /// Since when the operator opening a terminal session is recorded in its
+    /// `lastVisitedAt` (crow#1987): crowd's first start that does so. Before
+    /// it, only SDK sessions' visits were, so no terminal session's idle week
+    /// starts earlier. Optional for the same backward-compat reason as
+    /// `hookStates`.
+    public var terminalVisitsSince: Date?
 
     public init(
         sessions: [Session] = [],
@@ -73,7 +84,9 @@ public struct StoreData: Codable, Sendable {
         attentionSnapshots: [String: SessionAttentionSnapshot]? = nil,
         todos: [TodoItem]? = nil,
         reviewRounds: [String: ReviewRoundLedger]? = nil,
-        sessionGroups: SessionGroupState? = nil
+        prRoundHistory: [String: PRRoundHistory]? = nil,
+        mergeSettingsMigratedAt: Date? = nil,
+        terminalVisitsSince: Date? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -86,7 +99,9 @@ public struct StoreData: Codable, Sendable {
         self.attentionSnapshots = attentionSnapshots
         self.todos = todos
         self.reviewRounds = reviewRounds
-        self.sessionGroups = sessionGroups
+        self.prRoundHistory = prRoundHistory
+        self.mergeSettingsMigratedAt = mergeSettingsMigratedAt
+        self.terminalVisitsSince = terminalVisitsSince
     }
 }
 
@@ -123,6 +138,9 @@ public final class JSONStore: Sendable {
     /// the diagnostic tripwire that makes any future bypass attributable in the
     /// console the user already tails.
     private nonisolated(unsafe) var lastWrittenSignature: FileSignature?
+    /// Keeps the encoded history between writes, so a small write doesn't
+    /// encode it again. Guarded by `writeLock`.
+    private nonisolated(unsafe) var encoder = StoreEncoder()
 
     /// A cheap fingerprint of `store.json` — enough to spot that *someone else*
     /// rewrote it since we last did (#759).
@@ -176,10 +194,17 @@ public final class JSONStore: Sendable {
     /// ONLY for a true foreign write with nothing of ours pending.
     @discardableResult
     public func reload() -> Bool {
+        // The poll calls this after our own writes too. Settle that common case
+        // with a stat, before reading and decoding the whole file. Guard 2 below
+        // makes the same check again, for a write of ours that lands meanwhile.
+        if fileIsOurLastWrite() { return false }
+
         guard let raw = try? Data(contentsOf: fileURL) else { return false }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        guard let decoded = try? decoder.decode(StoreData.self, from: raw) else { return false }
+        guard var decoded = try? decoder.decode(StoreData.self, from: raw) else { return false }
+        SettledSessionMigration.apply(to: &decoded, raw: raw)
+        PausedSessionMigration.apply(to: &decoded)
 
         writeLock.lock()
         defer { writeLock.unlock() }
@@ -242,7 +267,16 @@ public final class JSONStore: Sendable {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             do {
-                self._data = try decoder.decode(StoreData.self, from: data)
+                var decoded = try decoder.decode(StoreData.self, from: data)
+                let snoozed = SettledSessionMigration.apply(to: &decoded, raw: data)
+                if snoozed > 0 {
+                    CrowLog.info("[JSONStore] \(snoozed) settled session(s) are now snoozed with no end time (crow#1984)")
+                }
+                let paused = PausedSessionMigration.apply(to: &decoded)
+                if paused > 0 {
+                    CrowLog.info("[JSONStore] \(paused) paused session(s) are now snoozed with no end time (crow#1987)")
+                }
+                self._data = decoded
             } catch {
                 // Log the error so we know WHY decoding failed — this was silently wiping the store
                 CrowLog.info("[JSONStore] ERROR: Failed to decode store.json: \(error.localizedDescription)")
@@ -299,8 +333,17 @@ public final class JSONStore: Sendable {
         // it since our last write — otherwise its records vanish silently (#759).
         detectExternalWrite(context: "before write")
         lastWrittenSeq = mySeq
-        Self.save(snapshot, to: fileURL)
+        save(snapshot)
         lastWrittenSignature = currentSignature()
+    }
+
+    /// Whether `store.json` still has the signature our last write or reload
+    /// left. False until there has been one.
+    private func fileIsOurLastWrite() -> Bool {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard let expected = lastWrittenSignature else { return false }
+        return currentSignature() == expected
     }
 
     /// Current `(mtime, size)` fingerprint of `store.json`, or nil if it can't
@@ -328,19 +371,17 @@ public final class JSONStore: Sendable {
                 + "the losing writer's sessions vanish; only ONE crowd may write this store.")
     }
 
-    private static func save(_ data: StoreData, to url: URL) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    /// Must be called under `writeLock`.
+    private func save(_ data: StoreData) {
         guard let jsonData = try? encoder.encode(data) else {
             CrowLog.info("[JSONStore] ERROR: Failed to encode store data")
             return
         }
         do {
-            try jsonData.write(to: url, options: .atomic)
+            try jsonData.write(to: fileURL, options: .atomic)
             // Restrict store file to owner-only access
             try FileManager.default.setAttributes(
-                [.posixPermissions: 0o600], ofItemAtPath: url.path)
+                [.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         } catch {
             CrowLog.info("[JSONStore] ERROR: Failed to write store.json: \(error.localizedDescription)")
         }

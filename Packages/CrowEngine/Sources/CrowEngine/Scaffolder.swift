@@ -66,26 +66,14 @@ public struct Scaffolder {
         let reviewSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-review-pr")
         try fm.createDirectory(atPath: reviewSkillsDir, withIntermediateDirectories: true)
 
-        let batchSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-batch-workspace")
-        try fm.createDirectory(atPath: batchSkillsDir, withIntermediateDirectories: true)
-
-        let createTicketSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-create-ticket")
-        try fm.createDirectory(atPath: createTicketSkillsDir, withIntermediateDirectories: true)
-
         let cascadeSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-cascade-epic")
         try fm.createDirectory(atPath: cascadeSkillsDir, withIntermediateDirectories: true)
 
         let triageSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-triage")
         try fm.createDirectory(atPath: triageSkillsDir, withIntermediateDirectories: true)
 
-        let ciQueueSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-ci-queue")
-        try fm.createDirectory(atPath: ciQueueSkillsDir, withIntermediateDirectories: true)
-
         let backlogBriefSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-backlog-brief")
         try fm.createDirectory(atPath: backlogBriefSkillsDir, withIntermediateDirectories: true)
-
-        let releaseReviewSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-release-review")
-        try fm.createDirectory(atPath: releaseReviewSkillsDir, withIntermediateDirectories: true)
 
         let controlRoomSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-control-room")
         try fm.createDirectory(atPath: controlRoomSkillsDir, withIntermediateDirectories: true)
@@ -93,11 +81,11 @@ public struct Scaffolder {
         let diagnoseSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-diagnose")
         try fm.createDirectory(atPath: diagnoseSkillsDir, withIntermediateDirectories: true)
 
-        let releaseTestSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-release-test")
-        try fm.createDirectory(atPath: releaseTestSkillsDir, withIntermediateDirectories: true)
+        let releaseSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-release")
+        try fm.createDirectory(atPath: releaseSkillsDir, withIntermediateDirectories: true)
 
-        let recordDecisionsSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-record-decisions")
-        try fm.createDirectory(atPath: recordDecisionsSkillsDir, withIntermediateDirectories: true)
+        let decisionPagesDir = (claudeDir as NSString).appendingPathComponent("skills/crow-decision-pages")
+        try fm.createDirectory(atPath: decisionPagesDir, withIntermediateDirectories: true)
 
         let myFollowUpsSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/my-follow-ups")
         try fm.createDirectory(atPath: myFollowUpsSkillsDir, withIntermediateDirectories: true)
@@ -107,9 +95,6 @@ public struct Scaffolder {
 
         let showImageSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-show-image")
         try fm.createDirectory(atPath: showImageSkillsDir, withIntermediateDirectories: true)
-
-        let modernizeSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-modernize")
-        try fm.createDirectory(atPath: modernizeSkillsDir, withIntermediateDirectories: true)
 
         let catchUpSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-catch-up")
         try fm.createDirectory(atPath: catchUpSkillsDir, withIntermediateDirectories: true)
@@ -177,18 +162,6 @@ public struct Scaffolder {
         try Self.renderSkill(reviewSkillTemplate, skill: "crow-review-pr", agentKind: managerAgentKind)
             .write(toFile: reviewSkillPath, atomically: true, encoding: .utf8)
 
-        // Always overwrite the batch-workspace skill with the latest version
-        let batchSkillPath = (batchSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        let batchSkillTemplate = Self.bundledBatchSkill()
-        try Self.renderSkill(batchSkillTemplate, skill: "crow-batch-workspace", agentKind: managerAgentKind)
-            .write(toFile: batchSkillPath, atomically: true, encoding: .utf8)
-
-        // Always overwrite the create-ticket skill with the latest version
-        let createTicketSkillPath = (createTicketSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        let createTicketSkillTemplate = Self.bundledCreateTicketSkill()
-        try Self.renderSkill(createTicketSkillTemplate, skill: "crow-create-ticket", agentKind: managerAgentKind)
-            .write(toFile: createTicketSkillPath, atomically: true, encoding: .utf8)
-
         // Always overwrite the cascade-epic skill and its helper script
         // (CROW-1312). The skill orchestrates crow-workspace/setup.sh; the
         // script is its deterministic half (wave layering, merge-gate watch).
@@ -211,16 +184,6 @@ public struct Scaffolder {
         try Self.bundledTriageScript().write(toFile: triageScriptPath, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: triageScriptPath)
 
-        // Always overwrite the ci-queue skill and its helper script
-        // (CROW-1365). The script reads the queue, strips and adds ci:full,
-        // updates branches, and runs the background watcher.
-        let ciQueueSkillPath = (ciQueueSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try Self.renderSkill(Self.bundledCIQueueSkill(), skill: "crow-ci-queue", agentKind: managerAgentKind)
-            .write(toFile: ciQueueSkillPath, atomically: true, encoding: .utf8)
-        let ciQueueScriptPath = (ciQueueSkillsDir as NSString).appendingPathComponent("queue.sh")
-        try Self.bundledCIQueueScript().write(toFile: ciQueueScriptPath, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ciQueueScriptPath)
-
         // Always overwrite the backlog-brief skill, its page template, and its
         // helper script (CROW-1367). The script scopes the backlog, composes and
         // validates each round's cards, guards every publish, and reads the
@@ -233,19 +196,6 @@ public struct Scaffolder {
         let backlogBriefScriptPath = (backlogBriefSkillsDir as NSString).appendingPathComponent("brief.sh")
         try Self.bundledBacklogBriefScript().write(toFile: backlogBriefScriptPath, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backlogBriefScriptPath)
-
-        // Always overwrite the release-review skill, its page template, and its
-        // helper script (CROW-1371). The script scopes each repo's release range,
-        // validates and builds the page, and reads the notes, decisions, step
-        // results and runbook ticks back from the published artifact.
-        let releaseReviewSkillPath = (releaseReviewSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try Self.renderSkill(Self.bundledReleaseReviewSkill(), skill: "crow-release-review", agentKind: managerAgentKind)
-            .write(toFile: releaseReviewSkillPath, atomically: true, encoding: .utf8)
-        let releaseReviewPagePath = (releaseReviewSkillsDir as NSString).appendingPathComponent("page.html")
-        try Self.bundledReleaseReviewPage().write(toFile: releaseReviewPagePath, atomically: true, encoding: .utf8)
-        let releaseReviewScriptPath = (releaseReviewSkillsDir as NSString).appendingPathComponent("release.sh")
-        try Self.bundledReleaseReviewScript().write(toFile: releaseReviewScriptPath, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: releaseReviewScriptPath)
 
         // Always overwrite the control-room skill, its page template, and its
         // helper script (CROW-1712). The script reads `crow page list` (the
@@ -270,17 +220,17 @@ public struct Scaffolder {
         try Self.bundledDiagnoseScript().write(toFile: diagnoseScriptPath, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: diagnoseScriptPath)
 
-        // Always overwrite the release-test skill and every file it ships
-        // (CROW-1724): the helper script, the page template, the three briefs,
-        // the generic gotchas and scripts, and the bundled product profiles.
-        // Only SKILL.md carries agent placeholders.
-        for file in Self.releaseTestSkillFiles {
-            let path = (releaseTestSkillsDir as NSString).appendingPathComponent(file.path)
+        // Always overwrite the release skill and every file it ships
+        // (crow#2020): the two helper scripts, the page template, the briefs,
+        // the references, the generic scripts, and the bundled product
+        // profiles. Only SKILL.md carries agent placeholders.
+        for file in Self.releaseSkillFiles {
+            let path = (releaseSkillsDir as NSString).appendingPathComponent(file.path)
             try fm.createDirectory(
                 atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            var content = Self.bundledReleaseTestFile(file.path)
+            var content = Self.bundledReleaseFile(file.path)
             if file.path == "SKILL.md" {
-                content = Self.renderSkill(content, skill: "crow-release-test", agentKind: managerAgentKind)
+                content = Self.renderSkill(content, skill: "crow-release", agentKind: managerAgentKind)
             }
             try content.write(toFile: path, atomically: true, encoding: .utf8)
             if file.executable {
@@ -288,14 +238,15 @@ public struct Scaffolder {
             }
         }
 
-        // Always overwrite the record-decisions skill and its helper (#1713).
-        // The decision-page skills (brief, triage, release review) run it after
-        // they act, to record each decision in Corveil.
-        for file in Self.recordDecisionsSkillFiles {
-            let path = (recordDecisionsSkillsDir as NSString).appendingPathComponent(file.path)
-            var content = Self.bundledRecordDecisionsFile(file.path)
-            if file.path == "SKILL.md" {
-                content = Self.renderSkill(content, skill: "crow-record-decisions", agentKind: managerAgentKind)
+        // Always overwrite the decision-page reference and its helper (#1713,
+        // crow#1985): the steps the page skills (brief, triage, release,
+        // follow-ups) share, recording in Corveil included. It is a
+        // file they read, not a skill, so it has no SKILL.md.
+        for file in Self.decisionPageFiles {
+            let path = (decisionPagesDir as NSString).appendingPathComponent(file.path)
+            var content = Self.bundledDecisionPageFile(file.path)
+            if file.path == "REFERENCE.md" {
+                content = Self.renderSkill(content, skill: "crow-decision-pages", agentKind: managerAgentKind)
             }
             try content.write(toFile: path, atomically: true, encoding: .utf8)
             if file.executable {
@@ -327,16 +278,10 @@ public struct Scaffolder {
         try Self.bundledShowImageSkill()
             .write(toFile: showImageSkillPath, atomically: true, encoding: .utf8)
 
-        // Always overwrite the modernize skill (crow#1811). Auto-rebase hands a
-        // PR whose base has moved on without it for too long to
-        // `/crow-modernize` instead of updating it.
-        let modernizeSkillPath = (modernizeSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try Self.renderSkill(Self.bundledModernizeSkill(), skill: "crow-modernize", agentKind: managerAgentKind)
-            .write(toFile: modernizeSkillPath, atomically: true, encoding: .utf8)
-
         // Always overwrite the catch-up skill (crow#1829). It checks whether
-        // an idle work session's work still matters, and the web UI's Catch
-        // up opens a Manager that runs it on one session.
+        // an idle work session's work still matters. Auto-rebase hands it a
+        // PR whose base has moved on without it for too long, instead of
+        // updating the PR (crow#1811).
         let catchUpSkillPath = (catchUpSkillsDir as NSString).appendingPathComponent("SKILL.md")
         try Self.renderSkill(Self.bundledCatchUpSkill(), skill: "crow-catch-up", agentKind: managerAgentKind)
             .write(toFile: catchUpSkillPath, atomically: true, encoding: .utf8)
@@ -348,6 +293,21 @@ public struct Scaffolder {
         let imageCommandPath = (commandsDir as NSString).appendingPathComponent("crow-image.md")
         try Self.bundledImageCommand()
             .write(toFile: imageCommandPath, atomically: true, encoding: .utf8)
+
+        // The names of skills folded into others (crow#1985), so one someone
+        // still types leads to where it went.
+        for skill in Self.retiredSkills {
+            try Self.bundledRetiredSkillCommand(skill).write(
+                toFile: (commandsDir as NSString).appendingPathComponent("\(skill.name).md"),
+                atomically: true, encoding: .utf8)
+        }
+        removeRetiredSkills(claudeDir: claudeDir)
+
+        // The few skills a work, review or job session can use, as a plugin
+        // its launch names (crow#1989): those sessions never see the folder
+        // above.
+        try SessionSkills.install(
+            files: Self.sessionSkillFiles(), at: SessionSkills.pluginDirectory(devRoot: devRoot))
 
         // Shared attribution footer rules (issue #443)
         let attributionFooterPath = (attributionSkillsDir as NSString).appendingPathComponent("FOOTER.md")
@@ -766,6 +726,20 @@ public struct Scaffolder {
         SkillDirectory.expand(CrowAttribution.expandSkillBody(body, agentKind: agentKind), skill: skill)
     }
 
+    /// The session plugin's files (``SessionSkills``), relative to its folder.
+    /// `SkillDirectory` isn't applied: `.claude/skills/<name>/` is a path from
+    /// the dev root, and these sessions run in a worktree. A test keeps both
+    /// that path and its variable out of these skills.
+    static func sessionSkillFiles() -> [String: String] {
+        [
+            "skills/crow-catch-up/SKILL.md":
+                CrowAttribution.expandSkillBody(bundledCatchUpSkill(), agentKind: .claudeCode),
+            "skills/\(ManagerContext.cliSkillName)/SKILL.md": ManagerContext.cliSkill(),
+            "skills/\(ManagerContext.cliSkillName)/reference.md": ManagerContext.cliReference(),
+            "skills/crow-show-image/SKILL.md": bundledShowImageSkill(),
+        ]
+    }
+
     /// The Manager context scaffolded to `{devRoot}/.claude/CLAUDE.md`. One
     /// source for dev builds and the app — never the crow repo's own root
     /// `CLAUDE.md`, which is repo documentation (CROW-1443).
@@ -849,33 +823,6 @@ public struct Scaffolder {
         return Self.showImageSkillBody
     }
 
-    /// The crow-modernize SKILL.md (crow#1811): the repo copy in dev builds,
-    /// else the bundled template, else a stub that keeps the skill's two rules
-    /// that matter most when the full text is missing.
-    public static func bundledModernizeSkill() -> String {
-        if let content = loadFromRepo("skills/crow-modernize/SKILL.md") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-modernize-SKILL.md", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        ---
-        name: crow-modernize
-        description: Decide whether an old PR still belongs (MODERNIZE, REWORK or CLOSE) before updating it.
-        ---
-
-        # Crow Modernize
-
-        ## Important
-        The full skill was not bundled with this build. Don't update the PR
-        branch. Read the PR's goal and what landed on its base since it fell
-        behind, then report MODERNIZE, REWORK or CLOSE with the reason, and wait
-        for the operator. Push nothing and close nothing.
-        """
-    }
-
     /// The crow-catch-up SKILL.md (crow#1829): the repo copy in dev builds,
     /// else the bundled template, else a stub that keeps the skill's rules
     /// that matter most when the full text is missing: read only, and every
@@ -891,7 +838,7 @@ public struct Scaffolder {
         return """
         ---
         name: crow-catch-up
-        description: Check whether an idle Crow work session's work still matters, and propose DROP or CONTINUE.
+        description: Check whether an idle Crow session or an old PR is still worth it, before anything is dropped or updated.
         ---
 
         # Crow Catch Up
@@ -900,8 +847,10 @@ public struct Scaffolder {
         The full skill was not bundled with this build. Read the session's PR,
         ticket and branch, and what landed on its base since, then report DROP
         or CONTINUE with the evidence. Send nothing into the session, merge
-        nothing, and close, comment on or settle nothing without the
-        operator's yes.
+        nothing, and close, comment on or snooze nothing without the
+        operator's yes. Given a PR's URL instead, don't update its branch: read
+        its goal and what landed on its base since it fell behind, then report
+        MODERNIZE, REWORK or CLOSE with the reason, and wait for the operator.
         """
     }
 
@@ -976,46 +925,140 @@ public struct Scaffolder {
         """
     }
 
-    /// The crow-batch-workspace SKILL.md template bundled with the app.
-    static func bundledBatchSkill() -> String {
-        if let content = loadFromRepo("skills/crow-batch-workspace/SKILL.md") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-batch-workspace-SKILL.md", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        # Crow Batch Workspace Setup Skill
+    /// A skill Crow used to install, folded into another (crow#1985) or
+    /// replaced by `crowd` (crow#1983).
+    struct RetiredSkill: Equatable, Sendable {
+        let name: String
+        /// Where it went, for the command that keeps the old name working.
+        let successor: String
+        /// The files Crow installed in `skills/<name>/`. Only these are
+        /// deleted: anything else there is the operator's.
+        let files: [String]
+        /// A script a session may be in the middle of using, and what replaces
+        /// it. Written only where an older build installed the script, since
+        /// that session has its instructions and will call it again.
+        var stopScript: StopScript?
 
-        ## Activation
-        This skill activates when user invokes `/crow-batch-workspace` command.
+        struct StopScript: Equatable, Sendable {
+            let name: String
+            let content: String
+        }
 
-        ## Important
-        All `crow` CLI and `git worktree` commands require `dangerouslyDisableSandbox: true`.
-        See the crow-cli skill for the full crow CLI reference.
-        """
+        /// The subfolders those files were in, deepest first.
+        var folders: [String] {
+            var found: Set<String> = []
+            for file in files {
+                var folder = (file as NSString).deletingLastPathComponent
+                while !folder.isEmpty {
+                    found.insert(folder)
+                    folder = (folder as NSString).deletingLastPathComponent
+                }
+            }
+            return found.sorted { ($0.split(separator: "/").count, $0) > ($1.split(separator: "/").count, $1) }
+        }
     }
 
-    /// The crow-create-ticket SKILL.md template bundled with the app.
-    static func bundledCreateTicketSkill() -> String {
-        if let content = loadFromRepo("skills/crow-create-ticket/SKILL.md") {
+    static let retiredSkills: [RetiredSkill] = [
+        RetiredSkill(name: "crow-batch-workspace", successor: "the crow-workspace skill", files: ["SKILL.md"]),
+        RetiredSkill(name: "crow-create-ticket", successor: "the crow-diagnose skill's quick mode", files: ["SKILL.md"]),
+        RetiredSkill(name: "crow-modernize", successor: "the crow-catch-up skill's PR mode", files: ["SKILL.md"]),
+        RetiredSkill(
+            name: "crow-record-decisions",
+            successor: "**Record the decisions in Corveil** in .claude/skills/crow-decision-pages/REFERENCE.md",
+            files: ["SKILL.md", "record.sh"]),
+        RetiredSkill(
+            name: "crow-ci-queue",
+            successor: "Crow itself, which adds ci:full to approved PRs set to Ship and merges them "
+                + "(crow merge-train status)",
+            files: ["SKILL.md"],
+            stopScript: .init(name: "queue.sh", content: retiredCIQueueScript)),
+        RetiredSkill(
+            name: "crow-release-review", successor: "the crow-release skill",
+            files: ["SKILL.md", "page.html", "release.sh"]),
+        RetiredSkill(
+            name: "crow-release-test", successor: "the crow-release skill",
+            files: [
+                "SKILL.md", "release-test.sh", "page.html", "case-brief.md", "chrome-brief.md",
+                "ticket-brief.md", "release.example.json", "references/gotchas.md",
+                "scripts/public_checks.py", "scripts/pw_harness.cjs", "scripts/bin/mktemp",
+                "profiles/corveil-corveil.md", "profiles/corveil-corveil/api.py",
+                "profiles/corveil-corveil/testobjs.py", "profiles/corveil-corveil/mcp_client.py",
+                "profiles/corveil-corveil/workers.py", "profiles/corveil-corveil/local_stack.sh",
+                "profiles/corveil-corveil/logs_insights.sh",
+            ]),
+    ]
+
+    /// What `queue.sh` became (crow#1983). Every step of the retired skill ran
+    /// it, so a Manager still in the skill is told to stop at its next one. Its
+    /// background `watch` only read, so one that is left running changes nothing.
+    static let retiredCIQueueScript = """
+        #!/bin/bash
+        # Left by Crow for a session that still runs the retired crow-ci-queue skill.
+        cat <<'JSON'
+        {"status":"error","retired":true,"message":"The crow-ci-queue skill is retired. Stop now: end the queue.sh watch you started, and don't add or remove ci:full or update a branch yourself. Crow adds ci:full to approved PRs that are set to Ship, and merges them. Tell the operator that, and that crow merge-train status shows the order where the merge train acts."}
+        JSON
+        exit 2
+
+        """
+
+    /// Delete the retired skills an earlier build installed (crow#1985), and
+    /// each folder, subfolders first, once it is empty, and put a
+    /// ``RetiredSkill/stopScript`` where its script was. A failure is logged and
+    /// never fails the scaffold: a leftover skill is untidy, not broken.
+    private func removeRetiredSkills(claudeDir: String) {
+        let fm = FileManager.default
+        for skill in Self.retiredSkills {
+            let dir = (claudeDir as NSString).appendingPathComponent("skills/\(skill.name)")
+            // A symlink is the operator's own copy, of the skill or of a folder
+            // in it: leave it, and what it leads to.
+            func isOwnFolder(_ path: String) -> Bool {
+                (try? fm.attributesOfItem(atPath: path))?[.type] as? FileAttributeType == .typeDirectory
+            }
+            guard isOwnFolder(dir) else { continue }
+            let linked = skill.folders.filter { !isOwnFolder((dir as NSString).appendingPathComponent($0)) }
+            do {
+                for file in skill.files where !linked.contains(where: { file.hasPrefix($0 + "/") }) {
+                    let path = (dir as NSString).appendingPathComponent(file)
+                    if fm.fileExists(atPath: path) { try fm.removeItem(atPath: path) }
+                }
+                if let stop = skill.stopScript {
+                    let path = (dir as NSString).appendingPathComponent(stop.name)
+                    if fm.fileExists(atPath: path) {
+                        // Atomically: bash reads a running script as it goes, and
+                        // this leaves the old file to the one that runs it.
+                        try stop.content.write(toFile: path, atomically: true, encoding: .utf8)
+                        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+                    }
+                }
+                let folders = skill.folders.filter { folder in !linked.contains { folder == $0 || folder.hasPrefix($0 + "/") } }
+                for folder in folders.map({ (dir as NSString).appendingPathComponent($0) }) + [dir] {
+                    let left = try fm.contentsOfDirectory(atPath: folder).filter { $0 != ".DS_Store" }
+                    if left.isEmpty { try fm.removeItem(atPath: folder) }
+                }
+            } catch {
+                CrowLog.info("[Scaffolder] could not remove the retired skill \(skill.name): \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// The command that keeps a retired skill's name working (crow#1985): the
+    /// repo copy in dev builds, else the bundled template, else one line that
+    /// says where it went.
+    static func bundledRetiredSkillCommand(_ skill: RetiredSkill) -> String {
+        if let content = loadFromRepo("commands/\(skill.name).md") {
             return content
         }
-        if let url = Bundle.main.url(forResource: "crow-create-ticket-SKILL.md", withExtension: "template"),
+        if let url = Bundle.main.url(forResource: "\(skill.name)-command.md", withExtension: "template"),
            let content = try? String(contentsOf: url) {
             return content
         }
         return """
-        # Crow Create Ticket
+        ---
+        description: Moved, no longer a skill of its own
+        disable-model-invocation: true
+        ---
 
-        ## Activation
-        This skill activates when user invokes `/crow-create-ticket` command.
-
-        ## Important
-        Creates a GitHub issue (`gh`) or GitLab issue (`glab`) assigned to the current
-        user and labeled `crow:auto`. All `gh`, `glab`, and `git` commands require
-        `dangerouslyDisableSandbox: true`.
+        `\(skill.name)` is now part of \(skill.successor). Tell the user that, then follow it with these arguments: $ARGUMENTS
         """
     }
 
@@ -1035,7 +1078,8 @@ public struct Scaffolder {
         This skill activates when user invokes `/crow-cascade-epic <epic-url>` command.
 
         ## Important
-        Drives a dependency-gated epic cascade on top of `/crow-workspace`. All `crow`,
+        Drives a dependency-gated epic cascade on top of `/crow-workspace`, in a work session
+        of its own (`crow start-work --cascade --url <epic-url>`), never in a Manager. All `crow`,
         `gh`, `glab`, and `git worktree` commands require `dangerouslyDisableSandbox: true`.
         """
     }
@@ -1177,48 +1221,6 @@ public struct Scaffolder {
         """
     }
 
-    /// The crow-ci-queue SKILL.md template bundled with the app (CROW-1365).
-    static func bundledCIQueueSkill() -> String {
-        if let content = loadFromRepo("skills/crow-ci-queue/SKILL.md") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-ci-queue-SKILL.md", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        ---
-        name: crow-ci-queue
-        description: Serialize the ci:full suite across Crow session PRs, one PR per repo at a time.
-        ---
-
-        # Crow CI Queue
-
-        ## Activation
-        This skill activates when user invokes `/crow-ci-queue` command.
-
-        ## Important
-        The full skill was not bundled with this build. It needs `queue.sh`
-        beside this file.
-        """
-    }
-
-    /// The crow-ci-queue queue.sh helper bundled with the app (CROW-1365).
-    static func bundledCIQueueScript() -> String {
-        if let content = loadFromRepo("skills/crow-ci-queue/queue.sh") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-ci-queue-queue.sh", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        #!/bin/bash
-        echo '{"status":"error","message":"queue.sh not bundled"}'
-        exit 2
-        """
-    }
-
     /// The crow-backlog-brief SKILL.md template bundled with the app (CROW-1367).
     static func bundledBacklogBriefSkill() -> String {
         if let content = loadFromRepo("skills/crow-backlog-brief/SKILL.md") {
@@ -1279,66 +1281,6 @@ public struct Scaffolder {
         """
     }
 
-    /// The crow-release-review SKILL.md template bundled with the app (CROW-1371).
-    static func bundledReleaseReviewSkill() -> String {
-        if let content = loadFromRepo("skills/crow-release-review/SKILL.md") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-release-review-SKILL.md", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        ---
-        name: crow-release-review
-        description: Study main since the last release, publish a release review page, then verify the release and check it off.
-        ---
-
-        # Crow Release Review
-
-        ## Activation
-        This skill activates when user invokes `/crow-release-review` command.
-
-        ## Important
-        The full skill was not bundled with this build. It needs `release.sh` and
-        `page.html` beside this file, and the Artifact and ArtifactData tools.
-        """
-    }
-
-    /// The crow-release-review page template bundled with the app (CROW-1371).
-    static func bundledReleaseReviewPage() -> String {
-        if let content = loadFromRepo("skills/crow-release-review/page.html") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-release-review-page.html", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        <title>__RELEASE_TITLE__</title>
-        <p>crow-release-review page template not bundled.</p>
-        <script type="application/json" id="release-data">
-        __RELEASE_DATA__
-        </script>
-        """
-    }
-
-    /// The crow-release-review release.sh helper bundled with the app (CROW-1371).
-    static func bundledReleaseReviewScript() -> String {
-        if let content = loadFromRepo("skills/crow-release-review/release.sh") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-release-review-release.sh", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        #!/bin/bash
-        echo '{"status":"error","message":"release.sh not bundled"}'
-        exit 2
-        """
-    }
-
     /// The crow-diagnose SKILL.md template bundled with the app (CROW-1415).
     static func bundledDiagnoseSkill() -> String {
         if let content = loadFromRepo("skills/crow-diagnose/SKILL.md") {
@@ -1351,7 +1293,7 @@ public struct Scaffolder {
         return """
         ---
         name: crow-diagnose
-        description: Turn one observation into a diagnosed ticket or epic that meets the ticket standard, or an outcome that isn't a ticket.
+        description: Create a ticket from a title and a description, or turn one observation into a diagnosed ticket or epic that meets the ticket standard, or an outcome that isn't a ticket.
         ---
 
         # Crow Diagnose
@@ -1360,9 +1302,18 @@ public struct Scaffolder {
         This skill activates when user invokes `/crow-diagnose <observation>` command.
 
         ## Important
-        The full skill was not bundled with this build. It needs `diagnose.sh`
-        beside this file. The ticket standard is `docs/ticket-standard.md` in
-        corveil/crow. Never label a diagnosed ticket `crow:auto`.
+        The full skill was not bundled with this build.
+
+        **Quick:** a ticket the user has already worked out is filed as they
+        wrote it, with `gh issue create` or `glab issue create`. Label it
+        `triaged`, and add `crow:auto` only if they ask for Crow to start it.
+        Assign it to the signed-in user unless they name someone else. End the
+        body with the line `crow attribution --kind created` prints.
+
+        **Full:** an observation that needs investigating. It needs
+        `diagnose.sh` beside this file. The ticket standard is
+        `docs/ticket-standard.md` in corveil/crow. Never label a diagnosed
+        ticket `crow:auto`.
         """
     }
 
@@ -1382,19 +1333,24 @@ public struct Scaffolder {
         """
     }
 
-    /// The files `/crow-release-test` installs under `skills/crow-release-test/`
-    /// (CROW-1724), relative to that directory. Each has a byte-identical
-    /// `Resources/crow-release-test-<path, with / as ->.template` twin that
-    /// release builds scaffold from (`make parity` checks the pairs). The test
-    /// script, `release_test_test.sh`, is not installed.
-    static let releaseTestSkillFiles: [(path: String, executable: Bool)] = [
+    /// The files `/crow-release` installs under `skills/crow-release/`
+    /// (crow#2020), relative to that directory. Each has a byte-identical
+    /// `Resources/crow-release-<path, with / as ->.template` twin that release
+    /// builds scaffold from (`make parity` checks the pairs). The test scripts,
+    /// `release_test.sh`, `tests_test.sh` and `fake_crow.sh`, are not installed.
+    static let releaseSkillFiles: [(path: String, executable: Bool)] = [
         ("SKILL.md", false),
-        ("release-test.sh", true),
+        ("release.sh", true),
+        ("tests.sh", true),
         ("page.html", false),
         ("case-brief.md", false),
         ("chrome-brief.md", false),
         ("ticket-brief.md", false),
         ("release.example.json", false),
+        ("references/study.md", false),
+        ("references/testing.md", false),
+        ("references/daily.md", false),
+        ("references/takeover.md", false),
         ("references/gotchas.md", false),
         ("scripts/public_checks.py", false),
         ("scripts/pw_harness.cjs", false),
@@ -1408,37 +1364,33 @@ public struct Scaffolder {
         ("profiles/corveil-corveil/logs_insights.sh", true),
     ]
 
-    /// The files `crow-record-decisions` installs under
-    /// `skills/crow-record-decisions/` (#1713). Each has a byte-identical
-    /// `Resources/crow-record-decisions-<file>.template` twin (`make parity`
+    /// The files installed under `skills/crow-decision-pages/` (#1713,
+    /// crow#1985): the reference the decision-page skills share, and the
+    /// helper that records decisions in Corveil. Each has a byte-identical
+    /// `Resources/crow-decision-pages-<file>.template` twin (`make parity`
     /// checks the pairs). The test script, `record_test.sh`, is not installed.
-    static let recordDecisionsSkillFiles: [(path: String, executable: Bool)] = [
-        ("SKILL.md", false),
+    static let decisionPageFiles: [(path: String, executable: Bool)] = [
+        ("REFERENCE.md", false),
         ("record.sh", true),
     ]
 
-    /// One `crow-record-decisions` file (#1713): the repo copy in dev builds,
-    /// else the bundled template, else a stub that says it wasn't bundled.
-    static func bundledRecordDecisionsFile(_ path: String) -> String {
-        if let content = loadFromRepo("skills/crow-record-decisions/\(path)") {
+    /// One `crow-decision-pages` file: the repo copy in dev builds, else the
+    /// bundled template, else a stub that says it wasn't bundled.
+    static func bundledDecisionPageFile(_ path: String) -> String {
+        if let content = loadFromRepo("skills/crow-decision-pages/\(path)") {
             return content
         }
-        if let url = Bundle.main.url(forResource: "crow-record-decisions-\(path)", withExtension: "template"),
+        if let url = Bundle.main.url(forResource: "crow-decision-pages-\(path)", withExtension: "template"),
            let content = try? String(contentsOf: url) {
             return content
         }
-        if path == "SKILL.md" {
+        if path == "REFERENCE.md" {
             return """
-            ---
-            name: crow-record-decisions
-            description: Record a decision page's decisions in Corveil after Claude acts on them.
-            ---
+            # Crow decision pages
 
-            # Crow Record Decisions
-
-            ## Important
-            The full skill was not bundled with this build. It needs `record.sh`
-            beside this file. Skip recording: it never holds an action.
+            The full reference was not bundled with this build. Don't publish or
+            update a decision page: tell the operator to update Crow. Recording
+            decisions in Corveil never holds an action, so skip it.
             """
         }
         return """
@@ -1448,13 +1400,13 @@ public struct Scaffolder {
         """
     }
 
-    /// One `/crow-release-test` file (CROW-1724): the repo copy in dev builds,
+    /// One `/crow-release` file (crow#2020): the repo copy in dev builds,
     /// else the bundled template, else a stub that says it wasn't bundled.
-    static func bundledReleaseTestFile(_ path: String) -> String {
-        if let content = loadFromRepo("skills/crow-release-test/\(path)") {
+    static func bundledReleaseFile(_ path: String) -> String {
+        if let content = loadFromRepo("skills/crow-release/\(path)") {
             return content
         }
-        let resource = "crow-release-test-" + path.replacingOccurrences(of: "/", with: "-")
+        let resource = "crow-release-" + path.replacingOccurrences(of: "/", with: "-")
         if let url = Bundle.main.url(forResource: resource, withExtension: "template"),
            let content = try? String(contentsOf: url) {
             return content
@@ -1463,27 +1415,27 @@ public struct Scaffolder {
         case "SKILL.md":
             return """
             ---
-            name: crow-release-test
-            description: Run a shipped release's manual test pass on production, automate what an agent can, and survey the operator for the rest.
+            name: crow-release
+            description: Take one release from its first change to live and tested, with Crow's release record holding the approvals and the state.
             ---
 
-            # Crow Release Test
+            # Crow Release
 
             ## Activation
-            This skill activates when user invokes `/crow-release-test owner/repo` command.
+            This skill activates when user invokes `/crow-release owner/repo` command.
 
             ## Important
             The full skill was not bundled with this build. It needs
-            `release-test.sh`, `page.html` and the briefs beside this file, and
-            the Artifact and ArtifactData tools. Never file a finding without the
-            operator's go, and never label one `crow:auto`.
+            `release.sh`, `tests.sh`, `page.html`, the briefs and the references
+            beside this file, and the Artifact and ArtifactData tools. Never push
+            a tag: the operator approves a release on its card and Crow tags it.
             """
         case "page.html":
             return """
-            <title>__RELEASE_TEST_TITLE__</title>
-            <p>crow-release-test page template not bundled.</p>
+            <title>__RELEASE_TITLE__</title>
+            <p>crow-release page template not bundled.</p>
             <script type="application/json" id="data">
-            __RELEASE_TEST_DATA__
+            __RELEASE_DATA__
             </script>
             """
         case "scripts/bin/mktemp":
@@ -1599,22 +1551,20 @@ public struct Scaffolder {
               "Bash(.claude/skills/crow-cascade-epic/cascade.sh *)",
               "Bash(bash .claude/skills/crow-triage/triage.sh *)",
               "Bash(.claude/skills/crow-triage/triage.sh *)",
-              "Bash(bash .claude/skills/crow-ci-queue/queue.sh *)",
-              "Bash(.claude/skills/crow-ci-queue/queue.sh *)",
               "Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)",
               "Bash(.claude/skills/crow-backlog-brief/brief.sh *)",
-              "Bash(bash .claude/skills/crow-release-review/release.sh *)",
-              "Bash(.claude/skills/crow-release-review/release.sh *)",
+              "Bash(bash .claude/skills/crow-release/release.sh *)",
+              "Bash(.claude/skills/crow-release/release.sh *)",
+              "Bash(bash .claude/skills/crow-release/tests.sh *)",
+              "Bash(.claude/skills/crow-release/tests.sh *)",
               "Bash(bash .claude/skills/crow-control-room/control-room.sh *)",
               "Bash(.claude/skills/crow-control-room/control-room.sh *)",
               "Bash(bash .claude/skills/crow-diagnose/diagnose.sh *)",
               "Bash(.claude/skills/crow-diagnose/diagnose.sh *)",
-              "Bash(bash .claude/skills/crow-release-test/release-test.sh *)",
-              "Bash(.claude/skills/crow-release-test/release-test.sh *)",
               "Bash(bash .claude/skills/my-follow-ups/intake.sh *)",
               "Bash(.claude/skills/my-follow-ups/intake.sh *)",
-              "Bash(bash .claude/skills/crow-record-decisions/record.sh *)",
-              "Bash(.claude/skills/crow-record-decisions/record.sh *)",
+              "Bash(bash .claude/skills/crow-decision-pages/record.sh *)",
+              "Bash(.claude/skills/crow-decision-pages/record.sh *)",
               "Bash(gh issue view:*)",
               "Bash(gh issue create:*)",
               "Bash(gh issue edit:*)",

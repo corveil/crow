@@ -201,36 +201,14 @@ enum MachineDispatchPolicy {
             guard context.installedAgents.contains(agent) else {
                 return .refuse(check: "agent", reason: "agent \(clip(agent)) isn't installed on this machine")
             }
-            guard settings.agents.isEmpty || settings.agents.contains(agent) else {
-                return .refuse(check: "agent", reason: "this machine doesn't take dispatched sessions for agent \(clip(agent))")
+            if let reason = agentRefusal(
+                agent, mode: mode, ticketless: ticketless, settings: settings, config: context.config) {
+                return .refuse(check: "agent", reason: reason)
             }
-            if mode == .manager {
-                plan.agent = agent
-            } else if mode == .review {
-                // `start-review` picks the review's agent itself: the
-                // machine's review agent, or with cross-model review the
-                // other model family from the pull request's work session,
-                // whichever workspace that session is in. So a review run
-                // can't name one. The refusal reads no workspace's settings,
-                // so no org's config refuses another org's run or shows in
-                // its reason.
-                return .refuse(check: "agent", reason: Self.reviewAgentReason)
-            } else {
-                // `work-on-issue` starts the agent the machine is configured
-                // for, and `spawn-child` starts Claude Code; a run can't pick
-                // another.
-                let configured = ticketless
-                    ? AgentKind.claudeCode.rawValue
-                    : context.config.agentKind(for: .work).rawValue
-                guard agent == configured else {
-                    return .refuse(check: "agent", reason:
-                        "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
-                            + "\(configured); only a manager run can name its agent")
-                }
-            }
+            if mode == .manager { plan.agent = agent }
         }
 
-        // The merge mode is set on a work session once it exists. One this
+        // The merge setting is set on a work session once it exists. One this
         // machine can't read or set is refused, never dropped: the sender
         // asked for it and would get a session without it.
         if run.autonomyJSON != nil {
@@ -240,16 +218,7 @@ enum MachineDispatchPolicy {
             guard let word = run.autonomyMode, let autonomy = SessionAutonomy(argument: word) else {
                 return .refuse(check: "autonomy", reason:
                     "it asks for an autonomy this machine doesn't know (\(clip(run.autonomyMode ?? run.autonomyJSON ?? ""))): "
-                        + "full-send or full-stop")
-            }
-            // With session.autonomy off, set-autonomy stores the mode but it
-            // does nothing: the session would follow the ordinary merge
-            // rules. A new session has no per-session override, so the
-            // machine's flag decides.
-            guard ExperimentFlags.isOn(.sessionAutonomy, in: context.config) else {
-                return .refuse(check: "autonomy", reason:
-                    "it asks for \(autonomy.displayName), but the session.autonomy trial is off on this machine, "
-                        + "so the mode would do nothing (crow flag on session.autonomy)")
+                        + "ship, ask or hold")
             }
             plan.autonomy = autonomy
         }
@@ -319,6 +288,37 @@ enum MachineDispatchPolicy {
         return plan.needsApproval ? .approve(plan) : .start(plan)
     }
 
+    /// Why a run of `mode` naming `agent` is refused here, or nil. Whether
+    /// the agent is installed is checked apart. `crow machines list --agent`
+    /// checks this machine against it too (crow#1832).
+    static func agentRefusal(
+        _ agent: String, mode: MachineDispatchMode, ticketless: Bool, settings: MachineDispatchSettings,
+        config: AppConfig
+    ) -> String? {
+        guard settings.agents.isEmpty || settings.agents.contains(agent) else {
+            return "this machine doesn't take dispatched sessions for agent \(clip(agent))"
+        }
+        switch mode {
+        case .manager:
+            return nil
+        case .review:
+            // `start-review` picks the review's agent itself: the machine's
+            // review agent, or with cross-model review the other model
+            // family from the pull request's work session, whichever
+            // workspace that session is in. So a review run can't name one.
+            // The refusal reads no workspace's settings, so no org's config
+            // refuses another org's run or shows in its reason.
+            return reviewAgentReason
+        case .work, .explore:
+            // `work-on-issue` starts the agent the machine is configured for,
+            // and `spawn-child` starts Claude Code; a run can't pick another.
+            let configured = ticketless ? AgentKind.claudeCode.rawValue : config.agentKind(for: .work).rawValue
+            guard agent != configured else { return nil }
+            return "this machine starts \(ticketless ? "ticketless " : "")\(mode.rawValue) sessions with "
+                + "\(configured); only a manager run can name its agent"
+        }
+    }
+
     /// Why a check failed, for a helper that returns one of several checks.
     struct CheckFailure: Error, Equatable {
         let check: String
@@ -326,23 +326,18 @@ enum MachineDispatchPolicy {
     }
 
     /// A ticketless work run's repo (crow#1823), when this machine can start
-    /// one: the `threads.children` trial and the SDK runtime for work
-    /// sessions on (`spawn-child` needs both), the repo an `owner/repo`
-    /// tracked by the run's own workspace, and a clone of it in that
-    /// workspace's folder. `spawn-child` is told the workspace, so the
+    /// one: the SDK runtime on for work sessions (`spawn-child` needs it), the
+    /// repo an `owner/repo` tracked by the run's own workspace, and a clone of
+    /// it in that workspace's folder. `spawn-child` is told the workspace, so the
     /// session opens in it and nowhere else.
     static func ticketlessRepo(
         _ raw: String?, workspace: String, context: DispatchPolicyContext
     ) -> Result<String, CheckFailure> {
         let config = context.config
-        guard ExperimentFlags.isOn(.threadsChildren, in: config) else {
-            return .failure(CheckFailure(check: "ticketless", message:
-                "a work run with a prompt and no issue starts a ticketless session, which needs the "
-                    + "threads.children trial on this machine (crow flag on threads.children)"))
-        }
         guard config.sdkRuntime.runtime(for: .work) == .sdk else {
             return .failure(CheckFailure(check: "ticketless", message:
-                "a ticketless session runs Claude Code on the SDK runtime, which is off for work sessions on this machine"))
+                "a work run with a prompt and no issue starts a ticketless session on the SDK runtime, which is off "
+                    + "for work sessions on this machine"))
         }
         guard let repo = raw?.trimmingCharacters(in: .whitespaces), !repo.isEmpty else {
             return .failure(CheckFailure(check: "request", message: "a ticketless work run needs a repo (owner/repo)"))

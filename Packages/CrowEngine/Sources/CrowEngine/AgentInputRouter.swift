@@ -60,17 +60,23 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     case quickAction = "quick_action"
     /// A prompt auto-respond held and released.
     case heldPrompt = "held_prompt"
-    /// The notice after a direct merge.
+    /// A Crow notice to a running agent: after a direct merge, or after a
+    /// child took over one of the session's worktrees (crow#1833).
     case mergeNotice = "merge_notice"
     /// A scheduled job's prompt, one turn each (crow#1633).
     case scheduledJob = "job"
-    /// `work-on-issue` and `batch-work-on-issues`: a `/crow-workspace` line
-    /// for a Manager (crow#1634).
-    case workOnIssue = "work_on_issue"
-    /// A `crow:auto` / `crow:explore` dispatch to a Manager.
-    case autoDispatch = "auto_dispatch"
-    /// A Scratch item sent to a Manager (`todo work`, `talk`, `explore`).
+    /// A Scratch item sent to a Manager (`todo talk`, `explore`).
     case scratch
+    /// A child notice to a parent session (crow#1831): one of its children's
+    /// runs ended, its PR merged or closed, or it opened a question or an
+    /// approval.
+    case childNotice = "child_notice"
+    /// The one message a session waiting on an AWS sign-in gets once the
+    /// profile is signed in to the expected account (crow#2014).
+    case awsSignIn = "aws_sign_in"
+    /// What the operator did on a release's card, or how its tag ended, for
+    /// the release's session (crow#2018).
+    case releaseCard = "release_card"
 
     /// Whether a message from here starts an SDK session's stopped runner
     /// before it goes (crow#1685). Only the operator's own messages do, as a
@@ -84,7 +90,21 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     /// A parked session (``Session/isAgentParked``, crow#1818) is the
     /// exception: every origin starts its runner, since crowd stopped it only
     /// to free memory and nothing else would ever bring it back.
-    public var startsStoppedRunner: Bool { self == .operatorSend || self == .session }
+    ///
+    /// A child notice (crow#1831) starts one too: the parent asked for its
+    /// children's news by starting them, and a notice that waited for a
+    /// runner would wait until someone typed into the parent. So does the
+    /// AWS sign-in message (crow#2014): the session asked for it. And what the
+    /// operator approved on a release's card (crow#2018): the session waits
+    /// for it.
+    public var startsStoppedRunner: Bool {
+        self == .operatorSend || self == .session || self == .childNotice || self == .awsSignIn || self == .releaseCard
+    }
+
+    /// Whether a message from here ends a Stop (``AppState/agentStoppedAt``,
+    /// crow#1831): one from the operator, another session or MCP. Crow's
+    /// own prompts don't, so a child notice waits for one of those.
+    public var endsStop: Bool { self == .operatorSend || self == .session || self == .mcp }
 
     /// How the session's attention record counts an input from here
     /// (crow#1812): the operator's own and an MCP client's are touches,
@@ -96,8 +116,8 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
         case .operatorSend: .operator
         case .mcp: .mcp
         case .session: .session
-        case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .workOnIssue, .autoDispatch,
-             .scratch:
+        case .autoRespond, .quickAction, .heldPrompt, .mergeNotice, .scheduledJob, .scratch,
+             .childNotice, .awsSignIn, .releaseCard:
             .automation
         }
     }
@@ -505,6 +525,7 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered(why)
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) → SDK session \(sessionID.uuidString) accepted (\(mode.rawValue), \(message.count) chars, \(attachments.count) attachment(s), command \(commandID.uuidString.lowercased()))")
+        if origin.endsStop { appState.agentStoppedAt[sessionID] = nil }
         attention?.noteInput(
             sessionID: sessionID, .message(Self.delivery(mode: mode, turnRunning: info.turnState == "running")),
             origin: origin)
@@ -558,7 +579,7 @@ public final class AgentInputRouter {
         let started = ContinuousClock.now
         do {
             let info = try await runtime.start(session: session.id)
-            // A wake's cost for the threads.idlePark trial's readout (crow#1818).
+            // What a wake costs (crow#1818).
             let elapsed = started.duration(to: .now)
             let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
             CrowLog.info("[AgentInput] the \(why) SDK runner of session \(session.id.uuidString) started in "
@@ -600,13 +621,17 @@ public final class AgentInputRouter {
         return nil
     }
 
-    /// Answer an approval or question of an SDK session. `commandID` is the
-    /// caller's id for this answer (a browser mints one per click), which the
-    /// runner applies once; nil mints one. The decision must be one the
-    /// runtime carries out (``AgentRequestDecision/runtimeDecisions``).
+    /// Answer an approval or question of an SDK session. `touch` is what the
+    /// attention record counts it as: `.approval` for a decision on an
+    /// approval, a form's answers included, `.answer` for a question's
+    /// answer. The caller says which, since an approval can carry answers
+    /// too (crow#1873 review). `commandID` is the caller's id for this answer
+    /// (a browser mints one per click), which the runner applies once; nil
+    /// mints one. The decision must be one the runtime carries out
+    /// (``AgentRequestDecision/runtimeDecisions``).
     public func respond(
-        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, origin: AgentInputOrigin,
-        commandID: String? = nil
+        sessionID: UUID, requestID: String, response: AgentRuntimeResponse, touch: AttentionInput,
+        origin: AgentInputOrigin, commandID: String? = nil
     ) async throws {
         guard let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
         guard session.agentRuntime == .sdk else {
@@ -624,8 +649,7 @@ public final class AgentInputRouter {
             throw AgentInputError.notDelivered("The SDK runtime didn't take the answer: \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) answered \(requestID) of SDK session \(sessionID.uuidString): \(response.decision.rawValue)")
-        // A question's answer carries `answers`; an approval's decision doesn't.
-        attention?.noteInput(sessionID: sessionID, response.answers != nil ? .answer : .approval, origin: origin)
+        attention?.noteInput(sessionID: sessionID, touch, origin: origin)
     }
 
     // MARK: - Answers by command id
@@ -684,10 +708,24 @@ public final class AgentInputRouter {
             throw AgentInputError.terminalSession(name: session.name, verb: "interrupt")
         }
         guard let runtime else { throw AgentInputError.noRoute("This Crow process doesn't run the SDK runtime.") }
+        if let earlier = appliedStop(sessionID: sessionID, commandID: commandID) { return earlier }
+        let callerID = commandID
+        func applied(_ outcome: AgentInterruptOutcome) -> AgentInterruptOutcome {
+            if let callerID { appliedStops[sessionID] = (callerID, outcome) }
+            return outcome
+        }
         let info = runnerInfo(sessionID)
-        if info.state == .stopped { return .idle }
-        if !force, info.turnState != "running" { return .idle }
+        if info.state == .stopped { return applied(.idle) }
+        if !force, info.turnState != "running" { return applied(.idle) }
         let commandID = commandID ?? newCommandID().uuidString.lowercased()
+        // The Stop sticks until the next message from someone (crow#1831):
+        // a child notice doesn't start the next turn on its own. Marked
+        // before the runtime answers, as `stopTurn` holds the queue first:
+        // the turn can end while the stop is on its way. A stop the runtime
+        // didn't take gives the mark back.
+        let stoppedBefore = appState.agentStoppedAt[sessionID]
+        let stoppedAt = now()
+        appState.agentStoppedAt[sessionID] = stoppedAt
         do {
             if force {
                 try await runtime.forceStop(session: sessionID, commandID: commandID)
@@ -695,12 +733,28 @@ public final class AgentInputRouter {
                 try await runtime.interrupt(session: sessionID, commandID: commandID)
             }
         } catch {
+            // Unless a message ended the hold meanwhile.
+            if appState.agentStoppedAt[sessionID] == stoppedAt { appState.agentStoppedAt[sessionID] = stoppedBefore }
             throw AgentInputError.notDelivered(
                 "The SDK runtime didn't take the \(force ? "force stop" : "interrupt"): \(error.localizedDescription)")
         }
         CrowLog.info("[AgentInput] \(origin.rawValue) \(force ? "force-stopped" : "interrupted") SDK session \(sessionID.uuidString)")
         attention?.noteInput(sessionID: sessionID, .stop, origin: origin)
-        return force ? .forceStopped : .interruptRequested
+        return applied(force ? .forceStopped : .interruptRequested)
+    }
+
+    /// The last stop applied to each SDK session under its caller's id, and
+    /// what it came to. The web's **Stop all** sends its Stop again under the
+    /// same id (crow#1831): the runner applies a repeated id once, and crowd
+    /// leaves its own holds (the Stop mark, the queue's hold) as later input
+    /// left them, rather than holding a turn someone started since.
+    private var appliedStops: [UUID: (commandID: String, outcome: AgentInterruptOutcome)] = [:]
+
+    /// What the session's last stop came to, if it went under `commandID`:
+    /// a repeat is answered with that and changes nothing.
+    public func appliedStop(sessionID: UUID, commandID: String?) -> AgentInterruptOutcome? {
+        guard let commandID, let last = appliedStops[sessionID], last.commandID == commandID else { return nil }
+        return last.outcome
     }
 
     // MARK: - Stop a task

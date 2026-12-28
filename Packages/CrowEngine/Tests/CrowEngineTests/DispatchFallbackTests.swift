@@ -123,6 +123,48 @@ struct DispatchFallbackTests {
         #expect(recorder.notes.first?.title == "Exploration setup failed — handed to setup api-45")
     }
 
+    /// A cascade never runs in a Manager, so the one that a failed start opens
+    /// only starts it again.
+    @Test func aFailedCascadesManagerOnlyStartsItAgain() async throws {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.unknownWorktreeError]
+        let recorder = Recorder()
+        let d = dispatcher(fake, config: config([Self.corveil]), recorder: recorder)
+        _ = await d.dispatch(DispatchRequest(
+            url: Self.url, cascade: try EpicCascade(flags: "--gate human"), origin: .board))
+        let prompt = try #require(recorder.created.first?.prompt)
+        #expect(prompt.contains("crow delete-session --session S9"))
+        #expect(prompt.contains("crow start-work --cascade --url \(Self.url) --cascade-flags '--gate human'\n"))
+        #expect(prompt.contains("Don't run the cascade, or start any sub-ticket, from this Manager."))
+        #expect(!prompt.contains("/crow-workspace"))
+        #expect(!prompt.contains("/crow-cascade-epic"))
+        #expect(recorder.notes.first?.title == "Cascade setup failed — handed to setup api-45")
+        #expect(recorder.lines.first?.hasPrefix("dispatch board cascade \(Self.url): error ") == true)
+
+        // The agent it was started with goes along, by `start-work`'s name for it.
+        let steps = DispatchFallback.cascadeSteps(try EpicCascade(), request: DispatchRequest(
+            url: Self.url, origin: .board, choice: AgentStartChoice(agent: .codex)), sessionID: nil)
+        #expect(steps.contains("crow start-work --cascade --url \(Self.url) --agent codex"))
+        #expect(!steps.contains { $0.contains("delete-session") })
+    }
+
+    /// crow#1988: refused before anything was made, there is nothing for a
+    /// Manager to finish.
+    @Test(arguments: [AgentStartChoice(model: "opus"), AgentStartChoice(agent: AgentKind(rawValue: "cluade-code"))])
+    func anOptionTheSessionCantTakeOpensNoManager(_ choice: AgentStartChoice) async throws {
+        let fake = FakeStartWorkIO()
+        let recorder = Recorder()
+        let d = dispatcher(fake, config: config([Self.corveil], managerWorkspace: "Corveil"), recorder: recorder)
+        let outcome = try #require(await d.dispatch(
+            DispatchRequest(url: Self.url, origin: .board, choice: choice)))
+        #expect(!outcome.ok)
+        #expect(outcome.result["step"] == .string("agent_options"))
+        #expect(outcome.fallbackManager == nil)
+        #expect(outcome.noFallbackReason?.contains("start it again without that") == true)
+        #expect(recorder.created.isEmpty)
+        #expect(fake.with { fake.setupCalls.isEmpty })
+    }
+
     @Test("a ticket that already has a worktree gets no Manager, only the row and a notification")
     func collidingFailureOpensNoManager() async throws {
         let fake = FakeStartWorkIO()
@@ -336,10 +378,29 @@ struct WorkspaceSkillFastPathTests {
         #expect(section.contains("Skip the fast path and go straight to the full flow when the request says\n`crow start-work` already failed"))
     }
 
-    @Test(arguments: ["skills/crow-batch-workspace/SKILL.md", "Resources/crow-batch-workspace-SKILL.md.template"])
-    func theBatchRunsStartWorkPerTicketURL(_ path: String) {
+    /// Several tickets in one request: `start-work` each, one at a time (crow#1985).
+    @Test(arguments: ["skills/crow-workspace/SKILL.md", "Resources/crow-workspace-SKILL.md.template"])
+    func severalTicketsRunStartWorkInOrder(_ path: String) throws {
         let skill = Self.text(path)
-        #expect(skill.contains("**Ticket URLs take `/crow-workspace`'s fast path** (crow#1806)"))
-        #expect(skill.contains(#"crow start-work --url "{ticket_url}" [--explore] [--unattended] [--runtime terminal|sdk]"#))
+        let start = try #require(skill.range(of: "\n## Several sessions\n"))
+        let end = try #require(skill.range(of: "\n## ", range: start.upperBound..<skill.endIndex))
+        let section = skill[start.upperBound..<end.lowerBound]
+        #expect(section.contains("one at a time, in order"))
+        #expect(section.contains("a ticket URL takes the\n   **Fast path**"))
+        #expect(section.contains("Never send several `crow start-work` or `setup.sh` calls in one\n   message."))
+    }
+
+    /// crow#1988: a Manager finishing a setup keeps the agent New picked.
+    @Test func theBriefKeepsTheChosenAgent() {
+        let request = DispatchRequest(
+            url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(agent: .codex, model: "gpt-x"))
+        let result: [String: JSONValue] = ["status": .string("error"), "step": .string("setup"), "message": .string("x")]
+        #expect(DispatchFallback.brief(request: request, result: result).contains("`--agent-kind codex --model gpt-x`"))
+        // A model a shell would expand is quoted.
+        let long = DispatchRequest(
+            url: "https://github.com/o/r/issues/1", origin: .board, choice: AgentStartChoice(model: "opus[1m]"))
+        #expect(DispatchFallback.brief(request: long, result: result).contains("`--model 'opus[1m]'`"))
+        #expect(!DispatchFallback.brief(request: DispatchRequest(url: "https://github.com/o/r/issues/1", origin: .board), result: result)
+            .contains("--agent-kind"))
     }
 }

@@ -144,7 +144,7 @@ func makeFlagHandlers(
 let maxVerdictNoteLength = 2000
 
 /// Who gave a verdict when the caller didn't say: the connected Corveil
-/// user's name, so the Decision `/crow-record-decisions` writes can link to
+/// user's name, so the Decision `/crow-control-room` writes can link to
 /// their Person, else this machine's user.
 func defaultVerdictBy(_ config: AppConfig) -> String? {
     if let name = config.corveilConnection?.connectedUser.name.trimmingCharacters(in: .whitespaces),
@@ -203,7 +203,7 @@ func flagJSON(_ status: ExperimentFlags.Status) -> JSONValue {
             ])
         }),
         // Verdicts on earlier trials that a restart or `off` replaced, oldest
-        // first: /crow-record-decisions records each one like the current one.
+        // first: /crow-control-room records each one like the current one.
         "earlier_verdicts": .array(state.earlierVerdicts.map { past in
             .object([
                 "started_at": .string(ExperimentFlags.isoString(past.startedAt)),
@@ -218,11 +218,12 @@ func flagJSON(_ status: ExperimentFlags.Status) -> JSONValue {
 }
 
 /// `flags` on `list-sessions` (crow#1819): each registered global-scope trial
-/// flag's key and whether it is on, read through ``ExperimentFlags/isOn(_:session:in:)``.
-/// The web client gates the sidebar's `threads.inbox` behavior on it, so
-/// `crow flag on|off` shows within one poll, with no reload. Per-session flags
-/// aren't listed: their value depends on the session, not the sidebar. An
-/// unreadable config reads every flag as off, as `flag-list` does.
+/// flag's key and whether it is on, read through
+/// ``ExperimentFlags/isOn(_:session:in:)``. The web client gates a global
+/// trial's UI on it (`machines.picker`), so `crow flag on|off` shows within one
+/// poll, with no reload. Per-session flags aren't listed: their value depends
+/// on the session, not the sidebar. An unreadable config reads every flag as
+/// off, as `flag-list` does.
 func globalFlagsJSON(_ config: AppConfig?, specs: [ExperimentSpec] = ExperimentRegistry.all) -> JSONValue {
     let config = config ?? AppConfig()
     var flags: [String: JSONValue] = [:]

@@ -3,7 +3,55 @@
 Headless [jsdom](https://github.com/jsdom/jsdom) regression tests for the web
 UI. They load the **real** classic client scripts from `Resources/web/` (concatenated
 in `index.html` order by `load-client.js`) and drive their functions
-against mocks — no running daemon required — then assert the result.
+against mocks — no running daemon required — then assert the result. One file,
+`layout.test.js`, uses a real Chrome instead, for what jsdom can't measure.
+
+## `layout.test.js` — the session view, laid out in Chrome (#1979)
+
+jsdom has no layout, so it can't tell that one row covers the next or that a
+text box is 22 px wide. This file opens the real `index.html` in headless Chrome
+(`browser.js`: DevTools protocol over a pipe, no npm dependency, a loopback
+server for the assets and a fake `/rpc` socket) with invented Claude and Codex
+sessions, at desktop and phone size. Coverage: an opened diff or command pushes
+the rows after it down, alone and inside a group; the message box is at least
+200 px wide and every composer control is on screen during a question and an
+approval, at 320, 390 and 820 px; Fix Checks shows on screen that it was
+sent, is on hold, was refused or failed; and each CI chip is on screen in the
+header, on one line and clear of the parts beside it. The Scorecard's
+Pipeline and Evals cards (crow#1982), every table open and with the widest
+numbers, fit with no sideways scroll. The release card (crow#2017), in each
+state, theme and size, open and closed: it fits, every text on it has a
+contrast of at least 4.5, it leaves the session room, it stays while the log
+scrolls, the keyboard reaches everything on it, and a terminal session has it.
+
+It uses `$CROW_WEB_TEST_CHROME`, else a Playwright headless shell, else an
+installed Chrome or Chromium. With none it is skipped, except in CI, where that
+fails. `CROW_WEB_TEST_SHOTS=<dir> node layout.test.js` also saves a screenshot
+of each state.
+
+## `action-feedback.test.js` — what an action came to (#1979)
+
+A quick action's toast (sent) or dialog (on hold, refused, failed, timed out)
+with its reason, and a failed rename's dialog, neither written to the terminal.
+
+## `ci-full-chip.test.js` — the CI chip (crow#2007)
+
+The live row's `ci_full` as a chip in the session header and an icon in the
+sidebar row's PR pill: nothing changed without it (the trial flag off), each
+state's label, tooltip, icon and aria label, when the checks part stays beside
+it, none on a merged or closed PR, and a queue change redrawing both.
+`layout.test.js` checks each state on screen, in the dark and light themes.
+
+With a place on the merge train (crow#1978), it says the place and state, beside
+the label when the PR has it, and opens the Merge train page.
+
+## `merge-train.test.js` — the Merge train page (crow#1978)
+
+`merge-train.js` against made-up `get-merge-train` and `get-merge-train-comparison`
+answers: each PR's place, state, reasons and next step, the plan beside what
+happened, the page while the trial is off or the verb is missing, no button on
+it but Refresh, and the sidebar pill. `ci-queue.test.js` covers the CI queue's
+view on the same page, and `layout.test.js` how it fits.
 
 ## `board.test.js` — Ticket Board (CROW-751)
 
@@ -27,10 +75,10 @@ select, which clears the status segment and resets when the epic leaves the
 board; the board-counted fallback for a tracker with no progress (Jira); an
 `is_epic` ticket as its own epic card with an Epic badge; finished epics sorting
 last with Cascade disabled; folding the section; an unsafe epic URL getting no
-href and no Cascade; Cascade opening the New Manager dialog, creating
-nothing until confirmed, then calling `create-manager` with
-`/crow-cascade-epic <url>`, the epic's name and the chosen workspace, and
-showing Go to Cascade once that Manager exists. CROW-1721: the section and the
+href and no Cascade; Cascade opening New with `/crow-cascade-epic <url>`,
+creating nothing until Start, then calling `work-on-issue` with `cascade: true`
+(never `create-manager`), and showing Go to Cascade once the epic's cascade
+session exists. CROW-1721: the section and the
 Epic select follow the status tab by each epic's own state (`state` for an
 epic ticket, `parent_state` for a parent): closed epics on Done, open ones on
 the working tabs (an all-done open epic included), both on All with the closed
@@ -55,6 +103,12 @@ when a pre-#767 daemon sends no `managerWeeks` field at all.
 Also pins the framing that keeps a Manager legible as *outside* the graded
 aggregate: the "efficiency only" pill, the explainer naming the excluded
 outcome surfaces, and the absence of any shipped count on a Manager row.
+
+The Pipeline and Evals cards (crow#1982): each number beside its target and
+normal, "–" and never 0 for one crowd can't give, the day table and why it can
+differ from `gh run list`, an opened table surviving a redraw, a repo not read
+yet or whose read failed, a suite that never ran with its command, damaged
+results, and nothing on the page that could start an eval.
 
 ## `analytics-strip.test.js` — session-header analytics strip (CROW-1439)
 
@@ -124,7 +178,9 @@ semantics; a sub-threshold wobble still counts; multi-touch (pinch) arms
 nothing; `Copy` appears only with a selection; the full touch-only `Select all`
 → `Copy` route that is the whole point of the ticket; the agent-surface
 force-select hint; the pre-attach `term === null` guard; and the desktop
-`contextmenu` path producing the same menu at the cursor.
+`contextmenu` path producing the same menu at the cursor. Also the sidebar's
+"+", which shares the bridge: a hold opens New with No repo picked and the next
+tap still works, whether or not the browser sends a click after the hold.
 
 ## `terminal-attach.test.js` — terminal file picker (CROW-1587)
 
@@ -190,8 +246,8 @@ the live `pr` entry is missing or `has_pr: false`, and the ticket-label pills
 (2-pill cap + `+N` overflow, hidden under `hideSessionDetails`).
 
 The SDK status pill (#1627), on active rows whose `agent_runtime` is `sdk`:
-each state alone (Pending approval, Awaiting input, Working with its elapsed
-time, the usage-limit label, Failed, Completed) as one text pill whose color and
+each state alone (an approval, a question, Working with its elapsed
+time, the usage-limit label, Failed, Unread) as one text pill whose color and
 pulse the trailing dot shares, and no `.activity-badge`; every pair of states
 set at once, the higher one winning; Agent exited outranking a request the
 exited agent left open; an idle row with no pill and a plain green dot; an
@@ -202,8 +258,7 @@ so the row's signature (`sessionRowSignature`) doesn't change and the row
 node survives the next render, stopping while the page is hidden and once no row is working; the bot
 badge and its "N subagents running" label; no browser-side hold (the next
 payload after crowd's held Working shows at once, and drawing schedules no
-timeout); terminal rows still drawing through `activityIndicator`; and the
-`app.css` rules (the existing pulse, none under `prefers-reduced-motion`, a
+timeout); and the `app.css` rules (the existing pulse, none under `prefers-reduced-motion`, a
 badge line that wraps rather than truncates).
 
 The row signature holds only what the row draws (crow#1799, crow#1858): in
@@ -239,6 +294,14 @@ new ticket badge, a context line or the pill moving from Working to Pending
 approval keeps the row and its pulsing dots, which never leave the DOM; badges
 that go are removed, none turns into another, and the parts end in the order a
 fresh row has; and a Manager row keeps its drag grip.
+
+## `sidebar-groups.test.js` and `session-finish.test.js` — the four sections (crow#1987)
+
+The first: which of Needs you, Working, Later and Done each session is under,
+families moving as one, the counts, folding and the state it carries over from
+older browsers. The second: Finish and Snooze… (or Reopen and Unsnooze) in the
+menu and the header for each kind and state, and Finish asking about an open
+issue. `needs-fixture.js` gives a test's rows the `needs_you` crowd would send.
 
 ## `rpc-timeout.test.js` — JSON-RPC deadlines + late responses (#931)
 
@@ -284,6 +347,18 @@ which is the subject under test. The other suites' fakes call `onclose` with no
 argument at all, which is exactly why `app.js` guards on `!!event` before reading
 `event.code`.
 
+## `rpc-digest.test.js` — board reads answered "unchanged"
+
+`rpc.js` sends the board reads that every `changed` nudge repeats with the digest
+of the reply it holds, and crowd answers `unchanged` when nothing moved
+(`RPCReplyDigest.swift`).
+
+Coverage: `unchanged` giving back the content whose digest *that request* sent, as
+crowd sent it and in a new object, even after the caller changed its copy or
+another reply landed in between; a late `unchanged` reaching `onLate`; no digest
+for methods off the list or calls with params; a crowd that sends no digests; and
+a new socket starting with nothing held.
+
 ## `disconnect-cover.test.js` — disconnected cover and session-expiry clearing (CROW-1460)
 
 Loads the client into a jsdom built from the real `index.html` body, with a
@@ -301,6 +376,16 @@ cover, and emptying `sessions`, `boardData`, the session xterm and the
 content DOM. The shipped markup carries the particle crow host
 (`#conn-cover-brand`, CROW-1471) with its `/brand.svg` fallback above the
 "Disconnected" title, and none on the session-expired scrim.
+
+## `remote-access-off.test.js` — a remote tab when no web password is set
+
+Same harness as `disconnect-cover.test.js`, with `/auth/check` answering 403.
+
+Coverage: a 204, a 502 or a proxy's own 403 from the probe keeps reconnecting;
+crowd's 403 (`remote_access_off` in the body) is final even when
+`uiConfig.webPasswordSet` is already false (no new socket, `rpc()` failing fast,
+page data cleared); and the scrim and status bar say "Remote access is
+off", name `crow web-password set`, and offer Reload instead of Log in.
 
 ## `statusbar-mobile.test.js` — phone-width status bar in the sidebar (CROW-1584)
 
@@ -414,6 +499,24 @@ the view was far behind. A subagent's open approval, after a reload, shows
 its command and "from {subagent}" in the bar and Waiting on its row, from the
 calls the snapshot carries beside the page, whether or not the launch is in
 the page.
+
+## `agent-first-page.test.js` — an SDK session opens on a small page
+
+Drives the real `agent-stream.js`, `agent-view.js` and `agent-history.js`
+together against a fake crowd that pages a session by bytes, and a fake scroll
+box. Coverage: the first subscribe asks for `max_bytes`; a view that holds items
+never does, after a reopened socket or a `too_large` reset (which sends no
+cursor either), with the reason: a call that finished while the view was away
+and sits below a small page would stay drawn as running. A tall window fills
+itself without a scroll; scrolling to the top reaches the start with no gap, no
+duplicate and no jump. Older pages double on a quick link up to 1 MiB, halve on
+a slow one, and start small after a failure. A running call above the page shows
+and ends in its place, stays when a later snapshot only names it, and goes when
+one doesn't. Older pages that load by themselves leave the running turn the
+latest, so the composer keeps Stop. An
+approval older than the page is shown and answered. An item larger than the page,
+a crowd that ignores `max_bytes`, a drop during the first page, and one while the
+window still fills, after which it fills without a tap on Retry.
 
 ## `agent-tools.test.js` — typed tool rows and the Tasks panel (crow#1628)
 
@@ -653,6 +756,40 @@ text) are checked in the stylesheet, a plain tap sends, and
 `agent-components.js` writes no markup and calls none of `chat.js`'s
 functions.
 
+## `agent-codex.test.js` — a Codex session in the SDK view (crow#1873)
+
+Drives the real SDK view (`agent-view.js`, `agent-tools.js`,
+`agent-requests.js`, `agent-composer.js`, `session-header.js`,
+`runtime-switch.js`) with a fake `subscribeAgentEvents` and a stubbed rpc, by
+replaying the Codex runner's goldens from
+`Packages/CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/codex-*.json`
+(read in place). Coverage, by scenario: `codex-command` — `shell` draws the
+typed command row by its kind, with the command, its working directory, its
+exit code and its output, a nonzero exit reads Failed with exit code 1, and a
+running command streams its output instead of reading as backgrounded.
+`codex-multi-file-edit` — one `apply_patch` row per file: Deleted with what it
+removed, Edited relative to the worktree with its hunk, Created, a move that
+names both paths, and the group's "Edited 3 files +3 −4". `codex-web-search`
+and `codex-mcp-call` — the search with its query, an opened page and a search
+in one, "server · tool" for an MCP call with its arguments and result, a
+dynamic tool's namespace and name, a bare tool's name, and `view_image` as
+Viewed. `codex-mcp-task` and `codex-mcp-task-interrupt` — a running MCP task's
+progress on its row and its group's header, gone when the call or its turn
+ends, and never drawn as output. `codex-subagent` and `codex-plan-update` — `spawn_agent` is a subagent
+row, `wait` keeps the generic row, and the plan fills the Tasks panel.
+Approval cards are built from contract-shaped Codex requests on the goldens'
+items: a Command approval with the command, its directory and Codex's reason,
+no Always allow when it isn't offered, and no decline-with-feedback when the
+request takes none (Send queues); a File change approval with its file and
+diff; an MCP server request with its server and message; a permission's input
+as JSON; no plan card for Codex, while Claude's ExitPlanMode keeps its own.
+Capabilities: without active steering Send queues, with neither steering nor
+queueing nothing is sent mid-turn and Stop stays, and without images as
+content there is no attach button and a pasted image isn't taken. The header
+shows Tokens and Context, never Est. cost, for turns without `cost_usd`, while
+a Claude golden with it keeps Est. cost. The runtime pill follows crowd's
+`runtime_switchable`, falling back to Claude Code only for an older crowd.
+
 ## `composer-focus.test.js` — the session composer keeps focus (crow#1733)
 
 Drives the real `composer-focus.js` with the SDK view and the Chat view, a fake
@@ -685,6 +822,22 @@ screenshot attaches) and keys; after a click on its log, ↑ in an empty box
 scrolls the log instead of recalling the last message, until you click in
 the box. A terminal session with Chat off moves no focus. `index.html` and `StaticAssets.swift` both load the script.
 
+## `release-card.test.js` — the release card (crow#2017)
+
+`release-card.js` against what `crowd` sends in each state
+(`fixtures/release-cards.json`, which CrowEngine's `ReleaseCardTests` writes and
+checks): the four steps with a sign, words and a time each; what it lists before
+and after the tag; a repo that publishes, and a tag that starts nothing; the AWS
+block with the Inbox's own sign-in controls; no other button that acts; text an
+agent wrote drawn as text; redrawing in place; what it says when its data is old
+or can't be read; several releases in one session; and the release's one Inbox
+entry and its session's row.
+
+With the trial `release.approvals` on (crow#2018, `release-approve.js`): what each
+button's dialog lists and sends back; the tag dialog opening on Cancel; a refusal
+with its difference; a second click; the countdown, its Cancel, and closing the
+page; Hold and Stop; and no button at all with the trial off.
+
 ## `inbox.test.js` — the Inbox of open questions and approvals (crow#1714)
 
 Drives the real client against `index.html`'s body with a stubbed rpc that
@@ -713,15 +866,34 @@ read failed stands in with what its row knows and Open session. The count:
 the sidebar's rows read Scorecard · Reviews, Scratch · Inbox, Manager
 (Scratch · Inbox and no third row without a primary Manager), the Inbox pill's badge and title,
 and the phone's ☰ badge and label, both dropping as requests are answered.
-The SDK runtime flag: with it off and every session in a terminal there is no
-Inbox pill (the Manager beside Scratch, or Scratch alone on row 2), and the board,
-reached at `#/inbox`, says it lists SDK sessions rather than that nothing
-waits; a config reload that turns the flag on repaints the sidebar with the
-pill, and a session still on the SDK (not an archived one) keeps it with the
-flag off. An empty inbox reads nothing and says nothing waits, with no badge; a
+The pill
+always shows (crow#1987): a terminal session's question counts, on a card that
+says what it waits for and opens it, as do an exited agent and a blocked merge
+or stuck rebase (one card, a line each); a snoozed session is neither counted
+nor listed; and with nothing waiting the board says so. An empty inbox reads nothing and says nothing waits, with no badge; a
 question that arrives shows "just now", its wait moves on without a redraw,
-and it leaves when answered elsewhere. `index.html` and `StaticAssets.swift`
-both load the script.
+and it leaves when answered elsewhere. Failing jobs (crow#1980): one card per
+`failing_jobs` entry, shown with no SDK session, with its error as text, how
+often it failed, Open job and Open session, gone once crowd stops listing it.
+Merge alerts (crow#1982): one card per repo in `merge_alerts`, the same card
+while it stands, Open Scorecard, gone once crowd stops listing it.
+AWS sign-ins (crow#2014): one card per `aws_waits` entry with the sessions and
+steps that wait, Sign in on this Mac only in a local browser, the link and code
+only on the page that started the sign-in, Cancel, a failed or refused start,
+another account, and a profile that isn't added.
+`index.html` and `StaticAssets.swift` both load the script.
+
+## `settings-aws.test.js` — AWS profiles in Settings (crow#2014)
+
+Settings → Integrations → AWS with `rpc` stubbed: the empty state, adding a
+profile with its account number, a refused one keeping what was typed, removing
+one behind a confirm, names drawn as text, and a remote browser that only reads.
+
+## `settings-releases.test.js` — version URLs in Settings (crow#2016)
+
+Settings → Integrations → Releases with `rpc` stubbed: no URL, allowing one, a
+refusal, stopping it, a phone, names drawn as text, an address the recipe
+dropped, and a list that can't be read.
 
 ## `version-banner.test.js` — version-update banner (#942)
 
@@ -761,6 +933,37 @@ mounted at boot while the cover is hidden, and each appearance through the real
 crow) on the same context, three cycles without a new one; a re-sync that
 doesn't change visibility doesn't replay; pink recolors it; reduced motion
 shows it formed and still; without WebGL its boot-time `/brand.svg` img stays.
+On a touch device (`any-pointer: coarse`) no canvas or WebGL context is ever
+made, and the static fallbacks stay (crow#1922).
+
+## `motion.test.js` — no CSS animations on touch or with reduced motion (crow#1922)
+
+Applies the matching `@media` blocks of the real `app.css`, `agent-view.css` and
+`settings.css` (jsdom evaluates neither these queries nor `!important`) and reads
+computed styles. Coverage: desktop keeps its animations; on a touch device and
+with `prefers-reduced-motion: reduce` nothing animates, the live "Thinking" label
+is solid text, and a working dot has a still ring that an idle one lacks; the
+rules use `*`, so new animations are covered too.
+
+## `motion-rest.test.js` — motion rests while nobody is using the window
+
+`motion.js` and the particle marks, with a manual clock, timers and frames.
+Coverage: rest on blur, on a hidden page and 30 s after the last input; wake on
+focus, input and the pointer over an unfocused window; an endless CSS animation is
+held on the first frame of its next cycle (at once if it starts at rest) and goes
+on from there, an animation that ends is never held; the crow's formation finishes
+and the ball stops at the peak of its beat, and both go on from the held frame.
+It also reads the stylesheets: every endless animation must be fully visible at
+0%, its resting frame, and none may use `animation-play-state`. jsdom has no Web
+Animations, so those are fakes: after changing `motion.js`, check a real browser.
+
+## `run-tests.test.js` — the runner itself
+
+Runs the real `run-tests.js` from a temp folder of tiny tests. Coverage: a test
+that exits 1, throws or is killed fails the run and is named in the summary;
+its whole output (stderr too) comes after the passing lines; one line per
+passing file; running only named files; an unknown name or a bad
+`CROW_WEB_TEST_JOBS` exits 2; and with no bundle it says so and still runs.
 
 ## Run
 
@@ -770,17 +973,33 @@ so `let`/`const` bindings stay shared, matching the browser.
 
 ```sh
 cd Packages/CrowDaemon/web-tests
-npm ci          # once — installs jsdom at the locked version (dev-only, not shipped)
-npm test
+npm ci                          # once, and again when package-lock.json changes
+npm test                        # every *.test.js in this folder
+npm test board epics            # only board.test.js and epics.test.js
+CROW_WEB_TEST_JOBS=1 npm test   # one file at a time (default: half the CPUs)
+node board.test.js              # one file, with its output as it runs
 ```
 
-Exit code is non-zero if any assertion fails.
+`run-tests.js` runs each file in its own node process, several at once. It
+prints one line per passing file, then the full output of each failing file,
+then a summary. The exit code is non-zero if any file fails.
+
+**Adding a test:** create `<name>.test.js` here; there is no list to add it to.
+Files run at the same time, so a test must not use a fixed port or a fixed temp
+file name, or depend on how fast it runs.
+
+**The jsdom bundle.** `require('jsdom')` opens about 690 files, which is very
+slow on a Mac whose security software checks each one. So the runner first
+bundles jsdom into one file with esbuild (`jsdom-bundle.js`), in
+`node_modules/.cache/crow-jsdom/`, and points each test's `require('jsdom')` at
+it. It is rebuilt when `package-lock.json` or the installed packages change. If
+it can't be built, the runner says so and the tests use jsdom as installed.
 
 `package-lock.json` **is** committed (and `npm ci` used in CI) because this suite
 now gates every PR — with it ignored, a `jsdom` patch release could turn an
 unrelated PR red.
 
-CI runs `npm run test:ci`, which is the same file list as `npm test`.
+CI runs `npm run test:ci`, which is the same as `npm test`.
 
 > This is a Node-based harness kept separate from the Swift `swift test` suite;
 > `node_modules/` here is git-ignored and not part of the app bundle.
