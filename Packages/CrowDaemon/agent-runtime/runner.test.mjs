@@ -371,7 +371,9 @@ test('runner.mjs imports no harness SDK at the top: a start loads it', () => {
   // Neither does anything it imports.
   for (const file of ['bridge.mjs', 'claude-process.mjs', 'components.mjs', 'runner-core.mjs', 'runner-journal.mjs',
     'runtime-events.mjs', 'runtime-history.mjs', 'question-brief.mjs',
-    'codex-app-server.mjs', 'codex-bridge.mjs', 'codex-events.mjs']) {
+    'codex-app-server.mjs', 'codex-bridge.mjs', 'codex-events.mjs', 'codex-requests.mjs',
+    'opencode-server.mjs', 'opencode-bridge.mjs', 'opencode-events.mjs', 'opencode-requests.mjs',
+    'opencode-relay.mjs', 'opencode-plugin.mjs']) {
     const text = fs.readFileSync(new URL('./' + file, import.meta.url), 'utf8');
     assert.doesNotMatch(text, /^import[^;]*from '(@anthropic-ai\/claude-agent-sdk|zod)'/m, file);
   }
@@ -1861,7 +1863,7 @@ test('runner.mjs serves the socket, then stops and removes its files', { timeout
     assert.equal(lines[0].type, 'welcome');
     assert.equal(lines[0].runner_id, 'run-1');
     assert.equal(lines[0].pid, child.pid);
-    assert.deepEqual(lines[0].harnesses, ['claude', 'codex']);
+    assert.deepEqual(lines[0].harnesses, ['claude', 'codex', 'opencode']);
     s.write(JSON.stringify({ type: 'shutdown', command_id: 'x', reason: 'stopped', when: 'now' }) + '\n');
     assert.equal(await until(() => lines.some((l) => l.type === 'event')), true);
     const ended = lines.find((l) => l.type === 'event');
@@ -1891,5 +1893,5 @@ test('runner.mjs --check says hello and exits', async () => {
   assert.equal(hello.protocol, PROTOCOL_VERSION);
   assert.equal(hello.runner_protocol, RUNNER_PROTOCOL_VERSION);
   // The harnesses it starts, which the build writes into versions.json (crow#1872).
-  assert.deepEqual(hello.harnesses, ['claude', 'codex']);
+  assert.deepEqual(hello.harnesses, ['claude', 'codex', 'opencode']);
 });

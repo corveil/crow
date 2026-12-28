@@ -1,0 +1,586 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-28T21:22:44.893Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "ses_d417737edffedCw1c3A54TBYFD",
+      "harness": "opencode",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "mock/m1",
+      "permission_mode": "default",
+      "cwd": "/Users/jane/project",
+      "harness_version": "2.6.7"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-28T21:22:44.986Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:44.893Z",
+      "text": "Fix the slugs and add a changelog.",
+      "delivery": "start",
+      "completed_at": "2026-12-28T21:22:44.986Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-28T21:22:44.986Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-28T21:22:45.099Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:45.099Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "s.toLowerCase()",
+        "new_string": "s.toLowerCase().replace(/\\s+/g, '-')"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-28T21:22:45.101Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:45.099Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "s.toLowerCase()",
+        "new_string": "s.toLowerCase().replace(/\\s+/g, '-')"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-export const slug = (s: string) => s.toLowerCase();",
+              "+export const slug = (s: string) => s.toLowerCase().replace(/\\s+/g, '-');"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-28T21:22:45.101Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-28T21:22:45.099Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "s.toLowerCase()",
+        "new_string": "s.toLowerCase().replace(/\\s+/g, '-')"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-export const slug = (s: string) => s.toLowerCase();",
+              "+export const slug = (s: string) => s.toLowerCase().replace(/\\s+/g, '-');"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-28T21:22:45.101Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:opencode:per_2be88c8ec0015Wk5d8tRvurV1t",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T21:22:45.101Z",
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "tool_name": "edit",
+      "reason": "For the session, it would allow every file edit.",
+      "blocked_path": "src/slug.ts",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-28T21:22:45.103Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:opencode:per_2be88c8ec0015Wk5d8tRvurV1t",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T21:22:45.101Z",
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "tool_name": "edit",
+      "reason": "For the session, it would allow every file edit.",
+      "blocked_path": "src/slug.ts",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-28T21:22:45.103Z",
+      "decision": "accept"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-28T21:22:45.103Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:45.099Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "s.toLowerCase()",
+        "new_string": "s.toLowerCase().replace(/\\s+/g, '-')"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-export const slug = (s: string) => s.toLowerCase();",
+              "+export const slug = (s: string) => s.toLowerCase().replace(/\\s+/g, '-');"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-28T21:22:45.110Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c866001NehX7fb57ja5GQ:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:45.099Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "s.toLowerCase()",
+        "new_string": "s.toLowerCase().replace(/\\s+/g, '-')"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-export const slug = (s: string) => s.toLowerCase();",
+              "+export const slug = (s: string) => s.toLowerCase().replace(/\\s+/g, '-');"
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-28T21:22:45.110Z",
+      "is_error": false,
+      "output_text": "Edited src/slug.ts (1 replacement)"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-28T21:22:45.299Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 120,
+        "window_tokens": 200000
+      },
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-28T21:22:45.327Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9b00016bYoYdkzRFt194:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:45.327Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "kind": "update",
+        "content": "# Changelog\n\n- Slugs keep their hyphens.\n"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-28T21:22:45.335Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9b00016bYoYdkzRFt194:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:45.327Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "kind": "add",
+        "content": "# Changelog\n\n- Slugs keep their hyphens.\n"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 3,
+            "lines": [
+              "+# Changelog",
+              "+",
+              "+- Slugs keep their hyphens."
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-28T21:22:45.335Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9b00016bYoYdkzRFt194:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-28T21:22:45.327Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "kind": "add",
+        "content": "# Changelog\n\n- Slugs keep their hyphens.\n"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 3,
+            "lines": [
+              "+# Changelog",
+              "+",
+              "+- Slugs keep their hyphens."
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-28T21:22:45.335Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:opencode:per_2be88c9d6001UZCYO67BDpNneE",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T21:22:45.335Z",
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9b00016bYoYdkzRFt194:call_2_0",
+      "tool_name": "write",
+      "reason": "For the session, it would allow every file edit.",
+      "blocked_path": "CHANGELOG.md",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-28T21:22:45.339Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:opencode:per_2be88c9d6001UZCYO67BDpNneE",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T21:22:45.335Z",
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9b00016bYoYdkzRFt194:call_2_0",
+      "tool_name": "write",
+      "reason": "For the session, it would allow every file edit.",
+      "blocked_path": "CHANGELOG.md",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-28T21:22:45.339Z",
+      "decision": "decline"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-28T21:22:45.339Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9b00016bYoYdkzRFt194:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "cancelled",
+      "started_at": "2026-12-28T21:22:45.327Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "kind": "add",
+        "content": "# Changelog\n\n- Slugs keep their hyphens.\n"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/Users/jane/project/CHANGELOG.md",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 3,
+            "lines": [
+              "+# Changelog",
+              "+",
+              "+- Slugs keep their hyphens."
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-28T21:22:45.339Z",
+      "output_text": "The operator declined this. Don't try it again another way: go on without it, or ask what they want instead.",
+      "is_error": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-28T21:22:45.394Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9f5001WxwVRXvCJ1wr3P#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "The slugs are fixed; I left the changelog out."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 19,
+    "at": "2026-12-28T21:22:45.394Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417737edffedCw1c3A54TBYFD:msg_2be88c9f5001WxwVRXvCJ1wr3P#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:45.394Z",
+      "text": "The slugs are fixed; I left the changelog out.",
+      "completed_at": "2026-12-28T21:22:45.394Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 20,
+    "at": "2026-12-28T21:22:45.422Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 300,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 90
+      },
+      "duration_ms": 436
+    }
+  }
+]

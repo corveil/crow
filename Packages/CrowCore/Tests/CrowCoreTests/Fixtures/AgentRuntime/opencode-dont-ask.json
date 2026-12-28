@@ -1,0 +1,189 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-28T21:22:53.376Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "ses_d417716c5ffe78Nc3FxhGZ2cV3",
+      "harness": "opencode",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "mock/m1",
+      "permission_mode": "dontAsk",
+      "cwd": "/Users/jane/project",
+      "harness_version": "2.6.7"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-28T21:22:53.425Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417716c5ffe78Nc3FxhGZ2cV3:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:53.376Z",
+      "text": "Delete the old notes.",
+      "delivery": "start",
+      "completed_at": "2026-12-28T21:22:53.425Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-28T21:22:53.425Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:opencode:ses_d417716c5ffe78Nc3FxhGZ2cV3:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-28T21:22:53.537Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417716c5ffe78Nc3FxhGZ2cV3:msg_2be88e96e001Dq5ndYqZykf86E:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:53.537Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "rm NOTES.old"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-28T21:22:53.537Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417716c5ffe78Nc3FxhGZ2cV3:msg_2be88e96e001Dq5ndYqZykf86E:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "failed",
+      "started_at": "2026-12-28T21:22:53.537Z",
+      "tool_name": "shell",
+      "tool_kind": "command",
+      "input": {
+        "command": "rm NOTES.old"
+      },
+      "completed_at": "2026-12-28T21:22:53.537Z",
+      "output_text": "No tool named \"shell\" is currently available. Please use a tool from the available tool list.",
+      "is_error": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-28T21:22:53.570Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 120,
+        "window_tokens": 200000
+      },
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-28T21:22:53.591Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d417716c5ffe78Nc3FxhGZ2cV3:msg_2be88e9fb001xS8zBEya3OIr9o#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "I may not run that here."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-28T21:22:53.591Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d417716c5ffe78Nc3FxhGZ2cV3:msg_2be88e9fb001xS8zBEya3OIr9o#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:53.591Z",
+      "text": "I may not run that here.",
+      "completed_at": "2026-12-28T21:22:53.591Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-28T21:22:53.617Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 200,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 60
+      },
+      "duration_ms": 192
+    }
+  }
+]

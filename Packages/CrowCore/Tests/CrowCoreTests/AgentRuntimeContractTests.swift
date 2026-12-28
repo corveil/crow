@@ -61,15 +61,40 @@ import Testing
         // MCP tasks that say how far they are (crow#1931).
         "codex-mcp-task",
         "codex-mcp-task-interrupt",
+        // OpenCode's turns, from its runner transcripts (crow#2036).
+        "opencode-accept-edits",
+        "opencode-background-command",
+        "opencode-cancel-approval",
+        "opencode-command",
+        "opencode-command-approval",
+        "opencode-compaction",
+        "opencode-dont-ask",
+        "opencode-file-changes",
+        "opencode-file-reads",
+        "opencode-gateway",
+        "opencode-image-message",
+        "opencode-interrupt",
+        "opencode-mcp-call",
+        "opencode-patch",
+        "opencode-plain-answer",
+        "opencode-plan-mode",
+        "opencode-question",
+        "opencode-resume",
+        "opencode-set-options",
+        "opencode-steer",
+        "opencode-subagent",
+        "opencode-usage-limit",
         // Claude Code's suggested next message after each turn (crow#1734).
         // Last: the projection tests play every scenario in one session and
         // want it to end on a completed turn.
         "prompt-suggestion",
     ]
 
-    /// The harness whose ids a scenario's events carry: `codex-*` are Codex's.
+    /// The harness whose ids a scenario's events carry: `codex-*` are Codex's,
+    /// `opencode-*` OpenCode's.
     static func harness(of scenario: String) -> AgentRuntimeHarness {
-        scenario.hasPrefix("codex-") ? .codex : .claude
+        if scenario.hasPrefix("codex-") { return .codex }
+        return scenario.hasPrefix("opencode-") ? .opencode : .claude
     }
 
     static var fixtureDirectory: URL {
@@ -111,7 +136,8 @@ import Testing
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.fixtureDirectory.path)
             .filter { $0.hasSuffix(".json") }
         let expected = Self.scenarios.map { "\($0).json" }
-            + ["capabilities-claude.json", "capabilities-codex.json", "status-row.json", "schema.json"]
+            + ["capabilities-claude.json", "capabilities-codex.json", "capabilities-opencode.json",
+               "status-row.json", "schema.json"]
         #expect(Set(names) == Set(expected))
     }
 
@@ -291,13 +317,15 @@ import Testing
         // Stored before components (crow#1638): none, and still none once re-encoded.
         #expect(caps.value.components == nil && !caps.value.showsComponents)
 
-        // Codex is known since crow#1868; a harness this build doesn't know
+        // Codex is known since crow#1868, OpenCode since crow#2036; a harness this build doesn't know
         // still reads, and writes back as it came.
         let codex = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""codex""#.utf8))
         #expect(codex == .codex && codex.isKnown)
-        let harness = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""opencode""#.utf8))
-        #expect(harness == .unknown("opencode"))
-        #expect(String(decoding: try JSONEncoder().encode(harness), as: UTF8.self) == #""opencode""#)
+        let opencode = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""opencode""#.utf8))
+        #expect(opencode == .opencode && opencode.isKnown)
+        let harness = try JSONDecoder().decode(AgentRuntimeHarness.self, from: Data(#""later""#.utf8))
+        #expect(harness == .unknown("later"))
+        #expect(String(decoding: try JSONEncoder().encode(harness), as: UTF8.self) == #""later""#)
         #expect(AgentRuntimeCapabilities.known(for: harness) == nil)
     }
 
@@ -436,6 +464,33 @@ import Testing
         #expect(Codex.turn(turnID: turn) != AgentRuntimeID.turn(userMessageUUID: turn))
     }
 
+    /// OpenCode's forms (crow#2036), and the runner's goldens name things the same way.
+    @Test func opencodeIdsAreDeterministic() throws {
+        typealias OpenCode = AgentRuntimeID.OpenCode
+        #expect(OpenCode.turn(nativeID: "c1") == "turn:opencode:c1")
+        #expect(OpenCode.item(sessionID: "ses_a", nativeID: "c1") == "item:opencode:ses_a:c1")
+        #expect(OpenCode.call(sessionID: "ses_a", messageID: "msg_b", callID: "call_1") == "item:opencode:ses_a:msg_b:call_1")
+        #expect(OpenCode.request(nativeID: "per_1") == "request:opencode:per_1")
+
+        let events = try Self.events("opencode-patch")
+        let session = try #require(events.lazy.compactMap { event -> String? in
+            if case .sessionStarted(let started) = event.body { return started.conversationID }
+            return nil
+        }.first)
+        let items = events.compactMap { event -> AgentRuntimeItem? in
+            if case .itemUpserted(let item) = event.body { return item }
+            return nil
+        }
+        let message = try #require(items.first { $0.kind == .userMessage })
+        let command = String(message.turnID.dropFirst(OpenCode.turn(nativeID: "").count))
+        #expect(message.itemID == OpenCode.item(sessionID: session, nativeID: command))
+        // One call per file of the patch: the first with the call's own id, the next numbered.
+        let edits = Set(items.filter { $0.toolKind == .fileChange }.map(\.itemID))
+        let first = try #require(edits.min { $0.count < $1.count })
+        #expect(first.hasPrefix(OpenCode.item(sessionID: session, nativeID: "")))
+        #expect(edits == [first, AgentRuntimeID.file(first, index: 1)])
+    }
+
     /// crow#1873: a change's later files add `#<index>` to the first file's
     /// id, and only those read as its other files.
     @Test func aChangesOtherFilesAreNamedFromItsFirst() {
@@ -550,9 +605,21 @@ import Testing
         #expect(!AgentRuntimeCapabilities.codex.showsComponents)
     }
 
+    @Test func opencodeCapabilitiesEqualTheFixture() throws {
+        let data = try Self.fixture("capabilities-opencode")
+        #expect(try JSONDecoder().decode(AgentRuntimeCapabilities.self, from: data) == .opencode)
+        #expect(try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.opencode)) == Self.json(data))
+        // Claude's, less the task list and components (crow#2036).
+        var claudes = AgentRuntimeCapabilities.claude
+        claudes.planning.emitsTodoList = false
+        claudes.components = .init(supported: false)
+        #expect(AgentRuntimeCapabilities.opencode == claudes)
+    }
+
     @Test func everyKnownHarnessHasACapabilitySet() {
         #expect(AgentRuntimeCapabilities.known(for: .claude) == .claude)
         #expect(AgentRuntimeCapabilities.known(for: .codex) == .codex)
+        #expect(AgentRuntimeCapabilities.known(for: .opencode) == .opencode)
         for harness in AgentRuntimeHarness.knownCases {
             #expect(AgentRuntimeCapabilities.known(for: harness) != nil, "\(harness.rawValue) has no set")
         }

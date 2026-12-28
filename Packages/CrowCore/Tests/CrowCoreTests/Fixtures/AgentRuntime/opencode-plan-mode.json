@@ -1,0 +1,236 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-28T21:22:51.983Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "ses_d41771c3affeuZhbLq7k3hh96S",
+      "harness": "opencode",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "mock/m1",
+      "permission_mode": "plan",
+      "cwd": "/Users/jane/project",
+      "harness_version": "2.6.7"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-28T21:22:52.039Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:51.983Z",
+      "text": "Plan a fix for the slugs.",
+      "delivery": "start",
+      "completed_at": "2026-12-28T21:22:52.039Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-28T21:22:52.039Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-28T21:22:52.155Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:msg_2be88e400001CVhqfLNQhtBN7j:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:52.155Z",
+      "tool_name": "read",
+      "tool_kind": "file_read",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-28T21:22:52.160Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:msg_2be88e400001CVhqfLNQhtBN7j:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:52.155Z",
+      "tool_name": "read",
+      "tool_kind": "file_read",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts"
+      },
+      "completed_at": "2026-12-28T21:22:52.160Z",
+      "is_error": false,
+      "output_text": "Read file src/slug.ts, lines 1-1\n1: export const slug = (s: string) => s.toLowerCase();"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-28T21:22:52.191Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 120,
+        "window_tokens": 200000
+      },
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-28T21:22:52.217Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:msg_2be88e49c001A0VvF0T4vESlKJ:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:22:52.217Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "toLowerCase",
+        "new_string": "x"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-28T21:22:52.217Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:msg_2be88e49c001A0VvF0T4vESlKJ:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "failed",
+      "started_at": "2026-12-28T21:22:52.217Z",
+      "tool_name": "edit",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/Users/jane/project/src/slug.ts",
+        "kind": "update",
+        "old_string": "toLowerCase",
+        "new_string": "x"
+      },
+      "completed_at": "2026-12-28T21:22:52.217Z",
+      "output_text": "No tool named \"edit\" is currently available. Please use a tool from the available tool list.",
+      "is_error": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-28T21:22:52.272Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:msg_2be88e4d20012Qlz1OfZlkeoAL#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "The plan: replace spaces with hyphens."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-28T21:22:52.272Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d41771c3affeuZhbLq7k3hh96S:msg_2be88e4d20012Qlz1OfZlkeoAL#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:22:52.272Z",
+      "text": "The plan: replace spaces with hyphens.",
+      "completed_at": "2026-12-28T21:22:52.272Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-28T21:22:52.298Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 300,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 90
+      },
+      "duration_ms": 259
+    }
+  }
+]

@@ -321,6 +321,51 @@ extension AgentRuntimeCapabilities {
         components: Components(supported: false)
     )
 
+    /// OpenCode 2 on Crow's SDK runtime, through a server of the session's own
+    /// (crow#2036, ADR 0050). The runner's OpenCode producer fills these in,
+    /// and its goldens (`opencode-*.json`) come from a real OpenCode. On:
+    /// - interrupt and steering, and queued messages: the runner holds the
+    ///   queue, and only a steer goes to OpenCode's own inbox;
+    /// - streamed text and reasoning, and tool calls under OpenCode's call
+    ///   ids, with their output;
+    /// - command, file-change and file-read approvals (a read outside the
+    ///   project asks), answered while the runner lives;
+    /// - questions, subagents, and images sent as content.
+    ///
+    /// Off: the task list (OpenCode's own is off unless its user turns it on,
+    /// and then shows as any other tool), plan cards (crow#1639), checkpoints
+    /// (crow#1637), and components (no `show_component` tool for it yet).
+    public static let opencode = AgentRuntimeCapabilities(
+        turns: Turns(
+            supportsInterrupt: true,
+            supportsActiveSteering: true,
+            supportsQueuedMessages: true,
+            terminalStatusQuality: .strong
+        ),
+        streaming: Streaming(streamsAssistantText: true, streamsReasoning: true),
+        tools: Tools(
+            exposesToolItemIds: true,
+            emitsToolStarted: true,
+            emitsToolCompleted: true,
+            emitsToolOutput: true
+        ),
+        approvals: Approvals(
+            supportsCommandApproval: true,
+            supportsFileReadApproval: true,
+            supportsFileChangeApproval: true,
+            approvalCallbacksAreLiveOnly: true
+        ),
+        planning: Planning(
+            emitsTodoList: false,
+            supportsStructuredQuestions: true,
+            emitsProposedPlan: false
+        ),
+        subagents: Subagents(supportsSubagents: true, emitsSubagentLifecycle: true),
+        input: Input(imagesAsContentBlocks: true),
+        checkpointing: Checkpointing(supported: false),
+        components: Components(supported: false)
+    )
+
     /// This build's set for a known harness, or nil for one it doesn't know.
     /// What a runner sends in `session.started` wins over it: the set here is
     /// what this build's runner sends.
@@ -328,6 +373,7 @@ extension AgentRuntimeCapabilities {
         switch harness {
         case .claude: .claude
         case .codex: .codex
+        case .opencode: .opencode
         case .unknown: nil
         }
     }

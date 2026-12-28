@@ -1,0 +1,364 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-28T21:23:07.222Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "ses_d4176e0bdffeijVE58SXZvNaWw",
+      "harness": "opencode",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "mock/m1",
+      "permission_mode": "default",
+      "cwd": "/Users/jane/project",
+      "harness_version": "2.6.7"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-28T21:23:07.292Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:23:07.223Z",
+      "text": "How many TODOs are left?",
+      "delivery": "start",
+      "completed_at": "2026-12-28T21:23:07.292Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-28T21:23:07.292Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-28T21:23:07.404Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:23:07.404Z",
+      "tool_name": "subagent",
+      "tool_kind": "task",
+      "input": {
+        "description": "Count the TODOs",
+        "subagent_type": "general",
+        "prompt": "Count the TODO comments in src."
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-28T21:23:07.443Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 120,
+        "window_tokens": 200000
+      },
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-28T21:23:07.468Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176dff3ffeMGpuBJAQowYy0T:msg_2be892017001L4e0c961BeZuM7:call_child",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "parent_item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T21:23:07.468Z",
+      "tool_name": "grep",
+      "tool_kind": "search",
+      "input": {
+        "pattern": "TODO",
+        "path": "src"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-28T21:23:07.493Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be892030001GBSJ1xN931Slhu#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "One TODO: caching."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-28T21:23:07.493Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be892030001GBSJ1xN931Slhu#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:23:07.493Z",
+      "text": "One TODO: caching.",
+      "completed_at": "2026-12-28T21:23:07.493Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-28T21:23:07.522Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "kind": "subagent",
+      "status": "running",
+      "description": "Count the TODOs",
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "started_at": "2026-12-28T21:23:07.404Z",
+      "is_backgrounded": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-28T21:23:07.522Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 200,
+        "output_tokens": 40,
+        "cache_read_input_tokens": 60
+      },
+      "duration_ms": 230
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-28T21:23:07.581Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176dff3ffeMGpuBJAQowYy0T:msg_2be892017001L4e0c961BeZuM7:call_child",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "parent_item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T21:23:07.468Z",
+      "tool_name": "grep",
+      "tool_kind": "search",
+      "input": {
+        "pattern": "TODO",
+        "path": "src"
+      },
+      "completed_at": "2026-12-28T21:23:07.581Z",
+      "is_error": false,
+      "output_text": "Found 1 matches\n/Users/jane/project/src/routes.ts:\n  Line 4: // TODO: cache\n"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-28T21:23:07.630Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176dff3ffeMGpuBJAQowYy0T:msg_2be8920d4001ODJEraCTK4mHod#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "There is 1 TODO comment, in src/routes.ts.",
+      "parent_item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-28T21:23:07.630Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176dff3ffeMGpuBJAQowYy0T:msg_2be8920d4001ODJEraCTK4mHod#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "parent_item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:23:07.629Z",
+      "text": "There is 1 TODO comment, in src/routes.ts.",
+      "completed_at": "2026-12-28T21:23:07.630Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-28T21:23:07.662Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T21:23:07.404Z",
+      "tool_name": "subagent",
+      "tool_kind": "task",
+      "input": {
+        "description": "Count the TODOs",
+        "subagent_type": "general",
+        "prompt": "Count the TODO comments in src."
+      },
+      "completed_at": "2026-12-28T21:23:07.662Z",
+      "is_error": false,
+      "output_text": "There is 1 TODO comment, in src/routes.ts."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-28T21:23:07.662Z",
+    "type": "task.updated",
+    "payload": {
+      "task_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "kind": "subagent",
+      "status": "completed",
+      "description": "Count the TODOs",
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task",
+      "started_at": "2026-12-28T21:23:07.404Z",
+      "is_backgrounded": true,
+      "ended_at": "2026-12-28T21:23:07.662Z",
+      "summary": "There is 1 TODO comment, in src/routes.ts."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-28T21:23:07.684Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:msg_2be89210a001SdMYXNm7J9IrTT",
+      "status": "running",
+      "cause": {
+        "kind": "task_notification",
+        "task_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be891f95001zA73vyxKQ53avQ:call_task"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-28T21:23:07.684Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be89210a001SdMYXNm7J9IrTT#text0",
+      "turn_id": "turn:opencode:msg_2be89210a001SdMYXNm7J9IrTT",
+      "stream": "text",
+      "text": "One TODO: caching."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-28T21:23:07.684Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4176e0bdffeijVE58SXZvNaWw:msg_2be89210a001SdMYXNm7J9IrTT#text0",
+      "turn_id": "turn:opencode:msg_2be89210a001SdMYXNm7J9IrTT",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T21:23:07.684Z",
+      "text": "One TODO: caching.",
+      "completed_at": "2026-12-28T21:23:07.684Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 19,
+    "at": "2026-12-28T21:23:07.718Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:msg_2be89210a001SdMYXNm7J9IrTT",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 100,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 30
+      },
+      "duration_ms": 34
+    }
+  }
+]

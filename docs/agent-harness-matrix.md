@@ -133,8 +133,10 @@ Claude Code and Codex run on the [SDK runtime](agent-runtime.md) as well as in a
 terminal. The other five run in a terminal only. Studies in December 2026 asked
 what each could run on instead, and
 [ADR 0050](adr/0050-terminal-only-agents-verdicts.md) records the verdicts. The
-work is epic [#2035](https://github.com/corveil/crow/issues/2035), not started
-yet.
+work is epic [#2035](https://github.com/corveil/crow/issues/2035). OpenCode's
+runner is built ([#2036](https://github.com/corveil/crow/issues/2036)), and
+nothing in Crow starts it until
+[#2037](https://github.com/corveil/crow/issues/2037).
 
 | | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
 |---|---|---|---|---|---|
@@ -146,11 +148,11 @@ yet.
 | **A message with a rejection** | Yes | No: ACP has no place for one | No, the same | No, the same | Not checked |
 | **Questions** | Yes | No | Yes, vendor method | Yes | Yes |
 | **Crow's brief** | Yes, a session instruction entry | Not checked | Not known: ACP's `systemPrompt`, if the agent advertises it ([#2040](https://github.com/corveil/crow/issues/2040)) | Not known, the same ([#2043](https://github.com/corveil/crow/issues/2043)) | Yes, `developerPrompt`; it replaces the user's own |
-| **Steer / queue** | Both | Neither: a second prompt cancels the turn | Both, vendor methods | Steer; Crow would hold the queue | Both |
+| **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Both, vendor methods | Steer; Crow would hold the queue | Both |
 | **Interrupt, resume by id, model choice** | Yes | Yes | Yes | Yes | Yes |
 | **Usage** | Yes | No over ACP | Partly | Partly | Yes |
 | **Subagents** | Yes | Partly | Partly | Partly | Yes |
-| **Workspace gateway** | Works against a mock; the key must be hidden from commands | No | Likely, with a Corveil key | Possible, not ready | Probably, with an API key |
+| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Likely, with a Corveil key | Possible, not ready | Probably, with an API key |
 | **Log upload** | No: OpenCode 2 changed its tables ([#2038](https://github.com/corveil/crow/issues/2038)) | With a small change | Likely on 1.x, not known on 2.x | Probably | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992) | [#1993](https://github.com/corveil/crow/issues/1993) | [#1994](https://github.com/corveil/crow/issues/1994) |
 

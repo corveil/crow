@@ -1,0 +1,883 @@
+// node --test — the OpenCode runner's contract (crow#2036): transcripts of a
+// real OpenCode played back against the goldens the Swift tests read, then the
+// bridge on a scripted server for what a recording can't hold: failures,
+// races, restarts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readdirSync } from 'node:fs';
+import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
+import {
+  BRIEF_ENTRY, DELIVERY_CHECK_MS, DELIVERY_GRACE_MS, GATEWAY_PROVIDER, RETIRED_EXIT_WAIT_MS, createOpencodeBridge, gatewayProvider, modelRef, opencodeMode, opencodeRules,
+  opencodeStartProblem,
+} from './opencode-bridge.mjs';
+import { backgroundResultText, classifyOpencodeError, createOpencodeTranslator, mcpToolOf, opencodeTool, stepTokens } from './opencode-events.mjs';
+import { CROW_PLUGIN_ID, CROW_PLUGIN_SOURCE } from './opencode-plugin.mjs';
+import { DECLINE_MESSAGE, QUESTION_DECLINE_MESSAGE, describeForm, describePermission, sessionRules } from './opencode-requests.mjs';
+import { OpencodeServerError } from './opencode-server.mjs';
+import { OPENCODE_BRIEF } from './question-brief.mjs';
+import { CAPABILITIES } from './runtime-events.mjs';
+import { CONTRACT_FIXTURES, SESSION_ID, fakeClock, readContractFixture, schemaErrors } from './fixtures/harness.mjs';
+import { RUNNER_SCENARIOS, playTranscript, readTranscript } from './fixtures/opencode/replay.mjs';
+
+// --- Goldens ---------------------------------------------------------------------
+
+test('every transcript has an opencode-* golden, and every opencode-* golden a transcript', () => {
+  const goldens = readdirSync(CONTRACT_FIXTURES).filter((f) => /^opencode-.*\.json$/.test(f)).map((f) => f.slice('opencode-'.length, -'.json'.length)).sort();
+  assert.deepEqual(goldens, RUNNER_SCENARIOS);
+  assert.ok(goldens.length >= 20);
+});
+
+for (const name of RUNNER_SCENARIOS) {
+  test(`opencode golden: ${name}`, async () => {
+    const { events, fatal, bridge, clock } = await playTranscript(name);
+    assert.deepEqual(fatal, []);
+    for (const event of events) assert.equal(schemaErrors(event), null, `${event.type} fails schema.json: ${JSON.stringify(schemaErrors(event))}`);
+    assert.deepEqual(events, readContractFixture(`opencode-${name}.json`));
+    // Nothing is left behind: no row, request, job or timer.
+    const { children, ...held } = bridge.translator.held;
+    assert.deepEqual(held, { items: 0, coalescing: 0, requests: 0, jobs: 0, results: 0, undelivered: 0, heldSessions: 0 });
+    assert.equal(children, 0);
+    assert.equal(clock.pendingTimers, 0);
+  });
+}
+
+test('a transcript is the floor\'s, holds no real key and never answers `always`, which would outlive the session', () => {
+  for (const name of RUNNER_SCENARIOS) {
+    const { header, entries } = readTranscript(name);
+    assert.equal(header.opencode, '2.6.7');
+    const text = JSON.stringify([header, entries]);
+    assert.deepEqual([...new Set(text.match(/sk-[A-Za-z0-9-]{8,}/g) || [])].filter((k) => k !== 'sk-citadel-TESTTESTTEST'), []);
+    for (const e of entries.filter((x) => x.req)) {
+      assert.notEqual(e.body && e.body.decision, 'always', name);
+      assert.ok(!/credential/.test(e.path), name);
+    }
+  }
+});
+
+test('the resume transcript runs nothing on the second server until the operator writes', () => {
+  const { entries } = readTranscript('resume');
+  const second = entries.findIndex((e) => e.s === 2);
+  const asked = entries.findIndex((e, i) => i > second && e.crowd && e.crowd.op === 'message');
+  assert.ok(second > 0 && asked > second);
+  assert.deepEqual(entries.slice(second, asked).filter((e) => e.event && /^session\.(execution|step|tool)/.test(e.event.type)), []);
+});
+
+// --- A scripted server -------------------------------------------------------------
+
+const tick = () => new Promise((r) => { setImmediate(r); });
+async function settle(n = 8) { for (let i = 0; i < n; i += 1) await tick(); }
+const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const ROOT = 'ses_1';
+
+/**
+ * The bridge on servers the test scripts. `on['METHOD /path']` answers a
+ * request, else a default does: a value, an Error to throw, a function of the
+ * request, or a promise.
+ */
+function rig({ options = {}, env = {}, on = {}, deps = {}, session = {} } = {}) {
+  const clock = fakeClock();
+  const events = [];
+  const fatal = [];
+  const logs = [];
+  const asked = [];
+  const servers = [];
+  const spawns = [];
+  const defaults = {
+    'GET /api/plugin': { data: [{ id: CROW_PLUGIN_ID, state: { status: 'active' } }] },
+    'GET /api/agent': { data: [{ id: 'build', mode: 'primary' }, { id: 'plan', mode: 'primary' }, { id: 'general', mode: 'subagent' }] },
+    'GET /api/model': { data: [{ providerID: 'mock', id: 'm1', limit: { context: 1000 } }] },
+    'GET /api/model/default': { data: { providerID: 'mock', id: 'm1' } },
+    'GET /api/mcp': { data: [] },
+  };
+  const spawnServer = (o) => {
+    spawns.push(o);
+    let ended = null;
+    let exit;
+    const exited = new Promise((r) => { exit = r; });
+    const listeners = new Set();
+    const waiting = new Set();
+    const end = (error) => { if (ended) return; ended = error; for (const f of waiting) f(error); for (const l of listeners) l(error); };
+    const server = {
+      ready: Promise.resolve(), exited, version: '2.6.7', retired: null, exitOnRetire: true,
+      emit: (type, data = {}) => o.onEvent({ type, data: { sessionID: ROOT, ...data } }),
+      crash: (why) => { end(new OpencodeServerError('exited', why)); exit({}); }, exit: () => exit({}),
+      async request(method, path, opts = {}) {
+        if (ended) throw ended;
+        const req = { method, path, ...opts, server };
+        asked.push(req);
+        const key = `${method} ${path}`;
+        let a = Object.hasOwn(on, key) ? on[key] : Object.hasOwn(defaults, key) ? defaults[key] : { data: method === 'GET' && path.startsWith('/api/session/ses_') && !/inbox/.test(path) ? { id: ROOT, agent: 'build', location: { directory: '/work' }, ...session } : method === 'POST' && path === '/api/session' ? { id: ROOT } : [] };
+        if (typeof a === 'function') a = a(req);
+        const answer = await Promise.race([a, new Promise((_, reject) => { waiting.add(reject); })]);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+      onTerminated(l) { if (ended) l(ended); else listeners.add(l); },
+      retire(why) { server.retired = why; end(new OpencodeServerError('retired', why)); if (server.exitOnRetire) exit({}); },
+      close() { end(new OpencodeServerError('closed', 'closed')); exit({}); return exited; },
+      get terminationError() { return ended; },
+    };
+    servers.push(server);
+    return server;
+  };
+  const bridge = createOpencodeBridge({
+    sessionId: SESSION_ID, emit: (e) => { assert.equal(schemaErrors(e), null, JSON.stringify([e, schemaErrors(e)])); events.push(e); }, env: { HOME: '/home/jane', ...env }, clock,
+    options: { cwd: '/work', binary: 'opencode', ...options }, onFatal: (w) => fatal.push(w), log: (l) => logs.push(l), spawnServer,
+    readVersion: async () => '2.6.7', ensureFiles: () => '/plugin',
+    startRelay: async () => ({ url: 'http://127.0.0.1:9/v1', token: 'tok', close() {} }), readModels: async () => [{ id: 'claude-x' }, { id: 'other' }],
+    ...deps,
+  });
+  let n = 0;
+  const r = {
+    bridge, clock, events, fatal, logs, asked, servers, spawns, on,
+    get server() { return servers.at(-1); },
+    of: (type) => events.filter((e) => e.type === type).map((e) => e.payload),
+    rows: () => { const all = new Map(); for (const p of r.of('item.upserted')) all.set(p.item_id, p); return [...all.values()]; },
+    did: (method, re) => asked.filter((a) => a.method === method && re.test(a.path)),
+    prompts: () => r.did('POST', /\/prompt$/).map((a) => a.body.text),
+    async say(text, extra = {}) { n += 1; const problem = bridge.handle({ op: 'message', command_id: uuid(n), text, ...extra }); assert.equal(problem, null); await settle(); return uuid(n); },
+    /** OpenCode takes the `i`th prompt (the last by default) from its inbox. */
+    deliver(i = -1) { const p = r.did('POST', /\/prompt$/).at(i); r.server.emit('session.inbox.delivered', { inboxID: p.body.id }); },
+    begin() { r.server.emit('session.execution.started'); r.deliver(); r.server.emit('session.step.started', { assistantMessageID: 'msg_a', model: { providerID: 'mock', id: 'm1' } }); },
+    call(id, name, input, session = ROOT, message = 'msg_a') {
+      r.server.emit('session.tool.input.started', { sessionID: session, assistantMessageID: message, id, name });
+      r.server.emit('session.tool.called', { sessionID: session, assistantMessageID: message, id, input });
+    },
+    ask(id, action = 'shell', extra = {}) {
+      r.server.emit('permission.asked', { id, action, resources: ['ls'], save: ['ls *'], source: { type: 'tool', messageID: 'msg_a', id: 'c1' }, ...extra });
+      return `request:opencode:${id}`;
+    },
+    respond(request_id, decision, extra = {}) { return bridge.handle({ op: 'respond', request_id, decision, ...extra }); },
+    async end(type = 'succeeded', extra = {}) { r.server.emit(`session.execution.${type}`, extra); await settle(); },
+    async load() { await bridge.load(); await settle(); return r; },
+  };
+  return r;
+}
+/** A rig with a turn running. */
+async function running(o) { const r = await rig(o).load(); await r.say('go'); r.begin(); return r; }
+
+// --- Modes and rules -----------------------------------------------------------------
+
+/** What OpenCode decides for `rules`: the last that matches, with its own wildcards (the plugin's copy of them). */
+const { matches } = await import(`data:text/javascript,${encodeURIComponent(CROW_PLUGIN_SOURCE)}`);
+const decide = (rules, action, resource = 'x') => rules.findLast((r) => matches(action, r.action) && matches(resource, r.resource)).effect;
+
+test('ADR 0050\'s mode table', () => {
+  const table = {
+    plan: { edit: 'deny', shell: 'ask', external_directory: 'ask', linear_get_issue: 'ask', read: 'allow' },
+    default: { edit: 'ask', shell: 'ask', external_directory: 'ask', linear_get_issue: 'ask', read: 'allow' },
+    acceptEdits: { edit: 'allow', shell: 'ask', external_directory: 'ask', linear_get_issue: 'ask', read: 'allow' },
+    dontAsk: { edit: 'deny', shell: 'deny', external_directory: 'deny', linear_get_issue: 'deny', read: 'allow' },
+  };
+  for (const [mode, row] of Object.entries(table)) {
+    const rules = opencodeRules({ mode });
+    for (const [action, effect] of Object.entries(row)) assert.equal(decide(rules, action), effect, `${mode}: ${action}`);
+    assert.equal(decide(rules, 'read', '.env'), mode === 'dontAsk' ? 'deny' : 'ask', mode);
+    assert.equal(decide(rules, 'read', 'a/.env.local'), mode === 'dontAsk' ? 'deny' : 'ask', mode);
+    assert.equal(decide(rules, 'read', '.env.example'), 'allow');
+    for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_worktree_remove', 'automation_create', 'generate_video']) assert.equal(decide(rules, never), 'deny', `${mode}: ${never}`);
+    assert.equal(decide(rules, 'some_new_tool'), mode === 'dontAsk' ? 'deny' : 'ask');
+  }
+});
+
+test('auto isn\'t offered: it runs as default', () => {
+  assert.equal(opencodeMode('auto'), 'default');
+  assert.equal(opencodeMode(undefined), 'default');
+  assert.equal(opencodeMode('plan'), 'plan');
+});
+
+test('what the operator accepted never opens what is denied for good, nor an edit in plan', () => {
+  const accepted = [{ action: 'edit', resource: '*', effect: 'allow' }, { action: 'execute', resource: '*', effect: 'allow' }, { action: 'shell', resource: 'ls *', effect: 'allow' }];
+  const plan = opencodeRules({ mode: 'plan', accepted });
+  assert.equal(decide(plan, 'edit'), 'deny');
+  assert.equal(decide(plan, 'execute'), 'deny');
+  assert.equal(decide(plan, 'shell', 'ls src'), 'allow');
+  assert.equal(decide(opencodeRules({ accepted }), 'edit'), 'allow');
+});
+
+test('a writable root is inside the session, and its neighbour isn\'t; a gateway session makes no images', () => {
+  const rules = opencodeRules({ writableRoots: ['/dev/root/'], gateway: true });
+  assert.equal(decide(rules, 'external_directory', '/dev/root/a/*'), 'allow');
+  assert.equal(decide(rules, 'external_directory', '/dev/rootkit/*'), 'ask');
+  assert.equal(decide(rules, 'generate_image'), 'deny');
+});
+
+test('opencodeStartProblem checks its own options and refuses the others\'', () => {
+  const env = { [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST' };
+  const gateway = { base_url: 'https://corveil.example.test' };
+  assert.equal(opencodeStartProblem({}, {}), null);
+  assert.equal(opencodeStartProblem({ gateway, model: 'claude-x', effort: 'high', exclude_env: ['A'], writable_roots: ['/a'], review_isolation: false, mcp_servers: { a: { command: 'x' }, b: { url: 'https://x.test', enabled: false } } }, env), null);
+  for (const [o, says] of [
+    [{ effort: 'very high' }, /effort/], [{ model: '' }, /model/], [{ model: 'sonnet' }, /no provider/], [{ gateway: {} }, /base_url/], [{ gateway: { base_url: 'ftp://x' } }, /http/],
+    [{ gateway: { ...gateway, provider: 'openai' } }, /provider/], [{ exclude_env: ['A B'] }, /exclude_env/], [{ mcp_servers: { 'a b': { command: 'x' } } }, /server name/], [{ mcp_servers: { a: {} } }, /command or a url/], [{ mcp_servers: { a: { url: 'https://x.test', bearer_token_env_var: 'T' } } }, /a.bearer_token_env_var/],
+    [{ writable_roots: ['a'] }, /writable_roots/], [{ writable_roots: ['/'] }, /writable_roots/], [{ writable_roots: ['/a*'] }, /writable_roots/], [{ review_isolation: true }, /can't run a review/],
+    [{ skills_plugin: 'x' }, /skills_plugin/], [{ setting_sources: [] }, /Claude Code's/], [{ settings: {} }, /Claude Code's/],
+  ]) assert.match(String(opencodeStartProblem(o, env)), says, JSON.stringify(o));
+  assert.match(opencodeStartProblem({ gateway }, {}), /key isn't in the runner's environment/);
+});
+
+// --- The gateway -----------------------------------------------------------------------
+
+test('behind a gateway OpenCode has one provider, the relay\'s, and never the key', async () => {
+  const key = 'sk-citadel-TESTTESTTEST';
+  let relayed;
+  const r = await rig({
+    options: { gateway: { base_url: 'https://corveil.example.test' }, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: key, ANTHROPIC_CUSTOM_HEADERS: `x: ${key}` },
+    deps: { startRelay: async (o) => { relayed = o; return { url: 'http://127.0.0.1:9/v1', token: 'tok', close() {} }; } },
+  }).load();
+  assert.equal(relayed.key, key);
+  const { env } = r.spawns[0];
+  assert.ok(!JSON.stringify(env).includes(key));
+  const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
+  assert.deepEqual(Object.keys(config.providers), [GATEWAY_PROVIDER]);
+  assert.deepEqual(config.providers[GATEWAY_PROVIDER].settings, { baseURL: 'http://127.0.0.1:9/v1', apiKey: 'tok' });
+  assert.deepEqual(config.policies, [{ action: 'provider.use', resource: '*', effect: 'deny' }, { action: 'provider.use', resource: GATEWAY_PROVIDER, effect: 'allow' }]);
+  assert.deepEqual(r.did('POST', /^\/api\/session$/)[0].body.model, { providerID: GATEWAY_PROVIDER, id: 'claude-x' });
+  assert.equal(r.of('session.started')[0].model, `${GATEWAY_PROVIDER}/claude-x`);
+});
+
+test('a gateway session with no model chosen never falls to another provider\'s default', async () => {
+  const gateway = { base_url: 'https://corveil.example.test' };
+  await assert.rejects(rig({ options: { gateway }, env: { [GATEWAY_KEY_ENV]: 'k' } }).load(), /no model of the gateway's/);
+  await assert.rejects(rig({ options: { gateway }, env: { [GATEWAY_KEY_ENV]: 'k' }, deps: { readModels: async () => { throw new Error('the gateway refused to list its models (HTTP 401)'); } } }).load(), /HTTP 401/);
+});
+
+test('with no default to go back to, the model stays, and Crow says so', async () => {
+  const gateway = { base_url: 'https://corveil.example.test' };
+  const r = await rig({ options: { gateway, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: 'k' } }).load();
+  r.bridge.setOptions({ model: null });
+  await settle();
+  assert.equal(r.bridge.model, 'crow-corveil/claude-x');
+  assert.match(r.of('notice').at(-1).text, /no default model of the gateway's, so the session stays on crow-corveil\/claude-x/);
+});
+
+test('gatewayProvider: Claude models speak Messages, the rest Chat Completions; a model\'s id is the gateway\'s', () => {
+  const p = gatewayProvider({ url: 'u', token: 't', models: [{ id: 'claude-x', context_length: 1000 }, { id: 'moonshotai/kimi' }] });
+  assert.equal(p.models['claude-x'].package, '@opencode/ai/providers/anthropic');
+  assert.equal(p.models['claude-x'].limit.context, 1000);
+  assert.equal(p.models['moonshotai/kimi'].package, undefined);
+  assert.equal(p.models['moonshotai/kimi'].limit, undefined);
+  assert.deepEqual(modelRef('moonshotai/kimi', { gateway: true }), { providerID: GATEWAY_PROVIDER, id: 'moonshotai/kimi' });
+  assert.deepEqual(modelRef(`${GATEWAY_PROVIDER}/claude-x`, { gateway: true, effort: 'high' }), { providerID: GATEWAY_PROVIDER, id: 'claude-x', variant: 'high' });
+  assert.deepEqual(modelRef('openrouter/a/b'), { providerID: 'openrouter', id: 'a/b' });
+});
+
+// --- Loading and resuming -----------------------------------------------------------------
+
+test('a new session has the mode\'s rules and agent, and the brief before any message', async () => {
+  const r = await rig({ options: { permissionMode: 'plan', excludeEnv: ['MINE'], skillsPlugin: '/skills', mcpServers: { a: { command: 'x', args: ['1'], env: { K: 'v' } } } } }).load();
+  const { body } = r.did('POST', /^\/api\/session$/)[0];
+  assert.equal(body.agent, 'plan');
+  assert.deepEqual(body.permissions, opencodeRules({ mode: 'plan' }));
+  assert.deepEqual(r.did('PUT', /instructions/).map((a) => [a.path, a.body]), [[`/api/experimental/session/${ROOT}/instructions/entries/${BRIEF_ENTRY}`, { value: OPENCODE_BRIEF }]]);
+  const config = JSON.parse(r.spawns[0].env.OPENCODE_CONFIG_CONTENT);
+  assert.deepEqual(config.plugins, ['/plugin']);
+  assert.deepEqual(config.skills, ['/skills/skills']);
+  assert.deepEqual(config.mcp, { servers: { a: { type: 'local', command: ['x', '1'], environment: { K: 'v' } } } });
+  assert.equal(config.autoupdate, false);
+  assert.deepEqual(r.of('session.started')[0].capabilities, CAPABILITIES.opencode);
+  assert.equal(r.of('session.started')[0].permission_mode, 'plan');
+});
+
+test('a resume takes the session up by id, empties its inbox, and sends nothing', async () => {
+  const r = await rig({ options: { resume: ROOT }, on: { [`GET /api/session/${ROOT}/inbox`]: { data: [{ id: 'msg_old' }, { id: 'msg_older' }] } } }).load();
+  assert.equal(r.did('POST', /^\/api\/session$/).length, 0);
+  assert.deepEqual(r.did('DELETE', /inbox/).map((a) => a.path.split('/').pop()), ['msg_old', 'msg_older']);
+  assert.deepEqual(r.did('PATCH', /./)[0].body.permissions, opencodeRules());
+  assert.equal(r.prompts().length, 0);
+  assert.equal(r.bridge.conversationId, ROOT);
+});
+
+test('a resume that can\'t find the conversation, or finds another folder\'s, fails: it never starts a new one', async () => {
+  const missing = rig({ options: { resume: 'ses_x' }, on: { 'GET /api/session/ses_x': new OpencodeServerError('http', 'nope', { status: 404 }) } });
+  await assert.rejects(missing.load(), /couldn't resume conversation ses_x: it isn't in Crow's OpenCode database/);
+  assert.equal(missing.server.retired, 'failed');
+  const other = rig({ options: { resume: ROOT }, session: { location: { directory: '/elsewhere' } } });
+  await assert.rejects(other.load(), /belongs to \/elsewhere, not \/work/);
+  for (const r of [missing, other]) assert.equal(r.did('POST', /^\/api\/session$/).length, 0);
+});
+
+test('a load that hangs gives up, and the next one waits for the old server to exit', async () => {
+  const on = { 'GET /api/agent': new Promise(() => {}) };
+  const r = rig({ on });
+  const first = r.bridge.load();
+  first.catch(() => {});
+  await settle();
+  r.server.exitOnRetire = false;
+  r.clock.advance(60_000);
+  await assert.rejects(first, /didn't load the conversation/);
+  delete on['GET /api/agent'];
+  const second = r.bridge.load();
+  await settle();
+  assert.equal(r.servers.length, 1);
+  r.servers[0].exit();
+  await second;
+  assert.equal(r.servers.length, 2);
+});
+
+test('a server that won\'t exit holds the next load for a bounded time', async () => {
+  const r = await running();
+  r.server.exitOnRetire = false;
+  r.bridge.forceStop();
+  await r.say('again');
+  assert.equal(r.servers.length, 1);
+  r.clock.advance(RETIRED_EXIT_WAIT_MS);
+  await settle(20);
+  assert.equal(r.servers.length, 2);
+  assert.deepEqual(r.prompts(), ['go', 'again']);
+});
+
+// --- Turns -----------------------------------------------------------------------------------
+
+test('a bad message is refused, and one sent twice runs once', async () => {
+  const r = await rig().load();
+  assert.match(r.bridge.handle({ op: 'message', command_id: 'x', text: 'a' }), /UUID/);
+  assert.match(r.bridge.handle({ op: 'message', command_id: uuid(1), text: 'a', mode: 'later' }), /mode/);
+  assert.ok(r.bridge.handle({ op: 'message', command_id: uuid(2), text: '' }));
+  await r.say('once');
+  assert.equal(r.bridge.handle({ op: 'message', command_id: uuid(1), text: 'once' }), null);
+  await settle();
+  assert.deepEqual(r.prompts(), ['once']);
+  assert.match(r.bridge.handle({ op: 'nope' }), /unknown op/);
+});
+
+test('messages sent while a turn runs wait their turn, in order, and an image goes as a file', async () => {
+  const r = await running();
+  await r.say('second', { mode: 'queue' });
+  await r.say('third');
+  assert.equal(r.bridge.waitingMessages, 2);
+  await r.end();
+  assert.deepEqual(r.prompts(), ['go', 'second']);
+  r.begin();
+  await r.end();
+  assert.deepEqual(r.prompts(), ['go', 'second', 'third']);
+  r.begin();
+  await r.end();
+  r.bridge.handle({ op: 'message', command_id: uuid(9), content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] });
+  await settle();
+  assert.deepEqual(r.did('POST', /\/prompt$/).at(-1).body.files, [{ uri: 'data:image/png;base64,AAAA', name: 'image-1.png' }]);
+});
+
+test('a prompt OpenCode refuses fails its own turn, and the next message runs', async () => {
+  const on = { [`POST /api/session/${ROOT}/prompt`]: new OpencodeServerError('http', 'too large', { status: 413 }) };
+  const r = await rig({ on }).load();
+  await r.say('a');
+  assert.equal(r.of('turn.completed')[0].failure.message, 'too large');
+  delete on[`POST /api/session/${ROOT}/prompt`];
+  await r.say('b');
+  r.begin();
+  await r.end();
+  assert.equal(r.of('turn.completed')[1].status, 'completed');
+});
+
+test('a prompt OpenCode took and lost is noticed; one still in its inbox is waited for', async () => {
+  let inbox = [];
+  const r = await rig({ on: { [`GET /api/session/${ROOT}/inbox`]: () => ({ data: inbox }) } }).load();
+  await r.say('a');
+  inbox = [{ id: r.did('POST', /\/prompt$/)[0].body.id }];
+  r.clock.advance(DELIVERY_CHECK_MS);
+  await settle();
+  assert.equal(r.of('turn.completed').length, 0);
+  inbox = [];
+  r.clock.advance(DELIVERY_CHECK_MS);
+  await settle();
+  assert.match(r.of('turn.completed')[0].failure.message, /didn't run it/);
+  assert.equal(r.clock.pendingTimers, 0);
+});
+
+test('a steer the turn ended without is taken back and runs as the next turn, before what was queued after it', async () => {
+  const r = await running();
+  await r.say('steer', { mode: 'steer' });
+  await r.say('later', { mode: 'queue' });
+  const native = r.did('POST', /\/prompt$/)[1].body.id;
+  await r.end();
+  assert.deepEqual(r.did('DELETE', /inbox/).map((a) => a.path), [`/api/session/${ROOT}/inbox/${native}`]);
+  assert.deepEqual(r.prompts(), ['go', 'steer', 'steer']);
+  assert.notEqual(r.did('POST', /\/prompt$/)[2].body.id, native, 'a name OpenCode has seen would run nothing');
+  r.begin();
+  assert.equal(r.of('turn.started').at(-1).turn_id, `turn:opencode:${uuid(2)}`);
+  await r.end();
+  assert.equal(r.prompts().at(-1), 'later');
+});
+
+test('a steer OpenCode took just as the turn ended runs once, there', async () => {
+  const r = await running({ on: {} });
+  await r.say('steer', { mode: 'steer' });
+  const native = r.did('POST', /\/prompt$/)[1].body.id;
+  r.on[`DELETE /api/session/${ROOT}/inbox/${native}`] = new OpencodeServerError('http', 'gone', { status: 404 });
+  await r.end();
+  assert.deepEqual(r.prompts(), ['go', 'steer']);
+  r.begin();
+  await r.end();
+  assert.deepEqual(r.of('turn.completed').map((t) => t.status), ['completed', 'completed']);
+  assert.deepEqual(r.prompts(), ['go', 'steer']);
+});
+
+test('a steer OpenCode refuses runs as the next turn; one sent while the turn is being stopped waits', async () => {
+  const r = await running();
+  const at = `POST /api/session/${ROOT}/prompt`;
+  r.on[at] = new OpencodeServerError('http', 'busy', { status: 409 });
+  await r.say('steer', { mode: 'steer' });
+  delete r.on[at];
+  r.bridge.handle({ op: 'interrupt' });
+  await r.say('after', { mode: 'steer' });
+  assert.equal(r.prompts().length, 2);
+  await r.end('interrupted', { reason: 'user' });
+  assert.equal(r.prompts().at(-1), 'steer');
+  r.begin();
+  await r.end();
+  assert.equal(r.prompts().at(-1), 'after');
+});
+
+test('a steer that fails after its turn ended runs as the next turn, not lost', async () => {
+  const r = await running();
+  const at = `POST /api/session/${ROOT}/prompt`;
+  let refuse;
+  r.on[at] = new Promise((resolve) => { refuse = () => resolve(new OpencodeServerError('http', 'busy', { status: 409 })); });
+  await r.say('steer', { mode: 'steer' });
+  const { id } = r.did('POST', /\/prompt$/)[1].body;
+  r.on[`DELETE /api/session/${ROOT}/inbox/${id}`] = new OpencodeServerError('http', 'gone', { status: 404 });
+  await r.end();
+  delete r.on[at];
+  refuse();
+  await settle(20);
+  assert.deepEqual(r.prompts(), ['go', 'steer', 'steer']);
+  r.begin();
+  await r.end();
+  assert.equal(r.clock.pendingTimers, 0);
+});
+
+test('a message whose answer never came is taken back before it runs again, and one OpenCode read is never sent twice', async () => {
+  const timeout = new OpencodeServerError('timeout', 'no answer');
+  const at = `POST /api/session/${ROOT}/prompt`;
+  // OpenCode still holds the steer: taken back, then the next turn.
+  let r = await running({ on: {} });
+  r.on[at] = timeout;
+  await r.say('steer', { mode: 'steer' });
+  delete r.on[at];
+  assert.equal(r.did('DELETE', /inbox/).length, 1);
+  await r.end();
+  assert.deepEqual(r.prompts(), ['go', 'steer', 'steer']);
+
+  // It read the steer, and the event crossed the answer that failed.
+  r = await running({ on: { [`DELETE /api/session/${ROOT}/inbox/x`]: null } });
+  const gone = () => { const { id } = r.did('POST', /\/prompt$/).at(-1).body; r.on[`DELETE /api/session/${ROOT}/inbox/${id}`] = new OpencodeServerError('http', 'gone', { status: 404 }); return timeout; };
+  r.on[at] = gone;
+  await r.say('steer', { mode: 'steer' });
+  r.deliver();
+  r.clock.advance(DELIVERY_GRACE_MS);
+  await settle();
+  await r.end();
+  assert.deepEqual(r.prompts(), ['go', 'steer']);
+
+  // The same for a turn's first message: it isn't said to have failed and then run.
+  r = await rig({ on: {} }).load();
+  r.on[at] = gone;
+  await r.say('go');
+  r.begin();
+  r.clock.advance(DELIVERY_GRACE_MS);
+  await settle();
+  await r.end();
+  assert.deepEqual(r.of('turn.completed').map((t) => t.status), ['completed']);
+  // One that never got there fails once.
+  await r.say('lost');
+  r.clock.advance(DELIVERY_GRACE_MS);
+  await settle();
+  assert.equal(r.of('turn.completed').at(-1).status, 'failed');
+
+  // OpenCode answers nothing at all: the message waits, and its delivery opens the turn.
+  r = await rig({ on: {} }).load();
+  r.on[at] = () => { const { id } = r.did('POST', /\/prompt$/).at(-1).body; r.on[`DELETE /api/session/${ROOT}/inbox/${id}`] = timeout; return timeout; };
+  await r.say('go');
+  assert.equal(r.of('turn.completed').length, 0);
+  r.begin();
+  await r.end();
+  assert.deepEqual(r.of('turn.completed').map((t) => t.status), ['completed']);
+  assert.deepEqual(r.prompts(), ['go']);
+  assert.equal(r.clock.pendingTimers, 0);
+});
+
+test('an interrupt ends the turn; before the turn exists it waits for it; one with no end offers Force stop', async () => {
+  const r = await rig().load();
+  await r.say('go');
+  r.bridge.handle({ op: 'interrupt' });
+  assert.equal(r.did('POST', /\/interrupt$/).length, 0);
+  r.begin();
+  assert.equal(r.did('POST', /\/interrupt$/).length, 1);
+  r.clock.advance(10_000);
+  assert.match(r.of('notice').at(-1).text, /Force stop/);
+  await r.end('interrupted', { reason: 'user' });
+  assert.equal(r.of('turn.completed')[0].status, 'interrupted');
+  assert.equal(r.clock.pendingTimers, 0);
+});
+
+test('a change of mode, model and effort waits for the turn to end, and is in place before the next message', async () => {
+  const r = await running();
+  r.bridge.setOptions({ permission_mode: 'acceptEdits', model: 'mock/m2', effort: 'high' });
+  await settle();
+  assert.equal(r.did('PATCH', /./).length, 0);
+  await r.end();
+  assert.deepEqual(r.did('PATCH', /./)[0].body.permissions, opencodeRules({ mode: 'acceptEdits' }));
+  assert.deepEqual(r.did('POST', /\/model$/)[0].body, { model: { providerID: 'mock', id: 'm2', variant: 'high' } });
+  r.bridge.setOptions({ permission_mode: 'plan', model: null, effort: null });
+  await r.say('next');
+  assert.equal(r.did('POST', /\/agent$/)[0].body.agent, 'plan');
+  assert.deepEqual(r.did('POST', /\/model$/)[1].body, { model: { providerID: 'mock', id: 'm1' } });
+  assert.ok(r.asked.findIndex((a) => a.path.endsWith('/agent')) < r.asked.findLastIndex((a) => a.path.endsWith('/prompt')));
+  assert.deepEqual(await r.bridge.optionsInEffect(), { model: 'mock/m1', effort: null });
+});
+
+test('a turn never starts with older rules: when OpenCode refuses the new ones, the message fails', async () => {
+  const r = await rig().load();
+  r.on[`PATCH /api/session/${ROOT}`] = new OpencodeServerError('http', 'locked', { status: 500 });
+  r.bridge.setOptions({ permission_mode: 'dontAsk' });
+  await settle();
+  assert.equal(r.of('notice')[0].code, 'options_failed');
+  await r.say('a');
+  assert.equal(r.of('turn.completed')[0].status, 'failed');
+  assert.equal(r.prompts().length, 0);
+  delete r.on[`PATCH /api/session/${ROOT}`];
+  await r.say('b');
+  assert.deepEqual(r.prompts(), ['b']);
+});
+
+// --- The server going ------------------------------------------------------------------------
+
+test('a server that dies mid-turn: the turn is interrupted, what waits is cancelled, and the session ends saying why', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'ls' });
+  r.ask('per_1');
+  await r.say('waiting', { mode: 'queue' });
+  await r.say('steering', { mode: 'steer' });
+  r.server.crash('OpenCode\'s server exited with code 1: out of memory');
+  await settle();
+  assert.equal(r.of('turn.completed')[0].status, 'interrupted');
+  assert.deepEqual(r.fatal, ['OpenCode\'s server exited with code 1: out of memory']);
+  assert.match(r.of('notice').at(-1).text, /out of memory/);
+  assert.equal(r.of('request.resolved')[0].status, 'cancelled');
+  const rows = r.rows();
+  assert.equal(rows.find((x) => x.tool_kind === 'command').status, 'interrupted');
+  assert.deepEqual(rows.filter((x) => x.kind === 'user_message').map((x) => x.status), ['completed', 'cancelled', 'cancelled']);
+  assert.match(r.bridge.handle({ op: 'message', command_id: uuid(8), text: 'x' }), /stopped unexpectedly/);
+  await r.bridge.close();
+  assert.equal(r.clock.pendingTimers, 0);
+});
+
+test('a force stop interrupts the turn; the next message resumes the session on a new server', async () => {
+  const r = await running();
+  await r.say('waiting', { mode: 'queue' });
+  assert.equal(r.bridge.forceStop(), true);
+  await settle(20);
+  assert.equal(r.of('turn.completed')[0].status, 'interrupted');
+  assert.deepEqual(r.fatal, []);
+  assert.equal(r.servers.length, 2);
+  assert.equal(r.did('POST', /^\/api\/session$/).length, 1, 'the same session, not a new one');
+  assert.deepEqual(r.prompts(), ['go', 'waiting']);
+  assert.equal(r.did('POST', /\/prompt$/)[1].server, r.servers[1]);
+  assert.equal(r.of('session.started').length, 1);
+});
+
+test('closing twice is one close, and it cancels what waits', async () => {
+  const r = await running();
+  await r.say('waiting', { mode: 'queue' });
+  assert.equal(r.bridge.close(), r.bridge.close());
+  await r.bridge.close();
+  assert.equal(r.of('turn.completed')[0].status, 'interrupted');
+  assert.equal(r.rows().at(-1).status, 'cancelled');
+  assert.match(r.bridge.handle({ op: 'interrupt' }), /stopping/);
+  assert.equal(r.clock.pendingTimers, 0);
+});
+
+// --- Requests ---------------------------------------------------------------------------------
+
+test('accepting for the session adds the rule before it answers once, for the subagents too', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'ls src' });
+  r.server.emit('session.created', { sessionID: 'ses_kid', parentID: ROOT });
+  r.call('t1', 'subagent', { agent: 'general', description: 'd', prompt: 'p' });
+  r.server.emit('session.tool.progress', { assistantMessageID: 'msg_a', id: 't1', metadata: { sessionID: 'ses_kid' } });
+  await settle();
+  const before = r.asked.length;
+  assert.equal(r.respond(r.ask('per_1'), 'accept_always'), null);
+  assert.match(r.respond('request:opencode:per_1', 'accept'), /already being answered/);
+  await settle();
+  const sent = r.asked.slice(before).map((a) => `${a.method} ${a.path}`);
+  assert.deepEqual(sent, [`PATCH /api/session/${ROOT}`, 'PATCH /api/session/ses_kid', `POST /api/session/${ROOT}/permission/per_1/reply`]);
+  const rules = r.asked[before].body.permissions;
+  assert.equal(decide(rules, 'shell', 'ls src'), 'allow');
+  assert.deepEqual(r.asked.at(-1).body, { decision: 'once' });
+  assert.equal(r.of('request.resolved')[0].decision, 'accept_for_session');
+  assert.match(r.respond('request:opencode:per_1', 'accept'), /no pending request/);
+});
+
+test('a grant OpenCode didn\'t take is taken back: declining after it leaves nothing allowed', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'ls src' });
+  const id = r.ask('per_1');
+  const rulesNow = () => r.did('PATCH', new RegExp(`${ROOT}$`)).at(-1).body.permissions;
+  r.on[`POST /api/session/${ROOT}/permission/per_1/reply`] = new OpencodeServerError('timeout', 'no answer');
+  r.respond(id, 'accept_for_session');
+  await settle();
+  assert.equal(r.did('PATCH', new RegExp(`${ROOT}$`)).length, 2);
+  assert.equal(decide(rulesNow(), 'shell', 'ls src'), 'ask');
+  delete r.on[`POST /api/session/${ROOT}/permission/per_1/reply`];
+  r.respond(id, 'decline');
+  await settle();
+  await r.end();
+  r.bridge.setOptions({ permission_mode: 'acceptEdits' });
+  await settle();
+  assert.equal(decide(rulesNow(), 'shell', 'ls src'), 'ask');
+
+  // The rules it couldn't take back at once go before the next message.
+  const s = await running();
+  s.call('c1', 'shell', { command: 'ls src' });
+  let calls = 0;
+  s.on[`PATCH /api/session/${ROOT}`] = () => { calls += 1; return calls === 2 ? new OpencodeServerError('timeout', 'no answer') : { data: [] }; };
+  s.on[`POST /api/session/${ROOT}/permission/per_1/reply`] = new OpencodeServerError('http', 'gone', { status: 404 });
+  s.respond(s.ask('per_1'), 'accept_for_session');
+  await settle();
+  await s.end();
+  await s.say('next');
+  assert.equal(decide(s.did('PATCH', new RegExp(`${ROOT}$`)).at(-1).body.permissions, 'shell', 'ls src'), 'ask');
+});
+
+test('a decline of a question too long for a URL is refused, and can be given again shorter', async () => {
+  const r = await running();
+  r.server.emit('form.created', { form: { id: 'frm_1', sessionID: ROOT, mode: 'form', title: 'Q', fields: [{ key: 'a', type: 'string', title: 'Which?' }], metadata: { kind: 'question' } } });
+  const [id] = r.bridge.pendingRequestIds;
+  const refused = r.respond(id, 'decline', { feedback: 'é'.repeat(3000) });
+  assert.match(String(refused), /too long/);
+  assert.equal(r.respond(id, 'decline'), null);
+});
+
+test('a decline carries the operator\'s words, else Crow\'s; cancel says nothing, and ends the turn', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'rm x' });
+  r.respond(r.ask('per_1'), 'decline', { feedback: '  use the trash  ' });
+  r.respond(r.ask('per_2'), 'decline');
+  await settle();
+  r.respond(r.ask('per_3'), 'cancel');
+  await settle();
+  assert.deepEqual(r.did('POST', /reply$/).map((a) => a.body), [{ decision: 'reject', message: 'use the trash' }, { decision: 'reject', message: DECLINE_MESSAGE }, { decision: 'reject' }]);
+  assert.equal(r.of('request.resolved')[0].feedback, 'use the trash');
+  r.clock.advance(10_000);
+  assert.match(r.of('notice').at(-1).text, /Force stop/);
+});
+
+test('an answer OpenCode didn\'t take can be given again; a request it no longer has is cancelled', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'ls' });
+  const id = r.ask('per_1');
+  const at = `POST /api/session/${ROOT}/permission/per_1/reply`;
+  r.on[at] = new OpencodeServerError('timeout', 'no answer');
+  r.respond(id, 'accept');
+  await settle();
+  assert.equal(r.of('notice').at(-1).code, 'respond_failed');
+  assert.equal(r.bridge.pendingCount, 1);
+  r.on[at] = new OpencodeServerError('http', 'gone', { status: 404 });
+  assert.equal(r.respond(id, 'accept'), null);
+  await settle();
+  assert.equal(r.of('request.resolved')[0].status, 'cancelled');
+  assert.equal(r.bridge.pendingCount, 0);
+});
+
+test('a request ends unanswered when OpenCode settles it or its turn ends, and an unknown decision is refused', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'ls' });
+  const one = r.ask('per_1');
+  assert.match(r.respond(one, 'yes'), /decision must be one of/);
+  r.server.emit('permission.replied', { requestID: 'per_1' });
+  r.ask('per_2', 'shell', { save: [] });
+  assert.match(r.respond('request:opencode:per_2', 'accept_for_session'), /not offered/);
+  await r.end();
+  assert.deepEqual(r.of('request.resolved').map((q) => q.status), ['cancelled', 'cancelled']);
+});
+
+test('a question needs every answer; a decline is what the agent reads', () => {
+  const field = (key, extra = {}) => ({ key, type: 'string', title: 'H', description: `${key}?`, custom: true, options: [{ value: 'A', label: 'A', description: 'first' }, { value: 'B', label: 'B' }], ...extra });
+  const form = { id: 'frm_1', sessionID: ROOT, metadata: { kind: 'question', tool: { messageID: 'm', id: 'c' } }, fields: [field('q0'), field('q1', { type: 'multiselect' })] };
+  const d = describeForm(form);
+  assert.deepEqual(d.questions.map((q) => [q.id, q.question, q.multi_select, q.options[0]]), [['q0', 'q0?', false, { label: 'A', description: 'first' }], ['q1', 'q1?', true, { label: 'A', description: 'first' }]]);
+  assert.match(d.answer('accept', { answers: { q0: 'A' } }).error, /unanswered: q1\?/);
+  assert.match(d.answer('accept', {}).error, /must be an object/);
+  assert.deepEqual(d.answer('accept', { answers: { 'q0?': 'my own words', q1: ['A', 'mine'] } }).answer, { q0: 'my own words', q1: ['A', 'mine'] });
+  assert.deepEqual(d.answer('decline', {}).cancel, { message: QUESTION_DECLINE_MESSAGE });
+  assert.deepEqual(d.answer('cancel', {}).cancel, {});
+});
+
+test('an MCP form fills its defaults, and a page to open can only be turned down', () => {
+  const form = (fields) => describeForm({ id: 'frm', sessionID: 'global', metadata: { kind: 'mcp-elicitation', server: 'linear', message: 'Pick' }, fields });
+  const one = form([{ key: 'n', type: 'integer', title: 'N', default: 3, required: true }]);
+  assert.deepEqual(one.offered, ['accept', 'decline', 'cancel']);
+  assert.deepEqual(one.answer('accept', {}).answer, { n: 3 });
+  assert.deepEqual(one.answer('accept', { answers: { n: '7' } }).answer, { n: 7 });
+  assert.ok(one.answer('accept', { answers: { n: 'seven' } }).error);
+  assert.deepEqual(form([{ key: 'n', type: 'string', title: 'N', required: true }]).offered, ['decline', 'cancel']);
+  const page = form([{ key: 'u', type: 'external', url: 'https://example.test/login' }]);
+  assert.deepEqual(page.offered, ['decline', 'cancel']);
+  assert.match(page.reason, /example\.test\/login/);
+});
+
+test('what a permission asks is shown whole, and what "for the session" would allow', () => {
+  const p = (o, call) => describePermission({ id: 'p', sessionID: ROOT, resources: [], ...o }, call);
+  const shell = p({ action: 'shell', resources: ['cd x', 'rm y'], save: ['cd *', 'rm *'] }, { tool: 'shell', name: 'shell', input: { command: 'cd x && rm y', workdir: '/w' } });
+  assert.equal(shell.command, 'cd x && rm y');
+  assert.match(shell.reason, /For the session, it would allow commands like cd \*, rm \*\./);
+  assert.equal(p({ action: 'external_directory', resources: ['/etc/*'], save: ['/etc/*'] }, { tool: 'write', name: 'write', input: {} }).kind, 'file_change');
+  assert.equal(p({ action: 'external_directory', resources: ['/etc/*'] }).blockedPath, '/etc');
+  assert.match(p({ action: 'edit', resources: ['a', 'b'], save: ['*'] }).reason, /Files: a, b/);
+  // OpenCode would remember a read as every file: only the one asked about is allowed.
+  assert.deepEqual(sessionRules({ action: 'read', resources: ['.env'], save: ['*'] }), [{ action: 'read', resource: '.env', effect: 'allow' }]);
+});
+
+// --- The brief ----------------------------------------------------------------------------------
+
+test('the brief is checked after a compaction, and sent again only when it is lost', async () => {
+  const at = `GET /api/experimental/session/${ROOT}/instructions/entries`;
+  let entries = [{ key: BRIEF_ENTRY, value: OPENCODE_BRIEF }];
+  const r = await rig({ on: { [at]: () => ({ data: entries }) } }).load();
+  const puts = () => r.did('PUT', /instructions/).length;
+  assert.equal(puts(), 1);
+  r.server.emit('session.compaction.ended', { reason: 'auto' });
+  await settle();
+  assert.equal(puts(), 1);
+  for (const lost of [[], [{ key: BRIEF_ENTRY, value: 'half of it' }]]) {
+    entries = lost;
+    r.server.emit('session.compaction.ended', { reason: 'auto' });
+    await settle();
+  }
+  assert.equal(puts(), 3);
+  r.server.emit('session.compaction.failed', { error: { message: 'x' } });
+  await settle();
+  assert.equal(r.did('GET', /instructions/).length, 3, 'a failed compaction lost nothing');
+  r.on[at] = new OpencodeServerError('http', 'down', { status: 500 });
+  r.server.emit('session.compaction.ended', { reason: 'auto' });
+  await settle();
+  assert.equal(r.of('notice').at(-1).code, 'brief_failed');
+});
+
+// --- Tasks ----------------------------------------------------------------------------------------
+
+test('stop_task cancels the job and waits for its end; an unknown task, a refusal and a hang say so', async () => {
+  const r = await running();
+  r.call('c1', 'shell', { command: 'sleep 9', background: true });
+  r.server.emit('session.tool.success', { assistantMessageID: 'msg_a', id: 'c1', content: [], metadata: { status: 'running', shellID: 'sh_1' } });
+  await r.end();
+  const [task] = r.bridge.translator.liveTasks;
+  assert.equal((await r.bridge.stopTask('nope')).reason, 'unknown_task');
+  const at = 'POST /api/experimental/job/sh_1/cancel';
+  r.on[at] = new OpencodeServerError('http', 'no', { status: 500 });
+  assert.equal((await r.bridge.stopTask(task.task_id)).reason, 'failed');
+  delete r.on[at];
+  const hang = r.bridge.stopTask(task.task_id, { timeoutMs: 100 });
+  for (let i = 0; i < 4; i += 1) { await settle(); r.clock.advance(50); }
+  assert.equal((await hang).reason, 'timeout');
+  const all = r.bridge.stopAllTasks();
+  await settle();
+  r.server.emit('experimental.job.updated', { info: { kind: 'shell', id: 'sh_1', sessionID: ROOT, status: 'cancelled' } });
+  r.clock.advance(50);
+  assert.deepEqual(await all, [{ task_id: task.task_id, stopped: true, status: 'stopped' }]);
+  assert.equal(r.of('task.updated').at(-1).status, 'stopped');
+});
+
+test('an MCP server that didn\'t start is said once, and again only after it had come up', async () => {
+  let data = [{ name: 'linear', status: { status: 'failed', error: 'ENOENT' } }];
+  const r = await rig({ on: { 'GET /api/mcp': () => ({ data }) } }).load();
+  const failed = () => r.of('notice').filter((n) => n.code === 'mcp_server_failed').length;
+  assert.equal(failed(), 1);
+  r.server.emit('mcp.status.changed', { server: 'linear' });
+  await settle();
+  assert.equal(failed(), 1);
+  data = [{ name: 'linear', status: { status: 'connected' } }];
+  r.server.emit('mcp.status.changed', { server: 'linear' });
+  await settle();
+  data = [{ name: 'linear', status: { status: 'needs_auth' } }];
+  r.server.emit('mcp.status.changed', { server: 'linear' });
+  await settle();
+  assert.equal(failed(), 2);
+});
+
+// --- The translator --------------------------------------------------------------------------------
+
+function translator(extra = {}) {
+  const clock = fakeClock();
+  const events = [];
+  const t = createOpencodeTranslator({ sessionId: SESSION_ID, clock, emit: (e) => { assert.equal(schemaErrors(e), null, JSON.stringify(e)); events.push(e); }, ...extra });
+  t.sessionStarted({ conversationId: ROOT, cwd: '/work' });
+  const emit = (type, data = {}) => t.event({ type, data: { sessionID: ROOT, assistantMessageID: 'msg_a', ...data } });
+  return { t, clock, emit, of: (type) => events.filter((e) => e.type === type).map((e) => e.payload) };
+}
+
+test('events of a session that isn\'t this one\'s, and of a kind Crow doesn\'t know, change nothing', () => {
+  const { t, emit, of } = translator();
+  emit('session.step.started', { sessionID: 'ses_other' });
+  emit('session.tool.called', { sessionID: 'ses_other', id: 'x', input: {} });
+  emit('session.something.new');
+  t.event({ type: 'session.text.delta' });
+  t.event({ type: 'experimental.job.updated', data: { info: null } });
+  assert.equal(of('turn.started').length, 0);
+  assert.equal(of('item.upserted').length, 0);
+});
+
+test('damaged events don\'t break the turn', () => {
+  const { emit, of } = translator();
+  emit('session.step.started', {});
+  emit('session.tool.input.started', { id: 'c', name: 'edit' });
+  emit('session.tool.called', { id: 'c', input: 'nonsense' });
+  emit('session.tool.success', { id: 'c', content: null, metadata: { files: [null, { file: 'a', patch: 'not a patch' }] } });
+  emit('session.tool.failed', { id: 'never-called' });
+  emit('session.step.ended', { tokens: { input: 'x', cache: null } });
+  emit('session.execution.succeeded');
+  assert.equal(of('turn.completed')[0].status, 'completed');
+});
+
+test('a subagent\'s events that come before its call is known are held, then land under it', () => {
+  const { t, emit, of } = translator();
+  emit('session.step.started', {});
+  emit('session.created', { sessionID: 'ses_kid', parentID: ROOT });
+  emit('session.text.ended', { sessionID: 'ses_kid', assistantMessageID: 'msg_k', ordinal: 0, text: 'from the child' });
+  assert.equal(of('item.upserted').length, 0);
+  emit('session.tool.input.started', { id: 't', name: 'subagent' });
+  emit('session.tool.called', { id: 't', input: { agent: 'general', description: 'look', prompt: 'p' } });
+  emit('session.tool.success', { id: 't', content: [], metadata: { sessionID: 'ses_kid', status: 'running' } });
+  const said = of('item.upserted').find((i) => i.text === 'from the child');
+  assert.equal(said.parent_item_id, of('item.upserted').find((i) => i.tool_kind === 'task').item_id);
+  // An interrupted main turn leaves the subagent at work, as a task.
+  t.interruptRequested();
+  emit('session.execution.interrupted', { reason: 'user' });
+  assert.equal(of('task.updated').at(-1).status, 'running');
+  t.serverGone();
+  assert.equal(of('task.updated').at(-1).status, 'interrupted');
+  assert.deepEqual(t.liveTasks, []);
+});
+
+test('a step tried again starts its text over, and says it is retrying', () => {
+  const { emit, of, clock } = translator();
+  emit('session.step.started', {});
+  emit('session.text.started', { ordinal: 0 });
+  emit('session.text.delta', { ordinal: 0, delta: 'half' });
+  clock.advance(1000);
+  emit('session.retry.scheduled', { error: { type: 'provider.transport', message: 'reset' } });
+  emit('session.text.started', { ordinal: 0 });
+  emit('session.text.delta', { ordinal: 0, delta: 'whole' });
+  emit('session.text.ended', { ordinal: 0, text: 'whole' });
+  assert.equal(of('item.upserted').at(-1).text, 'whole');
+  assert.equal(of('notice')[0].code, 'api_retry');
+});
+
+test('classifyOpencodeError, stepTokens and the tool names', () => {
+  const cls = (e) => classifyOpencodeError(e, 0).class;
+  assert.equal(cls({ type: 'provider.quota', message: 'x' }), 'usage_limit');
+  assert.equal(classifyOpencodeError({ type: 'provider.rate-limit', retryAfterMs: 1000 }, 0).reset_at, '1970-01-01T00:00:01.000Z');
+  assert.equal(cls({ type: 'provider.auth' }), 'permission_error');
+  assert.equal(cls({ type: 'provider.transport' }), 'transport_error');
+  assert.equal(cls({ type: 'provider.no-route' }), 'validation_error');
+  assert.equal(cls({ status: 503 }), 'provider_error');
+  assert.equal(cls(null), 'unknown');
+  assert.deepEqual(stepTokens({ input: 10, output: 2, reasoning: 3, cache: { read: 5, write: 1 } }), { input: 16, read: 5, write: 1, output: 5, reasoning: 3 });
+  assert.deepEqual(mcpToolOf('my_srv_do_it', ['my', 'my_srv']), { server: 'my_srv', tool: 'do_it' });
+  assert.equal(opencodeTool('linear_x', {}, ['linear']).name, 'mcp__linear__x');
+  assert.equal(opencodeTool('brand_new', {}).kind, 'other');
+  assert.equal(backgroundResultText('<background-result kind="shell">\nhi\n</background-result>'), 'hi');
+  assert.equal(backgroundResultText('plain'), 'plain');
+});

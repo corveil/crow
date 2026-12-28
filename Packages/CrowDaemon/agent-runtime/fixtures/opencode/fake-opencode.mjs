@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// A stand-in `opencode` executable for CI, which has no real one (crow#2036):
+// `--version`, and `serve --stdio --port 0` with as much of the API as a
+// session needs. It loads the plugin its config names and starts commands and
+// MCP servers with its own environment, as OpenCode does, so what those see is
+// tested on real processes. opencode-live.test.mjs checks the real one.
+//
+// FAKE_OPENCODE (JSON) says how it behaves: `version`; `serve`: `crash` |
+// `hang` | `no-plugin` | `stubborn` (ignores stdin's end and SIGTERM) |
+// `drop-stream` (ends the event stream when asked).
+
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const how = JSON.parse(process.env.FAKE_OPENCODE || '{}');
+const version = how.version || '2.6.7';
+if (process.argv[2] === '--version') {
+  process.stdout.write(how.version === '' ? 'nonsense\n' : version.startsWith('1.') ? `${version}\n` : `opencode v${version}\n`);
+  process.exit(0);
+}
+if (process.argv.slice(2).join(' ') !== 'serve --stdio --port 0') { process.stderr.write(`unknown arguments ${process.argv.slice(2)}\n`); process.exit(2); }
+if (how.serve === 'crash') { process.stderr.write('error: the database is locked\n'); process.exit(3); }
+
+const password = process.env.OPENCODE_PASSWORD;
+const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
+const hooks = [];
+const listed = { data: [{ id: 'build', mode: 'primary', permissions: [] }, { id: 'plan', mode: 'primary', permissions: [] }] };
+if (how.serve !== 'no-plugin') {
+  const plugin = (await import(pathToFileURL(join(config.plugins[0], 'index.js')).href)).default;
+  await plugin.setup({
+    shell: { hook: async (name, fn) => { hooks.push(fn); } }, permission: { hook: async () => {} }, session: { hook: async () => {} },
+    agent: { list: async () => listed }, tool: { transform: async () => {}, hook: async () => {} },
+  });
+}
+/** The names in the environment of a command (its hook runs) or an MCP server, started as OpenCode does. */
+async function names(command) {
+  const event = { env: { ...process.env } };
+  if (command) for (const fn of hooks) await fn(event);
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(Object.keys(process.env)))'], { env: event.env, stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  for await (const c of child.stdout) out += c;
+  return JSON.parse(out);
+}
+
+let stream = null;
+const emit = (type, data) => stream.write(`data: ${JSON.stringify({ id: `evt_${type}`, type, data })}\n\n`);
+const session = { id: 'ses_fake', agent: 'build', location: { directory: process.cwd() } };
+const server = createServer(async (req, res) => {
+  const { pathname } = new URL(req.url, 'http://x');
+  let raw = '';
+  for await (const c of req) raw += c;
+  const send = (body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
+  if (req.headers.authorization !== `Basic ${Buffer.from(`opencode:${password}`).toString('base64')}`) { send({ message: 'no' }, 401); return; }
+  if (how.serve === 'hang' && pathname !== '/api/info') return;
+  switch (`${req.method} ${pathname}`) {
+    case 'GET /api/info': send({ version }); return;
+    case 'GET /api/event':
+      stream = res;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      emit('server.connected', {});
+      return;
+    case 'GET /api/plugin': send({ data: how.serve === 'no-plugin' ? [{ id: 'crow.runtime', state: { status: 'failed', error: 'boom' } }] : [{ id: 'crow.runtime', state: { status: 'active' } }] }); return;
+    case 'GET /api/agent': send(listed); return;
+    case 'GET /api/model': send({ data: [{ providerID: 'mock', id: 'm1', limit: { context: 1000 } }] }); return;
+    case 'GET /api/model/default': send({ data: { providerID: 'mock', id: 'm1' } }); return;
+    case 'GET /api/mcp': send({ data: [] }); return;
+    case 'POST /api/session': case 'GET /api/session/ses_fake': send({ data: session }); return;
+    case 'POST /test/drop-stream': stream.end(); send({}); return;
+    case 'GET /test/env': send({ command: await names(true), mcp: await names(false), own: Object.keys(process.env) }); return;
+    default:
+  }
+  if (pathname.endsWith('/prompt')) {
+    const { id } = JSON.parse(raw);
+    send({ data: { id } });
+    const at = { sessionID: session.id, assistantMessageID: 'msg_a', ordinal: 0 };
+    emit('session.execution.started', at);
+    emit('session.inbox.delivered', { ...at, inboxID: id });
+    emit('session.step.started', { ...at, model: { providerID: 'mock', id: 'm1' } });
+    emit('session.text.started', at);
+    emit('session.text.ended', { ...at, text: 'hello' });
+    emit('session.step.ended', { ...at, tokens: { input: 10, output: 2, reasoning: 0, cache: { read: 0, write: 0 } } });
+    emit('session.execution.succeeded', at);
+    return;
+  }
+  send({ data: [] });
+});
+if (how.serve === 'stubborn') process.on('SIGTERM', () => {});
+else { process.stdin.resume(); process.stdin.on('end', () => process.exit(0)); }
+server.listen(0, '127.0.0.1', () => process.stdout.write(`${JSON.stringify({ url: `http://127.0.0.1:${server.address().port}` })}\n`));

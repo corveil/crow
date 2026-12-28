@@ -99,6 +99,11 @@ const harnesses = {
       createBridge: (bridgeDeps) => createCodexBridge({ ...bridgeDeps, spawnAppServer: spawnCodexAppServer }),
     };
   },
+  // OpenCode drives its own `opencode serve` (crow#2036). crowd starts none of these sessions yet (crow#2037).
+  opencode: async () => {
+    const { createOpencodeBridge, opencodeStartProblem } = await import('./opencode-bridge.mjs');
+    return { startProblem: opencodeStartProblem, createBridge: createOpencodeBridge };
+  },
 };
 
 if (args.check) {

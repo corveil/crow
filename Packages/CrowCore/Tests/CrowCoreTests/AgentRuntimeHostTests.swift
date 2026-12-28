@@ -185,8 +185,16 @@ struct AgentRuntimeHostTests {
         let noBundle = AgentRuntimeStatus(bundle: missing, node: ok, claude: ok, codex: ok)
         #expect(!noBundle.ready(for: .codex) && !noBundle.ready(for: .claude))
         #expect(noBundle.problems(for: .codex) == ["bundle missing"])
-        #expect(!codexOnly.ready(for: .unknown("opencode")))
-        #expect(codexOnly.problems(for: .unknown("opencode")) == ["The SDK runtime doesn't run opencode."])
+        #expect(!codexOnly.ready(for: .unknown("later")))
+        #expect(codexOnly.problems(for: .unknown("later")) == ["The SDK runtime doesn't run later."])
+        // The runner drives OpenCode (crow#2036), but no host is ready for it
+        // until the host check covers it (crow#2037), whatever the bundle lists.
+        let listed = AgentRuntimeBundleStatus(
+            present: true, protocolVersion: 1, sdkVersion: "0.3.332", harnesses: ["claude", "codex", "opencode"])
+        let host = AgentRuntimeStatus(bundle: listed, node: ok, claude: ok, codex: ok)
+        #expect(host.ready && !host.ready(for: .opencode))
+        #expect(host.problems.isEmpty && host.warnings.isEmpty)
+        #expect(host.problems(for: .opencode) == ["The SDK runtime doesn't run opencode."])
     }
 
     /// crow#1872 review: a Codex on the host is no use while the bundle's

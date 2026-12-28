@@ -1055,7 +1055,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         switch harness {
         case .claude: isolated = options["setting_sources"] == reviewSettingSources
         case .codex: isolated = options["review_isolation"] == .bool(true)
-        case .unknown: isolated = false
+        // Its runner refuses a review until it has an isolation (crow#2039).
+        case .opencode, .unknown: isolated = false
         }
         guard !isolated else { return nil }
         return "Crow couldn't build this review's runner options, so it won't start a runner that could load "

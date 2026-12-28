@@ -118,9 +118,9 @@
       ]
     },
     "harness": {
-      "description": "The coding-agent harness behind a session. Every harness emits this contract; its capabilities say which parts it fills in, so a reader branches on those, never on this name. codex joined in crow#1868.",
+      "description": "The coding-agent harness behind a session. Every harness emits this contract; its capabilities say which parts it fills in, so a reader branches on those, never on this name. codex joined in crow#1868, opencode in crow#2036.",
       "type": "string",
-      "enum": ["claude", "codex"]
+      "enum": ["claude", "codex", "opencode"]
     },
     "session_end_reason": { "type": "string", "enum": ["stopped", "crashed", "flipped"] },
     "notice_level": { "type": "string", "enum": ["info", "warning", "error"] },

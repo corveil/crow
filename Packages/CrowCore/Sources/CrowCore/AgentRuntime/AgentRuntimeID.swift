@@ -45,6 +45,20 @@ import Foundation
 /// A user message Crow sent is named by its command id, which Codex echoes as
 /// the item's `clientId`: Crow names the item before Codex does. A message
 /// whose turn Codex never started fails in a turn named by that command id.
+///
+/// OpenCode's ids (crow#2036, ADR 0050) come from its session, message and
+/// call ids, which its database keeps across a resume. A message's blocks are
+/// counted per kind, as its events number them:
+///
+/// | Id | Form |
+/// |---|---|
+/// | turn a message of Crow's opened | `turn:opencode:<command id>` |
+/// | turn OpenCode began itself | `turn:opencode:<assistant message id>` |
+/// | tool call | `item:opencode:<session id>:<assistant message id>:<call id>` |
+/// | a patch's second file and on | `item:opencode:<session id>:<assistant message id>:<call id>#<n>` |
+/// | text or reasoning | `item:opencode:<session id>:<assistant message id>#text<n>` or `#reasoning<n>` |
+/// | user message Crow sent | `item:opencode:<session id>:<command id>` |
+/// | request | `request:opencode:<permission or form id>` |
 public enum AgentRuntimeID {
     /// The item of a tool call (its native id is the tool use id) or of a
     /// user message (its native id is the message's uuid).
@@ -130,6 +144,32 @@ public enum AgentRuntimeID {
             let base = "request:\(AgentRuntimeHarness.codex.rawValue):\(threadID):\(itemID)"
             guard let approvalID, !approvalID.isEmpty else { return base }
             return "\(base)#\(approvalID)"
+        }
+    }
+
+    /// OpenCode's forms (crow#2036), with the session in every item id: a
+    /// subagent is a session of its own.
+    public enum OpenCode {
+        /// A turn, by the command id of the message that opened it, or by the
+        /// first assistant message of one OpenCode began itself.
+        public static func turn(nativeID: String) -> String {
+            "turn:\(AgentRuntimeHarness.opencode.rawValue):\(nativeID)"
+        }
+
+        /// A user message Crow sent, by its command id.
+        public static func item(sessionID: String, nativeID: String) -> String {
+            "item:\(AgentRuntimeHarness.opencode.rawValue):\(sessionID):\(nativeID)"
+        }
+
+        /// A tool call of `messageID`. A patch's later files add `#<n>`
+        /// (``AgentRuntimeID/file(_:index:)``).
+        public static func call(sessionID: String, messageID: String, callID: String) -> String {
+            item(sessionID: sessionID, nativeID: "\(messageID):\(callID)")
+        }
+
+        /// The runtime request for one of OpenCode's permissions or forms.
+        public static func request(nativeID: String) -> String {
+            "request:\(AgentRuntimeHarness.opencode.rawValue):\(nativeID)"
         }
     }
 }
