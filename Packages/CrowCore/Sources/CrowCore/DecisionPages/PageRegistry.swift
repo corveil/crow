@@ -3,7 +3,7 @@ import Foundation
 /// One decision page this machine published (CROW-1712, epic #1707 T6).
 ///
 /// A decision page is a claude.ai Artifact a skill publishes (`/crow-triage`,
-/// `/crow-backlog-brief`, `/crow-release-review`, …). Each skill keeps the
+/// `/crow-backlog-brief`, `/crow-release`, …). Each skill keeps the
 /// page's URL in its own folder, so before the registry nothing could say which
 /// pages exist. The registry is that list: the skills record their page on
 /// every publish with `crow page register`, and `crow page list`, the control

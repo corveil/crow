@@ -304,7 +304,7 @@ registry through `page-list` and `page-get`, the RPCs behind `crow page list` an
 
 | Argument | |
 | --- | --- |
-| `surface` | Only pages from this skill: `crow-triage`, `crow-backlog-brief`, `crow-release-review`, `my-follow-ups`. |
+| `surface` | Only pages from this skill: `crow-triage`, `crow-backlog-brief`, `crow-release`, `my-follow-ups`. |
 | `session_id` | Only pages this session owns. |
 | `waiting_only` | Only pages with at least one item waiting on a person. |
 | `limit` | 1–200, default 50. |

@@ -62,7 +62,7 @@ cat > "$PAGES" <<'JSON'
      "decisions": "/Users/op/Dev/.claude/backlog-brief/acme/rounds/r20261211/raw/decisions",
      "run_id": "r20261211", "run_at": "2026-12-11T08:00:00Z", "item_count": 9, "waiting": 6,
      "waiting_ids": ["a", "b", "c", "d", "e", "f"], "decisions_at": null, "problem": null},
-    {"url": "https://claude.ai/artifact/Rel", "surface": "crow-release-review", "title": "Release v1.4",
+    {"url": "https://claude.ai/artifact/Rel", "surface": "crow-release", "title": "Release v1.4",
      "last_run": "2026-12-10T08:00:00Z", "registered_at": "2026-12-10T08:00:00Z",
      "session": null, "session_name": null, "items": null, "decisions": null,
      "run_id": null, "run_at": null, "item_count": null, "waiting": null, "waiting_ids": [],

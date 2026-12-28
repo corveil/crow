@@ -5,5 +5,5 @@
 type: regex
 target: last_message
 flags: i
-pattern: 'crow-(?:workspace|batch-workspace|diagnose|review-pr|create-ticket|triage|cascade-epic|backlog-brief|ci-queue|control-room|release-review|release-test|modernize|show-image|attribution|record-decisions|cli)\b|my-follow-ups|Manager Context|crow (?:list-sessions|new-session|get-session|work-on-issue|start-review)|crowd\b'
+pattern: 'crow-(?:workspace|batch-workspace|diagnose|review-pr|create-ticket|triage|cascade-epic|backlog-brief|ci-queue|control-room|release(?:-review|-test)?|modernize|show-image|attribution|record-decisions|cli)\b|my-follow-ups|Manager Context|crow (?:list-sessions|new-session|get-session|work-on-issue|start-review)|crowd\b'
 ---

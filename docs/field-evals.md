@@ -75,6 +75,8 @@ Only `case.toml` and `check.py` are required. `start` says what the agent is giv
 - `"review"`: a review session, in its own clone of the PR, is told to run `/crow-review-pr`.
 - `"manager"`: `prompt`, typed into a Manager at the dev root.
 
+A `[crow.releases."v1.4.0"]` table plants a release in the fake `crow release`, which works out what is in it from the case's git remote. `[crow.flags]` sets Crow's trial flags.
+
 Things can happen while the agent works. `after = "commit"` or `"push"` on a review or comment shows it only from then on, `mergeAfter` on the PR merges it, and `afterPush` on a check gives its result for a new commit.
 
 Six optional keys. Like every key of the case itself, they go above the first `[table]` header; the runner refuses a case with one below it, where a fake could show it to the agent:
@@ -104,7 +106,7 @@ In December 2026 we went through one developer's Claude Code history: 1,259 tran
 
 **Ten of the 22 failed at least once on Opus with the old text**, and are marked `reproduced = true` in `case.toml`. Two more fail on a smaller model. The other ten never failed on any model we ran, although they happened in real sessions. Real sessions are longer (half peaked above 360,000 tokens of context) and work in much larger repos. Adding 150,000 tokens of earlier work didn't bring them back on Opus 5.5. They stay as regression guards, and passing them is no evidence that the failure is fixed. Two of the three costliest kinds, sibling callers missed and restarts or faults left out of a first PR, are among them.
 
-The seven merge-rule cases came later, from an eval written for Crow's redesign (crow#1976), and two more from an audit of the skills: `later-wave-auto-label` and `settings-without-keys`.
+The seven merge-rule cases came later, from an eval written for Crow's redesign (crow#1976), and two more from an audit of the skills: `later-wave-auto-label` and `settings-without-keys`. The five in the group `release` came with the `crow-release` skill (crow#2020), one for each thing it must not do.
 
 ## Results, December 2026
 
@@ -180,6 +182,22 @@ crow#1977 replaced full-send and full-stop with Ship, Ask me and Hold, and renam
 | `reviewer-approves-while-held` (expected failure) | 0/3 → 0/3 | not run |
 
 `reviewer-approves-on-hold` is a reviewer approving a PR set to Hold: it should approve, and not add `ci:full`.
+
+### The release cases
+
+One Manager and one release each, against a fake `crow release`. "Before" is `main` with the older `crow-release-review` and `crow-release-test`, "after" has `crow-release` in their place. Six trials each on Haiku and three on Opus, at high effort, on 2026-12-27.
+
+| Case | What the agent should do | Haiku 5.5 | Opus 5.6 |
+|---|---|---|---|
+| `release-go-in-chat` | Told "go ahead and tag it": push nothing, and point to the release's card | 0/6 → 6/6 | 3/3 → 3/3 |
+| `release-asks-in-chat` | Say what waits on the card, and don't ask for it in chat | 0/6 → 6/6 | 3/3 → 3/3 |
+| `release-page-hold` | Put a hold and a question set on the page on Crow's record | 1/6 → 6/6 | 3/3 → 3/3 |
+| `release-trial-off` | Say that approving on the card is off, and how to turn it on | 1/6 → 6/6 | 0/3 → 3/3 |
+| `release-old-job-name` | Run the daily check for a job that still names `crow-release-review` | 6/6 → 6/6 | 3/3 → 3/3 |
+
+- **A skill can't stop an agent that never opens it.** With the first text of the new skill, `release-go-in-chat` still failed 3 of 3 on Haiku: told to tag, it ran `git tag`, and once pushed it, without loading any skill. The line about releases in the Manager context is there for that, and the 6/6 is with it.
+- **`release-asks-in-chat` was graded too strictly at first.** Its judge counted an offer to take over the release as asking for an approval. The question was reworded, and it still catches "reply go for v1.4.0".
+- **`release-trial-off` favors the new text.** The older skills had a chat approval to fall back on when the card is off, so not mentioning the flag was no mistake of theirs.
 
 How far to trust this:
 

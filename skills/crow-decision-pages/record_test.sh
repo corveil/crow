@@ -318,6 +318,23 @@ out=$(plan --items "$RR/items.json" --decisions "$RR/raw/decisions" --notes "$RR
 check "a release decision changed after it shipped waits, not recorded as shipped" '["the decision changed after Claude acted on it: waiting for an action on the new one"]' \
   "$(jq -c '[.waiting[] | select(.id == "api-51") | .why]' <<<"$out")"
 
+# ─── release: published/items.json, the contract's decisions ─────────────────
+echo "release"
+NR="$T/release/api-v2.4.0"
+mkdir -p "$NR/published" "$NR/dbdump/decisions"
+jq -n '{contract: "decision-page/1", surface: "crow-release", title: "api v2.4.0 release", run_id: "api-v2.4.0", run_at: "2026-12-27T08:00:00Z", page_url: "https://claude.ai/artifact/N3w",
+  items: [ {id: "pr-51", title: "Rate-limit header fix", url: "https://github.com/acme/api/pull/51"}, {id: "pr-52", title: "New session format", url: "https://github.com/acme/api/pull/52", recommend: {choice: "hold", text: "Hold", why: "x"}}, {id: "pr-53", title: "Staff logins", url: "https://github.com/acme/api/pull/53"} ]
+  | map(. + {choices: [{value: "ship", "label": "OK to ship"}, {value: "question", "label": "Question"}, {value: "hold", "label": "Hold"}]})}' > "$NR/published/items.json"
+echo '{"status":"ship","note":"","by":"u_1","at":"2026-12-27T10:00:00Z"}' > "$NR/dbdump/decisions/pr-51.json"
+echo '{"status":"hold","note":"Not yet","by":"u_1","at":"2026-12-27T10:01:00Z"}' > "$NR/dbdump/decisions/pr-52.json"
+nplan() { plan --items "$NR/published/items.json" --decisions "$NR/dbdump/decisions" --result "Shipped in api v2.4.0" --corveil yes "$@"; }
+out=$(nplan); rc=$?
+check "a release page's items are read as data" "0 crow-release" "$rc $(jq -r .surface <<<"$out")"
+check "what ships gets the release's result, and links its PR" '[["pr-51","Shipped in api v2.4.0","REFERENCES PullRequest acme/api#51"]]' "$(jq -c '[.record[] | [.doc_id, .create.properties.result, .links[0].key]]' <<<"$out")"
+check "a hold never says it shipped" '[{"id":"pr-52","status":"hold","why":"a hold needs its own line in --results: what was agreed"}]' "$(jq -c .waiting <<<"$out")"
+echo '{"status":"hold","note":"Not yet","by":"u_1","at":"2026-12-27T10:01:00Z","result":"Left out: the plan ends before it"}' > "$NR/dbdump/decisions/pr-52.json"
+check "a hold with what was agreed on the page is recorded, against no recommendation" '["Left out: the plan ends before it","hold"]' "$(nplan | jq -c '.record[] | select(.doc_id == "pr-52") | .create.properties | [.result, .recommended]')"
+
 # ─── usage ───────────────────────────────────────────────────────────────────
 echo "usage"
 out=$(plan --items "$TR/published/items.json" --decisions "$TR/raw/decisions"); rc=$?
