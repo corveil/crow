@@ -48,10 +48,11 @@ function refuse(res, status, message) {
  * @param {string} options.baseUrl    The gateway's address, with or without `/v1`.
  * @param {string} options.key        The gateway key.
  * @param {object} [options.headers]  Sent with every request (`X-Crow-Session`, `X-Crow-Version`).
+ * @param {string} [options.proxyVar] The name of a proxy variable that is set. The relay connects straight to the gateway, and says so when that fails.
  * @param {Function} [options.log]
  * @returns {Promise<{url: string, token: string, close: Function}>} `url` ends in `/v1`.
  */
-export async function startGatewayRelay({ baseUrl, key, headers = {}, log = () => {} }) {
+export async function startGatewayRelay({ baseUrl, key, headers = {}, proxyVar = '', log = () => {} }) {
   const base = new URL(baseUrl.replace(/\/+$/, '').replace(/\/v1$/, ''));
   const secret = gatewayKey(key);
   if (!secret) throw new Error('the gateway has no key');
@@ -93,7 +94,7 @@ export async function startGatewayRelay({ baseUrl, key, headers = {}, log = () =
     upstream.on('error', (e) => {
       const why = oneLine(String((e && e.message) || e), 300);
       log(`gateway relay: ${req.method} ${target.pathname}: ${why}`);
-      refuse(res, 502, `Crow couldn't reach the gateway: ${why}`);
+      refuse(res, 502, `Crow couldn't reach the gateway: ${why}${proxyVar ? ` (Crow connects to it directly: ${proxyVar} is set, and isn't used here.)` : ''}`);
     });
     // OpenCode gave up (an interrupt): stop the gateway's work too.
     res.on('close', () => { if (!res.writableFinished) upstream.destroy(); });

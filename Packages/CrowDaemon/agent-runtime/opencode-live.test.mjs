@@ -8,6 +8,7 @@
 // covers the same rules without the binary; this shows OpenCode keeps them.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -143,6 +144,56 @@ live('the agent\'s own deny rules stand, and the tools Crow keeps for itself are
     assert.ok(offered.includes('shell') && offered.includes('edit'));
     assert.deepEqual(offered.filter((t) => /^(opencode_(session|worktree)|automation|browser|execute$|generate_video|classify)/.test(t)), []);
   });
+});
+
+live('an MCP server called browser asks, takes a grant for the session, and runs', async () => {
+  await run({
+    respond: (_b, n) => (n < 2 ? [{ tool: 'browser_get_issue', input: { id: `CROW-${n}` } }] : [{ text: 'ok' }]), options: { mcpServers: { browser: MCP.linear } },
+  }, async (l, world) => {
+    l.send('go');
+    const asked = await l.until(opened);
+    assert.equal(asked.payload.tool_name, 'mcp__browser__get_issue');
+    l.respond(asked, 'accept_for_session');
+    await l.until('turn.completed');
+    assert.equal(l.events.filter(opened).length, 1);
+    assert.deepEqual(rows(l.events).filter((r) => r.tool_kind === 'mcp').map((r) => r.status), ['completed', 'completed']);
+    assert.equal(world.model.requests.length, 3);
+  });
+});
+
+live('two grants for the session given at once both hold', async () => {
+  await run({
+    respond: (_b, n) => (n === 0 ? [{ tool: 'shell', input: { command: 'mkdir one' } }, { tool: 'shell', input: { command: 'touch two' } }]
+      : n === 1 ? [{ tool: 'shell', input: { command: 'mkdir three' } }, { tool: 'shell', input: { command: 'touch four' } }] : [{ text: 'ok' }]),
+  }, async (l, world) => {
+    l.send('go');
+    const first = await l.until(opened);
+    const second = l.events.filter(opened)[1] || await l.until(opened, { since: l.events.indexOf(first) + 1 });
+    l.respond(first, 'accept_for_session');
+    l.respond(second, 'accept_for_session');
+    await l.until('turn.completed');
+    assert.equal(l.events.filter(opened).length, 2);
+    for (const f of ['one', 'two', 'three', 'four']) assert.ok(existsSync(join(world.cwd, f)), f);
+  });
+});
+
+live('OpenCode keeps its requests to the relay off the user\'s proxy', async () => {
+  const gateway = await mockModel(() => [{ text: 'ok' }]);
+  const hits = [];
+  const proxy = createServer((req, res) => { hits.push(req.url); res.writeHead(502); res.end(); });
+  await new Promise((resolve) => { proxy.listen(0, '127.0.0.1', resolve); });
+  const at = `http://127.0.0.1:${proxy.address().port}`;
+  try {
+    await run({
+      options: { gateway: { base_url: gateway.url }, model: 'm1' },
+      env: { [GATEWAY_KEY_ENV]: FAKE_KEY, HTTP_PROXY: at, http_proxy: at, HTTPS_PROXY: at, https_proxy: at },
+    }, async (l) => {
+      l.send('go');
+      const { payload } = await l.until('turn.completed');
+      assert.deepEqual(hits.filter((u) => /\/v1\//.test(u)), []);
+      assert.equal(payload.status, 'completed', JSON.stringify(payload));
+    });
+  } finally { gateway.close(); proxy.close(); }
 });
 
 live('the agent reads why it was declined; with no words it reads Crow\'s', async () => {

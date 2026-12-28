@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T21:23:11.287Z",
+    "at": "2026-12-28T22:22:20.701Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d4176d0d1ffekmblmREMRyCnpZ",
+      "conversation_id": "ses_d4140a7ebffecuSGaU4VqL1P0D",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,36 +60,36 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T21:23:11.377Z",
+    "at": "2026-12-28T22:22:20.773Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4176d0d1ffekmblmREMRyCnpZ:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d4140a7ebffecuSGaU4VqL1P0D:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T21:23:11.287Z",
+      "started_at": "2026-12-28T22:22:20.701Z",
       "text": "Hello?",
       "delivery": "start",
-      "completed_at": "2026-12-28T21:23:11.377Z"
+      "completed_at": "2026-12-28T22:22:20.773Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T21:23:11.377Z",
+    "at": "2026-12-28T22:22:20.773Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4176d0d1ffekmblmREMRyCnpZ:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d4140a7ebffecuSGaU4VqL1P0D:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T21:23:11.556Z",
+    "at": "2026-12-28T22:22:20.946Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -98,7 +98,7 @@
         "total_input_tokens": 0,
         "output_tokens": 0
       },
-      "duration_ms": 179,
+      "duration_ms": 173,
       "failure": {
         "class": "usage_limit",
         "message": "You have used all of this month's credits.",

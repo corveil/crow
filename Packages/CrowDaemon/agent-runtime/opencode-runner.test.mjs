@@ -175,9 +175,18 @@ test('ADR 0050\'s mode table', () => {
     assert.equal(decide(rules, 'read', '.env'), mode === 'dontAsk' ? 'deny' : 'ask', mode);
     assert.equal(decide(rules, 'read', 'a/.env.local'), mode === 'dontAsk' ? 'deny' : 'ask', mode);
     assert.equal(decide(rules, 'read', '.env.example'), 'allow');
-    for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_worktree_remove', 'automation_create', 'generate_video']) assert.equal(decide(rules, never), 'deny', `${mode}: ${never}`);
+    for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_session_prompt', 'opencode_worktree_create', 'automation_create', 'generate_video']) assert.equal(decide(rules, never), 'deny', `${mode}: ${never}`);
     assert.equal(decide(rules, 'some_new_tool'), mode === 'dontAsk' ? 'deny' : 'ask');
   }
+});
+
+test('a user\'s MCP server named like OpenCode\'s own tools asks as any other, and takes a grant', () => {
+  for (const action of ['browser_navigate', 'automation_run_flow', 'opencode_session_export', 'opencode_worktree_diff', 'generate_report']) {
+    for (const [mode, effect] of [['plan', 'ask'], ['default', 'ask'], ['acceptEdits', 'ask'], ['dontAsk', 'deny']]) assert.equal(decide(opencodeRules({ mode }), action), effect, `${mode}: ${action}`);
+    assert.equal(decide(opencodeRules({ accepted: [{ action, resource: '*', effect: 'allow' }] }), action), 'allow', action);
+  }
+  // One tool each: a pattern would take in a server's tools, `<server>_<tool>`.
+  assert.deepEqual(opencodeRules({ gateway: true }).filter((r) => r.action !== '*' && /[*?]/.test(r.action)), []);
 });
 
 test('auto isn\'t offered: it runs as default', () => {
@@ -206,8 +215,10 @@ test('opencodeStartProblem checks its own options and refuses the others\'', () 
   const env = { [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST' };
   const gateway = { base_url: 'https://corveil.example.test' };
   assert.equal(opencodeStartProblem({}, {}), null);
+  assert.equal(opencodeStartProblem({ resume: 'ses_d417729c8ffeDwnQJ6jXCxzvL8' }, {}), null);
   assert.equal(opencodeStartProblem({ gateway, model: 'claude-x', effort: 'high', exclude_env: ['A'], writable_roots: ['/a'], review_isolation: false, mcp_servers: { a: { command: 'x' }, b: { url: 'https://x.test', enabled: false } } }, env), null);
   for (const [o, says] of [
+    [{ resume: '../credential' }, /session id/], [{ resume: 'ses_1/../../credential' }, /session id/], [{ resume: 5 }, /session id/],
     [{ effort: 'very high' }, /effort/], [{ model: '' }, /model/], [{ model: 'sonnet' }, /no provider/], [{ gateway: {} }, /base_url/], [{ gateway: { base_url: 'ftp://x' } }, /http/],
     [{ gateway: { ...gateway, provider: 'openai' } }, /provider/], [{ exclude_env: ['A B'] }, /exclude_env/], [{ mcp_servers: { 'a b': { command: 'x' } } }, /server name/], [{ mcp_servers: { a: {} } }, /command or a url/], [{ mcp_servers: { a: { url: 'https://x.test', bearer_token_env_var: 'T' } } }, /a.bearer_token_env_var/],
     [{ writable_roots: ['a'] }, /writable_roots/], [{ writable_roots: ['/'] }, /writable_roots/], [{ writable_roots: ['/a*'] }, /writable_roots/], [{ review_isolation: true }, /can't run a review/],
@@ -610,6 +621,95 @@ test('accepting for the session adds the rule before it answers once, for the su
   assert.match(r.respond('request:opencode:per_1', 'accept'), /no pending request/);
 });
 
+/** The session's rules wait at OpenCode until the test lets them through. */
+function slowRules(r, path = `/api/session/${ROOT}`) {
+  const held = [];
+  r.on[`PATCH ${path}`] = () => new Promise((resolve) => { held.push(() => resolve({ data: [] })); });
+  return { held, async open() { delete r.on[`PATCH ${path}`]; for (const go of held.splice(0)) go(); await settle(20); } };
+}
+const heldRules = (r, session = ROOT) => r.did('PATCH', new RegExp(`${session}$`)).at(-1).body.permissions;
+const GIT_LOG = { resources: ['git log'], save: ['git log *'] };
+/** The running turn starts a subagent, `ses_kid`. */
+async function startKid(r) {
+  r.server.emit('session.created', { sessionID: 'ses_kid', parentID: ROOT });
+  r.call('t1', 'subagent', { agent: 'general', description: 'd', prompt: 'p' });
+  r.server.emit('session.tool.progress', { assistantMessageID: 'msg_a', id: 't1', metadata: { sessionID: 'ses_kid' } });
+  await settle();
+}
+
+test('two grants given together both hold, in the session and its subagents', async () => {
+  const r = await running();
+  await startKid(r);
+  const one = r.ask('per_1');
+  const two = r.ask('per_2', 'shell', GIT_LOG);
+  const slow = slowRules(r);
+  assert.equal(r.respond(one, 'accept_for_session'), null);
+  assert.equal(r.respond(two, 'accept_for_session'), null);
+  await settle();
+  // One change at a time: the second waits for the first's answer.
+  assert.equal(slow.held.length, 1);
+  await slow.open();
+  assert.deepEqual(r.of('request.resolved').map((p) => p.decision), ['accept_for_session', 'accept_for_session']);
+  for (const session of [ROOT, 'ses_kid']) for (const command of ['ls src', 'git log -1']) assert.equal(decide(heldRules(r, session), 'shell', command), 'allow', `${session}: ${command}`);
+});
+
+test('of two grants, one OpenCode didn\'t take leaves the other', async () => {
+  const r = await running();
+  const one = r.ask('per_1');
+  const two = r.ask('per_2', 'shell', GIT_LOG);
+  r.on[`POST /api/session/${ROOT}/permission/per_1/reply`] = new OpencodeServerError('timeout', 'no answer');
+  r.respond(one, 'accept_for_session');
+  r.respond(two, 'accept_for_session');
+  await settle(20);
+  assert.equal(decide(heldRules(r), 'shell', 'git log -1'), 'allow');
+  assert.equal(decide(heldRules(r), 'shell', 'ls src'), 'ask');
+  assert.deepEqual(r.of('request.resolved').map((p) => p.request_id), [two]);
+});
+
+test('a grant and a new mode don\'t cross: the rules left hold both', async () => {
+  const r = await running();
+  await startKid(r);
+  await r.end();
+  const slow = slowRules(r);
+  r.bridge.setOptions({ permission_mode: 'acceptEdits' });
+  await settle();
+  // A background subagent asks after the turn.
+  assert.equal(r.respond(r.ask('per_1', 'shell', { sessionID: 'ses_kid', ...GIT_LOG }), 'accept_for_session'), null);
+  await settle();
+  assert.equal(slow.held.length, 1);
+  await slow.open();
+  assert.equal(decide(heldRules(r), 'shell', 'git log -1'), 'allow');
+  assert.equal(decide(heldRules(r), 'edit'), 'allow');
+});
+
+test('a subagent that starts while a grant is on its way gets the grant', async () => {
+  const r = await running();
+  const id = r.ask('per_1');
+  const slow = slowRules(r);
+  r.respond(id, 'accept_for_session');
+  await settle();
+  await startKid(r);
+  await slow.open();
+  assert.equal(decide(heldRules(r, 'ses_kid'), 'shell', 'ls src'), 'allow');
+});
+
+test('a request that ends before its grant is sent grants nothing', async () => {
+  const r = await running();
+  const one = r.ask('per_1');
+  const two = r.ask('per_2', 'shell', GIT_LOG);
+  const slow = slowRules(r);
+  r.respond(one, 'accept_for_session');
+  r.respond(two, 'accept_for_session');
+  await settle();
+  // OpenCode turned it down with another of the same message.
+  r.server.emit('permission.replied', { requestID: 'per_2', reply: 'reject' });
+  await slow.open();
+  assert.deepEqual(r.of('request.resolved').map((p) => [p.request_id, p.status]), [[two, 'cancelled'], [one, 'resolved']]);
+  assert.equal(r.did('POST', /per_2\/reply$/).length, 0);
+  assert.equal(decide(heldRules(r), 'shell', 'git log -1'), 'ask');
+  assert.equal(decide(heldRules(r), 'shell', 'ls src'), 'allow');
+});
+
 test('a grant OpenCode didn\'t take is taken back: declining after it leaves nothing allowed', async () => {
   const r = await running();
   r.call('c1', 'shell', { command: 'ls src' });
@@ -795,6 +895,16 @@ test('an MCP server that didn\'t start is said once, and again only after it had
   r.server.emit('mcp.status.changed', { server: 'linear' });
   await settle();
   assert.equal(failed(), 2);
+});
+
+test('an MCP server whose tools could have the names of OpenCode\'s own is said once', async () => {
+  const data = ['browser', 'automation', 'opencode.session', 'linear'].map((name) => ({ name, status: { status: 'connected' } }));
+  const r = await rig({ on: { 'GET /api/mcp': () => ({ data }) } }).load();
+  r.server.emit('mcp.status.changed', { server: 'automation' });
+  await settle();
+  const said = r.of('notice').filter((n) => n.code === 'mcp_server_name');
+  assert.deepEqual(said.map((n) => n.data.server), ['automation', 'opencode.session']);
+  assert.match(said[0].text, /automation.*create, update.*rename/i);
 });
 
 // --- The translator --------------------------------------------------------------------------------

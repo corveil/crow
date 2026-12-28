@@ -349,7 +349,8 @@ test('an event stream that ends, or goes silent, ends the server and the session
 test('the credential list is never asked for, by any spelling, nor from any source file', async (t) => {
   const { c } = serve(t, {});
   await c.ready;
-  for (const path of ['/api/credential', '/api/credential/x', 'api/credential?a=1', '/API/Credential', '/api//credential', '/api/%63redential', '/api\\credential']) {
+  for (const path of ['/api/credential', '/api/credential/x', 'api/credential?a=1', '/API/Credential', '/api//credential', '/api/%63redential', '/api\\credential',
+    '/api/session/../credential', '/api/./credential', '/api/session/ses_1/../../credential/x?a=1', '../api/credential', '/api/cred\tential', ' /api/credential', '/api/credential#x', 'http:/api/credential']) {
     await assert.rejects(c.request('GET', path), /Crow never calls/, path);
   }
   const here = new URL('./', import.meta.url);
@@ -417,6 +418,10 @@ test('the relay follows no redirect, says when the gateway is unreachable, and n
   const said = await down.text();
   assert.match(said, /couldn't reach the gateway/);
   assert.ok(!said.includes(FAKE_KEY));
+  assert.ok(!/PROXY/.test(said));
+  const proxied = await startGatewayRelay({ baseUrl: 'http://127.0.0.1:1', key: FAKE_KEY, proxyVar: 'HTTPS_PROXY' });
+  t.after(() => proxied.close());
+  assert.match(await (await fetch(`${proxied.url}/models`, { headers: { authorization: `Bearer ${proxied.token}` } })).text(), /directly: HTTPS_PROXY is set/);
   await assert.rejects(startGatewayRelay({ baseUrl: up.url, key: ' Bearer ' }), /no key/);
   assert.equal(gatewayKey(' bearer  abc '), 'abc');
 });

@@ -240,12 +240,15 @@ export function spawnOpencodeServer({ binary, cwd, env, password, onEvent, clock
    */
   function request(method, path, { query, body, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
     // It returns stored secrets in the clear (the ticket's rule). No caller has a reason to.
-    if (/^\/?api\/credential(\/|\?|$)/i.test(path) || /%|\\|\/\//.test(path)) {
+    // Judged by where it leads, and only a path that leads where it reads: a `..`
+    // in an id would call something else than its caller wrote.
+    let url = null;
+    try { url = new URL(path, base || 'http://127.0.0.1'); } catch (_) { /* refused below */ }
+    if (!url || url.pathname !== path.split('?')[0] || /^\/api\/credential(\/|$)/i.test(url.pathname) || /%|\\|\/\//.test(path)) {
       return Promise.reject(new OpencodeServerError('closed', `Crow never calls ${oneLine(path, 100)}`));
     }
     if (ended) return Promise.reject(ended);
     if (!base) return Promise.reject(new OpencodeServerError('start', 'OpenCode\'s server isn\'t ready'));
-    const url = new URL(path, base);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null) url.searchParams.set(k, String(v));
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     return new Promise((resolve, reject) => {

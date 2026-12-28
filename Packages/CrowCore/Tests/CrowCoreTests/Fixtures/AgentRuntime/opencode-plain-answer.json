@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T21:22:38.817Z",
+    "at": "2026-12-28T22:21:52.410Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d41774fa6ffenRmtuLG4LD5pp4",
+      "conversation_id": "ses_d4141166affeJ5afjVx06XbDnw",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,39 +60,39 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T21:22:38.843Z",
+    "at": "2026-12-28T22:21:52.480Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41774fa6ffenRmtuLG4LD5pp4:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d4141166affeJ5afjVx06XbDnw:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:38.818Z",
+      "started_at": "2026-12-28T22:21:52.411Z",
       "text": "What is this project? One line.",
       "delivery": "start",
-      "completed_at": "2026-12-28T21:22:38.843Z"
+      "completed_at": "2026-12-28T22:21:52.480Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T21:22:38.843Z",
+    "at": "2026-12-28T22:21:52.480Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d41774fa6ffenRmtuLG4LD5pp4:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d4141166affeJ5afjVx06XbDnw:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T21:22:38.985Z",
+    "at": "2026-12-28T22:21:52.576Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d41774fa6ffenRmtuLG4LD5pp4:msg_2be88b077001G9PV1UQaVA83mH#reasoning0",
+      "item_id": "item:opencode:ses_d4141166affeJ5afjVx06XbDnw:msg_2bebee9d2001SR5hccRC3G92l6#reasoning0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "thinking",
       "text": "They want one line."
@@ -102,26 +102,26 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T21:22:38.985Z",
+    "at": "2026-12-28T22:21:52.576Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41774fa6ffenRmtuLG4LD5pp4:msg_2be88b077001G9PV1UQaVA83mH#reasoning0",
+      "item_id": "item:opencode:ses_d4141166affeJ5afjVx06XbDnw:msg_2bebee9d2001SR5hccRC3G92l6#reasoning0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "reasoning",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:38.984Z",
+      "started_at": "2026-12-28T22:21:52.576Z",
       "text": "They want one line.",
-      "completed_at": "2026-12-28T21:22:38.985Z"
+      "completed_at": "2026-12-28T22:21:52.576Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T21:22:38.985Z",
+    "at": "2026-12-28T22:21:52.576Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d41774fa6ffenRmtuLG4LD5pp4:msg_2be88b077001G9PV1UQaVA83mH#text0",
+      "item_id": "item:opencode:ses_d4141166affeJ5afjVx06XbDnw:msg_2bebee9d2001SR5hccRC3G92l6#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "acme-api is a small URL shortener."
@@ -131,23 +131,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T21:22:38.985Z",
+    "at": "2026-12-28T22:21:52.576Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41774fa6ffenRmtuLG4LD5pp4:msg_2be88b077001G9PV1UQaVA83mH#text0",
+      "item_id": "item:opencode:ses_d4141166affeJ5afjVx06XbDnw:msg_2bebee9d2001SR5hccRC3G92l6#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:38.985Z",
+      "started_at": "2026-12-28T22:21:52.576Z",
       "text": "acme-api is a small URL shortener.",
-      "completed_at": "2026-12-28T21:22:38.985Z"
+      "completed_at": "2026-12-28T22:21:52.576Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 8,
-    "at": "2026-12-28T21:22:39.013Z",
+    "at": "2026-12-28T22:21:52.596Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -161,7 +161,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 9,
-    "at": "2026-12-28T21:22:39.014Z",
+    "at": "2026-12-28T22:21:52.597Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -171,7 +171,7 @@
         "output_tokens": 20,
         "cache_read_input_tokens": 30
       },
-      "duration_ms": 171
+      "duration_ms": 117
     }
   }
 ]

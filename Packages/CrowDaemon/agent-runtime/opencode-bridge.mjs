@@ -41,6 +41,7 @@ import { oneLine } from './runtime-events.mjs';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SESSION_ID_RE = /^ses_[A-Za-z0-9_-]{1,128}$/;
 const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 /** An effort is one of the model's variants, which each model names itself. */
 const EFFORT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -68,12 +69,21 @@ export const REMOVED_TOOLS = Object.freeze(['opencode_worktree_remove']);
 /**
  * Tools a Crow session doesn't have: OpenCode's own sessions, worktrees and
  * automations (Crow keeps those), the code runner whose calls ask for nothing,
- * a browser, and what would run on a model Crow doesn't see.
+ * a browser (one action for all its tools), and what would run on a model Crow
+ * doesn't see.
+ *
+ * Each by its own name, never a pattern: an MCP tool's action is
+ * `<server>_<tool>`, so `browser_*` would deny a user's server called `browser`.
+ * One a newer OpenCode adds asks until it is named here; the live test looks for those.
  */
-export const DENIED_ACTIONS = Object.freeze(['execute', 'automation_*', 'opencode_session_*', 'opencode_worktree_*', 'opencode_list_mcp_events',
-  'browser', 'browser_*', 'generate_video', 'classify']);
+export const DENIED_ACTIONS = Object.freeze(['execute', 'browser', 'generate_video', 'classify', 'opencode_list_mcp_events',
+  ...['create', 'update', 'list', 'pause', 'resume', 'delete'].map((t) => `automation_${t}`),
+  ...['rename', 'move', 'search', 'read', 'create', 'prompt', 'interrupt'].map((t) => `opencode_session_${t}`),
+  ...['create', 'list'].map((t) => `opencode_worktree_${t}`)]);
 /** Reading and asking, which every mode allows. */
 const ALLOWED_ACTIONS = ['read', 'glob', 'grep', 'skill', 'subagent', 'question', 'todowrite', 'opencode_models', 'opencode_list_mcp_resources'];
+/** Names a rule decides for OpenCode's own tool, which an MCP server's tool could have too. */
+const OWN_TOOLS = [...DENIED_ACTIONS, ...REMOVED_TOOLS, ...ALLOWED_ACTIONS];
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h) };
 
@@ -129,6 +139,7 @@ export function modelRef(model, { gateway = false, effort = null } = {}) {
 
 /** What is wrong with an OpenCode `start`'s own options, or null. */
 export function opencodeStartProblem(o, env = process.env) {
+  if (o.resume != null && o.resume !== '' && (typeof o.resume !== 'string' || !SESSION_ID_RE.test(o.resume))) return 'options.resume must be an OpenCode session id (ses_…)';
   if (o.effort != null && (typeof o.effort !== 'string' || !EFFORT_RE.test(o.effort))) return `unknown effort ${o.effort}`;
   if (o.model != null && (typeof o.model !== 'string' || !o.model)) return 'options.model must be a model id';
   // Behind a gateway every id is the gateway's.
@@ -271,11 +282,12 @@ export function createOpencodeBridge(deps) {
   const steers = [];
   let settling = 0;
   let sentSeq = 0;
-  /** request id → {desc, answering} */
+  /** request id → {desc, answering, sent}: the answer Crow has for it, and whether that went to OpenCode. */
   const pending = new Map();
   let escalation = null;
   let interruptPending = null;
   const seen = new Set();
+  const saidShared = new Set();
   let stopping = false;
   let fatal = false;
   let closing = null;
@@ -303,7 +315,10 @@ export function createOpencodeBridge(deps) {
     onRequestCancelled: (requestId) => pending.delete(requestId),
     onCompacted: () => { if (client) checkBrief(client); },
     // It copied the session's rules when it was made; a change since then has to reach it too.
-    onChild: (session) => { if (client && applied.rules) patchRules(client, session, JSON.parse(applied.rules)).catch((e) => optionsFailed(e)); },
+    onChild: (session) => {
+      const c = client;
+      if (c) inTurn(() => (c === client && applied.rules ? patchRules(c, session, JSON.parse(applied.rules)) : undefined)).catch((e) => optionsFailed(e));
+    },
   });
 
   // --- Loading ---------------------------------------------------------------
@@ -335,6 +350,8 @@ export function createOpencodeBridge(deps) {
     if (!gateway || routing) return;
     const relay = await startRelay({
       baseUrl: gateway.base_url, key: env[GATEWAY_KEY_ENV], log,
+      // Its name only: the value can hold a password.
+      proxyVar: ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'].find((n) => env[n]),
       headers: {
         'x-crow-session': env[GATEWAY_SESSION_ENV] || sessionId,
         ...(env[GATEWAY_VERSION_ENV] || crowVersion ? { 'x-crow-version': env[GATEWAY_VERSION_ENV] || crowVersion } : {}),
@@ -494,8 +511,20 @@ export function createOpencodeBridge(deps) {
 
   function readServers(c) {
     c.request('GET', '/api/mcp', { query: at }).then((answer) => {
-      if (c === client && isRecord(answer) && Array.isArray(answer.data)) translator.mcpServers(answer.data);
+      if (c === client && isRecord(answer) && Array.isArray(answer.data)) { translator.mcpServers(answer.data); sharedNames(answer.data); }
     }, (e) => log(`opencode: GET /api/mcp: ${why(e)}`));
+  }
+
+  /** A server's tool with the name of one of OpenCode's own gets that one's rule: say so once, for each server that could have one. */
+  function sharedNames(servers) {
+    for (const name of servers.map((m) => str(isRecord(m) && m.name)).filter(Boolean)) {
+      const prefix = `${name.replace(/[^a-zA-Z0-9_-]/g, '_')}_`;
+      const tools = OWN_TOOLS.filter((t) => t.startsWith(prefix)).map((t) => t.slice(prefix.length));
+      if (!tools.length || saidShared.has(name)) continue;
+      saidShared.add(name);
+      translator.notice('warning', 'mcp_server_name', `The MCP server ${name} has a name OpenCode uses for tools of its own. If it has a tool called ${tools.join(', ')}, `
+        + 'Crow can\'t tell the two apart and treats it as OpenCode\'s, most of which are off here. Rename the server to use it; its other tools work as usual.', { data: { server: name } });
+    }
   }
 
   function terminated(c, error) {
@@ -531,17 +560,17 @@ export function createOpencodeBridge(deps) {
     await c.request('PATCH', `/api/session/${session}`, { body: { permissions: rules } });
   }
 
+  /** The session's rules, and then those of the subagents there are by then. */
+  async function patchAll(c, session, rules) {
+    await patchRules(c, session, rules);
+    for (const child of translator.childSessions) await patchRules(c, child, rules).catch((e) => { if (e.status !== 404) throw e; });
+    applied.rules = JSON.stringify(rules);
+  }
+
   /** Give OpenCode what changed. The rules first: a failure leaves the older, not the newer, model and agent. */
   async function apply(c, session) {
     const wanted = target();
-    const rules = JSON.stringify(wanted.rules);
-    if (applied.rules !== rules) {
-      await patchRules(c, session, wanted.rules);
-      for (const child of translator.childSessions) {
-        await patchRules(c, child, wanted.rules).catch((e) => { if (e.status !== 404) throw e; });
-      }
-      applied.rules = rules;
-    }
+    if (applied.rules !== JSON.stringify(wanted.rules)) await patchAll(c, session, wanted.rules);
     applied.mode = wanted.mode;
     if (wanted.agent && applied.agent !== wanted.agent) {
       await c.request('POST', `/api/session/${session}/agent`, { body: { agent: wanted.agent } });
@@ -554,13 +583,19 @@ export function createOpencodeBridge(deps) {
     }
   }
 
-  /** `apply`, one at a time. */
-  function sync(c) {
-    const next = syncing.catch(() => {}).then(() => (c === client ? apply(c, conversation) : undefined));
+  /**
+   * One change to the session's rules, agent and model at a time. OpenCode
+   * replaces a session's rules whole, so each change starts from what the one
+   * before it left; two at once would each drop what the other added.
+   */
+  function inTurn(change) {
+    const next = syncing.catch(() => {}).then(change);
     syncing = next;
     next.catch(() => {});
     return next;
   }
+
+  function sync(c) { return inTurn(() => (c === client ? apply(c, conversation) : undefined)); }
 
   function optionsFailed(e) {
     if (stopping || fatal || (e && (e.kind === 'retired' || e.kind === 'closed' || e.kind === 'exited'))) return;
@@ -601,7 +636,7 @@ export function createOpencodeBridge(deps) {
         opened(describePermission(d, isRecord(d.source) ? translator.callOf(str(d.sessionID), str(d.source.messageID), str(d.source.id)) : null));
         return;
       case 'form.created': if (isRecord(d.form)) opened(describeForm(d.form)); return;
-      case 'permission.replied': settled('permission', str(d.requestID)); return;
+      case 'permission.replied': settled('permission', str(d.requestID), d.reply === 'reject'); return;
       case 'form.replied': case 'form.cancelled': settled('form', str(d.id)); return;
       case 'mcp.status.changed': if (client) readServers(client); return;
       default: translator.event(event);
@@ -610,23 +645,29 @@ export function createOpencodeBridge(deps) {
 
   function opened(desc) {
     const { request_id: requestId } = translator.requestOpened(desc);
-    pending.set(requestId, { desc, answering: null });
+    pending.set(requestId, { desc, answering: null, sent: false });
   }
 
   /** OpenCode settled one: with the answer Crow is sending it, or on its own (another was declined, its turn ended). */
-  function settled(type, nativeId) {
+  function settled(type, nativeId, rejected = null) {
     for (const [requestId, entry] of pending) {
       if (entry.desc.native.type !== type || entry.desc.native.id !== nativeId) continue;
-      if (entry.answering) resolved(requestId, entry.answering);
+      const { answering } = entry;
+      // Crow's own answer, only if it went out and is the one OpenCode took.
+      if (answering && entry.sent && (rejected === null || rejected === (answering.reply.decision === 'reject'))) resolved(requestId, answering);
       else translator.cancelRequest(requestId);
       return;
     }
   }
 
+  /** What the operator accepted for the session, once OpenCode has the answer: one it didn't take may be declined next. */
+  function grant(out) {
+    for (const rule of out.rules || []) if (!accepted.some((r) => r.action === rule.action && r.resource === rule.resource)) accepted.push(rule);
+  }
+
   function resolved(requestId, out) {
     if (!pending.delete(requestId)) return;
-    // Granted only now that OpenCode has the answer: one it didn't take may be declined next.
-    for (const rule of out.rules || []) if (!accepted.some((r) => r.action === rule.action && r.resource === rule.resource)) accepted.push(rule);
+    grant(out);
     const main = translator.requestIsMain(requestId);
     translator.requestResolved(requestId, { status: 'resolved', decision: out.decision, feedback: out.feedback, answers: out.answers });
     if (!main || !out.ends) return;
@@ -656,19 +697,21 @@ export function createOpencodeBridge(deps) {
     }
     entry.answering = out;
     const c = client;
-    sendAnswer(c, desc, out).then(() => resolved(requestId, out), (e) => {
+    sendAnswer(c, requestId, entry, out).then(() => resolved(requestId, out), (e) => {
       if (pending.get(requestId) !== entry) return;
       if (e.status === 404 || e.status === 409) { translator.cancelRequest(requestId); return; }
       // Still waiting in OpenCode: the operator can answer again.
       entry.answering = null;
+      entry.sent = false;
       if (c !== client) return;
       translator.notice('error', 'respond_failed', `OpenCode didn't take the answer to ${requestShown(desc)}: ${why(e)}. Answer it again.`);
     });
     return null;
   }
 
-  async function sendAnswer(c, desc, out) {
-    const { type, id, session } = desc.native;
+  async function sendAnswer(c, requestId, entry, out) {
+    const { type, id, session } = entry.desc.native;
+    if (!out.rules) entry.sent = true;
     if (type === 'form') {
       if (out.cancel) await c.request('DELETE', `/api/session/${session}/form/${id}`, { query: out.cancel });
       else await c.request('POST', `/api/session/${session}/form/${id}/reply`, { body: { answer: out.answer } });
@@ -676,22 +719,30 @@ export function createOpencodeBridge(deps) {
     }
     const reply = () => c.request('POST', `/api/session/${session}/permission/${id}/reply`, { body: out.reply });
     if (!out.rules) { await reply(); return; }
-    try {
-      await runningRules(c, [...accepted, ...out.rules]);
-      await reply();
-    } catch (e) {
-      // It may have the new rules and not the answer. Take them back now, or before the next turn.
-      applied.rules = null;
-      if (c === client) await runningRules(c, accepted).catch((e2) => { applied.rules = null; log(`opencode: taking a rule back: ${why(e2)}`); });
-      throw e;
-    }
+    await inTurn(async () => {
+      // It ended while this waited its turn.
+      if (pending.get(requestId) !== entry) return;
+      try {
+        await runningRules(c, [...accepted, ...out.rules]);
+        entry.sent = true;
+        await reply();
+        // Before the next change, which starts from what is accepted.
+        grant(out);
+      } catch (e) {
+        // It may have the new rules and not the answer. Take them back now, or before the next turn.
+        if (c === client) {
+          applied.rules = null;
+          await runningRules(c, accepted).catch((e2) => { applied.rules = null; log(`opencode: taking a rule back: ${why(e2)}`); });
+        }
+        throw e;
+      }
+    });
   }
 
   /** Give the session and its subagents rules with these grants, in the mode the running turn has: one chosen since waits for its end. */
   async function runningRules(c, grants) {
     const rules = opencodeRules({ mode: applied.mode || mode, accepted: grants, writableRoots, gateway: !!gateway });
-    for (const s of [conversation, ...translator.childSessions]) await patchRules(c, s, rules).catch((e) => { if (e.status !== 404 || s === conversation) throw e; });
-    applied.rules = JSON.stringify(rules);
+    await patchAll(c, conversation, rules);
   }
 
   // --- Messages -----------------------------------------------------------------

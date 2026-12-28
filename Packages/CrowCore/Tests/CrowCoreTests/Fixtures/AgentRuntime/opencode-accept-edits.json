@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T21:22:50.124Z",
+    "at": "2026-12-28T22:22:00.594Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d41772379ffe2ZIQJQpqM7TRNa",
+      "conversation_id": "ses_d4140f671ffeRCoU16GPW4BJ6o",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,43 +60,43 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T21:22:50.182Z",
+    "at": "2026-12-28T22:22:00.666Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:50.124Z",
+      "started_at": "2026-12-28T22:22:00.594Z",
       "text": "Use the locale.",
       "delivery": "start",
-      "completed_at": "2026-12-28T21:22:50.182Z"
+      "completed_at": "2026-12-28T22:22:00.666Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T21:22:50.182Z",
+    "at": "2026-12-28T22:22:00.666Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T21:22:50.320Z",
+    "at": "2026-12-28T22:22:00.781Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88dcc2001LOpSbjWAukcjFj:call_1_0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf09cc001l64PMXKSsk7tAt:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T21:22:50.320Z",
+      "started_at": "2026-12-28T22:22:00.781Z",
       "tool_name": "edit",
       "tool_kind": "file_change",
       "input": {
@@ -111,14 +111,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T21:22:50.329Z",
+    "at": "2026-12-28T22:22:00.789Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88dcc2001LOpSbjWAukcjFj:call_1_0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf09cc001l64PMXKSsk7tAt:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:50.320Z",
+      "started_at": "2026-12-28T22:22:00.781Z",
       "tool_name": "edit",
       "tool_kind": "file_change",
       "input": {
@@ -127,7 +127,7 @@
         "old_string": "toLowerCase",
         "new_string": "toLocaleLowerCase"
       },
-      "completed_at": "2026-12-28T21:22:50.329Z",
+      "completed_at": "2026-12-28T22:22:00.789Z",
       "is_error": false,
       "output_text": "Edited src/slug.ts (1 replacement)",
       "result": {
@@ -153,7 +153,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T21:22:50.503Z",
+    "at": "2026-12-28T22:22:00.929Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -167,14 +167,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T21:22:50.535Z",
+    "at": "2026-12-28T22:22:00.953Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88de03001F0OEg6EIy25muh:call_2_0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0ade0014SNg4qB4G4wjpR:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T21:22:50.535Z",
+      "started_at": "2026-12-28T22:22:00.953Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -186,14 +186,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 8,
-    "at": "2026-12-28T21:22:50.565Z",
+    "at": "2026-12-28T22:22:00.977Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88de03001F0OEg6EIy25muh:call_2_0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0ade0014SNg4qB4G4wjpR:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "waiting",
-      "started_at": "2026-12-28T21:22:50.535Z",
+      "started_at": "2026-12-28T22:22:00.953Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -205,10 +205,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 9,
-    "at": "2026-12-28T21:22:50.565Z",
+    "at": "2026-12-28T22:22:00.977Z",
     "type": "request.opened",
     "payload": {
-      "request_id": "request:opencode:per_2be88de45001zXbGlhfuaSbFPt",
+      "request_id": "request:opencode:per_2bebf0b11001yl4t9T0fxT56e0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "command",
       "status": "pending",
@@ -216,8 +216,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T21:22:50.565Z",
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88de03001F0OEg6EIy25muh:call_2_0",
+      "created_at": "2026-12-28T22:22:00.977Z",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0ade0014SNg4qB4G4wjpR:call_2_0",
       "tool_name": "shell",
       "reason": "Command: git diff --stat\nFor the session, it would allow commands like git diff *.",
       "command": "git diff --stat",
@@ -233,10 +233,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 10,
-    "at": "2026-12-28T21:22:50.568Z",
+    "at": "2026-12-28T22:22:00.979Z",
     "type": "request.resolved",
     "payload": {
-      "request_id": "request:opencode:per_2be88de45001zXbGlhfuaSbFPt",
+      "request_id": "request:opencode:per_2bebf0b11001yl4t9T0fxT56e0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "command",
       "status": "resolved",
@@ -244,8 +244,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T21:22:50.565Z",
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88de03001F0OEg6EIy25muh:call_2_0",
+      "created_at": "2026-12-28T22:22:00.977Z",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0ade0014SNg4qB4G4wjpR:call_2_0",
       "tool_name": "shell",
       "reason": "Command: git diff --stat\nFor the session, it would allow commands like git diff *.",
       "command": "git diff --stat",
@@ -255,7 +255,7 @@
         "decline",
         "cancel"
       ],
-      "resolved_at": "2026-12-28T21:22:50.568Z",
+      "resolved_at": "2026-12-28T22:22:00.979Z",
       "decision": "accept"
     }
   },
@@ -263,14 +263,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 11,
-    "at": "2026-12-28T21:22:50.568Z",
+    "at": "2026-12-28T22:22:00.979Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88de03001F0OEg6EIy25muh:call_2_0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0ade0014SNg4qB4G4wjpR:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T21:22:50.535Z",
+      "started_at": "2026-12-28T22:22:00.953Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -282,20 +282,20 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 12,
-    "at": "2026-12-28T21:22:50.759Z",
+    "at": "2026-12-28T22:22:01.132Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88de03001F0OEg6EIy25muh:call_2_0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0ade0014SNg4qB4G4wjpR:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:50.535Z",
+      "started_at": "2026-12-28T22:22:00.953Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
         "command": "git diff --stat"
       },
-      "completed_at": "2026-12-28T21:22:50.759Z",
+      "completed_at": "2026-12-28T22:22:01.132Z",
       "is_error": false,
       "output_text": " src/slug.ts | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
       "result": {
@@ -308,10 +308,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 13,
-    "at": "2026-12-28T21:22:50.841Z",
+    "at": "2026-12-28T22:22:01.185Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88df36001mmPoQv25L2Rn14#text0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0bc8001aTi51OfA7O7NqK#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "Changed one line."
@@ -321,23 +321,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 14,
-    "at": "2026-12-28T21:22:50.841Z",
+    "at": "2026-12-28T22:22:01.185Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41772379ffe2ZIQJQpqM7TRNa:msg_2be88df36001mmPoQv25L2Rn14#text0",
+      "item_id": "item:opencode:ses_d4140f671ffeRCoU16GPW4BJ6o:msg_2bebf0bc8001aTi51OfA7O7NqK#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T21:22:50.841Z",
+      "started_at": "2026-12-28T22:22:01.185Z",
       "text": "Changed one line.",
-      "completed_at": "2026-12-28T21:22:50.841Z"
+      "completed_at": "2026-12-28T22:22:01.185Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 15,
-    "at": "2026-12-28T21:22:50.905Z",
+    "at": "2026-12-28T22:22:01.207Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -347,7 +347,7 @@
         "output_tokens": 60,
         "cache_read_input_tokens": 90
       },
-      "duration_ms": 723
+      "duration_ms": 541
     }
   }
 ]
