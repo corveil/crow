@@ -5,19 +5,24 @@ import Foundation
 /// in, so a reader branches on those, never on this name.
 ///
 /// `codex` joined in crow#1868 (epic crow#1866): OpenAI's Codex, driven
-/// through `codex app-server`. Adding a harness is additive and doesn't
-/// change `v` (ADR 0035).
+/// through `codex app-server`. `opencode` joined in crow#2036 (epic
+/// crow#2035, ADR 0050): OpenCode 2, driven through its own `opencode serve`.
+/// The runner drives it; Crow doesn't start such a session yet
+/// (``init(agent:)`` maps no agent to it). Adding a harness is additive and
+/// doesn't change `v` (ADR 0035).
 public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
     case claude
     case codex
+    case opencode
     case unknown(String)
 
-    public static let knownCases: [AgentRuntimeHarness] = [.claude, .codex]
+    public static let knownCases: [AgentRuntimeHarness] = [.claude, .codex, .opencode]
 
     public var rawValue: String {
         switch self {
         case .claude: "claude"
         case .codex: "codex"
+        case .opencode: "opencode"
         case .unknown(let raw): raw
         }
     }
@@ -27,7 +32,7 @@ public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
 /// conversation.
 public struct AgentRuntimeSessionStarted: Sendable, Equatable, Codable {
     /// The harness's own conversation id (for Claude, the SDK session id;
-    /// for Codex, the thread id). Resuming by this id, in either runtime,
+    /// for Codex, the thread id; for OpenCode, its session id). Resuming by this id, in either runtime,
     /// continues the same conversation.
     public var conversationID: String
     public var harness: AgentRuntimeHarness

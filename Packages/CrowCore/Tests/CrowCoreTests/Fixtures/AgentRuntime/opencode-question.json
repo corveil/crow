@@ -1,0 +1,629 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-28T22:22:06.271Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "ses_d4140e044ffeWw703jKz9sU3VJ",
+      "harness": "opencode",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "mock/m1",
+      "permission_mode": "default",
+      "cwd": "/Users/jane/project",
+      "harness_version": "2.6.7"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-28T22:22:06.346Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-28T22:22:06.272Z",
+      "text": "Store the slugs.",
+      "delivery": "start",
+      "completed_at": "2026-12-28T22:22:06.346Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-28T22:22:06.346Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-28T22:22:06.473Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf1ffc0016AYKtdYzbHDO8Q:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:22:06.473Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Storage",
+            "question": "Where should the slugs be kept?",
+            "options": [
+              {
+                "label": "Postgres",
+                "description": "The database we have"
+              },
+              {
+                "label": "Redis",
+                "description": "Faster, one more service"
+              }
+            ]
+          },
+          {
+            "header": "Tests",
+            "question": "Which tests should I add?",
+            "multiple": true,
+            "options": [
+              {
+                "label": "Unit",
+                "description": "The slug function"
+              },
+              {
+                "label": "Route",
+                "description": "The redirect"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-28T22:22:06.473Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf1ffc0016AYKtdYzbHDO8Q:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-28T22:22:06.473Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Storage",
+            "question": "Where should the slugs be kept?",
+            "options": [
+              {
+                "label": "Postgres",
+                "description": "The database we have"
+              },
+              {
+                "label": "Redis",
+                "description": "Faster, one more service"
+              }
+            ]
+          },
+          {
+            "header": "Tests",
+            "question": "Which tests should I add?",
+            "multiple": true,
+            "options": [
+              {
+                "label": "Unit",
+                "description": "The slug function"
+              },
+              {
+                "label": "Route",
+                "description": "The redirect"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-28T22:22:06.473Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:opencode:frm_2bebf208800174Oem1YZL1p0aT",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_input",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T22:22:06.473Z",
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf1ffc0016AYKtdYzbHDO8Q:call_1_0",
+      "tool_name": "question",
+      "questions": [
+        {
+          "id": "q0",
+          "question": "Where should the slugs be kept?",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "Postgres",
+              "description": "The database we have"
+            },
+            {
+              "label": "Redis",
+              "description": "Faster, one more service"
+            }
+          ],
+          "header": "Storage"
+        },
+        {
+          "id": "q1",
+          "question": "Which tests should I add?",
+          "multi_select": true,
+          "options": [
+            {
+              "label": "Unit",
+              "description": "The slug function"
+            },
+            {
+              "label": "Route",
+              "description": "The redirect"
+            }
+          ],
+          "header": "Tests"
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-28T22:22:06.476Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:opencode:frm_2bebf208800174Oem1YZL1p0aT",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_input",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T22:22:06.473Z",
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf1ffc0016AYKtdYzbHDO8Q:call_1_0",
+      "tool_name": "question",
+      "questions": [
+        {
+          "id": "q0",
+          "question": "Where should the slugs be kept?",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "Postgres",
+              "description": "The database we have"
+            },
+            {
+              "label": "Redis",
+              "description": "Faster, one more service"
+            }
+          ],
+          "header": "Storage"
+        },
+        {
+          "id": "q1",
+          "question": "Which tests should I add?",
+          "multi_select": true,
+          "options": [
+            {
+              "label": "Unit",
+              "description": "The slug function"
+            },
+            {
+              "label": "Route",
+              "description": "The redirect"
+            }
+          ],
+          "header": "Tests"
+        }
+      ],
+      "resolved_at": "2026-12-28T22:22:06.476Z",
+      "answers": {
+        "q0": [
+          "Postgres"
+        ],
+        "q1": [
+          "Unit",
+          "Route"
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-28T22:22:06.476Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf1ffc0016AYKtdYzbHDO8Q:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:22:06.473Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Storage",
+            "question": "Where should the slugs be kept?",
+            "options": [
+              {
+                "label": "Postgres",
+                "description": "The database we have"
+              },
+              {
+                "label": "Redis",
+                "description": "Faster, one more service"
+              }
+            ]
+          },
+          {
+            "header": "Tests",
+            "question": "Which tests should I add?",
+            "multiple": true,
+            "options": [
+              {
+                "label": "Unit",
+                "description": "The slug function"
+              },
+              {
+                "label": "Route",
+                "description": "The redirect"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-28T22:22:06.476Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf1ffc0016AYKtdYzbHDO8Q:call_1_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-28T22:22:06.473Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Storage",
+            "question": "Where should the slugs be kept?",
+            "options": [
+              {
+                "label": "Postgres",
+                "description": "The database we have"
+              },
+              {
+                "label": "Redis",
+                "description": "Faster, one more service"
+              }
+            ]
+          },
+          {
+            "header": "Tests",
+            "question": "Which tests should I add?",
+            "multiple": true,
+            "options": [
+              {
+                "label": "Unit",
+                "description": "The slug function"
+              },
+              {
+                "label": "Route",
+                "description": "The redirect"
+              }
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-28T22:22:06.476Z",
+      "is_error": false,
+      "output_text": "User has answered your questions: \"Where should the slugs be kept?\"=\"Postgres\", \"Which tests should I add?\"=\"Unit, Route\". You can now continue with the user's answers in mind."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-28T22:22:06.506Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 120,
+        "window_tokens": 200000
+      },
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-28T22:22:06.529Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20a7001JYVeALiRWTU41u:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-28T22:22:06.529Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Name",
+            "question": "What is the table called?",
+            "options": [
+              {
+                "label": "slugs",
+                "description": "Plain"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-28T22:22:06.529Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20a7001JYVeALiRWTU41u:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-28T22:22:06.529Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Name",
+            "question": "What is the table called?",
+            "options": [
+              {
+                "label": "slugs",
+                "description": "Plain"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-28T22:22:06.529Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:opencode:frm_2bebf20c0001qwb6VOSMFpBcWY",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_input",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T22:22:06.529Z",
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20a7001JYVeALiRWTU41u:call_2_0",
+      "tool_name": "question",
+      "questions": [
+        {
+          "id": "q0",
+          "question": "What is the table called?",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "slugs",
+              "description": "Plain"
+            }
+          ],
+          "header": "Name"
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-28T22:22:06.531Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:opencode:frm_2bebf20c0001qwb6VOSMFpBcWY",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "user_input",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": true
+      },
+      "created_at": "2026-12-28T22:22:06.529Z",
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20a7001JYVeALiRWTU41u:call_2_0",
+      "tool_name": "question",
+      "questions": [
+        {
+          "id": "q0",
+          "question": "What is the table called?",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "slugs",
+              "description": "Plain"
+            }
+          ],
+          "header": "Name"
+        }
+      ],
+      "resolved_at": "2026-12-28T22:22:06.531Z",
+      "decision": "decline",
+      "feedback": "You choose."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-28T22:22:06.531Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20a7001JYVeALiRWTU41u:call_2_0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "cancelled",
+      "started_at": "2026-12-28T22:22:06.529Z",
+      "tool_name": "question",
+      "tool_kind": "question",
+      "input": {
+        "questions": [
+          {
+            "header": "Name",
+            "question": "What is the table called?",
+            "options": [
+              {
+                "label": "slugs",
+                "description": "Plain"
+              }
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-28T22:22:06.531Z",
+      "output_text": "You choose.",
+      "is_error": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-28T22:22:06.580Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20da001jMTkLCZ5uz5KXx#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "Postgres, with unit and route tests."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-28T22:22:06.580Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:opencode:ses_d4140e044ffeWw703jKz9sU3VJ:msg_2bebf20da001jMTkLCZ5uz5KXx#text0",
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-28T22:22:06.580Z",
+      "text": "Postgres, with unit and route tests.",
+      "completed_at": "2026-12-28T22:22:06.580Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-28T22:22:06.601Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 300,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 90
+      },
+      "duration_ms": 255
+    }
+  }
+]

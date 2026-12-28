@@ -185,6 +185,9 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         switch harness {
         case .claude: claude
         case .codex: codex
+        // The runner drives OpenCode (crow#2036); this host check doesn't
+        // cover it yet, so nothing starts one (crow#2037).
+        case .opencode: nil
         case .unknown: nil
         }
     }

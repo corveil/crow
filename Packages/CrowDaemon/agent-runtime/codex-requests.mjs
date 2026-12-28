@@ -112,7 +112,7 @@ function contractQuestion(q, fallbackId) {
 }
 
 /** An answer as the strings it holds: one string, or a list of them. */
-function picked(v) {
+export function picked(v) {
   if (typeof v === 'string') v = [v];
   return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()) : [];
 }
@@ -451,7 +451,7 @@ function firstPath(p) {
  * secrets redacted, its first REQUEST_COMMAND_MAX characters (the reason's
  * `Command` line says how many it left out), or undefined.
  */
-function requestCommand(command) {
+export function requestCommand(command) {
   const text = redactSecrets(command).trim();
   return text ? text.slice(0, REQUEST_COMMAND_MAX) : undefined;
 }
@@ -460,7 +460,7 @@ function requestCommand(command) {
  * A command line for a request: `Command: …` with its line breaks kept, the
  * first REQUEST_COMMAND_MAX characters of a longer one saying so.
  */
-function commandShown(command) {
+export function commandShown(command) {
   const text = redactSecrets(command).trim();
   if (!text) return '';
   if (text.length <= REQUEST_COMMAND_MAX) return `Command: ${text}`;
@@ -484,7 +484,7 @@ export function argvCommand(argv) {
 }
 
 /** The working directory line of a command's request. */
-function cwdShown(cwd) {
+export function cwdShown(cwd) {
   return str(cwd) ? `Working directory: ${oneLine(cwd, 1000)}` : '';
 }
 
@@ -494,12 +494,12 @@ function grantRootShown(root) {
 }
 
 /** A request's reason: one line per part, each part already in words. */
-function lines(...parts) {
+export function lines(...parts) {
   return parts.filter(Boolean).join('\n');
 }
 
 /** Parts of a reason as one line. Its cap is past anything a grant names in practice: a cut one ends in an ellipsis. */
-function sentence(...parts) {
+export function sentence(...parts) {
   return oneLine(parts.filter(Boolean).join(' '), 16000);
 }
 

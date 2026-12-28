@@ -15,7 +15,7 @@
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
 //                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?,
 //                 writable_roots?, review_isolation?, skills_plugin?}}
-//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex)
+//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex), {harness} (OpenCode)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
 //                binary and is still read; crow#1868. Only the harness started is loaded:
@@ -36,9 +36,20 @@
 //                the result says review_isolation: true, so crowd can tell a runner that
 //                applies it from an older one. The start answers once Codex has loaded
 //                the thread, so one that can't start or resume fails it.)
+//                (opencode, crow#2036: resume is the OpenCode session id; model is
+//                provider/model, or the gateway's own id behind one; effort is one of the
+//                model's variants; gateway {base_url} routes the session through Corveil
+//                and to nothing else, the key as Codex's. exclude_env and writable_roots
+//                as Codex's; mcp_servers too, with command, args, env, cwd, url,
+//                http_headers and enabled, and any other field refused. review_isolation:
+//                true and the Claude-only options are refused. There is no `auto`: a
+//                session that asks for it runs in `default`, and a `permission_mode`
+//                notice says so. import_history gets a `history_unavailable` notice:
+//                crow#2039.)
 //                (skills_plugin: the absolute folder of the plugin that holds Crow's
 //                skills for a work, review or job session; crow#1989. Claude loads it
-//                as a local plugin, Codex as an extra skills root)
+//                as a local plugin, Codex as an extra skills root, OpenCode as a skills
+//                folder)
 //                (prompt_suggestions: false turns off the suggested next message,
 //                on when absent; crow#1734)
 //                (import_history with resume: the conversation's earlier turns, read
@@ -101,7 +112,7 @@ export const RUNNER_PROTOCOL_VERSION = 1;
 export const DEFAULT_HARNESS = 'claude';
 
 /** What the notices call each harness. */
-const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex' };
+const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
 
 /** The permission modes a session may run in. `bypassPermissions` is not one:
  *  Crow never launches Claude Code that way. */
@@ -757,12 +768,14 @@ export function createRunner(deps) {
       return fail('the runner is shutting down');
     }
     bridge = b;
-    own = { name, startProblem };
+    own = { name, startProblem, gateway: o.gateway || undefined };
     reportedMode = b.permissionMode;
     if (o.resume) sdkSessionId = o.resume;
     log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
       + `${o.gateway ? ', through the gateway' : ''}${b.reviewIsolation ? ', clone config kept out' : ''})`);
-    const read = importing && typeof b.importHistory === 'function' ? await readOwnHistory(b) : null;
+    // A harness Crow can't read back yet (OpenCode, until crow#2039) says so, as a failed read does.
+    const canImport = typeof b.importHistory === 'function';
+    const read = importing ? (canImport ? await readOwnHistory(b) : { error: `Crow doesn't read ${name}'s earlier turns yet` }) : null;
     if (diedStarting || closing) {
       // What was read is dropped: it would follow the session's end, and an
       // empty store has the next start read it again.
@@ -777,6 +790,7 @@ export function createRunner(deps) {
     }
     if (read) publishOwnHistory(read, name, release);
     release();
+    reportOwnMode(o.permission_mode);
     answered = true;
     // A review's isolation, as applied, so crowd can tell a runner that keeps
     // the clone's config out from an older one that would load it (crow#1875).
@@ -992,15 +1006,29 @@ export function createRunner(deps) {
    * running turn keeps what it started with.
    */
   function setOwnOptions(o) {
-    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model }, env);
+    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model, gateway: own.gateway }, env);
     if (problem) return fail(problem);
     const change = {};
     if (o.permission_mode) change.permission_mode = o.permission_mode;
     if (o.model === null || (typeof o.model === 'string' && o.model)) change.model = o.model;
     if (o.effort === null || o.effort) change.effort = o.effort;
     bridge.setOptions(change);
-    if (change.permission_mode) reportedMode = change.permission_mode;
+    if (change.permission_mode) {
+      reportedMode = bridge.permissionMode;
+      reportOwnMode(change.permission_mode);
+    }
     return ok({ applied: busy() ? 'after_turn' : 'now' });
+  }
+
+  /**
+   * Tell crowd when a harness with its own bridge runs in another mode than
+   * the one asked for: OpenCode has no `auto` (crow#2036).
+   */
+  function reportOwnMode(asked) {
+    const mode = bridge.permissionMode;
+    if (!asked || mode === asked) return;
+    notice('info', 'permission_mode', `${own.name} has no ${MODE_LABELS[asked] || asked} mode in Crow, so this session's permission mode is ${MODE_LABELS[mode] || mode}.`,
+      { permission_mode: mode, previous: asked });
   }
 
   /** Apply a change to the live query (`applyChange`), which `options` waits for. */
