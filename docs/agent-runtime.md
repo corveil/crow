@@ -510,7 +510,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 ## Not in v1
 
 - **Plan mode's own plan card, and checkpoints with rewind.** A session can plan, and its plan arrives as an approval (Keep planning or Approve), but there is no plan card that follows it, and no rewind.
-- **Other agents.** The SDK runtime runs Claude Code and Codex only. Other agents may join later through the same event contract.
+- **Other agents.** The SDK runtime runs Claude Code and Codex only. OpenCode, Grok Build, Antigravity and Muse Code are planned, in that order, and Grok Build is to replace Cursor ([ADR 0050](adr/0050-terminal-only-agents-verdicts.md), [crow#2035](https://github.com/corveil/crow/issues/2035)).
 - **Signing Codex in from Crow.** Codex signs in with `codex login` only: Crow shows the state and never starts a sign-in.
 - **Rewind.** A Codex thread can't be rolled back from Crow ([crow#1637](https://github.com/corveil/crow/issues/1637)).
 - **Auto-compact.** Crow's opt-in compaction before the prompt cache expires ([context-compaction.md](context-compaction.md)) skips SDK sessions.

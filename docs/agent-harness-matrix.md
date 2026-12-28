@@ -2,11 +2,12 @@
 
 Crow can drive several coding agents ("harnesses") through one adapter protocol,
 [`CodingAgent`](../Packages/CrowCore/Sources/CrowCore/Agent/CodingAgent.swift):
-**Claude Code**, **Cursor**, **OpenAI Codex**, **OpenCode** (sst/opencode),
+**Claude Code**, **Cursor**, **OpenAI Codex**, **OpenCode** (anomalyco/opencode, once sst/opencode),
 **Grok Build** (xai-org/grok-build), the Tier-2 **Antigravity** (Google's
 `agy` CLI), and the Tier-2 **Muse Code** (Meta's `muse` CLI). Claude Code is the reference implementation and the default; the
 others ship with deliberate gaps, and Antigravity / Muse ship as **Tier-2 /
-experimental** (closed-source, vendor-auth-locked — see their sections below).
+experimental** (closed-source, and as Crow runs them they use the vendor's own
+sign-in and models — see their sections below).
 
 This page is the living reference for **what each harness can do and why the
 gaps exist**. The *architecture* of the adapter is
@@ -23,7 +24,9 @@ capabilities, update this table in the same PR.
 > here when a cell is wrong and is not filed as a ticket. New gap tickets are
 > only for the SDK path.
 > [ADR 0015](adr/0015-harness-capability-tiers.md#terminal-tier-frozen-2026-12-10)
-> has the rule and what an audit checks now.
+> has the rule and what an audit checks now. Codex has moved since. What happens to
+> the other five is in
+> [Running without a terminal](#running-without-a-terminal-the-sdk-runtime).
 
 > **Scope.** "Harness" here means a *coding agent* (`CodingAgent` /
 > `AgentKind`). Do not confuse it with the *task/code provider* abstraction
@@ -45,7 +48,7 @@ capabilities, update this table in the same PR.
 | Resume / continue | ✅ `--continue` | ✅ `--continue` (job/review restart, #829); `agent persist` evaluated and **declined** (CROW-1175 — TTY-detach, no-ops in `$TMUX`) | ✅ `resume <id>` of the session's own thread (recorded id, else newest same-cwd non-subagent rollout under the launch's provider, else fresh; CROW-1542). Was `resume --last`, which reopened subagent / other-worktree threads | ⚠️ `--continue` re-enters TUI, no history | ✅ `-c`/`-r` (run-then-`-c`; job/review restart) | ⚠️ `-c` (machine-global most-recent; no per-run id, FR #7) | ⚠️ `muse resume` after `muse exec --prompt-file` (workspace-scoped; `--session-id` unused — needs-eval) |
 | Remote control | ✅ native `--rc --name` | ⚠️ faked via `crow send` paste (`agent persist` is not native RC — CROW-1175) | ⚠️ faked via `crow send` paste (native `remote-control` unwired — see below; paste re-verified into the main composer on 0.172.0 with the TUI workspace on, CROW-1521) | ⚠️ faked via `crow send` paste | ⚠️ faked via `crow send` paste (native 2.0 `/remote` is machine-global, declined CROW-1573; native ACP `grok agent serve` deferred) | ✅ native session-scoped `--remote-control` on interactive launches (ADC-guarded, no `--name`; CROW-1428) | ⚠️ faked via `crow send` paste (no native RC) |
 | Auto-permission | ⚠️ `--permission-mode auto` (the one-time question before the first extra-workdir Read, 2.1.257–2.1.338, was removed in 2.1.339, #1673; with `blockReadsOutsideWorkingDirectories` on, outside Reads are still blocked and outside-path Bash asks ≥ 2.1.327, CROW-1523, and Crow warns at launch, CROW-1527; `--permission-prompts none` is print-mode only — declined CROW-1215; behind a gateway ≥ 2.1.319 needs the server-side check — Corveil forwards it, gateway launches export `CLAUDE_CODE_AUTO_MODE_SERVER=1`, CROW-1426) | ✅ `--force --approve-mcps` (Run Everything, #829; `--auto-review` declined — stalls on an approval card and loses to a persisted Run Everything, CROW-1345) | ✅ `-a never -s workspace-write` (`.job`, interactive); ⚠️ `.review` routes approvals to Auto-review (`approvals_reviewer=auto_review`, ≥ 0.166.0, CROW-1406), but the clone's folder-trust screen (once per PR) and Crow's unseeded hook-trust screen (per session, once trusted) still need a person | ⚠️ runtime-probed `--auto`, `.job` only | ✅ `--always-approve` + hard `--deny` (`rm -rf /` literals) on `.work`/`.job` when Crow Auto is on (CROW-1037); reviews stay human-gated | ✅ Auto mode via `--settings '{"agentMode":"auto"}'` on `.work`/`.job`/Manager (CROW-1427; `--mode auto` is a silent no-op on 1.5.5); reviews keep the user's mode; never `--dangerously-skip-permissions` | ⚠️ `--disable-approval` (sandbox stays; **never** `--yolo` / `--disable-sandbox`) on `.job`/`.review`/Manager when auto-perm is on |
-| Hooks transport | per-worktree `.claude/settings.local.json` | per-worktree `.cursor/hooks.json` (#829) | per-worktree `.codex/hooks.json` (CROW-1060; `config.toml` `[features] hooks = true` enables the subsystem). ⚠️ **Not loaded in a linked worktree** (every `.work`/`.job` session): Codex reads the main clone's `.codex/hooks.json` instead (openai/codex#21969, #1669; terminal tier frozen, not fixed) | per-worktree `.opencode/plugins/crow-hooks.js` (CROW-831; global `~/.config/opencode/plugins/` fallback self-suppresses) | per-worktree `.grok/hooks/crow.json` | per-worktree `.agents/hooks.json` (#860) | per-worktree `.muse/hooks.json` (Claude-compatible schema; **needs-eval** — JSON shape not confirmed against a real binary) |
+| Hooks transport | per-worktree `.claude/settings.local.json` | per-worktree `.cursor/hooks.json` (#829) | per-worktree `.codex/hooks.json` (CROW-1060; `config.toml` `[features] hooks = true` enables the subsystem). ⚠️ **Not loaded in a linked worktree** (every `.work`/`.job` session): Codex reads the main clone's `.codex/hooks.json` instead (openai/codex#21969, #1669; terminal tier frozen, not fixed) | per-worktree `.opencode/plugins/crow-hooks.js` (CROW-831; global `~/.config/opencode/plugins/` fallback self-suppresses) | per-worktree `.grok/hooks/crow.json` | per-worktree `.agents/hooks.json` (#860) | per-worktree `.muse/hooks.json` (Claude-compatible schema, which Meta now documents, #1994; not run against a real binary) |
 | Hook → session scope | ✅ per-session UUID | ✅ per-session UUID (#829) | ⚠️ per-session UUID written (CROW-1060; notify bridge retired), but never read in `.work`/`.job` linked worktrees, so those sessions get no hook-driven state (#1669) | ✅ per-session UUID (CROW-831) | ✅ per-session UUID | ✅ per-session UUID | ✅ per-session UUID (baked into the command) |
 | Hook async delivery | ✅ `PostToolUse*` async | ⚠️ declared, timing unverified | ✅ `PostToolUse` async, **gated on `codex ≥ 0.148.0`** (older → sync; CROW-999/1060) — timing safe by construction (CROW-1065); **`Interrupt` stays sync** (CROW-1177; mutates completion). Moot in `.work`/`.job` linked worktrees, where no Codex hook loads (#1669) | ⚠️ names verified, timing unverified | ❌ sync-only (async support unverified) | ❌ no `async` in Antigravity's schema — all sync | ❌ sync-only (async field unverified; declaring one risks a parse failure) |
 | MCP (e.g. Jira) | ✅ `jira` MCP server via `~/.claude.json` | ✅ `jira` bridged into `~/.cursor/mcp.json` (#829) | ✅ mirrored from `~/.claude.json` into `config.toml` | ✅ mirrored from `~/.claude.json` into `opencode.json` (CROW-831) | ✅ mirrored from `~/.claude.json` into `~/.grok/config.toml` (CROW-1205) | ✅ mirrored from `~/.claude.json` into `~/.gemini/config/mcp_config.json` (CROW-1207) | ✅ mirrored from `~/.claude.json` into `~/.config/muse/settings.json` (CROW-1209) |
@@ -55,7 +58,7 @@ capabilities, update this table in the same PR.
 | Gateway env / trust seed / telemetry | ✅ Claude special-case | ⚠️ trust seed only (`--trust`, per-launch, every kind) | ⚠️ trust seed (`[projects."…"]` in `config.toml`) + gateway **opt-in per gateway** (`-c` provider overrides → Corveil `/v1/responses`, CROW-1407 / ADR 0030); no telemetry | ❌ | ⚠️ trust seed only (`[folders."…"]` in `~/.grok/trusted_folders.toml`) | ❌ | ⚠️ trust seed only (`--trust-workspace`, per-launch, withheld from `.review`) |
 | Rename passthrough (`/rename`) | ✅ | ✅ | ✅ | ✅ | ✅ (alias `/title`) | ❌ unverified on v1.1.7 (opt-out `nil`) | ❌ unverified (documented slash set has no `/rename`; opt-out `nil`) |
 | Interactive TUI uses alt screen (`smcup`) | ✅ Claude Code requests it | ❌ inline renderer — unified 50k scrollback like a shell (CROW-1010) | ❌ **verified** inline (`alternate_on=0`, 0.141.0, CROW-1001); 0.157+ defaults to an alt-screen transcript it won't mouse-scroll under `mouse off`, so Crow launches `--no-alt-screen` (CROW-1319); re-verified inline on 0.172.0 with the default-on TUI workspace, whose command center opens only on `←` (CROW-1521) | ❌ unverified; inherits inline default | ❌ unverified; inherits inline default | ❌ unverified; inherits inline default | ❌ unverified; inherits inline default |
-| Self-host / local models | provider-dependent | provider-dependent | provider-dependent | provider-dependent | ✅ `config.toml` `[model.*]` → any OpenAI/Anthropic-compatible or local (Ollama) endpoint | ❌ **permanent** — closed-source, Google-Sign-In/GCP-locked (Gemini 3 Pro / Claude Sonnet 4.5 only) | ❌ **permanent** — closed-source, Meta-auth-locked (browser sign-in or `META_API_KEY`; default model Muse Spark 1.2) |
+| Self-host / local models | provider-dependent | provider-dependent | provider-dependent | provider-dependent | ✅ `config.toml` `[model.*]` → any OpenAI/Anthropic-compatible or local (Ollama) endpoint | ❌ not wired — closed-source, Google sign-in; a gateway URL exists, other models not known (#1993) | ❌ not wired — closed-source, Meta sign-in or `META_API_KEY`; its endpoint is configurable, other models not known (#1994) |
 
 Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 
@@ -123,6 +126,37 @@ Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 > `LaunchScaffold`, the file-based analogue of Codex's `config.toml` mirror. The
 > remaining OpenCode gaps are unchanged: `.work` still launches bare (a product
 > choice, not a missing flag), and native RC stays a `crow send` paste.
+
+## Running without a terminal (the SDK runtime)
+
+Claude Code and Codex run on the [SDK runtime](agent-runtime.md) as well as in a
+terminal. The other five run in a terminal only. Studies in December 2026 asked
+what each could run on instead, and
+[ADR 0050](adr/0050-terminal-only-agents-verdicts.md) records the verdicts. The
+work is epic [#2035](https://github.com/corveil/crow/issues/2035), not started
+yet.
+
+| | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
+|---|---|---|---|---|---|
+| **Verdict** | Move | Replaced by Grok Build | Move, after a probe | Move, after a probe | Move, after a probe and Meta's terms |
+| **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
+| **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | Read, 1.0.45 source and 1.0.116 / 2.0.25 binaries | Read, to 1.6.4 | Read, SDK 1.5.5 |
+| **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
+| **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
+| **A message with a rejection** | Yes | No: ACP has no place for one | No, the same | No, the same | Not checked |
+| **Questions** | Yes | No | Yes, vendor method | Yes | Yes |
+| **Crow's brief** | Yes, a session instruction entry | Not checked | Not known: ACP's `systemPrompt`, if the agent advertises it ([#2040](https://github.com/corveil/crow/issues/2040)) | Not known, the same ([#2043](https://github.com/corveil/crow/issues/2043)) | Yes, `developerPrompt`; it replaces the user's own |
+| **Steer / queue** | Both | Neither: a second prompt cancels the turn | Both, vendor methods | Steer; Crow would hold the queue | Both |
+| **Interrupt, resume by id, model choice** | Yes | Yes | Yes | Yes | Yes |
+| **Usage** | Yes | No over ACP | Partly | Partly | Yes |
+| **Subagents** | Yes | Partly | Partly | Partly | Yes |
+| **Workspace gateway** | Works against a mock; the key must be hidden from commands | No | Likely, with a Corveil key | Possible, not ready | Probably, with an API key |
+| **Log upload** | No: OpenCode 2 changed its tables ([#2038](https://github.com/corveil/crow/issues/2038)) | With a small change | Likely on 1.x, not known on 2.x | Probably | Yes |
+| **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992) | [#1993](https://github.com/corveil/crow/issues/1993) | [#1994](https://github.com/corveil/crow/issues/1994) |
+
+For Grok Build, Antigravity and Muse Code, a "yes" here comes from the vendor's
+docs or source. Nobody has run them for Crow this way. Each one's probe replaces
+its column with what was seen.
 
 ## Notes per dimension
 
@@ -1025,13 +1059,15 @@ All harnesses report lifecycle events by shelling out to `crow hook-event`, but
   `MuseHookConfigWriter`). Event names are documented
   (`SessionStart` / `UserPromptSubmit` / `PreToolUse` / `PermissionRequest` /
   `PostToolUse` / `Stop` plus LLM/compact/subagent events). The on-disk JSON
-  **shape** is a needs-eval pin: Crow writes a Claude-compatible
-  `{ "hooks": { "<Event>": […] } }` document because the names match Claude
-  and Muse already Claude-compat-loads `CLAUDE.md` / `.claude/skills`. `PreToolUse`
+  **shape** was a guess that proved right: Crow writes a Claude-compatible
+  `{ "hooks": { "<Event>": […] } }` document, and Meta's
+  [hooks page](https://meta-models.github.io/muse-code-sdk/latest/guides/extend/hooks/)
+  now documents that format (read 2026-12-26, #1994; not run). `PreToolUse`
   is deliberately not registered (stdout verdict unverified; Antigravity's
-  lesson). User/project hooks also require `muse hooks trust <key>` before they
-  run; `--trust-workspace` *loads* them. Whether load implies run is
-  **needs-eval** — state detection may stay dark until a real binary confirms.
+  lesson). The same page says `--trust-workspace` is enough to run project hooks,
+  and that there is no `muse hooks` command, so the older `muse hooks trust <key>`
+  step looks out of date. A review withholds that trust, so its hooks don't run
+  and it reports no state.
   A git-tracked or user-owned `.muse/hooks.json` is left untouched.
 
 Every harness now gets **per-session UUID scope** — Claude, Cursor, Codex, Grok,
@@ -1332,9 +1368,11 @@ CROW-1060. See [ADR 0015](adr/0015-harness-capability-tiers.md).
   sidecar lets Crow refresh or un-mirror its own write. The `MuseLauncher`
   prompt instructs the `jira_*` MCP tools when a Claude `jira` source is
   present, and keeps `acli` only as the no-MCP fallback. Review clones
-  still strip `.muse/` + `.agents/` (`stripMuseConfigFromReviewClone`) —
-  official docs put MCP only in the user settings file, not a project
-  path Crow would write.
+  still strip `.muse/` + `.agents/` (`stripMuseConfigFromReviewClone`).
+  `mcpServers` is the current settings key, and `mcp_servers`, which Crow
+  writes, is accepted as the older spelling. Muse now also reads a project
+  `.mcp.json`, in a trusted workspace only, which a review never is (docs,
+  read 2026-12-26, #1994).
 
 ### Review (`/crow-review-pr`)
 
@@ -1720,29 +1758,31 @@ working; `PostToolUse` → working-heartbeat. **`PreToolUse` is deliberately not
 registered** — it demands a strict `{"decision":…}` stdout verdict and a
 mis-shaped reply denies every tool call (cmux #5358), so — like Antigravity's own
 bundled vibe-island plugin — Crow stays off it. **Consequence — named tool
-activity is a Tier-2 gap:** `PostToolUse` stdin carries no tool name (only
-`stepIdx`/`error`), and `toolCall.name` lives on `PreToolUse` alone, so Crow can
+activity is a Tier-2 gap:** on 1.4.6, `PostToolUse` stdin carried no tool name (only
+`stepIdx`/`error`), and `toolCall.name` was on `PreToolUse` alone, so Crow could
 signal "a tool ran, still working" but not *which* tool. `agy` 1.5.4 added
-`hookEventName`, `cwd` and `toolCall.id` to every hook's stdin, so a
-`PostToolUse` can be matched to its `PreToolUse`. That does **not** close this
-gap. The name is still on `PreToolUse` only, and pairing would mean
-registering the event Crow stays off for the verdict-risk reason above. It is
-also unverified here: the installed `agy` is 1.4.6. Left unwired (CROW-1428). `EngineHookRPCHandlers`'s
-`hookToolName` reads `tool_name` or the nested `toolCall.name` (future-proofing a
-`PreToolUse` re-enable; a no-op for the currently-registered events). Structured transports now exist upstream but are **not adopted** (see
-*ACP / stream-json* below). Gaps: no dedicated "awaiting-input" event, and
+`hookEventName`, `cwd` and `toolCall.id` to every hook's stdin (CROW-1428), and
+Google's [hooks docs](https://antigravity.google/docs/hooks) now show the tool's
+name on `PostToolUse` too (read 2026-12-26, #1993; not run). Crow's
+`hookToolName` (`EngineHookRPCHandlers`) already reads `tool_name` or the nested
+`toolCall.name`, so a newer `agy` may show the tool's name with no change here.
+That isn't checked. Structured transports exist upstream too (see *ACP /
+stream-json* below). Gaps: no dedicated "awaiting-input" event, and
 headless `-p` historically drops stdout on a **non-TTY** — which doesn't bite
 Crow because it launches `agy` inside a tmux PTY, so no shim is needed on the
 `.job` `-p` path.
 
-**ACP / stream-json — evaluated, not adopted (CROW-1428).** The old gap
+**ACP / stream-json — not adopted in November 2026 (CROW-1428), and planned since
+2026-12-27 ([ADR 0050](adr/0050-terminal-only-agents-verdicts.md)).** The first
+reason below no longer holds: the SDK runtime runs sessions without a terminal.
+The rest of this note is the record of the earlier evaluation. The old gap
 statements are false upstream. `agy` print mode has `--output-format
 json|stream-json` (on 1.4.6). `--input-format stream-json` runs one turn per
 NDJSON stdin message in one conversation (1.1.15), and `finished_reason` was
 added in 1.4.11. `agy acp` is an Agent Client Protocol server over stdio
 (1.5.0, sessions fixed in 1.5.1/1.5.4). It is absent on the installed 1.4.6,
 which falls through to the root help. These would close FRs #119/#597/#31. Crow
-still doesn't use them, for three reasons:
+didn't use them, for three reasons:
 - **It would be a second drive path.** Crow drives every harness as an
   interactive TUI in a tmux PTY ([ADR 0001](adr/0001-tmux-only-terminal-backend.md)).
   The operator watches and types into that pane, and `crow send`, readiness,
@@ -1757,19 +1797,20 @@ still doesn't use them, for three reasons:
   them, not unlock a missing tier.
 - **Version floor.** ACP needs `agy` ≥ 1.5.0, above what is installed here.
 
-Revisit if Crow adds a non-TUI session kind. A headless `.job` is the natural
-first candidate: stream-json would give it a real completion signal and
-`finished_reason`. Write that up as an ADR before wiring. This note is the
-evaluation, not a decision to pursue.
+ADR 0050 is the decision this note asked for. It uses `agy acp`, not stream-json,
+which can't take an approval from outside.
 
-**Permanent gap — self-host.** The `agy` binary is **closed-source** and auth is
-**Google Sign-In / GCP**, so it runs only against Google's cloud models (Gemini
-3 Pro default, Claude Sonnet 4.5) — never an arbitrary self-hosted/local model.
-That fails Corveil's self-host axis and is a **fixed** gap, not a phase.
+**Self-host gap — not wired, and not permanent as this page used to say.** The
+`agy` binary is **closed-source** and signs in with **Google Sign-In / GCP**, so
+as Crow runs it, it uses Google's cloud models only (Gemini 3 Pro default, Claude
+Sonnet 4.5). But `AGY_LLM_GATEWAY_URL` can send its model traffic to another
+endpoint, in Gemini's format by default (docs, read 2026-12-26, #1993). Whether a
+self-hosted model works behind it is not known.
 
 **⚠️ Supply-chain note (the gate this adapter was built behind).** The
-`google-antigravity` GitHub org is `is_verified: false` (confirmed via
-`gh api orgs/google-antigravity`), was created 2025-11-04, and is **not** one of
+`google-antigravity` GitHub org was `is_verified: false` when this was written (via
+`gh api orgs/google-antigravity`) and **is verified now** (2026-12-26, #1993). It
+was created 2025-11-04, and is **not** one of
 Google's canonical orgs (`google`, `google-gemini`); its `antigravity-cli` repo
 is README-only (no source, no license) — a community mirror/tracker. Crow's
 `findBinary()`/`fallbackCandidates` are therefore **never** wired to that org's
@@ -1814,10 +1855,12 @@ is children share the lead's workspace. A user who enables isolation in
 `~/.config/muse/settings.json` can still leak worktrees — documented
 **wire-worthy** follow-up if a disable/isolate path appears.
 
-**Permanent gap — self-host.** The `muse` binary is **closed-source** and auth
-is **Meta browser sign-in or `META_API_KEY`**, so it runs only against Meta's
-cloud models (default `muse-spark-1.2`) — never an arbitrary self-hosted/local
-model. That fails Corveil's self-host axis and is a **fixed** gap, not a phase.
+**Self-host gap — not wired, and not permanent as this page used to say.** The
+`muse` binary is **closed-source** and signs in with **Meta browser sign-in or
+`META_API_KEY`**, so as Crow runs it, it uses Meta's cloud models only (default
+`muse-spark-1.2`). But its settings take a `base_url` for another endpoint, and
+its protocol has a state for one that needs no credential (Meta's SDK and docs,
+read 2026-12-26, #1994). Which other models work is not known.
 
 **⚠️ Supply-chain / probe note.** Crow never installs `muse`. Resolution is
 PATH-first (picking up whatever the official `https://dev.meta.ai/install.sh`
@@ -1883,11 +1926,11 @@ against current upstream CLIs.
 | OpenCode 2 background subagents: a root's `session.execution.succeeded` is not done while a subagent runs; `experimental.idle` lists the outstanding work | opencode **2.3.0** (#63382, behaviour change); `experimental.idle` since **2.2.1** (#59437), `codemode` kind **2.3.1**, `video` kind and automations **2.4.0** (#63666, #65296); source re-read at **v2.4.1**; automation tool removal live-probed at **v2.4.2** (CROW-1526) | `OpenCodeHookConfigWriter.pluginSourceV2` | 2026-11-19 (CROW-1464). A root ending emits `Stop` only when the current execution's `experimental.idle` report lists no non-shell work, or (no report, or a `failed`/`interrupted` ending) no tracked child session is running. Shells never hold, mirroring upstream's TUI. Re-checked 2026-11-25 at **v2.4.1** (CROW-1522). **`video` holds**, like `image`. It is finite: `video-generation.ts` gives up 2h after submission. A restart re-tracks a running job (`restart.ts` `recoverVideoJob`), and its notice wakes the session. Upstream's TUI "done" holds on none of `image`/`video`/`codemode`, only on running direct children, so TUI parity would also drop the `image`/`codemode` holds and let a job complete before its outputs exist. Crow keeps the shell-only exclusion, which is about work that never ends. **Automations:** an automation's `{ subagent }` run is a `ses_aut_*` child that reports to no one, so child tracking now skips it (it could hold a failed or interrupted root ending forever). A `prompt` automation that wakes a root after `Stop` shows as a new turn and a new `Stop`. On a `.job` that is unattended work after `.completed`, so automations are off for `.job`/`.review`. No per-launch lever exists: `OPENCODE_CONFIG_CONTENT` is read by the shared background server, so it is a no-op or leaks to every session. **Wired 2026-11-26 (CROW-1526), verified on a live v2.4.2 server** (scratch `HOME`/`XDG_*`, own port, no model turns): the per-project plugin removes every tool whose `options.namespace` is `automation` via `ctx.tool.transform`, unless `crow get-session` (now carrying `kind`) answers `work` or `manager`. Live: `.job`/`.review` worktrees list none of the five `automation_*` tools, a `.work` worktree of the same project keeps all five, and the removal holds when a repo `opencode.json`, `opencode.jsonc` or `.opencode/opencode.jsonc` sets `"automations": true` and config reloads. Code Mode reads the same registry (`tool.ts` `snapshot`), so `tools.automation.*` goes too. The removal is registered before the lookup and lifted with `ctx.tool.reload()`, so no turn sees the tools while the kind is unknown, and a failed lookup keeps them off. The rejected alternative, a Crow-owned `.opencode/opencode.jsonc` with `"automations": false`, would also gate the scheduler, but live precedence is `.opencode/opencode.jsonc` > `.opencode/opencode.json` > root `opencode.jsonc` > root `opencode.json`, so Crow would have to overwrite a file a repo can track (and a review PR can restore). Not gated: the scheduler and the server's `automation.*` routes (config-only), and the `/automation` command (the V2 command editor has no `remove`; without the tools it cannot create anything). Re-check if `experimental.idle` is renamed or loses the experimental prefix (the fallback keeps it fail-closed meanwhile), if `SessionIdleBackground` gains another long-lived kind, if the video deadline is lifted, if `Automation.isRunSession` changes its `ses_aut_` prefix, if upstream adds a foreground-subagent option back, or if the automation tools leave the `automation` namespace or `ctx.tool.transform`/`reload` change. A live 2.3.x/2.4.x TUI probe of the event order is still open |
 | Antigravity flags (`agy` hooks events, `-p` non-TTY stdout, `-c`/`--conversation` resume) | `agy` **1.4.6** (`agy --help` re-probed; changelog read to **1.5.5**) — root flags now also include `--remote-control`, `--mode accept-edits\|auto\|plan`, `--output-format text\|json\|stream-json`, `--input-format`, `--json-schema`, `--print-timeout`, `--sandbox`, `--effort`; subcommands add `remote-control`, `plugin`, `mic-serve`; `acp` only from 1.5.0 | `AntigravityAgent` / `AntigravityHookConfigWriter` | 2026-11-11 (CROW-1428) — `-p`, `-c`, `--conversation` unchanged. Re-probe on upgrade |
 | Antigravity session-scoped Remote Control (`--remote-control`) | `agy` **≥ 1.2.6** (flag), **1.1.19** free-port fix, **1.3.3** ADC exits with an error; probed live on **1.4.6** — two concurrent panes, distinct connections, `paste-buffer` still drives, ADC → exit 2 | `AntigravityLaunchArgs.remoteControlSuffix` | 2026-11-11 (CROW-1428) — wired on interactive launches behind the `AGY_ADC_AUTH` shell guard. Re-check if a `--name`-style label appears (then label with the session name) or ADC gains RC support (then drop the guard). The `agy remote-control start` OS service stays unwired (machine-global) |
-| Antigravity structured-stdout / ACP (would promote toward first-class parity) | `--output-format json\|stream-json` + `--input-format stream-json` present on **1.4.6**; `finished_reason` **1.4.11**; `agy acp` **1.5.0** (fixes 1.5.1/1.5.4) — upstream FRs **#119/#597/#31** landed | `AntigravitySignalSource` | 2026-11-11 (CROW-1428) — evaluated, **not adopted**: a second, non-tmux drive path against ADR 0001 (Cursor's adapter likewise shipped without the stream-json #829 scoped). Revisit with an ADR if Crow adds a headless session kind |
-| Antigravity hook stdin `hookEventName` / `cwd` / `toolCall.id` | `agy` **1.5.4** (changelog); installed **1.4.6** — unverified | `AntigravitySignalSource` / `EngineHookRPCHandlers.hookToolName` | 2026-11-11 (CROW-1428) — not wired. `toolCall.id` pairs `PostToolUse`↔`PreToolUse`, but the tool *name* is still `PreToolUse`-only, which Crow doesn't register. Re-check on ≥ 1.5.4 whether `PostToolUse` carries `toolCall.name` |
+| Antigravity structured-stdout / ACP (would promote toward first-class parity) | `--output-format json\|stream-json` + `--input-format stream-json` present on **1.4.6**; `finished_reason` **1.4.11**; `agy acp` **1.5.0** (fixes 1.5.1/1.5.4) — upstream FRs **#119/#597/#31** landed | `AntigravitySignalSource` | 2026-11-11 (CROW-1428) — evaluated, **not adopted**: a second, non-tmux drive path against ADR 0001 (Cursor's adapter likewise shipped without the stream-json #829 scoped). **Superseded 2026-12-27:** Crow has a runtime without tmux now, and [ADR 0050](adr/0050-terminal-only-agents-verdicts.md) plans `agy acp` on it after a probe (#2043) |
+| Antigravity hook stdin `hookEventName` / `cwd` / `toolCall.id` | `agy` **1.5.4** (changelog); installed **1.4.6** — unverified | `AntigravitySignalSource` / `EngineHookRPCHandlers.hookToolName` | 2026-11-11 (CROW-1428) — not wired. `toolCall.id` pairs `PostToolUse`↔`PreToolUse`, but the tool *name* is still `PreToolUse`-only, which Crow doesn't register. **Corrected 2026-12-26 (#1993):** the hooks docs now show the tool's name on `PostToolUse` too. Read, not run |
 | Antigravity folder-trust prompt on interactive launch | `agy` **1.4.6** — `Do you trust the contents of this project?` per folder (stored in `~/.gemini/antigravity-cli/settings.json` `trustedWorkspaces`; a trusted dev root does **not** cover a worktree below it); `-p` runs in an untrusted folder without it | none — Crow seeds no Antigravity trust | 2026-11-11 (CROW-1428) — found on this pass, not fixed. A fresh `.work` pane and the `-c` resume of a `.job`/`.review` open on this prompt (attended: the operator answers; unattended `-c` resume: stalls). Seeding trust for review clones would be wrong (they are attacker-controlled); a work-worktree seed would need its own ticket |
 | Antigravity bounded auto-permission: Auto agent mode via `--settings '{"agentMode":"auto"}'`, **not** `--mode auto`. `--mode` is applied before sign-in and silently falls back to `default` (log `auto mode is unavailable`; `-p`: `not available for this account`). `--settings` lands after sign-in and beats a persisted `agentMode`. An undecided sandbox-exit review soft-denies under `-p` (exit 0) and waits on a TUI card interactively. `.review` is excluded | **min: `agy` ≥ 1.3.5** (Auto mode); probed **1.5.5** in a private tmux server. Default mode under `-p` soft-denies every command | `AntigravityLaunchArgs.autoPermissionSuffix`, `AntigravityAgent.autoLaunchCommand` (`.review` guard) | 2026-11-11 (CROW-1427) — **wired**. Switch to `--mode auto` once it survives startup (`SetCycleMode called: auto` with no `unavailable` line). Re-check `.review` only if a sandbox-exit review can be kept from reading PR text |
-| Antigravity official-installer provenance (supply-chain gate) unconfirmed | `google-antigravity` org `is_verified: false`; pin `antigravity.google` | `AntigravityAgent.fallbackCandidates` | 2026-07-26 — confirm before promoting out of Tier-2 |
+| Antigravity official-installer provenance (supply-chain gate) unconfirmed | `google-antigravity` org `is_verified: false`; pin `antigravity.google` | `AntigravityAgent.fallbackCandidates` | 2026-07-26. **2026-12-26 (#1993):** the org is verified now. The exact install path is still unconfirmed |
 | Antigravity review-clone strip list exhaustiveness: is any project-scope config `agy` reads **outside** `.agents/` + `.gemini/` still uncovered? | `agy` **v1.1.7**; user-scope MCP is `<$GEMINI_CONFIG_HOME or ~/.gemini/config>/mcp_config.json` (`AntigravityMCPConfigWriter`, CROW-1207). `AntigravityLaunchArgs` notes approval posture is governed by `settings.json` modes | `stripAntigravityConfigFromReviewClone` | 2026-09-07 (CROW-1207) — the user-scope writer confirms official docs: global MCP is `mcp_config.json` under `GEMINI_CONFIG_HOME` (default `~/.gemini/config`), not a project file Crow writes. The strip still removes `.agents/` **and** `.gemini/` **defensively** (a project `.agents/mcp_config.json` or `.gemini/settings.json` could carry `mcpServers`/`always-proceed`). So the question remains "is the strip **list exhaustive**" — confirm no other project-scope surface on the manual pass before promoting out of Tier-2 |
 | Antigravity hook re-read timing: does `agy` read `.agents/hooks.json` **once at process start**, or per-event? | `agy` **v1.1.7** — unverified; assumed start-only | `prepareWorktreeForAgentLaunch` (launch-time strip) + `crow-review-pr` Step 1 re-strip (CROW-960) | 2026-08-28 (CROW-960) — the launch-time strip still mitigates a hook restored *between* launches. The review skill (and the re-review prompt) now re-strips immediately after `gh pr checkout`, which closes the mid-session restore for the current process **if the agent follows Step 1**. If `agy` re-reads per-event, the remaining window is checkout→`crow review restrip` (the daemon-side strip since CROW-1492), not checkout→session-end. Confirm re-read timing on the manual pass before promoting out of Tier-2 |
 | **Entire Grok flag set** — hooks event names, `-p`/`--single`, `--prompt-file`, positional `[PROMPT]`, `-c`/`-r`, `--allow`/`--deny`, `--permission-mode`, `--trust`, `/rename` | grok **1.0.5** (2026-08-27); originally `xai-org/grok-build` **@ 2026-07-25** (periodic mirror of xAI's monorepo, **PRs closed** → churn likely) | `GrokAgent` / `GrokLaunchArgs` / `GrokHookConfigWriter` / `GrokSignalSource` | 2026-08-27 (CROW-1144) — `--help` on 1.0.5: positional = interactive seed; `-p`/`--prompt-file` = single-turn headless. Re-probe the positional-vs-headless split on each bump · **Re-probed 2026-12-02 (CROW-1572)** on Grok Build **2.0.7 `[unified]`** (`agent-host-2.0.7`, built from 1.0.98's commit `11c359439e88`) and legacy **1.0.98**, each with an isolated `HOME`/`GROK_HOME` in a private tmux server: the top-level `--help` flag list is identical between them, and every flag Crow uses is still there with the same meaning — positional `[PROMPT]` is *"Initial prompt for the interactive session"* (headless only *"where no terminal can show the UI"*), `-p`/`--single`, `--prompt-file`, `--prompt-json`, `-c` (last session for the cwd), `-r [ID or title]`, `--allow`, `--deny`, `--always-approve`, `--permission-mode` (`default, acceptEdits, auto, dontAsk, bypassPermissions, plan`). `--resume=-1`, `-f`, `--plan`, `--yolo`, `--trust` and `--sandbox` parse too. All nine hook event names Crow registers load from `.grok/hooks/crow.json` (`grok inspect --json`), and `/rename` is still a built-in. **One behavior change:** a bare TUI now opens in Auto-review (next-but-four row), so `GrokVersionProbe` pins `--permission-mode default` on 2.x. `grok acp` is **not** a listed subcommand on 2.0.7 macOS (`grok acp --help` prints the top-level help); the ACP server is `grok agent stdio` / `serve`, as before — recorded, not wired |
@@ -1905,10 +1948,14 @@ against current upstream CLIs.
 | Grok Build 2.x opens a bare interactive TUI in **Auto-review** (a classifier that runs what it judges safe), not ask. A user's Claude `defaultMode: bypassPermissions` or `[ui] permission_mode` can move it further. Crow's Auto-off `.work`, Auto-off `.job`, every `.review` (the resumed `-c` TUI where `gh pr review` waits for a human) and the Manager assumed a bare `grok` means ask, so on 2.x they carry `--permission-mode default`. The Auto-on exit-2 fallbacks relaunch in ask rather than bare. `/crow-workspace` `setup.sh` `launch_grok` does its own bounded `grok --version` check | Grok Build **≥ 2.0.0** (gate `GrokVersionProbe.minimumUnifiedVersion`; seen on 2.0.7 `[unified]`: bare TUI shows `Auto · auto-review`, `--permission-mode default` shows none). **Legacy 1.0.98 ships the same default** in its bundled guide (1.0.67 doesn't), but the CROW-1572 brief keeps 1.x on today's exact line, so a 1.0.9x user still gets Auto-review on Auto-off launches — follow-up | `GrokVersionProbe` / `GrokLaunchArgs.permissionSuffix` / `GrokAgent.pinAskPermissionMode` / `setup.sh` `grok_ask_mode_flag` | 2026-12-02 (CROW-1572) — fail-closed: no binary, timeout or unreadable banner keeps the 1.x line; probed once at `crowd` boot |
 | **Entire Muse flag set** — `exec` / `--prompt-file` / `resume` / `--session-id` / `--disable-approval` / `--yolo` / `--disable-sandbox` / `--trust-workspace` / `--sandbox-network` / `--subagent-worktree-isolation` / hook event names | Official docs **2026-08-14** (https://dev.meta.ai/docs/muse-code/); **no local `muse --help`** (installer is Meta-auth-gated) | `MuseAgent` / `MuseLaunchArgs` / `MuseHookConfigWriter` / `MuseSignalSource` | 2026-08-14 (#1033) — **needs-eval** against a real binary before promoting out of Tier-2 |
 | Muse `muse` binary collides with Muse Sequencer | **Identity probe** at registration (`muse --help`/`--version` vs Muse Code flag markers) greys out a foreign `muse`; explicit `defaults.binaries.muse` pin bypasses it | `MuseAgent.identityMarkers` / `verifyBinaryIdentity` | 2026-08-14 (#1033) |
-| Muse hook JSON schema is unverified (event *names* documented; on-disk shape is a Claude-compatible guess) | Official extending docs 2026-08-14 list events + `muse hooks trust <key>` but not the file format | `MuseHookConfigWriter` | 2026-08-14 — **needs-eval**; a rejected shape would break launch, so a git-tracked / user-owned `.muse/hooks.json` is left untouched. Confirm with `muse hooks validate` |
-| Muse `muse hooks trust <key>` vs `--trust-workspace`: does workspace trust *run* project hooks, or only *load* them? | Official docs 2026-08-14: trust-workspace "loads" skills/rules/hooks; user/project hooks "must" be trusted by key | `MuseHookConfigWriter` / `MuseLaunchArgs.trustSuffix` | 2026-08-14 — **needs-eval**; state detection may stay dark until confirmed |
+| Muse hook JSON schema is unverified (event *names* documented; on-disk shape is a Claude-compatible guess) | Official extending docs 2026-08-14 list events + `muse hooks trust <key>` but not the file format | `MuseHookConfigWriter` | 2026-08-14 — **needs-eval**; a rejected shape would break launch, so a git-tracked / user-owned `.muse/hooks.json` is left untouched. **2026-12-26 (#1994):** Meta's hooks page now documents the format, and it matches what Crow writes. It says there is no `muse hooks` command. Read, not run |
+| Muse `muse hooks trust <key>` vs `--trust-workspace`: does workspace trust *run* project hooks, or only *load* them? | Official docs 2026-08-14: trust-workspace "loads" skills/rules/hooks; user/project hooks "must" be trusted by key | `MuseHookConfigWriter` / `MuseLaunchArgs.trustSuffix` | 2026-08-14 — **needs-eval**; state detection may stay dark until confirmed. **2026-12-26 (#1994):** Meta's hooks page says `--trust-workspace` is enough to run them. Read, not run |
 | Muse session-log layout + cwd-attribution key — `<${XDG_DATA_HOME:-~/.local/share}/muse>/sessions/<YYYY>/<MM>/<DD>/<id>/session.jsonl`, cwd on the line-1 `runtime.session.metadata` record at `payload.record.workspace_root` | Meta dev cookbook (store path, read 2026-08-24) + `superbasedapp/observer` `internal/adapter/muse/doc.go` (the `workspace_root` key, 2026-08-06); **no live `session.jsonl`** verified (installer Meta-auth-gated) | `MuseAgent.logSources` / `MuseHome` · `TranscriptHeadReader.absorb` · `BackfillScanner.reconstructMuse` | 2026-08-24 (CROW-1106) — **operator opted to wire against 3rd-party evidence** rather than wait for the #1099 gate; a wrong key/path silently collects nothing (never misattributes). Confirm `workspace_root` (and the `subagent/` child-session shape) on a real journal when Muse becomes installable |
 | Muse `muse resume` without a session id is workspace-scoped most-recent (the exec-then-resume heuristic) | Official docs: `muse resume` opens the interactive UI; `muse exec --session-id` is the headless continue; `/resume --last` is a slash command | `MuseLaunchArgs.resumeTUICommand` | 2026-08-14 — **needs-eval**; `--session-id` capture is **wire-worthy** if bare `resume` is not last-session |
 | Muse `--subagent-worktree-isolation` creates git worktrees outside Crow's session tree | Official extending docs 2026-08-14; Crow never passes the flag; a user `settings.json` opt-in still can | `MuseLaunchArgs` (deliberately omitted) | 2026-08-14 — **wire-worthy** if a disable/isolate path appears; default is children share the lead workspace |
 | Muse review-clone strip list exhaustiveness: is any project-scope config `muse` reads **outside** `.muse/` + `.agents/` still uncovered? | Official docs: project hooks `.muse/hooks.json`; skills `.agents/skills` + `.claude/skills` + `.codex/skills` (skills load only after trust); memory `.agents/memory/` (loads **even untrusted**). User-scope MCP is `~/.config/muse/settings.json` `mcp_servers` (`MuseMCPConfigWriter`, CROW-1209) — not a project file Crow writes | `stripMuseConfigFromReviewClone` | 2026-09-08 (CROW-1209) — official Extending docs put MCP only in the user settings file. The strip still removes `.muse/` **and** `.agents/` (hooks + untrusted-load memory). Confirm no other untrusted-read surface before promoting out of Tier-2 |
-| Muse user-scope MCP schema (`mcp_servers` in `settings.json`) | Official docs **2026-09-08** (https://ai.developer.meta.com/docs/muse-code/extending + configuration); **no local `muse --help`** (installer is Meta-auth-gated). `transport`: `stdio` (`command`/`args`/`env`) or `streamable_http` (`url`/`headers`); `mode` default `required` (Crow writes `optional`); file must set `"schema_version": 1` | `MuseMCPConfigWriter` / `MuseHome.configHome` | 2026-09-08 (CROW-1209) — schema confirmed against current docs, not a live binary. Re-probe if Muse adds a project MCP path or renames `mcp_servers` / `transport` |
+| Muse user-scope MCP schema (`mcp_servers` in `settings.json`) | Official docs **2026-09-08** (https://ai.developer.meta.com/docs/muse-code/extending + configuration); **no local `muse --help`** (installer is Meta-auth-gated). `transport`: `stdio` (`command`/`args`/`env`) or `streamable_http` (`url`/`headers`); `mode` default `required` (Crow writes `optional`); file must set `"schema_version": 1` | `MuseMCPConfigWriter` / `MuseHome.configHome` | 2026-09-08 (CROW-1209) — schema confirmed against current docs, not a live binary. **2026-12-26 (#1994):** both happened. `mcpServers` is the current key, with `mcp_servers` accepted as the older spelling, and a project `.mcp.json` loads in a trusted workspace. Read, not run |
+| **SDK path.** Crow's ACP client will speak protocol version 1 only | ACP schema `v2.0.0-beta.9` (2026-12-22); no agent Crow plans to run on ACP answers version 2 | [ADR 0050](adr/0050-terminal-only-agents-verdicts.md), decision 2 | 2026-12-27 (#1995), from the ACP registry's own probe. Look again when version 2 is stable and Grok Build or Antigravity speaks it |
+| **SDK path.** OpenCode needs a database of Crow's own: on a shared one, its background service runs a turn twice | OpenCode **2.6.7** (run); [anomalyco/opencode#51213](https://github.com/anomalyco/opencode/issues/51213) | ADR 0050, decision 5; #2036 | 2026-12-27: still open. When it is fixed, sharing the user's database and sign-in becomes possible |
+| **SDK path.** Meta hasn't said whether another app may drive Muse Code on a person's own subscription | [meta-models/muse-code-sdk#167](https://github.com/meta-models/muse-code-sdk/issues/167) | ADR 0050, decision 1; #2045 | 2026-12-27: open, no reply |
+| **SDK path.** Cursor became Grok Build on 2026-11-30, and its terminal agent moved into the `grok` CLI | Vendor's announcement; the old CLI still ships as `2026.12.23`, with no end date found | ADR 0050, decision 1; #2047 | 2026-12-26 (#1991) |

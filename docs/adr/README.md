@@ -86,3 +86,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0047 | [One merge train per repo writes every `ci:full`, branch update and merge](./0047-one-merge-train-per-repo.md) | Accepted | 2026-12-26 |
 | 0048 | [One New box starts anything, and a ticket link has one path](./0048-one-new-box-and-one-path-for-ticket-links.md) | Accepted | 2026-12-26 |
 | 0049 | [A session is in one of four places, and crowd decides which](./0049-four-session-states.md) | Accepted | 2026-12-26 |
+| 0050 | [The five terminal-only agents: four move to a runtime, and Grok Build replaces Cursor](./0050-terminal-only-agents-verdicts.md) | Accepted | 2026-12-27 |
