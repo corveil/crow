@@ -10,9 +10,9 @@
 // `drop-stream` (ends the event stream when asked).
 
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 const how = JSON.parse(process.env.FAKE_OPENCODE || '{}');
 const version = how.version || '2.6.7';
@@ -28,7 +28,9 @@ const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
 const hooks = [];
 const listed = { data: [{ id: 'build', mode: 'primary', permissions: [] }, { id: 'plan', mode: 'primary', permissions: [] }] };
 if (how.serve !== 'no-plugin') {
-  const plugin = (await import(pathToFileURL(join(config.plugins[0], 'index.js')).href)).default;
+  // As a module whatever its folder says: Node 18 takes a bare `.js` for CommonJS, and OpenCode's Bun doesn't.
+  const source = readFileSync(join(config.plugins[0], 'index.js'), 'utf8');
+  const plugin = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).default;
   await plugin.setup({
     shell: { hook: async (name, fn) => { hooks.push(fn); } }, permission: { hook: async () => {} }, session: { hook: async () => {} },
     agent: { list: async () => listed }, tool: { transform: async () => {}, hook: async () => {} },
