@@ -317,7 +317,7 @@ export function createOpencodeBridge(deps) {
     // It copied the session's rules when it was made; a change since then has to reach it too.
     onChild: (session) => {
       const c = client;
-      if (c) inTurn(() => (c === client && applied.rules ? patchRules(c, session, JSON.parse(applied.rules)) : undefined)).catch((e) => optionsFailed(e));
+      if (c) inTurn(() => (c === client ? childRules(c, session) : undefined)).catch((e) => optionsFailed(e));
     },
   });
 
@@ -560,19 +560,36 @@ export function createOpencodeBridge(deps) {
     await c.request('PATCH', `/api/session/${session}`, { body: { permissions: rules } });
   }
 
-  /** The session's rules, and then those of the subagents there are by then. */
+  /** A subagent's rules. One that is gone needs none. */
+  async function patchChild(c, child, rules) {
+    await patchRules(c, child, rules).catch((e) => { if (e.status !== 404) throw e; });
+  }
+
+  /** The session's rules, and then those of the subagents there are by then: each of them, also when one fails. */
   async function patchAll(c, session, rules) {
     applied.rules = null;
     await patchRules(c, session, rules);
-    for (const child of translator.childSessions) await patchRules(c, child, rules).catch((e) => { if (e.status !== 404) throw e; });
+    let failed = null;
+    for (const child of translator.childSessions) await patchChild(c, child, rules).catch((e) => { failed = failed || e; });
+    if (failed) throw failed;
     applied.rules = JSON.stringify(rules);
+  }
+
+  /** The rules for a subagent now known. Without them, or after a change that failed, the next `apply` sends everyone's. */
+  async function childRules(c, child) {
+    const { rules } = applied;
+    if (!rules) return;
+    applied.rules = null;
+    await patchChild(c, child, JSON.parse(rules));
+    applied.rules = rules;
   }
 
   /** Give OpenCode what changed. The rules first: a failure leaves the older, not the newer, model and agent. */
   async function apply(c, session) {
     const wanted = target();
-    if (applied.rules !== JSON.stringify(wanted.rules)) await patchAll(c, session, wanted.rules);
+    // First: a grant after a change that failed goes with the mode the operator chose, not the one before it.
     applied.mode = wanted.mode;
+    if (applied.rules !== JSON.stringify(wanted.rules)) await patchAll(c, session, wanted.rules);
     if (wanted.agent && applied.agent !== wanted.agent) {
       applied.agent = null;
       await c.request('POST', `/api/session/${session}/agent`, { body: { agent: wanted.agent } });
@@ -599,6 +616,12 @@ export function createOpencodeBridge(deps) {
   }
 
   function sync(c) { return inTurn(() => (c === client ? apply(c, conversation) : undefined)); }
+
+  /** `sync`, and again while something was queued behind it: a subagent that became known meanwhile may have missed its rules. */
+  async function syncAll(c) {
+    let mine;
+    do { mine = sync(c); await mine; } while (mine !== syncing && c === client);
+  }
 
   function optionsFailed(e) {
     if (stopping || fatal || (e && (e.kind === 'retired' || e.kind === 'closed' || e.kind === 'exited'))) return;
@@ -836,8 +859,8 @@ export function createOpencodeBridge(deps) {
     let c;
     try {
       c = await load();
-      // The mode, model and agent the operator chose come first: a turn never starts with older rules.
-      if (!message.settled && !stopping) await sync(c);
+      // The mode, model and agent the operator chose come first: a turn never starts with older rules, a subagent's included.
+      if (!message.settled && !stopping) await syncAll(c);
       if (message.settled || stopping) return;
       if (interruptPending === message) {
         // Interrupted before OpenCode had it: it never runs.

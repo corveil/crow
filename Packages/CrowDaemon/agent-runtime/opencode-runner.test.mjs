@@ -636,6 +636,13 @@ async function startKid(r) {
   r.server.emit('session.tool.progress', { assistantMessageID: 'msg_a', id: 't1', metadata: { sessionID: 'ses_kid' } });
   await settle();
 }
+/** `ses_kid` starts a subagent of its own, `ses_nested`. */
+async function startNested(r) {
+  r.server.emit('session.created', { sessionID: 'ses_nested', parentID: 'ses_kid' });
+  r.call('t2', 'subagent', { agent: 'general', description: 'd', prompt: 'p' }, 'ses_kid', 'msg_k');
+  r.server.emit('session.tool.progress', { sessionID: 'ses_kid', assistantMessageID: 'msg_k', id: 't2', metadata: { sessionID: 'ses_nested' } });
+  await settle();
+}
 
 test('two grants given together both hold, in the session and its subagents', async () => {
   const r = await running();
@@ -701,12 +708,104 @@ test('a nested subagent that becomes known while the mode tightens gets the new 
   r.bridge.setOptions({ permission_mode: 'plan' });
   await settle();
   assert.equal(slow.held.length, 1);
-  r.server.emit('session.created', { sessionID: 'ses_nested', parentID: 'ses_kid' });
-  r.call('t2', 'subagent', { agent: 'general', description: 'd', prompt: 'p' }, 'ses_kid', 'msg_k');
-  r.server.emit('session.tool.progress', { sessionID: 'ses_kid', assistantMessageID: 'msg_k', id: 't2', metadata: { sessionID: 'ses_nested' } });
-  await settle();
+  await startNested(r);
   await slow.open();
   for (const session of [ROOT, 'ses_kid', 'ses_nested']) assert.equal(decide(heldRules(r, session), 'edit'), 'deny', session);
+});
+
+/** The mode tightens to plan while a background subagent runs, and the rules for the one that starts meanwhile meet `error`. */
+async function nestedMissed(error) {
+  const r = await running({ options: { permissionMode: 'acceptEdits' } });
+  await startKid(r);
+  await r.end();
+  const slow = slowRules(r, '/api/session/ses_kid');
+  r.bridge.setOptions({ permission_mode: 'plan' });
+  await settle();
+  r.on['PATCH /api/session/ses_nested'] = error;
+  await startNested(r);
+  await slow.open();
+  return r;
+}
+const optionsFailed = (r) => r.of('notice').filter((n) => n.code === 'options_failed').length;
+
+test('a new subagent whose rules didn\'t arrive gets them before the next turn, or no turn starts', async () => {
+  const lost = new OpencodeServerError('timeout', 'no answer');
+  const r = await nestedMissed(lost);
+  assert.equal(optionsFailed(r), 1);
+  // Still no answer: the message fails, and nothing runs on the older rules.
+  const before = r.prompts().length;
+  await r.say('next');
+  assert.equal(r.prompts().length, before);
+  delete r.on['PATCH /api/session/ses_nested'];
+  const sent = r.asked.length;
+  await r.say('and again');
+  const asked = r.asked.slice(sent).map((q) => `${q.method} ${q.path}`);
+  assert.ok(asked.indexOf('PATCH /api/session/ses_nested') !== -1 && asked.indexOf('PATCH /api/session/ses_nested') < asked.indexOf(`POST /api/session/${ROOT}/prompt`), asked.join('\n'));
+  assert.equal(decide(heldRules(r, 'ses_nested'), 'edit'), 'deny');
+
+  // Choosing the mode again sends them too.
+  const s = await nestedMissed(lost);
+  delete s.on['PATCH /api/session/ses_nested'];
+  const had = s.did('PATCH', /ses_nested$/).length;
+  s.bridge.setOptions({ permission_mode: 'plan' });
+  await settle();
+  assert.equal(s.did('PATCH', /ses_nested$/).length, had + 1);
+});
+
+test('a new subagent that is already gone is no failure', async () => {
+  const r = await nestedMissed(new OpencodeServerError('http', 'gone', { status: 404 }));
+  assert.equal(optionsFailed(r), 0);
+  const had = r.did('PATCH', new RegExp(`${ROOT}$`)).length;
+  await r.say('next');
+  assert.equal(r.did('PATCH', new RegExp(`${ROOT}$`)).length, had);
+  assert.equal(r.prompts().at(-1), 'next');
+});
+
+test('a subagent that starts while a message waits for its rules has them before the turn', async () => {
+  const r = await running({ options: { permissionMode: 'acceptEdits' } });
+  await startKid(r);
+  await r.end();
+  const slow = slowRules(r, '/api/session/ses_kid');
+  r.bridge.setOptions({ permission_mode: 'dontAsk' });
+  await r.say('next');
+  let misses = 0;
+  r.on['PATCH /api/session/ses_nested'] = () => { misses += 1; return misses === 1 ? new OpencodeServerError('timeout', 'no answer') : { data: [] }; };
+  const before = r.prompts().length;
+  await startNested(r);
+  await slow.open();
+  assert.equal(misses, 2);
+  assert.equal(r.prompts().length, before + 1);
+  const order = r.asked.map((q) => `${q.method} ${q.path}`);
+  assert.ok(order.lastIndexOf('PATCH /api/session/ses_nested') < order.lastIndexOf(`POST /api/session/${ROOT}/prompt`));
+  assert.equal(decide(heldRules(r, 'ses_nested'), 'shell'), 'deny');
+});
+
+test('one subagent that doesn\'t take a tighter mode doesn\'t keep it from the others', async () => {
+  const r = await running({ options: { permissionMode: 'acceptEdits' } });
+  await startKid(r);
+  await startNested(r);
+  await r.end();
+  r.on['PATCH /api/session/ses_kid'] = new OpencodeServerError('timeout', 'no answer');
+  r.bridge.setOptions({ permission_mode: 'plan' });
+  await settle();
+  assert.equal(optionsFailed(r), 1);
+  assert.equal(decide(heldRules(r, 'ses_nested'), 'edit'), 'deny');
+});
+
+test('a grant after a mode change that failed doesn\'t bring the older mode back', async () => {
+  const r = await running({ options: { permissionMode: 'acceptEdits' } });
+  await startKid(r);
+  await r.end();
+  r.on['PATCH /api/session/ses_kid'] = new OpencodeServerError('timeout', 'no answer');
+  r.bridge.setOptions({ permission_mode: 'plan' });
+  await settle();
+  delete r.on['PATCH /api/session/ses_kid'];
+  assert.equal(r.respond(r.ask('per_1', 'shell', { sessionID: 'ses_kid', ...GIT_LOG }), 'accept_for_session'), null);
+  await settle();
+  for (const session of [ROOT, 'ses_kid']) {
+    assert.equal(decide(heldRules(r, session), 'edit'), 'deny', session);
+    assert.equal(decide(heldRules(r, session), 'shell', 'git log -1'), 'allow', session);
+  }
 });
 
 test('a mode change whose answer never came is undone when the operator goes back', async () => {
