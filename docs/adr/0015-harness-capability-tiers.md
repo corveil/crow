@@ -1,6 +1,6 @@
 # 0015 — Harness capability tiers & phased parity
 
-- **Status:** Accepted; terminal tier frozen 2026-12-10 ([below](#terminal-tier-frozen-2026-12-10))
+- **Status:** Accepted; terminal tier frozen 2026-12-10 ([below](#terminal-tier-frozen-2026-12-10)). What happens to the agents still in it: [ADR 0050](./0050-terminal-only-agents-verdicts.md)
 - **Date:** 2026-07-23
 - **Deciders:** @dgershman
 
@@ -78,7 +78,8 @@ the SDK path it should check:
    version against the installed Claude Code (`crow agents runtime-status`).
 5. **Other harnesses only once they run on the contract** (epic #1866 and
    [ADR 0042](./0042-codex-on-the-sdk-runtime.md) for Codex's app-server,
-   #1636 for ACP). Until then their matrix columns are frozen with the
+   [ADR 0050](./0050-terminal-only-agents-verdicts.md) and epic #2035 for the
+   other five). Until then their matrix columns are frozen with the
    terminal tier. For Codex on the contract, check the Codex releases against
    ADR 0042's version floor and gates.
 
@@ -154,7 +155,7 @@ deliberate, documented gaps (full grid in the
 > `agy` CLI) — joined as an explicit **Tier-2 / experimental** target: a real,
 > driveable CLI that lands below the self-hostable harnesses and ships with
 > honest, documented gaps (closed-source + Google-auth-locked ⇒ a *permanent*
-> self-host ❌, hooks-only state detection, no review [closed #902 — see below],
+> self-host ❌ [corrected 2026-12-27 — see below], hooks-only state detection, no review [closed #902 — see below],
 > no MCP bridge, a supply-chain gate on its binary provenance). It is the first
 > harness added under the tiering this ADR defines; its gaps live in the same
 > [capability matrix](../agent-harness-matrix.md) column and are governed by the
@@ -310,7 +311,9 @@ deliberate, documented gaps (full grid in the
 > review handoff) is retired — the predicate now refuses nothing, kept only as
 > the single coupling point for a hypothetical future review-incapable harness.
 > Antigravity's **self-host** axis gap remains **permanent** (closed-source,
-> Google-auth-locked); this amendment closes only the review deferral, not the
+> Google-auth-locked; *corrected 2026-12-27:* neither permanent nor locked to
+> Google's sign-in, see the
+> [matrix](../agent-harness-matrix.md#antigravity-tier-2--experimental)); this amendment closes only the review deferral, not the
 > Tier-2 classification.
 
 > **Amendment (2026-08-15, CROW-1037):** Grok's Crow Auto mapping is
@@ -369,7 +372,8 @@ deliberate, documented gaps (full grid in the
 > `muse` CLI) — joined as an explicit **Tier-2 / experimental** target, the
 > same class as Antigravity (#860): a real, driveable CLI that lands below the
 > self-hostable harnesses and ships with honest, documented gaps (closed-source
-> + Meta-auth-locked ⇒ a *permanent* self-host ❌). Its gaps live in the same
+> + Meta-auth-locked ⇒ a *permanent* self-host ❌; *corrected 2026-12-27:*
+> neither permanent nor locked to Meta's sign-in, its endpoint is configurable). Its gaps live in the same
 > [capability matrix](../agent-harness-matrix.md) column. Bounded auto-permission
 > is the documented `--disable-approval` flag (sandbox stays); Crow never emits
 > `--yolo` or `--disable-sandbox`. Review is strip-not-trust (withhold

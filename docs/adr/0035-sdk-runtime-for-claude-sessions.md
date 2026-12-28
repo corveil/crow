@@ -85,7 +85,7 @@ Every event is an envelope (`AgentRuntimeEvent`):
 
 ## Alternatives considered
 
-- **ACP for Claude now** (ADR 0033's decision part 2). Not chosen. Crow's own sidecar gives Crow the whole Claude feature set without waiting on ACP's unstable question path. ACP stays the likely route for other harnesses.
+- **ACP for Claude now** (ADR 0033's decision part 2). Not chosen. Crow's own sidecar gives Crow the whole Claude feature set without waiting on ACP's unstable question path. ACP stays the likely route for other harnesses ([ADR 0050](./0050-terminal-only-agents-verdicts.md) later settled which ones).
 - **A sidecar that lives and dies with crowd** (ADR 0033). Not chosen. A crowd restart or upgrade would kill every turn in flight.
 - **Events in memory, with the transcript as the only record** (ADR 0033). Not chosen. After a crowd restart there would be no status, no open requests and nothing to replay to a browser, and a retried command could run twice.
 - **Running the SDK next to the terminal agent in the same session** (ADR 0033's spike). Not chosen. Two agents can't both own the session's hooks, conversation pointer and transcript; one runtime owns the conversation and the flip moves it.
