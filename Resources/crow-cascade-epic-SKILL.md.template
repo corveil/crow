@@ -104,7 +104,7 @@ The merge gate is `crow merge-gate --pr <url>`: one answer, `{pass, reasons}`, t
 
 ## Autonomous Execution
 
-A cascade that goes well runs without a prompt until its ticket comments. `setup.sh --cascade` pre-approves, in the cascade session's own `.claude/settings.local.json`: `setup.sh` and `cascade.sh` by their full paths, the `gh` reads and `crow` verbs of Phases 1–6, and writes under `{devRoot}/crow-cascades/`. Write files there and nowhere under `.claude/`: Claude Code asks about each write there, whatever the rules say.
+A cascade that goes well runs without a prompt until its ticket comments. `setup.sh --cascade` pre-approves, in the cascade session's own `.claude/settings.local.json`: `setup.sh` and `cascade.sh` by their full paths, the `gh` reads, `glab` reads and `crow` verbs of Phases 1–6, and writes under `{devRoot}/crow-cascades/`. A `glab` read is covered only as `GITLAB_HOST={host} glab …`, with the host first and a `{host}` that one of the configured workspaces has. Write files under `crow-cascades/` and nowhere under `.claude/`: Claude Code asks about each write there, whatever the rules say.
 
 **These ask** (or go to the classifier, in auto mode): posting a ticket comment (`gh issue comment`), editing a PR (`gh pr edit`), `crow send`, `crow delete-session`, and `git worktree remove`.
 
@@ -134,7 +134,7 @@ gh issue view {epic_url} --json number,title,body,url,state,labels
 
 1. **GitHub sub-issues:** `gh api repos/{owner}/{repo}/issues/{number}/sub_issues`
 2. **The epic body:** task-list lines and references — `- [ ] T1 — #619 …`, `owner/repo#N`, full issue URLs. Keep any short label (`T1`) the epic assigns; it becomes the ticket's `label`.
-3. **GitLab / Jira:** the epic's child issues (`glab api` on the epic's issues, or `jira_search` with `parent = {KEY}`).
+3. **GitLab / Jira:** the epic's child issues (`GITLAB_HOST={host} glab api` on the epic's issues, or `jira_search` with `parent = {KEY}`).
 
 Then fetch each child once — title, body, state, labels:
 
@@ -286,6 +286,8 @@ It polls every 2 minutes, prints a line whenever a ticket's state or drift chang
 | `2` | A JSON error, or `WAVE n status unavailable 5 times in a row — …` | Report it. The watcher couldn't read the wave (it rides out up to four failed polls in a row), so it released nothing — see **Error Handling**. |
 
 **Then post the wave's ticket comments**, unless `--no-comment` (see **Ticket comment**). They come last because each asks the operator first (outside auto mode), and that click must not hold up this wave's launches or its watcher. It does hold up the next wave: you hear from the watcher only when your turn ends. So when the operator says they won't be around, suggest `--no-comment`.
+
+A coder can open its PR before its ticket's comment is up. If that PR says `Part of #N`, it counts only while its session exists, as with `--no-comment`: don't delete that session, and tell the operator not to, until the epic is done.
 
 A wave whose change lands as a GitLab MR never completes on its own — advance it by hand, per **Limitations**. Act on any `⚠ contract:` line in the stream per **Contract drift**, and pass any `⚠ still open:` line on to the operator. Arm **one** watcher per epic — if one you started for this plan file is still running, don't start another.
 

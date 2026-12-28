@@ -174,6 +174,21 @@ contains "the plan and prompt files, as an absolute path" "$(cat "$settings")" "
 check "no write rule under .claude, where it does nothing" "0" "$(jq '[.permissions.allow[] | select(test("^(Edit|Write).*/[.]claude/"))] | length' "$settings")"
 check "no rule covers every crow verb, so \`crow gateway get --reveal\` asks" "0" "$(jq '[.permissions.allow[] | select(test("^Bash[(]crow( ?[*]|:|[)]| gateway| send| delete)"))] | length' "$settings")"
 not_contains "never the config that holds the gateway key" "$(cat "$settings")" "Read(/$DEV_ROOT/.claude/**)"
+# Claude Code reads a rule that ends in `:*` as a literal prefix: a `*` before
+# that never matches anything, so the rule is dead.
+check "no rule mixes * with a trailing :*" "0" "$(jq '[.permissions.allow[] | select(test("[*].*:[*][)]$"))] | length' "$settings")"
+check "no GitLab workspace, no GitLab rule" "0" "$(jq '[.permissions.allow[] | select(contains("glab"))] | length' "$settings")"
+config_before=$(cat "$DEV_ROOT/.claude/config.json")
+jq '.workspaces += [{"name":"GL","provider":"gitlab","host":"https://GitLab.example.com/"},{"name":"GLcom","provider":"gitlab"},
+  {"name":"Tasks","provider":"github","taskProvider":"gitlab","host":"tasks.example.com:8443"},
+  {"name":"Bad","provider":"gitlab","host":"x) evil *"},{"name":"GH","provider":"github","host":"ghe.example.com"}]' \
+  <<< "$config_before" > "$DEV_ROOT/.claude/config.json"
+check "each GitLab host by name, and nothing else" \
+  '["GitLab.example.com","gitlab.com","gitlab.example.com","tasks.example.com:8443"]' "$(cascade_gitlab_hosts)"
+glab_rules=$(cascade_allow_rules | jq -c '[.[] | select(startswith("Bash(GITLAB_HOST=gitlab.example.com "))]')
+check "every read the skills make on a host" \
+  '["Bash(GITLAB_HOST=gitlab.example.com glab issue view:*)","Bash(GITLAB_HOST=gitlab.example.com glab mr view:*)","Bash(GITLAB_HOST=gitlab.example.com glab mr list:*)","Bash(GITLAB_HOST=gitlab.example.com glab repo view:*)","Bash(GITLAB_HOST=gitlab.example.com glab api:*)"]' "$glab_rules"
+printf '%s\n' "$config_before" > "$DEV_ROOT/.claude/config.json"
 rules_before=$(jq -c '.permissions.allow' "$settings")
 write_settings_local
 check "a second run adds nothing" "$rules_before" "$(jq -c '.permissions.allow' "$settings")"

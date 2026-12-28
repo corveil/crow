@@ -544,8 +544,8 @@ gh api repos/{owner}/{repo}/issues/{pr_number}/comments
 
 ```bash
 gh repo view {owner}/{repo} --json defaultBranchRef --jq .defaultBranchRef.name
-# GitLab equivalent:
-glab repo view {org}/{repo} -F json | jq -r .default_branch
+# GitLab equivalent; the answer's `default_branch`:
+GITLAB_HOST={host} glab repo view {org/repo} -F json
 ```
 
 Store the result as `{base_branch}` for substitution into Step 2 and into the prompt template. `setup.sh` will auto-detect from `origin/HEAD` if you omit the flag, but passing it explicitly avoids the round-trip and keeps the prompt template accurate.

@@ -1547,14 +1547,28 @@ create_session() {
 # What a cascade session may run without a prompt, as a JSON array: what the
 # crow-cascade-epic skill runs in a cascade that goes well. Everything else asks:
 # posting a comment, editing a PR, `crow send`, deleting anything, and the `crow`
-# verbs that can print a gateway key. `gh api repos/*` can write as well as read,
-# which is one reason a cascade reads only trusted people's comments.
+# verbs that can print a gateway key. `gh api repos/*` and `glab api` can write as
+# well as read, which is one reason a cascade reads only trusted people's comments.
 #
 # The files it writes are in {devRoot}/crow-cascades/, not in .claude: Claude Code
 # asks about each write under .claude, whatever these rules say.
+#
+# A rule names each GitLab host the configured workspaces use. A `*` in its place
+# would do nothing beside the trailing `:*`, and without that would match any text,
+# other programs included.
+cascade_gitlab_hosts() {
+  local config_path="$DEV_ROOT/.claude/config.json" hosts=""
+  if [[ -f "$config_path" ]]; then
+    hosts=$(jq -c '[.workspaces[]? | select(.provider == "gitlab" or .taskProvider == "gitlab")
+      | (.host // "") | sub("^https?://"; "") | sub("/.*$"; "") | if . == "" then "gitlab.com" else . end
+      | (., ascii_downcase) | select(test("^[A-Za-z0-9.-]+(:[0-9]+)?$"))] | unique' "$config_path" 2>/dev/null) || hosts=""
+  fi
+  printf '%s' "${hosts:-[]}"
+}
+
 cascade_allow_rules() {
   # `//` starts an absolute path in a file rule.
-  jq -n --arg dev "$DEV_ROOT" --arg abs "/$DEV_ROOT" '[
+  jq -n --arg dev "$DEV_ROOT" --arg abs "/$DEV_ROOT" --argjson gitlab "$(cascade_gitlab_hosts)" '[
     "Bash(bash \($dev)/.claude/skills/crow-cascade-epic/cascade.sh *)",
     "Bash(bash \($dev)/.claude/skills/crow-workspace/setup.sh *)",
     "Bash(crow list-sessions:*)", "Bash(crow get-session:*)",
@@ -1564,8 +1578,7 @@ cascade_allow_rules() {
     "Bash(crow workspace list:*)", "Bash(crow workspace get:*)", "Bash(crow workspace repos:*)",
     "Bash(gh issue view:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh repo view:*)",
     "Bash(gh api repos/*)", "Bash(gh api user --jq .login)",
-    "Bash(GITLAB_HOST=* glab issue view:*)", "Bash(GITLAB_HOST=* glab mr view:*)",
-    "Bash(GITLAB_HOST=* glab mr list:*)", "Bash(GITLAB_HOST=* glab api:*)",
+    ($gitlab[] | "Bash(GITLAB_HOST=\(.) glab \("issue view", "mr view", "mr list", "repo view", "api"):*)"),
     "mcp__jira__jira_search", "mcp__jira__jira_get_issue",
     "Bash(sleep:*)",
     "Read(\($abs)/.claude/skills/**)", "Read(\($abs)/.claude/cascades/**)",
