@@ -22,6 +22,8 @@ public enum DispatchOrigin: String, Sendable, CaseIterable {
 public struct DispatchRequest: Equatable, Sendable {
     public var url: String
     public var explore: Bool
+    /// Set to start the epic's cascade session (``StartWorkRequest/cascade``).
+    public var cascade: EpicCascade?
     /// Embed only trusted comments (`start-work --unattended`). The label
     /// watchers always set it: nobody is at the Manager when a label lands.
     public var unattended: Bool
@@ -36,11 +38,12 @@ public struct DispatchRequest: Equatable, Sendable {
     public var choice: AgentStartChoice
 
     public init(
-        url: String, explore: Bool = false, unattended: Bool = false, origin: DispatchOrigin, label: String? = nil,
+        url: String, explore: Bool = false, cascade: EpicCascade? = nil, unattended: Bool = false, origin: DispatchOrigin, label: String? = nil,
         workspace: String? = nil, choice: AgentStartChoice = AgentStartChoice()
     ) {
         self.url = url
         self.explore = explore
+        self.cascade = cascade
         self.unattended = unattended
         self.origin = origin
         self.label = label
@@ -212,8 +215,8 @@ public actor DeterministicDispatcher {
         let slot = StartWorkSlot(release: { await self.releaseSlot() }, acquire: { await self.acquireSlot() })
         let result = await StartWorkSlot.$current.withValue(slot) {
             await io.run(StartWorkRequest(
-                url: request.url, explore: request.explore, unattended: request.unattended, workspace: request.workspace,
-                choice: request.choice))
+                url: request.url, explore: request.explore, cascade: request.cascade, unattended: request.unattended,
+                workspace: request.workspace, choice: request.choice))
         }
         releaseSlot()
         // The URL stays claimed until its outcome is recorded: a failure's
@@ -234,7 +237,7 @@ public actor DeterministicDispatcher {
             let warning = StartWorkRunner.warningText(result).map { ". Warning: \(DispatchFallback.oneLine($0, limit: 300))" }
             await io.notify(
                 request.url,
-                request.explore ? "Exploration created — \(name)" : "Workspace created — \(name)",
+                "\(Self.noun(request)) created — \(name)",
                 (request.label ?? request.url) + (warning ?? ""))
             return outcome
         }
@@ -319,10 +322,15 @@ public actor DeterministicDispatcher {
         return (path as NSString).lastPathComponent
     }
 
+    /// What a dispatch makes, as its notifications call it.
+    nonisolated static func noun(_ request: DispatchRequest) -> String {
+        request.explore ? "Exploration" : request.cascade != nil ? "Cascade" : "Workspace"
+    }
+
     /// The one `crowd-automation.log` line a dispatch writes.
     nonisolated static func logLine(_ outcome: DispatchOutcome) -> String {
         let request = outcome.request
-        let mode = request.explore ? " explore" : ""
+        let mode = request.explore ? " explore" : request.cascade != nil ? " cascade" : ""
         let head = "dispatch \(request.origin.rawValue)\(mode) \(request.url):"
         let cloned = StartWorkRunner.clonedText(outcome.result)
         if outcome.ok {
@@ -348,7 +356,7 @@ public actor DeterministicDispatcher {
     /// fallback Manager's id when there is one, so a click opens that Manager.
     nonisolated static func failureNotification(_ outcome: DispatchOutcome) -> (title: String, body: String) {
         let request = outcome.request
-        let what = request.explore ? "Exploration" : "Workspace"
+        let what = noun(request)
         let step = outcome.result["step"]?.stringValue ?? "?"
         let message = DispatchFallback.oneLine(outcome.result["message"]?.stringValue ?? "", limit: 160)
         let subject = request.label ?? request.url

@@ -36,6 +36,9 @@ public struct WorkOnIssue: ParsableCommand {
         discussion: """
         \(dispatchNote)
 
+        --cascade starts an epic's cascade session, as the board's Cascade \
+        does (crow start-work --cascade).
+
         --wait answers when the setup has finished: status ok with session_id \
         and session_name, or status error with step, message and the \
         fallback_manager finishing it (exit 1). When the ticket is already \
@@ -48,12 +51,14 @@ public struct WorkOnIssue: ParsableCommand {
 
     @Option(name: .long, help: "Ticket / issue URL") var url: String
     @Flag(name: .long, help: "Wait for the setup to finish and print what it did") var wait = false
+    @OptionGroup var cascadeOptions: CascadeOptions
     @OptionGroup var agentOptions: AgentStartOptions
 
     public init() {}
 
     public func validate() throws {
         try validateIssueURL(url)
+        try cascadeOptions.check()
         try agentOptions.check()
     }
 
@@ -61,6 +66,7 @@ public struct WorkOnIssue: ParsableCommand {
     func sentParams() -> [String: JSONValue] {
         var params: [String: JSONValue] = ["url": .string(url)]
         if wait { params["wait"] = .bool(true) }
+        cascadeOptions.add(to: &params)
         agentOptions.add(to: &params)
         return params
     }
@@ -273,6 +279,29 @@ public struct StartReview: ParsableCommand {
     }
 }
 
+/// `--cascade` and its flags, for `start-work` and `work-on-issue`. crowd
+/// checks the flags.
+struct CascadeOptions: ParsableArguments {
+    @Flag(name: .long, help: "Start the epic's cascade session, which starts a child session per sub-ticket")
+    var cascade = false
+    @Option(name: .customLong("cascade-flags"), parsing: .unconditional, help: ArgumentHelp(
+        "What /crow-cascade-epic takes after the URL, as one argument, e.g. \"--gate auto --wave 2\"",
+        valueName: "flags"))
+    var cascadeFlags: String?
+
+    init() {}
+
+    func check() throws {
+        if cascadeFlags != nil, !cascade { throw ValidationError("--cascade-flags needs --cascade.") }
+    }
+
+    func add(to params: inout [String: JSONValue]) {
+        guard cascade else { return }
+        params["cascade"] = .bool(true)
+        if let cascadeFlags { params["cascade_flags"] = .string(cascadeFlags) }
+    }
+}
+
 /// `crow start-work` — sets up a work session for one ticket URL in `crowd`,
 /// with no LLM (crow#1803): what `/crow-workspace <url>` does, run as code.
 /// Prints `setup.sh`'s JSON and exits 1 when its `status` is `error`.
@@ -288,7 +317,10 @@ public struct StartWork: ParsableCommand {
         non-stopwords; an existing PR's branch is used as is. A GitHub repo \
         with no clone here is cloned into the one workspace that claims it, \
         unless a clone's origin has the repo's old name: then that clone is \
-        used. --explore starts \
+        used. --cascade starts an epic's cascade session: it orders the epic's \
+        sub-tickets into waves, starts one child session per sub-ticket and \
+        opens no PR of its own. --cascade-flags is what /crow-cascade-epic \
+        takes after the URL. --explore starts \
         an exploration session. --unattended embeds only comments from the \
         repo's owners, members and collaborators, the ticket's author and you. \
         --runtime terminal|sdk is passed to setup.sh. The output is setup.sh's \
@@ -303,6 +335,7 @@ public struct StartWork: ParsableCommand {
 
     @Option(name: .long, help: "Ticket / issue URL (GitHub, GitLab or Jira)") var url: String
     @Flag(name: .long, help: "Start an exploration session (maps the ticket, no edits)") var explore = false
+    @OptionGroup var cascadeOptions: CascadeOptions
     @Flag(name: .long, help: "Embed only trusted comments, as a label-started session does") var unattended = false
     @Option(name: .long, help: "How the agent runs: terminal or sdk. Defaults to the configured runtime.")
     var runtime: String?
@@ -317,6 +350,11 @@ public struct StartWork: ParsableCommand {
         if let runtime, !["terminal", "sdk"].contains(runtime) {
             throw ValidationError("runtime must be one of: terminal, sdk")
         }
+        if explore, cascadeOptions.cascade {
+            throw ValidationError(
+                "--explore can't be combined with --cascade; to explore a wave, use --cascade-flags \"--explore\".")
+        }
+        try cascadeOptions.check()
         try agentOptions.check()
     }
 
@@ -328,6 +366,7 @@ public struct StartWork: ParsableCommand {
             "url": .string(trimmedURL), "explore": .bool(explore), "unattended": .bool(unattended),
         ]
         if let runtime { params["runtime"] = .string(runtime) }
+        cascadeOptions.add(to: &params)
         agentOptions.add(to: &params)
         if let caller = callerSession(environment) { params["from_session"] = caller }
         return params

@@ -429,8 +429,8 @@ machine (`ticketless sessions not confirmed` on the others,
 When Corveil doesn't answer the send, New treats it as a lost answer:
 the prompt leaves the box, so Enter can't queue it twice, and its row says
 it may be queued there until you dismiss it. Another machine starts it with its
-own agent, model, effort and mode, so New greys those out. A link, and a
-Manager opened from the board's Cascade, always start on this machine.
+own agent, model, effort and mode, so New greys those out. A link, and an
+epic's cascade, always start on this machine.
 
 **The pick log.** Every pick, by hand or automatic, through New,
 `crow create-manager --host`, `crow spawn-child --host` or

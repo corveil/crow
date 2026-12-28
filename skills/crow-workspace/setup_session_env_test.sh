@@ -159,6 +159,23 @@ check "settings.local.json written for attribution" "yes" "$([[ -f "$settings" ]
 contains "CROW_SESSION_ID always injected" "$(cat "$settings")" '"CROW_SESSION_ID": "ABCD-1234"'
 contains "attribution present" "$(cat "$settings")" '"attribution"'
 
+# ── 4b. An epic's cascade session gets the skill's commands pre-approved ───────
+echo "== --cascade permission rules =="
+check "a plain session gets no permission rules" "null" "$(jq -c '.permissions' "$settings")"
+CASCADE=true
+jq '.permissions.allow = ["Bash(mine)", "Bash(crow *)"]' "$settings" > "$settings.new" && mv "$settings.new" "$settings"
+write_settings_local
+check "the operator's own rules stay, first and once" '["Bash(mine)","Bash(crow *)"]' "$(jq -c '.permissions.allow[:2]' "$settings")"
+check "crow is allowed once" "1" "$(jq '[.permissions.allow[] | select(. == "Bash(crow *)")] | length' "$settings")"
+contains "cascade.sh by its full path" "$(cat "$settings")" "\"Bash(bash $DEV_ROOT/.claude/skills/crow-cascade-epic/cascade.sh *)\""
+contains "setup.sh by its full path" "$(cat "$settings")" "\"Bash(bash $DEV_ROOT/.claude/skills/crow-workspace/setup.sh *)\""
+contains "the plan files, as an absolute path" "$(cat "$settings")" "\"Edit(/$DEV_ROOT/.claude/cascades/**)\""
+not_contains "never the config that holds the gateway key" "$(cat "$settings")" "Read(/$DEV_ROOT/.claude/**)"
+rules_before=$(jq -c '.permissions.allow' "$settings")
+write_settings_local
+check "a second run adds nothing" "$rules_before" "$(jq -c '.permissions.allow' "$settings")"
+CASCADE=false
+
 # ── 5. Coexistence with a gateway ──────────────────────────────────────────────
 echo "== session env + gateway coexist =="
 WORKSPACE="WithGateway"

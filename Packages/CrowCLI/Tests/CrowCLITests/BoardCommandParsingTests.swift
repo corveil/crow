@@ -160,6 +160,29 @@ private let prURL = "https://github.com/corveil/crow/pull/842"
     ])
 }
 
+// MARK: An epic's cascade
+
+@Test func startWorkAndWorkOnIssueSendACascade() throws {
+    let flags = "--gate auto --reviewer octocat"
+    for args in [["--cascade", "--cascade-flags", flags], ["--cascade-flags=\(flags)", "--cascade"]] {
+        let start = try StartWork.parse(["--url", issueURL] + args).sentParams(environment: [:])
+        #expect(start["cascade"] == .bool(true))
+        #expect(start["cascade_flags"] == .string(flags))
+        let board = try WorkOnIssue.parse(["--url", issueURL] + args).sentParams()
+        #expect(board["cascade"] == .bool(true))
+        #expect(board["cascade_flags"] == .string(flags))
+    }
+    let plain = try StartWork.parse(["--url", issueURL, "--cascade"]).sentParams(environment: [:])
+    #expect(plain["cascade"] == .bool(true))
+    #expect(plain["cascade_flags"] == nil)
+}
+
+@Test func aCascadeCantExploreAndItsFlagsNeedIt() {
+    for args in [["--cascade", "--explore"], ["--cascade-flags", "--dry-run"]] {
+        #expect(throws: (any Error).self) { _ = try StartWork.parse(["--url", issueURL] + args) }
+    }
+}
+
 // MARK: Lineage (crow#1820)
 
 /// Run inside a Crow session, the spawn verbs name it as `from_session`, which

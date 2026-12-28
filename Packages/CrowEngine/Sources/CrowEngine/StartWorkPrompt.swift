@@ -48,6 +48,8 @@ public struct StartWorkPrompt: Sendable {
     public var rows: [Row]
     public var baseBranch: String
     public var explore: Bool
+    /// An epic's cascade session, and the development root its skill is in.
+    public var cascade: (flags: EpicCascade, devRoot: String)?
     public var unattended: Bool
     public var signedInLogin: String?
     public var customInstructions: String?
@@ -57,7 +59,7 @@ public struct StartWorkPrompt: Sendable {
 
     public init(
         ticket: StartWorkTicket, code: StartWorkCodeRepo, issue: Item, pr: (StartWorkPR, Item)? = nil,
-        rows: [Row], baseBranch: String, explore: Bool, unattended: Bool, signedInLogin: String? = nil,
+        rows: [Row], baseBranch: String, explore: Bool, cascade: (EpicCascade, String)? = nil, unattended: Bool, signedInLogin: String? = nil,
         customInstructions: String? = nil, agentDisplayName: String = "Claude Code"
     ) {
         self.ticket = ticket
@@ -67,6 +69,7 @@ public struct StartWorkPrompt: Sendable {
         self.rows = rows
         self.baseBranch = baseBranch
         self.explore = explore
+        self.cascade = cascade
         self.unattended = unattended
         self.signedInLogin = signedInLogin
         self.customInstructions = customInstructions
@@ -119,7 +122,11 @@ public struct StartWorkPrompt: Sendable {
             out.append(contentsOf: prBlock(found.0, found.1))
         }
         out.append("")
-        out.append(contentsOf: explore ? exploreInstructions() : (pr == nil ? workInstructions() : prInstructions()))
+        if let cascade {
+            out.append(contentsOf: cascadeInstructions(cascade.flags, devRoot: cascade.devRoot))
+        } else {
+            out.append(contentsOf: explore ? exploreInstructions() : (pr == nil ? workInstructions() : prInstructions()))
+        }
         if let custom = customInstructions?.trimmingCharacters(in: .newlines), !custom.isEmpty {
             out.append("")
             out.append("## Custom Instructions")
@@ -353,6 +360,28 @@ public struct StartWorkPrompt: Sendable {
             "```",
             "",
             behindLine,
+        ]
+    }
+
+    /// The epic's own session: it follows the `crow-cascade-epic` skill, which
+    /// a work session doesn't load, so it reads it as a file.
+    private func cascadeInstructions(_ cascade: EpicCascade, devRoot: String) -> [String] {
+        let skills = "\(devRoot)/.claude/skills"
+        return [
+            "## Instructions",
+            "",
+            "This is the **cascade session** of the epic above. It coordinates: it orders the epic's sub-tickets into waves, starts one session per sub-ticket, and starts the next wave once the current wave's pull requests have merged. Those sessions are its children. It writes no code itself: do **not** edit files in this worktree, do **not** commit, do **not** push, and do **not** open a pull request.",
+            "",
+            "1. Read `\(skills)/crow-cascade-epic/SKILL.md` in full. It isn't in your skill list, so read the file. Read it again if your context is compacted.",
+            "2. Follow it from its **Phase 1**, as if the operator had typed the line below. You are the cascade session it describes, so don't start another.",
+            "",
+            "```",
+            cascade.command(url: ticket.url),
+            "```",
+            "",
+            "3. `{devRoot}` in the skill is `\(devRoot)`. You don't run there, so write each of its `.claude/…` paths in full: `bash \(skills)/crow-cascade-epic/cascade.sh …`, `bash \(skills)/crow-workspace/setup.sh …`. The `/crow-workspace` it points to is `\(skills)/crow-workspace/SKILL.md`.",
+            "4. Start every sub-ticket's session from this session. `setup.sh` records the session in `$CROW_SESSION_ID` as the new one's parent, so don't unset or change it.",
+            "5. If you are in plan mode, the wave map, the gate and the reviewer are your plan.",
         ]
     }
 

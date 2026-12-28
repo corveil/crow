@@ -318,6 +318,7 @@ func ticketEpicFields(_ issue: AssignedIssue) -> [String: JSONValue] {
 /// call keeps `start_work`'s budget, URL rules and audit
 /// (``EngineMCPGuard/startWork(origin:params:config:appState:limiter:dispatch:)``);
 /// a local one gets the board's URL check and the ``AgentStartChoice`` params.
+/// So are `cascade` and `cascade_flags` (``epicCascade(_:)``).
 /// The answer comes once the dispatch is started: `status` is `dispatched` or
 /// `already_dispatching`, and the setup's own result goes to the dispatch log.
 ///
@@ -348,7 +349,8 @@ func dispatchWorkOnIssue(
     }
     let explore = params["explore"]?.boolValue == true
     let request = DispatchRequest(
-        url: url, explore: explore, origin: .board, choice: try agentStartChoice(params))
+        url: url, explore: explore, cascade: try epicCascade(params), origin: .board,
+        choice: try agentStartChoice(params))
     if params["wait"]?.boolValue == true {
         guard let outcome = await dispatcher.dispatch(request) else {
             return [

@@ -207,7 +207,7 @@ struct AgentRuntimeStatusTests {
     /// and usage answers are hand-written: no test signs a Codex in.
     static let signedOut = #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_out","method":null,"plan_type":null,"requires_openai_auth":true,"usage":null,"problem":null}"#
     static let signedIn = "(node:1) ExperimentalWarning: a warning Node printed first\n"
-        + #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in","method":"chatgpt","plan_type":"pro","requires_openai_auth":true,"usage":{"rate_limits":[{"window":"seven_day","status":"allowed","used_percent":41,"resets_at":"2026-12-28T09:00:00Z"},{"window":"five_hour","status":"allowed","used_percent":82,"resets_at":"2026-12-22T15:00:00Z"}],"rate_limits_available":true},"problem":null}"#
+        + #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in","method":"chatgpt","plan_type":"pro","requires_openai_auth":true,"usage":{"rate_limits":[{"window":"seven_day","status":"allowed","used_percent":41,"resets_at":"2099-12-28T09:00:00Z"},{"window":"five_hour","status":"allowed","used_percent":82,"resets_at":"2026-12-22T15:00:00Z"}],"rate_limits_available":true},"problem":null}"#
     static let apiKey = #"{"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in","method":"apiKey","plan_type":null,"requires_openai_auth":true,"usage":null,"problem":null}"#
     static let refused = #"{"type":"codex_account","ok":false,"codex_version":null,"state":null,"method":null,"plan_type":null,"requires_openai_auth":null,"usage":null,"problem":"Codex's app-server didn't start: spawn ENOENT"}"#
 

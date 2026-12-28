@@ -481,6 +481,36 @@ struct StartWorkRunnerTests {
         #expect(prompt.contains("**not** checked out on the PR's branch"))
     }
 
+    /// An epic's cascade session: names of its own, never a PR's branch (a
+    /// sub-ticket's PR can name the epic), and a prompt that has it run the
+    /// skill, not the ticket.
+    @Test func aCascadeCoordinatesTheEpic() async throws {
+        let fake = FakeStartWorkIO()
+        fake.prs = .success([StartWorkPR(number: 46, title: "JWT", headRefName: "feature/acme-api-45-jwt", url: "https://github.com/acme/api/pull/46")])
+        fake.setupResults = [Self.ok]
+        let cascade = try EpicCascade(flags: "--gate auto  --reviewer octocat")
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url, cascade: cascade))
+        let args = fake.call(0)
+        #expect(args.contains("--cascade"))
+        #expect(!args.contains("--explore"))
+        #expect(!args.contains("--pr-number"))
+        #expect(Self.value(args, "--branch") == "feature/acme-api-45-cascade-fix-tab-url-hash")
+        let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-cascade-fix-tab-url-hash.md"] } ?? ""
+        #expect(prompt.contains("This is the **cascade session** of the epic above."))
+        #expect(prompt.contains("\n/crow-cascade-epic \(Self.url) --gate auto --reviewer octocat\n"))
+        #expect(prompt.contains("Read `/dev/.claude/skills/crow-cascade-epic/SKILL.md` in full"))
+        #expect(prompt.contains("bash /dev/.claude/skills/crow-workspace/setup.sh"))
+        #expect(!prompt.contains("Open ONE pull request"))
+        #expect(!prompt.contains("## Existing Pull Request"))
+    }
+
+    @Test func aPlainStartIsNoCascade() async {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.ok]
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url))
+        #expect(!fake.call(0).contains("--cascade"))
+    }
+
     @Test func crow1218MissingWorktreeRetriesWithSessionID() async {
         let fake = FakeStartWorkIO()
         fake.setupResults = [

@@ -167,6 +167,12 @@ public struct Session: Identifiable, Codable, Sendable {
     // `false`; legacy sessions decode as not-explore.
     public var isExplore: Bool
 
+    // Whether this work session runs an epic's cascade: it starts one child
+    // session per sub-ticket, wave by wave, and opens no PR of its own. Crow
+    // never links a PR to it by its ticket or branch, since a sub-ticket's PR
+    // can name the epic. Defaults to `false`; legacy sessions decode as not.
+    public var isCascade: Bool
+
     // Harness-native conversation id (Claude session UUID, Cursor chatId,
     // Codex thread id, …) captured from hook payloads when the agent starts
     // (CROW-1281). Cold-start Manager relaunch uses resume-by-id rather than
@@ -665,6 +671,7 @@ public struct Session: Identifiable, Codable, Sendable {
         ticketPriority: TicketPriority? = nil,
         reviewAuthor: String? = nil,
         isExplore: Bool = false,
+        isCascade: Bool = false,
         harnessConversationID: String? = nil,
         workspaceID: UUID? = nil,
         harnessConversationHistory: [HarnessConversationRef] = [],
@@ -721,6 +728,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.ticketPriority = ticketPriority
         self.reviewAuthor = reviewAuthor
         self.isExplore = isExplore
+        self.isCascade = isCascade
         self.harnessConversationID = harnessConversationID
         self.workspaceID = workspaceID
         self.harnessConversationHistory = harnessConversationHistory
@@ -803,6 +811,7 @@ public struct Session: Identifiable, Codable, Sendable {
         ticketPriority = try container.decodeIfPresent(TicketPriority.self, forKey: .ticketPriority)
         reviewAuthor = try container.decodeIfPresent(String.self, forKey: .reviewAuthor)
         isExplore = try container.decodeIfPresent(Bool.self, forKey: .isExplore) ?? false
+        isCascade = try container.decodeIfPresent(Bool.self, forKey: .isCascade) ?? false
         harnessConversationID = try container.decodeIfPresent(String.self, forKey: .harnessConversationID)
         workspaceID = try container.decodeIfPresent(UUID.self, forKey: .workspaceID)
         harnessConversationHistory = try container.decodeIfPresent(

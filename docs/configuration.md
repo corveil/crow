@@ -22,7 +22,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-workspace/SKILL.md`                    | Workspace setup skill invoked via `/crow-workspace`           |
 | `{devRoot}/.claude/skills/crow-workspace/setup.sh`                    | Deterministic setup script called by the skill                |
 | `{devRoot}/.claude/skills/crow-review-pr/SKILL.md`                    | PR review skill invoked via `/crow-review-pr`                 |
-| `{devRoot}/.claude/skills/crow-cascade-epic/SKILL.md`                 | Epic cascade skill invoked via `/crow-cascade-epic`           |
+| `{devRoot}/.claude/skills/crow-cascade-epic/SKILL.md`                 | Epic cascade skill: an epic's cascade session follows it (`crow start-work --cascade`) |
 | `{devRoot}/.claude/skills/crow-cascade-epic/cascade.sh`               | Wave planner + merge-gate watcher called by the cascade skill |
 | `{devRoot}/.claude/cascades/`                                         | Per-epic cascade plan files written by `/crow-cascade-epic`   |
 | `{devRoot}/.claude/skills/crow-triage/SKILL.md`                       | Triage decision-page skill invoked via `/crow-triage`         |

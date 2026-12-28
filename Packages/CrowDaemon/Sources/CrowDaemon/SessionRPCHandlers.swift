@@ -119,6 +119,10 @@ func makeSessionHandlers(
             let requestedAgentKind = params["agent_kind"]?.stringValue
                 .flatMap { $0.isEmpty ? nil : AgentKind(rawValue: $0) }
             let isExplore = params["explore"]?.boolValue == true
+            let isCascade = params["cascade"]?.boolValue == true
+            guard !(isExplore && isCascade) else {
+                throw DaemonRPCError.invalidParams("explore and cascade can't be combined")
+            }
             // Model, effort and permission mode (crow#1988): `setup.sh` passes
             // on what New picked. The agent is read above.
             let choice = try agentStartChoice(params)
@@ -165,7 +169,7 @@ func makeSessionHandlers(
                 }
                 let parent = SessionLineage.parent(of: caller, sessions: appState.sessions)
                 var session = Session(name: name, kind: .work, agentKind: agentKind,
-                                      agentRuntime: runtime, isExplore: isExplore,
+                                      agentRuntime: runtime, isExplore: isExplore, isCascade: isCascade,
                                       mergeSetting: autonomy.map { StoredMergeSetting(mode: $0, source: .set) },
                                       parentSessionID: parent, creationKey: requestKey)
                 choice.apply(to: &session)
@@ -266,6 +270,8 @@ func makeSessionHandlers(
                         // "Exploring" badge so a bootstrap-only session isn't
                         // mistaken for a build. Additive; older clients ignore it.
                         "is_explore": .bool(session.isExplore),
+                        // An epic's cascade session: its card on the board opens it.
+                        "is_cascade": .bool(session.isCascade),
                         // Extra-Manager workspace tag (CROW-1382) — drives the
                         // sidebar row's workspace label. Null for untagged and
                         // non-Manager sessions; the name is null when the tagged

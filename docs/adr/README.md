@@ -87,3 +87,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0048 | [One New box starts anything, and a ticket link has one path](./0048-one-new-box-and-one-path-for-ticket-links.md) | Accepted | 2026-12-26 |
 | 0049 | [A session is in one of four places, and crowd decides which](./0049-four-session-states.md) | Accepted | 2026-12-26 |
 | 0050 | [The five terminal-only agents: four move to a runtime, and Grok Build replaces Cursor](./0050-terminal-only-agents-verdicts.md) | Accepted | 2026-12-27 |
+| 0051 | [An epic's cascade runs in a work session, and its tickets are its children](./0051-an-epics-cascade-runs-in-a-work-session.md) | Accepted | 2026-12-28 |

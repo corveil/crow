@@ -10,8 +10,9 @@
 //     parent and the text as its task. crowd names it `{repo}-{slug}`.
 //   - Text (or none) with "No repo" is a Manager: `create-manager`.
 //   - An issue link is `work-on-issue`, waited for, so a failed setup says so
-//     here. A pull request link is `start-review`, or `spawn-child` with
-//     `pr_url` when it is yours.
+//     here. So is an epic's cascade (`/crow-cascade-epic <link>`). A pull
+//     request link is `start-review`, or `spawn-child` with `pr_url` when it
+//     is yours.
 //
 //   - Enter (or Start) starts it and opens it once it is up.
 //   - Cmd/Ctrl+Enter (or Cmd/Ctrl-click, or "Start & next") starts it in the
@@ -56,9 +57,6 @@ const quickSpawnDraft = {
   repos: {},              // workspace name, lowercased → { repos, path } or { error }
   repo: null,             // the chosen repo's name
   manager: false,         // "No repo": Start makes a Manager
-  // What another page put in the box (the board's Cascade): { text, name,
-  // hint, onStarted }. It names the Manager while the text is still that one.
-  seed: null,
   // The link in the box, as crowd sees it: { url, state, answer, error }.
   preview: null,
   prAction: null,         // { pull, action: 'review' | 'work' }, when you picked one
@@ -78,7 +76,7 @@ const quickSpawnDraft = {
 };
 // Spawns sent and not yet seen through, oldest first:
 // { id, mode, workspace, repo, prompt, title, background, state, error, knownIds, nameBase, draftNote, hostLabel }.
-// `mode` is new-box.js's (task, manager, issue, pr-review, pr-work).
+// `mode` is new-box.js's (task, manager, issue, cascade, pr-review, pr-work).
 // `hostLabel` names another machine picked by hand to start it (crow#1941):
 // no session of its own arrives here.
 // `state` is 'starting' (crowd has it), 'unknown' (its answer was lost) or
@@ -105,11 +103,10 @@ function quickSpawnElsewhere(d) {
     && !!d.host && d.host.value !== 'auto' && d.host.value !== 'this';
 }
 
-// A start another machine could make: one from words, not a link. A Manager
-// another page asked for (a cascade) is started here, where its page follows it.
+// A start another machine could make: one from words, not a link.
 function quickSpawnTakesHost(d) {
   const mode = newBoxMode(d);
-  return (mode === 'task' || mode === 'manager') && !quickSpawnSeed(d);
+  return mode === 'task' || mode === 'manager';
 }
 
 // The Host select (crow#1941), while `machines.picker` is on.
@@ -190,7 +187,6 @@ function openQuickSpawnDraft(restore) {
     d.workspace = restore.workspace;
     d.repo = restore.repo;
     d.manager = !!restore.manager;
-    d.seed = restore.seed || null;
     d.prAction = null;
     newBoxRestorePRAction(d, restore.mode);
     d.error = restore.error || '';
@@ -206,21 +202,16 @@ function openQuickSpawnDraft(restore) {
 
 // Opens the box ready for something: `manager` picks "No repo", or, false (a
 // plain "+"), a repo again while nothing is typed; `text` fills
-// it (asking first when it would replace yours), and `name`, `hint` and
-// `onStarted` are the Manager's name, what it will do, and what to do once it
-// is made.
-async function openNewBox(seed) {
+// it (asking first when it would replace yours).
+async function openNewBox(opts) {
   const d = quickSpawnDraft;
-  const s = seed || {};
+  const s = opts || {};
   if (d.busy) { openQuickSpawnDraft(); return; }
   if (s.text != null && d.text.trim() && d.text !== s.text) {
     const ok = await confirmModal('Replace the text in New?', { title: 'New', okLabel: 'Replace' });
     if (!ok) return;
   }
-  if (s.text != null) {
-    d.text = s.text;
-    d.seed = { text: s.text, name: s.name || null, hint: s.hint || '', onStarted: s.onStarted || null };
-  }
+  if (s.text != null) d.text = s.text;
   if (s.manager) d.manager = true;
   else if (s.manager === false && !d.text.trim()) d.manager = false;
   if (s.manager || s.text != null) {
@@ -228,11 +219,6 @@ async function openNewBox(seed) {
     d.errorManager = null;
   }
   openQuickSpawnDraft();
-}
-
-// The seed, while the box still holds its text.
-function quickSpawnSeed(d) {
-  return d.seed && d.seed.text === d.text ? d.seed : null;
 }
 
 // The draft's workspace is one the last workspace list came back without.
@@ -268,7 +254,6 @@ function quickSpawnSamePlace(p) {
 function quickSpawnClear(d) {
   d.text = '';
   d.manager = false;
-  d.seed = null;
   d.preview = null;
   d.prAction = null;
 }
@@ -597,8 +582,7 @@ function quickSpawnUpdate(card) {
   } else if (wsGone) {
     noteText = d.workspace + ' is no longer a configured workspace. Pick a workspace.';
   } else if (d.manager) {
-    const seed = quickSpawnSeed(d);
-    noteText = (seed && seed.hint) || '';
+    noteText = '';  // it needs no repo
   } else if (entry && entry.error) { noteText = entry.error; noteAction = retry; }
   else if (entry && !repos.length) {
     noteText = 'No repos are cloned in ' + d.workspace + (entry.path ? ' (' + entry.path + ')' : '')
@@ -735,14 +719,17 @@ function quickSpawnCall(d, mode, prompt, hostParams) {
       method: 'work-on-issue', params: Object.assign({ url, wait: true }, options), timeoutMs: NEW_BOX_ISSUE_TIMEOUT_MS,
     };
   }
+  if (mode === 'cascade') {
+    const params = { url, wait: true, cascade: true };
+    if (link.flags) params.cascade_flags = link.flags;
+    return { method: 'work-on-issue', params: Object.assign(params, options), timeoutMs: NEW_BOX_ISSUE_TIMEOUT_MS };
+  }
   if (mode === 'pr-review') return { method: 'start-review', params: Object.assign({ url }, options) };
   if (mode === 'pr-work') return { method: 'spawn-child', params: Object.assign({ pr_url: url }, options) };
   if (mode === 'manager') {
     const params = Object.assign({ workspace: d.workspace }, options, hostParams || {});
     if (params.host === 'auto' && newBoxStaysHere(params)) params.host = 'this';  // the Host note says so
     if (prompt.trim()) params.prompt = prompt.trim();
-    const seed = quickSpawnSeed(d);
-    if (seed && seed.name) params.name = seed.name;
     return { method: 'create-manager', params, timeoutMs: machineHostCreateTimeoutMs(params) };
   }
   return {
@@ -811,7 +798,6 @@ async function quickSpawnSend(opts) {
     id: 'qs-' + (++quickSpawnSeq), mode, workspace: pickers ? d.workspace : (answer.workspace || ''),
     repo: mode === 'task' ? d.repo : mode === 'manager' ? '' : linkRepo, prompt, background,
     title: pickers ? '' : newBoxLinkName(d), url: call.params.url || call.params.pr_url || null, number: answer.number || null,
-    managerName: call.params.name || null, seed: quickSpawnSeed(d),
     state: 'starting', error: '', draftNote: '',
     // Its row stands in until a session it didn't know of, named as crowd
     // names this start's, arrives (quickSpawnClaims).
@@ -905,7 +891,6 @@ async function quickSpawnStarted(pending, result, open) {
   // Sent: the next "+" opens a fresh draft. Not the same prompt meant for
   // another repo.
   if (!pending.background && quickSpawnDraftHolds(pending)) quickSpawnClear(d);
-  if (pending.seed && pending.seed.onStarted) pending.seed.onStarted(result);
   // The new row is there before the pane moves to it.
   if (typeof refreshSessions === 'function') await refreshSessions();
   if (typeof renderSidebar === 'function') renderSidebar();
@@ -923,7 +908,6 @@ function quickSpawnSentElsewhere(pending, result) {
   quickSpawnPending = quickSpawnPending.filter((p) => p !== pending);
   if (!pending.background && quickSpawnDraftHolds(pending)) quickSpawnClear(d);
   if (pending.draftNote && d.error === pending.draftNote) d.error = '';
-  if (pending.seed && pending.seed.onStarted) pending.seed.onStarted(result);
   if (typeof renderSidebar === 'function') renderSidebar();
   quickSpawnRerender();
   if (typeof showMachinePickToast === 'function') {
@@ -1037,7 +1021,6 @@ function quickSpawnRefused(pending, message, manager) {
   if (free) {
     d.text = pending.prompt;
     if (pending.mode === 'manager') d.manager = true;
-    d.seed = pending.seed;
     // Who has the link may be what refused it: ask again.
     d.preview = null;
     newBoxRestorePRAction(d, pending.mode);
@@ -1079,7 +1062,7 @@ function quickSpawnClaims(list) {
   const claims = new Map();
   const shared = (p) => quickSpawnPending.some((q) => q !== p && q.state !== 'failed' && q.mode === p.mode
     && (p.mode === 'task' ? quickSpawnSameName(q.repo, p.repo) && q.nameBase === p.nameBase
-      : p.mode === 'manager' ? q.managerName === p.managerName : q.url === p.url));
+      : p.mode === 'manager' || q.url === p.url));
   for (const p of quickSpawnPending) {
     // One sent to another machine has no session here to give way to.
     if (p.state === 'failed' || p.hostLabel || (p.state === 'unknown' && shared(p))) continue;
@@ -1092,16 +1075,16 @@ function quickSpawnClaims(list) {
 
 // A session that arrived is the one this start asked for, going by what crowd
 // gives each kind: an issue's holds its link, a pull request's is named for its
-// number, and a Manager has the name it was given (or any, when it had none).
+// number, and a Manager can be any.
 function quickSpawnIsItsSession(p, s) {
   const name = String(s.name || '').toLowerCase();
   const repo = p.repo.toLowerCase();
-  if (p.mode === 'manager') return s.kind === 'manager' && (!p.managerName || s.name === p.managerName);
+  if (p.mode === 'manager') return s.kind === 'manager';
   if (p.mode === 'pr-review') return s.kind === 'review' && !!p.number && name === 'review-' + repo + '-' + p.number;
   if (s.kind !== 'work' || s.parent_session_id) return false;
-  if (p.mode === 'issue') {
-    const key = (u) => String(u || '').toLowerCase().replace(/[?#].*$/, '').replace(/\/+$/, '');
-    return !!s.ticket_url && key(s.ticket_url) === key(p.url);
+  if (p.mode === 'issue' || p.mode === 'cascade') {
+    return !!s.ticket_url && newBoxTicketKey(s.ticket_url) === newBoxTicketKey(p.url)
+      && !!s.is_cascade === (p.mode === 'cascade');
   }
   if (s.ticket_url || String(s.repo || '').toLowerCase() !== repo) return false;
   if (p.mode === 'pr-work') {
@@ -1203,7 +1186,7 @@ function quickSpawnFirstLine(prompt) {
 }
 
 function quickSpawnRowName(p) {
-  return quickSpawnFirstLine(p.title || p.prompt) || p.managerName || 'Manager';
+  return quickSpawnFirstLine(p.title || p.prompt) || 'Manager';
 }
 
 // What it is, for its row's tooltip.
@@ -1290,7 +1273,7 @@ async function quickSpawnReopen(p) {
     // A link carries no workspace or repo of its own, and a Manager no repo:
     // the box keeps the ones it has.
     prompt: p.prompt, workspace: pickers ? p.workspace : d.workspace, repo: p.mode === 'task' ? p.repo : d.repo,
-    manager: p.mode === 'manager', mode: p.mode, seed: p.seed, error: unknown ? '' : p.error,
+    manager: p.mode === 'manager', mode: p.mode, error: unknown ? '' : p.error,
   });
 }
 

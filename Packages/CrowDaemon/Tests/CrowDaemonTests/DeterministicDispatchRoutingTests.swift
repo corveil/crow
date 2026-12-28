@@ -100,6 +100,28 @@ struct DeterministicDispatchRoutingTests {
         #expect(runs.all == [StartWorkRequest(url: Self.url, explore: true, unattended: false)])
     }
 
+    /// The board's Cascade starts a work session, and makes no Manager.
+    @Test @MainActor func workOnIssueStartsACascadeAndNoManager() async throws {
+        let root = devRoot()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let runs = Runs()
+        let (router, _, appState) = harness(devRoot: root, dispatcher: dispatcher(runs))
+
+        let resp = await call(router, "work-on-issue", [
+            "url": .string(Self.url), "wait": .bool(true), "cascade": .bool(true), "cascade_flags": .string("--gate human"),
+        ])
+        #expect(resp.error == nil, "\(resp.error?.message ?? "")")
+        #expect(resp.result?["status"] == .string("ok"))
+        #expect(runs.all == [StartWorkRequest(url: Self.url, cascade: try EpicCascade(flags: "--gate human"))])
+        #expect(appState.sessions.filter(\.isManager).count == 1)
+
+        let bad = await call(router, "work-on-issue", [
+            "url": .string(Self.url), "cascade": .bool(true), "cascade_flags": .string("; rm"),
+        ])
+        #expect(bad.error != nil)
+        #expect(runs.all.count == 1)
+    }
+
     /// New (crow#1988): the agent, model, effort and mode reach `start-work`,
     /// and `wait` answers with what the setup did.
     @Test @MainActor func workOnIssueTakesNewsChoiceAndWaits() async throws {

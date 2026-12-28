@@ -240,6 +240,7 @@ Once an `auto_merge_stuck` session's blocker is fixed, [`retry_auto_merge`](#ret
 
 `list_sessions` keeps each row's activity and readiness fields,
 `parent_session_id`: the session that spawned it, or `null` (crow#1820),
+`is_cascade`: whether it runs an [epic's cascade](automation.md#cascading-an-epic),
 the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_wake_at`,
 `last_snooze_wake_reason`, `snooze_woke` and `snoozed_for_idle` (crow#1828; see
 [Snooze](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session)),

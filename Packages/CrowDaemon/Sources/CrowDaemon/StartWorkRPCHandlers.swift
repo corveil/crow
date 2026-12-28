@@ -125,7 +125,8 @@ func requireDispatcher(_ dispatcher: DeterministicDispatcher?) throws -> Determi
 }
 
 /// The `start-work` params: `url` (required), `explore`, `unattended`
-/// (booleans, default false), `runtime` (`terminal` or `sdk`) and the
+/// (booleans, default false), `cascade` and `cascade_flags`
+/// (``epicCascade(_:)``), `runtime` (`terminal` or `sdk`) and the
 /// ``AgentStartChoice`` (crow#1988).
 func startWorkRequest(_ params: [String: JSONValue]) throws -> StartWorkRequest {
     guard let url = params["url"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty else {
@@ -150,8 +151,37 @@ func startWorkRequest(_ params: [String: JSONValue]) throws -> StartWorkRequest 
     // whether it becomes the parent. Anything but a UUID reads as none.
     let caller = SessionLineage.callerID(params["from_session"]?.stringValue)
     return StartWorkRequest(
-        url: url, explore: try flag("explore"), unattended: try flag("unattended"), runtime: runtime,
+        url: url, explore: try flag("explore"), cascade: try epicCascade(params), unattended: try flag("unattended"),
+        runtime: runtime,
         callerSessionID: caller, choice: try agentStartChoice(params))
+}
+
+/// The `cascade` (true or false) and `cascade_flags` (what follows the URL of
+/// `/crow-cascade-epic`) params of `start-work` and `work-on-issue`. Nil when
+/// no cascade was asked for.
+func epicCascade(_ params: [String: JSONValue]) throws -> EpicCascade? {
+    let flags: String?
+    switch params["cascade_flags"] {
+    case nil, .null?: flags = nil
+    case .string(let value)?: flags = value
+    default: throw RPCError.invalidParams("cascade_flags must be a string")
+    }
+    switch params["cascade"] {
+    case nil, .null?, .bool(false)?:
+        guard flags == nil else { throw RPCError.invalidParams("cascade_flags needs cascade: true") }
+        return nil
+    case .bool(true)?:
+        guard params["explore"]?.boolValue != true else {
+            throw RPCError.invalidParams(
+                "explore and cascade can't be combined; to explore a wave, put --explore in cascade_flags")
+        }
+        do {
+            return try EpicCascade(flags: flags ?? "")
+        } catch let invalid as EpicCascade.Invalid {
+            throw RPCError.invalidParams(invalid.message)
+        }
+    default: throw RPCError.invalidParams("cascade must be true or false")
+    }
 }
 
 /// The ``AgentStartChoice`` params, a malformed one as an RPC error.

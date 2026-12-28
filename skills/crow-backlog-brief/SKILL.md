@@ -388,7 +388,7 @@ Work through `earlier_to_act`, then `to_act`, in page order. A card leaves the l
 3. The prompt is `/crow-workspace`'s **First Prompt Template**, with a `## Operator decision (Backlog Brief {round})` section added before `## Instructions`. It holds the card's summary, the button the operator pressed (its label), their note quoted as the operator's note for this ticket, and each decision with its suggested answer. Say that the operator accepted the suggested answers unless their note says otherwise.
 4. Write `result: "Started session {session_name}"`.
 
-**`go` on an epic:** run `/crow-cascade-epic {epic_url}`. It plans the waves and starts the first one. `result` says so.
+**`go` on an epic:** run `crow start-work --cascade --url "{epic_url}"`. It starts the epic's cascade session, which plans the waves and starts each ticket's session as its child. Don't run the cascade here (`/crow-cascade-epic`'s **Where a cascade runs**). `result` names the session.
 
 **`go` on a `waiting` card:** do what its `go` button says. For a running session, relay the answer: find the session whose `ticket_url` is the ticket, `crow list-terminals`, then `crow send`. **Crow's auto-respond watches only a session's first PR link**, so relay feedback on a second PR by hand.
 

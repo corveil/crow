@@ -77,6 +77,7 @@ crow new-session --name "feature-name" --request-key "$(uuidgen)"
 | `--kind`    | no       | `work` (default) or `manager`                                               |
 | `--agent`   | no       | Agent kind; defaults to the configured default                              |
 | `--explore` | no       | Stamp the session as exploration (read/explain only). Invalid with `--kind manager`. |
+| `--cascade` | no       | Stamp the session as an epic's cascade session, which starts the sub-tickets' sessions and opens no PR. Invalid with `--kind manager` and `--explore`. `setup.sh --cascade` passes it |
 | `--runtime` | no       | How the agent runs: `terminal` or `sdk`. Defaults to the configured runtime (see below). Any other value is rejected. |
 | `--autonomy` | no      | Who merges the session's PR: `ship`, `ask` or `hold` (crow#1977, see [The merge setting](#the-merge-setting-crow-merge-gate-crow-set-autonomy-crow-mark-wip)). Without it the session starts with its default, Ask me unless its workspace says otherwise. The reply then also carries `autonomy` and `seed`, what the setting means for the agent, which crowd gives the agent itself once it is up. Invalid with `--kind manager`. |
 | `--model`, `--effort`, `--permission-mode` | no | [How the session's agent runs](#the-agent-a-session-starts-with), on the SDK runtime only |
@@ -119,7 +120,7 @@ crow mark-session-visited --session <uuid>
 
 ### `crow list-sessions`
 
-Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context`, `parent_session_id` and `notify_parent`, the same values `crow get-session` returns.
+Print all sessions. Each row includes `is_explore` (`true` when launched with Start Exploring / `crow:explore`), `is_cascade` (`true` for an [epic's cascade session](automation.md#cascading-an-epic)), `agent_runtime` (`terminal` or `sdk`), `agent_runner`, `agent_conversations`, `context`, `parent_session_id` and `notify_parent`, the same values `crow get-session` returns.
 
 Each row also carries `inbox_at` (crow#1819): when the session last came back to you, as ISO 8601 with milliseconds. It is the latest of the session's creation, the last prompt it was sent (for an SDK session, the start of its current run), the end of its latest run and the opening of the request it waits on. The web sidebar sorts by it.
 
@@ -3735,6 +3736,7 @@ Start a session on a ticket, as the board's **Start Working** and an issue link 
 ```bash
 crow work-on-issue --url "https://github.com/corveil/crow/issues/817"
 crow work-on-issue --url "https://github.com/corveil/crow/issues/817" --wait
+crow work-on-issue --url "https://github.com/corveil/crow/issues/1802" --cascade --cascade-flags "--gate human"
 crow work-on-issue --url "https://github.com/corveil/crow/issues/817" --agent codex --effort high --permission-mode auto
 ```
 
@@ -3742,6 +3744,7 @@ crow work-on-issue --url "https://github.com/corveil/crow/issues/817" --agent co
 | ------- | -------- | ------------------- |
 | `--url` | yes      | Ticket / issue URL  |
 | `--wait` | no      | Answer when the setup has finished, and exit 1 if it failed or was already under way (up to 10 minutes) |
+| `--cascade`, `--cascade-flags` | no | The ticket is an epic: start its [cascade session](automation.md#cascading-an-epic), as [`start-work`](#crow-start-work) does |
 | `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the session's agent runs](#the-agent-a-session-starts-with) |
 
 The URL must be an `http(s)` URL with no whitespace or control characters. The answer comes once the setup is under way: `{"ok": true, "route": "start-work", "url": "...", "explore": false, "status": "dispatched"}`, or `"status": "already_dispatching"` when the same URL is already being set up. What came of it goes to the [dispatch log](#crow-dispatch-log). With `--wait` the answer is the outcome:
@@ -3873,12 +3876,16 @@ Set up a work session for one ticket URL in `crowd`, with no LLM ([crow#1803](ht
 crow start-work --url "https://github.com/corveil/crow/issues/1803"
 crow start-work --url "https://github.com/corveil/crow/issues/1803" --explore --runtime sdk
 crow start-work --url "https://acme.atlassian.net/browse/MAXX-6859" --unattended
+crow start-work --url "https://github.com/corveil/crow/issues/1802" --cascade
+crow start-work --url "https://github.com/corveil/crow/issues/1802" --cascade --cascade-flags "--gate auto --reviewer octocat"
 ```
 
 | Flag            | Required | Description |
 | --------------- | -------- | ----------- |
 | `--url`         | yes      | Issue URL (GitHub, GitLab) or Jira browse URL / key. Pull and merge request URLs are refused |
 | `--explore`     | no       | An exploration session: the explore prompt, `-explore` names, never the PR's branch |
+| `--cascade`     | no       | The ticket is an epic: its [cascade session](automation.md#cascading-an-epic), with `-cascade` names and never a PR's branch. Not with `--explore` |
+| `--cascade-flags` | no     | What `/crow-cascade-epic` takes after the URL, in one string: `--gate human\|auto`, `--reviewer <login>`, `--wave <n>`, `--dry-run`, `--explore`, `--no-comment`. Needs `--cascade` |
 | `--unattended`  | no       | Embed only comments from `OWNER`, `MEMBER` or `COLLABORATOR`, the ticket's (or PR's) author, and you; each other comment becomes a "withheld" line. GitLab and Jira embed none |
 | `--runtime`     | no       | `terminal` or `sdk`, passed to `setup.sh` |
 | `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the session's agent runs](#the-agent-a-session-starts-with) |
