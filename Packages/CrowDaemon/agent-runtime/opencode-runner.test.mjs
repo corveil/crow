@@ -693,6 +693,39 @@ test('a subagent that starts while a grant is on its way gets the grant', async 
   assert.equal(decide(heldRules(r, 'ses_kid'), 'shell', 'ls src'), 'allow');
 });
 
+test('a nested subagent that becomes known while the mode tightens gets the new mode', async () => {
+  const r = await running({ options: { permissionMode: 'acceptEdits' } });
+  await startKid(r);
+  await r.end();
+  const slow = slowRules(r, '/api/session/ses_kid');
+  r.bridge.setOptions({ permission_mode: 'plan' });
+  await settle();
+  assert.equal(slow.held.length, 1);
+  r.server.emit('session.created', { sessionID: 'ses_nested', parentID: 'ses_kid' });
+  r.call('t2', 'subagent', { agent: 'general', description: 'd', prompt: 'p' }, 'ses_kid', 'msg_k');
+  r.server.emit('session.tool.progress', { sessionID: 'ses_kid', assistantMessageID: 'msg_k', id: 't2', metadata: { sessionID: 'ses_nested' } });
+  await settle();
+  await slow.open();
+  for (const session of [ROOT, 'ses_kid', 'ses_nested']) assert.equal(decide(heldRules(r, session), 'edit'), 'deny', session);
+});
+
+test('a mode change whose answer never came is undone when the operator goes back', async () => {
+  const r = await rig({ options: { permissionMode: 'plan' } }).load();
+  // OpenCode may have taken either: the rules, or the rules and the agent.
+  for (const lost of [`PATCH /api/session/${ROOT}`, `POST /api/session/${ROOT}/agent`]) {
+    r.on[lost] = new OpencodeServerError('timeout', 'no answer');
+    r.bridge.setOptions({ permission_mode: 'acceptEdits' });
+    await settle();
+    delete r.on[lost];
+    const before = r.asked.length;
+    r.bridge.setOptions({ permission_mode: 'plan' });
+    await settle();
+    assert.equal(decide(heldRules(r), 'edit'), 'deny', lost);
+    assert.ok(r.asked.slice(before).some((q) => `${q.method} ${q.path}` === lost), lost);
+    if (lost.endsWith('/agent')) assert.equal(r.did('POST', /\/agent$/).at(-1).body.agent, 'plan');
+  }
+});
+
 test('a request that ends before its grant is sent grants nothing', async () => {
   const r = await running();
   const one = r.ask('per_1');

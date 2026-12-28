@@ -270,7 +270,7 @@ export function createOpencodeBridge(deps) {
   let harnessVersion = null;
   /** The rules "for the session" added. */
   const accepted = [];
-  /** What OpenCode has now: compared with what is wanted before each turn. */
+  /** What OpenCode has now: compared with what is wanted before each turn. Null while a change is out, and after one that failed: it may have either. */
   let applied = { mode: null, rules: null, agent: null, model: null };
   let syncing = Promise.resolve();
   /** `provider/model` → its context window. */
@@ -562,6 +562,7 @@ export function createOpencodeBridge(deps) {
 
   /** The session's rules, and then those of the subagents there are by then. */
   async function patchAll(c, session, rules) {
+    applied.rules = null;
     await patchRules(c, session, rules);
     for (const child of translator.childSessions) await patchRules(c, child, rules).catch((e) => { if (e.status !== 404) throw e; });
     applied.rules = JSON.stringify(rules);
@@ -573,11 +574,13 @@ export function createOpencodeBridge(deps) {
     if (applied.rules !== JSON.stringify(wanted.rules)) await patchAll(c, session, wanted.rules);
     applied.mode = wanted.mode;
     if (wanted.agent && applied.agent !== wanted.agent) {
+      applied.agent = null;
       await c.request('POST', `/api/session/${session}/agent`, { body: { agent: wanted.agent } });
       applied.agent = wanted.agent;
     }
     const key = refKey(wanted.model);
     if (key && applied.model !== key) {
+      applied.model = null;
       await c.request('POST', `/api/session/${session}/model`, { body: { model: wanted.model } });
       applied.model = key;
     }
@@ -730,10 +733,7 @@ export function createOpencodeBridge(deps) {
         grant(out);
       } catch (e) {
         // It may have the new rules and not the answer. Take them back now, or before the next turn.
-        if (c === client) {
-          applied.rules = null;
-          await runningRules(c, accepted).catch((e2) => { applied.rules = null; log(`opencode: taking a rule back: ${why(e2)}`); });
-        }
+        if (c === client) await runningRules(c, accepted).catch((e2) => log(`opencode: taking a rule back: ${why(e2)}`));
         throw e;
       }
     });
