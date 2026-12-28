@@ -3884,7 +3884,7 @@ crow start-work --url "https://github.com/corveil/crow/issues/1802" --cascade --
 | --------------- | -------- | ----------- |
 | `--url`         | yes      | Issue URL (GitHub, GitLab) or Jira browse URL / key. Pull and merge request URLs are refused |
 | `--explore`     | no       | An exploration session: the explore prompt, `-explore` names, never the PR's branch |
-| `--cascade`     | no       | The ticket is an epic: its [cascade session](automation.md#cascading-an-epic), with `-cascade` names and never a PR's branch. Not with `--explore` |
+| `--cascade`     | no       | The ticket is an epic: its [cascade session](automation.md#cascading-an-epic), with `-cascade` names, never a PR's branch, and only trusted comments, as with `--unattended`. Not with `--explore` |
 | `--cascade-flags` | no     | What `/crow-cascade-epic` takes after the URL, in one string: `--gate human\|auto`, `--reviewer <login>`, `--wave <n>`, `--dry-run`, `--explore`, `--no-comment`. Needs `--cascade` |
 | `--unattended`  | no       | Embed only comments from `OWNER`, `MEMBER` or `COLLABORATOR`, the ticket's (or PR's) author, and you; each other comment becomes a "withheld" line. GitLab and Jira embed none |
 | `--runtime`     | no       | `terminal` or `sdk`, passed to `setup.sh` |

@@ -163,13 +163,16 @@ contains "attribution present" "$(cat "$settings")" '"attribution"'
 echo "== --cascade permission rules =="
 check "a plain session gets no permission rules" "null" "$(jq -c '.permissions' "$settings")"
 CASCADE=true
-jq '.permissions.allow = ["Bash(mine)", "Bash(crow *)"]' "$settings" > "$settings.new" && mv "$settings.new" "$settings"
+jq '.permissions.allow = ["Bash(mine)", "Bash(sleep:*)"]' "$settings" > "$settings.new" && mv "$settings.new" "$settings"
 write_settings_local
-check "the operator's own rules stay, first and once" '["Bash(mine)","Bash(crow *)"]' "$(jq -c '.permissions.allow[:2]' "$settings")"
-check "crow is allowed once" "1" "$(jq '[.permissions.allow[] | select(. == "Bash(crow *)")] | length' "$settings")"
+check "the operator's own rules stay, first and once" '["Bash(mine)","Bash(sleep:*)"]' "$(jq -c '.permissions.allow[:2]' "$settings")"
+check "a rule they had is there once" "1" "$(jq '[.permissions.allow[] | select(. == "Bash(sleep:*)")] | length' "$settings")"
 contains "cascade.sh by its full path" "$(cat "$settings")" "\"Bash(bash $DEV_ROOT/.claude/skills/crow-cascade-epic/cascade.sh *)\""
 contains "setup.sh by its full path" "$(cat "$settings")" "\"Bash(bash $DEV_ROOT/.claude/skills/crow-workspace/setup.sh *)\""
-contains "the plan files, as an absolute path" "$(cat "$settings")" "\"Edit(/$DEV_ROOT/.claude/cascades/**)\""
+contains "the plan and prompt files, as an absolute path" "$(cat "$settings")" "\"Edit(/$DEV_ROOT/crow-cascades/**)\""
+# Claude Code asks about a write under .claude whatever a rule says.
+check "no write rule under .claude, where it does nothing" "0" "$(jq '[.permissions.allow[] | select(test("^(Edit|Write).*/[.]claude/"))] | length' "$settings")"
+check "no rule covers every crow verb, so \`crow gateway get --reveal\` asks" "0" "$(jq '[.permissions.allow[] | select(test("^Bash[(]crow( ?[*]|:|[)]| gateway| send| delete)"))] | length' "$settings")"
 not_contains "never the config that holds the gateway key" "$(cat "$settings")" "Read(/$DEV_ROOT/.claude/**)"
 rules_before=$(jq -c '.permissions.allow' "$settings")
 write_settings_local

@@ -74,7 +74,7 @@ public final class PRLinkReconciler {
         var newLinks: [SessionLink] = []
 
         for session in appState.sessions {
-            guard !session.isManager else { continue }
+            guard !session.isManager, !session.isCascade else { continue }  // a cascade opens no PR
             let wts = appState.worktrees(for: session.id)
             let links = appState.links(for: session.id)
 

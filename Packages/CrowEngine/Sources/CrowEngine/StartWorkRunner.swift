@@ -148,6 +148,11 @@ public final class StartWorkClaims: @unchecked Sendable {
 public struct StartWorkRequest: Equatable, Sendable {
     public var url: String
     public var explore: Bool
+    /// Whether only trusted people's comments reach the prompt. Always for a
+    /// cascade, however it was started: its session runs `crow` and `gh`
+    /// commands without asking (`setup.sh --cascade`), and anyone can comment
+    /// on a public epic.
+    var trustedCommentsOnly: Bool { unattended || cascade != nil }
     /// Set for an epic's cascade session, with the flags it runs under. Nil:
     /// a session on the ticket itself.
     public var cascade: EpicCascade?
@@ -484,8 +489,8 @@ public struct StartWorkRunner: Sendable {
         let code = placement.code
 
         // 3. Fetch. On trackers that don't say who their members are, an
-        // unattended start reads no comments at all (4).
-        let embedsTicketComments = !(request.unattended && ticket.provider != .github)
+        // unattended start, or a cascade, reads no comments at all (4).
+        let embedsTicketComments = !(request.trustedCommentsOnly && ticket.provider != .github)
         // These don't need each other, so they run at once, with the fetch
         // `setup.sh` would make later. Each is a Task and not an `async let`,
         // which a throw below would wait for: a failed read is reported at
@@ -493,7 +498,7 @@ public struct StartWorkRunner: Sendable {
         // finish by themselves.
         let io = self.io
         let issueRead = Task { await io.fetchIssue(ticket, embedsTicketComments) }
-        let loginRead = request.unattended && code.provider == .github ? Task { await io.signedInLogin(code) } : nil
+        let loginRead = request.trustedCommentsOnly && code.provider == .github ? Task { await io.signedInLogin(code) } : nil
         let branchRead = Task { await io.defaultBranch(code) }
         // A cascade never works on a PR's branch, and an epic's number is in
         // its sub-tickets' PRs.
@@ -533,12 +538,12 @@ public struct StartWorkRunner: Sendable {
 
         var prItem: StartWorkPrompt.Item?
         if let pr {
-            let embedsPRComments = !(request.unattended && code.provider != .github)
+            let embedsPRComments = !(request.trustedCommentsOnly && code.provider != .github)
             switch await io.fetchPR(code, pr.number, embedsPRComments) {
             case .success(let fetched):
                 prItem = StartWorkPrompt.Item(
                     title: fetched.title, url: pr.url, body: fetched.body,
-                    comments: comments(fetched, embeds: embedsPRComments, unattended: request.unattended, signedIn: signedIn),
+                    comments: comments(fetched, embeds: embedsPRComments, unattended: request.trustedCommentsOnly, signedIn: signedIn),
                     author: fetched.author)
             case .failure:
                 prItem = StartWorkPrompt.Item(
@@ -585,11 +590,11 @@ public struct StartWorkRunner: Sendable {
             ticket: ticket, code: code,
             issue: StartWorkPrompt.Item(
                 title: issue.title, url: ticket.url, body: issue.body,
-                comments: comments(issue, embeds: embedsTicketComments, unattended: request.unattended, signedIn: signedIn),
+                comments: comments(issue, embeds: embedsTicketComments, unattended: request.trustedCommentsOnly, signedIn: signedIn),
                 author: issue.author),
             pr: pr.flatMap { pr in prItem.map { (pr, $0) } },
             rows: rows, baseBranch: base, explore: request.explore,
-            cascade: request.cascade.map { ($0, devRoot) }, unattended: request.unattended,
+            cascade: request.cascade.map { ($0, devRoot) }, unattended: request.trustedCommentsOnly,
             signedInLogin: signedIn, customInstructions: StartWork.customInstructions(for: workspace),
             agentDisplayName: CrowAttribution.agentDisplayName(for: workKind))
 

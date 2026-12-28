@@ -1328,26 +1328,32 @@ create_session() {
 
 # ─── Per-Worktree Settings (attribution trailer) ─────────────────────────────
 
-# What a cascade session may run without a prompt, as a JSON array: the commands
-# and files of the crow-cascade-epic skill, which a Manager has pre-approved in
-# {devRoot}/.claude/settings.local.json. A worktree doesn't read that file. The
-# rest (posting a comment, editing a PR) still prompts, as it does in a Manager.
+# What a cascade session may run without a prompt, as a JSON array: what the
+# crow-cascade-epic skill runs in a cascade that goes well. Everything else asks:
+# posting a comment, editing a PR, `crow send`, deleting anything, and the `crow`
+# verbs that can print a gateway key. `gh api repos/*` can write as well as read,
+# which is one reason a cascade reads only trusted people's comments.
+#
+# The files it writes are in {devRoot}/crow-cascades/, not in .claude: Claude Code
+# asks about each write under .claude, whatever these rules say.
 cascade_allow_rules() {
-  local claude="$DEV_ROOT/.claude"
   # `//` starts an absolute path in a file rule.
-  jq -n --arg skills "$claude/skills" --arg abs "/$claude" '[
-    "Bash(crow *)",
-    "Bash(bash \($skills)/crow-cascade-epic/cascade.sh *)",
-    "Bash(bash \($skills)/crow-workspace/setup.sh *)",
-    "Bash(gh issue view:*)", "Bash(gh pr view:*)",
-    "Bash(gh api repos:*)", "Bash(gh api graphql:*)", "Bash(gh api user:*)",
+  jq -n --arg dev "$DEV_ROOT" --arg abs "/$DEV_ROOT" '[
+    "Bash(bash \($dev)/.claude/skills/crow-cascade-epic/cascade.sh *)",
+    "Bash(bash \($dev)/.claude/skills/crow-workspace/setup.sh *)",
+    "Bash(crow list-sessions:*)", "Bash(crow get-session:*)",
+    "Bash(crow list-worktrees:*)", "Bash(crow add-worktree:*)",
+    "Bash(crow list-terminals:*)", "Bash(crow set-autonomy:*)",
+    "Bash(crow merge-gate:*)", "Bash(crow automation get:*)", "Bash(crow defaults get:*)",
+    "Bash(crow workspace list:*)", "Bash(crow workspace get:*)", "Bash(crow workspace repos:*)",
+    "Bash(gh issue view:*)", "Bash(gh pr view:*)", "Bash(gh pr list:*)", "Bash(gh repo view:*)",
+    "Bash(gh api repos/*)", "Bash(gh api user --jq .login)",
     "Bash(GITLAB_HOST=* glab issue view:*)", "Bash(GITLAB_HOST=* glab mr view:*)",
     "Bash(GITLAB_HOST=* glab mr list:*)", "Bash(GITLAB_HOST=* glab api:*)",
-    "mcp__jira", "mcp__jira__*",
-    "Bash(git -C:*)", "Bash(mkdir -p:*)", "Bash(sleep:*)",
-    "Read(\($abs)/skills/**)",
-    "Read(\($abs)/cascades/**)", "Edit(\($abs)/cascades/**)",
-    "Read(\($abs)/prompts/**)", "Edit(\($abs)/prompts/**)"
+    "mcp__jira__jira_search", "mcp__jira__jira_get_issue",
+    "Bash(sleep:*)",
+    "Read(\($abs)/.claude/skills/**)", "Read(\($abs)/.claude/cascades/**)",
+    "Read(\($abs)/crow-cascades/**)", "Edit(\($abs)/crow-cascades/**)"
   ]'
 }
 

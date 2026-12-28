@@ -504,6 +504,35 @@ struct StartWorkRunnerTests {
         #expect(!prompt.contains("## Existing Pull Request"))
     }
 
+    /// The session runs commands without asking, and anyone can comment on a
+    /// public epic: a stranger's text never reaches it, although a person
+    /// started it.
+    @Test func aCascadeReadsOnlyTrustedComments() async throws {
+        let fake = FakeStartWorkIO()
+        fake.setupResults = [Self.ok, Self.ok]
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url, cascade: try EpicCascade()))
+        let prompt = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-cascade-fix-tab-url-hash.md"] } ?? ""
+        #expect(prompt.contains("author note") && prompt.contains("member note"))
+        #expect(!prompt.contains("OUTSIDER TEXT"))
+        #expect(prompt.contains("_A comment by @mallory (NONE) is withheld: a cascade session reads comments only from"))
+        #expect(prompt.contains("This session runs commands without asking. Comments from anyone outside"))
+        #expect(!prompt.contains("unattended"))
+        #expect(!prompt.contains("gh issue view \(Self.url) --comments"))
+
+        // The same start of an ordinary session still shows every comment.
+        _ = await runner(fake).run(StartWorkRequest(url: Self.url))
+        let plain = fake.with { fake.files["/dev/.claude/prompts/crow-prompt-acme-api-45-fix-tab-url-hash.md"] } ?? ""
+        #expect(plain.contains("OUTSIDER TEXT"))
+    }
+
+    /// GitLab and Jira don't say who a commenter is, so none are fetched.
+    @Test func aCascadeOnATrackerWithoutMembersFetchesNoComments() throws {
+        #expect(StartWorkRequest(url: "u", cascade: try EpicCascade()).trustedCommentsOnly)
+        #expect(!StartWorkRequest(url: "u").trustedCommentsOnly)
+        let prompt = StartWorkPrompt.naming(StartWorkPrompt.trackerWithheldLine, cascade: true)
+        #expect(prompt.contains("a cascade session reads comments only"))
+    }
+
     @Test func aPlainStartIsNoCascade() async {
         let fake = FakeStartWorkIO()
         fake.setupResults = [Self.ok]

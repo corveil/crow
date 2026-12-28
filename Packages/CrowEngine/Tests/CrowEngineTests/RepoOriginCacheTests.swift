@@ -160,6 +160,12 @@ struct RepoOriginCacheTests {
         #expect(asked.all.contains("feature/a-901-work"))
         #expect(asked.all.contains("#901"))
         #expect(!asked.all.contains("902"))
+
+        // Nor is one on its own branch linked when the board's poll brings it.
+        await Self.poll(tracker, prs: [
+            Self.pr("acme/a", branch: "feature/a-901-work", number: 1), Self.pr("acme/a", branch: "feature/a-902-cascade", number: 2),
+        ])
+        #expect(state.sessions.map { state.links(for: $0.id).map(\.url) } == [["https://github.com/acme/a/pull/1"], []])
     }
 
     @Test @MainActor func aHundredSessionsReadEachCloneOnceUntilItsOriginChanges() async throws {

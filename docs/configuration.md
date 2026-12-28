@@ -24,7 +24,7 @@ All persistent state lives under `~/Library/Application Support/crow/` (see `Pac
 | `{devRoot}/.claude/skills/crow-review-pr/SKILL.md`                    | PR review skill invoked via `/crow-review-pr`                 |
 | `{devRoot}/.claude/skills/crow-cascade-epic/SKILL.md`                 | Epic cascade skill: an epic's cascade session follows it (`crow start-work --cascade`) |
 | `{devRoot}/.claude/skills/crow-cascade-epic/cascade.sh`               | Wave planner + merge-gate watcher called by the cascade skill |
-| `{devRoot}/.claude/cascades/`                                         | Per-epic cascade plan files written by `/crow-cascade-epic`   |
+| `{devRoot}/crow-cascades/`                                            | What an epic's cascade writes: its plan file, and the prompts and comments it hands on (reserved name) |
 | `{devRoot}/.claude/skills/crow-triage/SKILL.md`                       | Triage decision-page skill invoked via `/crow-triage`         |
 | `{devRoot}/.claude/skills/crow-triage/page.html`                      | Page template that `triage.sh build` fills from `items.json`  |
 | `{devRoot}/.claude/skills/crow-triage/triage.sh`                      | Page builder + decisions readback called by the triage skill  |
