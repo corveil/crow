@@ -460,7 +460,7 @@ public final class MergeTrain {
                 // Where the train acts, the Crow-Session trailer says whose PR
                 // it is, whatever its branch: see ``crowAuthoredProvider``.
                 guard acts || CIQueueEntry(tracked: t, facts: pr).own else { continue }
-                pr.gate = mergeGateRulesProvider(t.session.id, repo)
+                pr.gate = await gateRules(repo, pr, session: t.session.id)
                 guard pr.isOpen else {
                     leave(repo, &m, number: pr.number, pr: pr, now: now)
                     continue
@@ -708,16 +708,34 @@ public final class MergeTrain {
         MergeTrainNeed(.queued, reasons: [reason], progress: .stopped)
     }
 
+    /// The review rule a car must pass. Nobody watches the train merge, so an
+    /// approval counts only on the car's head, whichever session it rides with:
+    /// a Merge PR click on a review session too, since commits can land after it.
+    ///
+    /// That click also waives the Crow-Session trailer. In a repo that merges
+    /// without a review nothing else would vouch for the commits then, so a
+    /// clicked PR no session here wrote needs an approval even there. One whose
+    /// commits can't be read waits.
+    private func gateRules(_ repo: String, _ pr: CIQueuePR, session: UUID) async -> MergeGateRules {
+        var rules = mergeGateRulesProvider(session, repo)
+        rules.approval = .unattended
+        guard pr.mergeAsked, pr.isOpen, rules.mergeWithoutReview,
+              !MergeGate.reviewPasses(pr.gateFacts, rules: rules.requiringApproval) else { return rules }
+        return await isCrowAuthored(repo, pr, session: session) == .success(true) ? rules : rules.requiringApproval
+    }
+
     private static func authoredKey(_ repo: String, _ pr: CIQueuePR) -> String { "\(repo)#\(pr.number):\(pr.head)" }
 
-    private func isCrowAuthored(_ repo: String, _ pr: CIQueuePR) async -> Result<Bool, CIQueueIOError> {
+    private func isCrowAuthored(
+        _ repo: String, _ pr: CIQueuePR, session: UUID?
+    ) async -> Result<Bool, CIQueueIOError> {
         let key = Self.authoredKey(repo, pr)
         if let known = authored[key] { return .success(known) }
-        guard let session = riders[pr.number] else { return .success(false) }
-        let answer = await crowAuthoredProvider(pr, session.id)
+        guard let session else { return .success(false) }
+        let answer = await crowAuthoredProvider(pr, session)
         if case .success(let value) = answer {
             authored[key] = value
-            if !value { CrowLog.automation("merge-train: \(repo)#\(pr.number): no Crow-Session trailer, left alone") }
+            if !value { CrowLog.automation("merge-train: \(repo)#\(pr.number): no Crow-Session trailer") }
         }
         return answer
     }
@@ -795,7 +813,7 @@ public final class MergeTrain {
         }
         var error: CIQueueIOError?
         if acts(in: repo), step != .removeLabel, !pr.mergeAsked {
-            switch await isCrowAuthored(repo, pr) {
+            switch await isCrowAuthored(repo, pr, session: riders[pr.number]?.id) {
             case .success(true): break
             // The next pass says why, and passes the turn on.
             case .success(false): return
@@ -953,7 +971,8 @@ extension MergeTrain {
     /// Put a PR at the front of its repo's train: what **Merge PR** does where
     /// the train acts. It stays there until it merges, closes, or its setting
     /// leaves Ship, and the click stands in for `crow:merge` and the
-    /// Crow-Session trailer. It goes next, after a PR whose suite would be
+    /// Crow-Session trailer, and never for the review (``gateRules(_:_:session:)``).
+    /// It goes next, after a PR whose suite would be
     /// wasted if it waited. Returns that PR's number, if there is one.
     @discardableResult
     func putFirst(repo: String, number: Int, sessionID: UUID) -> Int? {

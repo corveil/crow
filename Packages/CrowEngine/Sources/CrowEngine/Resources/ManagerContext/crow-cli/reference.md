@@ -822,7 +822,7 @@ Each action verb is one `ci-queue-control` call and prints `{"ok":true, "summary
 
 The merge train (crow#1978, crow#1983): one per repo, for the Ship PRs. In a repo in `acting_repos` it alone updates branches for being behind, adds `ci:full` and merges, so don't do any of these there yourself. Elsewhere it only plans, while the trial flag `merge.trainShadow` is on, and changes nothing on GitHub: never tell the operator that a planned step was taken. Turn it on for a repo only when the operator asks.
 
-Who adds `ci:full`: the train where it acts, else the CI queue while it is on, else the auto-merge watcher, each for Ship PRs whose review passes. No review adds it. For a PR no session here owns, a person does, or you when the operator asks: `gh pr edit <url> --add-label ci:full`.
+Who adds `ci:full`: the train where it acts, else the CI queue while it is on and takes the PR, else the auto-merge watcher, each for Ship PRs whose review passes. No review adds it. For a PR no session here owns, a person does, or you when the operator asks: `gh pr edit <url> --add-label ci:full`.
 
 ```
 crow merge-train set --repo owner/name --acting true|false  → {"merge_train":{repo, acting, acting_repos[]}, "restart_required":false}  whether it acts there; effective at once

@@ -27,7 +27,8 @@ struct MergeTrainRPCHandlerTests {
                 readPR: { _, n in
                     .success(CIQueuePR(
                         number: n, url: "https://github.com/acme/api/pull/\(n)", title: "One", head: "h", headRef: "b1",
-                        labels: ["crow:merge"], checksState: "SUCCESS"))
+                        labels: ["crow:merge"], checksState: "SUCCESS", latestReviewStates: ["APPROVED"],
+                        approvedCommitOids: ["h"], reviewsFetched: true))
                 },
                 labeledOpen: { _ in [] }, behindBy: { _, _, _ in 0 }, requiresUpToDate: { _, _ in true }),
             actuator: nil, enabledProvider: { true })

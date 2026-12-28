@@ -19,6 +19,13 @@ extension IssueTracker {
         return (mergeTrain, repo, number)
     }
 
+    /// Whether adding `ci:full` to `pr` is up to the CI queue: it is on, and the
+    /// PR is one it takes. It leaves out the Ship PRs of finished, job and held
+    /// sessions, and those from another branch than their session's.
+    func isCIQueues(_ pr: ViewerPR) -> Bool {
+        ciQueueEnabledProvider() && CIQueueController.tracks(prURL: pr.url, headRef: pr.headRefName, in: appState)
+    }
+
     /// Take `ci:full` off a PR that was put on Hold, through the train where it
     /// acts.
     func takeFullSuiteLabelOff(prURL: String, backend: CodeBackend) async throws {
@@ -72,7 +79,7 @@ extension AutoMergeController {
     /// Whether Crow adds `ci:full` to `pr` now: it is set to Ship, its review
     /// passes, and all it lacks is the suite `ci:full` starts. The reviewer's
     /// skill used to add it. The merge train does where it acts, and the CI
-    /// queue while that is on, so then this doesn't.
+    /// queue for the PRs it takes, so then this doesn't.
     nonisolated static func needsFullSuiteLabel(pr: ViewerPR, verdict: MergeGateVerdict) -> Bool {
         !verdict.pass && verdict.reasons.allSatisfy { $0 == .checksNotPassing || $0 == .notClean }
             && PRStatusController.buildPRStatus(from: pr).awaitsFullSuite
@@ -92,7 +99,7 @@ extension AutoMergeController {
                 return
             }
             // Any of these may have changed while the commits were read.
-            guard owner.actingTrain(forPR: pr.url) == nil, !owner.ciQueueEnabledProvider(),
+            guard owner.actingTrain(forPR: pr.url) == nil, !owner.isCIQueues(pr),
                   let current = appState.sessions.first(where: { $0.id == session.id }),
                   owner.autonomy(for: current)?.mode == .ship else {
                 fullSuiteAttempted.remove(headKey)
@@ -141,19 +148,28 @@ extension IssueTracker {
 
         let facts = MergeGateFacts(snapshot)
         var rules = mergeGateRules(sessionID: target.id, repoSlug: repo, approval: .decision)
-        // As a Ship PR, which it is about to be.
-        if AutoMergeController.sessionEligibleForAutoMerge(target) { rules.approval = .unattended }
+        // The rule the train merges by, whichever session was clicked.
+        rules.approval = .unattended
         switch ManualMergePolicy.decide(
             snapshot, expectedHeadSha: expectedHeadSha, canUpdateBranch: true, rules: rules) {
         case .refuse(let gate, let reason) where [.notOpen, .draft, .headUnknown, .headChanged, .conflicting].contains(gate):
             return .refusedByTrain(gate: gate, reason: reason)
         default: break
         }
+        func refused(_ why: String) -> ManualMergeResult {
+            .refusedByTrain(gate: .notApproved, reason: "PR #\(number) can't go on the merge train: \(why)")
+        }
         let review = MergeGate.reviewReasons(facts, rules: rules).filter { $0 != .noChecksRan }
-        guard review.isEmpty else {
-            return .refusedByTrain(
-                gate: .notApproved,
-                reason: "PR #\(number) can't go on the merge train: " + review.map { $0.sentence(facts) }.joined(separator: "; "))
+        guard review.isEmpty else { return refused(review.map { $0.sentence(facts) }.joined(separator: "; ")) }
+        // As ``MergeTrain/gateRules(_:_:session:)`` has it at the merge.
+        if rules.mergeWithoutReview, !MergeGate.reviewPasses(facts, rules: rules.requiringApproval) {
+            switch await crowAuthoredCommits(prURL: prURL, sessionID: target.id).map({ $0.ours }) {
+            case .success(true): break
+            case .success(false):
+                return refused("no commit on it carries the Crow-Session trailer of a session here, so it needs an "
+                    + "approval of its newest commit, also in a repo that merges without a review")
+            case .failure(let error): return refused(error.message)
+            }
         }
 
         if AutoMergeController.sessionEligibleForAutoMerge(target), autonomy(for: target)?.mode != .ship {
@@ -213,20 +229,28 @@ extension IssueTracker {
     /// Whether a commit of `pr` carries the trailer of a session here. A PR has
     /// commits, so an answer without any is one that couldn't be read.
     private func isCrowAuthored(_ pr: CIQueuePR, sessionID: UUID) async -> Result<Bool, CIQueueIOError> {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let backend = codeBackend(for: session), let (repo, _) = CIQueueTracked.parse(url: pr.url) else {
-            return .failure(CIQueueIOError("its session has no GitHub backend"))
-        }
-        do {
-            let commits = try await backend.fetchCrowAuthoredCommits(prURL: pr.url, repoSlug: repo, prNumber: pr.number)
-            guard !commits.isEmpty else { return .failure(CIQueueIOError("GitHub listed no commits for it")) }
+        await crowAuthoredCommits(prURL: pr.url, sessionID: sessionID).map { commits, ours in
             attribution.recordPRAttribution(
                 pr: PRRecord(
                     number: pr.number, url: pr.url, state: pr.state, headRefName: pr.headRef, headRefOid: pr.head,
                     baseRefName: pr.base, repoNameWithOwner: Self.repoSlug(fromPRURL: pr.url)),
                 commits: commits)
-            return .success(AutoMergeController.crowAuthored(
-                commitMessages: commits.map(\.message), knownSessionIDs: Set(appState.sessions.map(\.id))))
+            return ours
+        }
+    }
+
+    private func crowAuthoredCommits(
+        prURL: String, sessionID: UUID
+    ) async -> Result<(commits: [CommitInfo], ours: Bool), CIQueueIOError> {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let backend = codeBackend(for: session), let (repo, number) = CIQueueTracked.parse(url: prURL) else {
+            return .failure(CIQueueIOError("its session has no GitHub backend"))
+        }
+        do {
+            let commits = try await backend.fetchCrowAuthoredCommits(prURL: prURL, repoSlug: repo, prNumber: number)
+            guard !commits.isEmpty else { return .failure(CIQueueIOError("GitHub listed no commits for it")) }
+            return .success((commits, AutoMergeController.crowAuthored(
+                commitMessages: commits.map(\.message), knownSessionIDs: Set(appState.sessions.map(\.id)))))
         } catch {
             return .failure(CIQueueIOError(
                 "couldn't read its commits: \(AutoMergeController.failureText(error).prefix(300))"))

@@ -37,9 +37,9 @@ Each repo has **one merge train** in `crowd`. It is the only part of Crow that a
 - **Acting is a setting per repo**, `mergeTrain.actingRepos`, empty at first. `crowd` reads it again right before each write, so turning it off needs no restart. The other writers ask the same setting before each of theirs, so a repo always has one writer.
 - **There is a live `Actuator` now.** `crowd`'s train gets it at start, and the setting decides, per repo, whether a planned step is taken. This replaces "shadow is a missing part": one process acts in some repos and plans in others.
 - **On the train, where it acts, is every PR the auto-merge watcher would merge**, not only those of live work sessions. The watcher leaves the repo to the train, so a PR the train left out would never merge.
-- **The review skill's `ci:full` step and `crow-ci-queue` are gone**, everywhere. Where no train acts, the CI queue adds the label while it is on, and otherwise the auto-merge watcher does, for a Ship PR that lacks only its suite. A PR no session here owns needs a person to add it.
+- **The review skill's `ci:full` step and `crow-ci-queue` are gone**, everywhere. Where no train acts, the CI queue adds the label to the PRs it takes while it is on, and the auto-merge watcher to every other Ship PR that lacks only its suite. A PR no session here owns needs a person to add it.
 - **The CI queue controller stays**, for repos where the train doesn't act. It can go once every repo acts.
-- **Merge PR puts a PR at the front** and doesn't merge at once.
+- **Merge PR puts a PR at the front** and doesn't merge at once. Since nobody watches that merge, it needs an approval of the PR's newest commit, whichever session was clicked. The click stands in for the label and the trailer, never for the review.
 
 ## Alternatives considered
 

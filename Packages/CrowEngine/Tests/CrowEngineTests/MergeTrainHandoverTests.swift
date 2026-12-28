@@ -174,7 +174,7 @@ struct MergeTrainHandoverTests {
             let f = fixture(acting: false, setting: setting)
             #expect(f.evaluate(Self.awaitingSuite()).dispatch == .none, "\(setting)")
         }
-        // The CI queue adds it while it is on.
+        // The CI queue adds it to this one while it is on.
         let queued = fixture(acting: false)
         queued.tracker.ciQueueEnabledProvider = { true }
         #expect(queued.evaluate(Self.awaitingSuite()).dispatch == .none)
@@ -186,6 +186,30 @@ struct MergeTrainHandoverTests {
         f.tracker.ciQueueEnabledProvider = { true }
         try await A.drain(f.h)
         #expect(f.addedLabel == 0)
+    }
+
+    /// PR #2049 review: the queue takes only the PRs of live, unheld work
+    /// sessions on their own branch, so with it on the others got no label.
+    @Test(arguments: ["completed", "job", "held", "another branch"])
+    func theWatcherLabelsTheShipPRsTheQueueLeavesOut(which: String) async throws {
+        let f = fixture(acting: false)
+        f.tracker.ciQueueEnabledProvider = { true }
+        #expect(f.evaluate(Self.awaitingSuite()).dispatch == .none, "the queue's own")
+        let id = f.h.session.id
+        switch which {
+        case "completed": f.h.state.sessions[0].status = .completed
+        case "job": f.h.state.sessions[0].kind = .job
+        case "held":
+            f.h.state.sessions[0].snoozedUntil = SessionSnooze.indefiniteUntil
+            #expect(f.h.state.sessions[0].isHeld)
+        default:
+            f.h.state.worktrees[id] = [SessionWorktree(
+                sessionID: id, repoName: "tools", repoPath: "/r", worktreePath: "/w", branch: "feature/other",
+                isPrimary: true)]
+        }
+        #expect(f.evaluate(Self.awaitingSuite()).dispatch == .fullSuite)
+        try await A.drain(f.h)
+        #expect(f.addedLabel == 1)
     }
 
     @Test func aPRNoSessionWroteGetsNoLabelAndSaysWhy() async throws {
@@ -287,6 +311,38 @@ struct MergeTrainHandoverTests {
             #expect(f.h.setting?.mode == .ask && f.h.shell.writes.isEmpty, "nothing changed")
             #expect(f.train.memory(of: "acme/tools")?.asked == nil)
         }
+    }
+
+    /// PR #2049 review: with no work session for the PR here, the click stays
+    /// with the review session. The rule is the same.
+    @Test(arguments: [SessionKind.review, .work])
+    func mergePRNeedsAnApprovalOfTheNewestCommitWhicheverSessionIsClicked(kind: SessionKind) async {
+        let f = fixture(setting: kind == .review ? nil : .ask)
+        f.h.state.sessions[0].kind = kind
+        var stale = Self.snapshot()
+        stale.approvedCommitOids = ["0000000000000"]
+        guard case .refusedByTrain(.notApproved, let why)? = await press(f, stale) else { return #expect(Bool(false)) }
+        #expect(why.contains("earlier commit") && f.train.memory(of: "acme/tools")?.asked == nil)
+        guard case .onTrain? = await press(f, Self.snapshot()) else { return #expect(Bool(false)) }
+        #expect(f.train.memory(of: "acme/tools")?.asked?.map(\.pr) == [42])
+    }
+
+    @Test(arguments: ["ours", "not ours", "unreadable"])
+    func inARepoThatMergesWithoutAReviewAPROfNobodyHereStillNeedsOne(whose: String) async {
+        let f = fixture(setting: nil, workspaces: [
+            WorkspaceInfo(name: "Acme", mergeWithoutReviewRepos: ["acme/tools"]),
+        ])
+        f.h.state.sessions[0].kind = .review
+        if whose == "not ours" { f.h.shell.crowSession = nil }
+        if whose == "unreadable" { f.h.shell.failing = ["/commits"] }
+        let unreviewed = await press(f, Self.snapshot(approved: false))
+        if whose == "ours" {
+            guard case .onTrain? = unreviewed else { return #expect(Bool(false)) }
+        } else {
+            guard case .refusedByTrain(.notApproved, _)? = unreviewed else { return #expect(Bool(false)) }
+            #expect(f.train.memory(of: "acme/tools")?.asked == nil)
+        }
+        guard case .onTrain? = await press(f, Self.snapshot()) else { return #expect(Bool(false)) }
     }
 
     /// A session's own agent can't merge its Ask me PR by asking for Merge PR.

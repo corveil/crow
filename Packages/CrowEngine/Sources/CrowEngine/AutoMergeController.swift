@@ -407,7 +407,7 @@ final class AutoMergeController {
             return AutoMergeOutcome(skip: "#\(pr.number):reading-reviews")
         }
         let headKey = "\(prLink.url)\n\(pr.headRefOid)"
-        if Self.needsFullSuiteLabel(pr: pr, verdict: verdict), !owner.ciQueueEnabledProvider() {
+        if Self.needsFullSuiteLabel(pr: pr, verdict: verdict), !owner.isCIQueues(pr) {
             if fullSuiteAttempted.insert(headKey).inserted {
                 autoMergeInFlight.insert(prLink.url)
                 runAttempt(prURL: prLink.url) {

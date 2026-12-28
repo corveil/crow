@@ -37,8 +37,8 @@ In a repo with the CI Gate convention the full suite runs only once a PR has `ci
 | The PR | Who adds it |
 |---|---|
 | On Ship, where the train acts | The train, on the PR's turn |
-| On Ship, where it doesn't, with the [CI queue](ci-queue-controller.md) on | The CI queue, one PR at a time |
-| On Ship, where it doesn't, with the CI queue off | The auto-merge watcher, once the PR's review passes and only its suite is missing. PRs approved together all run at once. Needs **Merge PRs set to Ship** in Settings → Automation |
+| On Ship, where it doesn't, with the [CI queue](ci-queue-controller.md) on and the PR one it takes: of an `active` or `inReview` work session that isn't [snoozed with no end time](automation.md#snooze), on that session's branch | The CI queue, one PR at a time. Not while you hold the PR in the queue or have stopped the queue for its repo: release it, start the queue, or add the label yourself |
+| Any other on Ship, where it doesn't | The auto-merge watcher, once the PR's review passes and only its suite is missing. PRs approved together all run at once. Needs **Merge PRs set to Ship** in Settings → Automation |
 | On Ask me | You: choose **Ship**, or add the label on GitHub |
 | On Hold | Nobody, and Crow takes it off |
 | Of no session on this Crow (a person's, Dependabot's), or without a `Crow-Session` trailer | A person: add the label on GitHub, or run `gh pr edit <url> --add-label ci:full` |
@@ -76,7 +76,8 @@ Where the base branch requires up-to-date branches, one PR has the **turn**, and
 Where the train acts, **Merge PR** (and `crow quick-action --action mergePR`) sets the PR to Ship and puts it at the front, instead of merging at once. It answers `on_train`. The button is also there before the checks are green, because running them is the train's job.
 
 - It goes after a PR whose suite has passed or is running, since that one is paid for.
-- A PR that is closed, a draft, conflicting, or changed since you looked is refused, with the reason. So is one without an approval of its newest commit, because the merge happens later with nobody watching. A repo that [merges without a review](automation.md#auto-merge) needs what its lists ask for instead.
+- A PR that is closed, a draft, conflicting, or changed since you looked is refused, with the reason. So is one without an approval of its newest commit, because the merge happens later with nobody watching. The train checks that again right before it merges, so a commit pushed after the click needs its own approval. It makes no difference whether you press it on a work session or a review session.
+- A repo that [merges without a review](automation.md#auto-merge) needs what its lists ask for instead, but only for a PR with a `Crow-Session` trailer of a session here. Another person's PR needs the approval there too.
 - Setting the PR to Ask me or Hold, or turning the train off in the repo, forgets the click.
 
 ## When a step fails

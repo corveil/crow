@@ -132,8 +132,8 @@ public final class IssueTracker {
     /// branch updates and `ci:full` to it (``actingTrain(forPR:)``).
     public weak var mergeTrain: MergeTrain?
 
-    /// Whether the CI queue is on. It adds `ci:full` then, so the auto-merge
-    /// watcher doesn't.
+    /// Whether the CI queue is on. It then adds `ci:full` to the PRs it takes,
+    /// and the auto-merge watcher to the other Ship PRs (``isCIQueues(_:)``).
     public var ciQueueEnabledProvider: @MainActor () -> Bool = { false }
 
     /// Reads the latest `AppConfig.autoCreateWatcherEnabled` snapshot on

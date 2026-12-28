@@ -34,7 +34,7 @@ struct MergeTrainTests {
                 readPR: { _, n in
                     self.reads += 1
                     self.onRead?(n)
-                    return self.prs[n].map { .success($0) } ?? .failure(CIQueueIOError("HTTP 502"))
+                    return self.answer(n).map { .success($0) } ?? .failure(CIQueueIOError("HTTP 502"))
                 },
                 labeledOpen: { _ in
                     self.prs.values.filter { $0.isOpen && $0.fullLabel }.map { CIQueueForeignPR(number: $0.number) }
@@ -44,6 +44,18 @@ struct MergeTrainTests {
                 },
                 requiresUpToDate: { _, base in self.looseBases.contains(base) ? false : self.strict },
                 now: { self.now })
+        }
+
+        /// An approval is of the current head, unless the test says which
+        /// commit it was given on (`approvedCommitOids`).
+        private func answer(_ n: Int) -> CIQueuePR? {
+            guard var pr = prs[n] else { return nil }
+            pr.reviewsFetched = true
+            if pr.review == "APPROVED", pr.approvedCommitOids.isEmpty {
+                pr.approvedCommitOids = [pr.head]
+                if pr.latestReviewStates.isEmpty { pr.latestReviewStates = ["APPROVED"] }
+            }
+            return pr
         }
 
         var actuator: MergeTrain.Actuator {
@@ -909,6 +921,7 @@ struct MergeTrainTests {
                             created: "2026-10-23T09:01:00Z",
                             runs: n == 3 ? CIQueuePolicyTests.green : CIQueuePolicyTests.failClosed,
                             conclusion: n == 3 ? "SUCCESS" : "FAILURE")],
+                        latestReviews: [["state": "APPROVED", "commit": ["oid": "h\(n)"]]],
                         rollupState: n == 3 ? "SUCCESS" : "FAILURE")
                 }
                 return #"{"data":{"repository":{"ref":null}}}"#

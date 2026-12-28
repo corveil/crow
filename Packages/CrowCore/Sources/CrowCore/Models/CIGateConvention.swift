@@ -10,8 +10,8 @@ import Foundation
 /// means "CI has not run yet", not a real failure. So Crow must:
 ///
 ///  1. add `ci:full` to a Ship PR once its review passes (crow#1983): the merge
-///     train does where it acts, elsewhere the CI queue while it is on, else
-///     the auto-merge watcher. `crow:merge` stays the author's merge intent.
+///     train does where it acts, elsewhere the CI queue for the PRs it takes
+///     while it is on, else the auto-merge watcher. `crow:merge` stays the author's merge intent.
 ///     Without `ci:full` the suite never runs and the fail-closed gate keeps
 ///     the PR red forever;
 ///  2. never strip `ci:full` on auto-rebase (the strict up-to-date policy needs

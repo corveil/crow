@@ -246,6 +246,64 @@ struct MergeTrainActingTests {
         #expect(t.gh.prs[1]?.state == "MERGED" && merged == [true])
     }
 
+    /// PR #2049 review: a click on a review session doesn't make the PR Ship,
+    /// so it was judged on GitHub's review decision alone, which a repo that
+    /// doesn't dismiss stale approvals keeps through later pushes.
+    @Test(arguments: [SessionKind.review, .work])
+    func aCommitPushedAfterTheClickNeedsItsOwnApproval(kind: SessionKind) async {
+        t.add(1, kind == .review ? nil : .ship)
+        t.appState.sessions[0].kind = kind
+        t.gh.prs[1]?.approvedCommitOids = ["h1"]
+        let train = t.train(acting: true)
+        train.putFirst(repo: "o/r", number: 1, sessionID: t.box.sessions[1]!)
+        await t.tick(train)
+        #expect(t.gh.writes == ["label 1"])
+        t.gh.push(1)
+        t.gh.suite(1, .success)
+        for _ in 0..<3 { await t.tick(train) }
+        #expect(t.gh.writes == ["label 1"], "h1+ is approved by nobody")
+        #expect(t.cars(train).first?.need.stop == .staleApproval)
+        t.gh.prs[1]?.approvedCommitOids = ["h1+"]
+        await t.tick(train)
+        #expect(t.gh.writes == ["label 1", "merge 1"])
+    }
+
+    /// The approval can go stale between the pass and its merge.
+    @Test func aStaleApprovalOnTheReadBeforeTheMergeStopsAClickedPR() async {
+        t.add(1, nil)
+        t.appState.sessions[0].kind = .review
+        t.gh.prs[1]?.approvedCommitOids = ["h1"]
+        t.gh.label(1, .success)
+        let train = t.train(acting: true)
+        train.putFirst(repo: "o/r", number: 1, sessionID: t.box.sessions[1]!)
+        var reads = 0
+        let gh = t.gh
+        gh.onRead = { _ in
+            reads += 1
+            if reads == 2 { gh.prs[1]?.approvedCommitOids = ["h0"] }
+        }
+        await t.tick(train)
+        #expect(reads == 2 && gh.writes.isEmpty)
+    }
+
+    /// The click waives the trailer. Where the repo merges without a review,
+    /// that left nothing to vouch for commits pushed after it.
+    @Test(arguments: [Result<Bool, CIQueueIOError>.success(true), .success(false), .failure(CIQueueIOError("HTTP 502"))])
+    func whereNoReviewIsNeededAClickedPROfNobodyHereNeedsAnApproval(authored: Result<Bool, CIQueueIOError>) async {
+        t.add(1, nil, review: "")
+        t.appState.sessions[0].kind = .review
+        t.gh.label(1, .success)
+        let train = t.train(acting: true)
+        train.mergeGateRulesProvider = { _, _ in MergeGateRules(mergeWithoutReview: true) }
+        train.crowAuthoredProvider = { _, _ in authored }
+        train.putFirst(repo: "o/r", number: 1, sessionID: t.box.sessions[1]!)
+        await t.tick(train)
+        #expect(t.gh.writes == (authored == .success(true) ? ["merge 1"] : []))
+        t.gh.prs[1]?.review = "APPROVED"
+        await t.tick(train)
+        #expect(t.gh.prs[1]?.state == "MERGED")
+    }
+
     /// Hold or Ask me after the click, a deleted session, or a repo that goes
     /// back to planning: the click is over, also once Ship is back.
     @Test(arguments: ["hold", "ask", "deleted", "not acting"])

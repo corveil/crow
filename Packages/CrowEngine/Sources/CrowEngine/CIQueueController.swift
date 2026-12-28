@@ -385,6 +385,15 @@ public final class CIQueueController {
         return (byRepo, skipped)
     }
 
+    /// Whether the queue, while it is on, takes the PR at `prURL`: one of
+    /// ``trackedPRs(in:mergeSetting:)``, from its session's own branch.
+    static func tracks(prURL: String, headRef: String, in appState: AppState) -> Bool {
+        guard let (repo, number) = CIQueueTracked.parse(url: prURL),
+              let tracked = trackedPRs(in: appState, mergeSetting: { _ in nil }).0[repo]?
+                .first(where: { $0.number == number }) else { return false }
+        return tracked.session.branch.map { $0 == headRef } ?? true
+    }
+
     // MARK: One repo
 
     /// Returns the links to report as ignored, or nil.
