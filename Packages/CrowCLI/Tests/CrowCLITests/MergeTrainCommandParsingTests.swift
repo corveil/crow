@@ -22,6 +22,16 @@ struct MergeTrainCommandParsingTests {
         }
     }
 
+    @Test func setNeedsARepoAndSaysWhetherItActs() throws {
+        let on = try MergeTrainSet.parse(["--repo", "acme/api", "--acting", "true"])
+        #expect(on.repo == "acme/api" && on.acting)
+        #expect(try !MergeTrainSet.parse(["--repo", "acme/api", "--acting", "false"]).acting)
+        for bad in [["--repo", "acme/api"], ["--acting", "true"], ["--repo", "acme", "--acting", "true"],
+                    ["--repo", "acme/api", "--acting", "maybe"]] {
+            #expect(throws: (any Error).self) { _ = try MergeTrainSet.parse(bad) }
+        }
+    }
+
     @Test func theRootCommandHasIt() {
         #expect(CrowCommand.configuration.subcommands.contains { $0.configuration.commandName == "merge-train" })
     }

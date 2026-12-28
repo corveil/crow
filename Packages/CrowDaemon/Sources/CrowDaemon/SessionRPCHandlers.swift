@@ -853,20 +853,27 @@ func makeSessionHandlers(
             // crow#1812: `crow quick-action` run inside a Crow session passes
             // `from_session`, like `crow send`: another session's, not a touch.
             let source: AttentionSource
+            let caller: UUID?
             switch params["from_session"] {
             case nil, .null?:
                 source = .operator
+                caller = nil
             case let value?:
-                guard let raw = value.stringValue, UUID(uuidString: raw) != nil else {
+                guard let raw = value.stringValue, let from = UUID(uuidString: raw) else {
                     throw DaemonRPCError.invalidParams("from_session must be a session UUID")
                 }
                 source = .session
+                caller = from
             }
             // Merge PR merges through the daemon when the session's code
             // backend can (CROW-1598): no agent turn, and it works with the
             // agent exited or rate-limited. `via_agent` is the web's "Ask agent
             // to merge" after a refusal, and GitLab always takes the prompt.
-            let viaAgent = params["via_agent"]?.boolValue ?? false
+            // Where the merge train acts, no agent merges either (crow#1983).
+            var viaAgent = params["via_agent"]?.boolValue ?? false
+            if viaAgent, action == .mergePR, await MainActor.run(body: { tracker?.mergesOnTrain(sessionID: id) == true }) {
+                viaAgent = false
+            }
             if action == .mergePR, !viaAgent,
                await MainActor.run(body: { autoRespond.supportsDirectMerge(sessionID: id) }) {
                 let headSha = params["head_sha"]?.stringValue
@@ -877,7 +884,7 @@ func makeSessionHandlers(
                 if let headSha, !PRMergeSnapshot.isCommitSha(headSha) {
                     throw DaemonRPCError.invalidParams("head_sha must be a commit SHA (7-64 hex characters)")
                 }
-                let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha)
+                let result = await autoRespond.mergePRDirectly(sessionID: id, expectedHeadSha: headSha, caller: caller)
                 // The PR changed on the host. A merge already shows in
                 // `prStatus` (CROW-1602); refresh the board now so it, the
                 // stale-PR follow-up and auto-complete catch up without

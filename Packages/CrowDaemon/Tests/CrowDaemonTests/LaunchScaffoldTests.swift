@@ -28,8 +28,6 @@ struct LaunchScaffoldTests {
         "skills/crow-triage/SKILL.md",
         "skills/crow-triage/page.html",
         "skills/crow-triage/triage.sh",
-        "skills/crow-ci-queue/SKILL.md",
-        "skills/crow-ci-queue/queue.sh",
         "skills/crow-backlog-brief/SKILL.md",
         "skills/crow-backlog-brief/page.html",
         "skills/crow-backlog-brief/brief.sh",
@@ -163,8 +161,7 @@ struct LaunchScaffoldTests {
     /// The Manager runs each skill script directly as well as via `bash`
     /// (`settings.json` pre-approves both forms), so each lands executable —
     /// including `cascade.sh`, the `/crow-cascade-epic` helper (CROW-1312),
-    /// `triage.sh`, the `/crow-triage` helper (CROW-1325), `queue.sh`, the
-    /// `/crow-ci-queue` helper (CROW-1365), `brief.sh`, the
+    /// `triage.sh`, the `/crow-triage` helper (CROW-1325), `brief.sh`, the
     /// `/crow-backlog-brief` helper (CROW-1367), `release.sh`, the
     /// `/crow-release-review` helper (CROW-1371), `control-room.sh`, the
     /// `/crow-control-room` helper (CROW-1712), `diagnose.sh`, the
@@ -182,7 +179,6 @@ struct LaunchScaffoldTests {
             "skills/crow-workspace/setup.sh",
             "skills/crow-cascade-epic/cascade.sh",
             "skills/crow-triage/triage.sh",
-            "skills/crow-ci-queue/queue.sh",
             "skills/crow-backlog-brief/brief.sh",
             "skills/crow-release-review/release.sh",
             "skills/crow-control-room/control-room.sh",

@@ -135,8 +135,8 @@ func prStatusJSON(_ pr: PRStatus) -> [String: JSONValue] {
 }
 
 /// The `quick-action` result for a direct **Merge PR** (CROW-1598). `result`
-/// is what to branch on: `merged`, `refused` (with `gate`), `branch_updating`
-/// or `merge_failed`; `no_pr_link` keeps the prompt path's reason. `dispatched`
+/// is what to branch on: `merged`, `refused` (with `gate`), `branch_updating`,
+/// `on_train` (the merge train merges it, crow#1983) or `merge_failed`; `no_pr_link` keeps the prompt path's reason. `dispatched`
 /// is true only for a merge, so a script that only knows `dispatched` never
 /// reads a refusal as success. `can_ask_agent` says whether the prompt path
 /// (`via_agent: true`) is worth offering.
@@ -154,7 +154,7 @@ func quickActionMergeJSON(_ result: ManualMergeResult) -> [String: JSONValue] {
         out["pr_number"] = .int(number)
         out["method"] = .string(method.rawValue)
         out["agent_notified"] = .bool(notified)
-    case .refused(let gate, let reason):
+    case .refused(let gate, let reason), .refusedByTrain(let gate, let reason):
         out["result"] = .string("refused")
         out["gate"] = .string(gate.rawValue)
         out["reason"] = .string(reason)
@@ -163,6 +163,10 @@ func quickActionMergeJSON(_ result: ManualMergeResult) -> [String: JSONValue] {
         out["pr_number"] = .int(number)
         out["reason"] = .string("PR #\(number) was behind its base branch, so Crow asked GitHub to update it. "
             + "Merge again once its checks pass.")
+    case .onTrain(let number, let next):
+        out["result"] = .string("on_train")
+        out["pr_number"] = .int(number)
+        out["reason"] = .string("PR #\(number) is at the front of the merge train. \(next).")
     case .failed(let reason):
         out["result"] = .string("merge_failed")
         out["reason"] = .string(reason)

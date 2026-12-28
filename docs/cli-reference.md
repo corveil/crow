@@ -2269,19 +2269,21 @@ crow ci-queue start --repo corveil/corveil
 
 The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
 
-### `crow merge-train status | compare`
+### `crow merge-train status | compare | set`
 
-The merge train (crow#1978, a trial): one train per repo plans every branch update, `ci:full` and merge of its Ship PRs. In this version it only plans, so both verbs read and nothing on GitHub changes. The states, the outcomes and how each number is counted are in [`docs/merge-train.md`](merge-train.md).
+The merge train (crow#1978, crow#1983): one train per repo does every branch update, `ci:full` and merge of its Ship PRs, in the repos where `set` lets it act. Elsewhere it at most plans, while the `merge.trainShadow` trial is on. `status` and `compare` only read. The states, the outcomes and how each number is counted are in [`docs/merge-train.md`](merge-train.md).
 
 ```bash
-crow flag on merge.trainShadow --days 14            # start planning (off by default)
+crow merge-train set --repo acme/api --acting true  # it updates, labels and merges there, and nothing else in crowd does
+crow merge-train set --repo acme/api --acting false # back to at most planning; the auto-merge watcher takes over
+crow flag on merge.trainShadow --days 14            # plan in the repos where it doesn't act (off by default)
 crow merge-train status --repo acme/api             # each PR's place, state, next step and why it waits
 crow merge-train status | jq '.repos[].cars[] | select(.state == "needs_you") | {number, stop, reasons}'
 crow merge-train compare --repo acme/api --days 7   # the plan beside what happened, per PR (1 to 14 days)
 crow merge-train compare | jq '.repos[] | {repo, planned, happened}'
 ```
 
-`status` gives `cars` in the order the train takes them, `turn` (the PR being updated or tested), what `merged` in the last 24 hours, and the last 20 `log` rows. `compare` gives `planned` and `happened` with the suites per merged PR, `planned.merges_refused` for merges the gate stopped right before, and each PR's `outcome`. A number with nothing to count is `null`.
+`set` takes effect at once and prints `{"merge_train": {"repo", "acting", "acting_repos"}, "restart_required": false}`. `status` gives `acting_repos`, and per repo `acting`, `cars` in the order the train takes them, `turn` (the PR being updated or tested), what `merged` in the last 24 hours, and the last 20 `log` rows. `compare` gives `planned` and `happened` with the suites per merged PR, `planned.merges_refused` for merges the gate stopped right before, and each PR's `outcome`. A number with nothing to count is `null`.
 
 ### `crow flag list | on | off | clear | verdict`
 
@@ -4202,6 +4204,7 @@ The PR must be open, not a draft, `MERGEABLE` and approved (`reviewDecision: APP
 | `merged` | Merged; `method`, `pr_number`, and `agent_notified` (a running agent was told its branch is gone). `dispatched` is `true`. |
 | `refused` | A gate failed; `gate` names it (`not-open`, `draft`, `head-changed`, `conflicting`, `mergeability-unknown`, `not-approved`, `checks-not-passing`, `not-clean`, `no-merge-method`, `in-progress`, …). Nothing changed. |
 | `branch_updating` | The PR was `BEHIND` its base, so Crow ran `gh pr update-branch`. Merge again once checks pass. |
+| `on_train` | The [merge train](merge-train.md#merge-pr) acts in the repo: the PR is on Ship and at the front, and the train merges it. `dispatched` is `true`, `merged` is `false`. |
 | `merge_failed` | Reading the PR or `gh pr merge` failed; `reason` carries the error. A base branch that requires a merge queue lands here. |
 
 When `can_ask_agent` is `true`, `--via-agent` sends the old merge prompt through the agent instead; the web offers this as **Ask agent to merge**. GitLab sessions keep the prompt path unchanged.

@@ -72,9 +72,6 @@ public struct Scaffolder {
         let triageSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-triage")
         try fm.createDirectory(atPath: triageSkillsDir, withIntermediateDirectories: true)
 
-        let ciQueueSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-ci-queue")
-        try fm.createDirectory(atPath: ciQueueSkillsDir, withIntermediateDirectories: true)
-
         let backlogBriefSkillsDir = (claudeDir as NSString).appendingPathComponent("skills/crow-backlog-brief")
         try fm.createDirectory(atPath: backlogBriefSkillsDir, withIntermediateDirectories: true)
 
@@ -189,16 +186,6 @@ public struct Scaffolder {
         let triageScriptPath = (triageSkillsDir as NSString).appendingPathComponent("triage.sh")
         try Self.bundledTriageScript().write(toFile: triageScriptPath, atomically: true, encoding: .utf8)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: triageScriptPath)
-
-        // Always overwrite the ci-queue skill and its helper script
-        // (CROW-1365). The script reads the queue, strips and adds ci:full,
-        // updates branches, and runs the background watcher.
-        let ciQueueSkillPath = (ciQueueSkillsDir as NSString).appendingPathComponent("SKILL.md")
-        try Self.renderSkill(Self.bundledCIQueueSkill(), skill: "crow-ci-queue", agentKind: managerAgentKind)
-            .write(toFile: ciQueueSkillPath, atomically: true, encoding: .utf8)
-        let ciQueueScriptPath = (ciQueueSkillsDir as NSString).appendingPathComponent("queue.sh")
-        try Self.bundledCIQueueScript().write(toFile: ciQueueScriptPath, atomically: true, encoding: .utf8)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: ciQueueScriptPath)
 
         // Always overwrite the backlog-brief skill, its page template, and its
         // helper script (CROW-1367). The script scopes the backlog, composes and
@@ -954,7 +941,8 @@ public struct Scaffolder {
         """
     }
 
-    /// A skill Crow used to install, folded into another (crow#1985).
+    /// A skill Crow used to install, folded into another (crow#1985) or
+    /// replaced by `crowd` (crow#1983).
     struct RetiredSkill: Equatable, Sendable {
         let name: String
         /// Where it went, for the command that keeps the old name working.
@@ -962,6 +950,15 @@ public struct Scaffolder {
         /// The files Crow installed in `skills/<name>/`. Only these are
         /// deleted: anything else there is the operator's.
         let files: [String]
+        /// A script a session may be in the middle of using, and what replaces
+        /// it. Written only where an older build installed the script, since
+        /// that session has its instructions and will call it again.
+        var stopScript: StopScript?
+
+        struct StopScript: Equatable, Sendable {
+            let name: String
+            let content: String
+        }
     }
 
     static let retiredSkills: [RetiredSkill] = [
@@ -972,10 +969,30 @@ public struct Scaffolder {
             name: "crow-record-decisions",
             successor: "**Record the decisions in Corveil** in .claude/skills/crow-decision-pages/REFERENCE.md",
             files: ["SKILL.md", "record.sh"]),
+        RetiredSkill(
+            name: "crow-ci-queue",
+            successor: "Crow itself, which adds ci:full to approved PRs set to Ship and merges them "
+                + "(crow merge-train status)",
+            files: ["SKILL.md"],
+            stopScript: .init(name: "queue.sh", content: retiredCIQueueScript)),
     ]
 
+    /// What `queue.sh` became (crow#1983). Every step of the retired skill ran
+    /// it, so a Manager still in the skill is told to stop at its next one. Its
+    /// background `watch` only read, so one that is left running changes nothing.
+    static let retiredCIQueueScript = """
+        #!/bin/bash
+        # Left by Crow for a session that still runs the retired crow-ci-queue skill.
+        cat <<'JSON'
+        {"status":"error","retired":true,"message":"The crow-ci-queue skill is retired. Stop now: end the queue.sh watch you started, and don't add or remove ci:full or update a branch yourself. Crow adds ci:full to approved PRs that are set to Ship, and merges them. Tell the operator that, and that crow merge-train status shows the order where the merge train acts."}
+        JSON
+        exit 2
+
+        """
+
     /// Delete the retired skills an earlier build installed (crow#1985), and
-    /// each folder once it is empty. A failure is logged and never fails the
+    /// each folder once it is empty, and put a ``RetiredSkill/stopScript`` where
+    /// its script was. A failure is logged and never fails the
     /// scaffold: a leftover skill is untidy, not broken.
     private func removeRetiredSkills(claudeDir: String) {
         let fm = FileManager.default
@@ -987,6 +1004,15 @@ public struct Scaffolder {
                 for file in skill.files {
                     let path = (dir as NSString).appendingPathComponent(file)
                     if fm.fileExists(atPath: path) { try fm.removeItem(atPath: path) }
+                }
+                if let stop = skill.stopScript {
+                    let path = (dir as NSString).appendingPathComponent(stop.name)
+                    if fm.fileExists(atPath: path) {
+                        // Atomically: bash reads a running script as it goes, and
+                        // this leaves the old file to the one that runs it.
+                        try stop.content.write(toFile: path, atomically: true, encoding: .utf8)
+                        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+                    }
                 }
                 let left = try fm.contentsOfDirectory(atPath: dir).filter { $0 != ".DS_Store" }
                 if left.isEmpty { try fm.removeItem(atPath: dir) }
@@ -1171,48 +1197,6 @@ public struct Scaffolder {
         return """
         #!/bin/bash
         echo '{"status":"error","message":"control-room.sh not bundled"}'
-        exit 2
-        """
-    }
-
-    /// The crow-ci-queue SKILL.md template bundled with the app (CROW-1365).
-    static func bundledCIQueueSkill() -> String {
-        if let content = loadFromRepo("skills/crow-ci-queue/SKILL.md") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-ci-queue-SKILL.md", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        ---
-        name: crow-ci-queue
-        description: Serialize the ci:full suite across Crow session PRs, one PR per repo at a time.
-        ---
-
-        # Crow CI Queue
-
-        ## Activation
-        This skill activates when user invokes `/crow-ci-queue` command.
-
-        ## Important
-        The full skill was not bundled with this build. It needs `queue.sh`
-        beside this file.
-        """
-    }
-
-    /// The crow-ci-queue queue.sh helper bundled with the app (CROW-1365).
-    static func bundledCIQueueScript() -> String {
-        if let content = loadFromRepo("skills/crow-ci-queue/queue.sh") {
-            return content
-        }
-        if let url = Bundle.main.url(forResource: "crow-ci-queue-queue.sh", withExtension: "template"),
-           let content = try? String(contentsOf: url) {
-            return content
-        }
-        return """
-        #!/bin/bash
-        echo '{"status":"error","message":"queue.sh not bundled"}'
         exit 2
         """
     }
@@ -1602,8 +1586,6 @@ public struct Scaffolder {
               "Bash(.claude/skills/crow-cascade-epic/cascade.sh *)",
               "Bash(bash .claude/skills/crow-triage/triage.sh *)",
               "Bash(.claude/skills/crow-triage/triage.sh *)",
-              "Bash(bash .claude/skills/crow-ci-queue/queue.sh *)",
-              "Bash(.claude/skills/crow-ci-queue/queue.sh *)",
               "Bash(bash .claude/skills/crow-backlog-brief/brief.sh *)",
               "Bash(.claude/skills/crow-backlog-brief/brief.sh *)",
               "Bash(bash .claude/skills/crow-release-review/release.sh *)",

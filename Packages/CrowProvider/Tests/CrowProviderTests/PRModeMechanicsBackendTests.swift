@@ -88,6 +88,40 @@ final class PRModeMechanicsBackendTests: XCTestCase {
             prURL: "https://github.com/acme/app/pull/7", name: "crow:merge")
     }
 
+    // MARK: ci:full (crow#1983)
+
+    func testCIFullIsAddedWithOneCallWhereTheRepoHasTheLabel() async throws {
+        let url = "https://github.com/acme/app/pull/7"
+        let fake = FakeShellRunner()
+        try await GitHubCodeBackend(shellRunner: fake).addFullSuiteLabel(prURL: url)
+        XCTAssertEqual(fake.calls.map(\.args), [["gh", "pr", "edit", url, "--add-label", "ci:full"]])
+    }
+
+    func testCIFullIsCreatedInThePRsRepoWhenItIsMissingThere() async throws {
+        let url = "https://github.com/acme/app/pull/7"
+        let missing = ShellRunnerError.nonZeroExit(exitCode: 1, output: "failed to update \(url): 'ci:full' not found")
+        let exists = ShellRunnerError.nonZeroExit(exitCode: 1, output: "label with name \"ci:full\" already exists")
+        for created in [Result<String, Error>.success(""), .failure(exists)] {
+            let fake = FakeShellRunner()
+            fake.responses = [.failure(missing), created, .success("")]
+            try await GitHubCodeBackend(shellRunner: fake).addFullSuiteLabel(prURL: url)
+            XCTAssertEqual(fake.calls.map { Array($0.args.prefix(4)) }, [
+                ["gh", "pr", "edit", url], ["gh", "label", "create", "ci:full"], ["gh", "pr", "edit", url],
+            ])
+            XCTAssertTrue(fake.calls[1].args.contains("github.com/acme/app"))
+        }
+    }
+
+    func testAnyOtherFailureToAddCIFullThrowsAndCreatesNothing() async {
+        let fake = FakeShellRunner()
+        fake.responses = [.failure(ShellRunnerError.nonZeroExit(exitCode: 1, output: "HTTP 404: Not Found"))]
+        do {
+            try await GitHubCodeBackend(shellRunner: fake).addFullSuiteLabel(prURL: "https://github.com/acme/app/pull/7")
+            XCTFail("reported as added")
+        } catch {}
+        XCTAssertEqual(fake.calls.count, 1)
+    }
+
     /// Only gh's missing-label error passes: a PR or repo gh can't resolve
     /// also says "not found", and a disarm against it must report failure.
     func testAnyOtherNotFoundStillThrows() async {

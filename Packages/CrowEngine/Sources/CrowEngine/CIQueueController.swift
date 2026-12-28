@@ -2,8 +2,9 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-/// The CI queue controller (crow#1787, experimental): what `/crow-ci-queue`
-/// does, in `crowd`, with no agent in the loop.
+/// The CI queue controller (crow#1787, experimental): what the
+/// retired `crow-ci-queue` skill did, in `crowd`, with no agent in the loop. It
+/// leaves the repos where the merge train acts alone (crow#1983).
 ///
 /// Per repo that follows the CI Gate convention, at most one queued session
 /// PR carries `ci:full`. Every event the skill's watcher reported maps to a
@@ -159,6 +160,10 @@ public final class CIQueueController {
     /// The session's merge setting (crow#1977): a PR on Hold is never queued and
     /// never asked about.
     public var mergeSettingProvider: @MainActor (_ session: Session) -> SessionAutonomy? = { _ in nil }
+
+    /// Whether the merge train acts in a repo (crow#1983). The queue leaves such
+    /// a repo alone: it takes it off its status, and writes nothing there.
+    public var trainActsProvider: @MainActor (_ repo: String) -> Bool = { _ in false }
     /// Puts a session's PR on Hold: what `leave` does.
     public var holdMerge: (@MainActor (_ sessionID: UUID) async throws -> Void)?
     /// The merge gate's review rule for a queued PR, by its session and repo
@@ -233,6 +238,29 @@ public final class CIQueueController {
         self.enabledProvider = enabledProvider
     }
 
+    // MARK: Writes
+
+    /// Every write goes through one of these three, which ask again: the train
+    /// can be turned on while a pass reads GitHub.
+    private func addLabel(_ repo: String, _ number: Int, _ label: String) async -> CIQueueIOError? {
+        if let left = leftToTrain(repo) { return left }
+        return await io.addLabel(repo, number, label)
+    }
+
+    private func removeLabel(_ repo: String, _ number: Int, _ label: String) async -> CIQueueIOError? {
+        if let left = leftToTrain(repo) { return left }
+        return await io.removeLabel(repo, number, label)
+    }
+
+    private func updateBranch(_ repo: String, _ number: Int) async -> CIQueueIOError? {
+        if let left = leftToTrain(repo) { return left }
+        return await io.updateBranch(repo, number)
+    }
+
+    private func leftToTrain(_ repo: String) -> CIQueueIOError? {
+        trainActsProvider(repo) ? CIQueueIOError("the merge train acts in \(repo)") : nil
+    }
+
     // MARK: Loop
 
     /// Tick until ``stop()``. The loop holds the controller strongly, as the
@@ -293,6 +321,11 @@ public final class CIQueueController {
         for repo in byRepo.keys.sorted() {
             // The flag may go off mid-pass: stop writing at once.
             guard enabledProvider() else { return }
+            if trainActsProvider(repo) {
+                leaveToTrain(repo)
+                newIgnored += (byRepo[repo] ?? []).map { ($0.url, "the merge train acts in \(repo)") }
+                continue
+            }
             if let reason = await tickRepo(repo, tracked: byRepo[repo] ?? []) {
                 newIgnored.append(contentsOf: reason)
             }
@@ -301,6 +334,16 @@ public final class CIQueueController {
             runtimes[repo] = nil
         }
         ignored = newIgnored
+    }
+
+    /// Forget what the queue knew of a repo the train took over, the holder it
+    /// saved included: given back, the queue would take the label the train
+    /// moved for one the operator removed.
+    private func leaveToTrain(_ repo: String) {
+        if runtimes.removeValue(forKey: repo) != nil {
+            CrowLog.automation("ci-queue: \(repo): left to the merge train")
+        }
+        if (try? store.load(repo: repo))?.holder != nil { saveHolder(repo, nil) }
     }
 
     /// The PR links of live work sessions, by repo; and the links skipped. A
@@ -490,7 +533,7 @@ public final class CIQueueController {
                   let label = item.pr.fullLabelName else { continue }
             // Removing the label cancels the PR's in-flight suite (`test.yml`
             // runs with cancel-in-progress), which frees its runners at once.
-            if let error = await io.removeLabel(repo, number, label) {
+            if let error = await removeLabel(repo, number, label) {
                 CrowLog.automation("ci-queue: \(repo): could not strip ci:full from #\(number): \(error.message)")
                 continue
             }
@@ -555,7 +598,7 @@ public final class CIQueueController {
                 ]), now: now)
         case .greenBehind(let sha):
             guard rt.done.insert("update:\(pr.number):\(sha)").inserted else { return }
-            if let error = await io.updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
+            if let error = await updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
                 // The once-per-head key blocks a retry, and holderEvent keeps
                 // saying greenBehind while GitHub says BEHIND, so stuckAfterGreen
                 // never fires either: hold it and ask, as a failed advance does.
@@ -587,12 +630,12 @@ public final class CIQueueController {
                   let label = pr.fullLabelName else { return }
             // A push raced the label: take it off and put it back to run the
             // suite on this head.
-            if let error = await io.removeLabel(repo, pr.number, label) {
+            if let error = await removeLabel(repo, pr.number, label) {
                 note(&rt, now, "#\(pr.number)'s suite didn't run; could not relabel: \(error.message)")
                 return
             }
             rt.selfWrites[pr.number] = now
-            if let error = await io.addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
+            if let error = await addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
                 note(&rt, now, "#\(pr.number)'s suite didn't run; removed ci:full but could not re-add it: "
                     + error.message)
                 return
@@ -644,7 +687,7 @@ public final class CIQueueController {
             if behind > 0 {
                 // Update first: labeling a branch that's behind runs the suite
                 // once, then auto-merge updates it and the suite runs again.
-                if let error = await io.updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
+                if let error = await updateBranch(repo, pr.number), !Self.isAlreadyUpToDate(error) {
                     holdAfterFailedUpdate(repo, &rt, pr: pr, why: "gh pr update-branch: \(error.message)", now: now)
                     continue
                 }
@@ -669,7 +712,7 @@ public final class CIQueueController {
         }
         let started = CIQueuePolicy.headRunStarted(pr, gated: adv.gated)
         guard started || now.timeIntervalSince(adv.since) >= timing.runStartTimeout else { return }
-        if let error = await io.addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
+        if let error = await addLabel(repo, pr.number, CIGateConvention.fullSuiteLabel) {
             note(&rt, now, "could not add ci:full to #\(pr.number): \(error.message)")
             rt.advancing = nil
             return
@@ -695,6 +738,8 @@ public final class CIQueueController {
         _ repo: String, _ rt: inout Runtime, pr: CIQueuePR, why: String, now: Date
     ) {
         rt.advancing = nil
+        // Turned over to the train meanwhile: nothing failed.
+        guard !trainActsProvider(repo) else { return }
         do {
             try store.update(repo: repo) { c in
                 if !c.hold.contains(pr.number) { c.hold.append(pr.number) }
@@ -836,6 +881,10 @@ extension CIQueueController {
         let repo = rawRepo.lowercased()
         guard CIQueueControlsStore.isRepoSlug(repo) else { throw ActionError("repo must be owner/name (got \(rawRepo))") }
         if action.needsPR, pr == nil { throw ActionError("\(action.rawValue) needs a PR number") }
+        guard !trainActsProvider(repo) else {
+            throw ActionError("the merge train acts in \(repo), so the CI queue leaves it alone. Set a PR to Ship or "
+                + "Hold instead, or press Merge PR to put it at the front (crow merge-train status --repo \(repo))")
+        }
         let n = pr ?? 0
         var rt = runtimes[repo] ?? Runtime()
         defer { runtimes[repo] = rt; kick() }
@@ -891,7 +940,7 @@ extension CIQueueController {
             guard state.holder?.number == n || state.queue.contains(where: { $0.number == n }) else {
                 throw ActionError("#\(n) isn't a queued session PR in \(repo) (open, on its session's branch, with crow:merge)")
             }
-            if let error = await io.addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
+            if let error = await addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
                 throw ActionError("could not add ci:full to #\(n): \(error.message)")
             }
             rt.selfWrites[n] = now
@@ -927,7 +976,7 @@ extension CIQueueController {
             }
             // A fresh read: the last pass's snapshot predates its own strip.
             if case .success(let pr) = await io.readPR(repo, n), pr.isOpen, !pr.fullLabel {
-                if let error = await io.addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
+                if let error = await addLabel(repo, n, CIGateConvention.fullSuiteLabel) {
                     throw ActionError("let #\(n) run, but could not put ci:full back: \(error.message)")
                 }
                 rt.selfWrites[n] = now

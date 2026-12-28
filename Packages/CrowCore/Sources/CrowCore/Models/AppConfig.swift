@@ -118,6 +118,10 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// status`, written by `crow ci-queue set --enabled`. See
     /// ``CIQueueSettings``.
     public var ciQueue: CIQueueSettings
+    /// The repos where the merge train acts instead of only planning
+    /// (crow#1983). None by default. Read by `crow merge-train status`,
+    /// written by `crow merge-train set`. See ``MergeTrainSettings``.
+    public var mergeTrain: MergeTrainSettings
     /// Trial flags' state (crow#1810), keyed by flag key: on, when the trial
     /// started and expires, and its keep-or-kill verdict. The flags themselves
     /// are defined in code (``ExperimentRegistry``); read them only through
@@ -353,6 +357,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         agentsByKind: [String: AgentKind] = [:],
         sdkRuntime: SDKRuntimeSettings = SDKRuntimeSettings(),
         ciQueue: CIQueueSettings = CIQueueSettings(),
+        mergeTrain: MergeTrainSettings = MergeTrainSettings(),
         experiments: [String: ExperimentState] = [:],
         managerGateway: WorkspaceGateway? = nil,
         jiraCredential: JiraCredential? = nil,
@@ -394,6 +399,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.agentsByKind = agentsByKind
         self.sdkRuntime = sdkRuntime
         self.ciQueue = ciQueue
+        self.mergeTrain = mergeTrain
         self.experiments = experiments
         self.managerGateway = managerGateway
         self.jiraCredential = jiraCredential
@@ -457,6 +463,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
         // Same tolerance: a bad block reads as "off", never a failed config.
         ciQueue = (try? container.decodeIfPresent(CIQueueSettings.self, forKey: .ciQueue))
             ?? CIQueueSettings()
+        mergeTrain = (try? container.decodeIfPresent(MergeTrainSettings.self, forKey: .mergeTrain))
+            ?? MergeTrainSettings()
         // A malformed block reads as "every flag off", never a failed config.
         experiments = ExperimentState.decodeMap(from: container, forKey: .experiments)
         managerGateway = try container.decodeIfPresent(WorkspaceGateway.self, forKey: .managerGateway)
@@ -505,7 +513,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, mergeTrain, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

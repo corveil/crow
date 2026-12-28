@@ -538,8 +538,10 @@ public struct QuickActionCmd: ParsableCommand {
         send to (or no linked PR). Check `dispatched` rather than the exit code. \
         On a GitHub session, mergePR merges through the daemon after re-checking \
         the PR, with no agent involved, and prints {"direct": true, "result": \
-        "merged|refused|branch_updating|merge_failed", …}; --via-agent sends the \
-        merge prompt instead. Run inside a Crow session ($CROW_SESSION_ID set), \
+        "merged|refused|branch_updating|on_train|merge_failed", …}; --via-agent \
+        sends the merge prompt instead. Where the merge train acts (crow \
+        merge-train set), mergePR sets the PR to Ship and puts it at the front of \
+        the train, which merges it: "on_train", also with --via-agent. Run inside a Crow session ($CROW_SESSION_ID set), \
         the action names that session as its sender (from_session), so the target's \
         attention record counts it under session, not as the operator's.
         """

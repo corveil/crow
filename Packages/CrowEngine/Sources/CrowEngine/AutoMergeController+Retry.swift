@@ -27,8 +27,8 @@ public struct AutoMergeRetryResult: Sendable, Equatable {
     public let current: AutoMergeState?
     /// Which latches were cleared, as stable tokens.
     public let cleared: [String]
-    /// The attempt the re-evaluation started: `none`, `updateBranch` or
-    /// `directMerge`.
+    /// The attempt the re-evaluation started: `none`, `updateBranch`,
+    /// `fullSuite` or `directMerge`.
     public let dispatch: String
     /// Set when the retry ran but nothing will merge the PR: the watcher is
     /// off, or the re-evaluation hit the same permanent block.
@@ -113,6 +113,12 @@ extension AutoMergeController {
             cleared.append("update-branch-failures")
         }
         mergeFailureCounts = mergeFailureCounts.filter { !$0.key.hasPrefix(headPrefix) }
+        if fullSuiteFailures.keys.contains(where: { $0.hasPrefix(headPrefix) }) { cleared.append("ci-full-failures") }
+        fullSuiteFailures = fullSuiteFailures.filter { !$0.key.hasPrefix(headPrefix) }
+        fullSuiteAttempted = fullSuiteAttempted.filter { !$0.hasPrefix(headPrefix) }
+        if let (train, repo, number) = owner.actingTrain(forPR: prURL), train.retry(repo: repo, number: number) {
+            cleared.append("merge-train-failures")
+        }
         // A block the retry hits again is announced again: the operator asked.
         clearAutoMergeBlockNotifications(prURL: prURL)
         appState.autoMergeState.removeValue(forKey: sessionID)
@@ -175,7 +181,7 @@ extension AutoMergeController {
     /// The receipt's `warning`: the watcher is off, the PR isn't set to Ship,
     /// or the re-evaluation landed on a permanent block again.
     func retryWarning(sessionID: UUID, current: AutoMergeState?) -> String? {
-        guard owner.autoMergeWatcherEnabledProvider() else {
+        guard owner.autoMergeWatcherEnabledProvider() || isOnTrain(sessionID) else {
             return "Crow's auto-merge watcher is off, so nothing will merge this PR. Turn it on in "
                 + "Settings → Automation, or run `crow automation set --auto-merge-watcher-enabled true`."
         }

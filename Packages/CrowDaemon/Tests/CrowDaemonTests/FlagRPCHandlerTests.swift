@@ -352,11 +352,14 @@ struct FlagRPCHandlerTests {
         let router = makeCommandRouter(
             appState: AppState(), store: JSONStore.temporary(), git: GitManager(), devRoot: f.root, cockpit: nil)
         _ = try await f.call("flag-set", ["key": .string(sample), "enabled": .bool(true)])
-        let stored = try #require(ConfigStore.loadConfig(devRoot: f.root))
+        var stored = try #require(ConfigStore.loadConfig(devRoot: f.root))
+        stored.mergeTrain.setActs(true, in: "o/r")
+        try ConfigStore.saveConfig(stored, devRoot: f.root)
 
         // A Settings modal opened before the trial started saves its stale copy.
         var stale = stored
         stale.experiments = [:]
+        stale.mergeTrain = MergeTrainSettings()
         stale.chatView.enabled = true
         let json = String(data: try JSONEncoder().encode(stale), encoding: .utf8)!
         let response = await router.handle(request: JSONRPCRequest(
@@ -365,6 +368,7 @@ struct FlagRPCHandlerTests {
         let saved = try #require(ConfigStore.loadConfig(devRoot: f.root))
         #expect(saved.chatView.enabled, "the rest of the save lands")
         #expect(saved.experiments == stored.experiments, "the trial isn't rolled back")
+        #expect(saved.mergeTrain == stored.mergeTrain, "nor where the merge train acts (crow#1983)")
 
         // And the get-config → set-config round trip leaves it as it was.
         let get = await router.handle(request: JSONRPCRequest(id: 2, method: "get-config", params: [:]))

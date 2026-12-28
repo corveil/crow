@@ -84,7 +84,7 @@ Tests use the [Swift Testing](https://developer.apple.com/documentation/testing/
 bash scripts/swift-pkg.sh test CrowEngine --filter MergePipelineSimulator
 ```
 
-It runs the real auto-merge, auto-rebase and re-request watchers and the CI queue controller against a fake GitHub that follows the `ci:full` convention, through a few invented afternoons: a label fight, a PR on Hold beside busy ones, a stale approval, eight PRs at once, two Crows in one repo. It prints what each one cost (suites per merged PR, suites nobody asked for, branch updates, wait) beside its limit, and fails when a number passes its limit or a PR merges that the merge gate would refuse. It is part of the normal CrowEngine tests.
+It runs the real auto-merge, auto-rebase and re-request watchers and the CI queue controller against a fake GitHub that follows the `ci:full` convention, through a few invented afternoons: a red suite and a late push, a PR on Hold beside busy ones, a stale approval, eight PRs at once, two Crows in one repo. It prints what each one cost (suites per merged PR, suites nobody asked for, branch updates, wait) beside its limit, and fails when a number passes its limit or a PR merges that the merge gate would refuse. It is part of the normal CrowEngine tests.
 
 `bash evals/run-simulator.sh` runs the same tests and keeps the result for the Scorecard's [Evals card](merge-numbers.md#evals).
 

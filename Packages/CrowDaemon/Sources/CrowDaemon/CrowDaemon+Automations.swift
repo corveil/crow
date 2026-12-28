@@ -191,6 +191,8 @@ extension CrowDaemon {
         // audit line goes to the automation log at the tracker's call site
         // regardless of whether any client is connected to receive the notification.
         tracker.autoMergeWatcherEnabledProvider = { (config()?.autoMergeWatcherEnabled ?? false) }
+        // The queue adds `ci:full` while it is on, so the watcher doesn't.
+        tracker.ciQueueEnabledProvider = { config()?.ciQueue.enabled ?? false }
         // Per-repo merge-without-review opt-in (CROW-1763); read fresh so a
         // `crow workspace edit` takes effect on the next poll.
         tracker.mergeWithoutReviewConfigProvider = { config() }
@@ -229,7 +231,8 @@ extension CrowDaemon {
         tracker: IssueTracker,
         devRoot: String,
         autoRespond: AutoRespondCoordinator?,
-        eventHub: EventHub
+        eventHub: EventHub,
+        train: MergeTrain
     ) -> CIQueueController {
         func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
         let controller = CIQueueController(
@@ -237,6 +240,8 @@ extension CrowDaemon {
             store: CIQueueControlsStore(devRoot: devRoot),
             enabledProvider: { config()?.ciQueue.enabled ?? false })
         controller.autoMergeWatcherEnabledProvider = { config()?.autoMergeWatcherEnabled ?? false }
+        // The queue leaves a repo the merge train acts in alone (crow#1983).
+        controller.trainActsProvider = { [weak train] in train?.acts(in: $0) ?? false }
         // A PR on Hold is never queued, and `leave` is Hold (crow#1977).
         controller.mergeSettingProvider = { [weak tracker] in tracker?.autonomy(for: $0)?.mode }
         controller.holdMerge = { [weak tracker] sessionID in
@@ -264,18 +269,24 @@ extension CrowDaemon {
         return controller
     }
 
-    /// Build and start the merge train (crow#1978) in shadow: `MergeTrain`'s
-    /// public initializer takes no way to write to GitHub. It does nothing
-    /// until the `merge.trainShadow` trial is on, read fresh every tick.
+    /// Build and start the merge train (crow#1978). It acts in the repos of
+    /// `mergeTrain.actingRepos`, and only plans in the others while the
+    /// `merge.trainShadow` trial is on. Both are read fresh, on every tick and
+    /// before every write, so `crow merge-train set` needs no restart.
+    ///
+    /// Started before the watchers and the CI queue get their settings, so none
+    /// of them ever runs without knowing where the train acts.
     @MainActor
     static func startMergeTrain(
-        appState: AppState, tracker: IssueTracker, storeURL: URL, devRoot: String
+        appState: AppState, tracker: IssueTracker, autoRespond: AutoRespondCoordinator?, storeURL: URL,
+        devRoot: String
     ) -> MergeTrain {
         func config() -> AppConfig? { ConfigStore.loadConfig(devRoot: devRoot) }
         let train = MergeTrain(
             appState: appState, directory: storeURL.deletingLastPathComponent(),
             enabledProvider: { ExperimentFlags.isOn(.mergeTrainShadow, in: config() ?? AppConfig()) })
-        train.mergeSettingProvider = { [weak tracker] in tracker?.autonomy(for: $0)?.mode }
+        train.settingsProvider = { config()?.mergeTrain ?? MergeTrainSettings() }
+        tracker.attach(train, autoRespond: autoRespond)
         train.mergeGateRulesProvider = { sessionID, repo in
             .forSession(sessionID, repoSlug: repo, approval: .decision, appState: appState, config: config())
         }

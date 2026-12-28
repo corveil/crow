@@ -540,9 +540,12 @@ public enum ParityLedger {
         .read("get-ci-queue", cli: "ci-queue status"),
         .write("ci-queue-set", cli: "ci-queue set"),
         .write("ci-queue-control", cli: "ci-queue hold"),
-        // crow#1978: the merge train. Reads only: it can't act yet.
+        // crow#1978, crow#1983: the merge train, and where it acts. Un-gated on
+        // `/rpc` like the CI queue: no secrets, and the page's buttons must work
+        // from a phone.
         .read("get-merge-train", cli: "merge-train status"),
         .read("get-merge-train-comparison", cli: "merge-train compare"),
+        .write("merge-train-set", cli: "merge-train set"),
         // crow#1810: trial flags. Un-gated on `/rpc`, like the CI queue: no
         // secrets, and Settings → Experimental → Trials toggles them from any
         // browser. Not exported over MCP. `flag-set` backs `flag on`, `flag
@@ -1259,6 +1262,7 @@ public enum ParityLedger {
         // `--review-runtime` (crow#1635) / `--job-runtime` /
         // `--manager-runtime` (crow#1634) write it.
         .field("ciQueue.enabled", read: "ci-queue status", write: "ci-queue set"),
+        .field("mergeTrain.actingRepos", read: "merge-train status", write: "merge-train set"),
         // Trial flags (crow#1810): `flag on` starts a trial (enabled, the two
         // dates), `flag off` clears it, and `flag verdict` writes the rest.
         .field("experiments[].enabled", read: "flag list", write: "flag on"),

@@ -5,8 +5,10 @@ import Foundation
 @testable import CrowEngine
 
 /// One Crow at work in the simulated repo: the real `IssueTracker` (so the
-/// real auto-merge, auto-rebase and re-request watchers) and the real CI queue
-/// controller or merge train, each on its own clock, as `crowd` runs them.
+/// real auto-merge, auto-rebase and re-request watchers), the real CI queue
+/// controller and the real merge train, each on its own clock and wired as
+/// `crowd` wires them. Nothing is switched off for the train: the others leave
+/// it the repo by themselves.
 @MainActor
 final class SimulatedCrow {
     let appState = AppState()
@@ -18,6 +20,8 @@ final class SimulatedCrow {
     private let tracker: IssueTracker
     private let queue: CIQueueController
     let train: MergeTrain
+    /// Whether the train acts in the repo (`crow merge-train set`).
+    var trainActs: Bool
     private let sessions: [Int: UUID]
     private let config: AppConfig
     private let attempts = Attempts()
@@ -38,10 +42,11 @@ final class SimulatedCrow {
 
     /// `offset`: when its polls start, so two Crows don't act in step.
     init(
-        github: SimulatedGitHub, prs: [SimulatedPR], queueEnabled: Bool, trainEnabled: Bool, offset: TimeInterval,
+        github: SimulatedGitHub, prs: [SimulatedPR], queueEnabled: Bool, trainActs: Bool, offset: TimeInterval,
         directory: URL
     ) throws {
         self.github = github
+        self.trainActs = trainActs
         nextPoll = SimulatedGitHub.start + offset
         nextTick = SimulatedGitHub.start + offset + 30
 
@@ -73,8 +78,9 @@ final class SimulatedCrow {
         tracker.mergeIO = MergeControllerIO(
             codeBackend: { _ in backend }, git: SimulatedGit(github: github), now: { github.now },
             spawn: { attempts.waiting.append($0) })
-        tracker.autoMergeWatcherEnabledProvider = { !trainEnabled }
-        tracker.autoRebaseAndResolveConflictsProvider = { !trainEnabled }
+        tracker.autoMergeWatcherEnabledProvider = { true }
+        tracker.ciQueueEnabledProvider = { queueEnabled }
+        tracker.autoRebaseAndResolveConflictsProvider = { true }
         tracker.autoReRequestReviewProvider = { true }
         tracker.mergeWithoutReviewConfigProvider = { config }
         tracker.autoMerge.targetedPRFetch = { url in
@@ -94,8 +100,13 @@ final class SimulatedCrow {
         }
         train = MergeTrain(
             appState: appState, directory: directory.appendingPathComponent("train"), io: .simulated(github),
-            actuator: .simulated(github), enabledProvider: { trainEnabled })
-        train.mergeSettingProvider = queue.mergeSettingProvider
+            actuator: .simulated(github), enabledProvider: { false })
+        train.settingsProvider = { [weak self] in
+            MergeTrainSettings(actingRepos: self?.trainActs == true ? [SimulatedGitHub.repo] : [])
+        }
+        train.tickAfterActions = false
+        tracker.attach(train, autoRespond: nil)
+        queue.trainActsProvider = { [weak train] in train?.acts(in: $0) ?? false }
         train.mergeGateRulesProvider = queue.mergeGateRulesProvider
         tracker.onPRStatusTransitions = { [weak self] transitions in
             for t in transitions where t.kind == .checksFailing {

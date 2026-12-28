@@ -168,7 +168,7 @@ extension IssueTracker {
         // Before `crow:merge`, or taking that off starts a suite first.
         if mode == .hold, changed {
             do {
-                try await backend.removeLabel(prURL: prLink.url, name: CIGateConvention.fullSuiteLabel)
+                try await takeFullSuiteLabelOff(prURL: prLink.url, backend: backend)
             } catch {
                 warnings.append("Couldn't take ci:full off \(prLink.url), so a push may still start its full suite: "
                     + String(error.localizedDescription.prefix(200)))
@@ -369,8 +369,7 @@ extension IssueTracker {
     /// PR now, and why not. Reads the PR fresh and writes nothing.
     ///
     /// The review rule reads the repo's merge-without-review and self-review
-    /// lists, as the CI queue does (crow#1909), and `queue.sh` asks this verb,
-    /// so both queues give one answer. The `crow:merge` label is required. A
+    /// lists, as the CI queue and the merge train do (crow#1909). The `crow:merge` label is required. A
     /// session's Ask me or Hold PR never passes, and its Ship PR counts an
     /// approving latest review as the watcher does
     /// (``MergeGateApproval/forMode(_:otherwise:)``).
@@ -527,8 +526,7 @@ public struct MergeGateReport: Sendable {
 
     public var json: [String: JSONValue] {
         // The review half on its own, unfiltered: exactly what crowd's CI
-        // queue asks (`CIQueuePolicy` calls `MergeGate.reviewReasons`), so
-        // `queue.sh` reading `review.pass` gives the same answer. The whole
+        // queue asks (`CIQueuePolicy` calls `MergeGate.reviewReasons`). The whole
         // verdict drops `no-checks-ran` beside `checks-not-passing` only to
         // say it once; here it must stay, or an unreviewed merge-without-review
         // PR no check reported on would read as review-ready.

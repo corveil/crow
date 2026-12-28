@@ -115,6 +115,27 @@ function setup(liveExtra, rpcImpl) {
 }
 
 (async () => {
+  console.log('Where the merge train acts (crow#1983):');
+  {
+    const waiting = { has_pr: true, is_merged: false, is_open: true, ready_to_merge: false, head_sha: HEAD,
+      checks: 'unknown', review: 'approved', merge: 'mergeable' };
+    setup({ pr: waiting }, () => Promise.resolve({}));
+    check('off the train, a PR without its suite has no Merge PR', !mergeBtn());
+    setup({ pr: Object.assign({}, waiting, { review: 'reviewRequired' }), on_merge_train: true }, () => Promise.resolve({}));
+    check('nor has an unapproved one on it', !mergeBtn());
+    const calls = setup({ pr: waiting, on_merge_train: true }, () => Promise.resolve({
+      action: 'mergePR', direct: true, dispatched: false, result: 'on_train', pr_number: 7, can_ask_agent: false,
+      reason: 'PR #7 is at the front of the merge train. Crow updates it, runs its suite and merges it.',
+    }));
+    check('an approved one on it does, and says what it does', !!mergeBtn() && /front of the merge train/.test(mergeBtn().title));
+    mergeBtn().click();
+    await settle();
+    check('it pins the head', calls.some((c) => c.method === 'quick-action' && c.params.head_sha === HEAD));
+    check('it is told as done, not as a refusal', !dialog()
+      && /PR #7 is at the front of the merge train/.test(window.document.body.textContent));
+    check('and the button is live again', labelOf(mergeBtn()) === 'Merge PR' && !mergeBtn().disabled);
+  }
+
   console.log('GitHub: the button works with no agent terminal and pins the head:');
   {
     const calls = setup({}, () => Promise.resolve({

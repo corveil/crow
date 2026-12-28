@@ -173,22 +173,24 @@ Consequences worth knowing:
 After each merge, every other open PR is behind. Auto-rebase used to push all of them, and
 each push restarts that PR's CI, so on a repo that runs its full suite on `ci:full` a PR
 nobody was about to merge ran it again and again. A PR that is **only behind**, with no
-conflict, is now left alone when either is true:
+conflict, is now left alone when any of these is true:
 
 | The PR | Log reason |
 |---|---|
 | It is on **Hold** ([the merge setting](#the-merge-setting)) | `skipped:hold-behind-only` |
 | Its base branch doesn't require up-to-date branches, and the PR isn't set to merge | `skipped:up-to-date-not-required` |
+| The [merge train](merge-train.md) acts in its repo, and updates it on its turn (crow#1983) | `skipped:merge-train` |
 
 What doesn't change:
 
 - **A conflict is always acted on**, whatever the setting or the base: rebased, or handed to the
   agent. When GitHub hasn't worked out whether there is one (`UNKNOWN`, common just after a
   merge, and always on GitLab), Crow asks git with `git merge-tree`. If git can't say either
-  (it needs 2.38), the PR is updated as before and the log says `conflict-check inconclusive`.
+  (it needs 2.38), the PR is updated as before, or left to the merge train where that acts, and
+  the log says `conflict-check inconclusive`.
 - **A failed `git fetch` is still a failure.** Crow leaves a PR alone only once git has said it
   is behind. Otherwise the attempt runs, retries and can raise **Rebase Stuck**, as before.
-- **A PR set to Ship is updated as before.** One on Ask me follows its base's rule: it is
+- **A PR set to Ship is updated as before**, unless the merge train acts there. One on Ask me follows its base's rule: it is
   updated only where the base requires up-to-date branches.
 - **An old PR still goes to [`/crow-catch-up`](#old-prs-go-to-crow-catch-up-crow1811)**,
   on Hold or not: that check comes first. If the agent's answer still lacks the base's
@@ -341,7 +343,7 @@ about logs `modernize already asked for this PR`. If git can't answer, the log s
 
 Set it with `crow automation set --modernize-after-days N` or in Settings → Automation.
 `0` turns the check off. Other paths that bring a PR up to date mechanically are unchanged:
-auto-merge's **Update branch** on a PR set to Ship, the CI queue's update before `ci:full`,
+auto-merge's **Update branch** on a PR set to Ship, the CI queue's and the merge train's update before `ci:full`,
 and the **Rebase & Fix Conflicts** button.
 
 #### PRs opened from a fork (#1590)
@@ -475,7 +477,7 @@ Crow starts a review round for each new head, however many a PR has had: nothing
 
 ### Auto-merge
 
-One toggle lets Crow merge the PRs you set to **Ship** ([the merge setting](#the-merge-setting)). Off by default.
+In a repo where the [merge train](merge-train.md) acts, the train merges and none of this section's watcher does. Everywhere else, one toggle lets Crow merge the PRs you set to **Ship** ([the merge setting](#the-merge-setting)). Off by default.
 
 - **Merge PRs set to Ship** — when on, Crow looks at each session's linked PR on every poll. When it is set to Ship, a commit carries a `Crow-Session: <uuid>` trailer matching a known Crow session, and [the merge gate](#the-merge-gate) passes, Crow squash-merges it and deletes the branch. The merge is pinned to the head the gate checked (`--match-head-commit`): after a push GitHub refuses it, nothing merges, and the next poll checks the gate on the new head.
 
@@ -488,18 +490,19 @@ When the watcher can't act, it says so (#888):
 - The session's PR pill carries a tinted ⛙ chip — orange (waiting, or will retry), purple (Crow merged it), red (permanently blocked), grey (the watcher is off) — with the full reason in its tooltip and `aria-label`.
 - A permanent block also fires an **Auto-Merge Blocked** notification, once per PR rather than once per poll.
 - `crow set-autonomy … ship` and `crow add-merge-label` still set Ship and return `ok: true`, but add a `warning` field when that can't lead to a merge.
-- A merge GitHub refuses because the PR's head or its base just moved, or because the PR isn't mergeable at that moment, is tried again on the next poll, after the gate has passed again. Two Ship PRs that merge into one base at the same time can cause that. Any other failed attempt, such as a network error, gets three tries on the same commit, a poll apart; then Crow gives up on the PR and says so.
+- A merge GitHub refuses because the PR's head or its base just moved, or because the PR isn't mergeable at that moment, is tried again on the next poll, after the gate has passed again. Two Ship PRs that merge into one base at the same time can cause that. So is one that failed because GitHub, the network or the rate limit was down (crow#1983). Any other failed attempt gets three tries on the same commit, a poll apart; then Crow gives up on the PR and says so.
+- **It adds `ci:full` where nothing else does** (crow#1983): to a Ship PR whose review passes and that lacks only the suite the label starts, once per commit, while the CI queue is off. A failure is retried the same way. The [merge train page](merge-train.md#who-adds-cifull) lists who adds the label when.
 - A block is remembered until `crowd` restarts, so fixing the cause doesn't by itself bring the PR back. Once you've fixed it, `crow retry-auto-merge --session <uuid>` (or `retry_auto_merge` over MCP, scope `sessions:status`) clears what the watcher remembers about that PR and re-evaluates it at once, with every gate re-run on a fresh fetch (CROW-1793).
 - **Merging without a review** (CROW-1763). A repo nobody reviews reports an empty `reviewDecision`, so by default Crow never merges there: the PR sits with the ⛙ chip saying Crow is waiting for an approval, and once the PR is green the chip names the command that opts the repo in. To opt a repo in, list it in its workspace's `mergeWithoutReviewRepos`, from **Settings → Workspaces → Merge without review** or with `crow workspace edit --workspace <name> --merge-without-review-repo owner/repo` (repeatable, and it replaces the whole list). Entries use the same `owner/*` glob syntax as `autoReviewRepos` and match the PR's base repo, case-insensitively; a repo listed in any workspace counts. For a listed repo the gate also accepts an empty `reviewDecision`, and only the review rule changes: `CHANGES_REQUESTED` and `REVIEW_REQUIRED` still refuse, so does any latest review that requests changes, and so does **any pending review request**: GitHub hides a change request from `latestReviews` once its author is re-requested, so Crow can't tell that apart from a fresh request, and a repo that merges without review shouldn't be asking for one. Crow only takes this path once it has read the PR's reviews. Every other gate stays. It also requires at least one check to have reported, because a repo without branch protection has nothing that says which checks matter. If the repo is also on a `selfReviewRepos` list, an unreviewed PR also needs its head's `crow/review` to be `success` (CROW-1767, see [Reviewing your own PRs](#reviewing-your-own-prs)).
 
 ### The merge gate
 
-The rule for merging (open, not a draft, `crow:merge` or [Ship chosen while it had `ci:full`](#the-merge-setting), `MERGEABLE`, checks `SUCCESS`, `CLEAN`, and the review rule with its merge-without-review and self-review relaxations) is written once, as `MergeGate` in CrowEngine (crow#1817). The watcher, the operator's **Merge PR** and the CI queue all ask it, and [`crow merge-gate --pr <url>`](cli-reference.md#the-merge-setting-crow-merge-gate-crow-set-autonomy-crow-mark-wip) prints its answer, `{pass, reasons}`, without writing anything. A PR on Ask me or Hold never passes it.
+The rule for merging (open, not a draft, `crow:merge` or [Ship chosen while it had `ci:full`](#the-merge-setting), `MERGEABLE`, checks `SUCCESS`, `CLEAN`, and the review rule with its merge-without-review and self-review relaxations) is written once, as `MergeGate` in CrowEngine (crow#1817). The watcher, the merge train, the operator's **Merge PR** and the CI queue all ask it, and [`crow merge-gate --pr <url>`](cli-reference.md#the-merge-setting-crow-merge-gate-crow-set-autonomy-crow-mark-wip) prints its answer, `{pass, reasons}`, without writing anything. A PR on Ask me or Hold never passes it.
 
 Who asks decides what counts as an approval:
 
-- **A PR set to Ship** is judged on the unattended rule by every automated reader: the watcher, `crow merge-gate` and both CI queues, so they give one answer. A PR outside your 50 most recently updated, or in an organization behind SAML sign-on, reaches the watcher without its reviews; once nothing else holds it, Crow reads that PR whole and judges it then. An approving latest review counts even while GitHub's review decision stays empty, as in a repo that requires no review. It counts only if it was given on the PR's head commit (`approval-stale` otherwise), and not while a review request is pending (`review-request-pending`): GitHub hides a change request from the latest reviews once its author is re-requested. A clean update usually keeps the approval; a conflict rebase or a new commit doesn't, and Crow then asks the approvers again ([When an approval goes stale](#when-an-approval-goes-stale-crow1973)).
-- **Merge PR** keeps the board's rule: an approving latest review counts, on whatever commit. A person pressing it is the step the unattended rule stands in for. It ignores the merge setting and the label.
+- **A PR set to Ship** is judged on the unattended rule by every automated reader: the watcher, the merge train, `crow merge-gate` and the CI queue, so they give one answer. A PR outside your 50 most recently updated, or in an organization behind SAML sign-on, reaches the watcher without its reviews; once nothing else holds it, Crow reads that PR whole and judges it then. An approving latest review counts even while GitHub's review decision stays empty, as in a repo that requires no review. It counts only if it was given on the PR's head commit (`approval-stale` otherwise), and not while a review request is pending (`review-request-pending`): GitHub hides a change request from the latest reviews once its author is re-requested. A clean update usually keeps the approval; a conflict rebase or a new commit doesn't, and Crow then asks the approvers again ([When an approval goes stale](#when-an-approval-goes-stale-crow1973)).
+- **Merge PR** keeps the board's rule: an approving latest review counts, on whatever commit. A person pressing it is the step the unattended rule stands in for. It ignores the merge setting and the label. Where the merge train acts, it [puts the PR at the front](merge-train.md#merge-pr) on the unattended rule instead.
 - **A PR no session of this Crow owns** counts `reviewDecision == APPROVED`.
 
 All of them follow the repo's `mergeWithoutReviewRepos` and `selfReviewRepos` lists: an unreviewed PR in a listed repo passes on the conditions above. Otherwise the CI queue would wait for an approval that GitHub never records on a self-reviewed PR (crow#1909).
@@ -514,7 +517,7 @@ Each PR a session owns has one setting that says who merges it (crow#1977):
 | **Ask me** | Never merges it on its own. Once it is approved (or green, in a repo that merges without a review), the session shows as needing you, in the sidebar and the Inbox, with **Ship** and **Hold** buttons. |
 | **Hold** | Leaves it alone: no merge, no branch update for being behind, no full test suite, no place in the CI queue. |
 
-The setting shows as a word on the session's sidebar row (once it has an open PR) and in the session header, on desktop and phone. Click it to change it, or run `crow set-autonomy --session <uuid> ship|ask|hold`. **Merge PR** works on any of the three: it is you merging.
+The setting shows as a word on the session's sidebar row (once it has an open PR) and in the session header, on desktop and phone. Click it to change it, or run `crow set-autonomy --session <uuid> ship|ask|hold`. **Merge PR** works on any of the three: it is you merging. Where the merge train acts, it sets the PR to Ship.
 
 **Where a session starts.** The first of these that applies:
 
@@ -539,7 +542,7 @@ Two limits of the label:
 
 **When GitHub refuses the change.** Crow retries on each poll. After three failures in a row the session's ⛙ chip says **Setting not applied**, with the reason, and Crow tries every ten minutes until it gets through. `crow retry-auto-merge --session <uuid>` tries at once.
 
-**Hold and the full suite.** Moving a PR to Hold takes `ci:full` off it, the CI queue and `/crow-ci-queue` leave it out and don't offer to queue it, and `crow-review-pr` doesn't add the label when it approves. A reviewer on another Crow can't see the setting, so approving there may still add `ci:full` and start one suite. The Crow that owns the session takes the label off on its next poll, so later pushes start none. It does the same to a label you add by hand: to run the suite, move the PR to Ask me first.
+**Hold and the full suite.** Moving a PR to Hold takes `ci:full` off it, and the merge train and the CI queue leave it out. An approval adds no label. A reviewer whose Crow is older than crow#1983 may still add `ci:full` and start one suite: the Crow that owns the session takes the label off on its next poll, so later pushes start none. It does the same to a label you add by hand: to run the suite, move the PR to Ask me first.
 
 **What the agent is told.** crowd gives the session's agent the contract of its setting (the seed): what the setting means, that the choice is yours, and, on Ask me and Hold, to run `crow mark-wip` once when someone pushes back, which turns the PR into a draft titled `WIP: …`. It goes the way auto-respond's prompts go, typed into the agent's terminal or queued for an SDK session, and waits while the agent can't take one. Each setting's contract goes once, when the setting first applies or changes, and across restarts too. A session with a ticket that merely starts as Ask me gets none, since its own prompt covers its PR. Nobody has to pass the `seed` field of a reply on.
 
@@ -691,7 +694,7 @@ Snoozing is the one way to set a session aside: until a time, or until it needs 
 
 - **Snoozing.** Pick **Snooze…** in a session's menu (right-click the row, or its ⋯), or run [`crow snooze-session`](cli-reference.md#snooze-crow-snooze-session-crow-unsnooze-session). The dialog's presets are worked out in your browser's time zone and sent to crowd in UTC: in 1 hour, in 3 hours, this evening at 18:00 (tomorrow's once it is past 18:00), tomorrow at 9:00, Monday at 9:00 (a week out on a Monday), until it needs you (no end time), or a date and time you pick. Any open session can be snoozed, extra Managers and job runs included, except the primary Manager. A session that is completed or archived while snoozed leaves its snooze, with no wake. While its agent waits on an approval, a snooze is refused, because it would block the agent out of sight. With a question open, it is allowed: the question stays open and doesn't wake it.
 - **While it sleeps.** It is under **Later**, folded until you open it. Each row says when it wakes, and its tooltip says what else wakes it. An SDK session's runner parks as soon as nothing holds it ([parked sessions](agent-runtime.md)), with no 10-minute idle wait. Snoozing the session you have open takes you home, so its view lets go of the runner. The session keeps working: Crow's own prompts, such as a failing check or a change request, still reach its agent, starting a parked runner, and they don't end the snooze.
-- **With no end time, it is held too.** Crow then starts no work in it by itself, as it didn't in a paused session: it doesn't ask the agent to continue a turn that a runner's exit [cut short](agent-runtime.md), it doesn't send a job run's remaining prompts or complete the run, and its PR isn't on the [CI queue](ci-queue-controller.md), the `crow-ci-queue` skill's queue or the [merge train](merge-train.md). A held job goes on when the snooze ends, also after a `crowd` restart, and its 12-hour limit counts from then. If you finish it instead, its remaining prompts aren't sent. A turn that is already running isn't stopped, Crow's prompts about a failing check or a change request still arrive, and a PR set to Ship still merges. A snooze until a time holds nothing, and neither does the move to Later after a week idle.
+- **With no end time, it is held too.** Crow then starts no work in it by itself, as it didn't in a paused session: it doesn't ask the agent to continue a turn that a runner's exit [cut short](agent-runtime.md), it doesn't send a job run's remaining prompts or complete the run, and its PR isn't on the [CI queue](ci-queue-controller.md). A held job goes on when the snooze ends, also after a `crowd` restart, and its 12-hour limit counts from then. If you finish it instead, its remaining prompts aren't sent. A turn that is already running isn't stopped, Crow's prompts about a failing check or a change request still arrive, and a PR set to Ship still merges, by the auto-merge watcher or, where it acts, the [merge train](merge-train.md). A snooze until a time holds nothing, and neither does the move to Later after a week idle.
 - **Waking.** crowd checks every snoozed session every 30 s, with or without a browser open. The snooze ends at its time, or earlier on the first of these that happens **after** it was snoozed:
 
   | Wakes it | |

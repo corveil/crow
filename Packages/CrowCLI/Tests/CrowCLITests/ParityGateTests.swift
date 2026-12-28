@@ -211,6 +211,7 @@ struct ParityGateTests {
             sharedJobs: SharedJobsSettings(workspace: "probe", repo: "owner/repo"),
             agentsByKind: ["work": .claudeCode],
             sdkRuntime: SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk]),
+            mergeTrain: MergeTrainSettings(actingRepos: ["owner/repo"]),
             experiments: [
                 "sample.trial": ExperimentState(
                     enabled: true, startedAt: Date(), expiresAt: Date(), verdict: .keep,

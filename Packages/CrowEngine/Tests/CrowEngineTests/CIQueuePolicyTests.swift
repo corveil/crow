@@ -4,7 +4,7 @@ import CrowCore
 @testable import CrowEngine
 
 /// The CI queue policy (crow#1787), with fixtures ported from the
-/// `/crow-ci-queue` skill's `queue_test.sh`: PR facts from GraphQL, the run
+/// retired `crow-ci-queue` skill's `queue_test.sh`: PR facts from GraphQL, the run
 /// classification (including the false failure from the unlabeled run),
 /// readiness, holder choice and ordering, and the holder's events.
 @Suite("CI queue policy (crow#1787)")

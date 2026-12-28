@@ -71,12 +71,14 @@ extension ExperimentSpec {
 
     /// The merge train, planning only (crow#1978, ADR 0047). Read by crowd on
     /// every pass: on, it plans each branch update, `ci:full` and merge of the
-    /// repo's Ship PRs and logs them beside what happens. It can't write to
-    /// GitHub. Global: one train per repo.
+    /// repo's Ship PRs and logs them beside what happens, and writes nothing to
+    /// GitHub. Where the train acts is ``MergeTrainSettings``, not this flag.
+    /// Global: one train per repo.
     public static let mergeTrainShadow = ExperimentSpec(
         key: "merge.trainShadow",
         summary: "Plan every branch update, ci:full and merge of each repo's Ship PRs as one merge train, and log "
-            + "the plan beside what happens. It changes nothing on GitHub.",
+            + "the plan beside what happens. It changes nothing on GitHub: crow merge-train set turns the train on "
+            + "for a repo.",
         owner: "dhilgaertner",
         metric: "Full suites per merged PR in the plan (target: 1.5 or fewer), and planned merges the merge gate "
             + "would refuse (target: none), from crow merge-train compare.",

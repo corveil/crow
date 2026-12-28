@@ -35,7 +35,7 @@ This amends [ADR 0038](./0038-decisions-recorded-in-corveil.md): the record step
 
 ## Consequences
 
-- 13 skills instead of 17, and 12 once the merge train retires `crow-ci-queue` ([#1983](https://github.com/corveil/crow/issues/1983)).
+- 13 skills instead of 17, and 12 since the merge train retired `crow-ci-queue` ([#1983](https://github.com/corveil/crow/issues/1983)). A Manager could be in the middle of that one, so the scaffolder leaves a script in place of its `queue.sh` that says to stop.
 - Several sessions start more slowly: in order, where the batch skill ran its setups at once.
 - A plain ticket no longer gets `crow:auto` unless the operator asks for Crow to start it, so filing one doesn't start a session by itself.
 - A page skill needs a second read, of the reference, when it publishes. In return a fix to the steps is made once.

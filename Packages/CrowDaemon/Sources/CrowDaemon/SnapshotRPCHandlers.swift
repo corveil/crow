@@ -37,7 +37,7 @@ func makeSnapshotHandlers(
             let config = ConfigStore.loadConfig(devRoot: devRoot)
             let snapshots = await MainActor.run {
                 snapshotLiveSessions(
-                    from: appState, stored: store.data,
+                    from: appState, stored: store.data, trainRepos: Set(mergeTrain?.actingRepos ?? []),
                     ciFull: CIFullChipSource(
                         appState: appState, config: config, queue: ciQueue, train: mergeTrain))
             }
@@ -228,7 +228,12 @@ func makeSnapshotHandlers(
                     // `flag-verdict`, which stamp their dates: a modal opened
                     // before `crow flag on` must not roll the trial back. The
                     // stored block wins; with no config yet, take what came.
-                    if let current { m.experiments = current.experiments }
+                    // Where the merge train acts has its own verb too
+                    // (`merge-train-set`, crow#1983).
+                    if let current {
+                        m.experiments = current.experiments
+                        m.mergeTrain = current.mergeTrain
+                    }
                     m.defaults.corveilAutoUpdateOptOut = ConfigDefaults.stickyOptOutSentinel(
                         incoming: incoming.defaults.corveilAutoUpdateOptOut,
                         stored: current?.defaults.corveilAutoUpdateOptOut,
@@ -363,6 +368,9 @@ struct LiveSessionSnapshot: Sendable {
     /// **Merge PR** merges through the daemon, with or without a terminal
     /// (CROW-1598). False for GitLab, which keeps the prompt.
     let canDirectMerge: Bool
+    /// The merge train acts in the PR's repo, so **Merge PR** puts it at the
+    /// front of the train (crow#1983).
+    var onMergeTrain = false
     let prStatus: PRStatus?
     let prLink: PRLink?
     let autoMerge: AutoMergeState?
@@ -382,12 +390,12 @@ struct LiveSessionSnapshot: Sendable {
 /// Walk `appState.sessions` and copy every field the live payload needs.
 /// Must stay on MainActor: `SessionHookState` is actor-isolated, and readers
 /// need a consistent copy of RC / PR / watcher / analytics inputs. `stored` is
-/// where the per-PR rounds are read from, and `ciFull` where the CI chip's
-/// facts are, nil with its trial flag off.
+/// where the per-PR rounds are read from, `trainRepos` where the merge train
+/// acts, and `ciFull` where the CI chip's facts are, nil with its trial flag off.
 @MainActor
 func snapshotLiveSessions(
     from appState: AppState, stored: StoreData = StoreData(), now: Date = Date(),
-    ciFull: CIFullChipSource? = nil
+    trainRepos: Set<String> = [], ciFull: CIFullChipSource? = nil
 ) -> [LiveSessionSnapshot] {
     appState.sessions.map { session in
         let id = session.id
@@ -434,6 +442,8 @@ func snapshotLiveSessions(
             // no terminal: its quick actions go to its runtime (crow#1623).
             canDispatch: terminals.contains { $0.isManaged } || session.agentRuntime == .sdk,
             canDirectMerge: AutoRespondCoordinator.supportsDirectMerge(session: session),
+            onMergeTrain: storedPRLink.flatMap { CIQueueTracked.parse(url: $0.url) }
+                .map { trainRepos.contains($0.repo.lowercased()) } ?? false,
             prStatus: appState.prStatus[id],
             prLink: prLink,
             autoMerge: appState.autoMergeState[id],
@@ -460,6 +470,7 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
             "can_dispatch": .bool(snap.canDispatch),
             "can_direct_merge": .bool(snap.canDirectMerge),
         ]
+        if snap.onMergeTrain { entry["on_merge_train"] = .bool(true) }
         entry["pr"] = snap.prStatus.map { .object(prStatusJSON($0)) }
             ?? .object(["has_pr": .bool(false)])
         if let prLink = snap.prLink {

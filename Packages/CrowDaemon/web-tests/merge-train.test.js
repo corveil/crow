@@ -4,8 +4,9 @@ const { loadClientSource } = require('./load-client');
 
 // crow#1978: the Merge train page (merge-train.js). Each Ship PR's place,
 // state and why it waits, from `get-merge-train`; the plan beside what
-// happened, from `get-merge-train-comparison`; no button, since the train only plans;
-// and a sidebar pill only while the train or the CI queue is on.
+// happened, from `get-merge-train-comparison`; a button per repo that has the train
+// act there or only plan (crow#1983); and a sidebar pill only while the train or
+// the CI queue is on.
 
 const epilogue = `
 ;globalThis.__t = {
@@ -91,13 +92,16 @@ function load(answers, flags) {
   }
   const T = ctx.__t;
   if (!T) { console.log('FATAL: epilogue did not run'); process.exit(2); }
-  T.setRpc((method) => {
+  const calls = [];
+  T.setRpc((method, params) => {
+    calls.push({ method, params });
     if (method === 'list-sessions') return Promise.resolve({ sessions: [], flags: flags || {} });
     const answer = Object.assign({ 'get-config': { config: '{}', dev_root: '/dev' }, 'get-merge-train': TRAIN,
-      'get-merge-train-comparison': COMPARED, 'get-ci-queue': NO_QUEUE }, answers)[method];
+      'get-merge-train-comparison': COMPARED, 'get-ci-queue': NO_QUEUE,
+      'merge-train-set': {} }, answers)[method];
     return answer ? Promise.resolve(answer) : Promise.reject(new Error('not stubbed: ' + method));
   });
-  return { T, window, doc: window.document };
+  return { T, window, doc: window.document, calls };
 }
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
 const text = (doc) => doc.getElementById('board').textContent;
@@ -121,7 +125,49 @@ const pill = (doc) => Array.from(doc.querySelectorAll('.nav-pill')).find((p) => 
       && car(doc, 11).querySelector('a').href === 'https://github.com/o/r/pull/11');
     check('one that could not be read is named', /#14 couldn't be read: HTTP 502/.test(text(doc)));
     check('what merged today is listed', /Merged in the last 24 hours: #9/.test(text(doc)));
-    check('there is nothing to press but Refresh', Array.from(doc.querySelectorAll('#board button')).map((b) => b.textContent).join() === 'Refresh');
+    check('the buttons are Refresh and the repo\'s own', Array.from(doc.querySelectorAll('#board button')).map((b) => b.textContent).join() === 'Refresh,Let it act');
+  }
+
+  console.log('\nActing, per repo');
+  {
+    const button = (l) => l.doc.querySelector('.train-repo-head button');
+    const sets = (l) => l.calls.filter((c) => c.method === 'merge-train-set').map((c) => c.params);
+    const answer = (l, label) => Array.from(l.doc.querySelectorAll('.modal-dialog-backdrop button'))
+      .find((b) => b.textContent === label).click();
+    let l = load();
+    l.T.selectBoard('merge-train');
+    await settle();
+    check('a repo it only plans in says so', /Only planning/.test(l.doc.querySelector('.train-repo-head').textContent));
+    button(l).click();
+    await settle();
+    check('it asks before it merges PRs', sets(l).length === 0 && /merges the Ship PRs of o\/r/.test(l.doc.body.textContent));
+    answer(l, 'Cancel');
+    await settle();
+    check('Cancel changes nothing', sets(l).length === 0);
+    button(l).click();
+    await settle();
+    answer(l, 'Let it act');
+    await settle();
+    check('Let it act turns it on for that repo', JSON.stringify(sets(l)) === '[{"repo":"o/r","acting":true}]');
+
+    const acting = Object.assign({}, TRAIN, { shadow: false, acting_repos: ['o/r'], repos: [Object.assign({}, TRAIN.repos[0], { acting: true })] });
+    l = load({ 'get-merge-train': acting });
+    l.T.selectBoard('merge-train');
+    await settle();
+    check('an acting repo says so, and the page what that means', /Acting/.test(l.doc.querySelector('.train-repo-head').textContent)
+      && /nothing else in Crow updates a branch/.test(text(l.doc)) && !/It only plans/.test(text(l.doc)));
+    button(l).click();
+    await settle();
+    check('going back needs no question', JSON.stringify(sets(l)) === '[{"repo":"o/r","acting":false}]');
+
+    l = load({ 'merge-train-set': null });
+    l.T.selectBoard('merge-train');
+    await settle();
+    button(l).click();
+    await settle();
+    answer(l, 'Let it act');
+    await settle();
+    check('a failure is said', /The merge train wasn't changed: not stubbed/.test(l.doc.body.textContent));
   }
 
   console.log('\nPlanned and happened');
@@ -144,7 +190,8 @@ const pill = (doc) => Array.from(doc.querySelectorAll('.nav-pill')).find((p) => 
     let l = load({ 'get-merge-train': off, 'get-merge-train-comparison': off });
     l.T.selectBoard('merge-train');
     await settle();
-    check('off says how to turn it on', /The merge train is off/.test(text(l.doc)) && /crow flag on merge\.trainShadow/.test(text(l.doc)));
+    check('off says how to turn it on', /The merge train is off/.test(text(l.doc)) && /crow flag on merge\.trainShadow/.test(text(l.doc))
+      && /crow merge-train set --repo owner\/name --acting true/.test(text(l.doc)));
     l = load({ 'get-merge-train': { enabled: true, shadow: true, repos: [] } });
     l.T.selectBoard('merge-train');
     await settle();
@@ -183,6 +230,10 @@ const pill = (doc) => Array.from(doc.querySelectorAll('.nav-pill')).find((p) => 
     await l.T.loadUIConfig();
     l.T.renderSidebar();
     check('and with the CI queue on', !!pill(l.doc));
+    l = load({ 'get-config': { config: JSON.stringify({ mergeTrain: { actingRepos: ['o/r'] } }), dev_root: '/dev' } });
+    await l.T.loadUIConfig();
+    l.T.renderSidebar();
+    check('and with the train acting in a repo', !!pill(l.doc));
   }
 
   console.log(`\n${pass} passed, ${fail} failed`);

@@ -36,7 +36,7 @@ public struct SnoozeSession: ParsableCommand {
         With --indefinitely Crow also starts no work in the session by itself: \
         it doesn't continue a turn a runner's exit cut short, a job run's \
         remaining prompts wait until the snooze ends, and its PR isn't on the \
-        CI queue or the merge train.
+        CI queue. A PR set to Ship still merges.
 
         Crow snoozes a session by itself, with no end time, once it has been \
         idle for 7 days (snoozed_for_idle: true). Such a snooze also ends when \

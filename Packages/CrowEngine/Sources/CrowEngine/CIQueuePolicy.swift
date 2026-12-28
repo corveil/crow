@@ -3,10 +3,10 @@ import CrowProvider
 import Foundation
 
 // The CI queue controller's policy (crow#1787), ported from the
-// `/crow-ci-queue` skill's `queue.sh` (CROW-1365). Pure: GitHub JSON in,
+// retired `crow-ci-queue` skill (CROW-1365, crow#1983). Pure: GitHub JSON in,
 // decisions out. `CIQueueController` does the reads and writes.
 //
-// The policy is the skill's, unchanged:
+// The policy is the skill's:
 // - One holder per repo carries `ci:full`; every other queued PR is stripped.
 // - Queued = open PRs of live work sessions, on the session's own branch,
 //   carrying `crow:merge`, in repos that follow the CI Gate convention.
@@ -52,7 +52,7 @@ public struct CIQueueRun: Sendable, Equatable {
     }
 }
 
-/// One PR as the queue reads it: `queue.sh`'s `FACTS_JQ`.
+/// One PR as the queue and the merge train read it.
 public struct CIQueuePR: Sendable, Equatable {
     public var number: Int
     public var url: String
@@ -105,6 +105,9 @@ public struct CIQueuePR: Sendable, Equatable {
     /// merge-without-review and self-review lists (crow#1817, crow#1909).
     /// Policy, not a fact read from GitHub.
     public var gate: MergeGateRules = .approvedOnly
+    /// The operator pressed Merge PR for it, where the merge train acts
+    /// (crow#1983). Not read from GitHub either.
+    public var mergeAsked = false
 
     public init(
         number: Int, url: String = "", title: String = "", state: String = "OPEN",
@@ -239,8 +242,8 @@ public struct CIQueuePR: Sendable, Equatable {
 
 public enum CIQueueGitHubParse {
     /// One PR, its `ci:full` label events and its head's check suites. `lbl:`
-    /// aliases `label`, as in `queue.sh`. `autoMergeRequest` is the controller's
-    /// own addition: "green but not merging" names the reason.
+    /// aliases `label`. `autoMergeRequest` is there so that "green but not
+    /// merging" names the reason.
     public static let prQuery = """
     query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
@@ -525,7 +528,7 @@ public struct CIQueueEntry: Sendable, Equatable {
     }
 
     /// The PR belongs to its session: its head branch is the session's
-    /// branch. Unknown on either side counts as its own, as in `queue.sh`: an
+    /// branch. Unknown on either side counts as its own: an
     /// unreadable PR must still block writes.
     public var own: Bool {
         guard let facts, let branch = tracked.session.branch else { return true }
@@ -597,7 +600,7 @@ public struct CIQueueControls: Sendable, Equatable, Codable {
     enum CodingKeys: String, CodingKey { case repo, add, order, hold, run, manual, stopped, holder }
 }
 
-/// One repo's queue: `queue.sh`'s `STATUS_JQ` `build`.
+/// One repo's queue.
 public struct CIQueueRepoState: Sendable, Equatable {
     public var repo: String
     public var holder: CIQueueItem?
@@ -710,7 +713,7 @@ public enum CIQueuePolicy {
 
     // MARK: Holder events
 
-    /// What the holder needs: `queue.sh`'s `WATCH_JQ`, less the events the
+    /// What the holder needs: the retired skill's watcher, less the events the
     /// controller handles by re-building the queue (merged, closed,
     /// contention) and the one it detects from its own memory (label removed).
     public enum HolderEvent: Equatable, Sendable {

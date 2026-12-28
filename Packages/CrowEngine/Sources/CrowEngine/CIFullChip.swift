@@ -48,6 +48,9 @@ public struct CIFullChipSource {
     private let appState: AppState
     private let queue: CIQueueController?
     private let train: MergeTrain?
+    /// While the queue is on, the repos where the train acts, and so the only
+    /// ones whose place on it is shown.
+    private let trainOnly: Set<String>?
     /// The repos where some session's PR shows the convention, so a sibling
     /// PR whose head has no checks yet still counts.
     private let repos: Set<String>
@@ -57,10 +60,11 @@ public struct CIFullChipSource {
         let config = config ?? AppConfig()
         guard ExperimentFlags.isOn(.ciFullChip, in: config) else { return nil }
         self.appState = appState
-        // While the queue is on it is what adds `ci:full`, and the train only
-        // plans, so the queue is the one to show.
+        // The one to show is the one that adds `ci:full`: the train where it
+        // acts, elsewhere the queue while that is on.
         self.queue = config.ciQueue.enabled ? queue : nil
-        self.train = config.ciQueue.enabled ? nil : train
+        self.train = train
+        trainOnly = config.ciQueue.enabled ? Set(train?.actingRepos ?? []) : nil
         repos = Set(appState.sessions.compactMap { session in
             guard let pr = appState.prStatus[session.id], Self.showsConvention(pr) else { return nil }
             return Self.pullRequest(of: session.id, in: appState)?.repo
@@ -71,7 +75,7 @@ public struct CIFullChipSource {
         guard let pr = appState.prStatus[sessionID], pr.isOpen, !pr.isMerged else { return nil }
         let ref = Self.pullRequest(of: sessionID, in: appState)
         let place = ref.flatMap { ref in
-            train?.place(repo: ref.repo, number: ref.number)
+            (trainOnly?.contains(ref.repo.lowercased()) == false ? nil : train?.place(repo: ref.repo, number: ref.number))
                 ?? (pr.fullSuite == nil ? queue?.place(repo: ref.repo, number: ref.number) : nil)
         }
         guard Self.showsConvention(pr) || place != nil || ref.map({ repos.contains($0.repo) }) == true else {

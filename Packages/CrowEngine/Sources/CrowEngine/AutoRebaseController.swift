@@ -287,6 +287,9 @@ final class AutoRebaseController {
         case onHold = "hold-behind-only"
         /// The base branch merges PRs that are behind it.
         case upToDateNotRequired = "up-to-date-not-required"
+        /// The merge train acts in the repo, and updates the PR when its turn
+        /// comes (crow#1983).
+        case mergeTrain = "merge-train"
     }
 
     /// A held head: why, what was true when it was last looked at, and when it
@@ -297,6 +300,7 @@ final class AutoRebaseController {
         let reason: BehindOnlyHoldReason
         var onHold: Bool
         var mergeExpected: Bool
+        var onTrain = false
         var hostConflict = false
         var hostBehind = false
         var recheckAt: Date
@@ -450,20 +454,22 @@ final class AutoRebaseController {
     /// CI, so it has to be for a PR that needs it:
     ///
     /// - **Hold**: Crow never merges it, so it waits (crow#1977).
+    /// - **`onTrain`**: the merge train updates it, or nobody does (crow#1983).
     /// - **`mergeExpected`** (Ship): always updated.
     /// - **Otherwise**: only an explicit `false` from the host holds it. `nil`
     ///   (the setting couldn't be read) updates it.
     nonisolated static func behindOnlyHoldReason(
-        onHold: Bool, mergeExpected: Bool, baseRequiresUpToDate: Bool?
+        onHold: Bool, onTrain: Bool = false, mergeExpected: Bool, baseRequiresUpToDate: Bool?
     ) -> BehindOnlyHoldReason? {
         if onHold { return .onHold }
+        if onTrain { return .mergeTrain }
         if mergeExpected { return nil }
         return baseRequiresUpToDate == false ? .upToDateNotRequired : nil
     }
 
     /// Whether a held head is due for another look: GitHub now reports a
-    /// conflict, the PR's merge setting changed, GitHub
-    /// says `BEHIND` (it does so only when the base requires up-to-date
+    /// conflict, the PR's merge setting changed, the merge train took its repo
+    /// over or gave it back, GitHub says `BEHIND` (it does so only when the base requires up-to-date
     /// branches) on a head held because the base didn't, or the re-check
     /// interval ran out. The clock is what finds a conflict on a host that
     /// doesn't report one, and a PR grown old enough for `/crow-catch-up`.
@@ -471,12 +477,13 @@ final class AutoRebaseController {
     /// Each of these counts once, when it differs from the last look: a head
     /// whose re-check keeps failing waits for the clock, not for every poll.
     nonisolated static func shouldRecheckHold(
-        _ hold: BehindOnlyHold, pr: ViewerPR, onHold: Bool, mergeExpected: Bool, now: Date
+        _ hold: BehindOnlyHold, pr: ViewerPR, onHold: Bool, onTrain: Bool = false, mergeExpected: Bool, now: Date
     ) -> Bool {
         now >= hold.recheckAt
             || (hostReportsConflict(pr: pr) && !hold.hostConflict)
             || hold.onHold != onHold
             || hold.mergeExpected != mergeExpected
+            || hold.onTrain != onTrain
             || (hold.reason == .upToDateNotRequired && pr.mergeStateStatus == "BEHIND" && !hold.hostBehind)
     }
 
@@ -702,9 +709,11 @@ final class AutoRebaseController {
             // the head (PR #2000 review).
             if var hold = autoRebaseHolds[key] {
                 let merge = mergeOutlook(session: session)
+                let onTrain = owner.actingTrain(forPR: pr.url) != nil
                 if Self.shouldRecheckHold(
-                    hold, pr: pr, onHold: merge.onHold, mergeExpected: merge.expected, now: now) {
+                    hold, pr: pr, onHold: merge.onHold, onTrain: onTrain, mergeExpected: merge.expected, now: now) {
                     hold.onHold = merge.onHold
+                    hold.onTrain = onTrain
                     hold.mergeExpected = merge.expected
                     hold.hostConflict = Self.hostReportsConflict(pr: pr)
                     hold.hostBehind = pr.mergeStateStatus == "BEHIND"
@@ -899,8 +908,9 @@ final class AutoRebaseController {
         // After the modernize check, so an old PR on Hold still goes to it.
         // Only when git answered: after a failed fetch nothing says the PR is
         // merely behind, and a hold would hide the failure from the retry
-        // count and "Rebase stuck" (PR #2000 review).
-        if knownBehind {
+        // count and "Rebase stuck" (PR #2000 review). Where the merge train acts
+        // it is held all the same: only a conflict is this watcher's there.
+        if knownBehind || owner.actingTrain(forPR: pr.url) != nil {
             if await holdIfOnlyBehind(
                 headKey: headKey, session: session, pr: pr, backend: backend,
                 worktreePath: primary.worktreePath, branch: primary.branch, head: head) { return }
@@ -944,11 +954,12 @@ final class AutoRebaseController {
         let current = appState.sessions.first { $0.id == session.id } ?? session
         let merge = mergeOutlook(session: current)
         var requiresUpToDate: Bool?
-        if !merge.onHold, !merge.expected {
+        if !merge.onHold, !merge.expected, owner.actingTrain(forPR: pr.url) == nil {
             requiresUpToDate = await baseRequiresUpToDate(pr: pr, backend: backend)
         }
+        let onTrain = owner.actingTrain(forPR: pr.url) != nil
         guard let reason = Self.behindOnlyHoldReason(
-            onHold: merge.onHold, mergeExpected: merge.expected,
+            onHold: merge.onHold, onTrain: onTrain, mergeExpected: merge.expected,
             baseRequiresUpToDate: requiresUpToDate) else { return false }
 
         if pr.mergeable != "MERGEABLE" {
@@ -959,19 +970,21 @@ final class AutoRebaseController {
             case .conflicts: return false
             case .unknown(let msg):
                 CrowLog.automation(
-                    "auto-rebase: #\(pr.number) conflict-check inconclusive, updating anyway: \(msg)")
-                return false
+                    "auto-rebase: #\(pr.number) conflict-check inconclusive, "
+                    + "\(onTrain ? "leaving it to the merge train" : "updating anyway"): \(msg)")
+                if !onTrain { return false }
             }
         }
 
         autoRebaseHolds[headKey] = BehindOnlyHold(
-            reason: reason, onHold: merge.onHold, mergeExpected: merge.expected,
+            reason: reason, onHold: merge.onHold, mergeExpected: merge.expected, onTrain: onTrain,
             hostBehind: pr.mergeStateStatus == "BEHIND",
             recheckAt: owner.mergeIO.now().addingTimeInterval(Self.autoRebaseUpToDateRecheckInterval))
         autoRebaseUpToDateHeads[headKey] = nil
         let why = switch reason {
         case .onHold: "behind without conflicts, and the PR is on Hold"
         case .upToDateNotRequired: "behind without conflicts, and \(pr.baseRefName) doesn't require up-to-date branches"
+        case .mergeTrain: "no conflicts, and the merge train updates it when its turn comes"
         }
         recordRebaseSkip(headKey: headKey, session: session, pr: pr, reason: reason.rawValue, detail: why)
         return true
