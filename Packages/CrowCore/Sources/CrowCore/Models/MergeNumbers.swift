@@ -421,6 +421,14 @@ public enum MergeNumbers {
             self.suites = suites
         }
 
+        /// What tells this alert from a later one of its metric, for a
+        /// dismissed Inbox card: when it was raised, or each suite nobody
+        /// asked for.
+        public var ids: [String] {
+            guard metric == .unasked else { return ["\(metric.rawValue)@\(Int(since.timeIntervalSince1970))"] }
+            return (suites ?? []).map { "\(metric.rawValue)#\($0.pr)@\(Int($0.at.timeIntervalSince1970))" }
+        }
+
         /// What the Inbox and the Scorecard say.
         public var sentence: String {
             switch metric {

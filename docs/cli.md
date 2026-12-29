@@ -102,6 +102,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow get-state`](#crow-get-state) | Print the daemon's full render-state snapshot as JSON |
 | [`crow handoff-agent`](#crow-handoff-agent) | Switch a session to a different coding agent (e.g. when credits run out) |
 | [`crow hook-event`](#crow-hook-event) | Forward an agent hook event to the app (reads JSON from stdin) |
+| [`crow inbox`](#crow-inbox) | Put away Inbox cards that have nothing to answer |
+| [`crow inbox dismiss`](#crow-inbox-dismiss) | Dismiss a merge alert, a failing job or an unreadable release from the Inbox |
 | [`crow interrupt`](#crow-interrupt) | Stop an SDK session's running turn |
 | [`crow job`](#crow-job) | Manage scheduled jobs |
 | [`crow job add`](#crow-job-add) | Create a job |
@@ -1910,6 +1912,37 @@ crow hook-event [--session <session>] --event <event> [--agent <agent>]
 | `--session` | `<session>` | no | Session UUID (omit to resolve from payload cwd) |
 | `--event` | `<event>` | yes | Event name (e.g., Stop, Notification, PreToolUse) |
 | `--agent` | `<agent>` | no | Agent kind (e.g., claude-code, codex). Defaults to the session's stored agent. |
+
+---
+
+## `crow inbox`
+
+Put away Inbox cards that have nothing to answer.
+
+```
+crow inbox <dismiss>
+```
+
+The Inbox lists every session that needs you, and a few things that are no session. This is for those. Set a session aside with crow snooze-session, and decline a second PR with crow pr-offer dismiss.
+
+Subcommands: [`dismiss`](#crow-inbox-dismiss).
+
+---
+
+## `crow inbox dismiss`
+
+Dismiss a merge alert, a failing job or an unreadable release from the Inbox.
+
+```
+crow inbox dismiss --kind <kind> --id <id>
+```
+
+Hides what the card says now, in every browser. It comes back only for something new: another alert on the repo, a job that succeeded and then kept failing again, or another reason the record can't be read. Dismissing fixes nothing: the Scorecard still shows the alert and the job still runs. dismissed is false when there is no such card.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--kind` | `<kind>` | yes | What the card is about: merge_alert, failing_job or release. Values: `merge_alert`, `failing_job`, `release`. |
+| `--id` | `<id>` | yes | Which one: the repo (owner/name), the job's UUID or the release's id |
 
 ---
 

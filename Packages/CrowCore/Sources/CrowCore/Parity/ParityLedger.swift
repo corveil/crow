@@ -429,6 +429,8 @@ public enum ParityLedger {
         // --pr`.
         .read("pr-offer-list", cli: "pr-offer list"),
         .write("pr-offer-dismiss", cli: "pr-offer dismiss"),
+        // Puts away an Inbox card that is no session and has nothing to answer.
+        .write("inbox-dismiss", cli: "inbox dismiss"),
         // Every start from a ticket link, which the Dispatch log page reads
         // (crow#1805).
         .read("list-dispatch-log", cli: "dispatch-log"),

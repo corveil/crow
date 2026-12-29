@@ -486,13 +486,20 @@ public struct JobFailureStreak: Sendable, Equatable {
     public var sessionID: UUID?
     /// Whether some of them stand for more retries than `count` says.
     public var repeated: Bool
+    /// Whether the history is full and holds no success, so it may have begun
+    /// before `since`.
+    public var fillsHistory: Bool
 
-    public init(count: Int, since: Date, error: String? = nil, sessionID: UUID? = nil, repeated: Bool = false) {
+    public init(
+        count: Int, since: Date, error: String? = nil, sessionID: UUID? = nil, repeated: Bool = false,
+        fillsHistory: Bool = false
+    ) {
         self.count = count
         self.since = since
         self.error = error
         self.sessionID = sessionID
         self.repeated = repeated
+        self.fillsHistory = fillsHistory
     }
 }
 
@@ -545,7 +552,7 @@ extension Array where Element == JobRunRecord {
         for record in self {
             let run = record.runStartedAt ?? record.at
             if counted.contains(run) || record.running || record.outcome == .skipped { continue }
-            guard record.outcome == .failed else { break }
+            guard record.outcome == .failed else { return streak }
             counted.insert(run)
             var next = streak ?? JobFailureStreak(
                 count: 0, since: run, error: record.detail, sessionID: record.sessionID)
@@ -554,6 +561,7 @@ extension Array where Element == JobRunRecord {
             next.repeated = next.repeated || record.repeated
             streak = next
         }
+        streak?.fillsHistory = count >= JobConfig.maxRunRecords
         return streak
     }
 }

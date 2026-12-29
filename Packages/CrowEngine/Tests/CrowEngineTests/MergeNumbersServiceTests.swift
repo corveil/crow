@@ -342,6 +342,10 @@ struct MergeNumbersServiceTests {
         #expect(alert?["alerts"]?.arrayValue?.first?.objectValue?["metric"] == .string("suites_per_merged_pr"))
         #expect(alert?["alerts"]?.arrayValue?.first?.objectValue?["normal"] == .double(1))
         let since = alert?["since"]
+        let dismissed = ["merge_alert:o/r": InboxDismissal(at: gh.now, ids: service.alertIDs(repo: "O/R"))]
+        #expect(service.alertsJSON(dismissed: dismissed) == .array([]))
+        #expect(service.alertsJSON(dismissed: ["merge_alert:o/r": InboxDismissal(at: gh.now, ids: ["older"])])
+            == service.alertsJSON(), "a dismissal of an earlier alert hides nothing")
 
         gh.now += 86_400
         for hour in 1...6 {
@@ -350,6 +354,7 @@ struct MergeNumbersServiceTests {
         }
         await service.refresh()
         #expect(service.alertsJSON().arrayValue?.first?.objectValue?["since"] == since, "the same one the next day")
+        #expect(service.alertsJSON(dismissed: dismissed) == .array([]), "still dismissed")
 
         gh.now += 86_400
         for hour in 1...6 {

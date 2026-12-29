@@ -413,24 +413,25 @@ func makeSessionHandlers(
                     id.flatMap { contexts[$0] }, largeThreshold: largeContext)
                 return .object(object)
             }
-            // Jobs that keep failing (crow#1980), for the Inbox: this
-            // machine's own, then the shared ones it ran.
-            let local = (config?.jobs ?? []).compactMap { job in job.failing.map { (job: job, streak: $0) } }
-            let shared = await MainActor.run {
-                (sharedJobs?.definitions ?? []).compactMap { job in
-                    sharedJobs?.failing(job).map { (job: job, streak: $0) }
-                }
+            // The Inbox's cards that are no session, less the dismissed ones.
+            let failing = await MainActor.run { () -> [(job: JobConfig, streak: JobFailureStreak)] in
+                let jobs = InboxDismissals.jobs(config: config, sharedJobs: sharedJobs)
+                InboxDismissals.forgetRecovered(jobs, store: store)
+                return InboxDismissals.failing(jobs, dismissed: store.data.inboxDismissals ?? [:])
             }
+            let dismissed = store.data.inboxDismissals ?? [:]
             return [
                 "sessions": .array(items), "flags": globalFlagsJSON(config),
-                "failing_jobs": JobRPC.failingJobsJSON(local + shared),
+                // Jobs that keep failing (crow#1980): this machine's own, then
+                // the shared ones it ran.
+                "failing_jobs": JobRPC.failingJobsJSON(failing),
                 // Repos whose merges cost well above their normal, or whose
                 // held PR got an unasked suite (crow#1982), for the Inbox too.
-                "merge_alerts": await MainActor.run { mergeNumbers?.alertsJSON() } ?? .array([]),
+                "merge_alerts": await MainActor.run { mergeNumbers?.alertsJSON(dismissed: dismissed) } ?? .array([]),
                 // AWS profiles that sessions wait on (crow#2014), for the
                 // Inbox's sign-in cards.
                 "aws_waits": await MainActor.run { awsSignIn?.inboxJSON() } ?? .array([]),
-                "releases": releaseRows,
+                "releases": InboxDismissals.releases(releaseRows, dismissed: dismissed),
             ]
         },
 

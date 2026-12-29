@@ -84,6 +84,12 @@
 // card with what it waits for and Open session, where its own card is. While
 // its session waits on an AWS sign-in, the sign-in's card is its one entry and
 // names it. A record that can't be read shows too, with where its file is.
+//
+// Dismiss: a card with nothing to answer can be put away. For a merge alert, a
+// failing job and a record that can't be read that is `inbox-dismiss`: crowd
+// keeps it, so the card goes in every browser, and shows again only for
+// something new. For a session's it is what sets a session aside anyway: a
+// snooze until it needs you again, or Finish for a review with no verdict.
 
 // ---------------------------------------------------------------------------
 // State
@@ -419,7 +425,7 @@ function inboxLooseEntries() {
   for (const job of inboxJobs) list.push({ job, created_at: job.since || '' });
   for (const merges of inboxMergeAlerts) list.push({ merges, created_at: merges.since || '' });
   for (const aws of inboxAwsWaits) list.push({ aws, created_at: aws.since || '' });
-  for (const release of releaseRows) if (release.unreadable) list.push({ release, created_at: '' });
+  for (const release of releaseRows) if (release.unreadable && !release.dismissed) list.push({ release, created_at: '' });
   return list;
 }
 
@@ -1141,6 +1147,48 @@ function inboxAskCard(s, ask) {
   return card;
 }
 
+// ---------------------------------------------------------------------------
+// Dismiss
+// ---------------------------------------------------------------------------
+
+// `action` runs once at a time; when it returns, the card is gone or back.
+function inboxDismissButton(title, action) {
+  const b = el('button', 'agent-request-btn secondary inbox-dismiss', 'Dismiss');
+  b.type = 'button';
+  b.title = title;
+  b.onclick = async (e) => {
+    e.preventDefault();
+    b.disabled = true;
+    try { await action(); } finally { b.disabled = false; }
+  };
+  return b;
+}
+
+// Put away a card that is no session (crowd's `InboxDismissKind`).
+async function dismissInboxCard(kind, id) {
+  try {
+    await rpc('inbox-dismiss', { kind, id });
+  } catch (e) {
+    alertModal('Dismiss failed: ' + ((e && e.message) || String(e)));
+    return;
+  }
+  await refreshSessions();
+}
+
+// Dismiss for a session's card, or null where nothing sets it aside: the
+// primary Manager, and an agent that waits for an approval.
+function inboxNeedsDismiss(s, needs) {
+  if (isTerminal(s)) {
+    if (!needs.some((n) => n.kind === 'review_failed')) return null;
+    return inboxDismissButton('You have seen it: the review moves to Done', () => finishSession(latestSession(s)));
+  }
+  if (isPrimaryManager(s) || needs.some((n) => n.kind === 'approval' || n.kind === 'plan')) return null;
+  return inboxDismissButton('Move the session to Later until something new needs you', async () => {
+    await snoozeSession(s.id, null, []);
+    inboxChanged();
+  });
+}
+
 // What a card with no answer of its own is about.
 const INBOX_NEED_TITLE = {
   question: 'Question', approval: 'Approval', plan: 'Plan', attention: 'Agent',
@@ -1173,7 +1221,10 @@ function inboxNeedsCard({ session: s, needs, created_at }) {
   }
   const body = el('div', 'inbox-body');
   for (const need of needs) body.appendChild(el('div', 'inbox-need-text', need.message || INBOX_NEED_TITLE[need.kind] || ''));
-  body.appendChild(inboxOpenActions(s.id));
+  const actions = inboxOpenActions(s.id);
+  const dismiss = inboxNeedsDismiss(s, needs);
+  if (dismiss) actions.appendChild(dismiss);
+  body.appendChild(actions);
   card.appendChild(body);
   return card;
 }
@@ -1209,8 +1260,8 @@ function inboxLooseRow(entry) {
 }
 
 // A scheduled job that failed at least twice in a row. It has nothing to
-// answer: it goes once a run succeeds or the job is turned off. The error is
-// drawn as text.
+// answer: it goes once a run succeeds, the job is turned off or you dismiss
+// it. The error is drawn as text.
 function inboxJobCard(job) {
   const card = el('article', 'inbox-card inbox-card-job');
   card.setAttribute('role', 'listitem');
@@ -1226,11 +1277,13 @@ function inboxJobCard(job) {
   const body = el('div', 'inbox-body');
   body.appendChild(el('div', 'inbox-job-error', job.error || 'It gave no reason.'));
   body.appendChild(el('div', 'inbox-note inbox-job-streak',
-    inboxJobStreak(job) + ' This stays here until a run succeeds or the job is turned off.'));
+    inboxJobStreak(job) + ' This stays here until a run succeeds, the job is turned off or you dismiss it.'));
   card.appendChild(body);
   const actions = el('div', 'agent-request-actions');
   const session = inboxJobSession(job);
   if (session) actions.appendChild(inboxOpenButton(session.id));
+  actions.appendChild(inboxDismissButton('Hide this until the job succeeds and then keeps failing again',
+    () => dismissInboxCard('failing_job', job.job_id)));
   const open = el('button', 'agent-request-btn primary inbox-job-open', 'Open job');
   open.type = 'button';
   open.onclick = (e) => { e.preventDefault(); openInboxJob(job); };
@@ -1248,7 +1301,7 @@ function openInboxJob(job) {
 // ---------------------------------------------------------------------------
 
 // A repo whose merges cost more than usual: one card, a line per number. It
-// has nothing to answer: it goes once the numbers recover.
+// has nothing to answer: it goes once the numbers recover or you dismiss it.
 function inboxMergeCard(merges) {
   const card = el('article', 'inbox-card inbox-card-merges');
   card.setAttribute('role', 'listitem');
@@ -1265,9 +1318,11 @@ function inboxMergeCard(merges) {
   for (const alert of merges.alerts) body.appendChild(el('div', 'inbox-merge-line', alert.text || alert.metric));
   const at = new Date(merges.since || '');
   body.appendChild(el('div', 'inbox-note inbox-job-streak',
-    (isNaN(at.getTime()) ? '' : 'Since ' + at.toLocaleString() + '. ') + 'This stays here until it recovers.'));
+    (isNaN(at.getTime()) ? '' : 'Since ' + at.toLocaleString() + '. ') + 'This stays here until it recovers or you dismiss it.'));
   card.appendChild(body);
   const actions = el('div', 'agent-request-actions');
+  actions.appendChild(inboxDismissButton('Hide this until another number jumps. The Scorecard still shows it',
+    () => dismissInboxCard('merge_alert', merges.repo)));
   const open = el('button', 'agent-request-btn primary inbox-merge-open', 'Open Scorecard');
   open.type = 'button';
   open.onclick = (e) => { e.preventDefault(); selectBoard('scorecard'); };
@@ -1460,7 +1515,8 @@ async function cancelInboxAws(profile) {
 // ---------------------------------------------------------------------------
 
 // A release that waits on the operator, or a record that can't be read (then
-// with no session). It has nothing to press here but the way to its session.
+// with no session). It has nothing to answer here: only the way to its session, or
+// Dismiss for the record.
 function inboxReleaseCard(s, release) {
   const card = el('article', 'inbox-card inbox-card-release');
   card.setAttribute('role', 'listitem');
@@ -1483,6 +1539,12 @@ function inboxReleaseCard(s, release) {
   }
   card.appendChild(body);
   if (s) card.appendChild(inboxOpenActions(s.id));
+  else {
+    const actions = el('div', 'agent-request-actions');
+    actions.appendChild(inboxDismissButton('Hide this unless the record can\u2019t be read for another reason',
+      () => dismissInboxCard('release', release.id)));
+    card.appendChild(actions);
+  }
   // The session may work on more than one: open it at this release.
   card.addEventListener('click', (e) => {
     if (s && e.target.closest('button')) releasePicks.set(s.id, { id: release.id, chosen: false });
