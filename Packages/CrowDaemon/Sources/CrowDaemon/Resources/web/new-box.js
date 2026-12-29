@@ -174,6 +174,21 @@ function newBoxPlan(d) {
   if (mode === null) {
     return { text: answer.problem || 'Crow can’t start from a merge request link. Paste the issue it closes.', problem: true, blocked: true };
   }
+  const files = newBoxFileCount(d);
+  if (newBoxFilesUploading(d)) return { text: 'Attaching ' + newBoxFilesText(d) + '…', waiting: true };
+  // These starts have no first message of yours for a file to go with.
+  if (files && (holder || mode === 'issue' || mode === 'cascade' || (mode === 'pr-review' && answer.kind))) {
+    return {
+      text: 'Attached files don’t go with this link. Remove them, or say what you want done in words.',
+      problem: true, blocked: true,
+    };
+  }
+  if (files && d.elsewhere) {
+    return {
+      text: 'Attached files are on this machine only. Pick This machine as the host, or remove them.',
+      problem: true, blocked: true,
+    };
+  }
   if (holder) {
     return { text: newBoxLinkName(d) + ' already has a session, ' + holder.name + '. Start opens it.' };
   }
@@ -224,19 +239,22 @@ function newBoxPlan(d) {
   if (mode === 'pr-work') {
     return {
       text: 'Starts a ' + agent + ' session on ' + (answer.mine ? 'your pull request ' : '') + newBoxLinkName(d)
-        + ', on its branch.' + caveat,
+        + ', on its branch' + (files ? ', with ' + newBoxFilesText(d) : '') + '.' + caveat,
       problem: !!caveat,
     };
   }
   if (mode === 'manager') {
     return {
       text: 'Starts a ' + agent + ' Manager' + (d.workspace ? ' in ' + d.workspace : '')
-        + (d.text.trim() ? ' with this as its first message.' : '. It waits for your first message.'),
+        + (d.text.trim() ? ' with this' + (files ? ' and ' + newBoxFilesText(d) : '') + ' as its first message.'
+          : files ? ' with ' + newBoxFilesText(d) + ' as its first message.' : '. It waits for your first message.'),
     };
   }
+  if (!d.text.trim() && files) return { text: 'Say what you want done with ' + newBoxFilesText(d) + '.' };
   if (!d.text.trim()) return { text: 'Say what you want done, or paste an issue or pull request link.' };
   return {
-    text: 'Starts a ' + agent + ' session' + (d.repo ? ' in ' + d.repo : '') + ' on a new branch, with this as its first message.',
+    text: 'Starts a ' + agent + ' session' + (d.repo ? ' in ' + d.repo : '') + ' on a new branch, with this'
+      + (files ? ' and ' + newBoxFilesText(d) : '') + ' as its first message.',
   };
 }
 
@@ -370,10 +388,10 @@ function newBoxOptionParams(d) {
   return out;
 }
 
-// Another machine takes none of these three, so Automatic keeps a Manager that
-// has one on this machine.
+// Another machine takes none of these, so Automatic keeps a Manager that has
+// one on this machine.
 function newBoxStaysHere(params) {
-  return !!(params.model || params.effort || params.permission_mode);
+  return !!(params.model || params.effort || params.permission_mode || params.attachments);
 }
 
 function newBoxModeLabel(o, value) {

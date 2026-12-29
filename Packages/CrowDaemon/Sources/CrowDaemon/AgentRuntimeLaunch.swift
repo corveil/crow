@@ -41,9 +41,10 @@ enum AgentRuntimeLaunch {
     }
 
     /// `attention` records the prompt as the session's kickoff (crow#1812)
-    /// when it is the first message its agent gets.
+    /// when it is the first message its agent gets. `attachments` go with the
+    /// prompt, as the composer's do.
     static func start(
-        sessionID: UUID, prompt: String?, appState: AppState, runtime: any AgentRuntimeControl,
+        sessionID: UUID, prompt: String?, attachments: [AgentRuntimeAttachment] = [], appState: AppState, runtime: any AgentRuntimeControl,
         limit: Duration? = nil, ledger: AgentLaunchLedger = .shared,
         attention: SessionAttentionRecorder? = nil
     ) async throws -> [String: JSONValue] {
@@ -115,7 +116,8 @@ enum AgentRuntimeLaunch {
                     await ledger.sending(sessionID, messageID: messageID, to: runner.runnerID)
                     do {
                         try await runtime.send(
-                            session: sessionID, content: [.text(prompt)], commandID: messageID, mode: .start)
+                            session: sessionID, content: [.text(prompt)], attachments: attachments,
+                            commandID: messageID, mode: .start)
                     } catch {
                         if !mayHaveLanded(error) { await ledger.refused(sessionID, messageID: messageID) }
                         throw error

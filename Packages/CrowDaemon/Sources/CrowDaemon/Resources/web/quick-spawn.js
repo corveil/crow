@@ -71,13 +71,14 @@ const quickSpawnDraft = {
   // and the field in it, is built again whenever the pane is.
   host: null,
   text: '',
+  files: newBoxNewFiles(), // what is attached (new-box-files.js)
   error: '',              // crowd's refusal, or what is missing
   errorManager: null,     // { id, name }: the Manager finishing a failed setup
   loadError: '',
   busy: null,             // the id of a start in flight from Enter
 };
 // Spawns sent and not yet seen through, oldest first:
-// { id, mode, workspace, repo, prompt, title, background, state, error, knownIds, nameBase, draftNote, hostLabel }.
+// { id, mode, workspace, repo, prompt, files, title, background, state, error, knownIds, nameBase, draftNote, hostLabel }.
 // `mode` is new-box.js's (task, manager, issue, cascade, pr-review, pr-work).
 // `hostLabel` names another machine picked by hand to start it (crow#1941):
 // no session of its own arrives here.
@@ -186,6 +187,7 @@ function openQuickSpawnDraft(restore) {
   const d = quickSpawnDraft;
   if (restore) {
     d.text = restore.prompt;
+    d.files = restore.files || newBoxNewFiles();
     d.workspace = restore.workspace;
     d.repo = restore.repo;
     d.manager = !!restore.manager;
@@ -242,7 +244,7 @@ function quickSpawnSameName(a, b) {
 // The draft holds this start: its text, and for one that isn't a link, in its
 // workspace and repo (or with none).
 function quickSpawnDraftHolds(p) {
-  return quickSpawnDraft.text === p.prompt && quickSpawnSamePlace(p);
+  return quickSpawnDraft.text === p.prompt && quickSpawnDraft.files === p.files && quickSpawnSamePlace(p);
 }
 
 function quickSpawnSamePlace(p) {
@@ -255,9 +257,16 @@ function quickSpawnSamePlace(p) {
 // A start went through: the next box is a fresh one, with a repo again.
 function quickSpawnClear(d) {
   d.text = '';
+  d.files = newBoxNewFiles();
   d.manager = false;
   d.preview = null;
   d.prAction = null;
+}
+
+// Files dropped, pasted or picked.
+function quickSpawnAddFiles(files) {
+  newBoxAddFiles(quickSpawnDraft, files, () => quickSpawnRerender());
+  quickSpawnFocus();
 }
 
 function quickSpawnFocus() {
@@ -390,7 +399,11 @@ function quickSpawnCard(hostOn) {
   const box = el('div', 'qs-box');
   const ta = el('textarea', 'text-prompt-input qs-prompt');
   box.appendChild(ta);
+  const tray = el('div', 'agent-attachments nb-files');
+  tray.hidden = true;
+  box.appendChild(tray);
   const bar = el('div', 'qs-bar');
+  bar.appendChild(newBoxAttachControl(quickSpawnAddFiles));
   bar.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
   box.appendChild(bar);
   card.appendChild(box);
@@ -467,6 +480,13 @@ function quickSpawnCard(hostOn) {
   ta.addEventListener('input', () => {
     d.text = ta.value;
     quickSpawnUpdate(card);
+  });
+  // As in the session composer: files attach, whatever else came with them.
+  ta.addEventListener('paste', (e) => {
+    const files = agentComposerClipboardFiles(e.clipboardData);
+    if (!files.length) return;
+    e.preventDefault();
+    quickSpawnAddFiles(files);
   });
   ta.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || e.isComposing) return;
@@ -624,6 +644,8 @@ function quickSpawnUpdate(card) {
   const ta = card.querySelector('.qs-prompt');
   if (ta.value !== d.text) ta.value = d.text;
   ta.readOnly = busy;
+  newBoxRenderFiles(card.querySelector('.nb-files'), d, () => quickSpawnRerender());
+  card.querySelector('.nb-attach').disabled = busy;
 
   // The Host select asks for the machines for this workspace: on every open,
   // and when the workspace changes. It follows whether this browser is local,
@@ -704,7 +726,7 @@ function quickSpawnHostFor(cfg, d) {
   const manager = d.manager;
   cfg.noun = manager ? 'Manager' : 'session';
   cfg.ticketless = !manager;
-  cfg.staysHere = () => manager && newBoxStaysHere(newBoxOptionParams(d));
+  cfg.staysHere = () => manager && newBoxStaysHere(Object.assign(newBoxOptionParams(d), newBoxFileParams(d)));
   cfg.listParams = manager ? { mode: 'manager' } : { mode: 'work', route: 'local', ticketless: true };
   return cfg.noun;
 }
@@ -768,16 +790,16 @@ function quickSpawnCall(d, mode, prompt, hostParams) {
     return { method: 'work-on-issue', params: Object.assign(params, options), timeoutMs: NEW_BOX_ISSUE_TIMEOUT_MS };
   }
   if (mode === 'pr-review') return { method: 'start-review', params: Object.assign({ url }, options) };
-  if (mode === 'pr-work') return { method: 'spawn-child', params: Object.assign({ pr_url: url }, options) };
+  if (mode === 'pr-work') return { method: 'spawn-child', params: Object.assign({ pr_url: url }, options, newBoxFileParams(d)) };
   if (mode === 'manager') {
-    const params = Object.assign({ workspace: d.workspace }, options, hostParams || {});
+    const params = Object.assign({ workspace: d.workspace }, options, newBoxFileParams(d), hostParams || {});
     if (params.host === 'auto' && newBoxStaysHere(params)) params.host = 'this';  // the Host note says so
     if (prompt.trim()) params.prompt = prompt.trim();
     return { method: 'create-manager', params, timeoutMs: machineHostCreateTimeoutMs(params) };
   }
   return {
     method: 'spawn-child',
-    params: Object.assign({ workspace: d.workspace, repo: d.repo, task: prompt }, options, hostParams || {}),
+    params: Object.assign({ workspace: d.workspace, repo: d.repo, task: prompt }, options, newBoxFileParams(d), hostParams || {}),
   };
 }
 
@@ -839,7 +861,7 @@ async function quickSpawnSend(opts) {
 
   const pending = {
     id: 'qs-' + (++quickSpawnSeq), mode, workspace: pickers ? d.workspace : (answer.workspace || ''),
-    repo: mode === 'task' ? d.repo : mode === 'manager' ? '' : linkRepo, prompt, background,
+    repo: mode === 'task' ? d.repo : mode === 'manager' ? '' : linkRepo, prompt, files: d.files, background,
     title: pickers ? '' : newBoxLinkName(d), url: call.params.url || call.params.pr_url || null, number: answer.number || null,
     state: 'starting', error: '', draftNote: '',
     // Its row stands in until a session it didn't know of, named as crowd
@@ -1046,7 +1068,7 @@ function quickSpawnLate(pending, result, err) {
     return;
   }
   if (pending.draftNote && d.error === pending.draftNote) d.error = '';
-  const open = !pending.background && quickSpawnOnDraft() && !d.busy && !d.text.trim();
+  const open = !pending.background && quickSpawnOnDraft() && !d.busy && !d.text.trim() && !newBoxFileCount(d);
   quickSpawnStarted(pending, result, open);
 }
 
@@ -1060,9 +1082,10 @@ function quickSpawnRefused(pending, message, manager) {
   // to: it takes it back, and the choice with it.
   const cleared = pending.background && pending.mode === 'manager' && !d.text.trim() && !d.manager
     && quickSpawnSameName(d.workspace, pending.workspace);
-  const free = !d.busy && (!d.text.trim() || d.text === pending.prompt) && (cleared || quickSpawnSamePlace(pending));
+  const free = !d.busy && (!newBoxFileCount(d) || d.files === pending.files) && (!d.text.trim() || d.text === pending.prompt) && (cleared || quickSpawnSamePlace(pending));
   if (free) {
     d.text = pending.prompt;
+    d.files = pending.files;
     if (pending.mode === 'manager') d.manager = true;
     // Who has the link may be what refused it: ask again.
     d.preview = null;
@@ -1298,7 +1321,7 @@ async function quickSpawnReopen(p) {
   const d = quickSpawnDraft;
   if (d.busy) { openQuickSpawnDraft(); return; }
   const unknown = p.state === 'unknown';
-  const replaces = d.text.trim() && d.text !== p.prompt;
+  const replaces = (d.text.trim() && d.text !== p.prompt) || (newBoxFileCount(d) > 0 && d.files !== p.files);
   if (unknown || replaces) {
     const ok = await confirmModal(
       (unknown
@@ -1306,7 +1329,7 @@ async function quickSpawnReopen(p) {
           + (p.hostLabel ? 'been queued for ' + p.hostLabel : 'started') + ' anyway: check ' + quickSpawnWhere(p)
           + ' first, or starting it again could make a second one. '
         : '')
-      + 'Put the prompt back in the draft?' + (replaces ? ' This replaces the text in it now.' : ''),
+      + 'Put the prompt back in the draft?' + (replaces ? ' This replaces what is in it now.' : ''),
       { title: 'New', okLabel: unknown ? 'Put it back' : 'Replace' });
     if (!ok || !quickSpawnPending.includes(p)) return;
   }
@@ -1315,7 +1338,7 @@ async function quickSpawnReopen(p) {
   openQuickSpawnDraft({
     // A link carries no workspace or repo of its own, and a Manager no repo:
     // the box keeps the ones it has.
-    prompt: p.prompt, workspace: pickers ? p.workspace : d.workspace, repo: p.mode === 'task' ? p.repo : d.repo,
+    prompt: p.prompt, files: p.files, workspace: pickers ? p.workspace : d.workspace, repo: p.mode === 'task' ? p.repo : d.repo,
     manager: p.mode === 'manager', mode: p.mode, error: unknown ? '' : p.error,
   });
 }

@@ -34,6 +34,11 @@ import Foundation
 /// not `notify` (`false` turns the child's notices off, crow#1831), nor
 /// the answer's `notify_parent` (whether those notices are on).
 ///
+/// `attachments` (``StartAttachments``) are files uploaded before the session
+/// existed, as New's are: checked before anything is created, copied into the
+/// new session's artifact folder, and sent with its first message. Local
+/// callers only; the MCP path refuses them.
+///
 /// `host` (crow#1941: which machine a session with no parent runs on) is
 /// taken by ``makeSpawnChildHostRoute(original:picker:repoSlug:)``, wired
 /// over this handler; it calls this one, without `host`, for this machine.
@@ -58,9 +63,10 @@ func makeChildSpawnHandlers(
                     throw RPCError.applicationError("No Crow config under \(devRoot)/.claude/config.json")
                 }
                 let origin = try daemonMCPOrigin(params)
+                let attached = try startAttachments(params, origin: origin)
                 let spawn: @Sendable (ChildSpawnRequest) async throws -> [String: JSONValue] = { request in
                     try await runSpawnChild(
-                        request, config: config, devRoot: devRoot, appState: appState, store: store,
+                        request, attached: attached, config: config, devRoot: devRoot, appState: appState, store: store,
                         agentRuntime: agentRuntime, sessionService: sessionService, io: io, launches: launches,
                         sdkHost: sdkHost)
                 }
@@ -99,9 +105,10 @@ func makeChildSpawnHandlers(
 }
 
 /// One spawn: the runner, then the agent. A refusal becomes an application
-/// error carrying its message.
+/// error carrying its message. `attached` are the uploaded files its first
+/// message takes.
 func runSpawnChild(
-    _ request: ChildSpawnRequest, config: AppConfig, devRoot: String, appState: AppState, store: JSONStore,
+    _ request: ChildSpawnRequest, attached: [AgentRuntimeAttachment] = [], config: AppConfig, devRoot: String, appState: AppState, store: JSONStore,
     agentRuntime: (any AgentRuntimeControl)?, sessionService: SessionService?, io: ChildSpawnIO?,
     launches: AgentLaunchLedger, sdkHost: @escaping @Sendable () async -> AgentRuntimeStatus? = { nil }
 ) async throws -> [String: JSONValue] {
@@ -121,7 +128,12 @@ func runSpawnChild(
     if case .pr(let url) = request.work, let key = SecondPROffers.key(result["pr_url"]?.stringValue ?? url) {
         await MainActor.run { _ = SecondPROffers.withdraw(key: key, appState: appState) }
     }
-    let retry = spawnChildRetryHint(sessionID: id, promptPath: result["prompt_path"]?.stringValue)
+    let files = StartAttachments.adopt(attached, into: spawned.sessionID)
+    var retry = spawnChildRetryHint(sessionID: id, promptPath: result["prompt_path"]?.stringValue)
+    if !files.isEmpty {
+        // The prompt file has no word of them.
+        retry += ". Then tell it about the attached files: " + files.map(\.path).joined(separator: ", ")
+    }
     guard let agentRuntime else {
         result["agent_started"] = .bool(false)
         ChildSpawnRunner.addWarning("The session was created, but this crowd runs no SDK runtime. " + retry, to: &result)
@@ -130,7 +142,7 @@ func runSpawnChild(
     do {
         let attention = await MainActor.run { sessionService?.attention }
         _ = try await AgentRuntimeLaunch.start(
-            sessionID: spawned.sessionID, prompt: spawned.prompt, appState: appState, runtime: agentRuntime,
+            sessionID: spawned.sessionID, prompt: spawned.prompt, attachments: files, appState: appState, runtime: agentRuntime,
             ledger: launches, attention: attention)
         result["agent_started"] = .bool(true)
     } catch {
@@ -142,6 +154,20 @@ func runSpawnChild(
     CrowLog.automation(
         "spawn-child: \(result["name"]?.stringValue ?? id) (\(id)) agent_started=\(result["agent_started"]?.boolValue == true)")
     return result
+}
+
+/// The files a start's `attachments` name, checked. An MCP caller can't upload
+/// any, so it can't name any.
+func startAttachments(
+    _ params: [String: JSONValue], origin: MCPWriteOrigin?
+) throws -> [AgentRuntimeAttachment] {
+    do {
+        guard let attachments = try StartAttachments.from(params: params) else { return [] }
+        guard origin == nil else { throw StartAttachments.Invalid("attachments aren't accepted over MCP") }
+        return try attachments.uploaded()
+    } catch let invalid as StartAttachments.Invalid {
+        throw RPCError.invalidParams(invalid.message)
+    }
 }
 
 /// Tells a session's agent a one-line notice, now or once it can take one

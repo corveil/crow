@@ -94,6 +94,35 @@ struct ChildSpawnRPCHandlerTests {
         #expect(text?.contains("--work-runtime sdk") == true)
     }
 
+    /// Files attached in New are checked before anything is created.
+    @Test func anAttachedFileThatIsGoneIsRefusedBeforeAnythingIsCreated() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.root) }
+        let attachments = JSONValue.object([
+            "draft": .string(UUID().uuidString), "names": .array([.string("drop-1-shot.png")]),
+        ])
+        let params: [String: JSONValue] = [
+            "task": .string("x"), "repo": .string("widgets"), "workspace": .string("Corveil"),
+            "attachments": attachments,
+        ]
+        #expect(await message(f, params)?.contains("drop-1-shot.png isn't on this machine any more") == true)
+        let mcp = params.merging([
+            MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: .stdio(session: nil), tool: "spawn_child").json,
+        ]) { $1 }
+        #expect(await message(f, mcp)?.contains("aren't accepted over MCP") == true)
+        #expect(f.appState.sessions.isEmpty)
+    }
+
+    @Test func attachedFilesDontGoToAnotherMachine() {
+        let params: [String: JSONValue] = ["attachments": .object([:])]
+        #expect(throws: RPCError.self) {
+            try refuseOptionsElsewhere(params, keys: [StartAttachments.paramKey], host: "studio")
+        }
+        #expect(throws: Never.self) {
+            try refuseOptionsElsewhere(params, keys: [StartAttachments.paramKey], host: "this")
+        }
+    }
+
     @Test func theLaneIsTheParent() {
         #expect(RPCLanePolicy.rules["spawn-child"] == .on("parent_session_id"))
     }

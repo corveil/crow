@@ -2907,6 +2907,17 @@ select.text-prompt-input { cursor: pointer; }
   box-shadow: var(--shadow-card); transition: border-color 0.15s ease;
 }
 .qs-box:focus-within { border-color: var(--accent); }
+.qs-box { position: relative; }
+.qs-box.drop-target { border-color: var(--accent); }
+.qs-box.drop-target::after {
+  content: 'Drop to attach'; position: absolute; inset: 0; z-index: 2; border-radius: 16px;
+  display: flex; align-items: center; justify-content: center; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-card)); color: var(--accent); font-size: 14px; font-weight: 600;
+}
+.qs-box .nb-files { padding: 4px 16px 6px; background: transparent; border-top: 0; }
+.qs-box .nb-files .agent-attachment-name { padding-right: 32px; }
+.nb-attach-wrap { display: inline-flex; }
+.quick-spawn .nb-attach { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; color: var(--text-secondary); }
 .qs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px 10px; }
 .nb-plan { text-align: center; font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; min-height: 1.45em; }
 .nb-plan-problem { color: var(--orange); }
@@ -2980,6 +2991,7 @@ select.text-prompt-input { cursor: pointer; }
 @media (max-width: 720px), (pointer: coarse) {
   .quick-spawn .text-prompt-input { font-size: 16px; } /* iOS zooms the page on focus below 16px */
   .quick-spawn .text-prompt-btn, .nb-options-summary { min-height: 44px; }
+  .quick-spawn .nb-attach { min-width: 44px; }
   .quick-spawn .qs-actions { flex-wrap: wrap; }
   .qs-bar .qs-pickers select { min-height: 44px; font-size: 16px; }
   .qs-hero { font-size: 24px; }
