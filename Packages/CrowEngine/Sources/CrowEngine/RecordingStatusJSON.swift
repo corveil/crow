@@ -133,6 +133,15 @@ public enum RecordingStatusJSON {
             } else {
                 configuredURL = nil
             }
+        } else if kind == .openCode, session.agentRuntime == .sdk {
+            // Through the runner's relay (crow#2037). OpenCode in a terminal
+            // has no route.
+            routable = true
+            if case .gateway(let baseURL) = AgentRuntimeEnvironment.opencodeRoute(for: configuredGateway) {
+                configuredURL = baseURL
+            } else {
+                configuredURL = nil
+            }
         } else {
             routable = false
             configuredURL = nil

@@ -133,10 +133,11 @@ public struct SetAgentOptions: ParsableCommand {
             runner uses it. The running agent gets it now when no turn runs ("applied": \
             "now"), or when the running turn ends ("after_turn"); with no runner it applies \
             at the next start ("next_start"). --permission-mode is default (Supervised), \
-            acceptEdits (Auto-accept edits) or auto (Auto; on Claude Code, on models that have it). \
+            acceptEdits (Auto-accept edits) or auto (Auto; on Claude Code, on models that have it; \
+            OpenCode has none). \
             --effort is a level of the session's agent: Claude Code's low, medium, high, xhigh \
-            or max, or Codex's none, minimal, low, medium, high or xhigh. Another level, a \
-            model this session's agent doesn't offer, an effort level the model doesn't \
+            or max, Codex's none, minimal, low, medium, high or xhigh, or a variant of the \
+            OpenCode model. Another level, a model this session's agent doesn't offer, an effort level the model doesn't \
             support, or Auto on a model without it, is refused. When that list isn't known \
             (the session's Claude Code isn't running and hasn't reported it), the change is \
             saved unchecked: "checked" is false and "warning" says so. --model default and \

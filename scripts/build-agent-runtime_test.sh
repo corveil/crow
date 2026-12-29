@@ -101,6 +101,16 @@ echo "agent_runtime_runner_protocol"
 printf 'export const RUNNER_PROTOCOL_VERSION = 3;\n' > "$TMP/pkg/runner-core.mjs"
 check "reads RUNNER_PROTOCOL_VERSION from runner-core.mjs" "3" "$(agent_runtime_runner_protocol "$TMP/pkg")"
 
+echo "agent_runtime_codex_min / agent_runtime_opencode_min"
+printf "export const CODEX_VERSION_FLOOR = '9.8.7';\n" > "$TMP/pkg/codex-app-server.mjs"
+printf "export const OPENCODE_VERSION_FLOOR = '2.3.4';\n" > "$TMP/pkg/opencode-server.mjs"
+check "reads CODEX_VERSION_FLOOR from codex-app-server.mjs" "9.8.7" "$(agent_runtime_codex_min "$TMP/pkg")"
+check "reads OPENCODE_VERSION_FLOOR from opencode-server.mjs" "2.3.4" "$(agent_runtime_opencode_min "$TMP/pkg")"
+printf "export const OPENCODE_VERSION_FLOOR = '2.3';\n" > "$TMP/pkg/opencode-server.mjs"
+check_rc "a floor that isn't X.Y.Z fails" 1 agent_runtime_opencode_min "$TMP/pkg"
+check "the real opencode-server.mjs" "2.6.7" \
+  "$(agent_runtime_opencode_min "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
+
 echo "agent_runtime_smoke"
 # Fixture bundles: each prints what a built agent-runtime.mjs might.
 bundle() {

@@ -288,6 +288,46 @@ const check = (name, cond) => {
     check('not asked (no Codex runs here): no sign-in row', !none.r['Codex sign-in']);
   }
 
+  // crow#2037: OpenCode, judged as Codex is, and its own database's sign-in.
+  console.log('\nOpenCode (crow#2037):');
+  {
+    const opencodeOk = { found: true, version: '2.6.7', ok: true, warning: null, problem: null };
+    const bundle = { ...READY.bundle, opencode_min: '2.6.7', harnesses: ['claude', 'codex', 'opencode'] };
+    const none = await show(host({ bundle }));
+    check('none on the host: not found, unmarked, no warning', none.r.OpenCode && none.r.OpenCode.text === 'not found'
+      && !none.r.OpenCode.bad && none.warn === '' && !none.r['OpenCode sign-in']);
+
+    const old = 'OpenCode 1.1.29 is older than 2.6.7, the oldest the Agent SDK runtime can start. Update OpenCode.';
+    const tooOld = await show(host({ bundle, opencode: { ...opencodeOk, version: '1.1.29', ok: false, problem: old } }));
+    check('below the floor: Ready, its problem as a warning', tooOld.state === 'Ready' && tooOld.warn === old);
+    check('and its row is marked', tooOld.r.OpenCode.text === '1.1.29' && tooOld.r.OpenCode.bad);
+
+    const refused = await show(host({ opencode: opencodeOk }));
+    check('a runner that can\'t start it says so', refused.r.OpenCode.bad
+      && refused.warn === "This Crow's SDK runtime runner can't start opencode (it runs claude, codex).");
+
+    const only = await show(host({ bundle, opencode: opencodeOk,
+      claude: { found: false, version: null, ok: false, warning: null, problem: NO_CLAUDE } }));
+    check('OpenCode alone makes a host Ready', only.state === 'Ready' && only.warn === '' && !only.r['Claude Code'].bad);
+
+    const acct = (state, over) => ({ state, providers: [], sign_in_command: 'OPENCODE_DB="x" opencode auth login --standalone',
+      problem: null, checked_at: '2026-12-28T10:00:00Z', ...over });
+    const signedIn = await show(host({ bundle, opencode: opencodeOk, opencode_account: acct('signed_in', {
+      providers: [{ name: 'Anthropic', source: 'stored', variable: null }] }) }));
+    check('signed in: a sign-in row with the provider', signedIn.r['OpenCode sign-in'].text === 'signed in (Anthropic)'
+      && !signedIn.r['OpenCode sign-in'].bad && signedIn.warn === '');
+    const env = await show(host({ bundle, opencode: opencodeOk, opencode_account: acct('environment', {
+      providers: [{ name: 'OpenAI', source: 'environment', variable: 'OPENAI_API_KEY' }] }) }));
+    check('a key from the environment: named, unmarked', env.warn === '' && !env.r['OpenCode sign-in'].bad
+      && env.r['OpenCode sign-in'].text === 'a key from the environment (OpenAI from OPENAI_API_KEY)');
+    const signedOut = await show(host({ bundle, opencode: opencodeOk, opencode_account: acct('signed_out') }));
+    check('signed out: still Ready, the row marked', signedOut.state === 'Ready' && signedOut.r['OpenCode sign-in'].bad);
+    check('and the warning gives the command, apart from yours', signedOut.warn.includes('apart from yours')
+      && signedOut.warn.includes('run `OPENCODE_DB="x" opencode auth login --standalone` in a terminal'));
+    const failed = await show(host({ bundle, opencode: opencodeOk, opencode_account: acct(null, { problem: 'It hung.' }) }));
+    check('a failed ask: unknown, and why', failed.r['OpenCode sign-in'].text === 'unknown' && /signed in: It hung\.$/.test(failed.warn));
+  }
+
   console.log('\nA failed RPC still reports something:');
   {
     const { T, window } = load(() => { throw new Error('boom'); });

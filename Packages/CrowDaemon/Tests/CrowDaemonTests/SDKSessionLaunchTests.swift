@@ -4,6 +4,7 @@ import CrowCore
 import CrowEngine
 import CrowGit
 import CrowIPC
+import CrowOpenCode
 import CrowPersistence
 import Foundation
 import Testing
@@ -69,7 +70,7 @@ struct SDKSessionLaunchTests {
     /// pass, the bundle's runner starts `runs`, and `codex` reports
     /// `codexVersion` (nil: not installed). Runs nothing.
     private static func hostCheck(
-        runs: [String]? = ["claude", "codex"], codexVersion: String? = "0.171.0"
+        runs: [String]? = ["claude", "codex"], codexVersion: String? = "0.171.0", opencodeVersion: String? = nil
     ) -> AgentRuntimeStatusService {
         let bundle = AgentRuntimeBundle(
             directory: URL(fileURLWithPath: "/crowd/agent-runtime"),
@@ -85,9 +86,11 @@ struct SDKSessionLaunchTests {
                 switch (binary as NSString).lastPathComponent {
                 case "node": return "v22.11.0\n"
                 case "codex": return "codex-cli \(codexVersion ?? "")\n"
+                case "opencode": return "opencode v\(opencodeVersion ?? "")\n"
                 default: return "2.1.348 (Claude Code)\n"
                 }
-            }), log: { _ in })
+            },
+            findOpencode: { opencodeVersion == nil ? nil : "/usr/local/bin/opencode" }), log: { _ in })
     }
 
     @Test("an explicit runtime wins, and the result and the stored session carry it")
@@ -126,7 +129,7 @@ struct SDKSessionLaunchTests {
         #expect(h.stored.count == 1)
     }
 
-    @Test("with no runtime, the config default applies to Claude Code and Codex only, and never fails a create")
+    @Test("with no runtime, the config default applies only to an agent the SDK runs, and never fails a create")
     func configDefault() async throws {
         let claude = try await harness(Self.on)
         #expect(await claude.create([:]).result?["agent_runtime"] == .string("sdk"))
@@ -182,11 +185,11 @@ struct SDKSessionLaunchTests {
         #expect(h.stored.isEmpty)
     }
 
-    @Test("an explicit sdk is refused, and no session created, for an agent other than Claude Code and Codex")
+    @Test("an explicit sdk is refused, and no session created, for an agent the runtime doesn't run")
     func refusedOtherAgent() async throws {
         let h = try await harness(Self.on, defaultAgent: .cursor)
         let response = await h.create(["runtime": .string("sdk")])
-        #expect(response.error?.message.hasPrefix("The SDK runtime runs Claude Code and Codex only") == true)
+        #expect(response.error?.message.hasPrefix("The SDK runtime runs Claude Code, Codex and OpenCode only") == true)
         #expect(await h.sessions.isEmpty)
         #expect(h.stored.isEmpty)
     }
@@ -231,6 +234,41 @@ struct SDKSessionLaunchTests {
         // Claude Code is unaffected.
         let claude = await h.create(["runtime": .string("sdk"), "agent_kind": .string("claude-code")])
         #expect(claude.result?["agent_runtime"] == .string("sdk"))
+    }
+
+    /// crow#2037: `crow new-session --runtime sdk --agent opencode`, the SDK
+    /// default, and a host that can't start OpenCode.
+    @Test("OpenCode: sdk where this host starts it, else refused with the reason, or a terminal by default")
+    func opencodeWorkSession() async throws {
+        AgentRegistry.shared.register(OpenCodeAgent())
+        let ready = Self.hostCheck(runs: ["claude", "codex", "opencode"], opencodeVersion: "2.6.7")
+        let explicit: [String: JSONValue] = ["runtime": .string("sdk"), "agent_kind": .string("opencode")]
+        for params in [explicit, ["agent_kind": .string("opencode")]] {
+            let h = try await harness(Self.on, hostCheck: ready)
+            let made = await h.create(params)
+            #expect(made.error == nil, "\(made.error?.message ?? "")")
+            let stored = try #require(h.stored.first)
+            #expect(stored.agentKind == .openCode && stored.agentRuntime == .sdk)
+        }
+        let auto = try await harness(Self.on, hostCheck: ready)
+        let refusedMode = await auto.create(explicit.merging(["permission_mode": .string("auto")]) { a, _ in a })
+        #expect(refusedMode.error?.message.contains("acceptEdits") == true, "\(refusedMode.error?.message ?? "")")
+        #expect(auto.stored.isEmpty)
+
+        let cases: [(AgentRuntimeStatusService, String)] = [
+            (Self.hostCheck(opencodeVersion: "2.6.7"), "runner can't start opencode (it runs claude, codex)"),
+            (Self.hostCheck(runs: ["claude", "opencode"], opencodeVersion: "1.1.29"), "OpenCode 1.1.29 is older than 2.6.7"),
+            (Self.hostCheck(runs: ["claude", "opencode"]), "OpenCode (`opencode`) was not found"),
+        ]
+        for (check, why) in cases {
+            let h = try await harness(Self.on, hostCheck: check)
+            let refused = await h.create(explicit)
+            #expect(refused.error?.message.hasPrefix("The SDK runtime can't start opencode here: ") == true)
+            #expect(refused.error?.message.contains(why) == true, "\(refused.error?.message ?? "")")
+            #expect(h.stored.isEmpty)
+            let kept = await h.create(["agent_kind": .string("opencode")])
+            #expect(kept.result?["agent_runtime"] == .string("terminal"), "\(why)")
+        }
     }
 
     // MARK: - start-review --runtime (crow#1635)
@@ -295,7 +333,10 @@ struct SDKSessionLaunchTests {
             ["url": .string("https://github.com/acme/widgets/pull/7"), "runtime": .string("sdk")],
             sessionService: codexService, devRoot: try devRoot(on), sdkHost: { codexHost }) == .sdk)
         let cursor = await refusal(.string("sdk"), on, reviewAgent: .cursor)
-        #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code and Codex only") == true)
+        #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code, Codex and OpenCode only") == true)
+        // OpenCode reviews stay in a terminal (crow#2037).
+        let opencode = await refusal(.string("sdk"), on, reviewAgent: .openCode)
+        #expect(opencode?.message.contains("runs opencode for work sessions only") == true, "\(opencode?.message ?? "")")
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
             let refused = await refusal(bad, on)
             #expect(refused?.code == RPCErrorCode.invalidParams, "\(bad)")

@@ -262,11 +262,11 @@ private extension StartPreview.Item {
 
 // MARK: - What New may offer
 
-/// The agents New offers and what each takes (crow#1988): Claude Code and
-/// Codex, whether this host can start each as a session or a Manager, on which
+/// The agents New offers and what each takes (crow#1988): the ones with an SDK
+/// runtime, whether this host can start each as a session or a Manager, on which
 /// runtime, and the models, effort levels and modes the SDK runtime has for it.
 public enum StartOptions {
-    public static let agents: [AgentKind] = [.claudeCode, .codex]
+    public static let agents: [AgentKind] = [.claudeCode, .codex, .openCode]
 
     /// Claude Code takes these names whatever its version, so they stand in
     /// until a runner has reported the real list. A model that turns out not to

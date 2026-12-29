@@ -957,6 +957,9 @@ test('what a permission asks is shown whole, and what "for the session" would al
   assert.match(shell.reason, /For the session, it would allow commands like cd \*, rm \*\./);
   assert.equal(p({ action: 'external_directory', resources: ['/etc/*'], save: ['/etc/*'] }, { tool: 'write', name: 'write', input: {} }).kind, 'file_change');
   assert.equal(p({ action: 'external_directory', resources: ['/etc/*'] }).blockedPath, '/etc');
+  // The view reads `blocked_path` as outside the project, so a file in it isn't one.
+  assert.equal(p({ action: 'edit', resources: ['src/a.ts'], save: ['*'] }).blockedPath, undefined);
+  assert.equal(p({ action: 'read', resources: ['.env'], save: ['*'] }).blockedPath, undefined);
   assert.match(p({ action: 'edit', resources: ['a', 'b'], save: ['*'] }).reason, /Files: a, b/);
   // OpenCode would remember a read as every file: only the one asked about is allowed.
   assert.deepEqual(sessionRules({ action: 'read', resources: ['.env'], save: ['*'] }), [{ action: 'read', resource: '.env', effect: 'allow' }]);

@@ -112,6 +112,32 @@ import Testing
         #expect(workRow?["base_url"] == .string("https://corveil.test"))
     }
 
+    /// crow#2037: OpenCode goes through its workspace's gateway on the SDK
+    /// runtime, and has no route in a terminal.
+    @Test @MainActor func openCodesGatewayDependsOnItsRuntime() async throws {
+        let (config, _) = Self.loadedConfig()
+        let appState = AppState()
+        let sdk = Session(name: "sdk", kind: .work, agentKind: .openCode, agentRuntime: .sdk)
+        let terminal = Session(name: "terminal", kind: .work, agentKind: .openCode)
+        appState.sessions = [sdk, terminal]
+        for session in appState.sessions {
+            appState.worktrees[session.id] = [SessionWorktree(
+                sessionID: session.id, repoName: "crow", repoPath: "/dev/root/corveil/crow",
+                worktreePath: "/dev/root/corveil/crow-2-\(session.name)", branch: "b", isPrimary: true)]
+        }
+        let context = try #require(await RecordingStatusJSON.Context.load(
+            devRoot: Self.devRoot, config: config, now: Self.now, loadLedger: { _ in LogSyncLedger() },
+            skipBoard: LogSyncSkipBoard(), trafficBoard: GatewayTrafficBoard()))
+        func row(_ session: Session) throws -> (String?, String) {
+            let row = context.row(for: session, appState: appState)
+            return (row.objectValue?["gateway"]?.objectValue?["state"]?.stringValue, try Self.string(row))
+        }
+        let (sdkState, sdkText) = try row(sdk)
+        let (terminalState, _) = try row(terminal)
+        #expect(sdkState != nil && sdkState != terminalState, "\(sdkState ?? "nil") \(terminalState ?? "nil")")
+        #expect(!sdkText.contains("WORKSPACE-SECRET") && !sdkText.contains("user:pw"))
+    }
+
     /// The traffic verdict reaches the glyph: a mismatch reads `mismatch`.
     @Test @MainActor func mismatchEvidenceBecomesTheGatewayState() async throws {
         let (config, workspace) = Self.loadedConfig()

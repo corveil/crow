@@ -189,7 +189,7 @@ public enum CodexGatewayArgs {
     }
 
     /// The stored name of the gateway's Corveil key header, if it has one.
-    static func keyHeaderName(in gateway: WorkspaceGateway) -> String? {
+    public static func keyHeaderName(in gateway: WorkspaceGateway) -> String? {
         gateway.customHeaders.keys.sorted().first { name in
             keyHeaderNames.contains(name.lowercased())
         }
@@ -201,7 +201,7 @@ public enum CodexGatewayArgs {
     /// re-interpreted, `!` would trigger history expansion, `'` would break the
     /// quoting, and whitespace or control characters would split or submit it.
     /// A real gateway URL has none of these.
-    static func responsesBaseURL(_ raw: String) -> String? {
+    public static func responsesBaseURL(_ raw: String) -> String? {
         var base = raw.trimmingCharacters(in: .whitespaces)
         while base.hasSuffix("/") { base.removeLast() }
         guard !base.isEmpty else { return nil }

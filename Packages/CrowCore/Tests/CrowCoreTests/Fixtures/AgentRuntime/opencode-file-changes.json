@@ -204,7 +204,6 @@
       "item_id": "item:opencode:ses_d41410166ffeSZq4iprIt4jLoC:msg_2bebefed80013a2Q88O9MW4hWk:call_1_0",
       "tool_name": "edit",
       "reason": "For the session, it would allow every file edit.",
-      "blocked_path": "src/slug.ts",
       "offered_decisions": [
         "accept",
         "accept_for_session",
@@ -232,7 +231,6 @@
       "item_id": "item:opencode:ses_d41410166ffeSZq4iprIt4jLoC:msg_2bebefed80013a2Q88O9MW4hWk:call_1_0",
       "tool_name": "edit",
       "reason": "For the session, it would allow every file edit.",
-      "blocked_path": "src/slug.ts",
       "offered_decisions": [
         "accept",
         "accept_for_session",
@@ -456,7 +454,6 @@
       "item_id": "item:opencode:ses_d41410166ffeSZq4iprIt4jLoC:msg_2bebeffdd001rJR4AiU971WYXK:call_2_0",
       "tool_name": "write",
       "reason": "For the session, it would allow every file edit.",
-      "blocked_path": "CHANGELOG.md",
       "offered_decisions": [
         "accept",
         "accept_for_session",
@@ -484,7 +481,6 @@
       "item_id": "item:opencode:ses_d41410166ffeSZq4iprIt4jLoC:msg_2bebeffdd001rJR4AiU971WYXK:call_2_0",
       "tool_name": "write",
       "reason": "For the session, it would allow every file edit.",
-      "blocked_path": "CHANGELOG.md",
       "offered_decisions": [
         "accept",
         "accept_for_session",

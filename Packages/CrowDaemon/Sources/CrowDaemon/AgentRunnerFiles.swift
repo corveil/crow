@@ -40,6 +40,11 @@ struct AgentRunnerRecord: Codable, Equatable, Sendable {
     var claudeVersion: String?
     /// The `codex` version a Codex runner starts (crow#1872); nil for Claude's.
     var codexVersion: String? = nil
+    /// The `opencode` version an OpenCode runner starts (crow#2037).
+    var opencodeVersion: String? = nil
+    /// The harness the runner runs (crow#2037). Nil in a record an older crowd
+    /// wrote, which ran Codex when it names a `codex` and Claude Code otherwise.
+    var harness: String? = nil
     var createdAt: Date
 
     enum CodingKeys: String, CodingKey {
@@ -53,6 +58,8 @@ struct AgentRunnerRecord: Codable, Equatable, Sendable {
         case sdkVersion = "sdk_version"
         case claudeVersion = "claude_version"
         case codexVersion = "codex_version"
+        case opencodeVersion = "opencode_version"
+        case harness
         case createdAt = "created_at"
     }
 

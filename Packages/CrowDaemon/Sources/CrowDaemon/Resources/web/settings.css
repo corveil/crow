@@ -492,6 +492,7 @@
 .st-claude-error { color: var(--red); }
 .st-claude-note { color: var(--text-muted); }
 .st-claude-note.st-claude-error { color: var(--red); }
+.st-opencode-command { display: block; margin-top: 4px; min-width: 0; overflow-wrap: anywhere; user-select: all; }
 .st-claude-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; min-width: 0; }
 .st-claude-actions .action-btn { flex: 0 0 auto; max-width: 100%; }
 .st-claude-flow {

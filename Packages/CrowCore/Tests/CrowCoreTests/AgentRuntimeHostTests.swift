@@ -187,14 +187,83 @@ struct AgentRuntimeHostTests {
         #expect(noBundle.problems(for: .codex) == ["bundle missing"])
         #expect(!codexOnly.ready(for: .unknown("later")))
         #expect(codexOnly.problems(for: .unknown("later")) == ["The SDK runtime doesn't run later."])
-        // The runner drives OpenCode (crow#2036), but no host is ready for it
-        // until the host check covers it (crow#2037), whatever the bundle lists.
+        // OpenCode (crow#2037): one that isn't installed is no problem of a
+        // host that runs another, and a start names what is missing.
         let listed = AgentRuntimeBundleStatus(
             present: true, protocolVersion: 1, sdkVersion: "0.3.332", harnesses: ["claude", "codex", "opencode"])
         let host = AgentRuntimeStatus(bundle: listed, node: ok, claude: ok, codex: ok)
         #expect(host.ready && !host.ready(for: .opencode))
         #expect(host.problems.isEmpty && host.warnings.isEmpty)
-        #expect(host.problems(for: .opencode) == ["The SDK runtime doesn't run opencode."])
+        #expect(host.problems(for: .opencode) == [AgentRuntimeHost.checkOpencode(path: nil, output: nil).problem!])
+
+        let openOnly = AgentRuntimeStatus(bundle: listed, node: ok, claude: noClaude, opencode: ok)
+        #expect(openOnly.ready && openOnly.ready(for: .opencode) && openOnly.problems.isEmpty)
+        #expect(!AgentRuntimeStatus(bundle: bundle, node: ok, claude: ok, opencode: ok).ready(for: .opencode),
+                "a runner that doesn't list it")
+        let old = AgentRuntimeHost.checkOpencode(path: "/x", output: "1.1.29")
+        #expect(AgentRuntimeStatus(bundle: listed, node: ok, claude: ok, opencode: old).warnings == [old.problem!])
+        #expect(AgentRuntimeStatus(bundle: listed, node: ok, claude: noClaude, opencode: old).problems
+            == ["no claude", old.problem!])
+    }
+
+    @Test("opencode --version is judged against 2.6.7, in either form OpenCode prints it (crow#2037)")
+    func opencode() {
+        #expect(AgentRuntimeHost.opencodeMinimum == AgentRuntimeVersion("2.6.7"))
+        #expect(AgentRuntimeHost.checkOpencode(path: "/x", output: "opencode v2.6.7\n")
+            == AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true))
+        #expect(AgentRuntimeHost.checkOpencode(path: "/x", output: "2.10.0").ok)
+        let old = AgentRuntimeHost.checkOpencode(path: "/x", output: "opencode v2.6.6")
+        #expect(old.found && !old.ok)
+        #expect(old.problem == "OpenCode 2.6.6 is older than 2.6.7, the oldest the Agent SDK runtime can start. Update OpenCode.")
+        let one = AgentRuntimeHost.checkOpencode(path: "/x", output: "1.1.29\n")
+        #expect(!one.ok && one.version == "1.1.29" && one.problem?.contains("OpenCode 1 has a different API") == true)
+        #expect(!AgentRuntimeHost.checkOpencode(
+            path: "/x", output: "opencode v2.6.7", minimum: AgentRuntimeVersion(major: 2, minor: 7, patch: 0)).ok)
+        let silent = AgentRuntimeHost.checkOpencode(path: "/x", output: "")
+        #expect(silent.found && !silent.ok && silent.problem?.contains("reported no version") == true)
+        let missing = AgentRuntimeHost.checkOpencode(path: nil, output: nil)
+        #expect(!missing.found && !missing.ok && missing.problem?.hasPrefix("OpenCode (`opencode`) was not found") == true)
+    }
+
+    @Test("Crow's OpenCode's sign-ins: parsed from the probe's last line, and signed out is only a warning (crow#2037)")
+    func opencodeAccount() {
+        let at = Date(timeIntervalSince1970: 0)
+        let command = #"OPENCODE_DB="$HOME/x/crow.db" XDG_DATA_HOME="$HOME/x/data" opencode auth login --standalone"#
+        func answer(_ fields: String) -> String {
+            let quoted = command.replacingOccurrences(of: "\"", with: "\\\"")
+            return "(node:1) a warning\n{\"type\":\"opencode_account\",\"sign_in_command\":\"\(quoted)\",\(fields)}\n"
+        }
+        let signedIn = OpencodeAccountStatus(
+            probeOutput: answer(#""ok":true,"state":"signed_in","providers":[{"name":"Anthropic","source":"stored"},{"name":"OpenAI","source":"environment","variable":"OPENAI_API_KEY"}]"#),
+            checkedAt: at)
+        #expect(signedIn.state == .signedIn && signedIn.warning == nil && signedIn.signInCommand == command)
+        #expect(signedIn.providers == [
+            .init(name: "Anthropic", source: "stored"),
+            .init(name: "OpenAI", source: "environment", variable: "OPENAI_API_KEY"),
+        ])
+        let environment = OpencodeAccountStatus(
+            probeOutput: answer(#""ok":true,"state":"environment","providers":[]"#), checkedAt: at)
+        #expect(environment.state == .environment && environment.warning == nil)
+
+        let out = OpencodeAccountStatus(probeOutput: answer(#""ok":true,"state":"signed_out","providers":[]"#), checkedAt: at)
+        #expect(out.warning?.contains(command) == true && out.warning?.contains("apart from yours") == true)
+        // No answer, half an answer, and a state this crowd doesn't know: a
+        // problem to read, never a state.
+        for bad in ["", "not json", "{\"type\":\"opencode_account\",\"ok\":tr", "{\"type\":\"codex_account\",\"ok\":true,\"state\":\"signed_in\"}",
+                    answer(#""ok":true,"state":"later""#), answer(#""ok":false,"problem":"it broke""#)] {
+            let status = OpencodeAccountStatus(probeOutput: bad, checkedAt: at)
+            #expect(status.state == nil && status.problem != nil && status.warning?.contains("couldn't ask") == true, "\(bad)")
+        }
+
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        func host(_ runs: [String]) -> AgentRuntimeStatus {
+            AgentRuntimeStatus(
+                bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: runs),
+                node: ok, claude: ok, opencode: ok, opencodeAccount: out)
+        }
+        let ready = host(["claude", "opencode"])
+        #expect(ready.ready(for: .opencode) && ready.problems.isEmpty && ready.warnings == [out.warning!])
+        #expect(!host(["claude"]).warnings.contains(out.warning!), "not of an OpenCode that can't start here")
     }
 
     /// crow#1872 review: a Codex on the host is no use while the bundle's

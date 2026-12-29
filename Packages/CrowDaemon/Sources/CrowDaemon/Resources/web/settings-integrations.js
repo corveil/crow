@@ -341,6 +341,7 @@
   function renderIntegrations(body) {
     renderClaudeCard(body);
     renderCodexCard(body);
+    renderOpencodeCard(body);
     renderAwsCard(body);
     renderReleaseUrlsCard(body);
     body.appendChild(S.group('Corveil'));
@@ -1328,6 +1329,7 @@
   let codexStatusError = '';     // last read failure
   let codexRechecking = false;   // a Recheck (refresh: true) is in flight
   let codexCard = null;          // the mounted card, replaced on every repaint
+  let opencodeCard = null;       // OpenCode's, drawn from the same answer (crow#2037)
 
   function renderCodexCard(body) {
     if (!claudeCardVisible()) { codexCard = null; return; }
@@ -1336,12 +1338,25 @@
     loadCodexStatus(false);
   }
 
+  // Mounted after Codex's card, whose read fills both.
+  function renderOpencodeCard(body) {
+    if (!claudeCardVisible()) { opencodeCard = null; return; }
+    opencodeCard = buildOpencodeCard();
+    body.appendChild(opencodeCard);
+  }
+
+  // Both cards show one `agent-runtime-status` answer, so both repaint.
   function paintCodexCard() {
-    const old = codexCard;
-    if (!old || !old.isConnected) return;
-    const next = buildCodexCard();
-    old.replaceWith(next);
-    codexCard = next;
+    if (codexCard && codexCard.isConnected) {
+      const next = buildCodexCard();
+      codexCard.replaceWith(next);
+      codexCard = next;
+    }
+    if (opencodeCard && opencodeCard.isConnected) {
+      const next = buildOpencodeCard();
+      opencodeCard.replaceWith(next);
+      opencodeCard = next;
+    }
   }
 
   async function loadCodexStatus(refresh) {
@@ -1404,10 +1419,16 @@
       "The Codex account Agent SDK sessions run as. Crow asks Codex itself; it never reads Codex's "
       + 'credential files and never signs Codex in.'));
 
+    fillHostAccountCard(card, 'Codex', codexAccountRow, codexStatus && codexStatus.codex_account);
+    return card;
+  }
+
+  // The card's row, or why there is none yet, and its Recheck.
+  function fillHostAccountCard(card, name, rowOf, acct) {
     const st = codexStatus;
     if (!st) {
       card.appendChild(el('div', 'st-perm-status st-claude-status', codexStatusError
-        ? 'Could not read the Codex sign-in status: ' + codexStatusError
+        ? 'Could not read the ' + name + ' sign-in status: ' + codexStatusError
         : 'Checking…'));
     } else {
       if (codexRechecking) {
@@ -1416,18 +1437,70 @@
         card.appendChild(el('div', 'st-perm-status st-claude-status',
           'Could not refresh the sign-in status: ' + codexStatusError));
       }
-      card.appendChild(codexAccountRow(st));
+      card.appendChild(rowOf(st));
     }
 
     const recheck = claudeButton(codexRechecking ? 'Checking…' : 'Recheck', null, null);
     recheck.disabled = codexRechecking;
     recheck.onclick = () => loadCodexStatus(true);
-    const acct = st && st.codex_account;
     const checked = acct && acct.checked_at ? new Date(acct.checked_at) : null;
     card.appendChild(S.field(null, recheck,
-      'Checks this host and asks Codex again (up to 35 seconds).'
+      'Checks this host and asks ' + name + ' again (up to 35 seconds).'
       + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
+  }
+
+  // ---- OpenCode (crow#2037) ------------------------------------------------
+  //
+  // The OpenCode Crow runs keeps its own database, so its sign-ins are its
+  // own: crowd's host check asks it which providers it is connected to. Crow
+  // never reads or copies the user's sign-ins and never signs OpenCode in, so
+  // the card has no Sign in button; it gives the command to run.
+  function buildOpencodeCard() {
+    const card = el('div', 'st-claude st-opencode');
+    card.appendChild(S.group('OpenCode'));
+    card.appendChild(el('div', 'st-help',
+      "The sign-ins Agent SDK sessions use. Crow's OpenCode keeps its own, apart from yours: Crow never reads or "
+      + 'copies those, and never signs OpenCode in.'));
+    fillHostAccountCard(card, 'OpenCode', opencodeAccountRow, codexStatus && codexStatus.opencode_account);
     return card;
+  }
+
+  function opencodeAccountRow(st) {
+    const row = el('div', 'st-claude-account');
+    const acct = st.opencode_account;
+    const head = el('div', 'st-claude-head');
+    const connected = !!acct && (acct.state === 'signed_in' || acct.state === 'environment');
+    head.appendChild(el('span', 'st-claude-dot' + (connected ? ' on' : '')));
+    head.appendChild(el('span', 'st-claude-name', 'OpenCode'));
+    const states = { signed_in: 'Signed in', environment: 'Key from the environment', signed_out: 'Not signed in' };
+    head.appendChild(el('span', 'st-claude-state', acct ? states[acct.state] || 'Unknown' : 'Not checked'));
+    row.appendChild(head);
+
+    if (!acct) {
+      // Asked only of an OpenCode the SDK runtime can start here.
+      const o = st.opencode || {};
+      const why = o.problem || (o.found ? "The SDK runtime can't start this OpenCode here." : null);
+      row.appendChild(el('div', 'st-claude-note', why
+        ? why + ' Crow asks for the sign-in once it can.'
+        : 'OpenCode (`opencode`) was not found on the machine running crowd.'));
+      return row;
+    }
+    const providers = (Array.isArray(acct.providers) ? acct.providers : [])
+      .filter((p) => p && typeof p.name === 'string' && p.name)
+      .map((p) => p.name + (p.source === 'environment' && p.variable ? ' (from ' + p.variable + ')' : ''));
+    if (providers.length) row.appendChild(el('div', 'st-claude-sub', providers.join(' · ')));
+    if (acct.sign_in_command) {
+      row.appendChild(el('div', 'st-claude-note', (acct.state === 'signed_in'
+        ? 'To sign in to another provider, run this in a terminal on the machine running crowd, then Recheck:'
+        : 'To sign in, run this in a terminal on the machine running crowd, then Recheck:')));
+      row.appendChild(el('code', 'st-opencode-command', String(acct.sign_in_command)));
+    }
+    if (acct.state === 'signed_out') {
+      row.appendChild(el('div', 'st-claude-note',
+        'A workspace with a gateway, or a provider whose key is in your OpenCode config, needs no sign-in.'));
+    }
+    if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
+    return row;
   }
 
   function codexAccountRow(st) {

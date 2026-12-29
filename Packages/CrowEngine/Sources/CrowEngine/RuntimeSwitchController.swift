@@ -359,6 +359,8 @@ final class RuntimeSwitchController {
     /// ``switchableKinds``: Claude Code, and Codex (crow#1874), whose
     /// reviews, Managers and jobs run on the SDK too (crow#1875). The web
     /// UI's pill follows this through `Session.runtimeSwitchable` (crow#1873).
+    /// Not OpenCode (crow#2037): its SDK conversations are in Crow's own
+    /// database, which a terminal `opencode` doesn't read. crow#2039 adds it.
     nonisolated static let switchableAgents: Set<AgentKind> = [.claudeCode, .codex]
 
     /// Whether a switch runs for the session now.
@@ -836,9 +838,18 @@ final class RuntimeSwitchController {
     /// and its own folder holds no other session's thread; when that terminal
     /// doesn't resume the conversation either, the notice says so
     /// (``codexManagerNotice(_:for:)``).
+    ///
+    /// An OpenCode session stays on the SDK runtime, stopped (crow#2037): no
+    /// terminal can resume its conversation, and nothing would bring it back
+    /// from one (``switchableAgents``). A message starts its runner again.
     @discardableResult
     func fallBackToTerminal(sessionID: UUID) -> String? {
         guard let session = session(sessionID) else { return nil }
+        if session.agentKind == .openCode {
+            CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback skipped, a terminal OpenCode can't resume it")
+            return "A terminal OpenCode can't resume this conversation, which is in Crow's own OpenCode database, so "
+                + "the session stays on the SDK runtime, stopped. Send it a message to start it again."
+        }
         let open = Self.switchableKinds.contains(session.kind) && !Self.isClosed(session)
         let refusal = open ? codexTerminalRefusal(session) : nil
         do {
@@ -937,12 +948,13 @@ final class RuntimeSwitchController {
             // relaunch-agent` starts one. A Codex thread a terminal would
             // replace with another (crow#1874) is the operator's to bring
             // back, so they hear why and what to run; a Codex Manager's
-            // operator hears when its terminal doesn't continue it.
+            // operator hears when its terminal doesn't continue it. An
+            // OpenCode session's operator hears that no terminal can (crow#2037).
             CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime flag is off and "
                 + "\(error.localizedDescription) Moving it to the terminal runtime, stopped.")
             await moveToTerminalStopped(id)
             if let refusal = error as? RuntimeSwitchError, let moved = self.session(id),
-               let notice = flagOffCodexNotice(refusal, session: moved) {
+               let notice = flagOffCodexNotice(refusal, session: moved) ?? Self.flagOffOpencodeNotice(moved) {
                 report(id, notice)
             }
         }
@@ -964,6 +976,18 @@ final class RuntimeSwitchController {
         return Self.codexTerminalAdvice(error, sessionID: session.id).map {
             "The SDK runtime is off, so Crow moved this session to the terminal runtime without opening a terminal: \($0)"
         }
+    }
+
+    /// What the operator hears when the SDK runtime flag is off and an open
+    /// OpenCode session moved to the terminal runtime (crow#2037): its
+    /// conversation didn't come along, and what starts its agent. Nil for a
+    /// closed one, which runs nothing anyway, and for any other session.
+    nonisolated static func flagOffOpencodeNotice(_ session: Session) -> String? {
+        guard session.agentKind == .openCode, session.agentRuntime == .terminal, !isClosed(session) else { return nil }
+        let which = session.harnessConversationID.map { " \($0)" } ?? ""
+        return "The SDK runtime is off, so Crow moved this session to the terminal runtime without opening a terminal: "
+            + "its OpenCode conversation\(which) is in Crow's own OpenCode database, which a terminal OpenCode doesn't "
+            + "read. Run crow relaunch-agent --session \(session.id.uuidString) to start its agent on a new conversation."
     }
 
     /// What a Codex Manager's notice says once it is on its terminal after
@@ -1149,7 +1173,7 @@ final class RuntimeSwitchController {
         appState.sessions.first { $0.id == id }
     }
 
-    private static func isClosed(_ session: Session) -> Bool {
+    nonisolated private static func isClosed(_ session: Session) -> Bool {
         session.status == .completed || session.status == .archived
     }
 

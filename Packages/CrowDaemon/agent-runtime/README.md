@@ -163,7 +163,7 @@ The protocol's JSON schema for the methods the runner uses is vendored at the fl
 
 ## The OpenCode runner (crow#2036)
 
-`start` with `options.harness: "opencode"` runs a session on OpenCode 2, through a server of its own ([ADR 0050](../../../docs/adr/0050-terminal-only-agents-verdicts.md)). `crowd` doesn't start one yet: that is crow#2037. Log upload is crow#2038, and reviews, jobs, Managers, reading earlier turns and switching from a terminal are crow#2039.
+`start` with `options.harness: "opencode"` runs a session on OpenCode 2, through a server of its own ([ADR 0050](../../../docs/adr/0050-terminal-only-agents-verdicts.md)). `crowd` starts it for work sessions (crow#2037). Log upload is crow#2038, and reviews, jobs, Managers, reading earlier turns and switching from a terminal are crow#2039.
 
 - **Files.** `opencode-bridge.mjs` owns the server and the commands, `opencode-server.mjs` the process, its environment, its HTTP API and its event stream, `opencode-events.mjs` turns its events into the contract's, `opencode-requests.mjs` describes what it asks, `opencode-plugin.mjs` is the plugin Crow loads into it, and `opencode-relay.mjs` is the way to a gateway.
 - **The server.** One `opencode serve --stdio --port 0` per session, on loopback behind a random password, in its own process group under the same watcher as `claude`: it ends with the runner, crash included. `binary --version` must say 2.6.7 or newer (`OPENCODE_VERSION_FLOOR`); OpenCode 1 has another API and is refused. An event stream that ends, or is silent for 90 s and 30 s more (OpenCode sends a heartbeat every 15 s), ends the server and the session: events were lost.
@@ -206,13 +206,23 @@ It runs one isolated `query()`: `persistSession: false`, user / project / local 
 
 `ok: false` names why in `problem` (a Codex below the floor, one that doesn't start or answer; the probe stops itself at 12 s, inside crowd's 15 s wait). It never reads `$CODEX_HOME/auth.json` or any other credential file, writes nothing, never names the account's email, and never starts `account/login/start`: signed out, the operator runs `codex login`. crowd keeps the newest 5-hour and weekly reading from it and from each Codex session's rate-limit updates (`CodexUsageLedger`). A Codex session's `usage.updated` dates each window with `observed_at`, when Codex reported it: Codex's update is sparse and the runner re-sends every window it has seen, so a re-sent window keeps its first time and can't replace a newer reading from the check or another session.
 
+## OpenCode account mode
+
+`node agent-runner.mjs --opencode-account <opencode>` (crow#2037, `opencode-account.mjs`) tells `crowd` whether Crow's OpenCode is signed in, for `crow agents runtime-status` (`opencode_account`) and Settings → Integrations. It starts an `opencode serve` of its own on Crow's database, outside any session, asks `GET /api/integration`, closes it and writes one line:
+
+```json
+{"type":"opencode_account","ok":true,"opencode_version":"2.6.7","state":"signed_in"|"environment"|"signed_out","providers":[{"name":"Anthropic","source":"stored"|"environment","variable":…}],"sign_in_command":"OPENCODE_DB=… XDG_DATA_HOME=… opencode auth login --standalone","problem":null}
+```
+
+`ok: false` names why in `problem` (an OpenCode below the floor, one that doesn't start or answer; it stops itself at 12 s, inside crowd's 15 s wait). It asks for no key: not `/api/credential`, which returns them, nor `/api/provider` and `/api/model`, which can carry one from a config. `OPENCODE_CONFIG_DIR` names an empty folder, since with the user's config a server starts their MCP servers; so a provider whose key is in that config isn't seen, and `signed_out` never stops a start.
+
 ## Build
 
 `scripts/build-agent-runtime.sh` (run by `make daemon` and `scripts/package-release.sh`):
 
 1. runs `npm ci --no-audit --no-fund --omit=optional` here;
 2. bundles `sidecar.mjs` and `runner.mjs` with esbuild, each into one ESM file: `agent-runtime.mjs` and `agent-runner.mjs` in `Packages/CrowDaemon/Sources/CrowDaemon/Resources/agent-runtime/`;
-3. writes `versions.json` beside them (`protocol`, `runner_protocol`, `sdk_version`, `claude_code_version`, `node_min`, `codex_min`, `CODEX_VERSION_FLOOR` from `codex-app-server.mjs`, which `crowd` never goes below in its own Codex check, and `harnesses`, what the built `agent-runner.mjs --check` lists, which `crowd` reads before it puts a session on the SDK, crow#1872);
+3. writes `versions.json` beside them (`protocol`, `runner_protocol`, `sdk_version`, `claude_code_version`, `node_min`, `codex_min`, `CODEX_VERSION_FLOOR` from `codex-app-server.mjs`, `opencode_min`, `OPENCODE_VERSION_FLOOR` from `opencode-server.mjs`, neither of which `crowd` goes below in its own checks, and `harnesses`, what the built `agent-runner.mjs --check` lists, which `crowd` reads before it puts a session on the SDK, crow#1872);
 4. copies the licence file of every third-party package in the bundle into `THIRD_PARTY_LICENSES/`;
 5. fails if any output file is Mach-O;
 6. runs the built `agent-runtime.mjs` as a stdio session (`--cwd`, `--claude` and a `--session-id`, stdin closed) and `agent-runner.mjs --check`, and fails unless each says `hello` first, with this build's protocol and SDK version, and exits 0. esbuild can defer a failure to run time (a bundled package's `require()` of a non-built-in module), so this is what proves the shipped file starts. CI also builds and runs it on Node 18.14, the floor.
@@ -233,9 +243,10 @@ In development, `CROW_AGENT_RUNTIME_DIR` points `crowd` at another folder holdin
   - `codex-runner.test.mjs`: the Codex runner (crow#1870). Every `fixtures/codex/runner/` transcript plays through the bridge and must equal its `codex-*.json` golden, each event valid against `schema.json`. Then the translator's pieces (failure classes, usage, diffs, rate limits, held frames, resends, subagents), the bridge over a fake client (loads and turns, the gateway, resume, deadlines, queueing, a crash, force stop), and the runner starting codex.
   - `opencode-runner.test.mjs`: the OpenCode runner (crow#2036). Every `fixtures/opencode/runner/` transcript plays through the bridge and must equal its `opencode-*.json` golden. Then the bridge over a scripted server (modes, requests, steers, the queue, stops, resume, the brief, a crash) and the translator's pieces.
   - `opencode-server.test.mjs`: its server as a real process, on a stand-in executable (`fixtures/opencode/fake-opencode.mjs`): its environment and database, what a command and an MCP server see, versions, its end with the runner's, the plugin, the relay, and the runner starting `opencode`. No OpenCode is needed.
+  - `opencode-account.test.mjs`: the sign-in probe (crow#2037) on the same stand-in executable: its states, what it never asks for, its sign-in command, its deadline, and `runner.mjs --opencode-account`.
   - `runner.test.mjs`: the detached runner over the real canonical bridge and a scripted query: the journal, acks and resends, commands and their ids, turns and steers, `shutdown {when: "idle"}` and its time budget, force stop and held messages, the orphan exit, every event it sends against `schema.json`, the `claude` watcher against real processes, and a real `runner.mjs` over its socket.
 - `CROW_LIVE_AGENT_SDK=1 npm test` also runs that turn for real: it edits a temp file, runs a Bash command, keeps a todo list and starts a subagent, then checks the events. It calls the model, about a dollar on Opus. `live.test.mjs` lists its variables, including how to record a new `live-turn.ndjson`.
-- `CROW_LIVE_OPENCODE=<path to opencode> node --test opencode-live.test.mjs` runs that OpenCode (2.6.7 or newer) in a throwaway home against the stand-in model, with a fake gateway key: what commands, subagents and MCP servers see, resume after the server is killed, the gateway, declines and compaction. No sign-in and no cost.
+- `CROW_LIVE_OPENCODE=<path to opencode> node --test opencode-live.test.mjs` runs that OpenCode (2.6.7 or newer) in a throwaway home against the stand-in model, with a fake gateway key: what commands, subagents and MCP servers see, resume after the server is killed, the gateway, declines, compaction, the sign-in check and the terminal plugin keeping quiet. No sign-in and no cost.
 - `bash scripts/swift-pkg.sh test CrowDaemon --filter AgentRuntimeSupervisor` runs `crowd`'s half of the runner against a fake world (pids, signals, runners by socket path; records and journals on a temp dir). `CROW_LIVE_AGENT_SDK=1` adds one real runner: a turn, then a `crowd` restart while `claude` writes a second answer, which the same runner finishes, and a clean stop; every event stored must decode as `AgentRuntimeEvent`. `CROW_LIVE_CWD` is the folder the session runs in (default: a temp folder); `claude` signs in as it would there.
 - `bash scripts/build-agent-runtime_test.sh` tests the build script's licence and Mach-O checks.
 - `bash scripts/swift-pkg.sh test CrowDaemon --filter AgentRuntimeBundle` tests how `crowd` finds the bundle and reads its `versions.json`.

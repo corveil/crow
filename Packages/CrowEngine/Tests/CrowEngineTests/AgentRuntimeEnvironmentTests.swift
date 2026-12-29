@@ -2,6 +2,7 @@ import CrowClaude
 import CrowCodex
 import CrowCore
 import CrowIPC
+import CrowOpenCode
 import CrowPersistence
 import Foundation
 import Testing
@@ -543,6 +544,147 @@ struct AgentRuntimeEnvironmentTests {
         ]))
         let text = String(decoding: try JSONEncoder().encode(option), as: UTF8.self)
         #expect(!text.contains("sk-"))
+    }
+}
+
+/// crow#2037: what an OpenCode session's runner gets from crowd.
+@Suite("OpenCode runner environment and route (crow#2037)")
+struct OpencodeRunnerEnvironmentTests {
+    private static let key = "sk-citadel-TESTTESTTEST"
+    private static func gateway(
+        _ url: String = "https://corveil.io", headers: [String: String] = ["x-citadel-api-key": key]
+    ) -> WorkspaceGateway { WorkspaceGateway(baseURL: url, customHeaders: headers) }
+
+    @Test("The environment is a Codex runner's: Crow's session variables, and no gateway variable of Claude's or Crow's")
+    func environment() {
+        let id = UUID()
+        let base = [
+            "PATH": "/usr/bin", "HOME": "/Users/op", "ANTHROPIC_BASE_URL": "https://corveil.io",
+            "ANTHROPIC_CUSTOM_HEADERS": "x-citadel-api-key: \(Self.key)", CodexGatewayArgs.keyEnvVar: Self.key,
+        ]
+        let env = AgentRuntimeEnvironment.opencodeProcessEnvironment(sessionID: id, base: base)
+        #expect(env["CROW_SESSION_ID"] == id.uuidString && env["PATH"] == "/usr/bin")
+        #expect(!env.values.contains { $0.contains(Self.key) })
+        #expect(env["ANTHROPIC_BASE_URL"] == nil)
+        // The runner names Crow's database itself.
+        #expect(env["OPENCODE_DB"] == nil && env["XDG_DATA_HOME"] == nil)
+    }
+
+    @Test("A workspace's gateway routes OpenCode with no opt-in; one Crow can't use refuses, and never goes past it")
+    func route() throws {
+        #expect(AgentRuntimeEnvironment.opencodeRoute(for: nil) == .none)
+        #expect(AgentRuntimeEnvironment.opencodeRoute(for: Self.gateway("", headers: [:])) == .none)
+        #expect(AgentRuntimeEnvironment.opencodeRoute(for: Self.gateway()) == .gateway(baseURL: "https://corveil.io/v1"))
+        for bad in [Self.gateway(headers: ["X-Other": "v"]), Self.gateway("ftp://corveil.io"), Self.gateway("not a url")] {
+            guard case .refused(let why) = AgentRuntimeEnvironment.opencodeRoute(for: bad) else {
+                Issue.record("\(bad.baseURL) isn't refused")
+                continue
+            }
+            #expect(!why.contains(Self.key))
+            #expect(AgentRuntimeEnvironment.opencodeStartOptions(gateway: bad)["gateway"] == nil)
+        }
+
+        let options = AgentRuntimeEnvironment.opencodeStartOptions(gateway: Self.gateway())
+        #expect(options["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        #expect(options["gateway"]?.objectValue?["base_url"] == .string("https://corveil.io/v1"))
+        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(options)), as: UTF8.self)
+        #expect(!text.contains("TESTTESTTEST"))
+        #expect(AgentRuntimeEnvironment.opencodeStartOptions(gateway: nil).keys.sorted() == ["exclude_env"])
+    }
+
+    @Test("Permission modes: every picker mode but auto, which runs as default; an effort is any variant's name")
+    func modesAndEfforts() {
+        let modes = AgentRuntimePermissionMode.modes(for: .openCode)
+        #expect(!modes.contains("auto"))
+        #expect(Set(modes) == Set(AgentRuntimePermissionMode.all).subtracting(["auto"]))
+        #expect(AgentRuntimePermissionMode.effective("auto", for: .openCode) == "default")
+        #expect(AgentRuntimePermissionMode.effective("plan", for: .openCode) == "plan")
+        #expect(AgentRuntimePermissionMode.effective("auto", for: .codex) == "auto")
+        #expect(!AgentComposerOptions.pickerModes(for: .openCode).contains("auto"))
+
+        for ok in ["high", "xhigh", "max", "thinking-32k", "v1.5_b"] {
+            #expect(AgentComposerOptions.effortProblem(ok, agent: .openCode) == nil, "\(ok)")
+        }
+        for bad in ["", "two words", "-x", "a\nb", String(repeating: "a", count: 65)] {
+            #expect(AgentComposerOptions.effortProblem(bad, agent: .openCode) != nil, "\(bad)")
+        }
+        #expect(AgentComposerOptions.effortProblem("minimal", agent: .claudeCode) != nil)
+    }
+
+    @Test("An OpenCode parent whose settings ask for auto passes on default, as it runs")
+    func parentMode() {
+        var config = AppConfig()
+        config.coderViewAutoPermissionMode = true
+        #expect(ChildSpawn.parentPermissionMode(Session(name: "p", agentKind: .openCode, agentRuntime: .sdk), config: config)
+            == "default")
+        #expect(ChildSpawn.parentPermissionMode(Session(name: "p", agentKind: .codex, agentRuntime: .sdk), config: config)
+            == "auto")
+    }
+
+    @Test("New's row for OpenCode: work on the SDK where it starts, reviews and Managers in a terminal, no Auto")
+    func startOptionsRow() {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "opencode"]),
+            node: ok, claude: ok, opencode: ok)
+        var config = AppConfig()
+        config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk, "manager": .sdk, "review": .sdk])
+        #expect(StartOptions.agents.contains(.openCode))
+        func row(_ host: AgentRuntimeStatus?) -> [String: JSONValue] {
+            StartOptions.row(.openCode, name: "OpenCode", available: true, config: config, host: host, catalog: nil)
+                .objectValue ?? [:]
+        }
+        let ready = row(host)
+        #expect(ready["work_runtime"] == .string("sdk") && ready["sdk_problem"] == .null)
+        #expect(ready["manager_runtime"] == .string("terminal") && ready["review_runtime"] == .string("terminal"))
+        #expect(ready["models"] == .array([]) && ready["effort_levels"] == .array([]))
+        let modes = (ready["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(modes.contains("plan") && modes.contains("default") && !modes.contains("auto"))
+        #expect(row(nil)["work_runtime"] == .string("terminal"))
+        #expect(row(nil)["sdk_problem"]?.stringValue?.contains("can't start opencode here") == true)
+    }
+}
+
+/// crow#2037: an SDK OpenCode session's worktree loses Crow's terminal
+/// plugin, so its state is reported once, and gets nothing of Claude Code's.
+@Suite("OpenCode runner launch preparation (crow#2037)")
+@MainActor
+struct OpencodeRuntimeLaunchTests {
+    @Test("Crow's plugin a terminal launch left is removed, the user's stays, and no key or Claude hook is written")
+    func preparation() throws {
+        AgentRegistry.shared.register(OpenCodeAgent())
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("crow-2037-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = Session(name: "o", kind: .work, agentKind: .openCode, agentRuntime: .sdk)
+        try OpenCodeHookConfigWriter().writeHookConfig(
+            worktreePath: folder.path, sessionID: session.id, crowPath: "/opt/crow/bin/crow")
+        let plugins = folder.appendingPathComponent(".opencode/plugins")
+        let ours = plugins.appendingPathComponent("crow-hooks.js").path
+        #expect(FileManager.default.fileExists(atPath: ours))
+        let theirs = plugins.appendingPathComponent("mine.js")
+        try "export default {}".write(to: theirs, atomically: true, encoding: .utf8)
+
+        let appState = AppState()
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [SessionWorktree(
+            sessionID: session.id, repoName: "repo", repoPath: folder.path, worktreePath: folder.path,
+            branch: "feature/x")]
+        let service = SessionService(
+            store: JSONStore(directory: folder.appendingPathComponent("store", isDirectory: true)), appState: appState)
+        var codexPrepared = 0
+        service.codexRuntimeLaunchPreparer = { _, _ in codexPrepared += 1 }
+
+        // Twice, as a restart prepares it again.
+        for _ in 0..<2 {
+            #expect(service.prepareAgentRuntimeLaunch(sessionID: session.id) == folder.path)
+            #expect(!FileManager.default.fileExists(atPath: ours))
+            #expect(FileManager.default.fileExists(atPath: theirs.path))
+        }
+        #expect(codexPrepared == 0)
+        let settings = folder.appendingPathComponent(".claude/settings.local.json")
+        let text = (try? String(contentsOf: settings, encoding: .utf8)) ?? ""
+        #expect(!text.contains("hooks") && !text.contains("ANTHROPIC"), "\(text)")
     }
 }
 

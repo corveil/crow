@@ -491,8 +491,11 @@ function newBoxSyncOptions(box, d) {
     .concat(o.efforts.map((v) => ({ value: v, label: newBoxEffortLabel(v) }))), o.sdk ? o.effort : null,
   off || !o.efforts.length);
   const own = d.options && d.options.defaults && d.options.defaults[o.kind];
-  const ownMode = own && own.permission_mode;
-  const ownLabel = ownMode && ((((o.row && o.row.permission_modes) || []).find((m) => m.value === ownMode) || {}).label || ownMode);
+  // OpenCode has no Auto: a session whose settings ask for it starts in Ask.
+  const rowModes = (o.row && o.row.permission_modes) || [];
+  const asked = own && own.permission_mode;
+  const ownMode = asked && rowModes.length && !rowModes.some((m) => m.value === asked) ? 'default' : asked;
+  const ownLabel = ownMode && ((rowModes.find((m) => m.value === ownMode) || {}).label || ownMode);
   newBoxFill(box.querySelector('.nb-mode'), [{ value: '', label: 'Default' + (ownLabel ? ' (' + ownLabel + ')' : '') }]
     .concat(o.modes.map((m) => ({ value: m.value, label: m.label || m.value, title: m.description || '' }))),
   o.sdk ? o.permission : null, off);

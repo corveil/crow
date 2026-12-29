@@ -281,7 +281,6 @@
       "item_id": "item:opencode:ses_d4140e642ffe0seLhS0tykvZk5:msg_2bebf1b0f001ZO2UKbQIdZs6TB:call_2_0",
       "tool_name": "read",
       "reason": "For the session, it would allow reading .env.",
-      "blocked_path": ".env",
       "offered_decisions": [
         "accept",
         "accept_for_session",
@@ -309,7 +308,6 @@
       "item_id": "item:opencode:ses_d4140e642ffe0seLhS0tykvZk5:msg_2bebf1b0f001ZO2UKbQIdZs6TB:call_2_0",
       "tool_name": "read",
       "reason": "For the session, it would allow reading .env.",
-      "blocked_path": ".env",
       "offered_decisions": [
         "accept",
         "accept_for_session",

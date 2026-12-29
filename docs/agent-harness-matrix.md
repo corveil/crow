@@ -130,20 +130,25 @@ Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 ## Running without a terminal (the SDK runtime)
 
 Claude Code and Codex run on the [SDK runtime](agent-runtime.md) as well as in a
-terminal. The other five run in a terminal only. Studies in December 2026 asked
+terminal. OpenCode does for work sessions, on OpenCode 2.6.7 or newer. The other
+four run in a terminal only. Studies in December 2026 asked
 what each could run on instead, and
 [ADR 0050](adr/0050-terminal-only-agents-verdicts.md) records the verdicts. The
 work is epic [#2035](https://github.com/corveil/crow/issues/2035). OpenCode's
-runner is built ([#2036](https://github.com/corveil/crow/issues/2036)), and
-nothing in Crow starts it until
-[#2037](https://github.com/corveil/crow/issues/2037).
+runner came with [#2036](https://github.com/corveil/crow/issues/2036) and its
+work sessions with [#2037](https://github.com/corveil/crow/issues/2037); its
+reviews, jobs, Managers and switching are
+[#2039](https://github.com/corveil/crow/issues/2039).
 
 | | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
 |---|---|---|---|---|---|
+| **Runs in Crow** | Work sessions, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037)) | No | No | No | No |
 | **Verdict** | Move | Replaced by Grok Build | Move, after a probe | Move, after a probe | Move, after a probe and Meta's terms |
 | **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | Read, 1.0.45 source and 1.0.116 / 2.0.25 binaries | Read, to 1.6.4 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
+| **Permission modes** | Plan, default, accept edits. No Auto: it has no sandbox and no reviewer | Not checked | Not checked | Not checked | Not checked |
+| **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | Not checked | Not checked | Not checked |
 | **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
 | **A message with a rejection** | Yes | No: ACP has no place for one | No, the same | No, the same | Not checked |
 | **Questions** | Yes | No | Yes, vendor method | Yes | Yes |

@@ -85,7 +85,7 @@ crow new-session --name "feature-name" --request-key "$(uuidgen)"
 
 Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
 
-**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code` or `codex` (crow#1872), and, for Codex, this host can start it on the SDK (`harnesses.codex` in [`crow agents runtime-status`](#crow-agents-runtime-status): the runner starts Codex and the host's `codex` passes); otherwise `terminal`. So a configured default never fails a create, and never puts a Codex session on a runtime that can't start it (a Codex work session switches runtimes once its thread exists, crow#1874, but one whose runner never started has no thread to move): with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)) or the host's `codex` is missing or too old, it falls back to `terminal`. A Claude Code session isn't held back by the host check: its start says what the host lacks. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is neither Claude Code nor Codex ("The SDK runtime runs Claude Code and Codex only"), for Codex when `harnesses.codex` is false, with the host check's reason ("The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
+**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code`, `codex` (crow#1872) or `opencode` (crow#2037), and, for Codex and OpenCode, this host can start it on the SDK (`harnesses.codex`, `harnesses.opencode` in [`crow agents runtime-status`](#crow-agents-runtime-status): the runner starts it and the host's binary passes); otherwise `terminal`. So a configured default never fails a create, and never puts a Codex session on a runtime that can't start it (a Codex work session switches runtimes once its thread exists, crow#1874, but one whose runner never started has no thread to move): with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)) or the host's `codex` is missing or too old, it falls back to `terminal`. A Claude Code session isn't held back by the host check: its start says what the host lacks. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is none of the three ("The SDK runtime runs Claude Code, Codex and OpenCode only"), for Codex or OpenCode when its `harnesses` entry is false, with the host check's reason ("The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
 
 **Repeating it safely** (crow#1935). When crowd doesn't answer (no connection, a timeout, or a connection closed before the reply), `new-session` exits `75`, and the session may or may not exist. Run it again with the same `--request-key`: a session already created with that key is returned as it is, whatever the other flags say, and otherwise one is created. Only the key is matched, never the name. The key is stored with the session, so this also holds after crowd restarts. A refusal from crowd never exits `75`. `setup.sh` generates a key for each run and does this once by itself, after waiting up to about a minute for crowd to answer `crow find-session --request-key`. A crowd from before the key ignores it, so against one that refuses that lookup `setup.sh` doesn't repeat the request; with a `crow` CLI from before it, `setup.sh` creates the session without a key and never repeats it.
 
@@ -572,7 +572,7 @@ crow start-agent --session <uuid>
 
 The CLI reads the file and sends its text, so `crowd` never opens a path a caller names. The agent runs in the session's primary worktree, in `plan` mode, or `auto` when Settings → Automation launches new coder views in auto (`coderViewAutoPermissionMode`), the same mode the terminal launch uses. A session that already has a conversation resumes it by id instead of starting another; with a prompt, that prompt is the next message in it. With no prompt the runner starts and waits for one.
 
-Refused for a session on the `terminal` runtime, a session with no worktree, and a session whose agent is already running; the SDK runtime's own checks (the flag, an agent it runs, a host ready for that agent, a runner that can start it, no agent in the session's terminal) apply too. A Codex session's runner starts `codex app-server` and resumes its Codex thread ([SDK runtime: Codex](agent-runtime.md#codex)). It returns once the runner reports ready and, with a prompt, has accepted it:
+Refused for a session on the `terminal` runtime, a session with no worktree, and a session whose agent is already running; the SDK runtime's own checks (the flag, an agent it runs, a host ready for that agent, a runner that can start it, no agent in the session's terminal) apply too. A Codex session's runner starts `codex app-server` and resumes its Codex thread ([SDK runtime: Codex](agent-runtime.md#codex)), and an OpenCode work session's starts `opencode serve` ([SDK runtime: OpenCode](agent-runtime.md#opencode)). It returns once the runner reports ready and, with a prompt, has accepted it:
 
 ```json
 {"session_id": "<uuid>", "agent_runtime": "sdk", "conversation_id": "<id>"}
@@ -1519,14 +1519,15 @@ Notes:
 
 ### `crow agents runtime-status`
 
-Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code and Codex. For a Codex it can start, also whether Codex is signed in and how much of its plan is used ([crow#1875](https://github.com/corveil/crow/issues/1875)). Read-only.
+Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code, Codex and OpenCode. For a Codex it can start, also whether Codex is signed in and how much of its plan is used ([crow#1875](https://github.com/corveil/crow/issues/1875)); for an OpenCode it can start, whether Crow's OpenCode is signed in ([crow#2037](https://github.com/corveil/crow/issues/2037)). Read-only.
 
 ```bash
 crow agents runtime-status
-crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, codex: .codex.ok, ready}'
+crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, codex: .codex.ok, opencode: .opencode.ok, ready}'
 crow agents runtime-status | jq '.harnesses'
 crow agents runtime-status | jq '.bundle'
 crow agents runtime-status | jq '.codex_account | {state, method, plan_type, usage: [.usage[] | {window, used_percent}]}'
+crow agents runtime-status | jq -r '.opencode_account | .state, .sign_in_command'
 ```
 
 | Flag        | Required | Description                                                  |
@@ -1542,19 +1543,31 @@ crow agents runtime-status | jq '.codex_account | {state, method, plan_type, usa
     "claude_code_version": "2.1.357",
     "node_min": "18.14.0",
     "codex_min": "0.171.0",
-    "harnesses": ["claude"],
+    "opencode_min": "2.6.7",
+    "harnesses": ["claude", "codex", "opencode"],
     "problem": null
   },
   "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
   "claude": { "found": true, "version": "2.1.357", "ok": true, "warning": null, "problem": null },
-  "codex": { "found": true, "version": "0.171.0", "ok": true, "warning": null, "problem": null },
+  "codex": { "found": false, "version": null, "ok": false, "warning": null, "problem": "Codex (`codex`) was not found. …" },
+  "opencode": { "found": true, "version": "2.6.7", "ok": true, "warning": null, "problem": null },
   "ready": true,
-  "harnesses": { "claude": true, "codex": false },
-  "codex_account": null
+  "harnesses": { "claude": true, "codex": false, "opencode": true },
+  "codex_account": null,
+  "opencode_account": {
+    "state": "signed_in",
+    "providers": [
+      { "name": "Anthropic", "source": "stored", "variable": null },
+      { "name": "OpenAI", "source": "environment", "variable": "OPENAI_API_KEY" }
+    ],
+    "sign_in_command": "OPENCODE_DB=\"$HOME/.local/share/crow/opencode/crow.db\" XDG_DATA_HOME=\"$HOME/.local/share/crow/opencode/data\" opencode auth login --standalone",
+    "problem": null,
+    "checked_at": "2026-12-28T10:00:00Z"
+  }
 }
 ```
 
-With a runner that starts Codex (`harnesses.codex` true), `codex_account` says whether it is signed in:
+With a Codex this host can start (`harnesses.codex` true), `codex_account` says whether it is signed in:
 
 ```json
 {
@@ -1578,12 +1591,14 @@ Notes:
 - **`node`** is `CROW_AGENT_SDK_NODE`, else the first `node` on the login-shell `PATH`, run as `node --version` (5 s limit). It must be `node_min` (18.14.0) or newer. Crow does not ship Node.
 - **`claude`** is the Claude agent's own binary (so `defaults.binaries` applies), run as `claude --version` (20 s limit). Older than 2.1.327, the oldest that reads the runtime's settings over stdin, is a `problem` and `ok: false` (crow#1759). Older than `bundle.claude_code_version` only sets `warning` and leaves `ok: true`.
 - **`codex`** is the Codex agent's own binary (`defaults.binaries` applies), run as `codex --version` (20 s limit). Older than 0.171.0, or than `bundle.codex_min` when that is newer, is a `problem` and `ok: false` (crow#1872, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). `bundle.codex_min` is the floor of the runner's Codex client, null in a bundle built before it.
-- **`bundle.harnesses`** is what the bundle's runner starts, as `agent-runner.mjs --check` listed it when the bundle was built (crow#1872). `null` from a bundle built before it, whose runner starts `claude` only. No release's runner starts `codex` until [crow#1870](https://github.com/corveil/crow/issues/1870), so the example's `codex` passes and `harnesses.codex` is still false.
-- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and `claude` or `codex` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A Codex session's start is refused while `harnesses.codex` is false, a Claude Code session's while `harnesses.claude` is. A harness found but unable to run while the other one runs is a warning in the log line, not a problem.
+- **`opencode`** is the OpenCode agent's own binary (`defaults.binaries` applies), run as `opencode --version` (20 s limit). Older than 2.6.7, or than `bundle.opencode_min` when that is newer, is a `problem` and `ok: false` (crow#2037, [ADR 0050](adr/0050-terminal-only-agents-verdicts.md)). It runs work sessions only.
+- **`bundle.harnesses`** is what the bundle's runner starts, as `agent-runner.mjs --check` listed it when the bundle was built (crow#1872). `null` from a bundle built before it, whose runner starts `claude` only.
+- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and at least one of `claude`, `codex` and `opencode` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A session's start is refused while its agent's entry is false. A harness found but unable to run while another one runs is a warning in the log line, not a problem.
 - **`codex_account`** is Codex's sign-in (crow#1875, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md) decision 8), asked only of a Codex in `harnesses`, else null. The bundle's runner starts a `codex app-server` of its own and asks Codex's `account/read`, then, for a ChatGPT sign-in, `account/rateLimits/read` (15 s limit in all). It runs after the host check, never inside it: a session's start never waits on it, and only this verb does (up to the check's 20 s plus those 15 s; the CLI and the web wait 60 s). Until it answers, a new check carries the last answer. Crow never reads Codex's credential files, never signs it in, and never returns the email. `state` is `signed_in`, `signed_out` (the configured provider needs an OpenAI sign-in and has none) or `not_required` (it takes its own key); null with a `problem` when Codex couldn't be asked. `method` is Codex's own word for the sign-in (`chatgpt`, `apiKey`). Signed out is a warning, not a problem: run `codex login` in a terminal, then `--refresh`.
 - **`codex_account.usage`** is the plan's windows, `five_hour` and `seven_day` first: the check's read, kept current by every Codex SDK session's rate-limit updates, each window its newest (`observed_at`). `status` is `rejected` while a window is at its limit, until `resets_at`. A window whose `resets_at` has passed is left out until its next reading: its number is from before the reset. Empty on an API key or signed out.
 - Versions only, never paths, like `agents list`.
-- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …". A Codex it can start gets a line of its own for its sign-in, once the probe answers: `Codex sign-in: signed in (chatgpt).`, or a `WARNING:` line that says to run `codex login`.
+- **`opencode_account`** is whether Crow's OpenCode is signed in (crow#2037), asked only of an OpenCode in `harnesses`, else null. Crow's OpenCode keeps its sign-ins in a database of its own, so yours don't count, and Crow never reads or copies them. The bundle's runner starts an `opencode serve` of its own there, without your OpenCode config, and asks which providers it is connected to (15 s limit, beside Codex's check and like it after the host check). `state` is `signed_in` (a sign-in is stored there), `environment` (none is, but a provider's key is in the environment) or `signed_out`; null with a `problem` when it couldn't be asked. `providers` has each one's name, its `source` (`stored` or `environment`) and the environment `variable`'s name, never a key. `sign_in_command` is what to run in a terminal to sign in. Signed out is a warning, not a problem: a workspace with a gateway, or a provider whose key is in your OpenCode config, needs no sign-in.
+- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …". A Codex it can start gets a line of its own for its sign-in, once the probe answers: `Codex sign-in: signed in (chatgpt).`, or a `WARNING:` line that says to run `codex login`. So does an OpenCode it can start: `Crow's OpenCode sign-in: signed in (2 providers).`, or a `WARNING:` line with the command to run.
 
 ### `crow agents auth-status`
 
@@ -3840,14 +3855,14 @@ crow start-preview --url "https://github.com/corveil/crow/pull/2012" | jq '{kind
 
 ### `crow start-options`
 
-List the agents New offers, Claude Code and Codex, and what each takes ([crow#1988](https://github.com/corveil/crow/issues/1988)).
+List the agents New offers, Claude Code, Codex and OpenCode, and what each takes ([crow#1988](https://github.com/corveil/crow/issues/1988)).
 
 ```bash
 crow start-options
 crow start-options | jq '.agents[] | {kind, models: [.models[].value], effort_levels}'
 ```
 
-Returns `{"agents": [...], "defaults": {...}}`. Each agent has `kind`, `name`, `available` (its CLI is installed), the runtime a session of each kind would get (`work_runtime`, `manager_runtime`, `review_runtime`), `sdk_problem` (why this machine can't start it on the SDK runtime, or `null`), and its `models`, `effort_levels` and `permission_modes`. The models are the ones a running session last reported; until one has, Claude Code lists `opus`, `sonnet` and `haiku`, and Codex none. `defaults` has the `agent` and `permission_mode` that a `work`, `manager` and `review` session starts with.
+Returns `{"agents": [...], "defaults": {...}}`. Each agent has `kind`, `name`, `available` (its CLI is installed), the runtime a session of each kind would get (`work_runtime`, `manager_runtime`, `review_runtime`), `sdk_problem` (why this machine can't start it on the SDK runtime, or `null`), and its `models`, `effort_levels` and `permission_modes`. The models are the ones a running session last reported; until one has, Claude Code lists `opus`, `sonnet` and `haiku`, and Codex and OpenCode none. OpenCode's `effort_levels` is empty: each of its models names its own. `defaults` has the `agent` and `permission_mode` that a `work`, `manager` and `review` session starts with.
 
 #### The agent a session starts with
 
@@ -3955,13 +3970,13 @@ crow spawn-child --host "Mac mini" --workspace Corveil --repo crow --task "Bump 
 | `--base-branch` | no       | With `--task`: the branch to start from, which must exist on `origin`. Default: the repo's default branch |
 | `--no-notify`   | no       | Send the parent no [child notices](automation.md#child-notices) about this child. Default: notices on |
 | `--host`        | no       | For a session with no parent: the machine it runs on, `this`, another machine's label or id, or `auto` (the `machines.picker` trial). Needs `--workspace`, `--repo` and `--task` |
-| `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the child's agent runs](#the-agent-a-session-starts-with): Claude Code or Codex. Not with another machine as `--host` |
+| `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the child's agent runs](#the-agent-a-session-starts-with): Claude Code, Codex or OpenCode. Not with another machine as `--host` |
 
 **`--task`** makes `{devRoot}/{workspace}/{repo}-{slug}` on `feature/{slug}`, the slug made from the task as `start-work` makes one from a title, with `-2`, `-3` … when the folder, the branch or the session name is taken. The repo must be cloned in the workspace folder; otherwise it is refused, naming the path it looked for. The PR the child opens is linked to it by its branch. The first message asks the child to write that PR's body itself, not with `gh pr create --fill`, giving the task (or a summary of it) and how it verified the change: with no ticket, the body is the PR's only why ([ADR 0039](adr/0039-a-thread-needs-no-ticket.md) rule 5).
 
 **`--pr`** makes `{devRoot}/{workspace}/{repo}-pr-{number}-{slug}` on the PR's branch, tracking `origin`, and gives the child the PR as its `pr` link at creation (`pr_link_id`), with the URL as GitHub gives it, so `--pr` may be typed in any case and carry `/files` or a fragment. An existing local branch of that name is checked out as it is, never reset or deleted. Refused for a closed or merged PR, a PR from a fork, a PR in a repo no workspace clones, and a PR another live session already holds as its `pr` link. If the branch is checked out in one of the parent's worktrees other than its primary, the child **takes that worktree over**: the row moves to the child and the files stay where they are (`took_over_worktree: true`), and the answer's `warning` tells the parent to stop editing, committing or pushing there. When `--parent` names a session other than the one the command runs in (a Manager, or you accepting a [second-PR offer](#crow-pr-offer-list--crow-pr-offer-dismiss)), that session's agent never reads the answer, so the CLI sends `notify_takeover: true` and crowd tells the agent itself, as the Inbox's **Spawn a child** does (and as MCP `spawn_child` does for another session's parent); `parent_notice` says whether it was told. A branch checked out in the parent's primary worktree, or anywhere else, is refused, naming the path.
 
-The child is a work session with no ticket and the parent as its `parent_session_id`. It runs Claude Code, or Codex with `--agent codex`, on the [SDK runtime](agent-runtime.md), so the SDK runtime must be on for work sessions (`crow agents set --sdk-runtime true --work-runtime sdk`); otherwise it is refused, naming that setting. Unless you name them, it takes the parent's model and effort when both run the same agent. Its permission mode is the work sessions' default, but never `auto` unless the parent is in `auto` (it gets `plan` instead); a `--permission-mode` that would let it do more than its parent may is refused. Its worktree gets what `/crow-workspace` writes: the `Crow-Session` commit trailer and hook, `CROW_SESSION_ID`, and, when its agent starts, the gateway env and the trust seed. The first message is the task, or, for a PR, that the child owns PR #N, keeps it green and answers its reviews; both end with the rule: one session, one PR, and `crow spawn-child` for the next one.
+The child is a work session with no ticket and the parent as its `parent_session_id`. It runs Claude Code, or Codex or OpenCode with `--agent codex` or `--agent opencode`, on the [SDK runtime](agent-runtime.md), so the SDK runtime must be on for work sessions (`crow agents set --sdk-runtime true --work-runtime sdk`); otherwise it is refused, naming that setting. Unless you name them, it takes the parent's model and effort when both run the same agent. Its permission mode is the work sessions' default, but never `auto` unless the parent is in `auto` (it gets `plan` instead); a `--permission-mode` that would let it do more than its parent may is refused. Its worktree gets what `/crow-workspace` writes: the `Crow-Session` commit trailer and hook, `CROW_SESSION_ID`, and, when its agent starts, the gateway env and the trust seed. The first message is the task, or, for a PR, that the child owns PR #N, keeps it green and answers its reviews; both end with the rule: one session, one PR, and `crow spawn-child` for the next one.
 
 **With no parent** (run outside a session, with no `--parent` and no `$CROW_SESSION_ID`), it starts a top-level ticketless session: name its `--workspace`. This is what the web UI's New calls for a request with a repo ([crow#1834](https://github.com/corveil/crow/issues/1834), [New](automation.md#new-one-box-that-starts-anything)). With no parent there is no cap and no permission ceiling: it starts in the work sessions' mode.
 

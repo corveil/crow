@@ -1642,6 +1642,42 @@ struct RuntimeSwitchControllerTests {
         #expect(gone.host.problems.isEmpty)
     }
 
+    /// crow#2037: no terminal can resume an OpenCode SDK conversation, which
+    /// is in Crow's own database. A crash loop leaves the session on the SDK,
+    /// stopped, and says a message starts it again.
+    @Test func anOpenCodeSessionsCrashLoopStaysOnTheSDK() async throws {
+        let f = fixture(runtime: .sdk, agent: .openCode, conversation: "ses_1")
+        defer { cleanUp(f) }
+        let note = try #require(f.service.fallBackToTerminalRuntime(sessionID: f.session.id))
+        #expect(f.current.agentRuntime == .sdk && f.current.harnessConversationID == "ses_1")
+        #expect(f.managed.isEmpty)
+        #expect(note.contains("stays on the SDK runtime, stopped") && note.contains("Send it a message"))
+
+        await #expect(throws: (any Error).self) {
+            _ = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+        }
+        #expect(f.current.agentRuntime == .sdk && f.managed.isEmpty)
+    }
+
+    /// crow#2037: with the SDK runtime off nothing can run it there, so it
+    /// moves to the terminal runtime with no terminal, and the operator hears
+    /// that the conversation doesn't come along.
+    @Test func flagOffMovesAnOpenCodeSessionStoppedAndSaysSo() async throws {
+        for conversation in ["ses_1", nil] as [String?] {
+            let f = fixture(runtime: .sdk, agent: .openCode, conversation: conversation)
+            defer { cleanUp(f) }
+            f.host.flag = false
+            await f.service.reconcileSDKRuntimeFlag()
+            #expect(f.current.agentRuntime == .terminal)
+            #expect(f.managed.isEmpty)
+            #expect(f.runtime.recorded.contains("stop flipped"))
+            #expect(f.host.problems.count == 1)
+            let notice = try #require(f.host.problems.first?.1)
+            #expect(notice.contains("crow relaunch-agent --session \(f.session.id.uuidString)"))
+            #expect(notice.contains("on a new conversation"))
+        }
+    }
+
     /// The pill follows `runtimeSwitchable` (crow#1873): Codex work sessions,
     /// reviews and Managers have it now (crow#1874), as Claude Code's do; no
     /// job does, and no other agent's session.
@@ -1655,6 +1691,7 @@ struct RuntimeSwitchControllerTests {
         }
         #expect(!row(.work, .cursor))
         #expect(!row(.manager, .cursor))
+        #expect(!row(.work, .openCode), "until crow#2039")
     }
 
     // MARK: - Reviews (crow#1635)

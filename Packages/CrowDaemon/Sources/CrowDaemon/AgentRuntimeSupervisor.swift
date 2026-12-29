@@ -65,8 +65,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// the host check (`AgentRuntimeStatusService`) passes for that harness.
     struct Tools: Sendable, Equatable {
         var nodePath: String
-        /// The harness's executable: `claude`, or `codex` for a Codex
-        /// session (crow#1872).
+        /// The harness's executable: `claude`, `codex` (crow#1872) or
+        /// `opencode` (crow#2037).
         var binaryPath: String
         var bundle: AgentRuntimeBundle
         var nodeVersion: String?
@@ -104,6 +104,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var additionalDirectories: @Sendable (UUID) async -> [String] = { _ in [] }
         /// The runner's environment (`AgentRuntimeEnvironment`).
         var environment: @Sendable (UUID) async -> [String: String]
+        /// Why the session can't start with this environment, nil when it can:
+        /// an OpenCode session whose workspace has a gateway Crow can't send
+        /// it through (crow#2037). Asked before anything is started.
+        var startRefusal: @Sendable (UUID, _ environment: [String: String]) async -> String? = { _, _ in nil }
         /// Options the session's kind adds to `start`: a review's settings
         /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
         /// the runner as they are.
@@ -509,10 +513,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 "Unknown permission mode \(mode). Use one of: \(modes.joined(separator: ", ")).")
         }
         // Empty is back to the model's default effort.
-        let efforts = AgentComposerOptions.effortLevels(for: agent)
-        if let effort = options.effort, !effort.isEmpty, !efforts.contains(effort) {
-            throw AgentRuntimeError.refused(
-                "Unknown effort \(effort). Use one of: \(efforts.joined(separator: ", ")).")
+        if let effort = options.effort, !effort.isEmpty,
+           let why = AgentComposerOptions.effortProblem(effort, agent: agent) {
+            throw AgentRuntimeError.refused(why)
         }
         return try await inOrder(session) { try await self.setOptionsNow(session, options, commandID: commandID) }
     }
@@ -863,8 +866,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused("Session \(session.name) runs on the terminal runtime, not the SDK runtime.")
         }
         // Work sessions (#1622), reviews (#1635), scheduled job runs (#1633)
-        // and Managers (crow#1634) on Claude Code; work sessions on Codex
-        // (crow#1872). The same predicate the create paths use.
+        // and Managers (crow#1634) on Claude Code and Codex; work sessions on
+        // OpenCode (crow#2037). The same predicate the create paths use.
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
@@ -929,16 +932,23 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused("Session \(session.name) has no worktree to run in.")
         }
         let environment = await sessions.environment(id)
+        if let refusal = await sessions.startRefusal(id, environment) {
+            throw AgentRuntimeError.refused("Session \(session.name) can't start on the SDK runtime. \(refusal)")
+        }
         let mode: String
-        if let stored = session.agentPermissionMode,
-           AgentRuntimePermissionMode.modes(for: session.agentKind).contains(stored) {
+        if let stored = session.agentPermissionMode, AgentRuntimePermissionMode.all.contains(stored) {
             mode = stored
         } else {
             mode = AgentRuntimePermissionMode.initial(
                 for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode(),
                 reviewAutoPermissionMode: await sessions.reviewAutoPermissionMode(),
                 managerAutoPermissionMode: await sessions.managerAutoPermissionMode())
-            await sessions.setPermissionMode(id, mode)
+            // A mode the agent lacks (`auto` on OpenCode, crow#2037) goes to
+            // the runner as asked: it starts in `default` and says so in the
+            // view, and that notice's mode is the one kept.
+            if AgentRuntimePermissionMode.modes(for: session.agentKind).contains(mode) {
+                await sessions.setPermissionMode(id, mode)
+            }
         }
         let version = Self.bundleVersion(tools.bundle)
         var record = AgentRunnerRecord(
@@ -946,7 +956,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             protocolVersion: tools.bundle.versions.runnerProtocol ?? Self.runnerProtocols.upperBound,
             bundleVersion: version, nodeVersion: tools.nodeVersion, sdkVersion: tools.bundle.versions.sdkVersion,
             claudeVersion: tools.harness == .claude ? tools.binaryVersion : nil,
-            codexVersion: tools.harness == .codex ? tools.binaryVersion : nil, createdAt: now())
+            codexVersion: tools.harness == .codex ? tools.binaryVersion : nil,
+            opencodeVersion: tools.harness == .opencode ? tools.binaryVersion : nil,
+            harness: tools.harness.rawValue, createdAt: now())
         // The record first: it names the bundle folder before it exists, so
         // a prune never takes a copy a runner is about to start from.
         do {
@@ -1085,10 +1097,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             observedAt: o["observed_at"]?.stringValue)
     }
 
-    /// The harness a runner runs, from its record: a Codex runner's names
-    /// its `codex` (crow#1872), and every other one runs Claude Code.
+    /// The harness a runner runs, as its record names it (crow#2037). One a
+    /// newer crowd started may be `unknown` here, and matches no session. A
+    /// record from before crow#2037 names none: it ran Codex when it names a
+    /// `codex` (crow#1872), else Claude Code, the only two there were.
     static func harness(of record: AgentRunnerRecord) -> AgentRuntimeHarness {
-        record.codexVersion != nil ? .codex : .claude
+        if let named = record.harness { return AgentRuntimeHarness(rawValue: named) }
+        return record.codexVersion != nil ? .codex : .claude
     }
 
     /// Why a runner can't go on serving `session`, nil when it can: it runs
@@ -1116,11 +1131,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// The `start` options for `session`'s runner.
     ///
-    /// Both harnesses get `cwd`, `harness`, the permission mode, `resume`
+    /// Every harness gets `cwd`, `harness`, the permission mode, `resume`
     /// (the session's conversation id: Claude's SDK session id, Codex's
-    /// thread id), the model and effort chosen for the session when its
-    /// harness takes them, and `import_history` when the store holds nothing
-    /// of the conversation it resumes (crow#1686; Codex's since crow#1874).
+    /// thread id, OpenCode's session id), the model and effort chosen for the
+    /// session when its harness takes them, and `import_history` when the
+    /// store holds nothing of the conversation it resumes (crow#1686; Codex's
+    /// since crow#1874; OpenCode's runner can't read it back, and says so).
     /// Then each harness's own:
     ///
     /// - **Claude Code** (crow#1618): its executable as `claude`, which every
@@ -1131,6 +1147,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///   form of `additional_directories`; and what `sessions.startOptions`
     ///   adds for it (`gateway`, ADR 0042 decision 3; a review's
     ///   `review_isolation`, crow#1875).
+    /// - **OpenCode** (crow#2037): its executable as `binary`, and what
+    ///   `sessions.startOptions` adds for it (`gateway`, `exclude_env`). Its
+    ///   runner refuses Claude Code's own options.
+    /// - **A harness this crowd doesn't know** gets none: `tools(harness)`
+    ///   refuses it before this.
     ///
     /// What `sessions.startOptions` adds (a review's settings sources and
     /// flag settings, #1635; a Codex session's gateway route) never replaces
@@ -1152,7 +1173,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // other harness's choice stays behind (crow#1872).
         if let model = session.currentAgentModel, !model.isEmpty { options["model"] = .string(model) }
         if let effort = session.currentAgentEffort,
-           AgentComposerOptions.effortLevels(for: session.agentKind).contains(effort) {
+           AgentComposerOptions.effortProblem(effort, agent: session.agentKind) == nil {
             options["effort"] = .string(effort)
         }
         // A conversation the store has nothing of (a session switched from
@@ -1166,7 +1187,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             options["binary"] = .string(tools.binaryPath)
             let extra = await sessions.additionalDirectories(id)
             if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
-        default:
+        case .opencode:
+            options["binary"] = .string(tools.binaryPath)
+        case .unknown:
+            break
+        case .claude:
             options["claude"] = .string(tools.binaryPath)
             // Suggested next messages (#1734), always sent so the runner never
             // guesses. Read per start: a change applies to runners started after it.
@@ -1568,7 +1593,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // when Codex reported it, not when this update came: the runner
             // re-sends every window it has seen, and a re-sent one must not
             // replace a newer reading from the probe or another session.
-            if slot.record.codexVersion != nil, let codexUsage, !limits.isEmpty {
+            if Self.harness(of: slot.record) == .codex, let codexUsage, !limits.isEmpty {
                 let received = now()
                 for limit in limits.compactMap(Self.rateLimit) {
                     codexUsage.record([limit], at: limit.observedAtDate ?? received)
@@ -2236,6 +2261,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if let node = slot.record.nodeVersion { versions["node"] = node }
             if let claude = slot.record.claudeVersion { versions["claude"] = claude }
             if let codex = slot.record.codexVersion { versions["codex"] = codex }
+            if let opencode = slot.record.opencodeVersion { versions["opencode"] = opencode }
         }
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,

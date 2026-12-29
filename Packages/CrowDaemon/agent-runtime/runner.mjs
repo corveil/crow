@@ -19,7 +19,8 @@
 //
 // `node runner.mjs --codex-account <codex>` prints one line and exits 0:
 // Codex's sign-in and usage, from a `codex app-server` of its own
-// (codex-account.mjs, crow#1875). crowd's host check runs it.
+// (codex-account.mjs, crow#1875). crowd's host check runs it. `--opencode-account
+// <opencode>` does the same for Crow's OpenCode (opencode-account.mjs, crow#2037).
 //
 // A harness's SDK is loaded when crowd's `start` names that harness, never
 // before (crow#1868): the Agent SDK is Claude's, and a runner that runs
@@ -73,6 +74,7 @@ const { values: args } = parseArgs({
     record: { type: 'string' },
     check: { type: 'boolean' },
     'codex-account': { type: 'string' },
+    'opencode-account': { type: 'string' },
   },
 });
 
@@ -99,7 +101,7 @@ const harnesses = {
       createBridge: (bridgeDeps) => createCodexBridge({ ...bridgeDeps, spawnAppServer: spawnCodexAppServer }),
     };
   },
-  // OpenCode drives its own `opencode serve` (crow#2036). crowd starts none of these sessions yet (crow#2037).
+  // OpenCode drives its own `opencode serve` (crow#2036).
   opencode: async () => {
     const { createOpencodeBridge, opencodeStartProblem } = await import('./opencode-bridge.mjs');
     return { startProblem: opencodeStartProblem, createBridge: createOpencodeBridge };
@@ -122,6 +124,13 @@ if (args['codex-account'] != null) {
     codexPath: args['codex-account'], spawnAppServer: spawnCodexAppServer, env: process.env,
     cwd: process.env.HOME || '/', crowVersion: sdkVersion(),
   });
+  await new Promise((resolve) => process.stdout.write(JSON.stringify(answer) + '\n', resolve));
+  process.exit(0);
+}
+
+if (args['opencode-account'] != null) {
+  const { probeOpencodeAccount } = await import('./opencode-account.mjs');
+  const answer = await probeOpencodeAccount({ binary: args['opencode-account'], env: process.env });
   await new Promise((resolve) => process.stdout.write(JSON.stringify(answer) + '\n', resolve));
   process.exit(0);
 }

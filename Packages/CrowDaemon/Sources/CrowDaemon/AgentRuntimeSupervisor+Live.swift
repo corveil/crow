@@ -2,6 +2,7 @@ import CrowClaude
 import CrowCodex
 import CrowCore
 import CrowEngine
+import CrowOpenCode
 import CrowPersistence
 import Foundation
 
@@ -71,10 +72,17 @@ extension AgentRuntimeSupervisor.Sessions {
                         session: session, sessionService: sessionService, telemetryPort: telemetryPort)
                     // A review's runner reads no settings from its clone, so
                     // its gateway headers come in here (#1635). A Codex
-                    // runner's gateway key does too (crow#1872).
+                    // runner's gateway key does too (crow#1872), and an
+                    // OpenCode runner's (crow#2037).
                     sessionService?.applyReviewRunnerGateway(&env, sessionID: id)
                     sessionService?.applyCodexRunnerGateway(&env, sessionID: id)
+                    sessionService?.applyOpencodeRunnerGateway(&env, sessionID: id)
                     return env
+                }
+            },
+            startRefusal: { id, environment in
+                await MainActor.run {
+                    sessionService?.opencodeGatewayRefusal(sessionID: id, environment: environment)
                 }
             },
             startOptions: { id in
@@ -193,9 +201,10 @@ extension AgentRuntimeSupervisor.Sessions {
 }
 
 extension AgentRuntimeSupervisor {
-    /// Node, the harness's binary (Claude Code, or Codex, crow#1872) and the
-    /// bundle, once the host check passes for that harness. A refusal names
-    /// what is missing.
+    /// Node, the harness's binary (Claude Code's, Codex's (crow#1872) or
+    /// OpenCode's (crow#2037)) and the bundle, once the host check passes for
+    /// that harness. A refusal names what is missing. A harness this crowd
+    /// doesn't know is refused, never started as Claude Code.
     static func liveTools(
         status service: AgentRuntimeStatusService, harness: AgentRuntimeHarness
     ) async -> Result<Tools, AgentRuntimeError> {
@@ -227,7 +236,16 @@ extension AgentRuntimeSupervisor {
             return .success(Tools(
                 nodePath: node, binaryPath: codex, bundle: bundle,
                 nodeVersion: status.node.version, binaryVersion: status.codex.version, harness: .codex))
-        default:
+        case .opencode:
+            guard let opencode = OpenCodeAgent().launchBinary() else {
+                return .failure(.refused("No opencode for the SDK runtime to start."))
+            }
+            return .success(Tools(
+                nodePath: node, binaryPath: opencode, bundle: bundle,
+                nodeVersion: status.node.version, binaryVersion: status.opencode.version, harness: .opencode))
+        case .unknown(let name):
+            return .failure(.refused("The SDK runtime doesn't run \(name)."))
+        case .claude:
             guard let claude = ClaudeCodeAgent().launchBinary() else {
                 return .failure(.refused("No claude for the SDK runtime to start."))
             }

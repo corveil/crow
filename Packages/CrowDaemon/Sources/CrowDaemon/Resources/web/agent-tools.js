@@ -13,7 +13,8 @@
 //   web          a web search (the query and its links), a fetched or opened
 //                page (URL, prompt), a search in a page
 //   file_read    reads and searches (Read, Grep, Glob, LS, Codex's
-//                view_image): one line, expanding to the result
+//                view_image, OpenCode's read, glob and grep): one line,
+//                expanding to the result
 //   mcp          an MCP or dynamic tool: "server · tool", its arguments as
 //                JSON and its result
 //   todo         Claude's TodoWrite and task tools: one line, no body; the
@@ -56,12 +57,14 @@
 //   inputHunks(item, input, hasResult)  the diff its input describes, when
 //                         the result has none: hunks, 'unavailable' or null
 //   mcpName(item)         { server, tool }; `server` null for a bare tool
+//   noDiff(item)          why a change that was made has no diff to show
 //
 // Claude's reader knows its tools by name, so its rows read as they did
 // before crow#1873, and a call stored without `tool_kind` takes its name's
 // kind (runtime-events.mjs toolKind). Codex's reads the items its runner
-// maps from `codex app-server` (codex-events.mjs). A harness this build
-// doesn't know gets the generic reader: the contract's fields, by kind.
+// maps from `codex app-server` (codex-events.mjs), and OpenCode's the calls
+// its runner maps from OpenCode's server (opencode-events.mjs). A harness this
+// build doesn't know gets the generic reader: the contract's fields, by kind.
 
 // The row each contract kind draws as.
 const AGENT_ROW_KINDS = {
@@ -138,6 +141,7 @@ const agentGenericToolReader = {
     return kind === 'add' ? 'create' : kind === 'delete' ? 'delete' : 'update';
   },
   inputHunks() { return null; },
+  noDiff() { return 'No diff: the file was too large to diff, or the diff timed out.'; },
   mcpName(item) {
     const name = agentStr(item && item.tool_name);
     return agentMcpName(name) || { server: 'mcp', tool: name };
@@ -233,7 +237,51 @@ const agentCodexToolReader = Object.assign({}, agentGenericToolReader, {
   },
 });
 
-const AGENT_TOOL_READERS = { claude: agentClaudeToolReader, codex: agentCodexToolReader };
+// OpenCode, as its runner maps its server's calls (opencode-events.mjs,
+// crow#2037): `shell` with its exit code, `read` with its lines, `glob` and
+// `grep`, `edit` and `write` with the edit in their input, `patch` one file
+// per call with the diff in its result, `webfetch`, `websearch`, and MCP tools
+// as `mcp__server__tool`.
+const agentOpencodeToolReader = Object.assign({}, agentGenericToolReader, {
+  name: 'opencode',
+  // A shell call that asked for the background. It has no launch placeholder:
+  // its output is the command's own.
+  backgroundLaunch(item) { return agentInput(item).background === true; },
+  fileRead(item) {
+    const input = agentInput(item);
+    const path = input.file_path || input.path;
+    switch (item.tool_name) {
+      case 'read': return { mode: 'read', path, offset: input.offset, limit: input.limit };
+      case 'glob': case 'grep': return { mode: item.tool_name, path, pattern: agentStr(input.pattern) };
+      default: return agentGenericToolReader.fileRead(item);
+    }
+  },
+  // Until it is approved or done, `write` doesn't say whether the file is new.
+  changeKind(item) {
+    const kind = agentGenericToolReader.changeKind(item);
+    return kind === 'update' && item.tool_name === 'write' ? 'write' : kind;
+  },
+  // The edit a call asked for, when its result has no diff: declined, failed
+  // or still waiting.
+  inputHunks(item, input, hasResult) {
+    if (hasResult) return 'unavailable';
+    if (item.tool_name === 'edit' && (typeof input.old_string === 'string' || typeof input.new_string === 'string')) {
+      return [agentComputedHunk(input.old_string, input.new_string, 'edit')];
+    }
+    if (item.tool_name === 'write' && typeof input.content === 'string') {
+      return [agentComputedHunk('', input.content, 'content')];
+    }
+    return null;
+  },
+  noDiff(item) {
+    return item.tool_name === 'write' ? 'No diff: OpenCode reports none when it writes over a file.'
+      : agentGenericToolReader.noDiff(item);
+  },
+});
+
+const AGENT_TOOL_READERS = {
+  claude: agentClaudeToolReader, codex: agentCodexToolReader, opencode: agentOpencodeToolReader,
+};
 
 // The open view's harness, else null.
 function agentCurrentHarness() {
@@ -740,7 +788,7 @@ agentToolRenderers.file_change = {
     }
     if (diff && diff.unavailable) {
       frag.appendChild(el('div', 'agent-call-note', diff.held ? 'Held for review: the file is unchanged.'
-        : 'No diff: the file was too large to diff, or the diff timed out.'));
+        : agentCtxReader(ctx).noDiff(item)));
     } else if (diff && diff.cut && !diff.hunks.length) {
       frag.appendChild(el('div', 'agent-call-note', 'The change was too large to keep whole, so there is no diff.'));
     } else if (diff && diff.hunks.length) {

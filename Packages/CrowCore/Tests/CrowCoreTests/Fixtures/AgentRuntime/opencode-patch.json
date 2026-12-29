@@ -283,7 +283,6 @@
       "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
       "tool_name": "patch",
       "reason": "Files: README.md, NOTES.old\nFor the session, it would allow every file edit.",
-      "blocked_path": "README.md",
       "offered_decisions": [
         "accept",
         "accept_for_session",
@@ -311,7 +310,6 @@
       "item_id": "item:opencode:ses_d4140fbd8ffec258k2uCMkI2Fi:msg_2bebf0465001okrPR3z7h0Sca4:call_1_0",
       "tool_name": "patch",
       "reason": "Files: README.md, NOTES.old\nFor the session, it would allow every file edit.",
-      "blocked_path": "README.md",
       "offered_decisions": [
         "accept",
         "accept_for_session",

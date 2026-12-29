@@ -43,7 +43,7 @@ public struct NewSession: ParsableCommand {
     @Option(name: .long, help: ArgumentHelp(
         "How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions.",
         discussion: "sdk needs the SDK runtime on (crow agents set --sdk-runtime true), a work session, and Claude "
-            + "Code or Codex; an explicit sdk the session can't use is refused, and no session is created.",
+            + "Code, Codex or OpenCode; an explicit sdk the session can't use is refused, and no session is created.",
         valueName: "terminal|sdk"))
     var runtime: String?
     @Option(name: .long, help: ArgumentHelp(
@@ -135,10 +135,11 @@ public struct StartAgent: ParsableCommand {
         SDK runtime as the configured default). The agent runs in the session's \
         primary worktree, in plan mode, or auto mode when Settings → Automation \
         launches new coder views in auto. A session that already has a \
-        conversation resumes it by id (for Codex, its thread). Refused for a \
+        conversation resumes it by id (for Codex, its thread; for OpenCode, its session). Refused for a \
         terminal session, a session with no worktree, a session whose agent is \
-        already running, and a Codex session when this host's codex is missing \
-        or too old or Crow's runner can't start Codex (the error says which). Returns \
+        already running, and a Codex or OpenCode session when this host's codex or \
+        opencode is missing or too old or Crow's runner can't start it (the error \
+        says which). Returns \
         once the runner is up and, with a prompt, has accepted it; fails after \
         60 s, naming the step that didn't finish. Running it again after a \
         failure finishes that launch: the runner left without its first message \

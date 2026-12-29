@@ -14,6 +14,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
+import { probeOpencodeAccount } from './opencode-account.mjs';
 import { DECLINE_MESSAGE } from './opencode-requests.mjs';
 import { SERVER_ENV } from './opencode-server.mjs';
 import { schemaErrors } from './fixtures/harness.mjs';
@@ -323,4 +324,45 @@ live('the server goes when its runner is killed, and so does the command it was 
     for (let i = 0; i < 100 && commands(); i += 1) await pause(50);
     assert.equal(commands(), 0, 'a command outlived its runner');
   } finally { runner.kill('SIGKILL'); world.close(); }
+});
+
+live('the sign-in check reads OpenCode\'s answer, names no key and starts none of the user\'s MCP servers (crow#2037)', async () => {
+  const own = { command: [process.execPath, '-e', `require('fs').appendFileSync(process.env.HOME + '/mcp-started', 'x')`], type: 'local' };
+  const world = await liveWorld({ respond: () => [{ text: 'ok' }], config: { mcp: { servers: { mine: own } } } });
+  try {
+    const ask = (env = {}) => probeOpencodeAccount({ binary, env: { ...world.env, ...env } });
+    const out = await ask();
+    assert.equal(out.problem, null);
+    assert.equal(out.state, 'signed_out', JSON.stringify(out));
+    assert.deepEqual((await ask({ ANTHROPIC_API_KEY: FAKE_KEY })).providers, [{ name: 'Anthropic', source: 'environment', variable: 'ANTHROPIC_API_KEY' }]);
+    assert.ok(!JSON.stringify(await ask({ ANTHROPIC_API_KEY: FAKE_KEY })).includes(FAKE_KEY));
+    assert.ok(!existsSync(join(world.root, 'mcp-started')), 'the user\'s MCP server was started');
+    // A session does start it, so the line above says something.
+    const l = liveBridge({ binary, world });
+    try {
+      await l.bridge.load();
+      for (let i = 0; i < 100 && !existsSync(join(world.root, 'mcp-started')); i += 1) await pause(50);
+      assert.ok(existsSync(join(world.root, 'mcp-started')));
+    } finally { await l.bridge.close(); }
+  } finally { world.close(); }
+});
+
+live('Crow\'s terminal plugin finds out, whichever plugin loads first, that a runner started its server (crow#2037)', async () => {
+  // The check itself, as OpenCodeHookConfigWriter.swift writes it into the plugin.
+  const swift = readFileSync(new URL('../../CrowOpenCode/Sources/CrowOpenCode/OpenCodeHookConfigWriter.swift', import.meta.url), 'utf8');
+  const [, check] = swift.match(/static let sdkRuntimeCheck =\s+#"(.+)"#/);
+  const plugin = (id) => `import { appendFileSync } from "node:fs";
+    export default { id: "${id}", async setup() { appendFileSync(process.env.HOME + "/checks", "${id} " + ${check} + "\\n"); } };\n`;
+  const world = await liveWorld({ respond: () => [{ text: 'ok' }], files: { '.opencode/plugins/crow-hooks.js': plugin('project') } });
+  const global = join(world.root, '.config', 'opencode', 'plugins');
+  mkdirSync(global, { recursive: true });
+  writeFileSync(join(global, 'crow-hooks.js'), plugin('global'));
+  const l = liveBridge({ binary, world });
+  try {
+    await l.bridge.load();
+    l.send('hi');
+    await l.until('turn.completed');
+    const checks = readFileSync(join(world.root, 'checks'), 'utf8').trim().split('\n');
+    assert.deepEqual([...new Set(checks)].sort(), ['global true', 'project true']);
+  } finally { await l.bridge.close(); world.close(); }
 });

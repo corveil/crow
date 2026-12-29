@@ -87,26 +87,34 @@ public struct AgentsList: ParsableCommand {
 public struct AgentsRuntimeStatus: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "runtime-status",
-        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code and Codex",
+        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code, Codex and OpenCode",
         discussion: """
         `bundle` is the Agent SDK runtime crowd ships: whether it is present, \
         its protocol, the SDK and Claude Code versions it was built with, and \
-        the oldest Codex its client accepts (`codex_min`). `node`, `claude` and \
-        `codex` are what crowd found on this host (versions only, never \
+        the oldest Codex and OpenCode it accepts (`codex_min`, `opencode_min`). \
+        `node`, `claude`, `codex` and `opencode` are what crowd found on this host (versions only, never \
         paths). `harnesses` says which agents this host can start on it, and \
         `ready` is true when the bundle and Node can run at least one. Node \
-        must be 18.14.0 or newer and Codex 0.171.0 or newer. A Claude Code \
-        older than the SDK's version is a warning, not a failure.
+        must be 18.14.0 or newer, Codex 0.171.0 or newer and OpenCode 2.6.7 or \
+        newer. A Claude Code older than the SDK's version is a warning, not a failure.
 
         `codex_account` is Codex's sign-in (signed_in, signed_out or \
         not_required) and its 5-hour and weekly usage, asked of Codex itself \
         (`account/read`); Crow never reads Codex's credential files. Signed \
         out, run `codex login`.
 
+        `opencode_account` is the sign-in of Crow's own OpenCode, which has its \
+        own database and shares none of yours: signed_in, environment (only a \
+        provider key in an environment variable) or signed_out, and the \
+        providers by name. Crow asks OpenCode; it never reads or copies a \
+        credential, nor asks for one. `sign_in_command` signs in to Crow's. \
+        Signed out, OpenCode still has the models that need no account.
+
         crowd checks at startup and when config.json changes, and answers from \
-        that cache. --refresh checks again now (`claude --version` and \
-        `codex --version` can take up to 20 seconds, and Codex's sign-in up to \
-        15 more). Whether a session can start never waits on the sign-in.
+        that cache. --refresh checks again now (`claude --version`, \
+        `codex --version` and `opencode --version` can take up to 20 seconds, \
+        and the sign-ins up to 15 more). Whether a session can start never \
+        waits on a sign-in.
         """
     )
 
@@ -117,8 +125,9 @@ public struct AgentsRuntimeStatus: ParsableCommand {
 
     public func run() throws {
         let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
-        // node --version (5 s), claude --version and codex --version (20 s
-        // each) run in parallel, then Codex's sign-in probe (15 s, crow#1875).
+        // node --version (5 s), and claude, codex and opencode --version (20 s
+        // each) run in parallel, then the Codex and OpenCode sign-in probes
+        // (15 s, in parallel too).
         printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 60))
     }
 }
@@ -174,9 +183,9 @@ public struct AgentsSet: ParsableCommand {
         --runtime`), and --manager-runtime terminal|sdk the one new Managers \
         (the primary Manager, when it is first created, included) get. Coding \
         sessions, reviews, scheduled jobs and Managers can run on the SDK in \
-        this release with Claude Code or Codex (Codex where `crow agents \
-        runtime-status` says this host can start it); anything else stays in \
-        a terminal. --sdk-continue-after-restart true|false decides whether, \
+        this release with Claude Code or Codex, and coding sessions with \
+        OpenCode too (Codex and OpenCode where `crow agents runtime-status` \
+        says this host can start them); anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \

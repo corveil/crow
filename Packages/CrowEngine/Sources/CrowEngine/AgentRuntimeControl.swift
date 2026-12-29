@@ -223,8 +223,10 @@ public enum AgentComposerOptions {
     /// no Codex model takes.
     public static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh"]
 
-    /// The effort levels `agent`'s SDK session takes; none for an agent the
-    /// runtime doesn't run.
+    /// The effort levels every model of `agent` picks from; none for an agent
+    /// the runtime doesn't run, and none for OpenCode, whose models each name
+    /// their own (its variants): only a session's model list says which. What
+    /// may be asked for is ``effortProblem(_:agent:)``'s to say.
     public static func effortLevels(for agent: AgentKind) -> [String] {
         switch agent {
         case .claudeCode: effortLevels
@@ -233,8 +235,23 @@ public enum AgentComposerOptions {
         }
     }
 
+    /// Why `effort` can't be one of `agent`'s, nil when it can. OpenCode's
+    /// (crow#2037) is a variant the model names itself, so only its form is
+    /// checked here (the runner's `EFFORT_RE`), and the session's own model
+    /// list, once known, says whether the model has it (``refusal``).
+    public static func effortProblem(_ effort: String, agent: AgentKind) -> String? {
+        if agent == .openCode {
+            let ok = effort.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil
+            return ok ? nil : "\(effort) isn't an effort. OpenCode's are its model's variants, such as high."
+        }
+        let levels = effortLevels(for: agent)
+        return levels.contains(effort)
+            ? nil : "Unknown effort \(effort). Use one of: \(levels.joined(separator: ", "))."
+    }
+
     /// The modes the picker offers `agent`'s SDK session: ``pickerModes``,
-    /// for Codex as for Claude Code (ADR 0042, decision 4).
+    /// for Codex as for Claude Code (ADR 0042, decision 4). OpenCode's have no
+    /// Auto (ADR 0050).
     public static func pickerModes(for agent: AgentKind) -> [String] {
         let modes = AgentRuntimePermissionMode.modes(for: agent)
         return pickerModes.filter(modes.contains)
@@ -242,10 +259,11 @@ public enum AgentComposerOptions {
 
     /// Whether `agent`'s Auto mode depends on the model: Claude Code's runs
     /// only on a model that `supportsAutoMode`. Codex's is its own reviewer
-    /// (ADR 0042), so every Codex model takes it (crow#1872). Offering and
-    /// setting Auto both follow this, so neither refuses what the other offers.
+    /// (ADR 0042), so every Codex model takes it (crow#1872), and OpenCode has
+    /// none on any model (crow#2037). Offering and setting Auto both follow
+    /// this, so neither refuses what the other offers.
     public static func autoModePerModel(for agent: AgentKind) -> Bool {
-        agent != .codex
+        agent == .claudeCode
     }
 
     /// What `--model` and `--effort` take to go back to Claude Code's
@@ -445,13 +463,23 @@ public enum AgentRuntimePermissionMode {
 
     /// The modes `agent`'s SDK session may run in (crow#1872): all five for
     /// Claude Code, and for Codex, whose runner maps each to an approval
-    /// policy, a reviewer and a sandbox (ADR 0042, decision 4). None for an
-    /// agent the runtime doesn't run.
+    /// policy, a reviewer and a sandbox (ADR 0042, decision 4). OpenCode has
+    /// no `auto` (ADR 0050): with no sandbox and no reviewer it would run
+    /// everything unasked. None for an agent the runtime doesn't run.
     public static func modes(for agent: AgentKind) -> [String] {
         switch agent {
         case .claudeCode, .codex: all
+        case .openCode: all.filter { $0 != "auto" }
         default: []
         }
+    }
+
+    /// The mode `agent`'s session runs in when `mode` is asked for: that one,
+    /// or `default` for one the agent lacks (`auto` on OpenCode, crow#2037),
+    /// as its runner starts it.
+    public static func effective(_ mode: String, for agent: AgentKind) -> String {
+        let modes = modes(for: agent)
+        return modes.isEmpty || modes.contains(mode) ? mode : "default"
     }
 
     /// The mode a session's first SDK start uses: what its terminal launch

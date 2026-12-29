@@ -48,7 +48,7 @@ public struct ChildSpawnRequest: Equatable, Sendable {
     /// `--no-notify` (`notify: false`) turns it off. Means nothing without a
     /// parent.
     public var notifyParent: Bool
-    /// The agent (Claude Code or Codex), model, effort and permission mode
+    /// The agent (one the SDK runtime runs), model, effort and permission mode
     /// (crow#1988). Whatever is left out is the parent's or the default's.
     public var choice: AgentStartChoice
 
@@ -203,6 +203,11 @@ extension ChildSpawn {
     /// session that never started on it (a terminal session), the mode its
     /// launch used for its kind.
     public static func parentPermissionMode(_ parent: Session, config: AppConfig) -> String {
+        // An OpenCode parent asked for `auto` runs in `default` (crow#2037).
+        AgentRuntimePermissionMode.effective(askedPermissionMode(parent, config: config), for: parent.agentKind)
+    }
+
+    private static func askedPermissionMode(_ parent: Session, config: AppConfig) -> String {
         if let mode = parent.agentPermissionMode { return mode }
         if parent.kind == .job { return AgentRuntimePermissionMode.job(autoPermissionMode: config.jobsAutoPermissionMode) }
         return AgentRuntimePermissionMode.initial(
