@@ -633,7 +633,7 @@ A second PR whose branch is checked out in the session's **primary** worktree (t
 
 ### New: one box that starts anything
 
-**+** in the web sidebar opens **New** in the main pane (`#/new-session`): one box that takes a request in your own words, an issue link or a pull request link (crow#1834, crow#1988). A line under the box says what Start will do, before you press it.
+**+** in the web sidebar opens **New** in the main pane (`#/new-session`): one box that takes a request in your own words, an issue link or a pull request link (crow#1834, crow#1988). It sits in the middle of the pane under a question, **What should we build in `<repo>`?**, and the repo's name there is the Repo picker. A line under the box says what Start will do, before you press it. Start fills in once there is something to start.
 
 | In the box | Start makes |
 |---|---|

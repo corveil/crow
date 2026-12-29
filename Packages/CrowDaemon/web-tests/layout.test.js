@@ -412,6 +412,7 @@ async function newBox(chrome, where, size) {
   }, sel, value);
   const URL_OF = 'https://github.com/acme-industries/warehouse-inventory-api/';
   const states = [
+    ['empty', () => pick('.qs-repo', 'site'), 'Say what you want done'],
     ['request', async () => { await pick('.qs-repo', 'warehouse-inventory-api'); await type('Stop the counts going negative.'); },
       'Starts a Claude session in warehouse-inventory-api'],
     ['options', async () => { await page.run(() => { document.querySelector('.nb-options').open = true; }); await pick('.nb-agent', 'codex');
