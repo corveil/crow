@@ -30,6 +30,7 @@ struct ManagerSDKRuntimeTests {
         func recordAccepted(commandID: String, type: String, sessionID: UUID) async throws {
             lock.withLock { accepted[commandID] = type }
         }
+        func hasTurn(session: UUID, messageID: UUID) async throws -> Bool { false }
         func recentConversation(session: UUID, itemLimit: Int) async -> String? {
             lock.withLock { conversations[session] }
         }

@@ -224,7 +224,7 @@ public final class SDKJobRunner {
     private var again: Set<UUID> = []
     /// Turns the store reads per decision: a job's own turns, any of the
     /// operator's, and recovery's continuations fit well inside it.
-    static let turnWindow = 50
+    nonisolated static let turnWindow = 50
 
     /// Set once crowd has reattached the runners a previous crowd left and
     /// recovery has run. Until then nothing is sent: a runner that reads as

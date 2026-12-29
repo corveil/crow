@@ -22,6 +22,7 @@ import Foundation
 
 /// What crowd's SDK event store (#1619) gives a Manager: the receipts its
 /// brief is recorded under, and its recent conversation for a handoff brief.
+/// And a review: whether its brief reached the agent (crow#2039).
 public protocol AgentRuntimeRecords: Sendable {
     /// Whether a command with this id was accepted.
     func isAccepted(commandID: String) async -> Bool
@@ -30,6 +31,9 @@ public protocol AgentRuntimeRecords: Sendable {
     /// The newest messages of the session's conversation, oldest first, as
     /// plain lines. Nil when nothing is stored.
     func recentConversation(session: UUID, itemLimit: Int) async -> String?
+    /// Whether the session has the turn that the message sent under
+    /// `messageID` opened: it reached the agent.
+    func hasTurn(session: UUID, messageID: UUID) async throws -> Bool
 }
 
 extension AgentEventStore: AgentRuntimeRecords {
@@ -39,6 +43,13 @@ extension AgentEventStore: AgentRuntimeRecords {
 
     public func recordAccepted(commandID: String, type: String, sessionID: UUID) async throws {
         try append(session: sessionID, events: [], command: AgentCommand(id: commandID, type: type, sessionID: sessionID))
+    }
+
+    public func hasTurn(session: UUID, messageID: UUID) async throws -> Bool {
+        let recent = try recoveryView(session: session, turnLimit: SDKJobRunner.turnWindow).recentTurns
+        let turns = Dictionary(recent.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
+        let expected = AgentRuntimeID.turn(userMessageUUID: messageID.uuidString.lowercased())
+        return SDKJobRunner.turn(expected, in: turns) != nil
     }
 
     public func recentConversation(session: UUID, itemLimit: Int) async -> String? {

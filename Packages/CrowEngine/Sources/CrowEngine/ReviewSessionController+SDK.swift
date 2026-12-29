@@ -35,15 +35,30 @@ extension ReviewSessionController {
         AgentRuntimeRecoveryPolicy.messageUUID(for: "review:\(sessionID.uuidString.lowercased()):kickoff")
     }
 
-    /// An SDK review whose kickoff a `crowd` exit cut short: still open, on
-    /// the SDK runtime, with no conversation and its prompt never sent.
-    /// Nothing else re-drives one: recovery acts on a cut turn, and there is
-    /// no terminal to launch the prompt file. Not one the crash limit stopped,
-    /// which waits for a message (crow#2037).
+    /// An SDK review whose kickoff a `crowd` exit cut short, or an OpenCode
+    /// one that failed: still open, on the SDK runtime, its prompt not marked
+    /// sent. Nothing else re-drives one: recovery acts on a cut turn, and
+    /// there is no terminal to launch the prompt file. Not one the crash limit
+    /// stopped, which waits for a message (crow#2037).
+    ///
+    /// A Claude Code or Codex review with a conversation isn't one: their
+    /// runners report its id only once a turn runs, so the prompt got there.
+    /// OpenCode's reports it as soon as the session loads, before any message
+    /// (crow#2039), so its id says nothing: ``briefReachedAgent(_:)`` does.
     nonisolated static func kickoffWasCut(_ session: Session) -> Bool {
         session.kind == .review && session.agentRuntime == .sdk && !session.reviewPromptDispatched
-            && (session.harnessConversationID ?? "").isEmpty
+            && (session.agentKind == .openCode || (session.harnessConversationID ?? "").isEmpty)
             && session.status != .completed && session.status != .archived && !session.isAgentCrashStopped
+    }
+
+    /// Whether an OpenCode review's first message opened its turn, by crowd's
+    /// event store, though it was never marked sent: crowd stopped before it
+    /// could, or the runner's answer never came. No conversation, or no store,
+    /// is no turn.
+    private func briefReachedAgent(_ sessionID: UUID) async throws -> Bool {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode,
+              !(session.harnessConversationID ?? "").isEmpty, let records = owner.agentRecords else { return false }
+        return try await records.hasTurn(session: sessionID, messageID: Self.firstMessageID(sessionID: sessionID))
     }
 
     /// Re-drive every SDK review whose kickoff a `crowd` exit cut short
@@ -57,7 +72,15 @@ extension ReviewSessionController {
     /// Returns the reviews it re-drove.
     @discardableResult
     func resumeCutSDKKickoffs() async -> [UUID] {
-        let cut = appState.sessions.filter(Self.kickoffWasCut).map(\.id).filter { !sdkKickoffsInFlight.contains($0) }
+        var cut: [UUID] = []
+        for id in appState.sessions.filter(Self.kickoffWasCut).map(\.id) where !sdkKickoffsInFlight.contains(id) {
+            do {
+                if try await briefReachedAgent(id) { markPromptDispatched(id) } else { cut.append(id) }
+            } catch {
+                // Sent again it could run twice: the next start looks again.
+                CrowLog.automation("[ReviewKickoff] sdk session \(id): can't tell whether its first message went out (\(error.localizedDescription)); not sending it")
+            }
+        }
         // Side by side, each bounded by the supervisor's start and send.
         let kickoffs = cut.map { id in Task { @MainActor in await self.resumeCutKickoff(id) } }
         for kickoff in kickoffs { await kickoff.value }
@@ -137,12 +160,21 @@ extension ReviewSessionController {
     /// refused when something of the pull request's own config loaded, and a
     /// terminal OpenCode loads all of it. It stays on the SDK runtime, stopped;
     /// a restart of crowd tries it again while its first message hasn't gone
-    /// out (``kickoffWasCut(_:)``).
+    /// out (``kickoffWasCut(_:)``). One whose message got there after all, its
+    /// answer lost, has its brief: a message goes on from it.
     private func fallBackToTerminalReview(_ sessionID: UUID, why: String) async {
         if let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode {
             CrowLog.automation("[ReviewKickoff] sdk session \(sessionID) didn't start on the SDK runtime (\(why)); not starting OpenCode in a terminal")
             if let runtime = owner.agentRuntime { try? await runtime.stop(session: sessionID, reason: "stopped") }
+            let briefed = (try? await briefReachedAgent(sessionID)) ?? false
+            if briefed { markPromptDispatched(sessionID) }
             guard let current = appState.sessions.first(where: { $0.id == sessionID }), current.agentRuntime == .sdk else { return }
+            if briefed {
+                owner.onRuntimeSwitchProblem?(
+                    current, "The review started on the SDK runtime, but Crow lost touch with it and stopped it: \(why) "
+                        + "It has its instructions. Send it a message to go on.")
+                return
+            }
             owner.onRuntimeSwitchProblem?(
                 current, "The review couldn't start on the SDK runtime: \(why) Crow doesn't start it in a terminal, "
                     + "where OpenCode loads the pull request's own config, so it is stopped. Once that is fixed, "

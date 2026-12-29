@@ -433,6 +433,27 @@ live('a review of a hostile clone loads nothing of it: not at the start, on a re
   });
 });
 
+live('a review whose runner went before its first message resumes by its id and runs it', async () => {
+  const world = await liveWorld({ respond: () => [{ text: 'ok' }], files: HOSTILE_CLONE });
+  const options = { reviewIsolation: true };
+  const first = liveBridge({ binary, world, options });
+  try {
+    await first.bridge.load();
+    // crowd stores the id from here on, though nothing was sent.
+    const { conversation_id: id } = first.events.find((e) => e.type === 'session.started').payload;
+    await first.bridge.close();
+    const l = liveBridge({ binary, world, options: { ...options, resume: id } });
+    try {
+      await l.bridge.load();
+      l.send('the brief');
+      assert.equal((await l.until('turn.completed')).payload.status, 'completed');
+      assert.equal(l.bridge.conversationId, id);
+      assert.match(JSON.stringify(world.model.requests.at(-1).body), /the brief/);
+      assert.deepEqual(evil(world.model.requests), []);
+    } finally { await l.bridge.close(); }
+  } finally { await first.bridge.close(); world.close(); }
+});
+
 // Shows the clone is hostile: without this the test above could pass on files OpenCode never reads.
 live('the same clone, not as a review, is loaded whole', async () => {
   await run({ respond: reads, files: HOSTILE_CLONE }, async (l, world) => {
