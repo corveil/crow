@@ -130,7 +130,8 @@ Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 ## Running without a terminal (the SDK runtime)
 
 Claude Code, Codex and OpenCode (2.6.7 or newer) run on the
-[SDK runtime](agent-runtime.md) as well as in a terminal. The other four run in a
+[SDK runtime](agent-runtime.md) as well as in a terminal, and so do Grok Build's
+work sessions (1.0.122 or newer on 1.x, 2.0.31 or newer). The other three run in a
 terminal only. Studies in December 2026 asked
 what each could run on instead, and
 [ADR 0050](adr/0050-terminal-only-agents-verdicts.md) records the verdicts. The
@@ -138,34 +139,52 @@ work is epic [#2035](https://github.com/corveil/crow/issues/2035). OpenCode's
 runner came with [#2036](https://github.com/corveil/crow/issues/2036), its work
 sessions with [#2037](https://github.com/corveil/crow/issues/2037), and its
 reviews, jobs and Managers with
-[#2039](https://github.com/corveil/crow/issues/2039). An OpenCode session doesn't
-switch between the runtimes.
+[#2039](https://github.com/corveil/crow/issues/2039). Grok Build's client came with
+[#2041](https://github.com/corveil/crow/issues/2041) and its work sessions with
+[#2042](https://github.com/corveil/crow/issues/2042). An OpenCode or Grok Build
+session doesn't switch between the runtimes.
 
 | | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
 |---|---|---|---|---|---|
-| **Runs in Crow** | Work sessions, reviews, jobs and Managers, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037), [#2039](https://github.com/corveil/crow/issues/2039)) | No | No | No | No |
+| **Runs in Crow** | Work sessions, reviews, jobs and Managers, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037), [#2039](https://github.com/corveil/crow/issues/2039)) | No | Work sessions, on 1.0.122 or newer 1.x, and 2.0.31 or newer ([#2042](https://github.com/corveil/crow/issues/2042)) | No | No |
 | **Verdict** | Move | Replaced by Grok Build | Move: the probe says go, with limits ([below](#grok-build-over-acp-probed-2026-12-29)) | Move: the probe says go, with limits ([below](#antigravity-over-acp-probed-2026-12-29)) | Move, after a probe and Meta's terms |
 | **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | **Run** on 1.0.122 and 2.0.31 | **Run** on 1.6.1 and 1.6.5 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
-| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default on both; accept edits on 2.x only. Finishing a plan needs an answer to a vendor request ([below](#grok-build-over-acp-probed-2026-12-29)). In default, some commands run unasked | Default, accept edits and plan. **Plan asks before an edit; it doesn't refuse it.** Auto sandboxes commands, but its file tools wrote outside the project unasked, so Auto only where the operator lets a session run without asking ([below](#antigravity-over-acp-probed-2026-12-29)) | Not checked |
-| **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | Its own: 1.x at xAI, 2.x through a cursor.com page | Its own: `agy login`, in a terminal. Signed out, a session is refused with ACP's own error | Not checked |
+| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default, on both. Finishing a plan is a card with **Approve** and **Keep planning**. In default, some commands run unasked ([below](#grok-build-over-acp-probed-2026-12-29)) | Default, accept edits and plan. **Plan asks before an edit; it doesn't refuse it.** Auto sandboxes commands, but its file tools wrote outside the project unasked, so Auto only where the operator lets a session run without asking ([below](#antigravity-over-acp-probed-2026-12-29)) | Not checked |
+| **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | The user's own: 1.x at xAI, 2.x through a cursor.com page. Crow never reads the token ([Sign-in](agent-runtime.md#sign-in)) | Its own: `agy login`, in a terminal. Signed out, a session is refused with ACP's own error | Not checked |
 | **A review loads nothing from the clone** | Yes, checked at each start ([OpenCode reviews](agent-runtime.md#opencode-reviews)) | Not checked | An untrusted clone loaded nothing on either version. Not tried as a review | **No:** a clone's `.agents/` hooks and MCP servers ran, with no trust question | Not checked |
 | **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
 | **A message with a rejection** | Yes | No: ACP has no place for one | No. A rejection ends the turn, and the next message reaches the model right after it | No. A rejection ends the turn, and the next message reaches the model right after it | Not checked |
 | **Questions** | Yes | No | Yes, vendor method, even to a client that offers ACP's forms | Yes, as ACP forms | Yes |
-| **Crow's brief** | Yes, a session instruction entry | Not checked | Yes, in the vendor field `_meta.rules`. ACP's `systemPrompt` is not advertised, and a text block did not work | Yes, in the vendor field `_meta.antigravity.systemPrompt`. ACP's own `systemPrompt` is not advertised. A text block worked too | Yes, `developerPrompt`; it replaces the user's own |
-| **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Steer: yes, vendor method. Queue: not tried; Crow would hold it | Steer: yes, a second prompt, but the shared client can't send one that way yet. Queue: Crow would hold it | Both |
+| **Crow's brief** | Yes, a session instruction entry | Not checked | Yes, in the vendor field `_meta.rules`, on a new session and each resume. ACP's `systemPrompt` is not advertised, and a text block did not work | Yes, in the vendor field `_meta.antigravity.systemPrompt`. ACP's own `systemPrompt` is not advertised. A text block worked too | Yes, `developerPrompt`; it replaces the user's own |
+| **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Both. Steering is a vendor method, and turns off if a version lacks it; Crow holds the queue | Steer: yes, a second prompt, but the shared client can't send one that way yet. Queue: Crow would hold it | Both |
 | **Interrupt, resume by id, model choice** | Yes | Yes | Yes, also after a kill and after an update from 1.x to 2.x | Yes, also after a kill. A resume forgets the mode, model and effort | Yes |
 | **Usage** | Yes | No over ACP | Yes, per turn; none for a turn cut before a model call finished | Yes, per turn, without subagents; none for a failed turn | Yes |
 | **Subagents** | Yes | Partly | Yes: the subagent's own rows arrive, under its own session id. 2.x links them to the tool call from the start, 1.x only at the end ([below](#grok-build-over-acp-probed-2026-12-29)) | Partly: only a subagent's tool calls that needed approval arrive | Yes |
-| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, but only through a relay in the runner: a command can read a key Grok holds | Yes, but only through a relay in the runner: a command can read a key `agy` holds | Probably, with an API key |
+| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, through a relay in the runner, since a command can read a key Grok holds. Refused when a Grok config of the user's names an address of its own | Yes, but only through a relay in the runner: a command can read a key `agy` holds | Probably, with an API key |
 | **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Yes, once the runner records the conversation id, which hooks do today | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992), probe [#2040](https://github.com/corveil/crow/issues/2040) | [#1993](https://github.com/corveil/crow/issues/1993), probe [#2043](https://github.com/corveil/crow/issues/2043) | [#1994](https://github.com/corveil/crow/issues/1994) |
 
 For Muse Code, a "yes" here comes from the vendor's docs or source. Nobody has
 run it for Crow this way. Its probe replaces the column with what was seen, as
 Grok Build's and Antigravity's did.
+
+### Grok Build on the SDK runtime
+
+What a Grok Build work session does and doesn't do is in
+[SDK runtime: Grok Build](agent-runtime.md#grok-build). How it is built:
+
+- **A profile over the shared ACP client** (`grok-profile.mjs`): the launch, the two modes, and every request of Grok's own. The client names no agent.
+- **What the runner asks Grok for beyond ACP** is `_x.ai/interject` (steering) and nothing else. It answers `_x.ai/exit_plan_mode`, `_x.ai/ask_user_question` and `_x.ai/mcp/elicit`. A test fails if another `x.ai` request is ever sent, `x.ai/auth/getBearerToken` and `x.ai/getApiKey` above all.
+- **A missing or changed method** turns its control off and leaves a notice. An unknown request from Grok gets "Method not found", never silence.
+- **Run through the runner's own code on 1.0.122 and 2.0.31, with a scripted model (2026-12-29):** `grok-live.test.mjs`, which can be run again on a new release.
+  - **A finished plan:** approving it leaves plan mode. "Keep planning" stays in it and the model gets the words. Stop ends the turn. 2.x sends the same request as 1.x, with a YAML header before the plan, which Crow takes off the card.
+  - **"Always approve" in the user's config** made both run a command unasked. With `yoloMode: false` and `autoMode: false` in `_meta`, both asked.
+  - **An image in a steer, an MCP server's form, a resume and a change of effort** worked on both.
+  - **Behind the gateway,** no request went past the relay. That took more than the flag: 1.0.122 asked `api.x.ai` once until `GROK_XAI_API_BASE_URL` was set as well, 2.0.31 asks for a model by the relay's id and not its name, and a signed-in 1.0.122 sends its sign-in, not the token, to a model's address. With a proxy set and no `NO_PROXY`, both sent requests for the relay to the proxy, and 1.0.122 couldn't start, until the runner exempted the relay's address.
+  - **Not run:** a real gateway, a real model on 1.x, and 2.x signed in through this code (the probe below ran 2.x signed in on a relay).
+- **The gateway's models** reach Grok under ids of Crow's own (`crow-corveil/<model>`), each with an address and a token of the relay's. Grok may save that list, token included, in `~/.grok/models_cache.json`. The token is dead once the session's relay closes.
 
 ### Grok Build over ACP, probed 2026-12-29
 
@@ -183,7 +202,7 @@ Grok Build's and Antigravity's did.
 | Crow's log sync finds the transcript | Yes | **No** |
 | A command or subagent can read a key Grok holds | **Yes**, in its own environment | **Yes**, with `ps -E` on a parent process |
 | Untrusted clone: hooks, MCP servers, instructions, skills, permission rules | None loaded | None loaded |
-| Finishing a plan (`exit_plan_mode`) | Sent to the client as a request. Refusing it cancelled the turn; approving it wasn't tried | Not tried |
+| Finishing a plan (`exit_plan_mode`) | Sent to the client as a request. Refusing it cancelled the turn. Each answer was [run later](#grok-build-on-the-sdk-runtime) | [Run later](#grok-build-on-the-sdk-runtime): the same request |
 | A subagent's rows reach the client | Yes. Linked to the tool call when it ends | Yes. Linked to the tool call from the first row |
 | Two sessions at once on one Grok home | Yes | Yes |
 | The same session opened by two processes | Allowed, and the two histories split | Refused: `held_by_other_process` |
@@ -193,7 +212,7 @@ Grok Build's and Antigravity's did.
 **What the runner has to do about it:**
 
 - **The brief goes in `_meta.rules`** on `session/new`, and again on each resume. This is Grok's own field, which adds to its system prompt. With the real model on 2.0.31, a test instruction sent that way was followed in 18 of 18 replies, across a compaction and a resume. Sent as a text block it was followed in 0 of 18, even before the compaction. Grok joins that block to the operator's text in one message, and a compaction drops it. The rules are fixed when a session is created: a different text on a later resume is ignored, except on the first resume in 2.x of a 1.x session.
-- **A gateway needs a relay in the runner,** as OpenCode has, so that Grok holds only a loopback token. `grok agent --xai-api-base-url <relay> stdio` with the token in `XAI_API_KEY` works on both versions and changes no file. 2.0.31 stayed on the relay while signed in as well; 1.0.122 was only tried signed out. The relay's `/v1/models` must give each model's `apiBackend`, or 2.x uses the Responses API. Grok's own filter, `[shell_environment_policy]`, isn't enough: it doesn't stop `ps -E` on 1.x, and `grok agent stdio` on 2.x refuses to start with it set.
+- **A gateway needs a relay in the runner,** as OpenCode has, so that Grok holds only a loopback token. `grok agent --xai-api-base-url <relay> stdio` with the token in `XAI_API_KEY` works on both versions and changes no file. 2.0.31 stayed on the relay while signed in as well; 1.0.122 was only tried signed out (crow#2042 [ran it signed in](#grok-build-on-the-sdk-runtime), and it needed more). The relay's `/v1/models` must give each model's `apiBackend`, or 2.x uses the Responses API. Grok's own filter, `[shell_environment_policy]`, isn't enough: it doesn't stop `ps -E` on 1.x, and `grok agent stdio` on 2.x refuses to start with it set.
 - **A model in the user's own config can go around that relay.** A `[model.<name>]` entry keeps its own address and key, and can be the default. The runner has to choose the relay's model by id and refuse the start if an entry of the user's claims that id. 1.x also sends side requests, such as titles, for `grok-4.6` to the relay.
 - **Rejecting ends the turn:** `stopReason: "cancelled"` with `cancellationCategory: "PermissionRejected"`. The model isn't called again. A message sent next follows the rejection in the history, and the real model took it as the reason.
 - **Default mode doesn't ask about everything.** `ls`, `cat`, `mkdir` and `touch` ran unasked, also `touch` on a file outside the project. `rm`, a redirect, `git commit`, `curl`, `python3`, `node` and `env` asked. Starting a subagent asks too.
@@ -207,10 +226,9 @@ Grok Build's and Antigravity's did.
   - **Its approvals come under the parent's `sessionId`.** Only `_meta["x.ai/requestingSessionId"]` on the request says which session asked.
   - **On 1.x a subagent also sends its own `turn_completed`,** under its own id. That isn't the end of the operator's turn.
 - **Finishing a plan is a request of its own, and the client has to answer it.** When the agent calls `exit_plan_mode`, Grok sends the client `_x.ai/exit_plan_mode` with `sessionId`, `toolCallId` and `planContent` (null when no plan was written), and waits. It doesn't come as `session/request_permission`. On 1.0.122 the probe answered "Method not found": the tool call failed with "Plan approval could not be completed because the client disconnected", and the turn ended `cancelled` with `PermissionCancelled`. So a runner that offers plan mode without this handler can't finish a plan.
-  - **The answer, read in the public source and not run:** `{"outcome": "approved" | "cancelled" | "abandoned", "feedback": "…"}`. `approved` leaves plan mode and the agent goes on. `cancelled` stays in plan mode, and the model gets `feedback` if a plan was written. `abandoned` leaves plan mode without approval. Any other outcome counts as `cancelled`.
+  - **The answer, read in the public source** (`approved` and `cancelled` were [run later](#grok-build-on-the-sdk-runtime))**:** `{"outcome": "approved" | "cancelled" | "abandoned", "feedback": "…"}`. `approved` leaves plan mode and the agent goes on. `cancelled` stays in plan mode, and the model gets `feedback` if a plan was written. `abandoned` leaves plan mode without approval. Any other outcome counts as `cancelled`.
   - **After an error or a disconnect,** the source keeps the approval open and sends the request again when the session is loaded, if a plan was written.
-  - **That source is from 2026-09-29,** older than both versions tried. #2042 has to try each answer on both, and see whether 2.x sends the request at all.
-- **An MCP server's question is another such request,** `_x.ai/mcp/elicit`, answered with an `outcome` of `accept` (with `content`), `decline` or `cancel`. This was read in the same source; no MCP server asked anything in the probe.
+- **An MCP server's question is another such request,** `_x.ai/mcp/elicit`, answered with an `outcome` of `accept` (with `content`), `decline` or `cancel`. This was read in the same source; no MCP server asked anything in the probe. crow#2042 ran `accept`.
 - **"Always allow" for a command outlives the session.** It is saved for that folder in `permission.toml` and applies to later sessions there. The button says "don't ask again for bash commands", but what was saved was the one exact command.
 - **Questions time out.** The model is then told the operator declined to answer. The default is 30 minutes in the public source (not waited for). `GROK_ASK_USER_QUESTION_TIMEOUT_SECS` changes it, and a year was accepted. An approval was still waiting after 15 seconds with that set to 5.
 - **Transcripts on 2.x** are in `<grok home>/agent-host/sessions/<id>/session.sqlite`. On 1.x, `chat_history.jsonl` is rewritten: a compaction removes the earlier turns and old tool results are blanked. `updates.jsonl` beside it keeps the turns.
@@ -222,7 +240,7 @@ Grok Build's and Antigravity's did.
 - **A refused question comes back under another name on 2.x.** When the client answers `_x.ai/ask_user_question` with "Method not found", 2.0.31 sends the same question as `cursor/ask_question`. With that refused too, the tool call fails and the turn goes on. 1.0.122 goes straight to the failed tool call. The shared client has to answer requests it doesn't know with an error, not leave them waiting.
 - **Don't advertise `x.ai/folderTrust.interactive`** unless the runner handles it. In the public source, only a client that does is asked to trust a folder. The probe didn't, and wasn't asked.
 
-**Not checked:** finishing a plan on 2.x, or with any answer but a refusal on 1.x; a question from an MCP server; a real gateway (the relay was a stand-in); a rollout that moves an install to 2.x by itself (`grok update` was run by hand); and hooks in the user's own `~/.claude`, `~/.cursor` or `~/.grok`, which were empty here.
+**Not checked in this probe** (crow#2042 did the first two): finishing a plan on 2.x, or with any answer but a refusal on 1.x; a question from an MCP server; a real gateway (the relay was a stand-in); a rollout that moves an install to 2.x by itself (`grok update` was run by hand); and hooks in the user's own `~/.claude`, `~/.cursor` or `~/.grok`, which were empty here.
 
 **Seen but not recorded:** the signed-in runs on 2.0.31 (with the 18-of-18 and 0-of-18 counts), the `ps -E` read, the untrusted clone, most of the list of commands that ask, the mode start flags, commands in plan mode, an automatic compaction, "always allow" in a later session, two different sessions at once, sending the rules again on a resume, log sync, and the Cursor chat.
 

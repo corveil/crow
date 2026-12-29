@@ -224,8 +224,8 @@ public enum AgentComposerOptions {
     public static let codexEffortLevels = ["none", "minimal", "low", "medium", "high", "xhigh"]
 
     /// The effort levels every model of `agent` picks from; none for an agent
-    /// the runtime doesn't run, and none for OpenCode, whose models each name
-    /// their own (its variants): only a session's model list says which. What
+    /// the runtime doesn't run, and none for OpenCode or Grok Build, whose
+    /// models each name their own: only a session's model list says which. What
     /// may be asked for is ``effortProblem(_:agent:)``'s to say.
     public static func effortLevels(for agent: AgentKind) -> [String] {
         switch agent {
@@ -238,11 +238,17 @@ public enum AgentComposerOptions {
     /// Why `effort` can't be one of `agent`'s, nil when it can. OpenCode's
     /// (crow#2037) is a variant the model names itself, so only its form is
     /// checked here (the runner's `EFFORT_RE`), and the session's own model
-    /// list, once known, says whether the model has it (``refusal``).
+    /// list, once known, says whether the model has it (``refusal``). Grok
+    /// Build's (crow#2042) are what its `reasoning_effort` option lists for
+    /// the model, so the same holds for it.
     public static func effortProblem(_ effort: String, agent: AgentKind) -> String? {
         if agent == .openCode {
             let ok = effort.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil
             return ok ? nil : "\(effort) isn't an effort. OpenCode's are its model's variants, such as high."
+        }
+        if agent == .grok {
+            let ok = effort.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]{0,63}/) != nil
+            return ok ? nil : "\(effort) isn't an effort. Grok Build's are its model's, such as high."
         }
         let levels = effortLevels(for: agent)
         return levels.contains(effort)
@@ -251,7 +257,8 @@ public enum AgentComposerOptions {
 
     /// The modes the picker offers `agent`'s SDK session: ``pickerModes``,
     /// for Codex as for Claude Code (ADR 0042, decision 4). OpenCode's have
-    /// Auto only where the operator chose it (`withoutAsking`, ADR 0050).
+    /// Auto only where the operator chose it (`withoutAsking`, ADR 0050), and
+    /// Grok Build has only Supervised (crow#2042).
     public static func pickerModes(for agent: AgentKind, withoutAsking: Bool = false) -> [String] {
         let modes = AgentRuntimePermissionMode.modes(for: agent, withoutAsking: withoutAsking)
         return pickerModes.filter(modes.contains)
@@ -285,9 +292,12 @@ public enum AgentComposerOptions {
 
     /// The one line the picker shows under each mode. OpenCode's Auto has no
     /// sandbox or reviewer behind it, so it says what it does (crow#2039).
+    /// Grok Build runs some commands unasked in every mode (crow#2040).
     public static func description(forMode mode: String, agent: AgentKind = .claudeCode) -> String {
         switch mode {
         case "auto" where agent == .openCode: "Runs everything without asking. OpenCode has no sandbox."
+        case "default" where agent == .grok:
+            "Asks before file changes and most commands. Grok runs simple ones, such as ls or mkdir, without asking."
         case "default": "Ask before commands and file changes."
         case "acceptEdits": "Auto-approve edits, ask before other actions."
         case "auto": "Approves routine actions automatically and asks before riskier ones."
@@ -469,12 +479,15 @@ public enum AgentRuntimePermissionMode {
     /// policy, a reviewer and a sandbox (ADR 0042, decision 4). OpenCode has
     /// `auto` only with `withoutAsking`, the operator's choice for its jobs or
     /// Managers (``SDKRuntimeSettings/runsWithoutAsking(agent:kind:)``, ADR
-    /// 0050): with no sandbox and no reviewer it runs everything unasked. None
+    /// 0050): with no sandbox and no reviewer it runs everything unasked. Grok
+    /// Build has the two modes its protocol takes on every version Crow runs,
+    /// `default` and `plan` (crow#2040). None
     /// for an agent the runtime doesn't run.
     public static func modes(for agent: AgentKind, withoutAsking: Bool = false) -> [String] {
         switch agent {
         case .claudeCode, .codex: all
         case .openCode: all.filter { $0 != "auto" || withoutAsking }
+        case .grok: ["default", "plan"]
         default: []
         }
     }
@@ -490,7 +503,7 @@ public enum AgentRuntimePermissionMode {
 
     /// The mode `agent`'s session runs in when `mode` is asked for: that one,
     /// or `default` for one the agent lacks (`auto` on OpenCode without the
-    /// operator's choice, crow#2039), as its runner starts it.
+    /// operator's choice, crow#2039, or on Grok Build, crow#2042), as its runner starts it.
     public static func effective(_ mode: String, for agent: AgentKind, withoutAsking: Bool = false) -> String {
         let modes = modes(for: agent, withoutAsking: withoutAsking)
         return modes.isEmpty || modes.contains(mode) ? mode : "default"

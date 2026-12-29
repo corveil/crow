@@ -59,6 +59,18 @@ import Foundation
 /// | text or reasoning | `item:opencode:<session id>:<assistant message id>#text<n>` or `#reasoning<n>` |
 /// | user message Crow sent | `item:opencode:<session id>:<command id>` |
 /// | request | `request:opencode:<permission or form id>` |
+///
+/// An agent over the Agent Client Protocol (crow#2041) names its tool calls
+/// and, some of them, its messages. Grok Build's (crow#2042):
+///
+/// | Id | Form |
+/// |---|---|
+/// | turn | `turn:grok:<command id>` |
+/// | tool call | `item:grok:<session id>:<call id>`, plus `#<n>` for an edit's second file and on |
+/// | text or reasoning | `item:grok:<session id>:<turn's id>#text<n>` or `#reasoning<n>`, or `<message id>#…` when it has one |
+/// | a turn's task list | `item:grok:<session id>:<turn's id>#todo_list` |
+/// | user message Crow sent | `item:grok:<session id>:<command id>` |
+/// | request | `request:grok:<session id>:<process start>-<JSON-RPC id>` |
 public enum AgentRuntimeID {
     /// The item of a tool call (its native id is the tool use id) or of a
     /// user message (its native id is the message's uuid).

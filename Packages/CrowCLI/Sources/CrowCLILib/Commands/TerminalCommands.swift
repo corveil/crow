@@ -302,9 +302,11 @@ public struct Send: ParsableCommand {
     }
 
     /// The `send` RPC's limit: a send to an SDK session whose runner stopped
-    /// starts one first (crow#1685), as a runtime switch does, so it gets
-    /// `set-runtime`'s 90 s. The web client's table matches.
-    static let rpcTimeout = 90
+    /// starts one first (crow#1685). Grok Build can take over two minutes to
+    /// load (crow#2042): 8 s for the old runner to exit, 15 s to connect,
+    /// 130 s for `start` and 30 s for the message (`AgentRuntimeSupervisor`'s
+    /// `Timing`). The web client's table matches.
+    static let rpcTimeout = 190
 
     /// `--wait-ready`'s condition: the agent is idle, or it is an SDK
     /// session whose runner has stopped, which the send itself starts on

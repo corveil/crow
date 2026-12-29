@@ -218,6 +218,21 @@ not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
 contains "the log names OpenCode" "$opencode_out" "Starting OpenCode on the SDK runtime"
 contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
 
+echo "== --runtime sdk with Grok Build (crow#2042): new-session asks for sdk + grok, start-agent, no terminal =="
+reset_run --runtime sdk --agent-kind grok
+CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=grok
+create_session >/dev/null 2>&1
+check "new-session argv" "new-session --name crow-1622-test --runtime sdk --agent grok" "$(new_session_line)"
+check "session agent read from new-session" "grok" "$SESSION_AGENT_KIND"
+write_test_prompt
+grok_out=$( (launch_agent) 2>&1 )
+grok_status=$?
+check "launch_agent succeeds" "0" "$grok_status"
+contains "start-agent called with the prompt file" "$(cat "$CROW_LOG")" "start-agent --session $SID --prompt-file $(prompt_dest)"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+contains "the log names Grok Build" "$grok_out" "Starting Grok Build on the SDK runtime"
+contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
+
 echo "== --runtime sdk with the config's work agent codex =="
 mkdir -p "$DEV/.claude"
 reset_run
@@ -250,8 +265,9 @@ check "launch_agent succeeds" "0" "$?"
 contains "the log names Codex" "$existing_out" "Starting OpenAI Codex on the SDK runtime"
 
 echo "== --runtime sdk refusals at parse_args, before new-session =="
-expect_parse_death "--agent-kind cursor" "runs Claude Code, Codex and OpenCode only; the agent kind is cursor" --runtime sdk --agent-kind cursor
-expect_parse_death "--agent-kind grok" "runs Claude Code, Codex and OpenCode only" --runtime sdk --agent-kind grok
+expect_parse_death "--agent-kind cursor" "runs Claude Code, Codex, OpenCode and Grok Build only; the agent kind is cursor" --runtime sdk --agent-kind cursor
+expect_parse_death "--agent-kind muse" "runs Claude Code, Codex, OpenCode and Grok Build only" --runtime sdk --agent-kind muse
+expect_parse_death "--agent-kind grok with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind grok --agent-binary /opt/grok
 expect_parse_death "--agent-kind opencode with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind opencode --agent-binary /opt/opencode
 expect_parse_death "--agent-kind codex with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind codex --agent-binary /opt/codex
 mkdir -p "$DEV/.claude"

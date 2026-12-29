@@ -437,7 +437,7 @@ private func sdkSessionWithBackgroundWork() -> [String: JSONValue] {
 }
 
 @Test func sendGivesTheRunnerStartTime() {
-    #expect(Send.rpcTimeout == 90)
+    #expect(Send.rpcTimeout == 190)
 }
 
 // MARK: - crow stop-agent-task (crow#1697)
@@ -470,7 +470,7 @@ private func stopAgentTaskRefusal(_ args: [String]) -> String? {
     let all = try StopAgentTask.parse(["--session", sessionUUID, "--all"])
     #expect(all.params == ["session_id": .string(sessionUUID), "all": .bool(true)])
     // A stop can wait behind a runner start, past the CLI's default 30 s.
-    #expect(StopAgentTask.rpcTimeout == 90)
+    #expect(StopAgentTask.rpcTimeout == 190)
 }
 
 @Test func stopAgentTaskWarnsOnlyForATaskThatMayStillRun() {

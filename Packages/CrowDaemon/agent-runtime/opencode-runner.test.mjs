@@ -264,12 +264,15 @@ test('behind a gateway OpenCode has one provider, the relay\'s, and never the ke
   const key = 'sk-citadel-TESTTESTTEST';
   let relayed;
   const r = await rig({
-    options: { gateway: { base_url: 'https://corveil.example.test' }, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: key, ANTHROPIC_CUSTOM_HEADERS: `x: ${key}` },
+    options: { gateway: { base_url: 'https://corveil.example.test' }, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: key, ANTHROPIC_CUSTOM_HEADERS: `x: ${key}`, ALL_PROXY: 'http://proxy.example.test', NO_PROXY: 'mine.test' },
     deps: { startRelay: async (o) => { relayed = o; return { url: 'http://127.0.0.1:9/v1', token: 'tok', close() {} }; } },
   }).load();
   assert.equal(relayed.key, key);
   const { env } = r.spawns[0];
   assert.ok(!JSON.stringify(env).includes(key));
+  // The user's proxy stays, for the agent's commands, but not on the way to the relay.
+  assert.deepEqual([env.ALL_PROXY, env.NO_PROXY, env.no_proxy], ['http://proxy.example.test', 'mine.test,127.0.0.1', 'mine.test,127.0.0.1']);
+  assert.equal((await rig({ env: { NO_PROXY: 'mine.test' } }).load()).spawns[0].env.NO_PROXY, 'mine.test');
   const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT);
   assert.deepEqual(Object.keys(config.providers), [GATEWAY_PROVIDER]);
   assert.deepEqual(config.providers[GATEWAY_PROVIDER].settings, { baseURL: 'http://127.0.0.1:9/v1', apiKey: 'tok' });

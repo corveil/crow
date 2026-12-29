@@ -310,6 +310,19 @@ struct FleetSnapshotTests {
         #expect(pending["options"] == nil)
     }
 
+    @Test("A plan's title is its first line: Claude's from the call, Grok Build's from the request (crow#2042)")
+    func planTitle() {
+        let plan = "\n# Rename the flag\n\n1. Read it\n"
+        #expect(FleetSnapshot.title(
+            ["tool_name": .string("ExitPlanMode")], item: ["input": .object(["plan": .string(plan)])]) == "Rename the flag")
+        #expect(FleetSnapshot.title(
+            ["tool_name": .string("exit_plan_mode"), "reason": .string(plan)], item: nil) == "Rename the flag")
+        #expect(FleetSnapshot.title(["tool_name": .string("exit_plan_mode")], item: nil) == nil, "a plan nobody wrote")
+        #expect(FleetSnapshot.title(
+            ["tool_name": .string("write"), "reason": .string("Write a.txt\nFile: a.txt")], item: nil) == "Write a.txt\nFile: a.txt",
+            "any other request keeps its whole reason")
+    }
+
     @Test("Without its snapshot a waiting session sends its request's kind only")
     func kindOnlyWithoutSnapshot() throws {
         let sdk = waitingRow(kind: "command", id: "req-cmd", attention: "permission_prompt")

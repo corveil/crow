@@ -28,6 +28,12 @@ enum AgentRuntimeLaunch {
     /// The whole call's limit: the runner coming up, then the first message.
     static let limit: Duration = .seconds(60)
 
+    /// The limit for `agent`. Grok Build's is longer (crow#2042): it can take
+    /// over a minute to load a session, and the supervisor waits that out
+    /// (`AgentRuntimeSupervisor.Timing.grokStart`). The clients wait longer
+    /// still (`crow start-agent`, `crow send` and the web UI's table).
+    static func limit(for agent: AgentKind) -> Duration { agent == .grok ? .seconds(160) : limit }
+
     /// The steps the call waits on, named in a timeout.
     enum Step: String, Sendable {
         case runnerReady = "the runner didn't report ready"
@@ -38,7 +44,7 @@ enum AgentRuntimeLaunch {
     /// when it is the first message its agent gets.
     static func start(
         sessionID: UUID, prompt: String?, appState: AppState, runtime: any AgentRuntimeControl,
-        limit: Duration = Self.limit, ledger: AgentLaunchLedger = .shared,
+        limit: Duration? = nil, ledger: AgentLaunchLedger = .shared,
         attention: SessionAttentionRecorder? = nil
     ) async throws -> [String: JSONValue] {
         let (session, hasWorktree, live) = await MainActor.run {
@@ -74,6 +80,7 @@ enum AgentRuntimeLaunch {
             launch = if let unfinished { unfinished } else { await ledger.begin(sessionID) }
         }
 
+        let limit = limit ?? Self.limit(for: session.agentKind)
         let deadline = ContinuousClock.now + limit
         let name = session.name
         let prompt = prompt.flatMap { $0.isEmpty ? nil : $0 }

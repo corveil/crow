@@ -1821,9 +1821,12 @@ import Testing
     #expect(SDKRuntimeSettings.Refusal.flagOff.localizedDescription
         == "The SDK runtime is off: crow agents set --sdk-runtime true")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgent(cursor).localizedDescription
-        == "The SDK runtime runs Claude Code, Codex and OpenCode only; this session's agent is cursor.")
+        == "The SDK runtime runs Claude Code, Codex, OpenCode and Grok Build only; this session's agent is cursor.")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(codex, .review).localizedDescription
         == "The SDK runtime runs codex for job, manager, review, work only in this release, not review sessions.")
+    // Grok Build runs work sessions only (crow#2042).
+    #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(.grok, .review).localizedDescription
+        == "The SDK runtime runs grok for work sessions only in this release, not review sessions.")
 }
 
 /// crow#1875 review round 3: the log line for a default the host check holds
@@ -1854,7 +1857,7 @@ import Testing
             #expect(SDKRuntimeSettings.refusal(agent: agent, kind: kind) == nil)
         }
     }
-    for raw in ["cursor", "grok", "muse", "antigravity"] {
+    for raw in ["cursor", "muse", "antigravity"] {
         let agent = AgentKind(rawValue: raw)
         #expect(!SDKRuntimeSettings.supports(agent: agent, kind: .work))
         #expect(SDKRuntimeSettings.refusal(agent: agent, kind: .work) == .unsupportedAgent(agent))
@@ -1863,6 +1866,52 @@ import Testing
     #expect(AgentRuntimeHarness(agent: .claudeCode) == .claude)
     #expect(AgentRuntimeHarness(agent: .codex) == .codex)
     #expect(AgentRuntimeHarness(agent: .openCode) == .opencode)
+    #expect(AgentRuntimeHarness(agent: .grok) == .grok)
+}
+
+/// crow#2042: Grok Build runs work sessions on the SDK, where this host can
+/// start it, and nothing else. Every other kind stays in a terminal by
+/// default, and an explicit `sdk` for it is refused with the reason.
+@Test func sdkRuntimeRunsGrokForWorkSessionsOnly() throws {
+    let kinds = Dictionary(uniqueKeysWithValues: SDKRuntimeSettings.supportedKinds.map { ($0.rawValue, AgentRuntime.sdk) })
+    let on = SDKRuntimeSettings(enabled: true, byKind: kinds)
+    let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+    func host(_ grok: AgentRuntimeComponentStatus, runs: [String]? = ["claude", "grok"]) -> AgentRuntimeStatus {
+        AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: runs),
+            node: ok, claude: ok, grok: grok)
+    }
+    #expect(SDKRuntimeSettings.needsHostCheck(agent: .grok))
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .grok, host: host(ok)) == .sdk)
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .grok, host: host(ok)) == .sdk)
+    #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
+        try SDKRuntimeSettings(enabled: false).newSessionRuntime(
+            requested: .sdk, kind: .work, agent: .grok, host: host(ok))
+    }
+    for kind in SDKRuntimeSettings.supportedKinds where kind != .work {
+        #expect(!SDKRuntimeSettings.supports(agent: .grok, kind: kind))
+        #expect(try on.newSessionRuntime(requested: nil, kind: kind, agent: .grok, host: host(ok)) == .terminal)
+        #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgentKind(.grok, kind)) {
+            try on.newSessionRuntime(requested: .sdk, kind: kind, agent: .grok, host: host(ok))
+        }
+    }
+
+    // A Grok below its floor, a runner that doesn't start it, and no check yet.
+    let old = AgentRuntimeHost.checkGrok(path: "/opt/grok", output: "grok 1.0.98 (abc)\n")
+    let held: [(AgentRuntimeStatus?, String)] = [
+        (host(old), "Grok Build 1.0.98 is older than 1.0.122"),
+        (host(ok, runs: ["claude"]), "This Crow's SDK runtime runner can't start grok"),
+        (nil, "this Crow hasn't checked its host yet"),
+    ]
+    for (status, why) in held {
+        #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .grok, host: status) == .terminal)
+        let refusal = #expect(throws: SDKRuntimeSettings.Refusal.self) {
+            try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .grok, host: status)
+        }
+        let words = refusal?.localizedDescription ?? ""
+        #expect(words.hasPrefix("The SDK runtime can't start grok here: "), "\(words)")
+        #expect(words.contains(why), "\(words)")
+    }
 }
 
 /// crow#2037 and crow#2039: OpenCode runs every SDK kind where this host can

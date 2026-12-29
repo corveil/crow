@@ -11,7 +11,7 @@
 #                             the same way
 #   versions.json             protocol, runner_protocol, sdk_version,
 #                             claude_code_version, node_min, codex_min,
-#                             opencode_min, and harnesses (what the built runner's --check lists)
+#                             opencode_min, grok_min, and harnesses (what the built runner's --check lists)
 #   THIRD_PARTY_LICENSES/     the licence file of every third-party package in
 #                             the bundle, copied from node_modules
 #
@@ -132,6 +132,18 @@ agent_runtime_opencode_min() {
     if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(m.OPENCODE_VERSION_FLOOR || "")) { console.error("opencode-server.mjs exports no X.Y.Z OPENCODE_VERSION_FLOOR"); process.exit(1); }
     process.stdout.write(m.OPENCODE_VERSION_FLOOR);
   ' "$1/opencode-server.mjs"
+}
+
+# GROK_VERSION_FLOORS, the oldest Grok Build of each major the runner accepts
+# (grok-versions.mjs, crow#2042), as a JSON array.
+agent_runtime_grok_min() {
+  node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const m = await import(pathToFileURL(process.argv[1]).href);
+    const v = m.GROK_VERSION_FLOORS;
+    if (!Array.isArray(v) || !v.length || !v.every((x) => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(x))) { console.error("grok-versions.mjs exports no X.Y.Z GROK_VERSION_FLOORS"); process.exit(1); }
+    process.stdout.write(JSON.stringify(v));
+  ' "$1/grok-versions.mjs"
 }
 
 # The harnesses the built runner starts, as a JSON array, from what
@@ -284,7 +296,7 @@ agent_runtime_smoke() {
 agent_runtime_bundle() {
   local src=$1 stage=$2
   local sdk_json="$src/node_modules/$AGENT_RUNTIME_SDK/package.json"
-  local sdk_version claude_code_version node_min protocol runner_protocol codex_min opencode_min harnesses entry out
+  local sdk_version claude_code_version node_min protocol runner_protocol codex_min opencode_min grok_min harnesses entry out
   sdk_version="$(agent_runtime_package_field "$sdk_json" version)"
   claude_code_version="$(agent_runtime_package_field "$sdk_json" claudeCodeVersion)"
   node_min="$(agent_runtime_node_min "$src")"
@@ -292,6 +304,7 @@ agent_runtime_bundle() {
   runner_protocol="$(agent_runtime_runner_protocol "$src")"
   codex_min="$(agent_runtime_codex_min "$src")"
   opencode_min="$(agent_runtime_opencode_min "$src")"
+  grok_min="$(agent_runtime_grok_min "$src")"
 
   for entry in sidecar.mjs:agent-runtime.mjs runner.mjs:agent-runner.mjs; do
     out="${entry#*:}"
@@ -310,14 +323,14 @@ agent_runtime_bundle() {
 
   harnesses="$(agent_runtime_runner_harnesses "$stage")"
   node -e '
-    const [protocol, runnerProtocol, sdk, claude, nodeMin, codexMin, opencodeMin, harnesses] = process.argv.slice(1);
+    const [protocol, runnerProtocol, sdk, claude, nodeMin, codexMin, opencodeMin, grokMin, harnesses] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
       protocol: Number(protocol), runner_protocol: Number(runnerProtocol),
       sdk_version: sdk, claude_code_version: claude, node_min: nodeMin, codex_min: codexMin,
-      opencode_min: opencodeMin,
+      opencode_min: opencodeMin, grok_min: JSON.parse(grokMin),
       harnesses: harnesses ? JSON.parse(harnesses) : undefined,
     }, null, 2) + "\n");
-  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" "$codex_min" "$opencode_min" "$harnesses" \
+  ' "$protocol" "$runner_protocol" "$sdk_version" "$claude_code_version" "$node_min" "$codex_min" "$opencode_min" "$grok_min" "$harnesses" \
     > "$stage/versions.json"
 
   agent_runtime_require_no_macho "$stage"

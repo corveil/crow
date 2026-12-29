@@ -287,11 +287,11 @@ public struct StopAgentTask: ParsableCommand {
     /// How long the CLI waits for crowd's answer. The runner answers within
     /// about 5 s, but crowd holds a stop behind a runner start in flight:
     /// up to 8 s for the old runner to exit, 15 s to connect and 30 s for
-    /// `start`, then the stop's own 30 s command wait (`AgentRuntimeSupervisor`'s
+    /// `start` (130 s for Grok Build's, crow#2042), then the stop's own 30 s command wait (`AgentRuntimeSupervisor`'s
     /// `Timing`). The default 30 s read could give up while crowd would
     /// still answer; a retry with the same command id is safe either way.
     /// The web client's table matches.
-    static let rpcTimeout = 90
+    static let rpcTimeout = 190
 
     var params: [String: JSONValue] {
         var params: [String: JSONValue] = ["session_id": .string(session)]

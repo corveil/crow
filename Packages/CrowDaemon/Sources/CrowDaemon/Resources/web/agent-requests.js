@@ -16,7 +16,8 @@
 //     change's diff, an MCP server's message, else the input as JSON.
 //   - Buttons: Decline and Approve, and a "…" menu with "Always allow this
 //     session" (only where the request offers it) and Cancel. A plan
-//     (Claude's ExitPlanMode) gets Keep planning and Approve. Each click sends
+//     (Claude's ExitPlanMode, Grok Build's exit_plan_mode) gets Keep planning
+//     and Approve. Each click sends
 //     a fresh command id through `approve`; crowd and the runner apply an id
 //     once.
 //   - While a live approval is pending, sending from the composer declines it
@@ -76,10 +77,11 @@ function agentRequestIsClaude(harness) {
 }
 
 function agentIsQuestion(req) { return !!req && req.kind === 'user_input'; }
-// A plan to approve: Claude's ExitPlanMode. Codex has no plan request yet
-// (#1639).
+// A plan to approve: Claude's ExitPlanMode, whose call carries the plan, or
+// Grok Build's exit_plan_mode, whose request does (crow#2042). Codex has no
+// plan request yet (#1639).
 function agentIsPlan(req, harness) {
-  return !!req && req.tool_name === 'ExitPlanMode' && agentRequestIsClaude(harness);
+  return !!req && req.tool_name === (agentRequestIsClaude(harness) ? 'ExitPlanMode' : 'exit_plan_mode');
 }
 
 // The kind a request's card draws as: its own, or for a `permission` the
@@ -436,6 +438,8 @@ function agentRequestSummary(req, item, harness, lookup, leftOut) {
       case 'ExitPlanMode': text = 'The plan is ready'; break;
       default: text = name;
     }
+  } else if (agentIsPlan(req, harness)) {
+    text = 'The plan is ready';
   } else {
     switch (agentRequestKind(req, item, harness)) {
       case 'command': {
@@ -493,6 +497,15 @@ function agentRequestCode(label, text) {
   return frag;
 }
 
+// A plan's text. It scrolls on its own, so a long one leaves the buttons in
+// reach.
+function agentRequestPlan(text) {
+  const plan = el('div', 'agent-request-plan agent-md');
+  plan.__planText = String(text || '');
+  agentRenderMarkdown(plan, plan.__planText, false);
+  return plan;
+}
+
 // The full request: the command and its description, the file and its
 // proposed text, the URL, the plan, or the input as indented JSON. A
 // session whose harness isn't Claude reads the request's kind and the
@@ -500,6 +513,11 @@ function agentRequestCode(label, text) {
 // agentToolReader; `lookup` and `leftOut` as for agentRequestFiles.
 function agentRequestDetails(req, item, harness, lookup, leftOut) {
   const body = el('div', 'agent-request-body');
+  // Grok Build's plan is the request's reason: nothing else on it to show.
+  if (agentIsPlan(req, harness) && !agentRequestIsClaude(harness)) {
+    body.appendChild(agentRequestPlan(req.reason));
+    return body;
+  }
   const input = item && item.input && typeof item.input === 'object' ? item.input : {};
   const name = (req && req.tool_name) || (item && item.tool_name) || '';
   const has = (k) => input[k] != null && input[k] !== '';
@@ -547,14 +565,9 @@ function agentRequestDetails(req, item, harness, lookup, leftOut) {
     case 'WebSearch':
       if (has('query')) body.appendChild(agentRequestField('Search', input.query));
       break;
-    case 'ExitPlanMode': {
-      // Scrolls on its own, so a long plan leaves the buttons in reach.
-      const plan = el('div', 'agent-request-plan agent-md');
-      plan.__planText = String(input.plan || '');
-      agentRenderMarkdown(plan, plan.__planText, false);
-      body.appendChild(plan);
+    case 'ExitPlanMode':
+      body.appendChild(agentRequestPlan(input.plan));
       break;
-    }
     case null:
       agentRequestDetailsByKind(body, req, item, harness, lookup, leftOut);
       break;

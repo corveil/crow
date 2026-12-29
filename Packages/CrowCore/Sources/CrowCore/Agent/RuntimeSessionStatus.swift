@@ -30,7 +30,8 @@ public enum RuntimeRunnerPhase: String, Sendable, Equatable {
 /// What a pending request asks of the operator, as `attention` names it.
 public enum RuntimeAttention: String, Sendable, Equatable {
     /// An approval of any kind: a command, a file change, an MCP elicitation,
-    /// a plan (an `ExitPlanMode` request is an ordinary approval).
+    /// a plan (a request for one of ``AgentRuntimeRequest/planTools`` is an
+    /// ordinary approval).
     case permissionPrompt = "permission_prompt"
     /// A question for the operator to answer.
     case question

@@ -291,8 +291,8 @@ async function refreshQuickSpawnDraft() {
   if (d.workspace && !quickSpawnWorkspaceGone(d)) await quickSpawnLoadRepos(d.workspace, gen);
 }
 
-// The agents and what each takes, on every open: crowd's first check of Codex
-// and OpenCode can take a while, so the box doesn't wait for it.
+// The agents and what each takes, on every open: crowd's first check of them
+// can take a while, so the box doesn't wait for it.
 async function quickSpawnLoadOptions() {
   const d = quickSpawnDraft;
   try {

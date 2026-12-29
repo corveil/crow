@@ -5,7 +5,7 @@
 // network, no Claude Code.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -1863,7 +1863,7 @@ test('runner.mjs serves the socket, then stops and removes its files', { timeout
     assert.equal(lines[0].type, 'welcome');
     assert.equal(lines[0].runner_id, 'run-1');
     assert.equal(lines[0].pid, child.pid);
-    assert.deepEqual(lines[0].harnesses, ['claude', 'codex', 'opencode']);
+    assert.deepEqual(lines[0].harnesses, ['claude', 'codex', 'opencode', 'grok']);
     s.write(JSON.stringify({ type: 'shutdown', command_id: 'x', reason: 'stopped', when: 'now' }) + '\n');
     assert.equal(await until(() => lines.some((l) => l.type === 'event')), true);
     const ended = lines.find((l) => l.type === 'event');
@@ -1874,6 +1874,40 @@ test('runner.mjs serves the socket, then stops and removes its files', { timeout
     assert.equal(fs.existsSync(rec), false);
     assert.equal(fs.existsSync(path.join(dir, 's.journal')), false);
     assert.match(fs.readFileSync(path.join(dir, 's.log'), 'utf8'), /listening/);
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('runner.mjs reads its secrets from stdin, and `ps -E` on it doesn\'t show them', { timeout: 20000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crt-'));
+  const rec = path.join(dir, 's.json');
+  const run = (input) => {
+    fs.writeFileSync(rec, JSON.stringify({ session_id: 's', runner_id: 'run-1' }));
+    const child = spawn(process.execPath, [new URL('./runner.mjs', import.meta.url).pathname, '--session', 's', '--socket', path.join(dir, 's.sock'), '--record', rec],
+      { stdio: ['pipe', 'ignore', 'pipe'], env: { PATH: process.env.PATH, STARTED_WITH: 'sk-citadel-VISIBLE', CROW_RUNNER_SECRETS: 'stdin' } });
+    child.said = '';
+    child.stderr.on('data', (d) => { child.said += d; });
+    child.exited = new Promise((r) => child.on('exit', (code) => r(code)));
+    child.stdin.end(input);
+    return child;
+  };
+  const child = run(JSON.stringify({ CROW_CORVEIL_GATEWAY_KEY: 'sk-citadel-TESTTESTTEST' }));
+  try {
+    assert.equal(await until(() => fs.existsSync(path.join(dir, 's.sock'))), true, 'socket appeared: ' + child.said);
+    const seen = process.platform === 'linux' ? fs.readFileSync(`/proc/${child.pid}/environ`, 'utf8')
+      : execFileSync('/bin/ps', ['-Ewwo', 'command=', '-p', String(child.pid)], { encoding: 'utf8' });
+    assert.match(seen, /VISIBLE/, 'what it was started with shows');
+    assert.doesNotMatch(seen, /TESTTESTTEST/);
+    child.kill('SIGKILL');
+    await child.exited;
+    // Without them it would start a session that can't reach its gateway.
+    for (const input of ['', '{']) {
+      const bare = run(input);
+      assert.equal(await bare.exited, 2);
+      assert.match(bare.said, /no secrets on stdin/);
+    }
   } finally {
     child.kill('SIGKILL');
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1893,5 +1927,5 @@ test('runner.mjs --check says hello and exits', async () => {
   assert.equal(hello.protocol, PROTOCOL_VERSION);
   assert.equal(hello.runner_protocol, RUNNER_PROTOCOL_VERSION);
   // The harnesses it starts, which the build writes into versions.json (crow#1872).
-  assert.deepEqual(hello.harnesses, ['claude', 'codex', 'opencode']);
+  assert.deepEqual(hello.harnesses, ['claude', 'codex', 'opencode', 'grok']);
 });

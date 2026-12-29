@@ -17,6 +17,22 @@ struct AgentRunnerLaunch: Sendable, Equatable {
     /// Stdout and stderr are appended here; stdin is /dev/null.
     var logPath: String
     var workingDirectory: String
+    /// Variables the runner reads from its stdin instead of being started with
+    /// them (crow#2042): `ps -E` shows any process of the user, a command the
+    /// agent runs included, what a process was started with.
+    var secrets: [String: String] = [:]
+
+    /// Tells the runner that ``secrets`` are on its stdin, as one JSON object.
+    static let secretsMarker = "CROW_RUNNER_SECRETS"
+
+    /// Moves the variables `names` from ``environment`` to ``secrets``.
+    mutating func hide(_ names: [String]) {
+        for name in names {
+            guard let value = environment.removeValue(forKey: name) else { continue }
+            secrets[name] = value
+        }
+        if !secrets.isEmpty { environment[Self.secretsMarker] = "stdin" }
+    }
 }
 
 /// A connection to a runner's socket. Frames are JSON objects, one per line.
@@ -111,7 +127,7 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
         }
         let pid = try Self.spawn(
             executable: executable, argv: argv, environment: launch.environment,
-            logPath: launch.logPath, workingDirectory: launch.workingDirectory)
+            logPath: launch.logPath, workingDirectory: launch.workingDirectory, secrets: launch.secrets)
         lock.withLock { _ = launched.insert(pid) }
         Self.reap(pid) { [weak self] status in
             self?.lock.withLock { _ = self?.launched.remove(pid) }
@@ -168,8 +184,11 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
     #endif
 
     static func spawn(
-        executable: String, argv: [String], environment: [String: String], logPath: String, workingDirectory: String
+        executable: String, argv: [String], environment: [String: String], logPath: String, workingDirectory: String,
+        secrets: [String: String] = [:]
     ) throws -> Int32 {
+        let stdin = secrets.isEmpty ? nil : try secretsPipe(secrets)
+        defer { if let stdin { close(stdin) } }
         #if canImport(Glibc)
         var actions = posix_spawn_file_actions_t()
         var attrs = posix_spawnattr_t()
@@ -182,6 +201,11 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
         guard posix_spawnattr_init(&attrs) == 0 else { throw AgentRunnerHostError.spawn("posix_spawnattr_init failed") }
         defer { posix_spawnattr_destroy(&attrs) }
 
+        if let stdin {
+            posix_spawn_file_actions_adddup2(&actions, stdin, 0)
+        } else {
+            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+        }
         #if os(Linux)
         // No CLOEXEC_DEFAULT on Linux: close what crowd has open (its store
         // lock among them), or the runner would hold it for its whole life.
@@ -190,7 +214,6 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
             posix_spawn_file_actions_addclose(&actions, fd)
         }
         #endif
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
         posix_spawn_file_actions_addopen(&actions, 1, logPath, O_WRONLY | O_CREAT | O_APPEND, 0o600)
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
         _ = workingDirectory.withCString { posix_spawn_file_actions_addchdir_np(&actions, $0) }
@@ -222,6 +245,25 @@ final class LiveAgentRunnerHost: AgentRunnerHost, @unchecked Sendable {
             throw AgentRunnerHostError.spawn("Can't start \(executable): \(String(cString: strerror(rc)))")
         }
         return pid
+    }
+
+    /// The reading end of a pipe that holds `secrets` as JSON, its other end
+    /// closed. It is written before anything reads it, so it has to fit in the
+    /// smallest buffer a pipe gets, a page.
+    private static func secretsPipe(_ secrets: [String: String]) throws -> Int32 {
+        let json = try JSONEncoder().encode(secrets)
+        guard json.count <= 4096 else { throw AgentRunnerHostError.spawn("The runner's secrets are too long.") }
+        var fds: [Int32] = [-1, -1]
+        guard pipe(&fds) == 0 else { throw AgentRunnerHostError.spawn("pipe failed: \(String(cString: strerror(errno)))") }
+        // Neither end is another child's to inherit.
+        for fd in fds { _ = fcntl(fd, F_SETFD, FD_CLOEXEC) }
+        let written = json.withUnsafeBytes { write(fds[1], $0.baseAddress, $0.count) }
+        close(fds[1])
+        guard written == json.count else {
+            close(fds[0])
+            throw AgentRunnerHostError.spawn("Couldn't hand the runner its secrets.")
+        }
+        return fds[0]
     }
 
     #if os(Linux)

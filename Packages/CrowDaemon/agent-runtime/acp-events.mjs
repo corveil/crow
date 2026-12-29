@@ -142,6 +142,10 @@ export function failureOf({ status = null, code = '', message = '' }) {
   return failure;
 }
 
+function unsteerable(capabilities) {
+  return { ...capabilities, turns: { ...capabilities.turns, supports_active_steering: false } };
+}
+
 function sharedFailure(profile, error) {
   if (error.kind !== 'rpc') return { ...failureOf({ message: error.message, code: error.kind }), class: 'transport_error' };
   const text = str(error.rpcText) || rpcErrorText(error);
@@ -183,6 +187,7 @@ export function createAcpTranslator(deps) {
   let model = null;
   let permissionMode = null;
   let lastStarted = null;
+  let started = null;
   let lastContext = null;
   /** What the session cost so far, in dollars. ACP gives only the sum. Null: not known. */
   let cost = null;
@@ -692,7 +697,7 @@ export function createAcpTranslator(deps) {
 
   // --- The bridge's side ---
 
-  function sessionStarted({ conversationId, model: m, permissionMode: mode, cwd: dir, harnessVersion, fresh = false }) {
+  function sessionStarted({ conversationId, model: m, permissionMode: mode, cwd: dir, harnessVersion, fresh = false, steerable = true }) {
     root = conversationId;
     model = m || null;
     permissionMode = mode || null;
@@ -702,7 +707,7 @@ export function createAcpTranslator(deps) {
     unclaimed.delete(root);
     // JSON-RPC ids start again with each process.
     requestStart = clock.now().toString(36);
-    const payload = { conversation_id: root, harness: profile.id, capabilities: profile.capabilities };
+    const payload = { conversation_id: root, harness: profile.id, capabilities: steerable ? profile.capabilities : unsteerable(profile.capabilities) };
     if (model) payload.model = model;
     if (permissionMode) payload.permission_mode = permissionMode;
     if (cwd) payload.cwd = cwd;
@@ -711,7 +716,18 @@ export function createAcpTranslator(deps) {
     const json = JSON.stringify(payload);
     if (json === lastStarted) return;
     lastStarted = json;
+    started = payload;
     if (!imported) stamp('session.started', payload);
+  }
+
+  /** The agent takes no steers after all: what the session can do is said again, without them. */
+  function steeringOff({ model: m, permissionMode: mode }) {
+    if (!started || !started.capabilities.turns.supports_active_steering) return;
+    model = m || model;
+    permissionMode = mode || permissionMode;
+    started = { ...started, ...(model ? { model } : {}), ...(permissionMode ? { permission_mode: permissionMode } : {}), capabilities: unsteerable(profile.capabilities) };
+    lastStarted = JSON.stringify(started);
+    if (!imported) stamp('session.started', started);
   }
 
   function userItem(message) {
@@ -828,7 +844,7 @@ export function createAcpTranslator(deps) {
   }
 
   return {
-    event, sessionStarted, userMessage, openTurn, closeTurn, promptAnswered, promptFailed, turnStartFailed, messageCancelled, joined, requeued,
+    event, sessionStarted, steeringOff, userMessage, openTurn, closeTurn, promptAnswered, promptFailed, turnStartFailed, messageCancelled, joined, requeued,
     agentGone, notice, flushAll, requestOpened, requestResolved, cancelRequest,
     /** The operator asked to interrupt the open turn. */
     interruptRequested() { if (turn) turn.interruptRequested = true; },

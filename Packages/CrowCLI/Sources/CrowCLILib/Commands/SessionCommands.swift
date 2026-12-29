@@ -43,7 +43,7 @@ public struct NewSession: ParsableCommand {
     @Option(name: .long, help: ArgumentHelp(
         "How the agent runs: terminal or sdk. Defaults to the configured runtime for work sessions.",
         discussion: "sdk needs the SDK runtime on (crow agents set --sdk-runtime true), a work session, and Claude "
-            + "Code, Codex or OpenCode; an explicit sdk the session can't use is refused, and no session is created.",
+            + "Code, Codex, OpenCode or Grok Build; an explicit sdk the session can't use is refused, and no session is created.",
         valueName: "terminal|sdk"))
     var runtime: String?
     @Option(name: .long, help: ArgumentHelp(
@@ -135,13 +135,13 @@ public struct StartAgent: ParsableCommand {
         SDK runtime as the configured default). The agent runs in the session's \
         primary worktree, in plan mode, or auto mode when Settings → Automation \
         launches new coder views in auto. A session that already has a \
-        conversation resumes it by id (for Codex, its thread; for OpenCode, its session). Refused for a \
+        conversation resumes it by id (for Codex, its thread; for OpenCode and Grok Build, their session). Refused for a \
         terminal session, a session with no worktree, a session whose agent is \
-        already running, and a Codex or OpenCode session when this host's codex or \
-        opencode is missing or too old or Crow's runner can't start it (the error \
+        already running, and a Codex, OpenCode or Grok Build session when this host's \
+        codex, opencode or grok is missing or too old or Crow's runner can't start it (the error \
         says which). Returns \
         once the runner is up and, with a prompt, has accepted it; fails after \
-        60 s, naming the step that didn't finish. Running it again after a \
+        60 s (160 s for Grok Build, which can be slow to start), naming the step that didn't finish. Running it again after a \
         failure finishes that launch: the runner left without its first message \
         gets the prompt, once.
         """
@@ -167,7 +167,7 @@ public struct StartAgent: ParsableCommand {
         }
         // crowd gives up after 60 s and names the step; wait past that so the
         // CLI prints crowd's error, not its own timeout.
-        let result = try rpc("start-agent", params: params, timeoutSeconds: 90)
+        let result = try rpc("start-agent", params: params, timeoutSeconds: 190)
         printJSON(result)
     }
 }
@@ -537,7 +537,7 @@ public struct SetRuntime: ParsableCommand {
         the other. Refused (and nothing changes) for a session mid-turn unless --force is \
         given, for sessions other than a Claude Code or Codex work session, review or \
         Manager (OpenCode keeps each runtime's conversations in a database of its own, so \
-        start a new session instead), for a session with no conversation to resume, for a Codex thread \
+        start a new session instead; Grok Build doesn't switch yet), for a session with no conversation to resume, for a Codex thread \
         recorded in another folder or under another model provider, for terminal when Codex \
         has archived the thread (run codex unarchive first), and for sdk while the SDK \
         runtime flag is off. Switching to the runtime the session already uses prints \
