@@ -1,6 +1,6 @@
-// An ACP agent behind the runner (crow#2041), as crow#2042 will register one:
-// the commands crowd sends, and what the runner makes of the bridge. No
-// harness is registered yet (runner.mjs), so the test brings its own.
+// An ACP agent behind the runner (crow#2041), registered as runner.mjs does
+// Grok Build (crow#2042): the commands crowd sends, and what the runner makes
+// of the bridge.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,8 +13,7 @@ import { mockProfile } from './fixtures/acp/profiles.mjs';
 import { quiet, until, uuid } from './fixtures/acp/harness.mjs';
 import { SESSION_ID, fakeClock } from './fixtures/harness.mjs';
 
-function rig(config = {}) {
-  const profile = mockProfile();
+function rig(config = {}, profile = mockProfile()) {
   const mock = mockSpawn(createAcpClient, config);
   const clock = fakeClock();
   const exits = [];
@@ -80,4 +79,19 @@ test('a start that can\'t work fails with its reason, and leaves no agent', asyn
   assert.match(JSON.stringify(await wrong.send('start', start({ gateway: { base_url: 'https://g' } }))), /can't route Mock through a gateway/);
   await quiet();
   assert.equal(wrong.mock.spawns.length, 0);
+});
+
+test('a mode the agent hasn\'t runs as default, and the notice doesn\'t blame a missing sandbox', async () => {
+  const r = rig({}, mockProfile({ modes: { default: 'default', plan: 'planning' } }));
+  for (const [type, asked, label] of [['start', 'auto', 'Auto'], ['set_options', 'acceptEdits', 'Auto-accept edits']]) {
+    const options = { permission_mode: asked };
+    assert.equal((await r.send(type, type === 'start' ? start(options) : { options })).ok, true);
+    const said = r.events().filter((e) => e.payload.code === 'permission_mode').at(-1).payload;
+    assert.equal(said.text, `Crow can't run mock in ${label} mode. This session's permission mode is Supervised.`);
+    assert.deepEqual(said.data, { permission_mode: 'default', previous: asked });
+  }
+  // One it has, and that only the operator can allow, keeps the sentence that says where.
+  const sandboxed = rig();
+  await sandboxed.send('start', start({ permission_mode: 'auto' }));
+  assert.match(sandboxed.events().find((e) => e.payload.code === 'permission_mode').payload.text, /has no sandbox, so Auto is off unless you choose it/);
 });

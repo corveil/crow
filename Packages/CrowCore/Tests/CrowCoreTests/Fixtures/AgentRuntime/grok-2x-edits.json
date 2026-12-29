@@ -1,0 +1,521 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "b4cf1625-687d-4390-ae67-a018e2175a92",
+      "harness": "grok",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "fake",
+      "permission_mode": "default",
+      "cwd": "/scratch/w/repo",
+      "harness_version": "2.0.31"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "two writes",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "other",
+      "input": {
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "1\n"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "1\n",
+        "variant": "Write",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-2",
+              "+1"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "variant": "Write",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "1\n",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-2",
+              "+1"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "variant": "Write",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "1\n",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-2",
+              "+1"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:grok:b4cf1625-687d-4390-ae67-a018e2175a92:mxf3311c-0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "tool_name": "write",
+      "reason": "Write `/scratch/w/repo/s1.txt`\nFile: /scratch/w/repo/s1.txt\nFor the session: “Yes, allow edits in repo/ and memory for this session”.\nDeclining ends Grok Build's turn. It reads your next message as the reason.",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:grok:b4cf1625-687d-4390-ae67-a018e2175a92:mxf3311c-0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "file_change",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "tool_name": "write",
+      "reason": "Write `/scratch/w/repo/s1.txt`\nFile: /scratch/w/repo/s1.txt\nFor the session: “Yes, allow edits in repo/ and memory for this session”.\nDeclining ends Grok Build's turn. It reads your next message as the reason.",
+      "offered_decisions": [
+        "accept",
+        "accept_for_session",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "decision": "accept_for_session"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "variant": "Write",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "1\n",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-2",
+              "+1"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_174_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "variant": "Write",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "1\n",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-2",
+              "+1"
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_175_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "other",
+      "input": {
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "2\n"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_175_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "2\n",
+        "variant": "Write",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-1",
+              "+2"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:call_175_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write",
+      "tool_kind": "file_change",
+      "input": {
+        "file_path": "/scratch/w/repo/s1.txt",
+        "content": "2\n",
+        "variant": "Write",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/w/repo/s1.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-1",
+              "+2"
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:00000000-0000-4000-8000-000000000001#text1",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "both"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:b4cf1625-687d-4390-ae67-a018e2175a92:00000000-0000-4000-8000-000000000001#text1",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "both",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 3000,
+        "output_tokens": 60,
+        "cache_read_input_tokens": 1200
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "notice",
+    "payload": {
+      "level": "error",
+      "code": "agent_exited",
+      "text": "Grok Build stopped unexpectedly: Grok Build exited with code 0"
+    }
+  }
+]

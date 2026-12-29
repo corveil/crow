@@ -225,6 +225,63 @@ struct AgentRuntimeHostTests {
         #expect(!missing.found && !missing.ok && missing.problem?.hasPrefix("OpenCode (`opencode`) was not found") == true)
     }
 
+    @Test("grok --version is judged against the floor of its own major (crow#2042)")
+    func grok() {
+        #expect(AgentRuntimeHost.grokMinimums.map(\.description) == ["1.0.122", "2.0.31"])
+        // The banner 2.x prints names the 1.x it was built with too.
+        #expect(AgentRuntimeHost.checkGrok(path: "/x", output: "grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]\n")
+            == AgentRuntimeComponentStatus(found: true, version: "2.0.31", ok: true))
+        for good in ["grok 1.0.122 (6601fc1d2a9d)", "grok 1.4.0", "grok 2.1.0 (x, public 1.0.1)", "grok 3.0.0"] {
+            #expect(AgentRuntimeHost.checkGrok(path: "/x", output: good).ok, "\(good)")
+        }
+        // 2.0.7 is newer than 1.x's floor, and still too old.
+        for (banner, floor) in [
+            ("grok 1.0.121", "1.0.122, the oldest 1.x"), ("grok 2.0.7 (abc, public 1.0.122) [unified]", "2.0.31, the oldest 2.x"),
+            ("grok 0.9.9", "1.0.122, the oldest 1.x"),
+        ] {
+            let old = AgentRuntimeHost.checkGrok(path: "/x", output: banner)
+            #expect(old.found && !old.ok && old.problem?.contains("is older than \(floor)") == true, "\(old)")
+        }
+        #expect(!AgentRuntimeHost.checkGrok(
+            path: "/x", output: "grok 2.0.31", minimums: [AgentRuntimeVersion(major: 2, minor: 1, patch: 0)]).ok)
+        for silent in ["", "command failed", nil] {
+            let status = AgentRuntimeHost.checkGrok(path: "/x", output: silent)
+            #expect(status.found && !status.ok && status.problem?.contains("reported no version") == true)
+        }
+        let missing = AgentRuntimeHost.checkGrok(path: nil, output: nil)
+        #expect(!missing.found && !missing.ok)
+        #expect(missing.problem?.hasPrefix("Grok Build (`grok`) was not found. Install Grok Build 1.0.122 (or 2.0.31) or newer") == true)
+    }
+
+    @Test("Grok Build's sign-in: parsed from the probe's last line, and signed out is only a warning (crow#2042)")
+    func grokAccount() {
+        let at = Date(timeIntervalSince1970: 0)
+        func answer(_ fields: String) -> String { "(node:1) a warning\n{\"type\":\"grok_account\",\(fields)}\n" }
+        for state in ["signed_in", "environment"] {
+            let status = GrokAccountStatus(probeOutput: answer("\"ok\":true,\"state\":\"\(state)\""), checkedAt: at)
+            #expect(status.state?.rawValue == state && status.warning == nil)
+        }
+        let out = GrokAccountStatus(probeOutput: answer(#""ok":true,"state":"signed_out""#), checkedAt: at)
+        #expect(out.state == .signedOut && out.warning?.contains("run `grok login`") == true)
+        // No answer, half an answer, and a state this crowd doesn't know: a
+        // problem to read, never a state.
+        for bad in ["", "not json", "{\"type\":\"grok_account\",\"ok\":tr", "{\"type\":\"codex_account\",\"ok\":true,\"state\":\"signed_in\"}",
+                    answer(#""ok":true,"state":"later""#), answer(#""ok":false,"problem":"it broke""#)] {
+            let status = GrokAccountStatus(probeOutput: bad, checkedAt: at)
+            #expect(status.state == nil && status.problem != nil && status.warning?.contains("couldn't ask") == true, "\(bad)")
+        }
+
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        func host(_ runs: [String]) -> AgentRuntimeStatus {
+            AgentRuntimeStatus(
+                bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: runs),
+                node: ok, claude: ok, grok: ok, grokAccount: out)
+        }
+        let ready = host(["claude", "grok"])
+        #expect(ready.ready(for: .grok) && ready.problems.isEmpty && ready.warnings == [out.warning!])
+        #expect(!host(["claude"]).warnings.contains(out.warning!), "not of a Grok Build that can't start here")
+    }
+
     @Test("Crow's OpenCode's sign-ins: parsed from the probe's last line, and signed out is only a warning (crow#2037)")
     func opencodeAccount() {
         let at = Date(timeIntervalSince1970: 0)

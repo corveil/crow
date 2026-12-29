@@ -1796,6 +1796,49 @@ struct RuntimeSwitchControllerTests {
         }
     }
 
+    /// crow#2042: Crow can't carry a Grok Build conversation to a terminal
+    /// yet. A crash loop leaves the session on the SDK, stopped; `set-runtime`
+    /// refuses it both ways; and with the SDK runtime off it moves stopped,
+    /// and the operator hears that the conversation doesn't come along.
+    @Test func aGrokSessionStaysOnItsRuntime() async throws {
+        let crashed = fixture(runtime: .sdk, agent: .grok, conversation: "g-1")
+        defer { cleanUp(crashed) }
+        let note = try #require(crashed.service.fallBackToTerminalRuntime(sessionID: crashed.session.id))
+        #expect(note.contains("stays on the SDK runtime, stopped") && note.contains("Send it a message"))
+        #expect(crashed.current.agentRuntime == .sdk && crashed.current.harnessConversationID == "g-1")
+        #expect(crashed.managed.isEmpty)
+
+        for (from, to) in [(AgentRuntime.sdk, AgentRuntime.terminal), (.terminal, .sdk)] {
+            let f = fixture(runtime: from, agent: .grok, conversation: "g-1")
+            defer { cleanUp(f) }
+            f.host.transcripts.insert("g-1")
+            let error = await #expect(throws: RuntimeSwitchError.self) {
+                _ = try await f.service.setRuntime(sessionID: f.session.id, to: to, force: true)
+            }
+            #expect(error == .agentNotSwitchable(name: "switchy", agent: "grok"))
+            #expect(f.current.agentRuntime == from && f.current.harnessConversationID == "g-1")
+        }
+
+        for conversation in ["g-1", nil] as [String?] {
+            let f = fixture(runtime: .sdk, agent: .grok, conversation: conversation)
+            defer { cleanUp(f) }
+            f.host.flag = false
+            await f.service.reconcileSDKRuntimeFlag()
+            #expect(f.current.agentRuntime == .terminal && f.managed.isEmpty)
+            #expect(f.host.problems.count == 1)
+            let notice = try #require(f.host.problems.first?.1)
+            #expect(notice.contains("crow relaunch-agent --session \(f.session.id.uuidString)"))
+            #expect(notice.contains("on a new conversation"))
+        }
+
+        // The SDK runtime runs no Grok Manager, so one gets its terminal. Only
+        // the choice is checked: that terminal's launch writes folder trust to
+        // the real `~/.grok` (ADR 0012).
+        #expect(RuntimeSwitchController.grokStaysAfterCrashes(crashed.current))
+        #expect(!RuntimeSwitchController.grokStaysAfterCrashes(Session(name: "Manager 2", kind: .manager, agentKind: .grok)))
+        #expect(!RuntimeSwitchController.grokStaysAfterCrashes(Session(name: "w", kind: .work, agentKind: .cursor)))
+    }
+
     /// The pill follows `runtimeSwitchable` (crow#1873): Codex work sessions,
     /// reviews and Managers have it now (crow#1874), as Claude Code's do; no
     /// job does, and no other agent's session.
@@ -1811,6 +1854,7 @@ struct RuntimeSwitchControllerTests {
         #expect(!row(.manager, .cursor))
         for kind in [SessionKind.work, .review, .job, .manager] {
             #expect(!row(kind, .openCode), "its two runtimes keep separate databases (crow#2039)")
+            #expect(!row(kind, .grok), "not yet (crow#2042)")
         }
     }
 

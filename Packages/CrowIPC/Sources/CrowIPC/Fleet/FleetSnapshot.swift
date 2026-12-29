@@ -351,10 +351,13 @@ public enum FleetSnapshot {
         if let question = firstQuestion(request) {
             return nonEmpty(question["question"]?.stringValue) ?? nonEmpty(question["header"]?.stringValue)
         }
-        if let reason = nonEmpty(request["reason"]?.stringValue) { return reason }
+        let isPlan = toolName(request, item: item).map(AgentRuntimeRequest.planTools.contains) == true
         let input = item?["input"]?.objectValue ?? [:]
+        // Grok Build's reason is the whole plan.
+        let ownPlan = isPlan ? input["plan"]?.stringValue : nil
+        if let reason = nonEmpty(request["reason"]?.stringValue), !isPlan || ownPlan != nil { return reason }
         if let description = nonEmpty(input["description"]?.stringValue) { return description }
-        if toolName(request, item: item) == "ExitPlanMode", let plan = input["plan"]?.stringValue {
+        if isPlan, let plan = ownPlan ?? request["reason"]?.stringValue {
             return plan.split(whereSeparator: \.isNewline).lazy
                 .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#").union(.whitespaces)) }
                 .first { !$0.isEmpty }

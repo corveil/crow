@@ -520,7 +520,7 @@ public actor AgentRuntimeRecovery {
         // that runtime resumes the conversation, never this one.
         guard session.agentRuntime == .sdk else { return }
         // The crash limit stopped it, and it stayed on the SDK runtime: an
-        // OpenCode session (crow#2037), or a review whose clone can't be made
+        // OpenCode session (crow#2037), a Grok Build one (crow#2042), or a review whose clone can't be made
         // safe for a terminal.
         if session.isAgentCrashStopped {
             environment.log("agent runtime recovery for \(id.uuidString): the crash limit stopped it; not resuming it")

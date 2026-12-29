@@ -35,7 +35,7 @@ import { GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT
 import { viewedImageSaver } from './image-files.mjs';
 import { createOpencodeTranslator } from './opencode-events.mjs';
 import { CROW_PLUGIN_ID } from './opencode-plugin.mjs';
-import { startGatewayRelay } from './opencode-relay.mjs';
+import { readGatewayModels, relayOptions, relayProxyExemption, startGatewayRelay } from './opencode-relay.mjs';
 import { OPENCODE_DECISIONS, describeForm, describePermission, normalizeOpencodeDecision, requestShown } from './opencode-requests.mjs';
 import {
   CLOSE_GRACE_MS, KILL_GRACE_MS, ensureOpencodeFiles, opencodePaths, opencodeServerEnv, readOpencodeVersion, spawnOpencodeServer,
@@ -224,22 +224,6 @@ export function gatewayProvider({ url, token, name, models }) {
   return { name: name || 'Corveil', package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: url, apiKey: token }, models: out };
 }
 
-async function readGatewayModels({ url, token, timeoutMs }) {
-  let answer;
-  try {
-    answer = await fetch(`${url}/models`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
-  } catch (e) {
-    throw new Error(`Crow couldn't read the gateway's models: ${why(e)}`);
-  }
-  const text = await answer.text();
-  let json = null;
-  try { json = JSON.parse(text); } catch (_) { /* named below */ }
-  if (!answer.ok) throw new Error(`the gateway refused to list its models (HTTP ${answer.status}): ${oneLine(str(json && json.error && json.error.message) || text, 300)}`);
-  const models = (json && Array.isArray(json.data) ? json.data : []).filter((m) => isRecord(m) && str(m.id));
-  if (!models.length) throw new Error('the gateway offers no models for this key, so OpenCode has none to run on');
-  return models;
-}
-
 /**
  * @param {object} deps
  * @param {string}   deps.sessionId
@@ -367,15 +351,7 @@ export function createOpencodeBridge(deps) {
 
   async function route(left) {
     if (!gateway || routing) return;
-    const relay = await startRelay({
-      baseUrl: gateway.base_url, key: env[GATEWAY_KEY_ENV], log,
-      // Its name only: the value can hold a password.
-      proxyVar: ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy'].find((n) => env[n]),
-      headers: {
-        'x-crow-session': env[GATEWAY_SESSION_ENV] || sessionId,
-        ...(env[GATEWAY_VERSION_ENV] || crowVersion ? { 'x-crow-version': env[GATEWAY_VERSION_ENV] || crowVersion } : {}),
-      },
-    });
+    const relay = await startRelay(relayOptions({ gateway, env, sessionId, crowVersion, log }));
     try {
       routing = { relay, models: await readModels({ url: relay.url, token: relay.token, timeoutMs: left() }) };
     } catch (e) {
@@ -421,7 +397,7 @@ export function createOpencodeBridge(deps) {
       await step(routed);
       const password = randomBytes(32).toString('base64url');
       const serverEnv = opencodeServerEnv({
-        env, paths, password, config: config(plugin), review: reviewIsolation,
+        env: routing ? { ...env, ...relayProxyExemption(env) } : env, paths, password, config: config(plugin), review: reviewIsolation,
         // The runner's relay holds the key. OpenCode, and so its commands, get none of the names it comes under.
         drop: [GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, 'ANTHROPIC_CUSTOM_HEADERS'],
         hide: options.excludeEnv || [],

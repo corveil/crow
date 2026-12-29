@@ -15,7 +15,7 @@
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
 //                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?,
 //                 writable_roots?, review_isolation?, run_without_asking?, skills_plugin?}}
-//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex, OpenCode)
+//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (the others)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
 //                binary and is still read; crow#1868. Only the harness started is loaded:
@@ -50,6 +50,12 @@
 //                review can't have it; crow#2039. import_history gets a
 //                `history_unavailable` notice: a switch from a terminal, the only start
 //                that asks for one, is refused for OpenCode.)
+//                (grok, crow#2042, over ACP: resume is the Grok session id; model is one
+//                Grok lists, or behind a gateway one of the gateway's own; gateway
+//                {base_url}, the key, exclude_env and mcp_servers as OpenCode's. It runs in
+//                `default` or `plan`: another mode asked for runs as `default`, and a
+//                `permission_mode` notice says so. review_isolation is refused. The start
+//                can take minutes: Grok Build 2.x is slow to come up on a busy machine)
 //                (skills_plugin: the absolute folder of the plugin that holds Crow's
 //                skills for a work, review or job session; crow#1989. Claude loads it
 //                as a local plugin, Codex as an extra skills root, OpenCode as a skills
@@ -118,7 +124,7 @@ export const RUNNER_PROTOCOL_VERSION = 1;
 export const DEFAULT_HARNESS = 'claude';
 
 /** What the notices call each harness. */
-const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode' };
+const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', grok: 'Grok Build' };
 
 /** The permission modes a session may run in. `bypassPermissions` is not one:
  *  Crow never launches Claude Code that way. */
@@ -1035,12 +1041,16 @@ export function createRunner(deps) {
 
   /**
    * Tell crowd when a harness with its own bridge runs in another mode than
-   * the one asked for: OpenCode's `auto` needs the operator's choice (crow#2039).
+   * the one asked for: OpenCode's `auto` needs the operator's choice
+   * (crow#2039), and Grok Build has no such mode (crow#2042).
    */
   function reportOwnMode(asked) {
     const mode = bridge.permissionMode;
     if (!asked || mode === asked) return;
-    notice('info', 'permission_mode', `${own.name} has no sandbox, so ${MODE_LABELS[asked] || asked} is off unless you choose it for its jobs or Managers in Settings. This session's permission mode is ${MODE_LABELS[mode] || mode}.`,
+    const label = MODE_LABELS[asked] || asked;
+    const reason = typeof bridge.hasMode === 'function' && !bridge.hasMode(asked) ? `Crow can't run ${own.name} in ${label} mode.`
+      : `${own.name} has no sandbox, so ${label} is off unless you choose it for its jobs or Managers in Settings.`;
+    notice('info', 'permission_mode', `${reason} This session's permission mode is ${MODE_LABELS[mode] || mode}.`,
       { permission_mode: mode, previous: asked });
   }
 

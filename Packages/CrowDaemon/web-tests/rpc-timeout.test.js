@@ -136,10 +136,11 @@ const deliver = (msg) => cur().deliver(msg);
   check('todo-talk 90s', T.rpcTimeoutFor('todo-talk') === 90000);
   check('todo-ticket 90s', T.rpcTimeoutFor('todo-ticket') === 90000);
   check('set-runtime 90s', T.rpcTimeoutFor('set-runtime') === 90000);
-  // crow#1685: a send may start a stopped SDK runner first.
-  check('send 90s', T.rpcTimeoutFor('send') === 90000);
+  // crow#1685: a send may start a stopped SDK runner first, and Grok Build's
+  // takes up to 160 s of it (crow#2042).
+  check('send 190s', T.rpcTimeoutFor('send') === 190000);
   // crow#1697: a task stop may wait behind a runner start, then ~5 s for the task.
-  check('stop-agent-task 90s', T.rpcTimeoutFor('stop-agent-task') === 90000);
+  check('stop-agent-task 190s', T.rpcTimeoutFor('stop-agent-task') === 190000);
   // crow#1875: the host check (20 s) then Codex's sign-in probe (15 s).
   check('agent-runtime-status 60s', T.rpcTimeoutFor('agent-runtime-status') === 60000);
 

@@ -328,6 +328,42 @@ const check = (name, cond) => {
     check('a failed ask: unknown, and why', failed.r['OpenCode sign-in'].text === 'unknown' && /signed in: It hung\.$/.test(failed.warn));
   }
 
+  // crow#2042: Grok Build, judged as the others are, and the user's own sign-in.
+  console.log('\nGrok Build (crow#2042):');
+  {
+    const grokOk = { found: true, version: '2.0.31', ok: true, warning: null, problem: null };
+    const bundle = { ...READY.bundle, grok_min: ['1.0.122', '2.0.31'], harnesses: ['claude', 'codex', 'opencode', 'grok'] };
+    const none = await show(host({ bundle }));
+    check('none on the host: not found, unmarked, no warning', none.r['Grok Build'] && none.r['Grok Build'].text === 'not found'
+      && !none.r['Grok Build'].bad && none.warn === '' && !none.r['Grok Build sign-in']);
+
+    const old = 'Grok Build 2.0.7 is older than 2.0.31.';
+    const tooOld = await show(host({ bundle, grok: { ...grokOk, version: '2.0.7', ok: false, problem: old } }));
+    check('below its floor: Ready, its problem as a warning, its row marked', tooOld.state === 'Ready' && tooOld.warn === old
+      && tooOld.r['Grok Build'].text === '2.0.7' && tooOld.r['Grok Build'].bad);
+
+    const refused = await show(host({ grok: grokOk }));
+    check('a runner that can\'t start it says so', refused.r['Grok Build'].bad
+      && refused.warn === "This Crow's SDK runtime runner can't start grok (it runs claude, codex).");
+
+    const only = await show(host({ bundle, grok: grokOk,
+      claude: { found: false, version: null, ok: false, warning: null, problem: NO_CLAUDE } }));
+    check('Grok Build alone makes a host Ready', only.state === 'Ready' && only.warn === '');
+
+    const acct = (state, over) => ({ state, sign_in_command: 'grok login', problem: null, checked_at: '2026-12-29T10:00:00Z', ...over });
+    const signedIn = await show(host({ bundle, grok: grokOk, grok_account: acct('signed_in') }));
+    check('signed in: a sign-in row', signedIn.r['Grok Build sign-in'].text === 'signed in'
+      && !signedIn.r['Grok Build sign-in'].bad && signedIn.warn === '');
+    const key = await show(host({ bundle, grok: grokOk, grok_account: acct('environment') }));
+    check('only an API key: named, unmarked', key.r['Grok Build sign-in'].text === 'an API key'
+      && !key.r['Grok Build sign-in'].bad && key.warn === '');
+    const signedOut = await show(host({ bundle, grok: grokOk, grok_account: acct('signed_out') }));
+    check('signed out: still Ready, the row marked, with the command', signedOut.state === 'Ready'
+      && signedOut.r['Grok Build sign-in'].bad && signedOut.warn.includes('run `grok login` in a terminal'));
+    const failed = await show(host({ bundle, grok: grokOk, grok_account: acct(null, { problem: 'It hung.' }) }));
+    check('a failed ask: unknown, and why', failed.r['Grok Build sign-in'].text === 'unknown' && /signed in: It hung\.$/.test(failed.warn));
+  }
+
   console.log('\nA failed RPC still reports something:');
   {
     const { T, window } = load(() => { throw new Error('boom'); });

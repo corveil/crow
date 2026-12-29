@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import {
-  CONTRACT_VERSION, CAPABILITIES, CLAUDE_CAPABILITIES, CODEX_CAPABILITIES, OPENCODE_CAPABILITIES, COALESCE_MS, HARNESSES, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
+  CONTRACT_VERSION, CAPABILITIES, CLAUDE_CAPABILITIES, CODEX_CAPABILITIES, GROK_CAPABILITIES, OPENCODE_CAPABILITIES, COALESCE_MS, HARNESSES, MAX_BUFFERED_FRAMES, MAX_BUFFERED_PARENTS,
   apiRetryUsageLimit, capToolInput, capOutputText, classifyResult, normalizeTurnUsage, usageResponseRateLimits, toolKind, requestKind, ids, utf8Prefix, oneLine,
   structuredToolResult, commandResultRepeats, wireBytes, MAX_TOOL_RESULT_BYTES, MAX_TOOL_ITEM_BYTES, MAX_TOOL_PROGRESS_CHARS,
   TASK_END_GRACE_MS, WAKE_WINDOW_MS, taskKind, commandProgram, MAX_SUGGESTION_CHARS,
@@ -31,12 +31,14 @@ test('every golden scenario of #1613 has an SDK input fixture', () => {
   // A transcript's earlier turns have one in fixtures/transcripts/ instead (runtime-history.test.mjs).
   const fromTranscripts = readdirSync(TRANSCRIPT_FIXTURES).filter((f) => f.endsWith('.jsonl')).map((f) => `${f.replace(/\.jsonl$/, '')}.json`);
   const goldens = readdirSync(new URL('../../CrowCore/Tests/CrowCoreTests/Fixtures/AgentRuntime/', import.meta.url))
-    .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'capabilities-codex.json', 'capabilities-opencode.json', 'status-row.json', 'unknown-event.json'].includes(f))
+    .filter((f) => f.endsWith('.json') && !['schema.json', 'capabilities-claude.json', 'capabilities-codex.json', 'capabilities-opencode.json', 'capabilities-grok.json', 'status-row.json', 'unknown-event.json'].includes(f))
     .filter((f) => !fromTranscripts.includes(f))
     // Codex's goldens pair with its runner transcripts instead (codex-runner.test.mjs).
     .filter((f) => !f.startsWith('codex-'))
     // And OpenCode's with its own (opencode-runner.test.mjs).
     .filter((f) => !f.startsWith('opencode-'))
+    // And Grok Build's with its recordings (grok-profile.test.mjs).
+    .filter((f) => !f.startsWith('grok-'))
     .map((f) => f.replace(/\.json$/, '')).sort();
   assert.deepEqual(SCENARIOS, goldens);
 });
@@ -102,9 +104,10 @@ test('the capabilities and the contract version are #1613\'s', () => {
 });
 
 // Codex (crow#1868) and OpenCode (crow#2036) are known harnesses, each with its own set, on the same contract.
-test('codex and opencode are known harnesses, and their capabilities are the golden sets', () => {
+test('codex, opencode and grok are known harnesses, and their capabilities are the golden sets', () => {
   assert.deepEqual(JSON.parse(JSON.stringify(CODEX_CAPABILITIES)), readContractFixture('capabilities-codex.json'));
   assert.deepEqual(JSON.parse(JSON.stringify(OPENCODE_CAPABILITIES)), readContractFixture('capabilities-opencode.json'));
+  assert.deepEqual(JSON.parse(JSON.stringify(GROK_CAPABILITIES)), readContractFixture('capabilities-grok.json'));
   assert.deepEqual(HARNESSES, readContractFixture('schema.json').$defs.harness.enum);
   // One set per known harness, and each one valid where the schema puts it.
   assert.deepEqual(Object.keys(CAPABILITIES), [...HARNESSES]);

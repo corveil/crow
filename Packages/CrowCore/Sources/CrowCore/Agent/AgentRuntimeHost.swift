@@ -45,8 +45,8 @@ public struct AgentRuntimeVersion: Comparable, Sendable, Hashable, CustomStringC
     }
 }
 
-/// One host requirement of the Agent SDK runtime (`node`, `claude`, `codex` or
-/// `opencode`), as the startup check found it. Never carries a path: `agent-runtime-status` reports
+/// One host requirement of the Agent SDK runtime (`node`, `claude`, `codex`,
+/// `opencode` or `grok`), as the startup check found it. Never carries a path: `agent-runtime-status` reports
 /// what was found, not where, like `agents list` (crow#1615).
 public struct AgentRuntimeComponentStatus: Sendable, Equatable {
     /// The binary resolved.
@@ -83,6 +83,9 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     /// The oldest OpenCode the bundle's runner drives
     /// (`OPENCODE_VERSION_FLOOR`, crow#2037). Nil from a bundle built before it.
     public var opencodeMin: String?
+    /// The oldest Grok Build of each major the bundle's runner drives
+    /// (`GROK_VERSION_FLOORS`, crow#2042). Nil from a bundle built before it.
+    public var grokMin: [String]?
     /// The harnesses the bundle's runner starts, as its `--check` lists them
     /// (crow#1872). Nil from a bundle built before it, whose runner starts
     /// Claude only (``runs(_:)``).
@@ -93,7 +96,7 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     public init(
         present: Bool, protocolVersion: Int? = nil, sdkVersion: String? = nil,
         claudeCodeVersion: String? = nil, nodeMin: String? = nil, codexMin: String? = nil,
-        opencodeMin: String? = nil, harnesses: [String]? = nil, problem: String? = nil
+        opencodeMin: String? = nil, grokMin: [String]? = nil, harnesses: [String]? = nil, problem: String? = nil
     ) {
         self.present = present
         self.protocolVersion = protocolVersion
@@ -102,6 +105,7 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
         self.nodeMin = nodeMin
         self.codexMin = codexMin
         self.opencodeMin = opencodeMin
+        self.grokMin = grokMin
         self.harnesses = harnesses
         self.problem = problem
     }
@@ -132,8 +136,8 @@ extension AgentRuntimeHarness {
 }
 
 /// Whether this host can run the Agent SDK runtime: the bundle, Node, and
-/// the harnesses it starts, Claude Code (crow#1615), Codex (crow#1872) and
-/// OpenCode (crow#2037).
+/// the harnesses it starts, Claude Code (crow#1615), Codex (crow#1872),
+/// OpenCode (crow#2037) and Grok Build (crow#2042).
 /// `crow agents runtime-status` and Settings → Experimental show it.
 public struct AgentRuntimeStatus: Sendable, Equatable {
     public var bundle: AgentRuntimeBundleStatus
@@ -150,13 +154,20 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// Whether Crow's OpenCode is signed in (crow#2037). Nil when it wasn't
     /// asked: no OpenCode the runtime can start here.
     public var opencodeAccount: OpencodeAccountStatus?
+    /// The host's `grok` (crow#2042). Not found is no problem, as for `codex`.
+    public var grok: AgentRuntimeComponentStatus
+    /// Whether Grok Build is signed in (crow#2042). Nil when it wasn't asked:
+    /// no Grok Build the runtime can start here.
+    public var grokAccount: GrokAccountStatus?
 
     public init(
         bundle: AgentRuntimeBundleStatus, node: AgentRuntimeComponentStatus, claude: AgentRuntimeComponentStatus,
         codex: AgentRuntimeComponentStatus = AgentRuntimeHost.checkCodex(path: nil, output: nil),
         codexAccount: CodexAccountStatus? = nil,
         opencode: AgentRuntimeComponentStatus = AgentRuntimeHost.checkOpencode(path: nil, output: nil),
-        opencodeAccount: OpencodeAccountStatus? = nil
+        opencodeAccount: OpencodeAccountStatus? = nil,
+        grok: AgentRuntimeComponentStatus = AgentRuntimeHost.checkGrok(path: nil, output: nil),
+        grokAccount: GrokAccountStatus? = nil
     ) {
         self.bundle = bundle
         self.node = node
@@ -165,6 +176,8 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         self.codexAccount = codexAccount
         self.opencode = opencode
         self.opencodeAccount = opencodeAccount
+        self.grok = grok
+        self.grokAccount = grokAccount
     }
 
     /// The bundle and Node: what every harness needs.
@@ -199,20 +212,21 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         case .claude: claude
         case .codex: codex
         case .opencode: opencode
+        case .grok: grok
         case .unknown: nil
         }
     }
 
     /// Why the runtime can't run at all, in bundle → node → harness order:
     /// the one startup log line, and the Settings page's "Not ready" text.
-    /// A harness's problem is listed only while no harness can run, and
-    /// Codex's and OpenCode's only when their binary was found: most hosts
+    /// A harness's problem is listed only while no harness can run, and one
+    /// other than Claude Code's only when its binary was found: most hosts
     /// have none, and Claude Code's problem says what they need.
     public var problems: [String] {
         let none = !AgentRuntimeHarness.knownCases.contains { component(for: $0)?.ok == true && bundle.runs($0) }
         let harnesses = none ? [
             harnessProblem(.claude), codex.found ? harnessProblem(.codex) : nil,
-            opencode.found ? harnessProblem(.opencode) : nil,
+            opencode.found ? harnessProblem(.opencode) : nil, grok.found ? harnessProblem(.grok) : nil,
         ] : []
         return ([bundle.problem, node.problem] + harnesses).compactMap { $0 }
     }
@@ -229,9 +243,10 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// A Codex that is signed out says to run `codex login` (crow#1875): a
     /// warning, not a problem, since its sessions still start and say so
     /// themselves, and a terminal Codex would be signed out too. A Crow
-    /// OpenCode that is signed out names its own sign-in command (crow#2037).
+    /// OpenCode that is signed out names its own sign-in command (crow#2037),
+    /// and a signed-out Grok Build says to run `grok login` (crow#2042).
     public var warnings: [String] {
-        var out = [node.warning, claude.warning, codex.warning, opencode.warning].compactMap { $0 }
+        var out = [node.warning, claude.warning, codex.warning, opencode.warning, grok.warning].compactMap { $0 }
         if ready {
             for harness in AgentRuntimeHarness.knownCases where component(for: harness)?.found == true {
                 if !ready(for: harness), let problem = harnessProblem(harness) { out.append(problem) }
@@ -239,6 +254,7 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         }
         if ready(for: .codex), let warning = codexAccount?.warning { out.append(warning) }
         if ready(for: .opencode), let warning = opencodeAccount?.warning { out.append(warning) }
+        if ready(for: .grok), let warning = grokAccount?.warning { out.append(warning) }
         return out
     }
 }
@@ -276,6 +292,15 @@ public enum AgentRuntimeHost {
     /// runtime test keeps the two equal.
     public static let opencodeMinimum = AgentRuntimeVersion(major: 2, minor: 6, patch: 7)
 
+    /// The oldest Grok Build of each major the runtime drives (crow#2042): the
+    /// two the probe ran (crow#2040). 1.x and 2.x are separate engines behind
+    /// one protocol, so one floor can't cover both. A bundle's own floors
+    /// (`GROK_VERSION_FLOORS`) are used where they are higher, and a runtime
+    /// test keeps the two lists equal.
+    public static let grokMinimums = [
+        AgentRuntimeVersion(major: 1, minor: 0, patch: 122), AgentRuntimeVersion(major: 2, minor: 0, patch: 31),
+    ]
+
     /// `node --version` answers at once; 5 s only absorbs a loaded host.
     public static let nodeTimeout: Duration = .seconds(5)
     /// `claude --version` can take far longer than node: a native CLI's first
@@ -296,6 +321,14 @@ public enum AgentRuntimeHost {
     /// asked for its sign-ins. It ends within 14 s, as Codex's does, and
     /// runs beside it.
     public static let opencodeAccountTimeout: Duration = .seconds(15)
+    /// `grok --version`: a native binary's banner.
+    public static let grokTimeout: Duration = .seconds(20)
+    /// The Grok Build sign-in probe (crow#2042): Node, then a `grok agent`
+    /// asked for the ways to sign in. 2.x starts a service of its own, 5
+    /// seconds as a rule and far more on a busy Mac, so the probe gets longer
+    /// than the others: it ends within 33 s, and after the check's 20 s that is
+    /// still inside every caller's wait (60 s).
+    public static let grokAccountTimeout: Duration = .seconds(35)
 
     /// The `node` the runtime would run: `CROW_AGENT_SDK_NODE`, else the first
     /// `node` on the login-shell PATH.
@@ -418,6 +451,32 @@ public enum AgentRuntimeHost {
             return .init(found: true, version: shown, ok: false, problem:
                 "OpenCode \(shown) is older than \(minimum), the oldest the Agent SDK runtime can start."
                     + (version.major < 2 ? " OpenCode 1 has a different API." : "") + " Update OpenCode.")
+        }
+        return .init(found: true, version: shown, ok: true)
+    }
+
+    /// Judge `grok` (crow#2042). A version below its major's floor, or of a
+    /// major older than all of them, is a problem: the runner refuses it. A
+    /// newer major passes. `grok --version` prints `grok 2.0.31 (6601fc1d2a9d,
+    /// public 1.0.122) [unified]`, whose first version is the one that counts.
+    public static func checkGrok(
+        path: String?, output: String?, minimums: [AgentRuntimeVersion] = grokMinimums
+    ) -> AgentRuntimeComponentStatus {
+        let floors = minimums.sorted()
+        let wanted = floors.map(\.description).joined(separator: " (or ") + String(repeating: ")", count: max(0, floors.count - 1))
+        guard path != nil else {
+            return .init(found: false, ok: false, problem:
+                "Grok Build (`grok`) was not found. Install Grok Build \(wanted) or newer, or point defaults.binaries at it.")
+        }
+        guard let output, let version = parseAnyVersion(output) else {
+            return .init(found: true, ok: false, problem:
+                "`grok --version` reported no version within \(seconds(grokTimeout)) s.")
+        }
+        let shown = version.description
+        let floor = floors.first { $0.major == version.major } ?? floors.first { version < $0 }
+        if let floor, version < floor {
+            return .init(found: true, version: shown, ok: false, problem:
+                "Grok Build \(shown) is older than \(floor), the oldest \(floor.major).x the Agent SDK runtime can start. Update Grok Build.")
         }
         return .init(found: true, version: shown, ok: true)
     }

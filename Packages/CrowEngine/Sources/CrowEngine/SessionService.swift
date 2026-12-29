@@ -148,6 +148,11 @@ public final class SessionService {
     /// runs the real writes. Tests set it so a launch never writes the user's
     /// Codex config (ADR 0012).
     var codexRuntimeLaunchPreparer: (@MainActor (Session, String) -> Void)?
+    /// Replaces the launch gate of an SDK Grok Build session (crow#2042),
+    /// which writes folder trust to `$GROK_HOME/trusted_folders.toml`. Called
+    /// with the session and its worktree. Nil runs the real one. Tests set it,
+    /// as above (ADR 0012).
+    var grokRuntimeLaunchGate: (@MainActor (Session, String) -> Void)?
     /// The development root Managers run against: `rebuildAllSurfaces` moves
     /// a shared-cwd extra Manager out of it and a primary saved elsewhere back
     /// to it (CROW-1281, crow#1348), an extra's `--add-dir` is built from it

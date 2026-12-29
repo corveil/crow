@@ -58,18 +58,19 @@ const RPC_TIMEOUTS_MS = {
   // back to a terminal: about 45 s at worst (crow#1624). CLI: 90s.
   'set-runtime': 90000,
   // A message to an SDK session whose runner was stopped (a completed
-  // session left idle) starts the runner first (crow#1685), as a runtime
-  // switch does. CLI: 90s.
-  'send': 90000,
+  // session left idle) starts the runner first (crow#1685), which for Grok
+  // Build can take over two minutes (crow#2042). CLI: 190s.
+  'send': 190000,
   // A task stop waits for its task's end (about 5 s), and crowd holds it
-  // behind a runner start in flight (crow#1697). CLI: 90s.
-  'stop-agent-task': 90000,
+  // behind a runner start in flight (crow#1697). CLI: 190s.
+  'stop-agent-task': 190000,
   // A git fetch, a worktree add, and the SDK runner's start up to its first
   // message (crow#1823). The New (crow#1834) and the Inbox's
-  // Spawn a child (crow#1833) send it. CLI: 180s.
-  'spawn-child': 180000,
-  // The host check runs `claude`, `codex` and `opencode --version` (20 s), then
-  // the Codex and OpenCode sign-in probes (15 s, crow#1875, crow#2037). CLI: 60s.
+  // Spawn a child (crow#1833) send it. CLI: 300s.
+  'spawn-child': 300000,
+  // The host check runs `claude`, `codex`, `opencode` and `grok --version`
+  // (20 s), then their sign-in probes (15 s, Grok Build's 35 s; crow#1875,
+  // crow#2037, crow#2042). CLI: 60s.
   'agent-runtime-status': 60000,
   // What New shows before Start (crow#1988): a gh, glab or Jira read, and the
   // same host check.

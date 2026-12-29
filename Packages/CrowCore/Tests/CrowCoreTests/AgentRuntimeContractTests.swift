@@ -84,6 +84,13 @@ import Testing
         "opencode-steer",
         "opencode-subagent",
         "opencode-usage-limit",
+        // Grok Build's, from recordings of 1.0.122 and 2.0.31 (crow#2042).
+        "grok-1x-subagent",
+        "grok-1x-turn",
+        "grok-2x-edits",
+        "grok-2x-rejection",
+        "grok-2x-subagent",
+        "grok-2x-turn",
         // Claude Code's suggested next message after each turn (crow#1734).
         // Last: the projection tests play every scenario in one session and
         // want it to end on a completed turn.
@@ -91,9 +98,10 @@ import Testing
     ]
 
     /// The harness whose ids a scenario's events carry: `codex-*` are Codex's,
-    /// `opencode-*` OpenCode's.
+    /// `opencode-*` OpenCode's and `grok-*` Grok Build's.
     static func harness(of scenario: String) -> AgentRuntimeHarness {
         if scenario.hasPrefix("codex-") { return .codex }
+        if scenario.hasPrefix("grok-") { return .grok }
         return scenario.hasPrefix("opencode-") ? .opencode : .claude
     }
 
@@ -136,7 +144,7 @@ import Testing
         let names = try FileManager.default.contentsOfDirectory(atPath: Self.fixtureDirectory.path)
             .filter { $0.hasSuffix(".json") }
         let expected = Self.scenarios.map { "\($0).json" }
-            + ["capabilities-claude.json", "capabilities-codex.json", "capabilities-opencode.json",
+            + ["capabilities-claude.json", "capabilities-codex.json", "capabilities-opencode.json", "capabilities-grok.json",
                "status-row.json", "schema.json"]
         #expect(Set(names) == Set(expected))
     }
@@ -616,10 +624,23 @@ import Testing
         #expect(AgentRuntimeCapabilities.opencode == claudes)
     }
 
+    @Test func grokCapabilitiesEqualTheFixture() throws {
+        let data = try Self.fixture("capabilities-grok")
+        #expect(try JSONDecoder().decode(AgentRuntimeCapabilities.self, from: data) == .grok)
+        #expect(try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.grok)) == Self.json(data))
+        // Claude's, less what Grok can't do over its protocol (crow#2042).
+        var claudes = AgentRuntimeCapabilities.claude
+        claudes.approvals.supportsFileReadApproval = false
+        claudes.planning.emitsProposedPlan = false
+        claudes.components = .init(supported: false)
+        #expect(AgentRuntimeCapabilities.grok == claudes)
+    }
+
     @Test func everyKnownHarnessHasACapabilitySet() {
         #expect(AgentRuntimeCapabilities.known(for: .claude) == .claude)
         #expect(AgentRuntimeCapabilities.known(for: .codex) == .codex)
         #expect(AgentRuntimeCapabilities.known(for: .opencode) == .opencode)
+        #expect(AgentRuntimeCapabilities.known(for: .grok) == .grok)
         for harness in AgentRuntimeHarness.knownCases {
             #expect(AgentRuntimeCapabilities.known(for: harness) != nil, "\(harness.rawValue) has no set")
         }

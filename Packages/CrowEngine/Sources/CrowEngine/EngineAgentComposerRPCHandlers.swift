@@ -173,7 +173,7 @@ func makeEngineAgentComposerHandlers(
 /// session's own agent (crow#1872).
 func agentOptionsUncheckedWarning(agent: AgentKind) -> String {
     let name = agent == .codex ? "Codex" : agent == .claudeCode ? "Claude Code"
-        : agent == .openCode ? "OpenCode" : agent.rawValue
+        : AgentRuntimeEnvironment.relayAgentName(agent) ?? agent.rawValue
     return "Saved without checking: this session's \(name) isn't running, so the models, effort levels "
         + "and modes it offers aren't known yet."
 }

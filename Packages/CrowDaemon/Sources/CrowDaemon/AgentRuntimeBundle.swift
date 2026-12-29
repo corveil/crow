@@ -20,13 +20,18 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     /// The oldest OpenCode its runner drives (`OPENCODE_VERSION_FLOOR` in
     /// `opencode-server.mjs`, crow#2037). Nil in a bundle built before it.
     var opencodeMin: String?
+    /// The oldest Grok Build of each major its runner drives
+    /// (`GROK_VERSION_FLOORS` in `grok-versions.mjs`, crow#2042). Nil in a
+    /// bundle built before it.
+    var grokMin: [String]?
     /// The harnesses its runner starts, as `agent-runner.mjs --check` lists
     /// them (crow#1872). Nil in a bundle built before it: Claude only.
     var harnesses: [String]?
 
     init(
         protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String,
-        runnerProtocol: Int? = nil, codexMin: String? = nil, opencodeMin: String? = nil, harnesses: [String]? = nil
+        runnerProtocol: Int? = nil, codexMin: String? = nil, opencodeMin: String? = nil,
+        grokMin: [String]? = nil, harnesses: [String]? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.sdkVersion = sdkVersion
@@ -35,6 +40,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         self.runnerProtocol = runnerProtocol
         self.codexMin = codexMin
         self.opencodeMin = opencodeMin
+        self.grokMin = grokMin
         self.harnesses = harnesses
     }
 
@@ -46,6 +52,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         case runnerProtocol = "runner_protocol"
         case codexMin = "codex_min"
         case opencodeMin = "opencode_min"
+        case grokMin = "grok_min"
         case harnesses
     }
 
@@ -64,6 +71,15 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         guard let raw = opencodeMin, let bundled = AgentRuntimeVersion(raw),
               bundled > AgentRuntimeHost.opencodeMinimum else { return AgentRuntimeHost.opencodeMinimum }
         return bundled
+    }
+
+    /// The oldest Grok Build of each major the host check accepts: crowd's own
+    /// floors, each raised to the bundle's for that major when it is higher.
+    var grokFloors: [AgentRuntimeVersion] {
+        let bundled = (grokMin ?? []).compactMap { AgentRuntimeVersion($0) }
+        return AgentRuntimeHost.grokMinimums.map { floor in
+            ([floor] + bundled.filter { $0.major == floor.major }).max() ?? floor
+        }
     }
 }
 
@@ -153,7 +169,7 @@ struct AgentRuntimeBundle: Sendable, Equatable {
             return AgentRuntimeBundleStatus(
                 present: true, protocolVersion: v.protocolVersion, sdkVersion: v.sdkVersion,
                 claudeCodeVersion: v.claudeCodeVersion, nodeMin: v.nodeMin, codexMin: v.codexMin,
-                opencodeMin: v.opencodeMin, harnesses: v.harnesses, problem: bundle.problem)
+                opencodeMin: v.opencodeMin, grokMin: v.grokMin, harnesses: v.harnesses, problem: bundle.problem)
         case .failure(let error):
             return AgentRuntimeBundleStatus(present: false, problem: error.description)
         }

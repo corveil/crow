@@ -1,0 +1,368 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "144039f1-60b8-4153-9686-c9c86d59d1f8",
+      "harness": "grok",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "strong"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": true
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": false,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": true,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": true
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "fake",
+      "permission_mode": "default",
+      "cwd": "/scratch/w/repo",
+      "harness_version": "2.0.31"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Run it",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_terminal_command",
+      "tool_kind": "other",
+      "input": {
+        "command": "python3 -c \"print(2)\"",
+        "description": "probe"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_terminal_command",
+      "tool_kind": "command",
+      "input": {
+        "variant": "Bash",
+        "command": "python3 -c \"print(2)\"",
+        "description": "probe",
+        "is_background": false
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_terminal_command",
+      "tool_kind": "command",
+      "input": {
+        "variant": "Bash",
+        "command": "python3 -c \"print(2)\"",
+        "description": "probe",
+        "is_background": false
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:mxf3311c-0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "command",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "tool_name": "run_terminal_command",
+      "reason": "Execute `python3 -c \"print(2)\"`\nprobe\nCommand: python3 -c \"print(2)\"\nDeclining ends Grok Build's turn. It reads your next message as the reason.",
+      "command": "python3 -c \"print(2)\"",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:mxf3311c-0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "command",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "tool_name": "run_terminal_command",
+      "reason": "Execute `python3 -c \"print(2)\"`\nprobe\nCommand: python3 -c \"print(2)\"\nDeclining ends Grok Build's turn. It reads your next message as the reason.",
+      "command": "python3 -c \"print(2)\"",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "decision": "decline"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_terminal_command",
+      "tool_kind": "command",
+      "input": {
+        "command": "python3 -c \"print(2)\"",
+        "description": "probe"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:call_209_0",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "cancelled",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_terminal_command",
+      "tool_kind": "command",
+      "input": {
+        "command": "python3 -c \"print(2)\"",
+        "description": "probe"
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "User rejected the execution for tool `run_terminal_command`",
+      "is_error": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "notice",
+    "payload": {
+      "level": "info",
+      "code": "turn_ended_by_decline",
+      "text": "Grok Build ends its turn when you decline. It reads your next message as the reason.",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000001",
+      "status": "interrupted",
+      "usage": {
+        "total_input_tokens": 1000,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 400
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:00000000-0000-4000-8000-000000000002",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000002",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Because Python is not allowed here.",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000002",
+      "status": "running",
+      "user_item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:00000000-0000-4000-8000-000000000002"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:00000000-0000-4000-8000-000000000002#text1",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000002",
+      "stream": "text",
+      "text": "Understood."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:grok:144039f1-60b8-4153-9686-c9c86d59d1f8:00000000-0000-4000-8000-000000000002#text1",
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000002",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Understood.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:grok:00000000-0000-4000-8000-000000000002",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 1000,
+        "output_tokens": 20,
+        "cache_read_input_tokens": 400
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "notice",
+    "payload": {
+      "level": "error",
+      "code": "agent_exited",
+      "text": "Grok Build stopped unexpectedly: Grok Build exited with code 0"
+    }
+  }
+]

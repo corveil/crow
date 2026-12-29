@@ -342,6 +342,7 @@
     renderClaudeCard(body);
     renderCodexCard(body);
     renderOpencodeCard(body);
+    renderGrokCard(body);
     renderAwsCard(body);
     renderReleaseUrlsCard(body);
     body.appendChild(S.group('Corveil'));
@@ -1330,6 +1331,7 @@
   let codexRechecking = false;   // a Recheck (refresh: true) is in flight
   let codexCard = null;          // the mounted card, replaced on every repaint
   let opencodeCard = null;       // OpenCode's, drawn from the same answer (crow#2037)
+  let grokCard = null;           // Grok Build's, likewise (crow#2042)
 
   function renderCodexCard(body) {
     if (!claudeCardVisible()) { codexCard = null; return; }
@@ -1338,14 +1340,20 @@
     loadCodexStatus(false);
   }
 
-  // Mounted after Codex's card, whose read fills both.
+  // Mounted after Codex's card, whose read fills all three.
   function renderOpencodeCard(body) {
     if (!claudeCardVisible()) { opencodeCard = null; return; }
     opencodeCard = buildOpencodeCard();
     body.appendChild(opencodeCard);
   }
 
-  // Both cards show one `agent-runtime-status` answer, so both repaint.
+  function renderGrokCard(body) {
+    if (!claudeCardVisible()) { grokCard = null; return; }
+    grokCard = buildGrokCard();
+    body.appendChild(grokCard);
+  }
+
+  // The cards show one `agent-runtime-status` answer, so all repaint.
   function paintCodexCard() {
     if (codexCard && codexCard.isConnected) {
       const next = buildCodexCard();
@@ -1356,6 +1364,11 @@
       const next = buildOpencodeCard();
       opencodeCard.replaceWith(next);
       opencodeCard = next;
+    }
+    if (grokCard && grokCard.isConnected) {
+      const next = buildGrokCard();
+      grokCard.replaceWith(next);
+      grokCard = next;
     }
   }
 
@@ -1445,7 +1458,7 @@
     recheck.onclick = () => loadCodexStatus(true);
     const checked = acct && acct.checked_at ? new Date(acct.checked_at) : null;
     card.appendChild(S.field(null, recheck,
-      'Checks this host and asks ' + name + ' again (up to 35 seconds).'
+      'Checks this host and asks ' + name + ' again (up to 55 seconds).'
       + (checked && !isNaN(checked.getTime()) ? ' Last checked ' + checked.toLocaleTimeString() + '.' : '')));
   }
 
@@ -1498,6 +1511,53 @@
     if (acct.state === 'signed_out') {
       row.appendChild(el('div', 'st-claude-note',
         'A workspace with a gateway, or a provider whose key is in your OpenCode config, needs no sign-in.'));
+    }
+    if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
+    return row;
+  }
+
+  // ---- Grok Build (crow#2042) ----------------------------------------------
+  //
+  // Sessions run as the user's own Grok sign-in. crowd's host check asks Grok
+  // which ways to sign in it has; Crow never reads its token and never signs
+  // it in.
+  function buildGrokCard() {
+    const card = el('div', 'st-claude st-grok');
+    card.appendChild(S.group('Grok Build'));
+    card.appendChild(el('div', 'st-help',
+      "The sign-in Agent SDK sessions use: your own Grok Build's. Crow asks Grok Build itself; it never asks for or "
+      + 'reads its token, and never signs it in.'));
+    fillHostAccountCard(card, 'Grok Build', grokAccountRow, codexStatus && codexStatus.grok_account);
+    return card;
+  }
+
+  function grokAccountRow(st) {
+    const row = el('div', 'st-claude-account');
+    const acct = st.grok_account;
+    const head = el('div', 'st-claude-head');
+    const connected = !!acct && (acct.state === 'signed_in' || acct.state === 'environment');
+    head.appendChild(el('span', 'st-claude-dot' + (connected ? ' on' : '')));
+    head.appendChild(el('span', 'st-claude-name', 'Grok Build'));
+    const states = { signed_in: 'Signed in', environment: 'API key', signed_out: 'Not signed in' };
+    head.appendChild(el('span', 'st-claude-state', acct ? states[acct.state] || 'Unknown' : 'Not checked'));
+    row.appendChild(head);
+
+    const g = st.grok || {};
+    if (!acct) {
+      // Asked only of a Grok Build the SDK runtime can start here.
+      const why = g.problem || (g.found ? "The SDK runtime can't start this Grok Build here." : null);
+      row.appendChild(el('div', 'st-claude-note', why
+        ? why + ' Crow asks for the sign-in once it can.'
+        : 'Grok Build (`grok`) was not found on the machine running crowd.'));
+      return row;
+    }
+    if (g.version) row.appendChild(el('div', 'st-claude-sub', 'Version ' + g.version));
+    if (acct.state === 'signed_out') {
+      row.appendChild(el('div', 'st-claude-note',
+        'To sign in, run this in a terminal on the machine running crowd, then Recheck:'));
+      row.appendChild(el('code', 'st-opencode-command', String(acct.sign_in_command || 'grok login')));
+      row.appendChild(el('div', 'st-claude-note',
+        'A workspace with a gateway, or a model in your Grok config with its own key, needs no sign-in.'));
     }
     if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
     return row;

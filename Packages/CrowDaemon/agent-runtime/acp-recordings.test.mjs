@@ -1,13 +1,12 @@
 // A real agent's ACP traffic (fixtures/grok, crow#2040) through the whole
-// bridge (crow#2041): client, translator, requests and history. The profile
-// (fixtures/acp/profiles.mjs) has just enough of that agent's ways to read it.
+// bridge (crow#2041), with that agent's own profile (grok-profile.mjs,
+// crow#2042): client, translator, requests and history.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contractErrors, playRecording, recordings } from './fixtures/acp/harness.mjs';
-import { recordedProfile } from './fixtures/acp/profiles.mjs';
+import { grokProfile as profile } from './grok-profile.mjs';
 
-const profile = recordedProfile();
 const FINAL = ['completed', 'failed', 'cancelled', 'interrupted'];
 const play = (file, more) => playRecording(file, { profile, ...more });
 const both = (scenario) => ['1.0.122', '2.0.31'].map((v) => `${v}/${scenario}.ndjson`);
@@ -18,7 +17,7 @@ test('every recording: valid events, a turn for each prompt, and nothing left op
   for (const { file } of recordings()) {
     const t = await play(file);
     if (file === '2.0.31/session-in-use.ndjson') {
-      assert.match(t.loadError.message, /^Recorded couldn't resume conversation \S+: .*is open in another grok process/);
+      assert.match(t.loadError.message, /^Grok Build couldn't resume conversation \S+: .*is open in another grok process/);
       assert.deepEqual(t.events, []);
       continue;
     }
@@ -75,7 +74,7 @@ test('a rejection ends the turn, and says what the next message is read as', asy
     const t = await play(file);
     assert.deepEqual(statuses(t), ['interrupted', 'completed'], file);
     assert.equal(t.rows.find((r) => r.kind === 'tool_call').status, 'cancelled');
-    assert.match(t.ofType('request.opened')[0].reason, /Declining ends Recorded's turn/);
+    assert.match(t.ofType('request.opened')[0].reason, /Declining ends Grok Build's turn/);
     assert.equal(t.notices('turn_ended_by_decline').length, 1);
   }
 });

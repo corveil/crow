@@ -366,6 +366,46 @@ extension AgentRuntimeCapabilities {
         components: Components(supported: false)
     )
 
+    /// Grok Build on Crow's SDK runtime, through a `grok agent stdio` of the
+    /// session's own, over the Agent Client Protocol (crow#2042, ADR 0050).
+    /// Its goldens (`grok-*.json`) come from recordings of a real one. On, as
+    /// for OpenCode, and also the task list, which Grok sends as ACP's plan.
+    /// Steering uses Grok's own request: a version that doesn't know it gets
+    /// `supports_active_steering: false` in a second `session.started`.
+    ///
+    /// Off: file-read approvals (Grok reads without asking), plan cards
+    /// (crow#1639), checkpoints (crow#1637), and components.
+    public static let grok = AgentRuntimeCapabilities(
+        turns: Turns(
+            supportsInterrupt: true,
+            supportsActiveSteering: true,
+            supportsQueuedMessages: true,
+            terminalStatusQuality: .strong
+        ),
+        streaming: Streaming(streamsAssistantText: true, streamsReasoning: true),
+        tools: Tools(
+            exposesToolItemIds: true,
+            emitsToolStarted: true,
+            emitsToolCompleted: true,
+            emitsToolOutput: true
+        ),
+        approvals: Approvals(
+            supportsCommandApproval: true,
+            supportsFileReadApproval: false,
+            supportsFileChangeApproval: true,
+            approvalCallbacksAreLiveOnly: true
+        ),
+        planning: Planning(
+            emitsTodoList: true,
+            supportsStructuredQuestions: true,
+            emitsProposedPlan: false
+        ),
+        subagents: Subagents(supportsSubagents: true, emitsSubagentLifecycle: true),
+        input: Input(imagesAsContentBlocks: true),
+        checkpointing: Checkpointing(supported: false),
+        components: Components(supported: false)
+    )
+
     /// This build's set for a known harness, or nil for one it doesn't know.
     /// What a runner sends in `session.started` wins over it: the set here is
     /// what this build's runner sends.
@@ -374,6 +414,7 @@ extension AgentRuntimeCapabilities {
         case .claude: .claude
         case .codex: .codex
         case .opencode: .opencode
+        case .grok: .grok
         case .unknown: nil
         }
     }
