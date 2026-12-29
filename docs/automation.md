@@ -421,6 +421,8 @@ The row shows a failed dispatch until the next dispatch of the same URL or a `cr
 
 **The dispatch log** lists what each start came to, newest first: the URL, when it finished, where it came from (New and the board, `crow:auto`, `crow:explore`, Scratch, MCP), and the session it created (linked) or the step that failed, with the fallback Manager it was handed to (#1806) or why there is none. It is a page of its own: **Log** at the top of the Ticket board, or `#/dispatch-log`. [`crow dispatch-log`](cli-reference.md#crow-dispatch-log) prints the same. crowd keeps the last 200 entries in `~/.local/share/crow/dispatch-log.json`, across restarts.
 
+**The Manager as a list of what is open** is a [trial](trial-flags.md): `crow flag on manager.openList`, or Settings → Experimental → Trials. **Manager** in the sidebar then opens `#/manager` instead of the primary Manager's conversation. The page has the starts that failed, each linked to the Manager Crow opened to finish it, and every open session under Needs you, Working and Later. A failed start leaves the list when the link starts, when that Manager is finished or deleted, or, with no Manager to take it, after 7 days. How a link starts is the same either way, and nothing is locked: **Open conversation** opens the primary Manager's conversation, and so do the session switcher, notifications and direct links.
+
 Until crow#1988 this was an experimental flag (`deterministicDispatch.enabled`, `crow automation set --deterministic-dispatch`), which also locked the primary Manager. Both are gone: a value left in `config.json` is ignored. See [ADR 0048](adr/0048-one-new-box-and-one-path-for-ticket-links.md).
 
 ### Cascading an epic

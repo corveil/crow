@@ -348,6 +348,7 @@ function onServerChanged() {
     refreshLive();
     refreshBoard('tickets');
     refreshBoard('reviews');
+    if (selectedBoard === 'manager') refreshBoard('manager');
     // crow#1834: an open New box with nothing to offer looks again.
     if (typeof quickSpawnRetryLoad === 'function') quickSpawnRetryLoad();
     if (selectedId) refreshArtifacts(selectedId);

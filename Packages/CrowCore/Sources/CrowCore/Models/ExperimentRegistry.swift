@@ -103,6 +103,22 @@ extension ExperimentSpec {
             + "a commit nobody approved (target: none), from crow release show.",
         scope: .global,
         issue: 2018)
+
+    /// The Manager pill opens a list of what is open, not the primary Manager's
+    /// conversation. The first version was the locked Manager's view
+    /// (crow#1805), which went with `deterministicDispatch` in crow#1988. Read
+    /// by the web UI alone, from `list-sessions`: how a link starts, and the
+    /// session crowd opens when a start fails, are the same either way (ADR
+    /// 0041, ADR 0048), and nothing is locked. Global: there is one pill.
+    public static let managerOpenList = ExperimentSpec(
+        key: "manager.openList",
+        summary: "The sidebar's Manager opens a list of what is open: every open session, and each start that failed "
+            + "with the session finishing it. Open conversation, on that page, still opens the Manager's chat.",
+        owner: "dgershman",
+        metric: "How often the operator opens the primary Manager's conversation to find out what is open or what "
+            + "failed (target: never).",
+        scope: .global,
+        issue: 1805)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -115,7 +131,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
-        .mergeTrainShadow, .releaseApprovals,
+        .mergeTrainShadow, .releaseApprovals, .managerOpenList,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
