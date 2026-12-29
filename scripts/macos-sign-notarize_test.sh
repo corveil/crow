@@ -248,6 +248,18 @@ if grep -q -- "--timestamp" "$CROW_FAKE_LOG"; then check "secure timestamp" "0" 
 if grep -q -- "--identifier com.corveil.crow.cli" "$CROW_FAKE_LOG"; then check "bundle identifier for crow CLI" "0" "0"; else check "bundle identifier for crow CLI" "0" "1"; fi
 if grep -q -- "--keychain /tmp/crow-signing.keychain-db" "$CROW_FAKE_LOG"; then check "signs with ephemeral keychain" "0" "0"; else check "signs with ephemeral keychain" "0" "1"; fi
 
+echo "sign_app (mocked codesign)"
+APP_ENTITLEMENTS="$ROOT_DIR/Crow-app.entitlements"
+mkdir -p "$TMP/Crow.app/Contents/MacOS"
+cp "$TMP/thin64" "$TMP/Crow.app/Contents/MacOS/crowd-aarch64-apple-darwin"
+: > "$CROW_FAKE_LOG"
+sign_app "$TMP/Crow.app" "Developer ID Application: Test (ABCD)" >/dev/null
+check "the bundle gets the microphone" "1" \
+  "$(grep -c -- "--entitlements $APP_ENTITLEMENTS .*$TMP/Crow.app\$" "$CROW_FAKE_LOG" || true)"
+check "crowd inside it does not" "1" \
+  "$(grep -c -- "--entitlements $ENTITLEMENTS .*crowd-aarch64-apple-darwin\$" "$CROW_FAKE_LOG" || true)"
+check "nothing else gets it" "1" "$(grep -c -- "Crow-app.entitlements" "$CROW_FAKE_LOG" || true)"
+
 echo "codesign_identifier"
 check "Crow.app" "com.corveil.crow" "$(codesign_identifier /tmp/Crow.app)"
 check "Crow binary" "com.corveil.crow" "$(codesign_identifier /tmp/Contents/MacOS/Crow)"

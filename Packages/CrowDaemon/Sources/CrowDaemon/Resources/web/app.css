@@ -2918,6 +2918,14 @@ select.text-prompt-input { cursor: pointer; }
 .qs-box .nb-files .agent-attachment-name { padding-right: 32px; }
 .nb-attach-wrap { display: inline-flex; }
 .quick-spawn .nb-attach { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; color: var(--text-secondary); }
+/* The microphone (dictation.js): red with a pulsing time while it listens. */
+.quick-spawn .nb-mic { gap: 6px; }
+.quick-spawn .nb-mic[hidden], .nb-mic-time:empty { display: none; }
+.quick-spawn .nb-mic.nb-mic-on { color: var(--red); border-color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+.nb-mic-time { font-size: 12px; font-variant-numeric: tabular-nums; animation: nb-mic-pulse 1.5s ease-in-out infinite; }
+@keyframes nb-mic-pulse { 50% { opacity: 0.55; } }
+@media (prefers-reduced-motion: reduce) { .nb-mic-time { animation: none; } }
+.nb-mic-note:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .qs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px 10px; }
 .nb-plan { text-align: center; font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; min-height: 1.45em; }
 .nb-plan-problem { color: var(--orange); }
