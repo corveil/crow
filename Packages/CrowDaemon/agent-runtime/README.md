@@ -163,7 +163,7 @@ The protocol's JSON schema for the methods the runner uses is vendored at the fl
 
 ## The OpenCode runner (crow#2036)
 
-`start` with `options.harness: "opencode"` runs a session on OpenCode 2, through a server of its own ([ADR 0050](../../../docs/adr/0050-terminal-only-agents-verdicts.md)). `crowd` starts it for work sessions (crow#2037). Log upload is crow#2038, and reviews, jobs, Managers, reading earlier turns and switching from a terminal are crow#2039.
+`start` with `options.harness: "opencode"` runs a session on OpenCode 2, through a server of its own ([ADR 0050](../../../docs/adr/0050-terminal-only-agents-verdicts.md)). `crowd` starts it for work sessions (crow#2037). Log sync reads the database (`OpenCodeStore`, crow#2038), so moving it means changing `OpenCodeHome.crowDatabasePath` too. Reviews, jobs, Managers, reading earlier turns and switching from a terminal are crow#2039.
 
 - **Files.** `opencode-bridge.mjs` owns the server and the commands, `opencode-server.mjs` the process, its environment, its HTTP API and its event stream, `opencode-events.mjs` turns its events into the contract's, `opencode-requests.mjs` describes what it asks, `opencode-plugin.mjs` is the plugin Crow loads into it, and `opencode-relay.mjs` is the way to a gateway.
 - **The server.** One `opencode serve --stdio --port 0` per session, on loopback behind a random password, in its own process group under the same watcher as `claude`: it ends with the runner, crash included. `binary --version` must say 2.6.7 or newer (`OPENCODE_VERSION_FLOOR`); OpenCode 1 has another API and is refused. An event stream that ends, or is silent for 90 s and 30 s more (OpenCode sends a heartbeat every 15 s), ends the server and the session: events were lost.

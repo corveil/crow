@@ -807,7 +807,7 @@ Reconcile and upload historical on-disk session transcripts.
 crow backfill <scan|upload>
 ```
 
-Scans the coding-session transcripts already on disk (Claude Code under ~/.claude/projects, Codex under ~/.codex/sessions, Grok Build under ~/.grok/sessions, Cursor under ~/.cursor/chats, OpenCode in ~/.local/share/opencode/opencode.db, and Muse Code under ~/.local/share/muse/sessions), reconstructs each one's workspace, repo, and ticket/PR, and uploads the ones you choose to Corveil as session artifacts — so a backfilled session lands in the ontology indistinguishable from a live-captured one.
+Scans the coding-session transcripts already on disk (Claude Code under ~/.claude/projects, Codex under ~/.codex/sessions, Grok Build under ~/.grok/sessions, Cursor under ~/.cursor/chats, OpenCode in ~/.local/share/opencode/opencode.db and, for sessions on Crow's SDK runtime, ~/.local/share/crow/opencode/crow.db, and Muse Code under ~/.local/share/muse/sessions), reconstructs each one's workspace, repo, and ticket/PR, and uploads the ones you choose to Corveil as session artifacts — so a backfilled session lands in the ontology indistinguishable from a live-captured one.
 
 A reconstructed ticket becomes a link only when the provider confirms it exists; otherwise the session uploads repo-only, and a true orphan uploads attributed but unlinked. Uploads reuse the named workspace's AI gateway for the destination and credential (no AWS credentials on this machine) and are idempotent — re-running never duplicates.
 

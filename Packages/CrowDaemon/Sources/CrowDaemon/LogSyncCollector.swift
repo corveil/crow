@@ -400,8 +400,8 @@ struct LogSyncCollector: Sendable {
         // carries a `cwdFilter` that `resolveFiles` applies to attribute one
         // worktree's sessions out of the shared tree (Codex/Cursor/Muse); Claude
         // and Grok partition by worktree directly; an OpenCode source
-        // (`.openCodeStore`) is the single `opencode.db` file, cwd-attributed by
-        // row inside `OpenCodeStore` rather than by dropping files.
+        // (`.openCodeStore`) is a whole database (the user's, and Crow's own),
+        // cwd-attributed by row inside `OpenCodeStore` rather than by dropping files.
         let files = sources.flatMap { Self.resolveFiles($0) }
         guard !files.isEmpty else { return false }
 
@@ -413,8 +413,17 @@ struct LogSyncCollector: Sendable {
         // Only upload a quiescent transcript: a session still being written
         // to can grow, and the server's write-once 409 forbids replacing it.
         let terminal = session.status == .completed || session.status == .archived
-        if !terminal, pass.quietPeriod > 0,
-           let newest = Self.lastActivity(files, format: format, openCodeCwd: openCodeCwd),
+        let newest: Date?
+        if format == .openCodeStore {
+            // The files are there whether or not this worktree ever ran OpenCode,
+            // so ask the databases first (crow#2038).
+            let activity = OpenCodeStore.newestActivity(databaseFiles: files, cwd: openCodeCwd)
+            if let settled = settleOpenCode(activity, session, harness: harness, agentKind) { return settled }
+            newest = activity.value
+        } else {
+            newest = Self.lastActivity(files, format: format)
+        }
+        if !terminal, pass.quietPeriod > 0, let newest,
            pass.nowDate.timeIntervalSince(newest) < pass.quietPeriod { return true }
 
         await pass.inFlight?.begin(ledgerKey)
@@ -422,14 +431,22 @@ struct LogSyncCollector: Sendable {
         // Codex sources are `.logDir` (per-session rollouts concatenated); Cursor
         // sources are `.sqlite` (`CursorStore` extracts the messages) — all go
         // through the shared file-concatenation normalizer. OpenCode's
-        // `.openCodeStore` is `opencode.db` (SQLite): its rows are selected by the
+        // `.openCodeStore` is a SQLite database: its rows are selected by the
         // worktree cwd and reassembled by `OpenCodeStore` (stamped `.logDir` on
         // upload — see `artifactStamp`), a selector `normalize(files:)` can't
         // express. Then gzip, with the cap on the compressed body (CROW-1394).
         let budget = TranscriptNormalizer.rawReadBudget(forCompressedCap: pass.cap)
-        let raw: NormalizedTranscript? = format == .openCodeStore
-            ? OpenCodeStore.normalizeSessions(databaseFiles: files, cwd: openCodeCwd, maxBytes: budget)
-            : TranscriptNormalizer.normalize(files: files, format: format, maxBytes: budget)
+        let raw: NormalizedTranscript?
+        if format == .openCodeStore {
+            let read = OpenCodeStore.normalizeSessions(databaseFiles: files, cwd: openCodeCwd, maxBytes: budget)
+            if !read.problems.isEmpty, let settled = settleOpenCode(read, session, harness: harness, agentKind) {
+                await pass.inFlight?.end(ledgerKey)
+                return settled
+            }
+            raw = read.value
+        } else {
+            raw = TranscriptNormalizer.normalize(files: files, format: format, maxBytes: budget)
+        }
         guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: pass.cap, redacting: [upload.apiKey]) }) else {
             await pass.inFlight?.end(ledgerKey)
             skip(session, harness: harness, "empty-transcript",
@@ -439,7 +456,7 @@ struct LogSyncCollector: Sendable {
         logTruncation(session, harness: harness, scope: nil,
                       transcript: transcript, files: files, cap: pass.cap)
 
-        // OpenCode's single `opencode.db` backs many sessions, so its filename
+        // An OpenCode database backs many sessions, so its filename
         // stem is not a harness session id — pass nil (the transcript may hold
         // several cwd-matched sessions anyway).
         let agentSessionID = format == .openCodeStore ? nil : Self.agentSessionID(from: files)
@@ -467,6 +484,29 @@ struct LogSyncCollector: Sendable {
             ledgerKey, result: result, transcript: transcript, pass,
             label: "transcript for session \(session.id.uuidString) (\(harness.rawValue)")
         return true
+    }
+
+    /// What a read of the OpenCode databases already decides, as
+    /// `collectHarness`'s answer; nil to go on with what it found (crow#2038).
+    ///
+    /// Every problem is logged once. A database that is locked, or can't be opened
+    /// or read for now, holds the upload for a later sweep, since the server keeps
+    /// the first transcript for good and this one may be missing a session. One that
+    /// is damaged or has unknown tables won't get better by waiting, so whatever the
+    /// other database has still ships.
+    private func settleOpenCode<Value: Sendable>(
+        _ read: OpenCodeStoreRead<Value>, _ session: Session, harness: LogSyncHarness, _ agentKind: AgentKind
+    ) -> Bool? {
+        for problem in read.problems { log.warnOnce("log-sync: \(problem.message)") }
+        guard read.held != nil || read.value == nil else { return nil }
+        guard let deciding = read.held ?? read.problems.first else { return false }  // no session in this worktree
+        // Only a session labelled OpenCode is known to be missing something.
+        if session.agentKind == agentKind {
+            skip(session, harness: harness, "store-\(deciding.code)",
+                 read.problems.map(\.message).joined(separator: "; "))
+            return true
+        }
+        return deciding.mayClear
     }
 
     /// Ship a tagged Manager's transcripts (CROW-1382).
@@ -531,7 +571,7 @@ struct LogSyncCollector: Sendable {
             // agent re-touches its idle transcript hourly, which would hold
             // the conversation forever (CROW-1449).
             if pass.quietPeriod > 0,
-               let newest = Self.lastActivity([file], format: located.format, openCodeCwd: cwd),
+               let newest = Self.lastActivity([file], format: located.format),
                pass.nowDate.timeIntervalSince(newest) < pass.quietPeriod { continue }
 
             await pass.inFlight?.begin(ledgerKey)
@@ -796,7 +836,7 @@ struct LogSyncCollector: Sendable {
     /// `AgentLogCwdReader`, or the sibling `meta.json` for a Cursor `.sqlite` store
     /// via `CursorStore`) equals `cwdFilter`, path-standardized on both sides.
     /// `nil` filter is a no-op (Claude, whose slug directory is already the filter;
-    /// and OpenCode, whose single `opencode.db` is a `.file` source cwd-attributed by
+    /// and OpenCode, whose databases are `.file` sources cwd-attributed by
     /// row inside `OpenCodeStore`, so it never reaches this directory-only path). A
     /// file with no readable cwd never matches — an unattributable transcript is
     /// dropped, not guessed (CROW-1089 / CROW-1095).
@@ -846,16 +886,16 @@ struct LogSyncCollector: Sendable {
     ///   A file with no timestamped line falls back to its mtime.
     /// - Cursor's `.sqlite` store has no lines to read, so it keeps the newest
     ///   mtime of the store and its `-wal`/`-shm` siblings.
-    /// - OpenCode's one shared WAL database is different again: a WAL commit
+    /// - OpenCode's shared WAL databases are different again: a WAL commit
     ///   doesn't bump the main `.db` file's mtime, and that mtime reflects every
-    ///   worktree's activity, so it keys on the newest write time of *this*
-    ///   worktree's own top-level sessions (`OpenCodeStore.newestActivity`,
-    ///   which a SQLite read sees even from the WAL).
-    static func lastActivity(_ files: [URL], format: AgentLogFormat, openCodeCwd: String) -> Date? {
+    ///   worktree's activity. `collectHarness` asks `OpenCodeStore.newestActivity`
+    ///   for *this* worktree's own top-level sessions instead, so nothing here
+    ///   answers for them.
+    static func lastActivity(_ files: [URL], format: AgentLogFormat) -> Date? {
         switch format {
         case .jsonl, .logDir: return TranscriptActivity.lastActivity(files)
         case .sqlite: return newestModification(files)
-        case .openCodeStore: return OpenCodeStore.newestActivity(databaseFiles: files, cwd: openCodeCwd)
+        case .openCodeStore: return nil
         }
     }
 

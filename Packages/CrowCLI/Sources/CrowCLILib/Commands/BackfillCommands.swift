@@ -13,7 +13,8 @@ import Foundation
 // by working directory (Grok URL-encodes the cwd into its ~/.grok/sessions directory
 // name), Codex records the real cwd in each ~/.codex/sessions rollout, Cursor records
 // it in the sibling meta.json of each ~/.cursor/chats store, OpenCode records the
-// directory on each session row of ~/.local/share/opencode/opencode.db, and Muse
+// directory on each session row of ~/.local/share/opencode/opencode.db (and of
+// ~/.local/share/crow/opencode/crow.db, Crow's own, crow#2038), and Muse
 // records it on each ~/.local/share/muse/sessions journal's line-1
 // runtime.session.metadata record, so all reconstruct reliably. The upload is
 // idempotent (a local ledger + the server's write-once 409), throttled, and
@@ -28,7 +29,8 @@ public struct Backfill: ParsableCommand {
         Scans the coding-session transcripts already on disk (Claude Code under \
         ~/.claude/projects, Codex under ~/.codex/sessions, Grok Build under \
         ~/.grok/sessions, Cursor under ~/.cursor/chats, OpenCode in \
-        ~/.local/share/opencode/opencode.db, and Muse Code under \
+        ~/.local/share/opencode/opencode.db and, for sessions on Crow's SDK \
+        runtime, ~/.local/share/crow/opencode/crow.db, and Muse Code under \
         ~/.local/share/muse/sessions), reconstructs each \
         one's workspace, repo, and ticket/PR, \
         and uploads the ones you choose to Corveil as session artifacts — so a \

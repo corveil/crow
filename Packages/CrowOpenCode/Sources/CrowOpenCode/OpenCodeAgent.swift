@@ -188,22 +188,19 @@ public struct OpenCodeAgent: CodingAgent {
         "/rename \(newName)\n"
     }
 
-    /// Since OpenCode 1.17 a session is a row in the `opencode.db` SQLite store
-    /// (`<dataDir>/opencode.db`, `dataDir` honoring `$XDG_DATA_HOME` via
-    /// `OpenCodeHome`), with its content in relational `session` / `message` / `part`
-    /// tables and the working directory on `session.directory` (CROW-1096). The
-    /// pre-1.17 JSON object store under `<dataDir>/storage/` is legacy that upstream
-    /// migrates into the database on upgrade, so the collector reads only the
-    /// database.
+    /// An OpenCode session is a row in a SQLite database, with its messages in other
+    /// tables and the working directory in the row (CROW-1096). There are two
+    /// databases: the user's `opencode.db`, which `opencode` in a terminal writes, and
+    /// Crow's own, which sessions on the SDK runtime write (`OpenCodeHome`, crow#2038).
+    /// A worktree can have sessions in both, after a move between the runtimes.
     ///
-    /// One database holds every session across every worktree, so — like Codex — the
-    /// source is attributed by **content**, not partitioned by path: a single
-    /// `.openCodeStore` **file** source at `opencode.db`, carrying a `cwdFilter`. The
-    /// collector hands the database and the worktree cwd to `OpenCodeStore`, which
-    /// selects the top-level sessions whose recorded `directory` matches (dropping
-    /// child/subagent sessions, per Claude's `subagents/` rule) and reassembles each
-    /// into ordered NDJSON from its `message`/`part` rows. A session with no recorded
-    /// directory is dropped, never guessed.
+    /// One database holds every session across every worktree, so — like Codex — each
+    /// source is attributed by **content**, not partitioned by path: an
+    /// `.openCodeStore` **file** source carrying a `cwdFilter`. The collector hands
+    /// the databases and the worktree cwd to `OpenCodeStore`, which selects the
+    /// top-level sessions whose recorded `directory` matches (dropping child/subagent
+    /// sessions, per Claude's `subagents/` rule) and reassembles them into ordered
+    /// NDJSON. A session with no recorded directory is dropped, never guessed.
     ///
     /// `harnessSessionID` is unused: cwd-matching is the selector, and a Crow session
     /// may span several `opencode` / `opencode --continue` invocations in the same
@@ -212,8 +209,8 @@ public struct OpenCodeAgent: CodingAgent {
     /// internal normalization discriminator; the reassembled artifact uploads stamped
     /// as `.logDir` (see `AgentLogFormat.artifactStamp`).
     public func logSources(worktreePath: String, harnessSessionID: String?) -> [AgentLogSource] {
-        return [AgentLogSource(
-            path: OpenCodeHome.databasePath(), selector: .file,
-            format: .openCodeStore, cwdFilter: worktreePath)]
+        OpenCodeHome.databasePaths().map {
+            AgentLogSource(path: $0, selector: .file, format: .openCodeStore, cwdFilter: worktreePath)
+        }
     }
 }

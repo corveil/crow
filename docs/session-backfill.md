@@ -132,10 +132,11 @@ workspace's gateway.
   `~/.codex/sessions/**/rollout-*.jsonl` globally but records the real `cwd` in
   each rollout's first-line `session_meta`; Cursor pools its
   `~/.cursor/chats/<id>/<sub>/store.db` globally but records the `cwd` in the
-  sibling `meta.json`; OpenCode (1.17.10+) keeps every session in the
-  `~/.local/share/opencode/opencode.db` SQLite store, each `session` row recording
-  the `directory` it ran in (a database OpenCode 2 creates has other tables and isn't
-  read yet, crow#2038); and Muse pools its
+  sibling `meta.json`; OpenCode (1.17.10+) keeps its sessions in SQLite databases,
+  the user's `~/.local/share/opencode/opencode.db` and Crow's own
+  `~/.local/share/crow/opencode/crow.db` (sessions on the SDK runtime), each session
+  row (`session` in OpenCode 1, `session_v2` in OpenCode 2) recording the `directory`
+  it ran in; and Muse pools its
   `~/.local/share/muse/sessions/**/session.jsonl` globally but records the cwd in
   each journal's line-1 `runtime.session.metadata` record
   (`payload.record.workspace_root`), so the scan reconstructs those from the file
@@ -144,9 +145,14 @@ workspace's gateway.
   for Cursor the uid is the `<subId>` directory name and the cwd a tiny sibling JSON
   read, so the `store.db` is opened only at upload time (where `CursorStore`
   extracts the ordered messages); OpenCode records no git branch, so its ticket is
-  parsed from the worktree name alone, its shared `filePath` is the database (one
-  session reassembled by id at upload), and child/subagent OpenCode sessions are
-  excluded (they belong to a parent). Muse's `subagent/` child journals are skipped
+  parsed from the worktree name alone, its shared `filePath` is the database it is in
+  (one session reassembled by id at upload), and child/subagent OpenCode sessions are
+  excluded (they belong to a parent). Both table layouts are read, an upgraded
+  database's included ([details](session-log-collector.md#opencodes-databases)). A
+  database that can't be read is named in `crowd`'s log and its sessions aren't
+  listed; if that happens between the scan and the upload, the upload fails with
+  `store_locked`, `store_unavailable` (it can't be opened for now) or
+  `store_unreadable`, and can be tried again. Muse's `subagent/` child journals are skipped
   the same way (each is a different session; the parent supplies its cwd). ⚠️ The
   Muse `workspace_root` key is unverified against a live install (Meta-auth-gated,
   CROW-1099) — it fails safe: a journal with no readable cwd reconstructs as a
