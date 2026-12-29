@@ -148,7 +148,7 @@ switch between the runtimes.
 | **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | **Run** on 1.0.122 and 2.0.31 | Read, to 1.6.4 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
-| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default on both; accept edits on 2.x only. In default, some commands run unasked | Not checked | Not checked |
+| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default on both; accept edits on 2.x only. Finishing a plan needs an answer to a vendor request ([below](#grok-build-over-acp-probed-2026-12-29)). In default, some commands run unasked | Not checked | Not checked |
 | **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | Its own: 1.x at xAI, 2.x through a cursor.com page | Not checked | Not checked |
 | **A review loads nothing from the clone** | Yes, checked at each start ([OpenCode reviews](agent-runtime.md#opencode-reviews)) | Not checked | An untrusted clone loaded nothing on either version. Not tried as a review | Not checked | Not checked |
 | **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
@@ -183,6 +183,7 @@ column with what was seen, as Grok Build's did.
 | Crow's log sync finds the transcript | Yes | **No** |
 | A command or subagent can read a key Grok holds | **Yes**, in its own environment | **Yes**, with `ps -E` on a parent process |
 | Untrusted clone: hooks, MCP servers, instructions, skills, permission rules | None loaded | None loaded |
+| Finishing a plan (`exit_plan_mode`) | Sent to the client as a request. Refusing it cancelled the turn; approving it wasn't tried | Not tried |
 | Two sessions at once on one Grok home | Yes | Yes |
 | The same session opened by two processes | Allowed, and the two histories split | Refused: `held_by_other_process` |
 | Images | Yes | Yes |
@@ -196,6 +197,11 @@ column with what was seen, as Grok Build's did.
 - **Rejecting ends the turn:** `stopReason: "cancelled"` with `cancellationCategory: "PermissionRejected"`. The model isn't called again. A message sent next follows the rejection in the history, and the real model took it as the reason.
 - **Default mode doesn't ask about everything.** `ls`, `cat`, `mkdir` and `touch` ran unasked, also `touch` on a file outside the project. `rm`, a redirect, `git commit`, `curl`, `python3`, `node` and `env` asked.
 - **Modes:** `session/set_mode` takes `default`, `plan` and `ask`. Accept edits is a start flag, and only on 2.x (1.x refuses the start). On 1.x, the answer `allow-edits-session` does the same for one session. `--permission-mode dontAsk` still asked on both.
+- **Finishing a plan is a request of its own, and the client has to answer it.** When the agent calls `exit_plan_mode`, Grok sends the client `_x.ai/exit_plan_mode` with `sessionId`, `toolCallId` and `planContent` (null when no plan was written), and waits. It doesn't come as `session/request_permission`. On 1.0.122 the probe answered "Method not found": the tool call failed with "Plan approval could not be completed because the client disconnected", and the turn ended `cancelled` with `PermissionCancelled`. So a runner that offers plan mode without this handler can't finish a plan.
+  - **The answer, read in the public source and not run:** `{"outcome": "approved" | "cancelled" | "abandoned", "feedback": "…"}`. `approved` leaves plan mode and the agent goes on. `cancelled` stays in plan mode, and the model gets `feedback` if a plan was written. `abandoned` leaves plan mode without approval. Any other outcome counts as `cancelled`.
+  - **After an error or a disconnect,** the source keeps the approval open and sends the request again when the session is loaded, if a plan was written.
+  - **That source is from 2026-09-29,** older than both versions tried. #2042 has to try each answer on both, and see whether 2.x sends the request at all.
+- **An MCP server's question is another such request,** `_x.ai/mcp/elicit`, answered with an `outcome` of `accept` (with `content`), `decline` or `cancel`. This was read in the same source; no MCP server asked anything in the probe.
 - **"Always allow" for a command outlives the session.** It is saved for that folder in `permission.toml` and applies to later sessions there.
 - **Questions time out.** The model is then told the operator declined to answer. The default is 30 minutes in the public source (not waited for). `GROK_ASK_USER_QUESTION_TIMEOUT_SECS` changes it, and a year was accepted. An approval was still waiting after 15 seconds with that set to 5.
 - **Transcripts on 2.x** are in `<grok home>/agent-host/sessions/<id>/session.sqlite`. On 1.x, `chat_history.jsonl` is rewritten: a compaction removes the earlier turns and old tool results are blanked. `updates.jsonl` beside it keeps the turns.
@@ -203,9 +209,13 @@ column with what was seen, as Grok Build's did.
 - **Failures:** 401, 403 and 400 fail the prompt at once with `http_status` in the error. A 429 is `-32003`, after one retry in the test. A 500 and an empty answer are retried. `_x.ai/session_notification` reports each retry of a 429 or a 500 as `retry_state`.
 - **2.x starts a background service for each client,** which took about 5 seconds, and over a minute on a busy Mac. It stopped with its client each time, also after SIGKILL. It leaves empty lock files in `$TMPDIR/grok-<uid>/`.
 - **2.x signs in through a cursor.com page,** and 1.x at accounts.x.ai.
-- **On the wire the vendor methods start with an underscore:** `_x.ai/interject`, `_x.ai/ask_user_question`.
+- **On the wire the vendor methods start with an underscore:** `_x.ai/interject`, `_x.ai/ask_user_question`, `_x.ai/exit_plan_mode`.
+- **A refused question comes back under another name on 2.x.** When the client answers `_x.ai/ask_user_question` with "Method not found", 2.0.31 sends the same question as `cursor/ask_question`. With that refused too, the tool call fails and the turn goes on. 1.0.122 goes straight to the failed tool call. The shared client has to answer requests it doesn't know with an error, not leave them waiting.
+- **Don't advertise `x.ai/folderTrust.interactive`** unless the runner handles it. In the public source, only a client that does is asked to trust a folder. The probe didn't, and wasn't asked.
 
-**Not checked:** a real gateway (the relay was a stand-in), a rollout that moves an install to 2.x by itself (`grok update` was run by hand), and hooks in the user's own `~/.claude`, `~/.cursor` or `~/.grok`, which were empty here.
+**Not checked:** finishing a plan on 2.x, or with any answer but a refusal on 1.x; a question from an MCP server; a real gateway (the relay was a stand-in); a rollout that moves an install to 2.x by itself (`grok update` was run by hand); and hooks in the user's own `~/.claude`, `~/.cursor` or `~/.grok`, which were empty here.
+
+**Seen but not recorded:** the signed-in runs on 2.0.31 (with the 18-of-18 and 0-of-18 counts), the `ps -E` read, the untrusted clone, most of the list of commands that ask, the mode start flags, "always allow" in a later session, two different sessions at once, sending the rules again on a resume, log sync, and the Cursor chat.
 
 ## Notes per dimension
 
