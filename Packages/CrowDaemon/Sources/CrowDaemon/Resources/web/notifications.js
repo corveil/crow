@@ -1,5 +1,5 @@
 'use strict';
-// Crow web UI — Notification sounds, banners, history, detectors, emitEvent. Extracted from app.js (CROW-1155).
+// Crow web UI — Notification sounds, banners, detectors, emitEvent. Extracted from app.js (CROW-1155).
 
 // ---------------------------------------------------------------------------
 // Notification sounds — mirror the desktop's NotificationManager triggers over
@@ -268,9 +268,8 @@ function sessionNameFor(id) {
 
 // Derive the { title, body } for an event, enriched with the session name (for
 // session events) or the review's repo (for reviews). A server-supplied
-// title/body (automation events) is used verbatim. Shared by the transient
-// browser/Tauri banner and the notification center so both read identically
-// (CROW-909).
+// title/body (automation events) is used verbatim. Shared by the browser/Tauri
+// banner and the spoken line so both read identically.
 function eventNotificationText(event, key, detail) {
   const isSession = !!sessions.find((x) => x.id === key);
   const title = (detail && detail.title) || EVENT_LABEL[event] || event;
@@ -652,89 +651,17 @@ window.crowVoicePreviewText = function (event, template) {
 };
 
 // All channels fire from one call in the detectors below; each self-gates
-// (sound + banner + voice on the full toggle cascade, the history on the master
-// levels). The voice replaces the chime when it speaks, unless chimeBeforeVoice.
+// on the full toggle cascade. The voice replaces the chime when it speaks,
+// unless chimeBeforeVoice.
 function emitEvent(event, key, detail) {
   const spoke = speakEvent(event, key, detail);
   const N = uiConfig.notifications;
   if (!spoke || (N && N.chimeBeforeVoice)) playEventSound(event, key);
   showEventNotification(event, key, detail);
-  recordNotification(event, key, detail);
   // Chat Follow (#1507, chat.js) switches to a session that finished or needs
   // you, after this event's spoken line is queued.
   if (typeof chatFollowEvent === 'function') chatFollowEvent(event, key);
 }
-
-// --- Notification center: history + unread counter (CROW-909) ---------------
-// The sound + banner above are fire-and-forget. The center keeps a history of
-// every event that reaches emitEvent — recorded UNGATED (unlike the banner,
-// which self-suppresses on focus/mute), so the panel is a faithful log even for
-// events whose transient popup you never saw. Per-browser, not per-tab:
-// localStorage is shared across every tab on the origin, so a `storage` listener
-// keeps the tabs in sync and each mutate re-reads first to compose rather than
-// clobber (review). Not server-synced — a shared, cross-device history is a
-// larger follow-up.
-const NOTIF_HISTORY_KEY = 'crow.notif.history';
-const NOTIF_HISTORY_CAP = 100; // keep the last ~100; older entries drop off
-let notifHistory = [];         // [{ event, key, title, body, ts, seen, kind, target }]
-
-function restoreNotifHistory() {
-  try {
-    const raw = localStorage.getItem(NOTIF_HISTORY_KEY);
-    // Missing key means "empty", not "no change" — a purge in another tab fires a
-    // storage event with newValue === null, and returning early here would leave
-    // this tab's in-memory copy intact, which its next seen-marking would then
-    // persist straight back, re-creating the key the logout just dropped (review).
-    // Safe for the compose path too: recordNotification only reaches here with the
-    // key already absent, where in-memory is [] anyway.
-    if (!raw) { notifHistory = []; return; }
-    const data = JSON.parse(raw);
-    // Filter to well-formed entries: a parseable-but-wrong array (`[null, …]`, a
-    // foreign schema) would otherwise let a later `e.seen` read throw inside
-    // notifUnreadCount → sidebarSignature → every renderSidebar, wedging the
-    // whole sidebar until the key is cleared by hand. The `ts` check also keeps a
-    // ts-less entry from rendering "Invalid Date" in notifRelTime (review).
-    if (Array.isArray(data)) {
-      notifHistory = data
-        .filter((e) => e && typeof e === 'object' && typeof e.ts === 'number')
-        .slice(-NOTIF_HISTORY_CAP);
-    }
-  } catch (_) { /* corrupt cache — start empty */ }
-}
-function persistNotifHistory() {
-  try { localStorage.setItem(NOTIF_HISTORY_KEY, JSON.stringify(notifHistory)); }
-  catch (_) { /* quota / private mode */ }
-}
-function notifUnreadCount() {
-  let n = 0;
-  for (const e of notifHistory) if (e && !e.seen) n++;
-  return n;
-}
-
-// One coalesced sidebar repaint per task, so a detector tick that records k
-// events triggers a single innerHTML rebuild rather than k of them (the unread
-// count is in sidebarSignature, so the cheap signature short-circuit never
-// applies to an append). A microtask, not rAF, so the badge is current before
-// the next paint and onServerNotify still repaints within the same turn (review).
-let _notifRepaintScheduled = false;
-function scheduleNotifRepaint() {
-  if (_notifRepaintScheduled) return;
-  _notifRepaintScheduled = true;
-  Promise.resolve().then(() => {
-    _notifRepaintScheduled = false;
-    try { renderSidebar(); } catch (_) { /* pre-boot — badge paints on first render */ }
-  });
-}
-
-// Another tab wrote the shared history (append, mark-seen, clear, or purge on
-// logout — restoreNotifHistory treats the removed key as empty). Re-read so this
-// tab's badge/panel reflect it instead of drifting, then repaint. Does not fire
-// in the tab that made the change, so there's no write→event loop (review).
-window.addEventListener('storage', (e) => {
-  if (e.key !== NOTIF_HISTORY_KEY) return;
-  restoreNotifHistory();
-  try { renderSidebar(); } catch (_) { /* pre-boot */ }
-});
 
 // A session id as crowd writes it (an upper-case UUID; matched case-blind).
 const NOTIF_SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -748,98 +675,6 @@ async function openNotifiedSession(id) {
     try { await refreshSessions(); } catch (_) { /* best-effort */ }
   }
   if (sessions.find((x) => x.id === id)) selectSession(id);
-}
-
-// Classify the click-through target at append time (event type is stable),
-// while leaving the live lookup (review→session, session existence) to click
-// time where the state is fresh. Mirrors the routing in showEventNotification's
-// Notification.onclick (CROW-909).
-function classifyNotification(event, key) {
-  if (sessions.find((x) => x.id === key)) return { kind: 'session', target: key };
-  if (AUTOMATION_EVENTS.indexOf(event) === -1) return { kind: 'review', target: key };
-  // Automation keyed by a session id the client hasn't polled yet (crow#1806).
-  if (typeof key === 'string' && NOTIF_SESSION_ID_RE.test(key)) return { kind: 'session', target: key };
-  // Automation keyed by an issue URL opens externally; `config`/other → no target.
-  if (typeof key === 'string' && /^https?:\/\//.test(key)) return { kind: 'url', target: key };
-  return { kind: 'none', target: null };
-}
-
-// Append one event to the history and bump the unread counter. Gated on only the
-// MASTER levels — globalMute and the per-event `enabled` toggle — so a user who
-// muted everything, or switched this event category off in Settings, doesn't get
-// a growing badge they can't opt out of. The per-event sound/system SUB-toggles
-// and the focus-suppression rule are deliberately NOT applied: the center is a
-// passive log, not an interruption, so it keeps events whose transient banner you
-// chose not to see live. A 2s per-(key,event) dedup mirrors the sound/banner
-// channels, where repeated pushes / a flapping poll produced duplicate popups
-// (review).
-const _lastRecordAt = {};
-function recordNotification(event, key, detail) {
-  const N = uiConfig.notifications;
-  if (!N) return;                          // config not loaded — mirror the sibling channels
-  if (N.globalMute) return;                // master mute silences the log too
-  const cfg = N.events[event] || {};
-  if (cfg.enabled === false) return;       // event category switched off entirely
-  const k = (key || '') + '|' + event;
-  const now = Date.now();
-  if (_lastRecordAt[k] && now - _lastRecordAt[k] < 2000) return;
-  _lastRecordAt[k] = now;
-  // Re-read the shared store first so a concurrent tab's entries compose with
-  // this append instead of being overwritten by our stale in-memory copy.
-  restoreNotifHistory();
-  const { title, body } = eventNotificationText(event, key, detail);
-  const { kind, target } = classifyNotification(event, key);
-  const entry = { event, key: key || '', title, body, ts: now, seen: false, kind, target };
-  const actions = notifActions(detail && detail.actions);
-  if (actions.length) entry.actions = actions;
-  notifHistory.push(entry);
-  if (notifHistory.length > NOTIF_HISTORY_CAP) {
-    notifHistory = notifHistory.slice(-NOTIF_HISTORY_CAP);
-  }
-  persistNotifHistory();
-  scheduleNotifRepaint();
-}
-
-// Relative "5m ago" timestamp for panel rows, from epoch ms; falls back to a
-// locale date past a week so old entries stay legible. NOT named `relTime` — a
-// pre-existing `relTime(iso)` (the card helper, #594) takes an ISO string, and
-// in a classic <script> the later top-level declaration would win for BOTH, so
-// every call would resolve to one of them. Distinct name, distinct input unit
-// (review, CROW-909).
-function notifRelTime(ts) {
-  const s = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (s < 45) return 'just now';
-  const m = Math.floor(s / 60);
-  if (m < 60) return m + 'm ago';
-  const h = Math.floor(m / 60);
-  if (h < 24) return h + 'h ago';
-  const d = Math.floor(h / 24);
-  if (d < 7) return d + 'd ago';
-  try { return new Date(ts).toLocaleDateString(); } catch (_) { return ''; }
-}
-
-// Route a history entry to its origin, reusing the live state so a review whose
-// session started after the event still lands on that session (CROW-909).
-function navigateToNotification(entry) {
-  try {
-    if (entry.kind === 'session') {
-      if (typeof entry.target === 'string' && NOTIF_SESSION_ID_RE.test(entry.target)) openNotifiedSession(entry.target);
-      else if (sessions.find((x) => x.id === entry.target)) selectSession(entry.target);
-    } else if (entry.kind === 'review') {
-      const r = ((boardData.reviews && boardData.reviews.reviews) || []).find((x) => x.id === entry.target);
-      if (r && r.review_session_id) selectSession(r.review_session_id);
-      else selectBoard('reviews');
-    } else if (entry.kind === 'url') {
-      // Re-test the scheme at click time — `entry.target` came from localStorage,
-      // which same-origin script could have tampered with or an older build could
-      // have written under looser rules. classifyNotification already rejects
-      // javascript:/data: at record time; this is cheap defense-in-depth (review).
-      if (typeof entry.target === 'string' && /^https?:\/\//.test(entry.target)) {
-        window.open(entry.target, '_blank', 'noopener');
-      }
-    }
-    // kind 'none' (config reload, non-URL automation) has no in-app target.
-  } catch (_) { /* nav best-effort */ }
 }
 
 // Server-pushed automation event (CROW-768). The daemon fires these at the point
@@ -868,19 +703,18 @@ async function onServerNotify(params) {
   const key = typeof params.key === 'string' ? params.key : '';
   const title = typeof params.title === 'string' ? params.title : '';
   const body = typeof params.body === 'string' ? params.body : '';
-  const actions = notifActions(params.actions);
-  emitEvent(params.event, key, actions.length ? { title, body, actions } : { title, body });
+  emitEvent(params.event, key, { title, body });
 }
 
-// --- Notification buttons (crow#1787) --------------------------------------
-// A frame may carry `actions`: `{label, method, params, cli}` calls that RPC,
-// `{label, url}` opens a link. The CI queue's decisions use them. Only the
-// methods below may be called, whatever a frame (or a tampered localStorage
-// history) says: a button is a shortcut for a verb the operator could type,
-// never a way for a frame to reach an arbitrary RPC.
+// --- Decision buttons (crow#1787) ------------------------------------------
+// A CI queue decision from `get-ci-queue` carries `actions`, drawn on the Merge
+// train page (ci-queue-view.js): `{label, method, params, cli}` calls that RPC,
+// `{label, url}` opens a link. Only the methods below may be called, whatever
+// the payload says: a button is a shortcut for a verb the operator could type,
+// never a way to reach an arbitrary RPC.
 const NOTIF_ACTION_METHODS = ['ci-queue-control', 'set-autonomy'];
 
-// A frame's or a stored entry's actions, reduced to well-formed ones.
+// A decision's actions, reduced to well-formed ones.
 function notifActions(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
@@ -947,17 +781,16 @@ window.crowTestNotify = function (event) {
   else Notification.requestPermission().then((p) => { if (p === 'granted') fire(); else console.warn('[crowNotify] permission:', p); });
 };
 
-// Manual test hook for the notification center (CROW-909). Unlike crowTestSound
-// / crowTestNotify — which call crowSound.play / new Notification directly and
-// so never touch the history — this drives the real emitEvent path, so it moves
-// the bell's unread badge and appends a row. crowTestEvent() fires taskComplete
-// against the first session; crowTestEvent('reviewRequested', '<id>') targets a
-// specific key. Subject to the same config gating as a real event.
+// Manual test hook. Unlike crowTestSound / crowTestNotify, which call
+// crowSound.play / new Notification directly, this drives the real emitEvent
+// path. crowTestEvent() fires taskComplete against the first session;
+// crowTestEvent('reviewRequested', '<id>') targets a specific key. Subject to
+// the same config gating as a real event.
 window.crowTestEvent = function (event, key) {
   const ev = event || 'taskComplete';
   const k = key || (sessions[0] && sessions[0].id) || 'test';
   emitEvent(ev, k);
-  console.log('[crowEvent] test', ev, '→', k, '· unread now', notifUnreadCount());
+  console.log('[crowEvent] test', ev, '→', k);
 };
 
 // Event detection: diff successive state snapshots. Snapshots always update; the

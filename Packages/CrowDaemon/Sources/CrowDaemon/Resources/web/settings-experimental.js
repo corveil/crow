@@ -355,7 +355,7 @@
       'Off by default. In repos that follow the CI Gate convention, Crow keeps ci:full on one session PR '
       + 'set to Ship at a time, strips it from the rest, and labels the next ready PR (updated from '
       + 'its base first) when the holder merges, with no agent in the loop. Decisions only you can make '
-      + 'arrive as notifications with buttons. Turning it off stops every queue write and leaves each PR '
+      + 'arrive as notifications, with their buttons on the Merge train page. Turning it off stops every queue write and leaves each PR '
       + 'as it is. Needs the auto-merge watcher (Automation). It leaves the repos where the merge train acts alone. '
       + 'CLI: crow ci-queue set --enabled true|false; crow ci-queue status.');
     toggle.querySelector('input').classList.add('st-ci-queue-toggle');

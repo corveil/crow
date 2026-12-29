@@ -533,7 +533,7 @@ public enum ParityLedger {
         .read("automation-get", cli: "automation get"),
         .write("automation-set", cli: "automation set"),
         // crow#1787: the experimental CI queue controller. Un-gated on `/rpc`
-        // (no secrets, and its notification buttons must work from a phone).
+        // (no secrets, and its buttons must work from a phone).
         // `ci-queue-control` backs every action verb (hold, release, order,
         // stop, start, let-run, ack, relabel, leave); `hold` is the row's
         // representative path.

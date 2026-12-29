@@ -7,7 +7,7 @@
 // ---------------------------------------------------------------------------
 // The outside-click closer, held module-level so closeContextMenu can remove it.
 // Registered NOT as { once: true } on purpose: a click *inside* a menu that
-// stopPropagations (a notification row, "Clear all") never reaches document, so
+// stopPropagations never reaches document, so
 // a once-listener would stay armed with no menu on screen — and the next
 // menu-open's own click would then bubble to it and tear the fresh menu straight
 // back down. Tying the listener's lifetime to closeContextMenu instead of to

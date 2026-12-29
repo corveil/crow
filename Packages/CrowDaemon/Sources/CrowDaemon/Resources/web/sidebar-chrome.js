@@ -1,6 +1,6 @@
 'use strict';
-// Crow web UI — Tickets card, Scratch/Reviews nav pills, status bar, icon column,
-// the notification panel. Extracted from sidebar.js (CROW-1238).
+// Crow web UI — Tickets card, Scratch/Reviews nav pills, status bar, icon column.
+// Extracted from sidebar.js (CROW-1238).
 
 function scratchPill() {
   const pill = navPill('Scratch', selectedBoard === 'scratch', () => selectBoard('scratch'));
@@ -147,10 +147,10 @@ async function handleAuthOnDisconnect() {
     if (lost) {
       sessionDead = true;
       remoteAccessOff = lost === 'off';
-      // Parity with explicit logout: drop cached session/ticket payloads AND the
-      // notification history when the remote web cookie dies (crowd restart) so
-      // they don't linger in a shared browser (CROW-613 review / CROW-909).
-      purgeSharedBrowserCaches();
+      // Parity with explicit logout: drop cached session/ticket payloads
+      // when the remote web cookie dies (crowd restart) so they don't linger in
+      // a shared browser (CROW-613 review).
+      clearSidebarCache();
       // CROW-1460: the in-page copies too — the scrim hides them, but the data
       // has no business staying in memory once the session is gone.
       clearPageDataOnExpiry();
@@ -264,30 +264,18 @@ function paintStatusBar(bar) {
 async function logOutOfWebSession() {
   if (!await confirmModal('Log out of this web session? You’ll need the web password to sign back in.', { title: 'Log out', okLabel: 'Log out' })) return;
   try { await fetch('/logout', { method: 'POST' }); } catch (_) {}
-  // Drop cached session/ticket payloads AND the notification history so a
-  // shared browser can't read them after logout of a password-protected
-  // remote session (CROW-613 review / CROW-909).
-  purgeSharedBrowserCaches();
+  // Drop cached session/ticket payloads so a shared browser can't read them
+  // after logout of a password-protected remote session (CROW-613 review).
+  clearSidebarCache();
   location.reload();  // now unauthenticated → the auth gate serves the login page
 }
 
-// Far-right sidebar column (CROW-917): the four global icon buttons stacked
-// vertically — Notifications bell, Settings gear, "+" new-session, and the
+// Far-right sidebar column (CROW-917): the global icon buttons stacked
+// vertically — Settings gear, "+" new-session, and the
 // Select-sessions toggle. Fixed-size and centered as a block in the column
 // (CROW-922), not stretched to divide its height.
 function sidebarIconColumn() {
   const col = el('div', 'sidebar-right');
-  // Notification center (CROW-909): bell + unread badge, first so it's the most
-  // prominent global affordance. Visible in every view (sessions and boards).
-  const bell = el('button', 'tk-tool tk-bell');
-  const unread = notifUnreadCount();
-  bell.title = unread ? unread + ' unread notification' + (unread === 1 ? '' : 's') : 'Notifications';
-  bell.setAttribute('aria-label', bell.title);
-  bell.appendChild(icon('bell', 14));
-  if (unread) bell.appendChild(el('span', 'notif-badge', unread > 99 ? '99+' : String(unread)));
-  bell.onclick = () => openNotificationPanel(bell);
-  col.appendChild(bell);
-
   const gear = el('button', 'tk-tool');
   gear.title = 'Settings';
   gear.setAttribute('aria-label', 'Settings');
@@ -418,96 +406,4 @@ function resolveDefaultWorkspace(defaultName, workspaces) {
 function agentUnavailableHint(a) {
   const bin = a.binary ? ' (' + a.binary + ')' : '';
   return (a.name || a.kind) + bin + ' not found on PATH — install it and restart Crow to enable.';
-}
-
-// Notification center panel (CROW-909): an anchored popover that reuses the .ctx-menu shell (so closeContextMenu closes
-// it) with a .notif-panel modifier for the wider, scrollable, two-line layout.
-// Opening marks every entry seen (clears the unread badge). Clicking a row
-// navigates to its origin; a "Clear all" empties the history.
-function openNotificationPanel(anchorEl) {
-  // Toggle: a second click on the bell dismisses the open panel.
-  if (document.querySelector('.notif-panel')) { closeContextMenu(); return; }
-  closeContextMenu();
-
-  // Measure the anchor BEFORE the seen-marking repaint below: renderSidebar
-  // rebuilds the tools stack from scratch (root.innerHTML = ''), detaching this
-  // very `bell`. A detached node has no layout box, so a later
-  // getBoundingClientRect() would read all-zeros and the panel would clamp to
-  // the viewport corner instead of under the bell (review).
-  const rect = anchorEl.getBoundingClientRect();
-
-  // Opening is "reading" — mark all seen and drop the unread badge. Re-read
-  // first so a concurrent tab's newer entries aren't clobbered by writing back
-  // our stale in-memory copy (review).
-  if (notifUnreadCount()) {
-    restoreNotifHistory();
-    for (const e of notifHistory) e.seen = true;
-    persistNotifHistory();
-    renderSidebar();
-  }
-
-  const menu = el('div', 'ctx-menu notif-panel');
-  const header = el('div', 'notif-header');
-  header.appendChild(el('span', 'notif-title', 'Notifications'));
-  if (notifHistory.length) {
-    const clear = el('button', 'notif-clear', 'Clear all');
-    clear.onclick = (ev) => {
-      ev.stopPropagation();
-      notifHistory = [];
-      persistNotifHistory();
-      closeContextMenu();
-      renderSidebar();
-    };
-    header.appendChild(clear);
-  }
-  menu.appendChild(header);
-
-  if (!notifHistory.length) {
-    menu.appendChild(el('div', 'notif-empty', 'No notifications yet'));
-  } else {
-    const list = el('div', 'notif-list');
-    // Newest first.
-    for (let i = notifHistory.length - 1; i >= 0; i--) {
-      const entry = notifHistory[i];
-      const navigable = entry.kind === 'session' || entry.kind === 'review' || entry.kind === 'url';
-      const item = el('div', 'notif-item' + (navigable ? '' : ' notif-static'));
-      const line1 = el('div', 'notif-row1');
-      line1.appendChild(el('span', 'notif-item-title', entry.title || EVENT_LABEL[entry.event] || entry.event));
-      line1.appendChild(el('span', 'notif-time', notifRelTime(entry.ts)));
-      item.appendChild(line1);
-      if (entry.body) item.appendChild(el('div', 'notif-item-body', entry.body));
-      // Buttons (crow#1787): each answers the notification once. After a
-      // click the row keeps the answer instead of the buttons.
-      const actions = typeof notifActions === 'function' ? notifActions(entry.actions) : [];
-      if (entry.answer) {
-        item.appendChild(el('div', 'notif-item-answer', entry.answer));
-      } else if (actions.length) {
-        item.classList.add('notif-has-actions');
-        const row = el('div', 'notif-actions');
-        for (const a of actions) {
-          row.appendChild(notifActionButton(a, (summary) => {
-            restoreNotifHistory();
-            const stored = notifHistory.find((e) => e.ts === entry.ts && e.key === entry.key);
-            if (stored) { stored.answer = summary; persistNotifHistory(); }
-            row.replaceWith(el('div', 'notif-item-answer', summary));
-          }));
-        }
-        item.appendChild(row);
-      }
-      if (navigable) {
-        item.onclick = (ev) => { ev.stopPropagation(); closeContextMenu(); navigateToNotification(entry); };
-      } else {
-        item.onclick = (ev) => ev.stopPropagation();
-      }
-      list.appendChild(item);
-    }
-    menu.appendChild(list);
-  }
-
-  document.body.appendChild(menu);
-  const x = Math.min(rect.left, window.innerWidth - menu.offsetWidth - 8);
-  const y = Math.min(rect.bottom + 4, window.innerHeight - menu.offsetHeight - 8);
-  menu.style.left = Math.max(4, x) + 'px';
-  menu.style.top = Math.max(4, y) + 'px';
-  armContextMenuClose();
 }

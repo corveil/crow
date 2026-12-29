@@ -3,8 +3,8 @@ import CrowIPC
 import Foundation
 
 // The CI queue controller (crow#1787, experimental) as CLI verbs: the
-// Settings → Experimental toggle, the queue view on the Merge train page, and
-// every button on the queue's notifications. `status` reads `get-ci-queue`, `set` writes
+// Settings → Experimental toggle, and the queue view on the Merge train page
+// with every button on it. `status` reads `get-ci-queue`, `set` writes
 // `ciQueue.enabled` through `ci-queue-set`, and the rest are one
 // `ci-queue-control` action each, so a button and its verb run the same code.
 
@@ -25,8 +25,8 @@ public struct CIQueue: ParsableCommand {
 
         Decisions only you can make (a holder lost ci:full, a failure got no fix, \
         a session PR has no crow:merge, a green PR won't merge) arrive as \
-        ciQueueDecision notifications with buttons; each button is one of these \
-        verbs. Hold, order, let-run and stop choices live in \
+        ciQueueDecision notifications, with their buttons on the Merge train page; \
+        each button is one of these verbs. Hold, order, let-run and stop choices live in \
         {devRoot}/.claude/ci-queues/{owner}-{name}.json. See docs/ci-queue-controller.md.
         """,
         subcommands: [
