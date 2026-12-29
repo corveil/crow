@@ -187,7 +187,8 @@ function goToSession(T, prNumber) {
   check('the composer is there', !!T.doc.querySelector('#agent-view textarea'));
   const pickers = T.doc.querySelector('#agent-view .agent-pickers');
   const options = T.doc.querySelector('#agent-view .agent-options');
-  check('the options button shows', !!options && T.window.getComputedStyle(options).display === 'inline-block');
+  // `inline-block` in the stylesheet; it computes to `block` as a flex item.
+  check('the options button shows', !!options && T.window.getComputedStyle(options).display === 'block');
   check('the pickers sit behind it', !!pickers && T.window.getComputedStyle(pickers).display === 'none');
 
   console.log('\nThe way back to a terminal:');
