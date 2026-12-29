@@ -2864,6 +2864,18 @@ select.text-prompt-input { cursor: pointer; }
 .dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
 .dispatch-session-link { color: var(--accent); }
 
+/* The Manager as a list of what is open (manager-list.js). Rows wrap, so
+   nothing scrolls sideways at phone width. */
+.manager-list { display: flex; flex-direction: column; gap: 8px; }
+.manager-list-row {
+  background: var(--bg-surface); border: 1px solid var(--border-subtle); border-radius: 8px;
+  padding: 8px 12px; font-size: 13px; min-width: 0;
+}
+.manager-list-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.manager-list-row-head .dispatch-session-link { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.manager-list-about { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.manager-list-need { color: var(--orange); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+
 /* The merge train (crow#1978, merge-train.js): one card per repo, one row per
    PR in order. Rows wrap, so nothing scrolls sideways at phone width. */
 .train-note { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
