@@ -1,5 +1,6 @@
-// The ten-second brief (crow#1714): how an SDK session's agent asks the
-// operator a question.
+// What Crow tells an SDK session's agent about the view the operator reads:
+// the ten-second brief (crow#1714), how to ask the operator a question, and
+// how to show an image in a message.
 //
 // The web UI's Inbox lists every open question and approval across the
 // machine's SDK sessions, so the operator often answers one without having
@@ -16,6 +17,17 @@
 // No imports: runner-core.mjs imports this file, and the build imports
 // runner-core.mjs with plain `node`.
 
+/**
+ * How to show an image in a message, for every harness. The web UI draws an
+ * image from the session's artifact folder and no other (agent-timeline.js
+ * `agentArtifactFile`), and reads the variable's name as that folder.
+ */
+export const IMAGE_PROMPT = [
+  '# Images in your messages',
+  '',
+  'The operator sees an image or video where you put it in a message, also while you are still working. When you make a screenshot, chart, diagram or recording worth seeing, copy it into the folder `$CROW_ARTIFACTS_DIR` under a clear file name without spaces, then embed it with Markdown image syntax and that same path, with the variable\'s name as written: `![What it shows]($CROW_ARTIFACTS_DIR/after.png)`. An image anywhere else, on disk or on the web, isn\'t shown.',
+].join('\n');
+
 /** Appended to every runner query's system prompt. */
 export const QUESTION_BRIEF_PROMPT = [
   '# Questions the operator answers from Crow\'s Inbox',
@@ -23,9 +35,9 @@ export const QUESTION_BRIEF_PROMPT = [
   'The operator may be running many sessions at once and answer this one\'s questions from Crow\'s Inbox, a list of every open question across sessions, without having read this session. So make each question you ask with AskUserQuestion stand on its own. Open its question text with a ten-second brief, a few plain sentences for someone who hasn\'t seen this session: what you are working on, what you found that needs their decision, the options and what each one costs, and the option you recommend and why. Name things in full (the ticket, the PR, the file) rather than "it" or "the earlier approach". Then ask the question. A plan you present with ExitPlanMode opens the same way: a short summary of the goal and the approach before the details.',
 ].join('\n');
 
-/** The `claude_code` preset with the brief appended: a runner query's system prompt. */
+/** The `claude_code` preset with the brief and the image paragraph appended: a runner query's system prompt. */
 export function briefedSystemPrompt() {
-  return { type: 'preset', preset: 'claude_code', append: QUESTION_BRIEF_PROMPT };
+  return { type: 'preset', preset: 'claude_code', append: `${QUESTION_BRIEF_PROMPT}\n\n${IMAGE_PROMPT}` };
 }
 
 // --- Codex (crow#1870, ADR 0042 decision 5) --------------------------------
@@ -62,6 +74,8 @@ export function codexBrief({ permissionMode = 'default' } = {}) {
   return [
     CODEX_QUESTION_BRIEF,
     '',
+    IMAGE_PROMPT,
+    '',
     '# This session',
     '',
     `This is a Crow session: the operator follows it in Crow's SDK view. Permission mode: ${fact}`,
@@ -82,6 +96,8 @@ export const OPENCODE_BRIEF = [
   'This is a Crow session: the operator follows it in Crow\'s SDK view. They may be running many sessions at once and answer this one\'s questions and approvals from Crow\'s Inbox, a list of every open question across sessions, without having read this session. So make each question you ask with the question tool stand on its own. Open its question text with a ten-second brief, a few plain sentences for someone who hasn\'t seen this session: what you are working on, what you found that needs their decision, the options and what each one costs, and the option you recommend and why. Name things in full (the ticket, the PR, the file) rather than "it" or "the earlier approach". Then ask the question. A plan you propose opens the same way: a short summary of the goal and the approach before the details.',
   '',
   'The operator can decline an approval with a message. Read it, and do what it says.',
+  '',
+  IMAGE_PROMPT,
 ].join('\n');
 
 // --- Agents over ACP (crow#2041, ADR 0050) -----------------------------------
@@ -96,4 +112,6 @@ export const ACP_BRIEF = [
   '# Questions the operator answers from Crow\'s Inbox',
   '',
   'This is a Crow session: the operator follows it in Crow\'s SDK view. They may be running many sessions at once and answer this one\'s questions and approvals from Crow\'s Inbox, a list of every open question across sessions, without having read this session. So make each question you ask stand on its own. Open it with a ten-second brief, a few plain sentences for someone who hasn\'t seen this session: what you are working on, what you found that needs their decision, the options and what each one costs, and the option you recommend and why. Name things in full (the ticket, the PR, the file) rather than "it" or "the earlier approach". Then ask the question. A plan you propose opens the same way: a short summary of the goal and the approach before the details.',
+  '',
+  IMAGE_PROMPT,
 ].join('\n');

@@ -41,6 +41,7 @@
 
 import { isAbsolute, join } from 'node:path';
 import { AUTH_REQUIRED, rpcErrorText } from './acp-client.mjs';
+import { imageRefs } from './image-files.mjs';
 import {
   COALESCE_MS, CONTRACT_VERSION, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES, MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_RESULT_BYTES,
   capOutputText, capToolInput, capToolResult, oneLine, redactSecrets, wireBytes,
@@ -160,12 +161,13 @@ function sharedFailure(profile, error) {
  * @param {Function} [deps.onMode]             `(modeId) => void`: the agent changed its mode, or confirms a change.
  * @param {Function} [deps.onConfigOptions]    `(list) => void`.
  * @param {Function} [deps.log]
+ * @param {Function} [deps.saveImage]          `({data}) => ref | null`: keeps an image the agent read (image-files.mjs).
  * @param {boolean} [deps.imported]            Replayed turns: each opens at its final status and carries `imported`, and no text is streamed.
  */
 export function createAcpTranslator(deps) {
   const {
     sessionId, profile, emit, clock = realClock, limits = {}, onRequestCancelled = () => {}, onCompacted = () => {}, onMode = () => {},
-    onConfigOptions = () => {}, log = () => {}, imported = false,
+    onConfigOptions = () => {}, log = () => {}, saveImage = () => null, imported = false,
   } = deps;
   const { name: agentName } = profile;
   const ids = acpIds(profile.id);
@@ -399,6 +401,11 @@ export function createAcpTranslator(deps) {
     const files = filesOf(rec);
     const changes = outputOf(rec);
     if (status !== 'interrupted') changes.is_error = status !== 'completed';
+    if (status === 'completed' && rec.snap.tool_kind === 'file_read' && rec.meta.call && Array.isArray(rec.meta.call.content)) {
+      changes.images = imageRefs(rec.meta.call.content
+        .filter((c) => isRecord(c) && c.type === 'content' && isRecord(c.content) && c.content.type === 'image')
+        .map((c) => saveImage({ data: c.content.data })));
+    }
     if (rec.snap.tool_kind === 'command') {
       // An agent can give an exit code of 0 for one that still ran.
       if (status === 'interrupted') withResult(rec, changes, { type: 'command', stdout: changes.output_text, stderr: '', interrupted: true });
