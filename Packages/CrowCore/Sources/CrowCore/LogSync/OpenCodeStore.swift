@@ -454,10 +454,14 @@ public enum OpenCodeStore {
         /// hasn't. It keeps the state as JSON under this key.
         private func upgradeCompletedMs() throws -> Double? {
             guard tables.contains("kv") else { return nil }
-            return try query("SELECT value, time_updated FROM kv WHERE key = ?", "migration.v1-v2") { stmt in
+            // Typed, because Swift 6.1 (CI's Xcode) can't infer it through `.first`.
+            let ended: [Double] = try query(
+                "SELECT value, time_updated FROM kv WHERE key = ?", "migration.v1-v2"
+            ) { stmt in
                 guard columnText(stmt, 0).flatMap(jsonObject)?["phase"] as? String == "completed" else { return nil }
                 return columnDouble(stmt, 1)
-            }.first
+            }
+            return ended.first
         }
 
         /// Run a query with at most one text argument. A row that `map` turns into
