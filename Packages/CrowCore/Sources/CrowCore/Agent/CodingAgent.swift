@@ -421,8 +421,8 @@ public protocol CodingAgent: Sendable {
     /// directory (Grok by URL-encoding the cwd into the directory name); Codex's and
     /// Cursor's globally-stored sessions carry a `cwdFilter` so the collector
     /// attributes them by their recorded `cwd` (Codex in the rollout head, Cursor in
-    /// the sibling `meta.json`); and OpenCode's `opencode.db` SQLite store is a single
-    /// `.openCodeStore` file whose rows are selected by the `session.directory`
+    /// the sibling `meta.json`); and each OpenCode SQLite database is one
+    /// `.openCodeStore` file whose rows are selected by the session's `directory`
     /// column.
     func logSources(worktreePath: String, harnessSessionID: String?) -> [AgentLogSource]
 }

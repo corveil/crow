@@ -59,7 +59,7 @@ CROW-1090. "cwd-attributable?" is the wiring test above.
 | Claude Code | `claude` | ✅ | `~/.claude/projects/<slug>/` (slug = worktree path, non-alnum → `-`) | `<uuid>.jsonl` | NDJSON | ✅ path-partitioned | **Wired** (CROW-1089) |
 | Codex | `codex` | ✅ | `~/.codex/sessions/<YYYY>/<MM>/<DD>/` | `rollout-<ts>-<uuid>.jsonl` | NDJSON | ✅ content-filtered (`session_meta.payload.cwd`) | **Wired** (CROW-1092) |
 | Cursor | `cursor-agent` | ✅ | `~/.cursor/chats/<chatId>/<subId>/` | `store.db` (+ sibling `meta.json`) | SQLite (content-addressed blobs, ordered by a root protobuf) | ✅ content-filtered (cwd in sibling `meta.json`) | **Wired** (CROW-1095) |
-| OpenCode | `opencode` | ✅ | `~/.local/share/opencode/opencode.db` (SQLite; 1.17+ — the pre-1.17 `storage/{project,session,message,part}/` JSON tree is legacy, migrated in on upgrade) | relational `session`/`message`/`part` rows | SQLite | ✅ content-filtered (`session.directory` column) | **Wired** (CROW-1096), except a database OpenCode 2 created (#2038) |
+| OpenCode | `opencode` | ✅ | `~/.local/share/opencode/opencode.db` (the user's) and `~/.local/share/crow/opencode/crow.db` (Crow's own, for SDK sessions). SQLite; 1.17+ — the pre-1.17 `storage/{project,session,message,part}/` JSON tree is legacy, migrated in on upgrade | OpenCode 1: `session`/`message`/`part` rows. OpenCode 2: `session_v2`/`session_message`/`session_part` rows. An upgraded database has both | SQLite | ✅ content-filtered (the session row's `directory` column) | **Wired** (CROW-1096; OpenCode 2 in #2038) |
 | Grok Build | `grok` | ✅ | `<$GROK_HOME or ~/.grok>/sessions/<urlencoded-abs-cwd>/<uuid>/` | `chat_history.jsonl` | NDJSON | ✅ path-partitioned (URL-encoded cwd) | **Wired** (CROW-1098) |
 | Antigravity | `agy` | ✅ | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/` (pooled globally, keyed by id) | `transcript_full.jsonl` (`transcript.jsonl` is truncated) | NDJSON | ✅ runtime-map (`conversationId → worktree`, from Crow's hooks) | **Wired** (CROW-1107) — ⚠️ payload fields docs-derived, pending live-verify |
 | Muse Code | `muse` | ✅ | `<${XDG_DATA_HOME:-~/.local/share}/muse>/sessions/<YYYY>/<MM>/<DD>/<id>/` (pooled globally, date-partitioned) | `session.jsonl` | NDJSON | ✅ content-filtered (`runtime.session.metadata` → `payload.record.workspace_root`, line 1) | **Wired** (CROW-1106) ⚠️ `workspace_root` unverified live |
@@ -199,8 +199,10 @@ not blocked on discovery.
   `session`/`message`/`part`, cwd in `session.directory`), migrating the old JSON
   tree in on upgrade. The collector/backfill read the database (`OpenCodeStore`),
   selecting cwd-matched top-level sessions and reassembling their rows into NDJSON.
-  A database OpenCode 2 creates has `session_v2` and `session_message` tables instead,
-  which nothing here reads yet ([#2038](https://github.com/corveil/crow/issues/2038)).
+  A database OpenCode 2 creates has `session_v2`, `session_message` and `session_part`
+  tables instead, and one it upgraded has both sets. Both are read, and Crow's own
+  database too ([#2038](https://github.com/corveil/crow/issues/2038)); see
+  [OpenCode's databases](session-log-collector.md#opencodes-databases).
 - **[#1097](https://github.com/corveil/crow/issues/1097) (Antigravity)** —
   **research resolved; wired by [#1107](https://github.com/corveil/crow/issues/1107).**
   The `agy` CLI writes a durable NDJSON transcript at

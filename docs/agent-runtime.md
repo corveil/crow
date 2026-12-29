@@ -205,7 +205,7 @@ An OpenCode **work session** runs `opencode serve` in a runner, one server per s
 - **State comes from the runner alone.** Crow's terminal plugin (`crow-hooks.js`) is removed from the worktree before the session starts, and the global copy turns itself off inside a runner's server. Your own `opencode` keeps it.
 - **Resume.** The conversation id is OpenCode's session id. A turn that a crash cut isn't run again.
 - **It has no way back to a terminal yet.** A terminal `opencode` reads your database, not Crow's. So after a crash loop the session stays on the SDK runtime, stopped, with an **SDK Runtime Fell Back** notification. Crow doesn't restart it, not even to deliver [its own messages](#crowd-restarts-and-runner-crashes): send it a message to start it again. When you turn the SDK runtime off, Crow moves it to the terminal runtime but opens no terminal; the notification says to run `crow relaunch-agent --session <uuid>`, which starts a new conversation.
-- **Not uploaded.** Corveil log sync doesn't read these sessions yet ([crow#2038](https://github.com/corveil/crow/issues/2038)).
+- **Log upload.** In a workspace that [uploads session logs](session-log-collector.md#opencodes-databases), log sync reads these sessions from Crow's database, and terminal ones from yours.
 
 ## Reviews
 

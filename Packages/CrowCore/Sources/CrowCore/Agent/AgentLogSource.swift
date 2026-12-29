@@ -27,13 +27,13 @@ public enum AgentLogFormat: String, Sendable, Codable, Equatable, CaseIterable {
     /// to attribute a globally-stored rollout to a worktree (see the `cwdFilter`
     /// field and `OpenAICodexAgent.logSources`).
     case logDir
-    /// OpenCode's `opencode.db` SQLite store (`<dataDir>/opencode.db`). Unlike
-    /// `.logDir`, a session is a set of rows across relational `session` / `message`
-    /// / `part` tables that must be reassembled — and one database holds every
-    /// session across every worktree, so attribution is by the `session.directory`
-    /// column, not a per-file path. `OpenCodeStore` reads the database, selects the
-    /// cwd-matched top-level sessions, and rebuilds an ordered NDJSON transcript from
-    /// their `message`/`part` rows (CROW-1096).
+    /// An OpenCode SQLite database: the user's `opencode.db`, or Crow's own. Unlike
+    /// `.logDir`, a session is a set of rows across relational tables (one set for
+    /// OpenCode 1, another for OpenCode 2) that must be reassembled — and one database
+    /// holds every session across every worktree, so attribution is by the session
+    /// row's `directory` column, not a per-file path. `OpenCodeStore` reads the
+    /// database, selects the cwd-matched top-level sessions, and rebuilds an ordered
+    /// NDJSON transcript from their rows (CROW-1096, crow#2038).
     ///
     /// This value is an *internal normalization discriminator* only: because the
     /// selector is a cwd (live collector) or a session id (backfill), an OpenCode

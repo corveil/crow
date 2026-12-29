@@ -29,6 +29,9 @@ struct BackfillService: Sendable {
     /// `machines.identity` is on, read from config at each upload; nil
     /// otherwise. A transcript on this machine's disk ran here.
     let machineID: @Sendable () -> String?
+    /// Where an unreadable OpenCode database is stated, once (crow#2038). The live
+    /// collector's log, so the two don't both state it.
+    let log: LogSyncLog
 
     init(
         devRoot: String,
@@ -36,8 +39,10 @@ struct BackfillService: Sendable {
         validator: TicketValidator = TicketValidator(),
         resolveSecret: @escaping @Sendable (String) -> String? = { GatewayResolver.opRead($0) },
         now: @escaping @Sendable () -> Date = { Date() },
-        machineID: (@Sendable () -> String?)? = nil
+        machineID: (@Sendable () -> String?)? = nil,
+        log: LogSyncLog = .shared
     ) {
+        self.log = log
         self.devRoot = devRoot
         self.uploader = uploader
         self.validator = validator
@@ -59,7 +64,8 @@ struct BackfillService: Sendable {
         // Resolve the Codex sessions tree through `CodexHome` (honors `$CODEX_HOME`),
         // the Grok sessions tree through `GrokHome` (honors `$GROK_HOME`), the Cursor
         // chats tree through `CursorHome` (honors `$CURSOR_CONFIG_DIR`), the OpenCode
-        // store through `OpenCodeHome` (honors `$XDG_DATA_HOME`), and the Muse sessions
+        // databases through `OpenCodeHome` (the user's, honoring `$XDG_DATA_HOME`, and
+        // the one Crow's SDK sessions write, crow#2038), and the Muse sessions
         // tree through `MuseHome` (honors `$XDG_DATA_HOME`) — the same trees the live
         // collector and the launch paths read. CrowCore's `BackfillScanner` can't
         // import CrowCodex / CrowGrok / CrowCursor / CrowOpenCode / CrowMuse, so the
@@ -73,9 +79,10 @@ struct BackfillService: Sendable {
             codexSessionsDir: URL(fileURLWithPath: CodexHome.sessionsDir()),
             grokSessionsDir: URL(fileURLWithPath: GrokHome.sessionsDir()),
             cursorChatsDir: URL(fileURLWithPath: CursorHome.chatsDir()),
-            openCodeDatabaseURL: URL(fileURLWithPath: OpenCodeHome.databasePath()),
+            openCodeDatabaseURLs: OpenCodeHome.databasePaths().map { URL(fileURLWithPath: $0) },
             antigravityBrainDir: URL(fileURLWithPath: AntigravityHome.brainDir()),
             museSessionsDir: URL(fileURLWithPath: MuseHome.sessionsDir()),
+            onStoreProblem: { [log] in log.warnOnce("log-sync: \($0.message)") },
             now: now)
         return await s.scan(ledger: ledger)
     }
@@ -109,15 +116,25 @@ struct BackfillService: Sendable {
 
         // Produce the NDJSON transcript. Claude/Codex normalize through the shared
         // file path; OpenCode reassembles the one session (by id) from its
-        // `opencode.db` — `session.filePath` is the database, shared by every
-        // OpenCode row (CROW-1096). Then gzip it, capping the compressed body
+        // database — `session.filePath`, shared by every row found in it
+        // (CROW-1096). Then gzip it, capping the compressed body
         // exactly as the live collector does (CROW-1394).
         let cap = max(1, maxUploadBytes)
         let budget = TranscriptNormalizer.rawReadBudget(forCompressedCap: cap)
         let raw: NormalizedTranscript?
         if harness == .opencode {
-            raw = OpenCodeStore.normalizeSession(
-                databasePath: session.filePath, sessionID: uid, maxBytes: budget)
+            do {
+                raw = try OpenCodeStore.normalizeSession(
+                    databasePath: session.filePath, sessionID: uid, maxBytes: budget)
+            } catch {
+                // Not in the ledger: nothing was sent, and a retry may read it.
+                let problem = error as? OpenCodeStoreProblem
+                if let problem { log.warnOnce("log-sync: \(problem.message)") }
+                return BackfillUploadOutcome(
+                    claudeSessionUID: uid, result: .failed, harness: harness,
+                    ownerRepo: session.ownerRepo,
+                    reason: problem?.reason == .locked ? "store_locked" : "store_unreadable")
+            }
         } else {
             let file = URL(fileURLWithPath: session.filePath)
             raw = TranscriptNormalizer.normalize(files: [file], format: format, maxBytes: budget)

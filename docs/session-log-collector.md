@@ -36,20 +36,11 @@ sessions whose recorded `cwd` matches the worktree. Codex records the cwd in its
 rollout head (`AgentLogCwdReader`, `session_meta.payload.cwd`); Muse in its line-1
 `runtime.session.metadata` record (`payload.record.workspace_root`); Cursor in the
 sibling `meta.json` (`CursorStore.recordedCwd`). A session with no readable cwd is
-dropped, never guessed. OpenCode (1.17.10+, Crow's documented window) keeps every
-session in one **SQLite database**, `~/.local/share/opencode/opencode.db` — relational
-`session` / `message` / `part` tables, not a file per session — so its `.openCodeStore`
-source is that single file, and attribution is by the `session.directory` column read
-**inside** the database (`OpenCodeStore`) rather than by dropping files. The collector
-selects the top-level sessions whose `directory` matches the worktree and reassembles
-each into ordered NDJSON from its `message` / `part` rows. A session with no recorded
-directory is dropped, never guessed; child/subagent sessions are excluded (they belong
-to a parent, mirroring Claude's `subagents/` exclusion). The pre-1.17 JSON object store
-under `<dataDir>/storage/` is legacy that upstream migrates into the database on
-upgrade, so only the database is read. **OpenCode 2 isn't read yet:** a database it
-creates has `session_v2` and `session_message` tables instead, so its sessions upload
-nothing, with no error (found on 2.6.7, crow#1990; to be fixed in crow#2038).
-Antigravity's transcript records **no cwd at
+dropped, never guessed. OpenCode (1.17.10+, Crow's documented window) keeps its
+sessions in a **SQLite database**, not a file per session, so each `.openCodeStore`
+source is a whole database, and attribution is by the session row's `directory` column
+read **inside** it (`OpenCodeStore`) rather than by dropping files; see
+[OpenCode's databases](#opencodes-databases). Antigravity's transcript records **no cwd at
 all**, so none of these approaches works; it's attributed by a **runtime
 conversation→worktree map** Crow builds from its own hooks (see the row below).
 
@@ -64,18 +55,18 @@ conversation→worktree map** Crow builds from its own hooks (see the row below)
 | `codex` | `~/.codex/sessions/<YYYY>/<MM>/<DD>/rollout-<ts>-<uuid>.jsonl` (already NDJSON; cwd in the first-line `session_meta.payload.cwd`) | **Wired.** Recursive `.logDir` source with a `cwdFilter`; the collector keeps only cwd-matching rollouts and concatenates them (`~/.codex/archived_sessions` and `.../log` are not scanned). |
 | `cursor` | `~/.cursor/chats/<chatId>/<subId>/store.db` (CLI store; cwd in the sibling `meta.json`) | **Wired.** Recursive `.sqlite` source (`fileExtension: db`) with a `cwdFilter`; `CursorStore` follows the `meta['0'].latestRootBlobId` root blob's ordered message-blob refs and emits each message's JSON as one NDJSON line. Not the Cursor IDE's `state.vscdb`. |
 | `grok` | `<$GROK_HOME or ~/.grok>/sessions/<url-encoded-cwd>/<uuid>/chat_history.jsonl` (already NDJSON; directory name is the cwd URL-encoded, `/`→`%2F`) | **Wired.** Recursive `.jsonl` source pointed at the encoded worktree directory, filtered to `chat_history.jsonl`; attribution is exact by construction (no `cwdFilter`), so sibling `events.jsonl` / `prompt_history.jsonl` are left out. |
-| `opencode` | `~/.local/share/opencode/opencode.db` (SQLite `session`/`message`/`part`; cwd in `session.directory`; `$XDG_DATA_HOME`-aware, via `OpenCodeHome`) | **Wired.** Single-file `.openCodeStore` source; `OpenCodeStore` selects the cwd-matched top-level sessions and reassembles each's `message`/`part` rows into ordered NDJSON, stamped `.logDir` on upload. Child sessions excluded; the pre-1.17 JSON `storage/` tree is not read. ⚠️ Nor is a database OpenCode 2 created (crow#2038). |
+| `opencode` | `~/.local/share/opencode/opencode.db` (the user's; `$XDG_DATA_HOME`-aware) and `~/.local/share/crow/opencode/crow.db` (Crow's own, for sessions on the SDK runtime), via `OpenCodeHome`. SQLite; cwd in the session row's `directory` | **Wired.** One `.openCodeStore` source per database; `OpenCodeStore` selects the cwd-matched top-level sessions and reassembles each into ordered NDJSON, stamped `.logDir` on upload. OpenCode 1's tables and OpenCode 2's are both read ([details](#opencodes-databases)). Child sessions excluded; the pre-1.17 JSON `storage/` tree is not read. |
 | `antigravity` | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/transcript_full.jsonl` (JSONL; pooled globally, keyed by id) | **Wired (CROW-1107).** The transcript records **no cwd** (step records are `step_index`/`type`/`source`/`status`/`created_at`), so no `cwdFilter` can attribute it. Instead a **runtime conversation→worktree map** (`AntigravityConversationMap`) is built as Crow's Antigravity hooks fire: the `hook-event` handler records `conversationId → worktree`, where the worktree is taken from Crow's **own session ownership** (never the payload), and `logSources` returns exactly that worktree's `transcript_full.jsonl` files. A transcript with no map entry is dropped, never guessed. ⚠️ Docs-derived: `agy` isn't installable on the dev machines, so the hook payload field (`conversationId`) and brain-dir template are unverified against a live `agy` — confirm before Tier-2 promotion. |
 | `muse` | `<${XDG_DATA_HOME:-~/.local/share}/muse>/sessions/<YYYY>/<MM>/<DD>/<id>/session.jsonl` (already NDJSON; cwd in the line-1 `runtime.session.metadata` record's `payload.record.workspace_root`) | **Wired** (content-filtered, Codex-style). Recursive `.logDir` source with a `cwdFilter`, `session`-prefixed and excluding the nested `subagent/` child sessions. ⚠️ The `workspace_root` key + store path are from Meta's dev cookbook and a third-party parse (`superbasedapp/observer`), **not verified against a live install** (Meta-auth-gated, CROW-1099) — the operator opted to wire against that evidence. Fails safe: a wrong key/path collects nothing, never misattributes. |
 
 The framework (collector, normalizer, uploader, ledger, config, CLI) is
 harness-general; wiring a deferred harness is implementing its `logSources`
 override — plus, for a SQLite/blob store, a normalizer for that on-disk shape (the
-Cursor `.sqlite` store is normalized by `CursorStore`; OpenCode's `opencode.db` by
+Cursor `.sqlite` store is normalized by `CursorStore`; an OpenCode database by
 `OpenCodeStore`). A globally-stored harness attributes by content rather than a
 per-worktree path: Codex, Cursor, and Muse carry a `cwdFilter` (reading the cwd from
 the rollout/journal head or a sibling `meta.json` as their shape dictates), while
-OpenCode selects its rows by the `session.directory` column inside the database. A
+OpenCode selects its rows by the session's `directory` column inside the database. A
 directory-partitioned one maps the worktree path straight to its directory (Claude
 and Grok).
 
@@ -87,6 +78,44 @@ ledger slot and the backfill display, but whose `wireValue` collapses to `unknow
 the wire because the server's CHECK does not (yet) accept them — the upload is still
 accepted and attributed (the true kind rides along in the `agent_kind` sidecar hint),
 just not harness-typed. Every other kind maps to `unknown`.
+
+### OpenCode's databases
+
+There are two files, and a worktree can have sessions in both:
+
+- **The user's**, `~/.local/share/opencode/opencode.db`: every `opencode` run in a
+  terminal, Crow's terminal sessions included.
+- **Crow's own**, `~/.local/share/crow/opencode/crow.db`: OpenCode sessions on the
+  [SDK runtime](agent-runtime.md#opencode). `$CROW_OPENCODE_DATA` moves it, for the
+  runner and for this.
+
+There are two table layouts. `OpenCodeStore` goes by the tables it finds, not by a
+version (crow#2038; checked on databases OpenCode 2.6.7 created and upgraded):
+
+| | OpenCode 1 (1.17+) | OpenCode 2 |
+|---|---|---|
+| Sessions | `session` | `session_v2` |
+| Messages | `message`, by `time_created` then `id` | `session_message`, by `seq` |
+| Content | `part`, by `id` | `session_part`, by `ordinal`; inline in the message in databases from before that table |
+| Lines uploaded | one per message, then one per part | one per message, its parts in `content` |
+
+- **Each session starts with a header line** (`"type":"session"`) made from its row,
+  in both layouts. Sessions from both files go into one transcript, oldest first.
+- **An upgraded database has both layouts.** OpenCode 2 copies the old sessions into
+  its own tables in the background and leaves the old tables in place. A session in
+  both is read from OpenCode 2's, unless OpenCode 1 wrote to it later. One only in the
+  old tables is read from there while the copying runs, or if OpenCode 1 started it
+  after the copying ended. Otherwise it was deleted in OpenCode 2, and it isn't
+  uploaded.
+- **Not uploaded:** a session with no recorded directory, and child (subagent)
+  sessions, which belong to a parent, like Claude's `subagents/`. The pre-1.17 JSON
+  store under `<dataDir>/storage/` isn't read; OpenCode migrates it into the database.
+- **A database that can't be read is logged**, once per `crowd` run, as
+  `[LogSync] log-sync: OpenCode database <path> …`: it has neither layout (with the
+  tables it does have), it is damaged, or it is locked. A **locked** one holds the
+  upload until a later sweep, because the server keeps the first transcript for good.
+  A damaged or unknown one is left out whole, and what the other database has is
+  uploaded. Later, `crow backfill upload` can send what was left out.
 
 ## Pipeline
 

@@ -12,8 +12,8 @@ import Foundation
 /// the directory name (`~/.grok/sessions/<url-encoded-cwd>/<uuid>/chat_history.jsonl`);
 /// **Cursor** (CROW-1095), whose per-chat `~/.cursor/chats/<id>/<sub>/store.db`
 /// records its `cwd` in the sibling `meta.json`; **OpenCode** (CROW-1096), whose
-/// sessions live in the `~/.local/share/opencode/opencode.db` SQLite store, each row
-/// recording the `directory` it ran in (`session.directory`); **Antigravity**
+/// sessions live in SQLite databases (the user's `~/.local/share/opencode/opencode.db`
+/// and Crow's own, crow#2038), each row recording the `directory` it ran in; **Antigravity**
 /// (CROW-1107), whose transcript records **no** cwd — its cwd is instead recovered
 /// from the runtime conversation→worktree map the live collector builds; and
 /// **Muse** (CROW-1106), whose journals pool globally under
@@ -58,11 +58,12 @@ public struct BackfillScanner: Sendable {
     /// which CrowCore can't import); this literal default is the fallback for a
     /// direct caller.
     let cursorChatsDir: URL
-    /// `~/.local/share/opencode/opencode.db` by default — the OpenCode SQLite store
-    /// (CROW-1096). The daemon injects the `$XDG_DATA_HOME`-resolved path (via
-    /// `OpenCodeHome`, which CrowCore can't import); this literal default is the
-    /// fallback for a direct caller.
-    let openCodeDatabaseURL: URL
+    /// The OpenCode SQLite databases (CROW-1096, crow#2038): by default the user's,
+    /// `~/.local/share/opencode/opencode.db`, and the one Crow's SDK sessions write,
+    /// `~/.local/share/crow/opencode/crow.db`. The daemon injects the paths resolved
+    /// from its environment (via `OpenCodeHome`, which CrowCore can't import); these
+    /// literal defaults are the fallback for a direct caller.
+    let openCodeDatabaseURLs: [URL]
     /// The Antigravity brain dir (`AntigravityHome.brainDir()` by default) — where
     /// `agy` pools each conversation's `.../logs/transcript_full.jsonl` (CROW-1107).
     let antigravityBrainDir: URL
@@ -79,6 +80,9 @@ public struct BackfillScanner: Sendable {
     /// Resolve a directory's `origin` remote URL (default: `git -C <dir> remote
     /// get-url origin`). Injected so tests need no real repos.
     let gitRemote: @Sendable (String) async -> String?
+    /// Told about each OpenCode database that couldn't be read, so an empty scan
+    /// isn't mistaken for "no sessions" (crow#2038). The daemon logs it.
+    let onStoreProblem: @Sendable (OpenCodeStoreProblem) -> Void
     let now: @Sendable () -> Date
 
     public init(
@@ -87,11 +91,12 @@ public struct BackfillScanner: Sendable {
         codexSessionsDir: URL? = nil,
         grokSessionsDir: URL? = nil,
         cursorChatsDir: URL? = nil,
-        openCodeDatabaseURL: URL? = nil,
+        openCodeDatabaseURLs: [URL]? = nil,
         antigravityBrainDir: URL? = nil,
         antigravityMap: AntigravityConversationMap? = nil,
         museSessionsDir: URL? = nil,
         runner: any ShellRunner = ProcessShellRunner(),
+        onStoreProblem: @escaping @Sendable (OpenCodeStoreProblem) -> Void = { _ in },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.devRoot = devRoot
@@ -103,8 +108,10 @@ public struct BackfillScanner: Sendable {
             .appendingPathComponent(".grok/sessions", isDirectory: true)
         self.cursorChatsDir = cursorChatsDir ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".cursor/chats", isDirectory: true)
-        self.openCodeDatabaseURL = openCodeDatabaseURL ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".local/share/opencode/opencode.db")
+        self.openCodeDatabaseURLs = openCodeDatabaseURLs
+            ?? [".local/share/opencode/opencode.db", ".local/share/crow/opencode/crow.db"].map {
+                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent($0)
+            }
         self.antigravityBrainDir = antigravityBrainDir
             ?? URL(fileURLWithPath: AntigravityHome.brainDir(), isDirectory: true)
         self.antigravityMap = antigravityMap ?? AntigravityConversationMap.load()
@@ -115,11 +122,12 @@ public struct BackfillScanner: Sendable {
                                    env: [:], cwd: nil))?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        self.onStoreProblem = onStoreProblem
         self.now = now
     }
 
     /// Test seam: inject the git-remote reader directly. `codexSessionsDir` /
-    /// `grokSessionsDir` / `cursorChatsDir` / `openCodeDatabaseURL` /
+    /// `grokSessionsDir` / `cursorChatsDir` / `openCodeDatabaseURLs` /
     /// `antigravityBrainDir` / `museSessionsDir` default to nonexistent paths so a
     /// test that only stages Claude transcripts stays hermetic (it never accidentally
     /// scans a dev machine's real `~/.codex/sessions`, `~/.grok/sessions`,
@@ -133,11 +141,12 @@ public struct BackfillScanner: Sendable {
         codexSessionsDir: URL? = nil,
         grokSessionsDir: URL? = nil,
         cursorChatsDir: URL? = nil,
-        openCodeDatabaseURL: URL? = nil,
+        openCodeDatabaseURLs: [URL]? = nil,
         antigravityBrainDir: URL? = nil,
         antigravityMap: AntigravityConversationMap = AntigravityConversationMap(),
         museSessionsDir: URL? = nil,
         gitRemote: @escaping @Sendable (String) async -> String?,
+        onStoreProblem: @escaping @Sendable (OpenCodeStoreProblem) -> Void = { _ in },
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.devRoot = devRoot
@@ -148,14 +157,14 @@ public struct BackfillScanner: Sendable {
             ?? projectsDir.appendingPathComponent("__no_grok_sessions__", isDirectory: true)
         self.cursorChatsDir = cursorChatsDir
             ?? projectsDir.appendingPathComponent("__no_cursor_chats__", isDirectory: true)
-        self.openCodeDatabaseURL = openCodeDatabaseURL
-            ?? projectsDir.appendingPathComponent("__no_opencode_db__/opencode.db")
+        self.openCodeDatabaseURLs = openCodeDatabaseURLs ?? []
         self.antigravityBrainDir = antigravityBrainDir
             ?? projectsDir.appendingPathComponent("__no_antigravity_brain__", isDirectory: true)
         self.antigravityMap = antigravityMap
         self.museSessionsDir = museSessionsDir
             ?? projectsDir.appendingPathComponent("__no_muse_sessions__", isDirectory: true)
         self.gitRemote = gitRemote
+        self.onStoreProblem = onStoreProblem
         self.now = now
     }
 
@@ -195,9 +204,9 @@ public struct BackfillScanner: Sendable {
             else { continue }
             sessions.append(s)
         }
-        for session in openCodeSessions() {
+        for (database, session) in openCodeSessions() {
             guard let s = reconstructOpenCode(
-                session: session, remotesByRepo: remotes,
+                session: session, database: database, remotesByRepo: remotes,
                 knownRepoNames: knownRepoNames, ledger: ledger)
             else { continue }
             sessions.append(s)
@@ -298,7 +307,7 @@ public struct BackfillScanner: Sendable {
             remotesByRepo: remotesByRepo, knownRepoNames: knownRepoNames, ledger: ledger)
     }
 
-    /// Reconstruct one OpenCode session from its `opencode.db` row (CROW-1096). The
+    /// Reconstruct one OpenCode session from its row in `database` (CROW-1096). The
     /// cwd is the session's recorded `directory` and the uid is the session id;
     /// OpenCode records no git branch, so `gitBranch` is `nil` and the ticket is
     /// parsed from the worktree name alone. Child/subagent sessions (`parentID`) are
@@ -307,13 +316,13 @@ public struct BackfillScanner: Sendable {
     /// `time_created` supplies the modified date (the whole-DB mtime would be wrong
     /// per session).
     func reconstructOpenCode(
-        session: OpenCodeStoreSession, remotesByRepo: [String: RepoRemote],
+        session: OpenCodeStoreSession, database: URL, remotesByRepo: [String: RepoRemote],
         knownRepoNames: [String], ledger: LogSyncLedger
     ) -> BackfillSession? {
         guard !session.id.isEmpty else { return nil }
         let mtime = ((session.updatedMs ?? session.createdMs) ?? 0) / 1000
         return assemble(
-            uid: session.id, file: openCodeDatabaseURL,
+            uid: session.id, file: database,
             slug: session.title ?? session.id,
             harness: .opencode, cwd: session.cwd, gitBranch: nil,
             remotesByRepo: remotesByRepo, knownRepoNames: knownRepoNames, ledger: ledger,
@@ -377,7 +386,7 @@ public struct BackfillScanner: Sendable {
     /// `BackfillReconstructor`).
     ///
     /// `mtimeOverride` / `sizeOverride` let a harness whose sessions share one file
-    /// (OpenCode's `opencode.db`) supply per-session values instead of the file's own
+    /// (an OpenCode database) supply per-session values instead of the file's own
     /// mtime/size, which would be identical across every session in the database.
     func assemble(
         uid: String, file: URL, slug: String, harness: LogSyncHarness,
@@ -526,12 +535,20 @@ public struct BackfillScanner: Sendable {
         return out
     }
 
-    /// The OpenCode session rows in `opencode.db`, minus child/subagent sessions —
+    /// The session rows in each OpenCode database, minus child/subagent sessions —
     /// the same set the live collector reassembles, so scan and collector agree
-    /// (CROW-1096). Empty when the database is absent (e.g. no OpenCode installed, or
-    /// on Linux where `OpenCodeStore` has no SQLite backing).
-    func openCodeSessions() -> [OpenCodeStoreSession] {
-        OpenCodeStore.sessions(databasePath: openCodeDatabaseURL.path).filter { !$0.isChild }
+    /// (CROW-1096). Empty when no database exists (e.g. no OpenCode installed, or
+    /// on Linux where `OpenCodeStore` has no SQLite backing). One that exists and
+    /// can't be read goes to `onStoreProblem`, and the others are still listed.
+    func openCodeSessions() -> [(database: URL, session: OpenCodeStoreSession)] {
+        openCodeDatabaseURLs.flatMap { url -> [(database: URL, session: OpenCodeStoreSession)] in
+            do {
+                return try OpenCodeStore.sessions(databasePath: url.path).filter { !$0.isChild }.map { (url, $0) }
+            } catch {
+                if let problem = error as? OpenCodeStoreProblem { onStoreProblem(problem) }
+                return []
+            }
+        }
     }
 
     /// Every `transcript_full.jsonl` under `<antigravityBrainDir>` (recursively).

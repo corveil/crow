@@ -368,7 +368,7 @@ import Testing
         ])
 
         let scanner = BackfillScanner(
-            devRoot: devRoot, projectsDir: projects, openCodeDatabaseURL: dbURL,
+            devRoot: devRoot, projectsDir: projects, openCodeDatabaseURLs: [dbURL],
             gitRemote: { path in
                 path.hasSuffix("/RadiusMethod/crow") ? "https://github.com/corveil/crow.git" : nil
             })
@@ -388,6 +388,41 @@ import Testing
         #expect(s.filePath == dbURL.path)
     }
 
+    /// The user's database and Crow's are both listed, each row with its own file,
+    /// and one that can't be read is said and costs only its own rows (crow#2038).
+    @Test func scansEveryOpenCodeDatabaseAndReportsAnUnreadableOne() async throws {
+        let (devRoot, projects, cleanup) = try makeTree()
+        defer { cleanup() }
+        let dir = URL(fileURLWithPath: devRoot).deletingLastPathComponent().appendingPathComponent("oc-two")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let user = dir.appendingPathComponent("opencode.db"), crow = dir.appendingPathComponent("crow.db")
+        let odd = dir.appendingPathComponent("odd.db"), missing = dir.appendingPathComponent("missing.db")
+        try writeOpenCodeSession(at: user, id: "ses_user", cwd: "\(devRoot)/RadiusMethod/crow-1-x")
+        let cwd = "\(devRoot)/RadiusMethod/crow-2038-y"
+        try OpenCodeDBFixture.writeV2(at: crow.path, sessions: [
+            (id: "ses_crow", cwd: cwd, parentID: nil), (id: "ses_kid", cwd: cwd, parentID: "ses_crow"),
+        ], updated: 9_000)
+        try OpenCodeDBFixture.exec(odd.path, "CREATE TABLE something(id TEXT);")
+
+        let problems = ProblemBox()
+        let scanner = BackfillScanner(
+            devRoot: devRoot, projectsDir: projects, openCodeDatabaseURLs: [odd, missing, user, crow],
+            gitRemote: { _ in nil }, onStoreProblem: { problems.add($0) })
+        let sessions = await scanner.scan(ledger: LogSyncLedger())
+        #expect(Set(sessions.map(\.claudeSessionUID)) == ["ses_user", "ses_crow"])
+        let row = try #require(sessions.first { $0.claudeSessionUID == "ses_crow" })
+        #expect(row.filePath == crow.path && row.harness == .opencode)
+        #expect(row.ticketNumber == 2038 && row.modifiedAt == 9)
+        #expect(problems.all == [OpenCodeStoreProblem(path: odd.path, reason: .unknownLayout(tables: ["something"]))])
+    }
+
+    private final class ProblemBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var problems: [OpenCodeStoreProblem] = []
+        func add(_ problem: OpenCodeStoreProblem) { lock.withLock { problems.append(problem) } }
+        var all: [OpenCodeStoreProblem] { lock.withLock { problems } }
+    }
+
     @Test func openCodeLedgerStatusKeyedByOpenCodeHarness() async throws {
         let (devRoot, projects, cleanup) = try makeTree()
         defer { cleanup() }
@@ -404,7 +439,7 @@ import Testing
             entry: .init(status: .uploaded, sha256: "s", sizeBytes: 1, at: 1))
 
         let scanner = BackfillScanner(
-            devRoot: devRoot, projectsDir: projects, openCodeDatabaseURL: dbURL, gitRemote: { _ in nil })
+            devRoot: devRoot, projectsDir: projects, openCodeDatabaseURLs: [dbURL], gitRemote: { _ in nil })
         let s = try #require(await scanner.scan(ledger: ledger).first { $0.claudeSessionUID == "ses_OC2" })
         #expect(s.uploadStatus == .new) // the Codex-harness entry does not apply
 

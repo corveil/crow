@@ -3,6 +3,9 @@ import Testing
 import CrowCore
 import CrowPersistence
 @testable import CrowDaemon
+#if canImport(SQLite3)
+import SQLite3
+#endif
 
 @Suite struct LogSyncCollectorTests {
     private func tempDir() throws -> URL {
@@ -343,11 +346,99 @@ import CrowPersistence
             ])
 
         let t = try #require(OpenCodeStore.normalizeSessions(
-            databaseFiles: [db], cwd: "/w/repo-1096", maxBytes: 1 << 20))
+            databaseFiles: [db], cwd: "/w/repo-1096", maxBytes: 1 << 20).value)
         let text = String(data: t.data, encoding: .utf8)!
         #expect(text.contains("ses_mine"))
         #expect(!text.contains("ses_other")) // different cwd
         #expect(!text.contains("ses_kid"))   // child excluded
+    }
+
+    /// A sweep over real databases, end to end (crow#2038): what each session's
+    /// worktree has in the user's database and in Crow's, and what a database that
+    /// can't be read does to it.
+    @Test @MainActor func sweepReadsBothOpenCodeDatabasesAndSaysWhyOneCannotBeRead() async throws {
+        let root = try tempDir()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let devRoot = root.path
+        let gateway = WorkspaceGateway(
+            baseURL: "https://corveil.example", customHeaders: ["x-citadel-api-key": "sk-test"])
+        try ConfigStore.saveConfig(
+            AppConfig(workspaces: [WorkspaceInfo(name: "Corveil", uploadSessionLogs: true, gateway: gateway)],
+                      logSync: LogSyncConfig(quietPeriodMinutes: 30, maxUploadBytes: 1 << 20)),
+            devRoot: devRoot)
+
+        let appState = AppState()
+        func work(_ name: String, agent: AgentKind = .openCode) -> (session: Session, cwd: String) {
+            let session = Session(name: name, status: .active, agentKind: agent)
+            appState.sessions.append(session)
+            let path = root.appendingPathComponent("Corveil/\(name)").path
+            appState.worktrees[session.id] = [SessionWorktree(
+                sessionID: session.id, repoName: "repo", repoPath: path,
+                worktreePath: path, branch: "b", isPrimary: true)]
+            return (session, path)
+        }
+        let terminal = work("terminal"), sdk = work("sdk"), busy = work("busy"), never = work("never")
+        let claude = work("claude", agent: .claudeCode)
+
+        let user = root.appendingPathComponent("opencode.db"), crow = root.appendingPathComponent("crow.db")
+        try OpenCodeDBFixture.write(at: user.path, sessions: [(id: "ses_terminal", cwd: terminal.cwd, parentID: nil)])
+        try OpenCodeDBFixture.writeV2(at: crow.path, sessions: [
+            (id: "ses_sdk", cwd: sdk.cwd, parentID: nil), (id: "ses_busy", cwd: busy.cwd, parentID: nil),
+        ])
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        // Mid-turn: a tool call written a minute ago.
+        try OpenCodeDBFixture.exec(crow.path, """
+        UPDATE session_part SET time_updated = \(Int(now.timeIntervalSince1970 - 60) * 1000) WHERE session_id = 'ses_busy';
+        """)
+
+        func sweep(_ databases: [URL]) async -> [String] {
+            let lines = LockedLines()
+            let collector = LogSyncCollector(
+                devRoot: devRoot, uploader: TranscriptUploader(transport: StatusTransport(status: 201)),
+                resolveSecret: { _ in nil }, now: { now },
+                logSources: { kind, worktree in
+                    kind != .openCode ? [] : databases.map {
+                        AgentLogSource(path: $0.path, selector: .file, format: .openCodeStore, cwdFilter: worktree)
+                    }
+                },
+                harnessKinds: { [.claudeCode, .openCode] },
+                log: LogSyncLog(sink: { lines.append($0) }), skipBoard: LogSyncSkipBoard())
+            await collector.sweep(appState: appState)
+            return lines.snapshot()
+        }
+        func about(_ session: Session, _ lines: [String]) -> [String] {
+            lines.filter { $0.contains(session.id.uuidString) }
+        }
+
+        // Locked: everything waits, because what it holds isn't known. Logged once.
+        var holder: OpaquePointer?
+        #expect(sqlite3_open(crow.path, &holder) == SQLITE_OK)
+        #expect(sqlite3_exec(holder, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK)
+        let locked = await sweep([user, crow])
+        #expect(sqlite3_close(holder) == SQLITE_OK)
+        #expect(!locked.contains { $0.hasPrefix("uploaded") }, "\(locked)")
+        #expect(locked.filter { $0.hasPrefix("log-sync: OpenCode database") }.count == 1)
+        #expect(about(terminal.session, locked).first?.contains("is locked by another process") == true)
+        #expect(!about(claude.session, locked).contains { $0.contains("locked") })
+
+        // Unknown tables: said once, and the other database's session still ships.
+        let odd = root.appendingPathComponent("odd.db")
+        try OpenCodeDBFixture.exec(odd.path, "CREATE TABLE something(id TEXT);")
+        let unknown = await sweep([odd, user])
+        #expect(unknown.filter { $0.contains("has neither OpenCode 1's session tables nor OpenCode 2's: it has something") }
+            .filter { $0.hasPrefix("log-sync: OpenCode database") }.count == 1)
+        #expect(about(terminal.session, unknown).contains { $0.hasPrefix("uploaded") })
+        #expect(about(sdk.session, unknown).first?.contains("has neither") == true)
+
+        // Both readable: Crow's session ships, the one mid-turn waits quietly, and a
+        // worktree with no OpenCode session says that, not "normalized to nothing".
+        let both = await sweep([user, crow])
+        #expect(about(sdk.session, both).contains { $0.hasPrefix("uploaded") && $0.contains("(opencode") })
+        #expect(about(busy.session, both).isEmpty)
+        #expect(about(never.session, both).count == 1)
+        #expect(about(never.session, both).first?.contains("no opencode transcript under") == true)
+        #expect(!about(claude.session, both).contains { $0.contains("opencode") })
+        #expect(about(terminal.session, both).isEmpty)  // already uploaded
     }
 #endif
 
