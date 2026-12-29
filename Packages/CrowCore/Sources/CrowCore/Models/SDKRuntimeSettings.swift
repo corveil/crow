@@ -10,7 +10,8 @@ import Foundation
 ///
 /// Read and written by `crow agents list` / `crow agents set --sdk-runtime
 /// --work-runtime --job-runtime --sdk-continue-after-restart
-/// --sdk-prompt-suggestions`. Settings → General's Agent group edits all but
+/// --sdk-prompt-suggestions --opencode-jobs-without-asking
+/// --opencode-managers-without-asking`. Settings → Experimental edits all but
 /// `continueAfterRestart`.
 public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// The global opt-in. While false, ``runtime(for:)`` is `.terminal` for
@@ -30,6 +31,14 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// call. Read when a runner starts, so a change applies to runners started
     /// after it.
     public var promptSuggestions: Bool
+    /// Whether OpenCode's scheduled jobs on the SDK runtime run without asking
+    /// (crow#2039, ADR 0050). Off by default. OpenCode has no sandbox and no
+    /// reviewer, so nothing else holds such a job back: this is the operator's
+    /// own choice, and `jobsAutoPermissionMode` doesn't make it for them.
+    public var openCodeJobsWithoutAsking: Bool
+    /// The same for OpenCode's Managers, which `managerAutoPermissionMode`
+    /// doesn't turn on either.
+    public var openCodeManagersWithoutAsking: Bool
 
     /// Session kinds that may run on the SDK in this release. `agents-set`
     /// rejects the others, and ``runtime(for:)`` resolves them to `.terminal`
@@ -42,16 +51,16 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
     /// The agents that may run on the SDK, each with the session kinds it
-    /// runs there (crow#1872). Claude Code and Codex run every supported kind:
-    /// Codex work sessions joined in crow#1872, and its Managers, jobs and
-    /// reviews in crow#1875 (a review's runner loads none of the clone's
-    /// `.codex/`). OpenCode runs work sessions only (crow#2037); the other
-    /// kinds are crow#2039. A kind missing here keeps that agent in a
-    /// terminal, even when a hand-edited config names the SDK for it.
+    /// runs there (crow#1872). Every one runs every supported kind: Codex work
+    /// sessions joined in crow#1872, and its Managers, jobs and reviews in
+    /// crow#1875; OpenCode's work sessions in crow#2037, and its reviews, jobs
+    /// and Managers in crow#2039. A review's runner loads none of the clone's
+    /// config, whichever agent it is. A kind missing here keeps that agent in
+    /// a terminal, even when a hand-edited config names the SDK for it.
     public static let supportedAgentKinds: [AgentKind: Set<SessionKind>] = [
         .claudeCode: supportedKinds,
         .codex: supportedKinds,
-        .openCode: [.work],
+        .openCode: supportedKinds,
     ]
 
     /// The agents the SDK runtime runs, in words, for a refusal.
@@ -65,15 +74,31 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         supportedAgentKinds[agent]?.contains(kind) ?? false
     }
 
+    /// Whether a session of `kind` on `agent` runs without asking because the
+    /// operator chose that for its kind (crow#2039): OpenCode's jobs and
+    /// Managers, each with its own setting. Never a review, which works on
+    /// someone else's code, nor a work session, nor another agent, whose Auto
+    /// has a sandbox or a reviewer behind it.
+    public func runsWithoutAsking(agent: AgentKind, kind: SessionKind) -> Bool {
+        guard agent == .openCode else { return false }
+        switch kind {
+        case .job: return openCodeJobsWithoutAsking
+        case .manager: return openCodeManagersWithoutAsking
+        default: return false
+        }
+    }
 
     public init(
         enabled: Bool = false, byKind: [String: AgentRuntime] = [:], continueAfterRestart: Bool = true,
-        promptSuggestions: Bool = true
+        promptSuggestions: Bool = true, openCodeJobsWithoutAsking: Bool = false,
+        openCodeManagersWithoutAsking: Bool = false
     ) {
         self.enabled = enabled
         self.byKind = byKind
         self.continueAfterRestart = continueAfterRestart
         self.promptSuggestions = promptSuggestions
+        self.openCodeJobsWithoutAsking = openCodeJobsWithoutAsking
+        self.openCodeManagersWithoutAsking = openCodeManagersWithoutAsking
     }
 
     /// The runtime a new session of `kind` gets. `.terminal` while the flag is
@@ -89,8 +114,8 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         case flagOff
         case unsupportedKind(SessionKind)
         case unsupportedAgent(AgentKind)
-        /// An agent the SDK runs, but not for this kind of session yet
-        /// (crow#1872): OpenCode, for anything but a work session (crow#2037).
+        /// An agent the SDK runs, but not for this kind of session
+        /// (crow#1872). None now: each runs every supported kind.
         case unsupportedAgentKind(AgentKind, SessionKind)
         /// An agent this host can't start on the SDK now, of those
         /// ``needsHostCheck(agent:)`` names (Codex and OpenCode): the runner
@@ -192,8 +217,9 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// `host`). Codex: `set-runtime` moves a Codex work session back to the
     /// terminal on its thread (crow#1874), but a session whose runner never
     /// started has no thread to move, so a host that can't run Codex's
-    /// app-server keeps new Codex sessions on the terminal. OpenCode: nothing
-    /// moves its session to a terminal yet (crow#2039). Claude Code
+    /// app-server keeps new Codex sessions on the terminal. OpenCode: its
+    /// session never moves to a terminal (crow#2039), so one that can't start
+    /// here has nowhere to go. Claude Code
     /// isn't held back: its start says what the host lacks, and
     /// `crow set-runtime terminal` moves it back.
     public static func needsHostCheck(agent: AgentKind) -> Bool {
@@ -206,7 +232,7 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// kind or whose value isn't a known runtime is dropped, which for a runtime
     /// means `.terminal` anyway. A wrong-typed `byKind` reads as empty. An
     /// absent or wrong-typed `continueAfterRestart` or `promptSuggestions` reads
-    /// as on, its default.
+    /// as on, its default, and an `openCode…WithoutAsking` as off, its own.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = (try? c.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
@@ -221,9 +247,15 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         self.byKind = byKind
         continueAfterRestart = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterRestart)) ?? true
         promptSuggestions = (try? c.decodeIfPresent(Bool.self, forKey: .promptSuggestions)) ?? true
+        openCodeJobsWithoutAsking = (try? c.decodeIfPresent(Bool.self, forKey: .openCodeJobsWithoutAsking)) ?? false
+        openCodeManagersWithoutAsking =
+            (try? c.decodeIfPresent(Bool.self, forKey: .openCodeManagersWithoutAsking)) ?? false
     }
 
-    enum CodingKeys: String, CodingKey { case enabled, byKind, continueAfterRestart, promptSuggestions }
+    enum CodingKeys: String, CodingKey {
+        case enabled, byKind, continueAfterRestart, promptSuggestions
+        case openCodeJobsWithoutAsking, openCodeManagersWithoutAsking
+    }
 
     private struct AnyKey: CodingKey {
         let stringValue: String

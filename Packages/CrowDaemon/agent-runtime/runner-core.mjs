@@ -14,8 +14,8 @@
 //     start      {command_id, options:{cwd, harness?, binary?, claude?, resume?, permission_mode?,
 //                 model?, effort?, setting_sources?, settings?, additional_directories?, chrome?,
 //                 import_history?, prompt_suggestions?, gateway?, exclude_env?, mcp_servers?,
-//                 writable_roots?, review_isolation?, skills_plugin?}}
-//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex), {harness} (OpenCode)
+//                 writable_roots?, review_isolation?, run_without_asking?, skills_plugin?}}
+//                → result {harness, setting_sources} (Claude), {harness, review_isolation?} (Codex, OpenCode)
 //                (harness: one the welcome lists, `claude` when absent; binary: the
 //                harness's executable. `claude` is the older name for a Claude start's
 //                binary and is still read; crow#1868. Only the harness started is loaded:
@@ -41,11 +41,15 @@
 //                model's variants; gateway {base_url} routes the session through Corveil
 //                and to nothing else, the key as Codex's. exclude_env and writable_roots
 //                as Codex's; mcp_servers too, with command, args, env, cwd, url,
-//                http_headers and enabled, and any other field refused. review_isolation:
-//                true and the Claude-only options are refused. There is no `auto`: a
-//                session that asks for it runs in `default`, and a `permission_mode`
-//                notice says so. import_history gets a `history_unavailable` notice:
-//                crow#2039.)
+//                http_headers and enabled, and any other field refused. The Claude-only
+//                options are refused. review_isolation as Codex's: true loads nothing
+//                from the clone, checked at every load, and the result says so. `auto`
+//                needs run_without_asking: true, the operator's own choice for jobs or
+//                Managers, since OpenCode has no sandbox: without it a session that asks
+//                for `auto` runs in `default`, and a `permission_mode` notice says so. A
+//                review can't have it; crow#2039. import_history gets a
+//                `history_unavailable` notice: a switch from a terminal, the only start
+//                that asks for one, is refused for OpenCode.)
 //                (skills_plugin: the absolute folder of the plugin that holds Crow's
 //                skills for a work, review or job session; crow#1989. Claude loads it
 //                as a local plugin, Codex as an extra skills root, OpenCode as a skills
@@ -65,9 +69,11 @@
 //                → result {task_id, stopped, status?, reason?, error?}, or with
 //                `all` {all, stopped, tasks: [those]}: one task stopped, or
 //                every live non-ambient one, without stopping the session (crow#1697)
-//     set_options {command_id, options:{permission_mode?, model?, effort?}}
+//     set_options {command_id, options:{permission_mode?, model?, effort?, run_without_asking?}}
 //                (model or effort null: back to Claude Code's default. Codex takes
-//                them on its next turn: every `turn/start` carries them)
+//                them on its next turn: every `turn/start` carries them.
+//                run_without_asking is OpenCode's, as at the start: false takes a
+//                session in `auto` back to `default`)
 //     options    {command_id}   → result {models, model, effort, permission_mode, defaults: true}
 //                (model and effort: the ones chosen, else the ones in effect;
 //                null when not known. `defaults` says this runner reads those)
@@ -665,6 +671,7 @@ export function createRunner(deps) {
     if (o.exclude_env != null) return fail(`options.exclude_env is Codex's; ${harness} doesn't take it`);
     if (o.writable_roots != null) return fail(`options.writable_roots is Codex's; ${harness} takes options.additional_directories`);
     if (o.review_isolation != null) return fail(`options.review_isolation is Codex's; ${harness} takes options.setting_sources`);
+    if (o.run_without_asking != null) return fail(`options.run_without_asking is OpenCode's; ${harness} takes options.permission_mode`);
     // Claude in Chrome: crowd's choice when it makes one (a review is always
     // off), else what the operator's terminal `claude` does, the global
     // config's "Enabled by default".
@@ -745,7 +752,7 @@ export function createRunner(deps) {
         model: typeof o.model === 'string' && o.model ? o.model : null, effort: o.effort || null,
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
         writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
-        skillsPlugin: o.skills_plugin || null,
+        runWithoutAsking: o.run_without_asking === true, skillsPlugin: o.skills_plugin || null,
       },
       onFatal: (why) => {
         if (!answered) { diedStarting = why; return; }
@@ -773,9 +780,9 @@ export function createRunner(deps) {
     if (o.resume) sdkSessionId = o.resume;
     log(`started ${harness} in ${o.cwd} (${b.permissionMode}${o.resume ? ', resuming ' + o.resume : ''}`
       + `${o.gateway ? ', through the gateway' : ''}${b.reviewIsolation ? ', clone config kept out' : ''})`);
-    // A harness Crow can't read back yet (OpenCode, until crow#2039) says so, as a failed read does.
+    // A harness Crow doesn't read back (OpenCode) says so, as a failed read does.
     const canImport = typeof b.importHistory === 'function';
-    const read = importing ? (canImport ? await readOwnHistory(b) : { error: `Crow doesn't read ${name}'s earlier turns yet` }) : null;
+    const read = importing ? (canImport ? await readOwnHistory(b) : { error: `Crow doesn't read ${name}'s earlier turns` }) : null;
     if (diedStarting || closing) {
       // What was read is dropped: it would follow the session's end, and an
       // empty store has the next start read it again.
@@ -1006,28 +1013,30 @@ export function createRunner(deps) {
    * running turn keeps what it started with.
    */
   function setOwnOptions(o) {
-    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model, gateway: own.gateway }, env);
+    const problem = own.startProblem({ effort: o.effort == null ? undefined : o.effort, model: o.model == null ? undefined : o.model, gateway: own.gateway,
+      run_without_asking: o.run_without_asking == null ? undefined : o.run_without_asking }, env);
     if (problem) return fail(problem);
     const change = {};
     if (o.permission_mode) change.permission_mode = o.permission_mode;
     if (o.model === null || (typeof o.model === 'string' && o.model)) change.model = o.model;
     if (o.effort === null || o.effort) change.effort = o.effort;
+    if (o.run_without_asking != null) change.run_without_asking = o.run_without_asking;
     bridge.setOptions(change);
     if (change.permission_mode) {
       reportedMode = bridge.permissionMode;
       reportOwnMode(change.permission_mode);
-    }
+    } else if (bridge.permissionMode !== reportedMode) modeChanged(bridge.permissionMode); // the choice behind `auto` was taken back
     return ok({ applied: busy() ? 'after_turn' : 'now' });
   }
 
   /**
    * Tell crowd when a harness with its own bridge runs in another mode than
-   * the one asked for: OpenCode has no `auto` (crow#2036).
+   * the one asked for: OpenCode's `auto` needs the operator's choice (crow#2039).
    */
   function reportOwnMode(asked) {
     const mode = bridge.permissionMode;
     if (!asked || mode === asked) return;
-    notice('info', 'permission_mode', `${own.name} has no ${MODE_LABELS[asked] || asked} mode in Crow, so this session's permission mode is ${MODE_LABELS[mode] || mode}.`,
+    notice('info', 'permission_mode', `${own.name} has no sandbox, so ${MODE_LABELS[asked] || asked} is off unless you choose it for its jobs or Managers in Settings. This session's permission mode is ${MODE_LABELS[mode] || mode}.`,
       { permission_mode: mode, previous: asked });
   }
 

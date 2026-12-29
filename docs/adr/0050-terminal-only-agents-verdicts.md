@@ -116,6 +116,18 @@ Removing the terminal is a separate decision, which the operator has put off. Wh
 
 Shell tabs are terminals too, but they don't run an agent, so nothing here decides about them.
 
+### 7. OpenCode's reviews and switching, as built
+
+[#2039](https://github.com/corveil/crow/issues/2039) built the rest of OpenCode on 2.6.7, and found these.
+
+**A review needs more than OpenCode's own switch.** `OPENCODE_CONFIG_PROJECT_DISABLE=1`, which OpenCode doesn't document, keeps out the clone's config, plugins, MCP servers, agents, commands, skills and root `AGENTS.md`. Three ways in were left. The `read` tool adds a nested `AGENTS.md` or `CLAUDE.md` beside the file it reads, and a compaction keeps recent messages word for word with that text in them: the runner takes the first out of each request and has a compaction keep no recent message. A relative `skills` path in the user's own config points into the clone, and the start check catches that one: at each start the runner asks the server what it loaded, and refuses the review if any of it came from the clone. A later OpenCode that renames the switch is refused, not trusted. So an OpenCode review whose start fails or is refused never falls back to a terminal, where the clone's config would load. One that only takes the SDK runtime by default does get a terminal where the host check says OpenCode can't run here, the rule Codex's reviews have.
+
+The check sees what OpenCode reports. That the nested files stay out rests on a field OpenCode puts on their messages (`metadata.instruction`), which no answer of its server shows. Only the live test does (`opencode-live.test.mjs`, a hostile clone), and CI has no OpenCode, so it is run by hand on each new OpenCode release.
+
+**Running without asking is `auto`.** The choice in section 5 is two settings, one for jobs and one for Managers. With one on, that kind's sessions start in `auto`, which allows everything. With it off, `auto` is refused, or becomes `default` with a notice when only a setting asked for it. Turned off again, a session in `auto` goes back to `default` for its next turn.
+
+**Switching is refused.** Section 5 put Crow's sessions in a database of their own, so a terminal OpenCode can't resume them, nor the other way round. Pointing the terminal at Crow's database instead would bring back [anomalyco/opencode#51213](https://github.com/anomalyco/opencode/issues/51213): two servers can run one session's turn twice. When OpenCode locks a session, this can be decided again.
+
 ## Consequences
 
 - **Crow goes from two runners to five:** Claude Code, Codex, OpenCode, ACP and Muse Code. Each follows an outside project that changes often.

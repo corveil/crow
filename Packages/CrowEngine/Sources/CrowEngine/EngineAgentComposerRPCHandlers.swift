@@ -87,12 +87,13 @@ func makeEngineAgentComposerHandlers(
                 catalog = AgentRuntimeCatalog(models: shared.models)
                 source = "cached"
             }
-            let (coderAuto, managerAuto) = await MainActor.run {
-                (appState.coderViewAutoPermissionMode, appState.managerAutoPermissionMode)
+            let (coderAuto, managerAuto, withoutAsking) = await MainActor.run {
+                (appState.coderViewAutoPermissionMode, appState.managerAutoPermissionMode,
+                 appState.runsWithoutAsking(session))
             }
             return agentOptionsJSON(
                 session: session, info: info, catalog: catalog, source: source, coderAuto: coderAuto,
-                managerAuto: managerAuto)
+                managerAuto: managerAuto, withoutAsking: withoutAsking)
         },
 
         "set-agent-options": { @Sendable params in
@@ -103,7 +104,8 @@ func makeEngineAgentComposerHandlers(
                 try sdkSessionForComposer(sessionID, appState: appState, verb: "agent options")
             }
             // Checked against the session's harness (crow#1872).
-            var change = try parseAgentOptionsChange(params, agent: session.agentKind)
+            let withoutAsking = await MainActor.run { appState.runsWithoutAsking(session) }
+            var change = try parseAgentOptionsChange(params, agent: session.agentKind, withoutAsking: withoutAsking)
             // Checked against the models this session's Claude Code offers,
             // read from its runner when it runs. Another session's list never
             // refuses: its Claude Code may offer other models.
@@ -262,7 +264,7 @@ func parseAgentCommandID(_ raw: JSONValue?) throws -> UUID? {
 /// `model`, `effort` and `permission_mode` on `set-agent-options`, the mode
 /// and effort checked against `agent`'s (crow#1872).
 func parseAgentOptionsChange(
-    _ params: [String: JSONValue], agent: AgentKind = .claudeCode
+    _ params: [String: JSONValue], agent: AgentKind = .claudeCode, withoutAsking: Bool = false
 ) throws -> AgentRuntimeOptionsChange {
     func field(_ key: String) throws -> String? {
         guard let raw = params[key], raw != .null else { return nil }
@@ -282,9 +284,11 @@ func parseAgentOptionsChange(
     if change.isEmpty {
         throw RPCError.invalidParams("Give at least one of model, effort or permission_mode.")
     }
-    let modes = AgentComposerOptions.pickerModes(for: agent)
+    let modes = AgentComposerOptions.pickerModes(for: agent, withoutAsking: withoutAsking)
     if let mode = change.permissionMode, !modes.contains(mode) {
-        throw RPCError.invalidParams("permission_mode must be one of: \(modes.joined(separator: ", ")).")
+        throw RPCError.invalidParams(
+            "Unknown permission_mode \(mode). "
+                + AgentRuntimePermissionMode.unknownMode(modes, asked: mode, agent: agent))
     }
     let efforts = AgentComposerOptions.effortLevels(for: agent)
     if let effort = change.effort, !effort.isEmpty,
@@ -349,7 +353,7 @@ private func persistAgentOptions(
 /// what the pickers offer, and the context window for the meter.
 func agentOptionsJSON(
     session: Session, info: AgentRunnerInfo, catalog: AgentRuntimeCatalog?, source: String, coderAuto: Bool,
-    managerAuto: Bool = true
+    managerAuto: Bool = true, withoutAsking: Bool = false
 ) -> [String: JSONValue] {
     // What was chosen for this session's agent (crow#1872), else what its
     // runner says is in effect.
@@ -357,12 +361,14 @@ func agentOptionsJSON(
     // A default the runner can't name now (a change back to it waits for the
     // turn to end) still offers what the list's own `default` row does.
     let chosen = catalog?.model(model ?? AgentComposerOptions.defaultChoice)
-    // What it runs in: `default` for an OpenCode session asked for `auto` (crow#2037).
+    // What it runs in: `default` for an OpenCode session asked for `auto`
+    // without the operator's choice behind it (crow#2039).
     let mode = AgentRuntimePermissionMode.effective(
         session.agentPermissionMode
             ?? AgentRuntimePermissionMode.initial(
-                for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto),
-        for: session.agentKind)
+                for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto,
+                withoutAsking: withoutAsking),
+        for: session.agentKind, withoutAsking: withoutAsking)
     // A Codex session with no model list yet: its harness's levels (crow#1872).
     let effortLevels = chosen?.supportedEffortLevels
         ?? (session.agentKind == .codex ? AgentComposerOptions.effortLevels(for: .codex) : [])
@@ -372,7 +378,7 @@ func agentOptionsJSON(
     // Claude Code's Auto shows only for a model that has it (unknown: not
     // offered); Codex's, whatever the model, as set-agent-options takes it.
     let autoPerModel = AgentComposerOptions.autoModePerModel(for: session.agentKind)
-    let modes = AgentComposerOptions.pickerModes(for: session.agentKind).filter {
+    let modes = AgentComposerOptions.pickerModes(for: session.agentKind, withoutAsking: withoutAsking).filter {
         $0 != "auto" || !autoPerModel || chosen?.supportsAutoMode == true || mode == "auto"
     }
     let window = ChatContextWindow.maxTokens(model: info.model ?? chosen?.resolvedModel ?? model)
@@ -393,7 +399,7 @@ func agentOptionsJSON(
             .object([
                 "value": .string(value),
                 "label": .string(AgentComposerOptions.label(forMode: value)),
-                "description": .string(AgentComposerOptions.description(forMode: value)),
+                "description": .string(AgentComposerOptions.description(forMode: value, agent: session.agentKind)),
             ])
         }),
         "models": .array((catalog?.models ?? []).map(\.json)),

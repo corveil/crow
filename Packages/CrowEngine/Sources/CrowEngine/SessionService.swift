@@ -246,7 +246,8 @@ public final class SessionService {
     public var onRuntimeSwitchProblem: (@MainActor (Session, String) -> Void)?
     /// crowd's SDK event store (#1619), set with ``agentRuntime``: the
     /// receipts an SDK Manager's brief is recorded under, and the recent
-    /// conversation an SDK Manager's handoff carries (crow#1634). Nil in the
+    /// conversation an SDK Manager's handoff carries (crow#1634), and whether
+    /// an OpenCode review's brief reached its agent (crow#2039). Nil in the
     /// app and in tests that don't check either.
     public var agentRecords: (any AgentRuntimeRecords)?
 

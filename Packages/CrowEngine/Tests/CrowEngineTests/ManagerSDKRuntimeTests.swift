@@ -3,6 +3,7 @@ import Testing
 import CrowClaude
 import CrowCodex
 import CrowCore
+import CrowOpenCode
 import CrowPersistence
 @testable import CrowEngine
 
@@ -29,6 +30,7 @@ struct ManagerSDKRuntimeTests {
         func recordAccepted(commandID: String, type: String, sessionID: UUID) async throws {
             lock.withLock { accepted[commandID] = type }
         }
+        func hasTurn(session: UUID, messageID: UUID) async throws -> Bool { false }
         func recentConversation(session: UUID, itemLimit: Int) async -> String? {
             lock.withLock { conversations[session] }
         }
@@ -444,6 +446,92 @@ struct ManagerSDKRuntimeTests {
         #expect(off.service.manager.refusedStart(id, attempt: 1, runtime: off.runtime) == .giveUp)
     }
 
+    // MARK: - OpenCode Managers (crow#2039)
+
+    private func addOpenCodeManager(
+        _ f: Fixture, conversation: String?, id: UUID = UUID(), crashStopped: Bool = false
+    ) -> UUID {
+        var session = Session(id: id, name: "open", kind: .manager, agentKind: .openCode, agentRuntime: .sdk)
+        session.harnessConversationID = conversation
+        if crashStopped { session.agentCrashStoppedAt = Date(timeIntervalSince1970: 1_000) }
+        f.appState.sessions.append(session)
+        return id
+    }
+
+    @Test func aNewOpenCodeManagerTakesTheManagerRuntimeWhereTheHostStartsIt() {
+        let f = fixture()
+        defer { cleanUp(f) }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .openCode) == .terminal, "not checked yet")
+        let ok = AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true)
+        func host(_ opencode: AgentRuntimeComponentStatus) -> AgentRuntimeStatus {
+            AgentRuntimeStatus(
+                bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "opencode"]),
+                node: ok, claude: ok, opencode: opencode)
+        }
+        f.service.sdkHostStatus = { host(ok) }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .openCode) == .sdk)
+        let old = AgentRuntimeHost.checkOpencode(path: "/opt/opencode", output: "1.1.29\n")
+        f.service.sdkHostStatus = { host(old) }
+        #expect(f.service.manager.newManagerRuntime(agentKind: .openCode) == .terminal)
+    }
+
+    /// A start that stays refused leaves an OpenCode Manager with a
+    /// conversation on the SDK, stopped: no terminal could resume it. One
+    /// without a conversation goes to a terminal like any other.
+    @Test func aRefusedOpenCodeManagerKeepsItsConversation() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let problems = Problems()
+        f.service.onRuntimeSwitchProblem = { _, text in problems.texts.append(text) }
+        f.runtime.startError = AgentRuntimeError.refused("OpenCode didn't answer.")
+        let kept = addOpenCodeManager(f, conversation: "ses_1")
+        let outcome = await f.service.manager.launchSDKManager(kept, brief: nil).value
+        guard case .failed(let why) = outcome else {
+            Issue.record("expected .failed, got \(outcome)")
+            return
+        }
+        #expect(why.contains("OpenCode didn't answer.") && why.contains("Send it a message to try again."))
+        #expect(!why.contains("set-runtime"), "which refuses an OpenCode session")
+        #expect(problems.texts == [why])
+        #expect(f.runtime.starts.count == f.service.manager.sdkTiming.startAttempts)
+        #expect(f.session(kept)?.agentRuntime == .sdk && f.session(kept)?.harnessConversationID == "ses_1")
+        #expect(f.opened.ids.isEmpty)
+
+        let fresh = addOpenCodeManager(f, conversation: nil)
+        #expect(f.service.manager.refusedStart(
+            fresh, attempt: f.service.manager.sdkTiming.startAttempts, runtime: f.runtime) == .moveToTerminal)
+        // While a runner may still be up, neither moves.
+        f.runtime.detach(kept, state: .stopping)
+        #expect(f.service.manager.refusedStart(
+            kept, attempt: f.service.manager.sdkTiming.startAttempts, runtime: f.runtime) == .report)
+    }
+
+    /// The crash limit stopped it and it stayed on the SDK: a crowd start
+    /// doesn't start it again, and the primary shows as exited. Crow's own
+    /// lines and jobs don't start it either; the operator's message does.
+    @Test func aCrashStoppedManagerWaitsForTheOperator() async throws {
+        let f = fixture()
+        defer { cleanUp(f) }
+        let id = addOpenCodeManager(
+            f, conversation: "ses_1", id: AppState.managerSessionID, crashStopped: true)
+        f.service.manager.startSDKManagers()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.appState.managerProcessExited)
+
+        for origin in [AgentInputOrigin.scratch, .scheduledJob] {
+            let error = await #expect(throws: AgentInputError.self, "\(origin)") {
+                _ = try await f.service.deliverToSDKManager(sessionID: id, text: "Talk about todo 3", origin: origin)
+            }
+            #expect(error?.localizedDescription.contains("kept failing") == true)
+        }
+        #expect(f.runtime.starts.isEmpty && f.runtime.sent.isEmpty)
+
+        _ = try await f.service.deliverToSDKManager(sessionID: id, text: "go on", origin: .operatorSend)
+        #expect(f.runtime.starts == [id])
+        #expect(f.runtime.sent.map(\.text) == ["go on"])
+    }
+
     // MARK: - Folders, permission mode
 
     @Test func onlyAnExtraManagerGetsTheDevelopmentRootAsAnExtraFolder() throws {
@@ -541,6 +629,29 @@ struct ManagerSDKRuntimeTests {
         #expect(ManagerIdentity.extraManagerRoot(for: session, cwd: folder, devRoot: f.devRoot) == f.devRoot)
         // An extra Manager with a folder of its own gets none.
         #expect(ManagerIdentity.extraManagerRoot(for: session, cwd: f.root.path, devRoot: f.devRoot) == nil)
+    }
+
+    /// crow#2039: an extra OpenCode Manager gets the development root too, and
+    /// Crow's terminal plugin, which would report its state a second time, is
+    /// removed from its folder. The user's own plugins stay.
+    @Test func anExtraOpencodeManagerGetsTheDevelopmentRootAndLosesCrowsTerminalPlugin() throws {
+        AgentRegistry.shared.register(OpenCodeAgent())
+        let f = fixture()
+        defer { cleanUp(f) }
+        let manager = Session(name: "opencode", kind: .manager, agentKind: .openCode, agentRuntime: .sdk)
+        f.appState.sessions.append(manager)
+        let folder = ManagerIdentity.directory(devRoot: f.devRoot, sessionID: manager.id)
+        let plugins = "\(folder)/.opencode/plugins"
+        try FileManager.default.createDirectory(atPath: plugins, withIntermediateDirectories: true)
+        try OpenCodeHookConfigWriter().writeHookConfig(
+            worktreePath: folder, sessionID: manager.id, crowPath: "/opt/crow/bin/crow")
+        #expect(FileManager.default.fileExists(atPath: "\(plugins)/crow-hooks.js"))
+        try "export default {}".write(toFile: "\(plugins)/mine.js", atomically: true, encoding: .utf8)
+
+        #expect(f.service.prepareAgentRuntimeLaunch(sessionID: manager.id) == folder)
+        #expect(!FileManager.default.fileExists(atPath: "\(plugins)/crow-hooks.js"))
+        #expect(FileManager.default.fileExists(atPath: "\(plugins)/mine.js"))
+        #expect(f.service.agentRuntimeAdditionalDirectories(sessionID: manager.id) == [f.devRoot])
     }
 
     @Test func aManagerStartsInAutoModeOrDefaultNeverBypass() {

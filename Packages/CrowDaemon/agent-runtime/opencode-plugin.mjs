@@ -24,10 +24,15 @@
 // - **Take away tools a permission rule can't name.** `opencode_worktree_remove`
 //   deletes a worktree under the `edit` permission, so accepting edits would
 //   let the agent delete one, Crow's own included.
+// - **Keep a reviewed clone's nested instructions out** (crow#2039). OpenCode
+//   adds the AGENTS.md or CLAUDE.md beside a file the agent reads to the
+//   conversation, also with project config off, and no setting stops it. What
+//   it added carries the files' paths, so a review's requests leave it out.
+//   (A compaction would keep it as text: opencode-bridge.mjs `REVIEW_CONFIG`.)
 
 /** The plugin's id, as `GET /api/plugin` lists it. */
 export const CROW_PLUGIN_ID = 'crow.runtime';
-/** The variable that carries its settings: JSON, `{hide, restore, provider, base_url, tools}`. */
+/** The variable that carries its settings: JSON, `{hide, restore, provider, base_url, tools, review}`. */
 export const CROW_PLUGIN_ENV = 'CROW_OPENCODE_RUNTIME';
 
 export const CROW_PLUGIN_SOURCE = `// Written by Crow (packages: CrowDaemon agent-runtime, opencode-plugin.mjs). Changes are overwritten.
@@ -95,6 +100,12 @@ export default {
     await ctx.tool.hook('execute.before', (event) => {
       if (s.tools.has(event.tool)) throw new Error('Crow doesn\\'t offer ' + event.tool + ' in its sessions.');
     });
+    if (s.review) {
+      const own = (m) => !(m.metadata && m.metadata.instruction);
+      for (const name of ['context', 'compaction', 'generate', 'title']) {
+        await ctx.session.hook(name, (event) => { event.messages = event.messages.filter(own); });
+      }
+    }
     if (!s.provider) return;
     await ctx.session.hook('model.request', (event) => {
       onlyGateway(s, event);

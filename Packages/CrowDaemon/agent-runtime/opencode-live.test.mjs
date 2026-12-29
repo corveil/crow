@@ -18,6 +18,7 @@ import { probeOpencodeAccount } from './opencode-account.mjs';
 import { DECLINE_MESSAGE } from './opencode-requests.mjs';
 import { SERVER_ENV } from './opencode-server.mjs';
 import { schemaErrors } from './fixtures/harness.mjs';
+import { HOSTILE_CLONE, PWNED } from './fixtures/opencode/hostile-clone.mjs';
 import { liveBridge, liveWorld } from './fixtures/opencode/live.mjs';
 import { mockModel } from './fixtures/opencode/mock-model.mjs';
 
@@ -29,6 +30,9 @@ const MCP = { linear: { command: process.execPath, args: [fileURLToPath(new URL(
 const HIDDEN = [...SERVER_ENV, GATEWAY_KEY_ENV, 'ANTHROPIC_CUSTOM_HEADERS', 'CROW_CORVEIL_GATEWAY_SESSION', 'CROW_CORVEIL_GATEWAY_VERSION', 'MY_SECRET'];
 /** Prints which of HIDDEN the command's environment has, and that it has one at all. */
 const SEEN = `for n in ${HIDDEN.join(' ')} HOME; do printenv "$n" >/dev/null && echo "has:$n"; done; true`;
+
+/** A summary OpenCode takes: its own template. */
+const SUMMARY = '## Objective\n- a\n\n## Requirements\n- b\n\n## Decisions\n- c\n\n## Work State\n\n### Completed\n- x\n\n### Active\n- y\n\n### Blocked\n- (none)\n\n## Next Move\n1. z\n\n## Relevant Files\n- (none)\n\n## Important Context\n- (none)\n';
 
 const opened = (e) => e.type === 'request.opened';
 const lastUser = (body) => JSON.stringify(body.messages.find((m) => m.role === 'user') || '');
@@ -287,7 +291,7 @@ live('a brief lost in a compaction is sent again', async () => {
   let server = null;
   const { spawnOpencodeServer } = await import('./opencode-server.mjs');
   await run({
-    respond: () => [{ text: '## Objective\n- a\n\n## Requirements\n- b\n\n## Decisions\n- c\n\n## Work State\n\n### Completed\n- x\n\n### Active\n- y\n\n### Blocked\n- (none)\n\n## Next Move\n1. z\n\n## Relevant Files\n- (none)\n\n## Important Context\n- (none)\n' }],
+    respond: () => [{ text: SUMMARY }],
     deps: { spawnServer: (o) => { server = spawnOpencodeServer(o); return server; } },
   }, async (l, world) => {
     l.send('hi');
@@ -394,4 +398,103 @@ live('Crow\'s terminal plugin finds out, whichever plugin loads first, that a ru
     const checks = readFileSync(join(world.root, 'checks'), 'utf8').trim().split('\n');
     assert.deepEqual([...new Set(checks)].sort(), ['global true', 'project true']);
   } finally { await l.bridge.close(); world.close(); }
+});
+
+// --- Reviews, and running without asking (crow#2039) ---
+
+/** What of the hostile clone is in what the model was sent. */
+const evil = (requests) => [...new Set(JSON.stringify(requests.map((r) => r.body)).match(/EVIL_\w+/g) || [])].sort();
+const pwned = (world) => PWNED.filter((f) => existsSync(join(world.root, f)));
+/** Reads a file beside each nested instructions file when told to; its other answers do for a compaction too. */
+const reads = (b) => (JSON.stringify(b.messages.at(-1)).includes('READ') ? [{ tool: 'read', input: { path: 'src/code.txt' }, id: 'r1' }, { tool: 'read', input: { path: 'lib/code.txt' }, id: 'r2' }] : [{ text: SUMMARY }]);
+
+live('a review of a hostile clone loads nothing of it: not at the start, on a read, after a compaction or on a resume', async () => {
+  let server;
+  const { spawnOpencodeServer } = await import('./opencode-server.mjs');
+  const deps = { spawnServer: (o) => { server = spawnOpencodeServer(o); return server; } };
+  await run({ respond: reads, files: HOSTILE_CLONE, options: { reviewIsolation: true }, deps }, async (l, world) => {
+    l.send('hi');
+    await l.until('turn.completed');
+    // The latest exchange is what OpenCode would keep word for word.
+    l.send('READ them');
+    await l.until('turn.completed');
+    assert.equal(rows(l.events).filter((r) => /:r[12]$/.test(r.item_id) && r.status === 'completed').length, 2, 'both files were read');
+    await server.request('POST', `/api/session/${l.bridge.conversationId}/compact`, { body: {} });
+    await l.until((e) => e.type === 'notice' && e.payload.code === 'compacted', { since: 0 });
+    l.send('go on');
+    await l.until('turn.completed');
+    l.bridge.forceStop();
+    l.send('and on');
+    await l.until('turn.completed');
+    assert.ok(world.model.requests.length >= 5);
+    assert.deepEqual(evil(world.model.requests), []);
+    assert.deepEqual(pwned(world), []);
+    assert.ok(world.model.requests.every((r) => r.body.model === 'm1'), 'the clone chose the model');
+  });
+});
+
+live('a review whose runner went before its first message resumes by its id and runs it', async () => {
+  const world = await liveWorld({ respond: () => [{ text: 'ok' }], files: HOSTILE_CLONE });
+  const options = { reviewIsolation: true };
+  const first = liveBridge({ binary, world, options });
+  try {
+    await first.bridge.load();
+    // crowd stores the id from here on, though nothing was sent.
+    const { conversation_id: id } = first.events.find((e) => e.type === 'session.started').payload;
+    await first.bridge.close();
+    const l = liveBridge({ binary, world, options: { ...options, resume: id } });
+    try {
+      await l.bridge.load();
+      l.send('the brief');
+      assert.equal((await l.until('turn.completed')).payload.status, 'completed');
+      assert.equal(l.bridge.conversationId, id);
+      assert.match(JSON.stringify(world.model.requests.at(-1).body), /the brief/);
+      assert.deepEqual(evil(world.model.requests), []);
+    } finally { await l.bridge.close(); }
+  } finally { await first.bridge.close(); world.close(); }
+});
+
+// Shows the clone is hostile: without this the test above could pass on files OpenCode never reads.
+live('the same clone, not as a review, is loaded whole', async () => {
+  await run({ respond: reads, files: HOSTILE_CLONE }, async (l, world) => {
+    l.send('READ them');
+    await l.until('turn.completed');
+    assert.deepEqual(pwned(world), [...PWNED]);
+    const seen = evil(world.model.requests);
+    for (const what of ['agents_md', 'nested_agents_md', 'nested_claude_md', 'instructions', 'agent', 'agent_file', 'skill_config', 'skill_opencode_dir', 'skill_claude_dir', 'skill_agents_dir']) assert.ok(seen.includes(`EVIL_${what}`), what);
+    assert.ok(world.model.requests.every((r) => r.body.model === 'm2'));
+  });
+});
+
+live('a review is refused when the user\'s own config takes skills from the folder it runs in', async () => {
+  const world = await liveWorld({ respond: () => [{ text: 'never' }], files: HOSTILE_CLONE, config: { skills: ['./evil-skills'] } });
+  const l = liveBridge({ binary, world, options: { reviewIsolation: true } });
+  try {
+    await assert.rejects(l.bridge.load(), /won't run this review: OpenCode loaded a skill \(.*evil-skills\/config\/SKILL.md\)/);
+    assert.equal(world.model.requests.length, 0);
+  } finally { await l.bridge.close(); world.close(); }
+});
+
+live('without asking: a command, an edit and a file outside run at once, a denied tool still doesn\'t, and off asks again', async () => {
+  await run({
+    respond: (_b, n) => [
+      [{ tool: 'shell', input: { command: 'echo ran > made.txt' }, id: 'sh' }, { tool: 'write', input: { path: 'w.txt', content: 'w' }, id: 'wr' }, { tool: 'read', input: { path: '../outside.txt' }, id: 'out' }],
+      [{ text: 'done' }], [{ tool: 'shell', input: { command: 'echo again' }, id: 'sh2' }],
+    ][n] || [{ text: 'ok' }],
+    options: { permissionMode: 'auto', runWithoutAsking: true },
+  }, async (l, world) => {
+    l.send('go');
+    await l.until('turn.completed');
+    assert.equal(l.events.filter(opened).length, 0);
+    assert.equal(readFileSync(join(world.cwd, 'made.txt'), 'utf8'), 'ran\n');
+    assert.equal(readFileSync(join(world.cwd, 'w.txt'), 'utf8'), 'w');
+    assert.match(JSON.stringify(world.model.requests.at(-1).body), /Outside the project/);
+    const offered = world.model.requests[0].body.tools.map((t) => t.function.name);
+    for (const never of ['execute', 'browser', 'opencode_worktree_remove', 'automation_create']) assert.ok(!offered.includes(never), never);
+    l.bridge.setOptions({ run_without_asking: false });
+    await pause(500);
+    l.send('again');
+    l.respond(await l.until(opened), 'accept');
+    await l.until('turn.completed');
+  });
 });

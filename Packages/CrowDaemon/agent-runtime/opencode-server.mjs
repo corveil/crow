@@ -58,6 +58,16 @@ export const SERVER_ENV = Object.freeze([
   CROW_PLUGIN_ENV, OPENCODE_DATA_ENV,
 ]);
 
+/**
+ * Keeps the project's own config, plugins, MCP servers, agents, commands,
+ * skills and AGENTS.md out (crow#2039). OpenCode doesn't document it, so a
+ * review's start checks what loaded (opencode-bridge.mjs), and the live test
+ * shows it on a hostile clone. OpenCode reads the first name before the second.
+ */
+export const PROJECT_CONFIG_OFF = 'OPENCODE_CONFIG_PROJECT_DISABLE';
+/** The user's own config by path. A relative one is resolved in the server's folder, which for a review is the clone. */
+const CONFIG_PATH_ENV = ['OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR'];
+
 const realClock = {
   now: () => Date.now(),
   setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); if (t.unref) t.unref(); return t; },
@@ -115,10 +125,15 @@ export function ensureOpencodeFiles(paths, source = CROW_PLUGIN_SOURCE) {
  * @param {string[]} [o.drop]     Names OpenCode itself never gets (the gateway key).
  * @param {string[]} [o.hide]     Names OpenCode gets and its commands don't (`exclude_env`).
  * @param {object}  [o.plugin]    The plugin's other settings (`provider`, `base_url`, `tools`).
+ * @param {boolean} [o.review]    Load nothing from the project: it is a pull request's clone.
  */
-export function opencodeServerEnv({ env, paths, config, password, drop = [], hide = [], plugin = {} }) {
+export function opencodeServerEnv({ env, paths, config, password, drop = [], hide = [], plugin = {}, review = false }) {
   const out = stripInheritedSession(env);
   for (const name of [...SERVER_ENV, ...drop]) delete out[name];
+  if (review) {
+    out[PROJECT_CONFIG_OFF] = '1';
+    for (const name of CONFIG_PATH_ENV) if (out[name] && !isAbsolute(out[name])) delete out[name];
+  }
   // Whatever the user set for their data folder is what their commands go on seeing.
   const restore = { XDG_DATA_HOME: typeof env.XDG_DATA_HOME === 'string' ? env.XDG_DATA_HOME : null };
   return Object.assign(out, {
@@ -128,7 +143,7 @@ export function opencodeServerEnv({ env, paths, config, password, drop = [], hid
     OPENCODE_PASSWORD: password,
     // Nothing is updated under the user's hands.
     OPENCODE_DISABLE_AUTOUPDATE: '1',
-    [CROW_PLUGIN_ENV]: JSON.stringify({ ...plugin, hide: [...new Set([...SERVER_ENV, ...drop, ...hide])], restore }),
+    [CROW_PLUGIN_ENV]: JSON.stringify({ ...plugin, ...(review ? { review } : {}), hide: [...new Set([...SERVER_ENV, ...drop, ...hide])], restore }),
   });
 }
 

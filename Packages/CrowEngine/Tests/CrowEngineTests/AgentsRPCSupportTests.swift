@@ -417,6 +417,8 @@ struct AgentsRPCSupportTests {
             ]),
             "continue_after_restart": .bool(true),
             "prompt_suggestions": .bool(true),
+            "opencode_jobs_without_asking": .bool(false),
+            "opencode_managers_without_asking": .bool(false),
         ]))
     }
 
@@ -526,6 +528,36 @@ struct AgentsRPCSupportTests {
         #expect(stored.promptSuggestions == false)
         #expect(stored.continueAfterRestart == false)
         #expect(stored.enabled == false)
+    }
+
+    // MARK: - OpenCode without asking (crow#2039)
+
+    /// Each setting is decoded, stored and reported apart from the other, and
+    /// anything but a Bool is refused.
+    @Test func openCodeWithoutAskingIsTwoSettings() throws {
+        let decoders: [(String, ([String: JSONValue]) throws -> Bool?)] = [
+            ("opencode_jobs_without_asking", AgentsRPC.decodeOpenCodeJobsWithoutAsking),
+            ("opencode_managers_without_asking", AgentsRPC.decodeOpenCodeManagersWithoutAsking),
+        ]
+        for (key, decode) in decoders {
+            #expect(try decode([:]) == nil)
+            #expect(try decode([key: .null]) == nil)
+            #expect(try decode([key: .bool(true)]) == true)
+            for value: JSONValue in [.string("true"), .int(1), .object([:])] {
+                let error = #expect(throws: RPCError.self) { _ = try decode([key: value]) }
+                #expect(error.map { "\($0)" }?.contains(key) == true)
+            }
+        }
+        var config = AppConfig()
+        AgentsRPC.applySDKRuntime(&config.sdkRuntime, enabled: nil, byKind: [:], openCodeJobsWithoutAsking: true)
+        #expect(config.sdkRuntime == SDKRuntimeSettings(openCodeJobsWithoutAsking: true))
+        AgentsRPC.applySDKRuntime(&config.sdkRuntime, enabled: true, byKind: [:], openCodeManagersWithoutAsking: true)
+        #expect(config.sdkRuntime == SDKRuntimeSettings(
+            enabled: true, openCodeJobsWithoutAsking: true, openCodeManagersWithoutAsking: true))
+        AgentsRPC.applySDKRuntime(&config.sdkRuntime, enabled: nil, byKind: [:], openCodeJobsWithoutAsking: false)
+        let block = AgentsRPC.agentsJSON(config, available: available).objectValue?["sdk_runtime"]?.objectValue
+        #expect(block?["opencode_jobs_without_asking"] == .bool(false))
+        #expect(block?["opencode_managers_without_asking"] == .bool(true))
     }
 
     @Test func decodeSDKRuntimeEnabledReturnsNilForAbsentAndNull() throws {

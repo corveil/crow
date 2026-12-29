@@ -36,6 +36,13 @@ extension AgentRuntimeSupervisor.Sessions {
                 let root = ConfigStore.loadDevRoot() ?? devRoot
                 return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime.promptSuggestions ?? true
             },
+            runsWithoutAsking: { session in
+                // Read afresh too: a choice just turned off never starts a
+                // session without asking (crow#2039). No config is no choice.
+                let root = ConfigStore.loadDevRoot() ?? devRoot
+                return ConfigStore.loadConfig(devRoot: root)?.sdkRuntime
+                    .runsWithoutAsking(agent: session.agentKind, kind: session.kind) ?? false
+            },
             terminalAgent: { id in
                 // A work session's agent runs in its managed terminal; a
                 // Manager's in the terminal whose command is the agent

@@ -293,10 +293,19 @@ struct SDKJobRunnerTests {
         #expect(other.runtime == .terminal)
         #expect(other.warning?.contains("Claude Code, Codex and OpenCode only") == true)
         #expect(other.warning?.contains("job agent is cursor") == true)
-        // OpenCode runs work sessions there, not jobs yet (crow#2037).
-        let open = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .openCode, sdkAvailable: true)
-        #expect(open.runtime == .terminal)
-        #expect(open.warning?.contains("doesn't run scheduled jobs on opencode yet") == true, "\(open.warning ?? "")")
+        // OpenCode (crow#2039): the SDK on a host whose check says it starts.
+        let ok = AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true)
+        let opencodeHost = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "opencode"]),
+            node: ok, claude: ok, opencode: ok)
+        for wanted in [job(.sdk), job(nil)] {
+            let open = JobScheduler.runRuntime(
+                job: wanted, settings: onJobSDK, agent: .openCode, sdkAvailable: true, host: opencodeHost)
+            #expect(open.runtime == .sdk && open.warning == nil)
+        }
+        let unchecked = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .openCode, sdkAvailable: true)
+        #expect(unchecked.runtime == .terminal)
+        #expect(unchecked.warning?.contains("can't start opencode on this host") == true, "\(unchecked.warning ?? "")")
         #expect(choose(job(nil), onJobSDK, agent: .cursor) == .terminal)
         // Codex (crow#1875): the SDK on a host that can start it, the job's own
         // choice or the per-kind default.
@@ -770,6 +779,47 @@ struct SDKJobRunnerTests {
                 #expect(session.jobPrompts == SDKJobRunner.prompts(of: job))
             }
         }
+    }
+
+    /// crow#2039: the operator's choice puts an OpenCode run in `auto`,
+    /// whatever the jobs setting says.
+    @Test("an OpenCode job the operator lets run without asking is created in auto")
+    func sdkJobSessionWithoutAsking() {
+        let job = JobConfig(
+            name: "open", workspace: "w", repo: "o/r", prompts: ["Say one"], schedule: .interval(seconds: 86400),
+            agentRuntime: .sdk)
+        for auto in [true, false] {
+            let session = JobRunner.sdkSession(
+                job, name: "job-x", agent: .openCode, jobsAutoPermissionMode: auto, withoutAsking: true)
+            #expect(session.agentPermissionMode == "auto")
+        }
+        #expect(JobRunner.sdkSession(job, name: "job-x", agent: .openCode, jobsAutoPermissionMode: false)
+            .agentPermissionMode == "default")
+    }
+
+    /// crow#2039: an OpenCode job's session stays on the SDK after a crash
+    /// loop, stopped. The next prompt would start its runner again, so the run
+    /// ends as failed instead, once, and the session stays for the operator.
+    @Test("a run whose runner the crash limit stopped ends as failed, and starts nothing again")
+    func crashStoppedRunEnds() async throws {
+        let f = try Fixture()
+        f.appState.sessions[0].agentKind = .openCode
+        let runner = f.runner()
+        var ended: [JobRunEnd] = []
+        runner.onRunEnded = { _, end in ended.append(end) }
+        await runner.begin(sessionID: f.id)
+        try await f.runTurn(0)
+        f.runtime.detach(f.id, state: .stopped)
+        f.appState.sessions[0].agentCrashStoppedAt = Date()
+        await runner.advance(f.id)
+        await runner.advance(f.id)
+        #expect(f.runtime.starts.isEmpty)
+        #expect(f.sentTexts() == ["Say one"])
+        #expect(ended.count == 1 && ended.first?.failed == true)
+        #expect(ended.first?.detail?.contains("kept failing") == true)
+        #expect(!runner.isWatching(f.id))
+        #expect(f.completed.ids.isEmpty, "it isn't marked completed")
+        #expect(f.appState.sessions[0].status == .active)
     }
 
     @Test("with the flag off the same job runs in a terminal")

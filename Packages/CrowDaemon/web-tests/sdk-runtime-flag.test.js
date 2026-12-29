@@ -370,6 +370,43 @@ const reload = (T) => T.notify({ event: 'configReloaded', key: 'config', title: 
     check('a block without it shows checked', suggestionsToggle(doc).checked === true);
   }
 
+  console.log('\nSettings → Experimental: OpenCode without asking (crow#2039):');
+  {
+    const CHOICES = [
+      ['openCodeJobsWithoutAsking', 'input.st-opencode-jobs-unasked', '--opencode-jobs-without-asking'],
+      ['openCodeManagersWithoutAsking', 'input.st-opencode-managers-unasked', '--opencode-managers-without-asking'],
+    ];
+    const box = (doc, sel) => doc.querySelector('.settings-body ' + sel);
+    const { T, doc, state } = load();
+    // The auto permission settings don't make the choice.
+    state.config = { jobsAutoPermissionMode: true, managerAutoPermissionMode: true, sdkRuntime: { enabled: true } };
+    await T.openSettings('experimental');
+    for (const [key, sel, flag] of CHOICES) {
+      const input = box(doc, sel);
+      const text = input ? input.closest('.st-field').textContent : '';
+      check(key + ' is off by default, whatever the auto permission settings say', !!input && input.checked === false && !input.disabled);
+      check('its help says OpenCode has no sandbox, and names the CLI flag', text.includes('OpenCode has no sandbox') && text.includes(flag));
+    }
+    box(doc, CHOICES[1][1]).checked = true;
+    box(doc, CHOICES[1][1]).onchange();
+    doc.querySelector('.settings-foot .action-primary').click();
+    await new Promise((r) => setImmediate(r));
+    const saved = state.saved[state.saved.length - 1];
+    check('turning on Managers saves only that one', !!saved && saved.sdkRuntime.openCodeManagersWithoutAsking === true
+      && saved.sdkRuntime.openCodeJobsWithoutAsking === false);
+    // A hand-edited value that isn't true reads as off.
+    state.config = { sdkRuntime: { enabled: true, openCodeJobsWithoutAsking: 'yes', openCodeManagersWithoutAsking: 1 } };
+    await reload(T);
+    check('a damaged value shows as off', CHOICES.every(([, sel]) => box(doc, sel).checked === false));
+    // `crow agents set --opencode-jobs-without-asking true`, then the push.
+    state.config = { sdkRuntime: { enabled: true, openCodeJobsWithoutAsking: true } };
+    await reload(T);
+    check('a CLI write shows on the open modal', box(doc, CHOICES[0][1]).checked === true && box(doc, CHOICES[1][1]).checked === false);
+    state.config = { sdkRuntime: { enabled: false, openCodeJobsWithoutAsking: true } };
+    await reload(T);
+    check('and both are disabled while the runtime is off', CHOICES.every(([, sel]) => box(doc, sel).disabled === true));
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.log('FATAL', e); process.exit(1); });

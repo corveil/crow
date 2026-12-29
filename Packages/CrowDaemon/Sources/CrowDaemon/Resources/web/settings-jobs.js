@@ -60,7 +60,7 @@
     };
     return S.field('Runtime', sel,
       'Agent SDK runs each prompt as one turn, the next sent once the last one finished, and opens the run in the SDK view. '
-        + 'Claude Code and Codex only (Codex where the host check says it starts): with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
+        + 'Claude Code, and Codex and OpenCode where the host check says they start: with another agent the run uses a terminal. CLI: crow job edit --runtime terminal|sdk|default.');
   }
 
   // Manager sessions from the sidebar's list (sidebar.js), for the picker.
@@ -121,7 +121,7 @@
     S.cfg.jobs = S.cfg.jobs || [];
     body.appendChild(S.group('Auto-permission mode'));
     body.appendChild(S.toggleField('Run scheduled jobs in auto permission mode', S.cfg, 'jobsAutoPermissionMode',
-      'Passes --permission-mode auto so jobs can run crow/gh/git without per-call approval (a run on the Agent SDK starts in auto mode). Takes effect on next run.'));
+      'Passes --permission-mode auto so jobs can run crow/gh/git without per-call approval (a run on the Agent SDK starts in auto mode). An OpenCode run on the Agent SDK asks you anyway: OpenCode has no sandbox, so letting it run without asking is its own choice in Experimental. Takes effect on next run.'));
 
     body.appendChild(S.group('Jobs'));
     if (!S.cfg.jobs.length) body.appendChild(el('div', 'st-empty', 'No jobs configured.'));

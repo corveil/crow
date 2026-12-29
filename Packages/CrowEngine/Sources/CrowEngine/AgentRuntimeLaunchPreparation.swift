@@ -160,7 +160,7 @@ extension SessionService {
     /// `gateway` (``AgentRuntimeEnvironment/codexStartOptions(gateway:)``, read
     /// from config only: no header is resolved), and for a Codex review
     /// `review_isolation` (crow#1875); an OpenCode session's `exclude_env` and
-    /// `gateway` (crow#2037); nothing for any other session. A Codex
+    /// `gateway` (crow#2037), and `review_isolation` for a review (crow#2039); nothing for any other session. A Codex
     /// session's gateway is the one its terminal launch would route through
     /// (``codexCandidateGateway(for:)``): a Manager's by the Manager rule
     /// (CROW-1478), any other session's by its workspace.
@@ -179,7 +179,8 @@ extension SessionService {
                 gateway: codexCandidateGateway(for: session), review: session.kind == .review)
         }
         if session.agentKind == .openCode {
-            return AgentRuntimeEnvironment.opencodeStartOptions(gateway: codexCandidateGateway(for: session))
+            return AgentRuntimeEnvironment.opencodeStartOptions(
+                gateway: codexCandidateGateway(for: session), review: session.kind == .review)
         }
         guard session.kind == .review else { return [:] }
         // The `crow` a terminal launch writes into its hooks (tests inject one).
@@ -315,6 +316,12 @@ extension SessionService {
         } else {
             surfaces.prepareManagerLaunch(session, cwd: cwd)
         }
+        // Crow's terminal plugin, as for a worktree
+        // (``prepareOpencodeRuntimeLaunch(_:path:)``): the runner reports the
+        // Manager's state itself.
+        if session.agentKind == .openCode {
+            AgentRegistry.shared.agent(for: .openCode)?.hookConfigWriter.removeHookConfig(worktreePath: cwd)
+        }
         return cwd
     }
 
@@ -322,7 +329,9 @@ extension SessionService {
     /// Manager's development root, which a Claude Code terminal passes as
     /// `--add-dir` (`ManagerIdentity.additionalDirectory`). A Codex Manager's
     /// runner gets it too (crow#1875), as a writable root of its sandbox, so
-    /// it can create worktrees from its identity folder. Nothing else, ever:
+    /// it can create worktrees from its identity folder, and an OpenCode
+    /// Manager's (crow#2039), as a folder it isn't asked about for being
+    /// outside its own. Nothing else, ever:
     /// no blanket list (ADR 0004).
     public func agentRuntimeAdditionalDirectories(sessionID: UUID) -> [String] {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.isManager,

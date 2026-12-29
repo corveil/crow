@@ -7,7 +7,8 @@ import Foundation
 //
 // A Manager runs on the SDK when the global flag is on, its `agentRuntime` is
 // `sdk` (a new one takes `sdkRuntime.byKind.manager`) and its agent is Claude
-// Code, or Codex on a host that can start it (crow#1875). It then has no tmux
+// Code, or Codex (crow#1875) or OpenCode (crow#2039) on a host that can start
+// it. It then has no tmux
 // terminal: its agent runs in a detached runner, started at crowd start and on
 // demand, resumed by its conversation id. Its first message is its brief, and
 // `seeded` means the runner acknowledged it.
@@ -16,10 +17,12 @@ import Foundation
 // crowd has reattached the ones a previous crowd left. If a runner still can't
 // start after a few tries, and none of this Manager's runners may be running,
 // the Manager goes back to a terminal resuming the same conversation, so it is
-// never left unusable.
+// never left unusable. An OpenCode Manager with a conversation stays instead,
+// stopped: no terminal can resume it, and the next message tries again.
 
 /// What crowd's SDK event store (#1619) gives a Manager: the receipts its
 /// brief is recorded under, and its recent conversation for a handoff brief.
+/// And a review: whether its brief reached the agent (crow#2039).
 public protocol AgentRuntimeRecords: Sendable {
     /// Whether a command with this id was accepted.
     func isAccepted(commandID: String) async -> Bool
@@ -28,6 +31,9 @@ public protocol AgentRuntimeRecords: Sendable {
     /// The newest messages of the session's conversation, oldest first, as
     /// plain lines. Nil when nothing is stored.
     func recentConversation(session: UUID, itemLimit: Int) async -> String?
+    /// Whether the session has the turn that the message sent under
+    /// `messageID` opened: it reached the agent.
+    func hasTurn(session: UUID, messageID: UUID) async throws -> Bool
 }
 
 extension AgentEventStore: AgentRuntimeRecords {
@@ -37,6 +43,13 @@ extension AgentEventStore: AgentRuntimeRecords {
 
     public func recordAccepted(commandID: String, type: String, sessionID: UUID) async throws {
         try append(session: sessionID, events: [], command: AgentCommand(id: commandID, type: type, sessionID: sessionID))
+    }
+
+    public func hasTurn(session: UUID, messageID: UUID) async throws -> Bool {
+        let recent = try recoveryView(session: session, turnLimit: SDKJobRunner.turnWindow).recentTurns
+        let turns = Dictionary(recent.map { ($0.turnID, $0) }, uniquingKeysWith: { first, _ in first })
+        let expected = AgentRuntimeID.turn(userMessageUUID: messageID.uuidString.lowercased())
+        return SDKJobRunner.turn(expected, in: turns) != nil
     }
 
     public func recentConversation(session: UUID, itemLimit: Int) async -> String? {
@@ -121,8 +134,9 @@ extension ManagerSessionController {
 
     /// The runtime a new Manager gets: `sdkRuntime.byKind.manager` while the
     /// flag is on, for an agent the SDK runs Managers on (Claude Code, and
-    /// Codex since crow#1875 on a host whose check says Codex starts there,
-    /// `host`, else ``SessionService/sdkHostStatus``), a terminal otherwise.
+    /// Codex since crow#1875 and OpenCode since crow#2039 on a host whose
+    /// check says it starts there, `host`, else
+    /// ``SessionService/sdkHostStatus``), a terminal otherwise.
     /// Only where crowd runs the SDK runtime: without a supervisor nothing
     /// could start the runner. An explicit `requested` was checked by its RPC.
     /// A default the host check holds back is logged, with the check's reason.
@@ -174,12 +188,18 @@ extension ManagerSessionController {
     /// marking the runtime ready starts them. While the flag is off it starts
     /// nothing either: the flag-off reconciler moves each SDK Manager to a
     /// terminal at its next idle moment. A Manager whose idle runner crowd
-    /// parked (crow#1818) stays parked: its next input starts it.
+    /// parked (crow#1818) stays parked: its next input starts it. One the crash
+    /// limit stopped (crow#2039) waits for the operator's message, and the
+    /// primary shows as exited meanwhile.
     func startSDKManagers() {
         guard sdkRuntimeReady, owner.agentRuntime != nil, sdkSettings().enabled else { return }
         for session in appState.managerSessions where session.agentRuntime == .sdk {
             guard session.status != .completed, session.status != .archived, !session.isAgentParked,
                   sdkLaunches[session.id] == nil else { continue }
+            if session.isAgentCrashStopped {
+                sdkRunnerStatusChanged(session.id)
+                continue
+            }
             launchSDKManager(session.id, brief: nil)
         }
     }
@@ -249,6 +269,8 @@ extension ManagerSessionController {
                     await sdkTiming.sleep(sdkTiming.startRetry)
                 case .report:
                     return reportRefusedStart(id, why: why)
+                case .stayStopped:
+                    return reportRefusedStart(id, why: why, stopped: true)
                 case .moveToTerminal:
                     return moveToTerminal(id, why: why, brief: brief)
                 }
@@ -271,6 +293,9 @@ extension ManagerSessionController {
         case retry
         /// Tell the operator, and leave the Manager on the SDK runtime.
         case report
+        /// The same, for one whose runner has stopped: an OpenCode Manager,
+        /// whose conversation no terminal can resume (crow#2039).
+        case stayStopped
         /// Move the Manager to a terminal resuming its conversation.
         case moveToTerminal
     }
@@ -287,6 +312,8 @@ extension ManagerSessionController {
     /// - then, while one of its runners may still be running (stopping, say),
     ///   report it and leave the Manager where it is: a terminal on the same
     ///   conversation would be a second agent;
+    /// - or while it is an OpenCode Manager with a conversation, which no
+    ///   terminal can resume and nothing would bring back (crow#2039);
     /// - else move it to a terminal, so it stays usable.
     func refusedStart(_ id: UUID, attempt: Int, runtime: any AgentRuntimeControl) -> RefusedStart {
         guard let session = appState.sessions.first(where: { $0.id == id }), session.isManager,
@@ -294,12 +321,18 @@ extension ManagerSessionController {
               sdkSettings().enabled
         else { return .giveUp }
         if attempt < sdkTiming.startAttempts { return .retry }
-        return runtime.runnerInfo(session: id).state == .stopped ? .moveToTerminal : .report
+        guard runtime.runnerInfo(session: id).state == .stopped else { return .report }
+        return session.agentKind != .openCode || RuntimeSwitchController.opencodeManagerMayLeave(session)
+            ? .moveToTerminal : .stayStopped
     }
 
-    private func reportRefusedStart(_ id: UUID, why: String) -> ManagerSDKLaunchOutcome {
+    private func reportRefusedStart(_ id: UUID, why: String, stopped: Bool = false) -> ManagerSDKLaunchOutcome {
         let agent = appState.sessions.first(where: { $0.id == id })?.agentKind ?? .claudeCode
-        let text = Self.refusedStartText(id, why: why, agent: agent)
+        let text = stopped
+            ? "The SDK runtime didn't start this Manager (\(why)). A terminal OpenCode can't resume its conversation, "
+                + "which is in Crow's own OpenCode database, so it stays on the SDK runtime, stopped. Send it a message "
+                + "to try again."
+            : Self.refusedStartText(id, why: why, agent: agent)
         CrowLog.info("[Manager] \(text)")
         if let session = appState.sessions.first(where: { $0.id == id }) {
             owner.onRuntimeSwitchProblem?(session, text)
@@ -598,6 +631,13 @@ extension SessionService {
         if let launch = manager.sdkLaunches[sessionID] {
             _ = await launch.value
         } else if runtime.runnerInfo(session: sessionID).state == .stopped {
+            // One the crash limit stopped waits for a message from the
+            // operator (crow#2037, ``AgentInputOrigin/mayStartRunner(of:)``).
+            if session.isAgentCrashStopped, !origin.endsStop {
+                throw AgentInputError.noRoute(
+                    "\(session.name)'s SDK runner kept failing, so Crow stopped it and doesn't start it for this. "
+                        + "Send it a message (crow send) to start it again.")
+            }
             // A completed Manager's runner isn't started for these lines
             // (work-on-issue, auto-dispatch, Scratch): only the operator's
             // own message brings a completed session's agent back
