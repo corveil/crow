@@ -183,7 +183,7 @@ The protocol's JSON schema for the methods the runner uses is vendored at the fl
 
 ## The shared ACP client (crow#2041)
 
-One client for the agents that move to the SDK runtime over the [Agent Client Protocol](https://agentclientprotocol.com) ([ADR 0050](../../../docs/adr/0050-terminal-only-agents-verdicts.md), decision 2). Grok Build is the first agent on it ([below](#the-grok-build-profile-crow2042)). `fixtures/grok/recordings/` holds raw traffic of Grok Build 1.0.122 and 2.0.31 (crow#2040), which the tests play through it.
+One client for the agents that move to the SDK runtime over the [Agent Client Protocol](https://agentclientprotocol.com) ([ADR 0050](../../../docs/adr/0050-terminal-only-agents-verdicts.md), decision 2). Grok Build is the first agent on it ([below](#the-grok-build-profile-crow2042)). `fixtures/grok/recordings/` holds raw traffic of Grok Build 1.0.122 and 2.0.31 (crow#2040), which the tests play through it. `fixtures/antigravity/recordings/` holds Antigravity's, from `agy` 1.6.1 and 1.6.5 (crow#2043), for its profile.
 
 - **Files.** `acp-client.mjs` owns the process and the messages, `acp-bridge.mjs` the session and the commands, `acp-events.mjs` turns updates into the contract's events, `acp-requests.mjs` describes what the agent asks, and `acp-history.mjs` reads the earlier turns. They name no agent. `acp-profile.mjs` lists everything an agent brings: how it starts, its version floors, modes, sign-in check, capabilities, and hooks for what it does its own way.
 - **The messages are `@agentclientprotocol/sdk`'s**, pinned exactly. It runs on Node 18.14.0. Crow's own part is the process, deadlines, exit status and stderr, lines that aren't messages, and updates the schema doesn't know, which are logged once and skipped.
