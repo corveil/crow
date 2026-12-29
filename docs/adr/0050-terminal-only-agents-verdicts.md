@@ -57,6 +57,7 @@ The work is epic [#2035](https://github.com/corveil/crow/issues/2035). It is fil
 
 - **Advertised:** the client sends the brief in `append` mode, which adds to the agent's own instructions, when it creates a session and again each time it loads or resumes one.
 - **Not advertised:** the client puts the brief in the session's first message, as a text block of its own, and again in the first message after each load or resume. The view doesn't show it as the operator's words. This is weaker: the agent reads it as part of a user's message, and a compaction can drop it. The probe checks whether it survives one, and whether the client can tell that one happened.
+  - *Probe result for Grok Build ([#2040](https://github.com/corveil/crow/issues/2040), 2026-12-29):* it doesn't advertise the field, and the text block didn't work: a real model on 2.0.31 followed it in 0 of 18 replies, and a compaction dropped it. Grok's own `_meta.rules` field was followed in 18 of 18, so its profile should use that. The text block stays the fallback for an agent with no such field ([details](../agent-harness-matrix.md#grok-build-over-acp-probed-2026-12-29)).
 - **Either way,** the brief leaves out the permission mode, which can change mid-session. Codex's brief includes it, because Codex takes a new one with any turn.
 
 An agent that doesn't advertise the field can still move. Its questions may be harder to answer from the Inbox, and the probe's verdict says so.
