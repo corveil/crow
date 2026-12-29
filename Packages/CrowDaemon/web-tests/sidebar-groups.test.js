@@ -11,7 +11,7 @@ const epilogue = `
 ;globalThis.__t = {
   groupSessions(list, now){ return groupSessions(list, now); },
   // crow#1813: drive the real renderSidebar for the "No sessions" and
-  // select-all checks.
+  // multi-select checks.
   render(list, { selecting = false } = {}){
     sessions = list; sessionsLoaded = true; selectionMode = selecting;
     selectedSessionIDs.clear(); lastSidebarSig = null; renderSidebar();
@@ -105,7 +105,7 @@ function groupsOf(list) {
 function rowCount(list) {
   return T.groupSessions(list).reduce((n, g) => n + g.rows.length, 0);
 }
-// The select-all id set for a section (survivors + PR-collapsed rows).
+// Every id in a section (survivors + PR-collapsed rows), as the switcher orders them.
 function allIdsFor(list, title) {
   const g = T.groupSessions(list).find((x) => x.title === title);
   return g ? g.allIds : [];
@@ -207,16 +207,17 @@ console.log('CROW-877 sidebar grouping:');
   check('work+work sharing a PR is never collapsed', rowCount([w1, w2]) === 2);
 }
 
-// 11. A collapsed review clone stays reachable for bulk-delete: the section's
-//     select-all id set (`allIds`) includes the folded-away clone even though it
-//     renders no row (CROW-877 review, Yellow 3).
+// 11. A collapsed review clone renders no row, but stays in the section's
+//     `allIds`, and is a row again once the survivor is deleted, so it can
+//     still be deleted from the sidebar (CROW-877 review, Yellow 3).
 {
   const work = { id: 'w11', kind: 'work', status: 'completed', links: prLink(11) };
   const clone = { id: 'c11', kind: 'review', status: 'completed', links: prLink(11) };
   check('merged PR renders only the work row', rowCount([work, clone]) === 1);
   const ids = allIdsFor([work, clone], 'Done');
-  check('select-all still reaches the collapsed review clone',
+  check('allIds still has the collapsed review clone',
     ids.includes('w11') && ids.includes('c11'));
+  check('deleting the work row brings the clone back as a row', groupsOf([clone]).Done.join() === 'c11');
 }
 
 // 12. A failed review is finished and still needs you: it never folds away.
@@ -294,7 +295,7 @@ const groupsAt = (list, now) => {
     const g = groupsAt(list, T0);
     check('one heading, whatever their kind and status', titlesOf(list, T0) === 'Working');
     check('running rows first, newest first in each part', g.Working.join(' ') === 'job sdkBusy busy idle inrev sdkIdle');
-    check('Working\'s select-all ids are its rows', T.groupSessions(list, T0)[0].allIds.length === list.length);
+    check('Working\'s allIds are its rows', T.groupSessions(list, T0)[0].allIds.length === list.length);
     const extra = { id: 'mgr', name: 'm', kind: 'manager', status: 'active', activity: 'working' };
     check('a Manager that needs nothing is in no section', !T.groupSessions([extra], T0).length);
   }
@@ -590,9 +591,6 @@ const groupsAt = (list, now) => {
     check('Done says nothing of a request a session left behind', label('Done') === null);
     T.repaint([term('x', { attention: 'question' })]);
     click('Needs you');
-    T.render(list, { selecting: true });
-    headOf('Done').querySelector('.divider-selall').onclick({ stopPropagation() {} });
-    check('select-all reaches a folded section', [...T.selectedSessionIDs].join(' ') === 'd1 d2');
     T.render(list);
     click('Done');
     click('Working');
@@ -846,7 +844,7 @@ const groupsAt = (list, now) => {
     check('…and with none it tops its own family', outline() === 'D:Done | R:W | R:c | N:1 | R>gc');
     T.render([clone('R', 70), clone('R', 70)]);
     check('a clone listed twice still draws once', outline() === 'D:Done | R:R');
-    check('select-all reaches the folded clone, once', allIdsFor([done('A'), done('W', { links: prLink(70) }),
+    check('allIds has the folded clone, once', allIdsFor([done('A'), done('W', { links: prLink(70) }),
       clone('R', 70, under('A'))], 'Done').join() === 'A,W,R');
   }
 
@@ -975,11 +973,13 @@ const groupsAt = (list, now) => {
   console.log('\ncrow#1984 multi-select, and what is left of groups and Settle');
   {
     T.render(family(), { selecting: true });
-    const selAll = line('p').querySelector('.divider-selall');
-    check('in selection mode the line has a select-all', !!selAll);
-    if (selAll) selAll.onclick({ stopPropagation() {} });
-    check('…that ticks the children only', [...T.selectedSessionIDs].sort().join() === 'c1,c2');
-    check('the section\'s select-all reaches nested sessions', T.groupSessions(family())[0].allIds.length === 5);
+    const headings = [...sidebarEl.querySelectorAll('.divider, .nested-heading')];
+    check('in selection mode a heading has its fold toggle and no select-all', headings.length === 2
+      && headings.every((h) => h.querySelectorAll('button').length === 1));
+    const child = [...sidebarEl.querySelectorAll('.session-row')].find((n) => n.querySelector('.name').textContent === 'c1');
+    child.onclick();
+    check('a click on a row still ticks it alone', [...T.selectedSessionIDs].join() === 'c1');
+    check('allIds has the nested sessions', T.groupSessions(family())[0].allIds.length === 5);
 
     const labels = T.menuLabels(term('a', under('p')));
     check('the row menu has no Settle, group or Catch up item', !labels.some((l) => /settle|group|catch/i.test(l)));

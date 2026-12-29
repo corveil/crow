@@ -92,15 +92,9 @@ body {
   padding: 14px 6px 6px;
 }
 
-/* ---- Multi-select (#5) ---- */
-.divider.divider-sel { display: flex; align-items: center; gap: 8px; }
+/* ---- Section headings ---- */
+.divider.divider-fold { display: flex; align-items: center; gap: 8px; }
 .divider-label { flex: 1 1 auto; }
-.divider-selall {
-  flex: 0 0 auto; background: none; border: 1px solid var(--border-subtle);
-  color: var(--text-secondary); border-radius: 6px; padding: 1px 7px;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer;
-}
-.divider-selall:hover { color: var(--accent); border-color: var(--accent); }
 /* A section's heading: the whole label folds the section, with a chevron, a
    count and, folded, its most urgent row's pill. */
 .shelf-toggle {

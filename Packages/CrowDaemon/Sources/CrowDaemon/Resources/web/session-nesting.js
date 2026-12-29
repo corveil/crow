@@ -204,18 +204,16 @@ function patchHeading(head, pill) {
   if (node && node.title !== title) node.title = title;
 }
 
-// A heading whose shape is unchanged is updated in place (domMorph), so its
-// toggle keeps its focus and a press on it when a count or a pill changes.
-// Its handlers stay the ones it was built with: they read the folded state
-// when clicked. Select-all closes over its ids, so those are in the shape.
-function headingShape(selection) {
-  return selection ? 'select' + JSON.stringify(selection) : 'open';
-}
+// Every heading has this one shape, so a changed one is updated in place
+// (domMorph) and its toggle keeps its focus and a press on it when a count or
+// a pill changes. Its handlers stay the ones it was built with: they read the
+// folded state when clicked.
+const HEADING_SHAPE = 'heading';
 
 // The line under a parent's row: how many sessions it started, and the toggle
 // that folds them.
-function nestedHeadingSignature(rows, collapsed, pill, selection) {
-  return JSON.stringify([rows.length, collapsed, pillSignature(pill), selection]);
+function nestedHeadingSignature(rows, collapsed, pill) {
+  return JSON.stringify([rows.length, collapsed, pillSignature(pill)]);
 }
 
 function nestedHeading(parent, rows, collapsed, pill) {
@@ -233,6 +231,5 @@ function nestedHeading(parent, rows, collapsed, pill) {
     setNestedCollapsed(parent.id, !nestedCollapsed.has(parent.id));
   };
   head.appendChild(toggle);
-  if (selectionMode) head.appendChild(selectAllButton(rows.map((s) => s.id)));
   return head;
 }
