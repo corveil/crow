@@ -179,7 +179,9 @@ export function answerFor(desc, { decision: raw, feedback, answers }) {
   if (!decision) return { error: `decision must be one of ${ACP_DECISIONS.join(', ')} (got ${JSON.stringify(raw)})` };
   if (desc.offered && !desc.offered.includes(decision) && !(decision === 'accept' && desc.questions)) return { error: `${decision} is not offered for this request` };
   const words = str(feedback).trim();
-  if (words && decision === 'decline' && !desc.supportsFeedback) return { error: 'the agent takes no reason with a decline: decline it, then send your message' };
-  const out = desc.answer(decision, { feedback: words && desc.supportsFeedback ? words : undefined, answers });
-  return out.error || !words || !desc.supportsFeedback ? out : { feedback: words, ...out };
+  // Refused, not dropped: the operator would think the agent had read them.
+  if (words && decision !== 'decline') return { error: `words go only with a decline: send the ${decision} without them, then your message` };
+  if (words && !desc.supportsFeedback) return { error: 'the agent takes no reason with a decline: decline it, then send your message' };
+  const out = desc.answer(decision, { feedback: words || undefined, answers });
+  return out.error || !words ? out : { feedback: words, ...out };
 }

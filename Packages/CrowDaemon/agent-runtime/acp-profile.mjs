@@ -43,8 +43,9 @@ const HOOKS = ['launch', 'versionOf', 'signInProblem', 'brief', 'optionRequests'
  *   `plan` is refused instead, since `default` allows more than it does.
  * @property {Function} [optionRequests]  `({sessionId, kind: 'model' | 'effort', value}) => [method, params] | null`, when that
  *   isn't one of ACP's config options.
- * @property {Function} [currentOptions]  `(openAnswer) => {model?, effort?}`: what a session runs with, when its answer to being
- *   opened doesn't say so in ACP's config options.
+ * @property {Function} [currentOptions]  `(answer) => {model?, effort?}`: what a session runs with, when its answer to being
+ *   opened doesn't say so in ACP's config options. It also gets the answer to `optionRequests`' change of model, for the new
+ *   model's effort. Without that, Crow leaves the effort alone until the operator chooses one.
  * @property {Function} [brief]     `(text, 'new' | 'load' | 'resume') => object | null`: params that carry Crow's brief on the
  *   request that opens the session, as `{_meta: {…}}`. It comes before ACP's `systemPrompt` and the text block (acp-bridge.mjs).
  *

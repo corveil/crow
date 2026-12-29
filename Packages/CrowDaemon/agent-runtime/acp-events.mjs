@@ -198,6 +198,8 @@ export function createAcpTranslator(deps) {
   const children = new Map();
   /** session nobody has claimed → its updates */
   const unclaimed = new Map();
+  /** Updates of a subagent were dropped since the last turn ended. */
+  let leftOut = false;
   /** request id → {req, itemId} */
   const requests = new Map();
   const usedRequests = new Set();
@@ -449,9 +451,23 @@ export function createAcpTranslator(deps) {
   }
 
   function dropChild(child) {
-    if (child.held.length) log(`acp: dropped ${child.held.length} updates of ${agentName}'s session ${child.session}: nothing says which call started it`);
+    if (child.held.length) { leftOut = true; log(`acp: dropped ${child.held.length} updates of ${agentName}'s session ${child.session}: nothing says which call started it`); }
     children.delete(child.session);
     streams.delete(child.session);
+  }
+
+  function dropUnclaimed(session) {
+    leftOut = true;
+    log(`acp: dropped ${unclaimed.get(session).length} updates of ${agentName}'s session ${session}: nothing says whose it is`);
+    unclaimed.delete(session);
+  }
+
+  /** At a turn's end: what still has no place is dropped, and the view says so. */
+  function dropUnplaced() {
+    for (const child of Array.from(children.values())) if (!child.itemId) dropChild(child);
+    for (const session of Array.from(unclaimed.keys())) dropUnclaimed(session);
+    if (leftOut) notice('warning', 'subagent_rows_left_out', `Some of what ${agentName}'s subagents did isn't shown: ${agentName} didn't say in time which call started them.`);
+    leftOut = false;
   }
 
   /** The call is known: the subagent's updates go under it, those that waited first. */
@@ -538,11 +554,11 @@ export function createAcpTranslator(deps) {
       const child = children.get(session);
       const held = child ? child.held : unclaimed.get(session) || [];
       if (!child && !unclaimed.has(session)) {
-        if (unclaimed.size >= MAX_KEPT_SESSIONS) unclaimed.delete(unclaimed.keys().next().value);
+        if (unclaimed.size >= MAX_KEPT_SESSIONS) dropUnclaimed(unclaimed.keys().next().value);
         unclaimed.set(session, held);
       }
       if (held.length < MAX_HELD_EVENTS) held.push([update, params]);
-      else if (held.length === MAX_HELD_EVENTS) { held.push([{}, params]); log(`acp: ${agentName}'s session ${session} has no place yet, and more than ${MAX_HELD_EVENTS} updates: the rest are dropped`); }
+      else if (held.length === MAX_HELD_EVENTS) { held.push([{}, params]); leftOut = true; log(`acp: ${agentName}'s session ${session} has no place yet, and more than ${MAX_HELD_EVENTS} updates: the rest are dropped`); }
       return;
     }
     const kind = update.sessionUpdate;
@@ -621,6 +637,7 @@ export function createAcpTranslator(deps) {
       if (!rec || FINAL_ITEM.has(rec.snap.status) || rec.snap.kind === 'user_message' || rec.snap.kind === 'todo_list') continue;
       if (rec.meta.call) endCall(rec, 'interrupted'); else finish(rec, status === 'completed' ? 'completed' : 'interrupted');
     }
+    dropUnplaced();
     const u = { ...NO_USAGE, ...usage };
     const payload = { turn_id: t.id, status, usage: { total_input_tokens: count(u.input), output_tokens: count(u.output) }, duration_ms: Math.max(0, Math.round(clock.now() - t.startedMs)) };
     if (count(u.read)) payload.usage.cache_read_input_tokens = count(u.read);
@@ -632,9 +649,6 @@ export function createAcpTranslator(deps) {
     turn = null;
     stamp('turn.completed', payload);
     for (const id of t.items) { const rec = items.get(id); if (rec) { if (rec.snap.kind === 'todo_list') { items.delete(id); remember(ended, id); } else settle(rec); } }
-    for (const child of Array.from(children.values())) if (!child.itemId) dropChild(child);
-    for (const [session, held] of unclaimed) log(`acp: dropped ${held.length} updates of ${agentName}'s session ${session}: nothing says whose it is`);
-    unclaimed.clear();
   }
 
   /** The prompt was answered: the turn is over, as the agent's stop reason says. */

@@ -181,6 +181,28 @@ test('what nothing claims is bounded, and named when it is dropped', () => {
   t.tr.promptAnswered({ stopReason: 'end_turn' });
   assert.deepEqual([t.tr.held.children, t.tr.held.unclaimed], [0, 0]);
   assert.equal(t.rows.length, 1);
+  assert.equal(t.ofType('notice').length, 1);
+});
+
+test('the view says when a subagent\'s rows were left out, in the turn they belong to', () => {
+  const t = make();
+  t.open();
+  t.call('t1', { name: 'task' }); t.call('t2', { name: 'task' });
+  t.fact({ type: 'subagent', session: 'k1' }, { type: 'subagent', session: 'k2' });
+  t.say('one', {}, 'k1'); t.say('two', {}, 'k2');
+  const turn = t.tr.openTurnId;
+  t.tr.promptAnswered({ stopReason: 'end_turn' });
+  assert.deepEqual(t.ofType('notice'), [{
+    level: 'warning', code: 'subagent_rows_left_out', turn_id: turn,
+    text: 'Some of what Mock\'s subagents did isn\'t shown: Mock didn\'t say in time which call started them.',
+  }]);
+  assert.deepEqual(t.events.slice(-2).map((e) => e.type), ['notice', 'turn.completed']);
+  // One with nothing to show, and the next turn, say nothing.
+  t.open();
+  t.fact({ type: 'subagent', session: 'k3' });
+  t.tr.promptAnswered({ stopReason: 'end_turn' });
+  assert.equal(t.ofType('notice').length, 1);
+  t.valid();
 });
 
 test('ended rows remembered are bounded', () => {

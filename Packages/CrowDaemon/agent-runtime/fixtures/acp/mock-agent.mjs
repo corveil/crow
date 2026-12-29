@@ -41,12 +41,13 @@ const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 /**
  * @param {object} io      `{write(line), exit(code)}`
  * @param {object} config  `{version, protocolVersion, systemPrompt, additionalDirectories, load, resume, image, http, modes, models,
- *   ignore: [methods it never answers], errors: {method: {code, message, data}}, replay: [updates], messageIds, askOnLoad}`
+ *   efforts: [levels] or {model: [levels], the first its default}, resetsEffort: a new model starts at its default even when it has the
+ *   level, modelMode: the mode a new model goes into, ignore: [methods it never answers], errors: {method: {code, message, data}}, answers: {method: result}, replay: [updates], messageIds, askOnLoad}`
  */
 export function createMockAgent({ write, exit }, config = {}) {
   const c = {
     version: '1.2.3', protocolVersion: 1, load: true, resume: true, image: true, http: true, modes: MODES, models: ['small', 'big'], efforts: ['low', 'high'],
-    ignore: [], errors: {}, replay: [], ...config,
+    ignore: [], errors: {}, answers: {}, replay: [], ...config,
   };
   const received = [];
   const waiting = new Map();
@@ -54,7 +55,9 @@ export function createMockAgent({ write, exit }, config = {}) {
   let calls = 0;
   let made = 0;
   let mode = c.startMode || 'default';
-  const chosen = { model: 'small', effort: 'low' };
+  const efforts = () => (Array.isArray(c.efforts) ? c.efforts : c.efforts[chosen.model] || []);
+  const chosen = { model: c.models ? c.models[0] : null, effort: null };
+  [chosen.effort] = efforts();
   let running = null; // {id, session, cancelled, ignoreCancel, resolve}
 
   const send = (message) => write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
@@ -65,7 +68,8 @@ export function createMockAgent({ write, exit }, config = {}) {
 
   const select = (id, category, values, value) => ({ id, name: id, category, type: 'select', currentValue: value, options: values.map((v) => ({ value: v, name: v })) });
   const options = () => (c.models ? [select('the-model', 'model', c.models, chosen.model),
-    { ...select('the-effort', 'thought_level', c.efforts, chosen.effort), options: [{ group: 'g', name: 'All', options: c.efforts.map((v) => ({ value: v, name: v })) }] }] : undefined);
+    ...(efforts().length ? [{ ...select('the-effort', 'thought_level', efforts(), chosen.effort), options: [{ group: 'g', name: 'All', options: efforts().map((v) => ({ value: v, name: v })) }] }] : []),
+    ...(c.modes ? [] : (c.modeOptions || []).map((ids) => select('the-mode', 'mode', ids, mode)))] : undefined);
   const opened = () => ({ ...(c.modes ? { modes: { currentModeId: mode, availableModes: c.modes } } : {}), ...(c.models ? { configOptions: options() } : {}) });
 
   async function turn(s, text) {
@@ -128,6 +132,7 @@ export function createMockAgent({ write, exit }, config = {}) {
     if (c.ignore.includes(method)) return;
     if (c.errors[method]) { send({ id, error: c.errors[method] }); return; }
     const respond = (result) => send({ id, result });
+    if (c.answers[method]) { respond(c.answers[method]); return; }
     switch (method) {
       case 'initialize':
         respond({
@@ -146,7 +151,16 @@ export function createMockAgent({ write, exit }, config = {}) {
         return;
       case 'session/resume': respond(opened()); return;
       case 'session/set_mode': mode = params.modeId; respond({}); update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); return;
-      case 'session/set_config_option': chosen[params.configId === 'the-model' ? 'model' : 'effort'] = params.value; respond({ configOptions: options() }); return;
+      case 'session/set_config_option': {
+        if (params.configId === 'the-mode') { if (!c.staysInMode) mode = params.value; respond({ configOptions: options() }); return; }
+        chosen[params.configId === 'the-model' ? 'model' : 'effort'] = params.value;
+        if (params.configId === 'the-model') {
+          if (c.resetsEffort || !efforts().includes(chosen.effort)) [chosen.effort] = efforts();
+          if (c.modelMode) { mode = c.modelMode; update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); }
+        }
+        respond({ configOptions: options() });
+        return;
+      }
       case '_mock/steer': respond({}); say(params.sessionId, `Heard: ${params.text}`); return;
       case 'session/prompt': {
         running = { id, session: params.sessionId, cancelled: false };

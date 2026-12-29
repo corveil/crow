@@ -120,6 +120,8 @@ export function createAcpBridge(deps) {
   let client = null;
   let loading = null;
   let loadingClient = null;
+  /** The session it opened, until it is loaded. */
+  let loadingSession = null;
   const expectedEnds = new WeakSet();
   let retiredExit = null;
 
@@ -127,8 +129,10 @@ export function createAcpBridge(deps) {
   let mode = acpMode(profile, options.permissionMode, runWithoutAsking);
   /** What the operator chose. Null: the agent's own default. */
   const chosen = { model: options.model || null, effort: options.effort || null };
-  /** What a session with nothing chosen runs on, as the agent said when it was opened. */
-  const defaults = { model: null, effort: null };
+  /** The model a session with nothing chosen runs on, as the agent said when it made it. */
+  let defaultModel = null;
+  /** model → the effort it runs at when the operator chose none. One is known once the agent has said it. */
+  const defaultEfforts = new Map();
   /** What the agent has now. Null: not known. */
   const applied = { mode: null, model: null, effort: null };
   let configOptions = [];
@@ -137,8 +141,8 @@ export function createAcpBridge(deps) {
   let promptCaps = {};
   let harnessVersion = null;
   let syncing = Promise.resolve();
-  /** Changes of mode on their way. */
-  let modeChanges = 0;
+  /** Crow is changing what the session runs with: a mode the agent names now isn't one it left by itself. */
+  let applying = 0;
 
   /** The brief waits for the next message: this agent gets it as a text block. */
   let briefDue = false;
@@ -242,12 +246,16 @@ export function createAcpBridge(deps) {
         clock, log,
         onNotification: (method, params) => {
           if (c === client) translator.event(method, params);
-          else if (c === loadingClient && replay) replay.add(method, params);
+          else if (c === loadingClient) {
+            if (replay) replay.add(method, params);
+            if (method === 'session/update') whileLoading(params);
+          }
         },
         onRequest: (method, params, context) => onRequest(c, method, params, context),
       });
       c.exited.then(launched.dispose);
       loadingClient = c;
+      loadingSession = null;
       const answer = await step(c.initialize({
         clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0' }, clientCapabilities: CLIENT_CAPABILITIES, timeoutMs: left(),
       }));
@@ -314,14 +322,15 @@ export function createAcpBridge(deps) {
     Object.assign(applied, { mode: null, model: null, effort: null });
     configOptions = [];
     readConfig(said.configOptions);
+    loadingSession = id;
     listsModes = isRecord(said.modes);
     if (listsModes && str(said.modes.currentModeId)) applied.mode = said.modes.currentModeId;
     const runs = (profile.currentOptions && profile.currentOptions(said)) || {};
     for (const kind of ['model', 'effort']) {
       if (!applied[kind] && str(runs[kind])) applied[kind] = runs[kind];
-      // A resumed session may have an earlier choice, which isn't the default.
-      if (how === 'new') defaults[kind] = applied[kind];
     }
+    // A resumed session may have an earlier choice, which isn't the default.
+    if (how === 'new') { defaultModel = applied.model; if (applied.effort) defaultEfforts.set(applied.model, applied.effort); }
     return { id, fresh: how === 'new' };
   }
 
@@ -355,6 +364,13 @@ export function createAcpBridge(deps) {
     if (m && str(m.currentValue)) agentMode(m.currentValue);
   }
 
+  /** What the agent says of its settings before the session is loaded: Crow may be changing them, and the first turn depends on them. */
+  function whileLoading(params) {
+    const update = isRecord(params) && params.sessionId === loadingSession && isRecord(params.update) ? params.update : {};
+    if (update.sessionUpdate === 'current_mode_update') agentMode(str(update.currentModeId));
+    else if (update.sessionUpdate === 'config_option_update') readConfig(update.configOptions);
+  }
+
   function modeId(m) { return profile.modes ? profile.modes[m] || profile.modes.default : null; }
 
   function current(kind) { return chosen[kind] || applied[kind] || null; }
@@ -368,7 +384,7 @@ export function createAcpBridge(deps) {
     const before = applied.mode;
     if (!id || id === before) return;
     applied.mode = id;
-    if (!client || modeChanges || !profile.modes || id === modeId(mode) || before !== modeId(mode)) return;
+    if (!client || applying || !profile.modes || id === modeId(mode) || before !== modeId(mode)) return;
     const now = ['plan', 'default'].find((m) => profile.modes[m] === id);
     if (!now) { log(`acp: ${name} went into its mode ${oneLine(id, 100)} by itself; the next turn starts in ${mode}`); return; }
     mode = now;
@@ -379,35 +395,82 @@ export function createAcpBridge(deps) {
     const wanted = modeId(mode);
     if (!wanted || applied.mode === wanted) return;
     applied.mode = null;
-    modeChanges += 1;
-    try {
-      const option = listsModes ? null : configOption('mode');
-      if (option && choicesOf(option).includes(wanted)) await c.request('session/set_config_option', { sessionId: session, configId: option.id, value: wanted });
-      else await c.request('session/set_mode', { sessionId: session, modeId: wanted });
+    const option = listsModes ? null : configOption('mode');
+    if (!option || !choicesOf(option).includes(wanted)) {
+      await c.request('session/set_mode', { sessionId: session, modeId: wanted });
       applied.mode = wanted;
-    } finally { modeChanges -= 1; }
+      return;
+    }
+    const answer = await c.request('session/set_config_option', { sessionId: session, configId: option.id, value: wanted });
+    applied.mode = wanted;
+    // The answer lists every setting, and one can change another.
+    if (isRecord(answer)) readConfig(answer.configOptions);
+    if (applied.mode !== wanted) throw new Error(`${name} stayed in its mode ${oneLine(applied.mode, 100)}`);
   }
 
   /** Give the agent a model or an effort level, through the profile's own request or ACP's config option. */
-  async function setOption(c, session, kind) {
-    const value = chosen[kind] || defaults[kind];
+  async function setOption(c, session, kind, value) {
     if (!value || applied[kind] === value) return;
     const own = profile.optionRequests ? profile.optionRequests({ sessionId: session, kind, value }) : null;
     const option = own ? null : configOption(OPTION_CATEGORY[kind]);
     if (!own && !option) throw new Error(`${name} doesn't let Crow choose its ${OPTION_WORD[kind]}`);
     if (option && !choicesOf(option).includes(value)) throw new Error(`${name} has no ${OPTION_WORD[kind]} ${oneLine(value, 100)}. It has: ${oneLine(choicesOf(option).join(', '), 500)}`);
+    const before = { ...applied };
     applied[kind] = null;
-    const answer = await c.request(...(own || ['session/set_config_option', { sessionId: session, configId: option.id, value }]));
+    // Each model has its own effort levels, and its own default among them.
+    if (kind === 'model') applied.effort = null;
+    let answer;
+    try {
+      answer = await c.request(...(own || ['session/set_config_option', { sessionId: session, configId: option.id, value }]));
+    } catch (e) {
+      // Refused: the agent has what it had.
+      if (e.kind === 'rpc') for (const k of ['model', 'effort']) applied[k] = applied[k] || before[k];
+      throw e;
+    }
     applied[kind] = value;
     if (option && isRecord(answer)) readConfig(answer.configOptions);
+    if (kind !== 'model') return;
+    const runs = (own && profile.currentOptions && isRecord(answer) && profile.currentOptions(answer)) || {};
+    if (str(runs.effort)) applied.effort = runs.effort;
+    if (!applied.effort || defaultEfforts.has(applied.model)) return;
+    // An effort the operator had chosen can come along to the new model. It isn't that one's default.
+    if (applied.effort !== before.effort || defaultEfforts.get(before.model) === before.effort) defaultEfforts.set(applied.model, applied.effort);
   }
 
-  /** Give the agent what changed. The mode first: it decides what may run. */
+  /** Put back a default the operator didn't pick. One the agent no longer takes is forgotten, and never fails a turn. */
+  async function setDefault(c, session, kind, value, forget) {
+    try {
+      await setOption(c, session, kind, value);
+    } catch (e) {
+      if (e.kind && e.kind !== 'rpc') throw e;
+      forget();
+      translator.notice('warning', 'options_failed', `${name} didn't go back to its default ${OPTION_WORD[kind]} ${oneLine(value, 100)}: ${why(e)}. The session runs on ${current(kind) || 'what it has'}.`);
+    }
+  }
+
+  async function defaultEffort(c, session) {
+    const { model } = applied;
+    await setDefault(c, session, 'effort', defaultEfforts.get(model), () => defaultEfforts.delete(model));
+  }
+
+  /**
+   * Give the agent what changed. The mode first: it decides what may run. It
+   * is checked again at the end, since an agent may change it with its model.
+   */
   async function apply(c, session) {
-    await setMode(c, session);
-    // An effort level belongs to its model.
-    await setOption(c, session, 'model');
-    await setOption(c, session, 'effort');
+    applying += 1;
+    try {
+      await setMode(c, session);
+      const model = chosen.model || defaultModel;
+      if (model && model !== applied.model) {
+        // The model changes from its own default effort, so what the agent says after it is the new one's.
+        await defaultEffort(c, session);
+        if (chosen.model) await setOption(c, session, 'model', model);
+        else await setDefault(c, session, 'model', model, () => { defaultModel = null; });
+      }
+      if (chosen.effort) await setOption(c, session, 'effort', chosen.effort); else await defaultEffort(c, session);
+      await setMode(c, session);
+    } finally { applying -= 1; }
   }
 
   /** One change at a time, each from what the one before it left. */
@@ -713,11 +776,13 @@ export function createAcpBridge(deps) {
     // Never a mode that allows more than the one asked for.
     if (wanted === null) translator.notice('warning', 'options_failed', `${name} has no plan mode, so the session stays in the mode it has.`);
     else mode = wanted;
-    for (const kind of ['model', 'effort']) {
-      if (!(kind in change)) continue;
-      if (!change[kind] && chosen[kind] && !defaults[kind]) {
-        translator.notice('warning', 'options_failed', `${name} doesn't name its default ${OPTION_WORD[kind]}, so the session stays on ${chosen[kind]}. Choose one instead.`);
-      } else chosen[kind] = change[kind] || null;
+    const stays = (kind) => translator.notice('warning', 'options_failed',
+      `${name} doesn't name its default ${OPTION_WORD[kind]}, so the session stays on ${chosen[kind]}. Choose one instead.`);
+    if ('model' in change) { if (!change.model && chosen.model && !defaultModel) stays('model'); else chosen.model = change.model || null; }
+    if ('effort' in change) {
+      // With another model on its way, the effort is that one's own.
+      const model = chosen.model || defaultModel || applied.model;
+      if (!change.effort && chosen.effort && model === applied.model && !defaultEfforts.has(model)) stays('effort'); else chosen.effort = change.effort || null;
     }
     syncIdle();
   }

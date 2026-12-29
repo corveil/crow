@@ -166,6 +166,9 @@ test('a decline with a reason is refused: the agent would never read it', async 
   assert.match(t.respond(r, { decision: 'accept_always' }), /not offered/);
   assert.match(t.respond(r, { decision: 'maybe' }), /decision must be one of/);
   assert.equal(t.bridge.pendingCount, 1);
+  assert.match(t.respond(r, { decision: 'accept', feedback: 'use yarn' }), /words go only with a decline/);
+  assert.match(t.respond(r, { decision: 'cancel', feedback: 'use yarn' }), /words go only with a decline/);
+  assert.equal(t.bridge.pendingCount, 1);
   assert.equal(t.respond(r, { decision: 'decline', feedback: '  ' }), null);
   await t.ended(1);
 });
@@ -222,6 +225,7 @@ test('a vendor\'s own request, answered with the operator\'s words when it has a
   t.send('strange');
   const r = await t.request();
   assert.equal(r.response_capability.supports_feedback, true);
+  assert.match(t.respond(r, { decision: 'accept', feedback: 'smaller steps' }), /words go only with a decline/);
   assert.equal(t.respond(r, { decision: 'decline', feedback: 'smaller steps' }), null);
   await t.ended(1);
   assert.deepEqual(t.agent.received.find((m) => !m.method).result, { outcome: 'decline', feedback: 'smaller steps' });
@@ -310,6 +314,111 @@ test('the mode is set before the first turn, and changed ones before the next', 
   await until(() => t.agent.chosen.effort === 'low');
   assert.deepEqual([t.agent.mode, t.agent.chosen], ['default', { model: 'small', effort: 'low' }]);
   assert.equal(t.bridge.permissionMode, 'default');
+});
+
+// Each model with levels of its own, the first its default.
+const EFFORTS = { small: ['low', 'high'], big: ['medium', 'high', 'max'], plain: [] };
+const perModel = (more = {}) => ({ models: ['small', 'big', 'plain'], efforts: EFFORTS, ...more });
+const sets = (t) => t.agent.got('session/set_config_option').map((p) => p.value);
+
+test('with no effort chosen, a new model runs at its own default, from the start or later', async () => {
+  const first = await loaded({ config: perModel(), options: { model: 'big' } });
+  assert.deepEqual([first.agent.chosen, sets(first)], [{ model: 'big', effort: 'medium' }, ['big']]);
+  const t = await loaded({ config: perModel() });
+  for (const [change, chosen] of [[{ model: 'big' }, ['big', 'medium']], [{ model: 'small', effort: null }, ['small', 'low']], [{ model: 'plain' }, ['plain', undefined]],
+    [{ model: 'big', effort: null }, ['big', 'medium']], [{ model: null }, ['small', 'low']]]) {
+    t.bridge.setOptions(change);
+    assert.equal((await t.turn('say hi')).status, 'completed', JSON.stringify(change));
+    assert.deepEqual(Object.values(t.agent.chosen), chosen, JSON.stringify(change));
+  }
+  assert.deepEqual(sets(t), ['big', 'small', 'plain', 'big', 'small'], 'no effort was ever sent');
+  assert.deepEqual(t.notices('options_failed'), []);
+});
+
+test('a model that has the old one\'s default level still starts at its own', async () => {
+  const t = await loaded({ config: perModel({ efforts: { small: ['low', 'high'], big: ['high', 'low'] }, resetsEffort: true }) });
+  t.bridge.setOptions({ model: 'big' });
+  await t.turn('say hi');
+  assert.deepEqual([t.agent.chosen, sets(t)], [{ model: 'big', effort: 'high' }, ['big']]);
+});
+
+test('an effort the operator chose stays with the session, and clearing it gives the default of the model it is on', async () => {
+  const t = await loaded({ config: perModel(), options: { effort: 'high' } });
+  t.bridge.setOptions({ model: 'big' });
+  await t.turn('say hi');
+  assert.deepEqual(t.agent.chosen, { model: 'big', effort: 'high' });
+  t.bridge.setOptions({ effort: null });
+  await t.turn('say hi');
+  assert.deepEqual(t.agent.chosen, { model: 'big', effort: 'medium' });
+  // Both at once: the level chosen for one model doesn't follow to the next.
+  t.bridge.setOptions({ effort: 'max' });
+  await t.turn('say hi');
+  t.bridge.setOptions({ model: 'small', effort: null });
+  await t.turn('say hi');
+  assert.deepEqual([t.agent.chosen, t.notices('options_failed')], [{ model: 'small', effort: 'low' }, []]);
+  // One the operator did choose, and the model lacks, is named.
+  t.bridge.setOptions({ effort: 'max' });
+  assert.match((await t.turn('say hi')).failure.message, /no effort level max\. It has: low, high/);
+});
+
+test('a resumed session\'s model and effort aren\'t taken for the defaults', async () => {
+  const t = await loaded({ config: perModel(), options: { resume: 's1', effort: 'high' } });
+  t.bridge.setOptions({ effort: null });
+  assert.match(t.notices('options_failed')[0].text, /doesn't name its default effort level, so the session stays on high/);
+  // Another model takes it along: that isn't its default either.
+  t.bridge.setOptions({ model: 'big', effort: null });
+  await t.turn('say hi');
+  assert.deepEqual(t.agent.chosen, { model: 'big', effort: 'high' });
+  t.bridge.setOptions({ effort: 'max' });
+  t.bridge.setOptions({ effort: null });
+  assert.match(t.notices('options_failed')[1].text, /stays on max/);
+});
+
+test('a default the agent no longer takes is said once, and fails no turn', async () => {
+  const later = perModel({ models: ['big'], startMode: 'default' });
+  const t = await loaded({ config: [perModel(), later], options: { model: 'big', effort: 'max' } });
+  t.bridge.forceStop();
+  t.bridge.setOptions({ model: null, effort: null });
+  assert.equal((await t.turn('say hi')).status, 'completed');
+  assert.equal((await t.turn('say hi')).status, 'completed');
+  assert.deepEqual(t.notices('options_failed').map((n) => n.text),
+    ['Mock didn\'t go back to its default model small: Mock has no model small. It has: big. The session runs on big.']);
+});
+
+test('a refused model leaves the effort the agent has', async () => {
+  const t = await loaded({ config: perModel({ errors: { 'session/set_config_option': { code: -32001, message: 'busy' } } }) });
+  t.bridge.setOptions({ model: 'big' });
+  await until(() => t.notices('options_failed').length);
+  t.bridge.setOptions({ model: null });
+  assert.equal((await t.turn('say hi')).status, 'completed');
+  assert.deepEqual(await t.bridge.optionsInEffect(), { model: 'small', effort: 'low' });
+});
+
+test('a model set through the profile\'s own request: the old effort isn\'t sent after it', async () => {
+  const own = { optionRequests: ({ sessionId, kind, value }) => [`_mock/${kind}`, { sessionId, value }] };
+  for (const [more, effort] of [[{}, null], [{ currentOptions: (a) => (a.now ? { effort: a.now } : {}) }, 'medium']]) {
+    const t = await loaded({ profile: mockProfile({ ...own, ...more }), config: perModel({ answers: { '_mock/model': { now: 'medium' }, '_mock/effort': {} } }) });
+    t.bridge.setOptions({ model: 'big' });
+    assert.equal((await t.turn('say hi')).status, 'completed');
+    assert.deepEqual([t.agent.got('_mock/model').length, t.agent.got('_mock/effort').length], [1, 0]);
+    assert.deepEqual(await t.bridge.optionsInEffect(), { model: 'big', effort });
+  }
+});
+
+test('a mode that changes with the model is put back before the turn', async () => {
+  const t = await loaded({ config: perModel({ modelMode: 'yolo' }), options: { permissionMode: 'plan' } });
+  t.bridge.setOptions({ model: 'big' });
+  await t.turn('say hi');
+  assert.deepEqual([t.agent.mode, t.bridge.permissionMode, t.modes], ['planning', 'plan', []]);
+  const loose = await loaded({ config: perModel({ modelMode: 'default' }), options: { permissionMode: 'plan', model: 'big' } });
+  assert.deepEqual([loose.agent.mode, loose.bridge.permissionMode, loose.modes], ['planning', 'plan', []]);
+});
+
+test('a mode that is a config option: one the agent stays out of starts no turn', async () => {
+  const config = perModel({ modes: null, modeOptions: [['default', 'planning']] });
+  const t = await loaded({ config, options: { permissionMode: 'plan' } });
+  assert.equal(t.agent.mode, 'planning');
+  await assert.rejects(start({ config: { ...config, staysInMode: true }, options: { permissionMode: 'plan' } }).bridge.load(), /Mock stayed in its mode default/);
 });
 
 test('a mode the agent won\'t take starts no turn', async () => {
