@@ -158,7 +158,7 @@ switch between the runtimes.
 | **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Steer: yes, vendor method. Queue: not tried; Crow would hold it | Steer; Crow would hold the queue | Both |
 | **Interrupt, resume by id, model choice** | Yes | Yes | Yes, also after a kill and after an update from 1.x to 2.x | Yes | Yes |
 | **Usage** | Yes | No over ACP | Yes, per turn; none for a turn cut before a model call finished | Partly | Yes |
-| **Subagents** | Yes | Partly | Partly: start and finish, with no link to the tool call | Partly | Yes |
+| **Subagents** | Yes | Partly | Yes: the subagent's own rows arrive, under its own session id. 2.x links them to the tool call from the start, 1.x only at the end ([below](#grok-build-over-acp-probed-2026-12-29)) | Partly | Yes |
 | **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, but only through a relay in the runner: a command can read a key Grok holds | Possible, not ready | Probably, with an API key |
 | **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Probably | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992), probe [#2040](https://github.com/corveil/crow/issues/2040) | [#1993](https://github.com/corveil/crow/issues/1993) | [#1994](https://github.com/corveil/crow/issues/1994) |
@@ -179,11 +179,12 @@ column with what was seen, as Grok Build's did.
 | Resume by id after SIGKILL mid-turn | Yes. The cut answer's text is gone | Yes. The cut answer's text is kept |
 | Resume in 2.x of a session made in 1.x | — | Yes, but `_meta.rules` is lost unless it is sent again |
 | `sessionCapabilities.systemPrompt` | Not advertised | Not advertised |
-| Compaction visible to the client | `auto_compact_completed` | `auto_compact_started`, then `auto_compact_completed` |
+| Compaction visible to the client | `/compact`: `auto_compact_completed`. An automatic one: `auto_compact_started`, then `auto_compact_failed` in the one tried, because the scripted summary was too short | `auto_compact_started`, then `auto_compact_completed`, for both |
 | Crow's log sync finds the transcript | Yes | **No** |
 | A command or subagent can read a key Grok holds | **Yes**, in its own environment | **Yes**, with `ps -E` on a parent process |
 | Untrusted clone: hooks, MCP servers, instructions, skills, permission rules | None loaded | None loaded |
 | Finishing a plan (`exit_plan_mode`) | Sent to the client as a request. Refusing it cancelled the turn; approving it wasn't tried | Not tried |
+| A subagent's rows reach the client | Yes. Linked to the tool call when it ends | Yes. Linked to the tool call from the first row |
 | Two sessions at once on one Grok home | Yes | Yes |
 | The same session opened by two processes | Allowed, and the two histories split | Refused: `held_by_other_process` |
 | Images | Yes | Yes |
@@ -195,18 +196,26 @@ column with what was seen, as Grok Build's did.
 - **A gateway needs a relay in the runner,** as OpenCode has, so that Grok holds only a loopback token. `grok agent --xai-api-base-url <relay> stdio` with the token in `XAI_API_KEY` works on both versions and changes no file. 2.0.31 stayed on the relay while signed in as well; 1.0.122 was only tried signed out. The relay's `/v1/models` must give each model's `apiBackend`, or 2.x uses the Responses API. Grok's own filter, `[shell_environment_policy]`, isn't enough: it doesn't stop `ps -E` on 1.x, and `grok agent stdio` on 2.x refuses to start with it set.
 - **A model in the user's own config can go around that relay.** A `[model.<name>]` entry keeps its own address and key, and can be the default. The runner has to choose the relay's model by id and refuse the start if an entry of the user's claims that id. 1.x also sends side requests, such as titles, for `grok-4.6` to the relay.
 - **Rejecting ends the turn:** `stopReason: "cancelled"` with `cancellationCategory: "PermissionRejected"`. The model isn't called again. A message sent next follows the rejection in the history, and the real model took it as the reason.
-- **Default mode doesn't ask about everything.** `ls`, `cat`, `mkdir` and `touch` ran unasked, also `touch` on a file outside the project. `rm`, a redirect, `git commit`, `curl`, `python3`, `node` and `env` asked.
-- **Modes:** `session/set_mode` takes `default`, `plan` and `ask`. Accept edits is a start flag, and only on 2.x (1.x refuses the start). On 1.x, the answer `allow-edits-session` does the same for one session. `--permission-mode dontAsk` still asked on both.
+- **Default mode doesn't ask about everything.** `ls`, `cat`, `mkdir` and `touch` ran unasked, also `touch` on a file outside the project. `rm`, a redirect, `git commit`, `curl`, `python3`, `node` and `env` asked. Starting a subagent asks too.
+- **Modes:** `session/set_mode` takes `default`, `plan` and `ask`. 2.x lists those three as `availableModes` when a session is created, loaded or resumed. **1.x never lists any,** so the profile has to supply them.
+  - **Accept edits** is a start flag, `--permission-mode acceptEdits`, and only on 2.x (1.x refuses the start). 2.x then still reports its mode as `default`. On both versions, an edit's approval also offers `allow-edits-session`, and after that answer the next edit in the session doesn't ask.
+  - **Plan mode refuses edits but not commands.** `python3` and `rm` asked, and ran once approved.
+  - **`--permission-mode dontAsk` still asked,** on both.
+- **A subagent has a session of its own.** `subagent_spawned` comes under the parent's `sessionId` and gives the new one as `child_session_id`. The subagent's prompt, tool calls and answer are then `session/update` frames under that id. `subagent_finished` comes under the parent's again. Neither notice names the parent's tool call.
+  - **The link on 2.x:** the subagent's first update, its prompt, carries the parent's tool call id in `_meta.taskCallId`.
+  - **The link on both,** once the subagent is done: the parent's finished `spawn_subagent` call has the child's id in `rawOutput.subagent_id`. On 1.x nothing recorded gives it sooner.
+  - **Its approvals come under the parent's `sessionId`.** Only `_meta["x.ai/requestingSessionId"]` on the request says which session asked.
+  - **On 1.x a subagent also sends its own `turn_completed`,** under its own id. That isn't the end of the operator's turn.
 - **Finishing a plan is a request of its own, and the client has to answer it.** When the agent calls `exit_plan_mode`, Grok sends the client `_x.ai/exit_plan_mode` with `sessionId`, `toolCallId` and `planContent` (null when no plan was written), and waits. It doesn't come as `session/request_permission`. On 1.0.122 the probe answered "Method not found": the tool call failed with "Plan approval could not be completed because the client disconnected", and the turn ended `cancelled` with `PermissionCancelled`. So a runner that offers plan mode without this handler can't finish a plan.
   - **The answer, read in the public source and not run:** `{"outcome": "approved" | "cancelled" | "abandoned", "feedback": "…"}`. `approved` leaves plan mode and the agent goes on. `cancelled` stays in plan mode, and the model gets `feedback` if a plan was written. `abandoned` leaves plan mode without approval. Any other outcome counts as `cancelled`.
   - **After an error or a disconnect,** the source keeps the approval open and sends the request again when the session is loaded, if a plan was written.
   - **That source is from 2026-09-29,** older than both versions tried. #2042 has to try each answer on both, and see whether 2.x sends the request at all.
 - **An MCP server's question is another such request,** `_x.ai/mcp/elicit`, answered with an `outcome` of `accept` (with `content`), `decline` or `cancel`. This was read in the same source; no MCP server asked anything in the probe.
-- **"Always allow" for a command outlives the session.** It is saved for that folder in `permission.toml` and applies to later sessions there.
+- **"Always allow" for a command outlives the session.** It is saved for that folder in `permission.toml` and applies to later sessions there. The button says "don't ask again for bash commands", but what was saved was the one exact command.
 - **Questions time out.** The model is then told the operator declined to answer. The default is 30 minutes in the public source (not waited for). `GROK_ASK_USER_QUESTION_TIMEOUT_SECS` changes it, and a year was accepted. An approval was still waiting after 15 seconds with that set to 5.
 - **Transcripts on 2.x** are in `<grok home>/agent-host/sessions/<id>/session.sqlite`. On 1.x, `chat_history.jsonl` is rewritten: a compaction removes the earlier turns and old tool results are blanked. `updates.jsonl` beside it keeps the turns.
-- **Token counts are in `_meta.usage`** of each turn's result. On 1.x the counts beside it cover only the last model call. A turn cut before any model call finished has none.
-- **Failures:** 401, 403 and 400 fail the prompt at once with `http_status` in the error. A 429 is `-32003`, after one retry in the test. A 500 and an empty answer are retried. `_x.ai/session_notification` reports each retry of a 429 or a 500 as `retry_state`.
+- **Token counts are in `_meta.usage`** of each turn's result, subagents included. Don't use the counts beside it: on 1.x they cover only the last model call, and on 2.x they leave out subagents. A turn cut before any model call finished has none.
+- **Failures:** 401, 403 and 400 fail the prompt at once with `http_status` in the error. A 429 is `-32003`, after one retry in the test. A 500 and an empty answer are retried. `_x.ai/session_notification` reports each retry of a 429 or a 500 as `retry_state`; for an empty answer only 1.x does. A damaged image is dropped with an `image_dropped` notice, and the turn goes on without it.
 - **2.x starts a background service for each client,** which took about 5 seconds, and over a minute on a busy Mac. It stopped with its client each time, also after SIGKILL. It leaves empty lock files in `$TMPDIR/grok-<uid>/`.
 - **2.x signs in through a cursor.com page,** and 1.x at accounts.x.ai.
 - **On the wire the vendor methods start with an underscore:** `_x.ai/interject`, `_x.ai/ask_user_question`, `_x.ai/exit_plan_mode`.
@@ -215,7 +224,7 @@ column with what was seen, as Grok Build's did.
 
 **Not checked:** finishing a plan on 2.x, or with any answer but a refusal on 1.x; a question from an MCP server; a real gateway (the relay was a stand-in); a rollout that moves an install to 2.x by itself (`grok update` was run by hand); and hooks in the user's own `~/.claude`, `~/.cursor` or `~/.grok`, which were empty here.
 
-**Seen but not recorded:** the signed-in runs on 2.0.31 (with the 18-of-18 and 0-of-18 counts), the `ps -E` read, the untrusted clone, most of the list of commands that ask, the mode start flags, "always allow" in a later session, two different sessions at once, sending the rules again on a resume, log sync, and the Cursor chat.
+**Seen but not recorded:** the signed-in runs on 2.0.31 (with the 18-of-18 and 0-of-18 counts), the `ps -E` read, the untrusted clone, most of the list of commands that ask, the mode start flags, commands in plan mode, an automatic compaction, "always allow" in a later session, two different sessions at once, sending the rules again on a resume, log sync, and the Cursor chat.
 
 ## Notes per dimension
 
