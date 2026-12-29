@@ -90,7 +90,7 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions by Claude Code, and by Codex, OpenCode or Grok Build where the host check says it starts, while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions by Claude Code, and by Codex, OpenCode, Grok Build or Antigravity where the host check says it starts, while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to new PR reviews by Claude Code, and by Codex or OpenCode where the host check says it starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, no .codex/, hooks or AGENTS.md, and no opencode.json or .opencode/. An OpenCode review asks you before each command. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
@@ -239,17 +239,18 @@
       const b = (s && s.bundle) || {};
       const n = (s && s.node) || {};
       const c = (s && s.claude) || {};
-      // Codex (crow#1872), OpenCode (crow#2037) and Grok Build (crow#2042): a
-      // host needs one agent, not all.
+      // Codex (crow#1872), OpenCode (crow#2037), Grok Build (crow#2042) and
+      // Antigravity (crow#2044): a host needs one agent, not all.
       const x = (s && s.codex) || {};
       const o = (s && s.opencode) || {};
       const g = (s && s.grok) || {};
+      const a = (s && s.antigravity) || {};
       const ready = !!(s && s.ready);
       // What the bundle's runner starts (crow#1872 review): its list, or
       // Claude only for a bundle that names none. A harness runs here when
       // its binary passes and the runner starts it, as crowd judges it.
       const runs = Array.isArray(b.harnesses) ? b.harnesses : ['claude'];
-      const harnesses = [[c, 'claude'], [x, 'codex'], [o, 'opencode'], [g, 'grok']];
+      const harnesses = [[c, 'claude'], [x, 'codex'], [o, 'opencode'], [g, 'grok'], [a, 'antigravity']];
       const usable = (h, name) => !!h.ok && runs.indexOf(name) >= 0;
       const problemOf = (h, name) => h.problem || (b.present && runs.indexOf(name) < 0
         ? "This Crow's SDK runtime runner can't start " + name
@@ -259,7 +260,8 @@
       // As crowd's own problems/warnings: a harness's problem blocks only
       // when none runs, and any but Claude Code's only once found.
       const harnessProblems = anyHarness ? [] : [problemOf(c, 'claude'), x.found ? problemOf(x, 'codex') : null,
-        o.found ? problemOf(o, 'opencode') : null, g.found ? problemOf(g, 'grok') : null];
+        o.found ? problemOf(o, 'opencode') : null, g.found ? problemOf(g, 'grok') : null,
+        a.found ? problemOf(a, 'antigravity') : null];
       const problems = [b.problem, n.problem].concat(harnessProblems).filter(Boolean);
       rtState.textContent = ready ? 'Ready' : 'Not ready' + (problems.length ? ': ' + problems.join(' ') : '.');
       rtState.className = 'st-runtime-state ' + (ready ? 'st-runtime-ready' : 'st-runtime-notready');
@@ -296,8 +298,17 @@
       } else if (grokAcct && !grokAcct.state) {
         grokSignIn = "Crow couldn't ask Grok Build whether it's signed in: " + (grokAcct.problem || "it didn't answer.");
       }
-      const warnings = [n.warning, c.warning, x.warning, o.warning, g.warning]
-        .concat(unusable, [signIn, ocSignIn, grokSignIn]).filter(Boolean);
+      // Antigravity's sign-in (crow#2044), a warning too.
+      const agyAcct = s && s.antigravity_account;
+      let agySignIn = null;
+      if (agyAcct && agyAcct.state === 'signed_out') {
+        agySignIn = "Antigravity isn't signed in: run `" + (agyAcct.sign_in_command || 'agy login') + '` in a terminal.'
+          + ' An API key of your own needs no sign-in.';
+      } else if (agyAcct && !agyAcct.state) {
+        agySignIn = "Crow couldn't ask Antigravity whether it's signed in: " + (agyAcct.problem || "it didn't answer.");
+      }
+      const warnings = [n.warning, c.warning, x.warning, o.warning, g.warning, a.warning]
+        .concat(unusable, [signIn, ocSignIn, grokSignIn, agySignIn]).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
       // Red only when it is found but can't run, or when no harness runs.
@@ -333,6 +344,11 @@
         rtRow('Grok Build sign-in', label[grokAcct.state] || 'unknown',
           grokAcct.state === 'signed_in' || grokAcct.state === 'environment' ? null : false);
       }
+      rtRow('Antigravity', a.version || (a.found ? 'no version' : 'not found'), harnessOk(a, 'antigravity'));
+      if (agyAcct) {
+        const label = { signed_in: 'signed in', signed_out: 'not signed in' };
+        rtRow('Antigravity sign-in', label[agyAcct.state] || 'unknown', agyAcct.state === 'signed_in' ? null : false);
+      }
     }
 
     function loadRuntime(refresh) {
@@ -355,9 +371,9 @@
     };
     body.appendChild(S.field(null, recheckBtn,
       'Whether this host can run the Agent SDK runtime, which "Run sessions on the Agent SDK" '
-      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code, Codex, OpenCode or Grok Build. '
-      + 'Recheck runs node --version, claude --version, codex --version, opencode --version and grok --version again (up to 20 seconds), '
-      + "and asks a Codex, an OpenCode and a Grok Build it can run whether they're signed in (up to 35 more). "
+      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code, Codex, OpenCode, Grok Build or Antigravity. '
+      + 'Recheck runs node --version, claude --version, codex --version, opencode --version, grok --version and agy --version again (up to 20 seconds), '
+      + "and asks a Codex, an OpenCode, a Grok Build and an Antigravity it can run whether they're signed in (up to 35 more). "
       + 'CLI: crow agents runtime-status.'));
   }
 

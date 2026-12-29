@@ -1,0 +1,620 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "e58f5128-ba11-4aef-8953-68def29ace05",
+      "harness": "antigravity",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "weak"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": false
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": false
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gemini-4-neon",
+      "permission_mode": "default",
+      "cwd": "/scratch/work/fail",
+      "harness_version": "1.6.5"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "fail with 400",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 0,
+        "window_tokens": 1048576
+      },
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-1#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "\n⚠ agent executor error: generating and executing: Error 400, Message: bad request, Status: INVALID_ARGUMENT, Details: []\n"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-1#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "interrupted",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "\n⚠ agent executor error: generating and executing: Error 400, Message: bad request, Status: INVALID_ARGUMENT, Details: []\n",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "status": "failed",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 0,
+      "failure": {
+        "class": "validation_error",
+        "message": "generating and executing: Error 400, Message: bad request, Status: INVALID_ARGUMENT, Details: []",
+        "code": "agent_executor_error",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000002",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "fail with 401",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000002"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-3#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "stream": "text",
+      "text": "\n⚠ agent executor error: generating and executing: Error 401, Message: bad key, Status: UNAUTHENTICATED, Details: []\n"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-3#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "assistant_message",
+      "status": "interrupted",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "\n⚠ agent executor error: generating and executing: Error 401, Message: bad key, Status: UNAUTHENTICATED, Details: []\n",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "status": "failed",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 0,
+      "failure": {
+        "class": "permission_error",
+        "message": "generating and executing: Error 401, Message: bad key, Status: UNAUTHENTICATED, Details: []",
+        "code": "agent_executor_error",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000003",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "fail with 403",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000003"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-5#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "stream": "text",
+      "text": "\n⚠ agent executor error: generating and executing: Error 403, Message: no, Status: PERMISSION_DENIED, Details: []\n"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-5#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "assistant_message",
+      "status": "interrupted",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "\n⚠ agent executor error: generating and executing: Error 403, Message: no, Status: PERMISSION_DENIED, Details: []\n",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "status": "failed",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 0,
+      "failure": {
+        "class": "permission_error",
+        "message": "generating and executing: Error 403, Message: no, Status: PERMISSION_DENIED, Details: []",
+        "code": "agent_executor_error",
+        "retryable": false
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000004",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "fail with 429",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 19,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000004"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 20,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "status": "interrupted",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 21,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000005",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000005",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "fail with 500",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 22,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000005",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000005"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 23,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-15#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000005",
+      "stream": "text",
+      "text": "\n⚠ agent executor error: generating and executing: Error 500, Message: boom, Status: INTERNAL, Details: []\n"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 24,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-15#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000005",
+      "kind": "assistant_message",
+      "status": "interrupted",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "\n⚠ agent executor error: generating and executing: Error 500, Message: boom, Status: INTERNAL, Details: []\n",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 25,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000005",
+      "status": "failed",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 0,
+      "failure": {
+        "class": "provider_error",
+        "message": "generating and executing: Error 500, Message: boom, Status: INTERNAL, Details: []",
+        "code": "agent_executor_error",
+        "retryable": true
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 26,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000006",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "fail once",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 27,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000006"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 28,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-17#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "stream": "text",
+      "text": "\n⚠ agent executor error: generating and executing: Error 500, Message: once, Status: INTERNAL, Details: []\n"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 29,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-17#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "kind": "assistant_message",
+      "status": "interrupted",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "\n⚠ agent executor error: generating and executing: Error 500, Message: once, Status: INTERNAL, Details: []\n",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 30,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "status": "failed",
+      "usage": {
+        "total_input_tokens": 0,
+        "output_tokens": 0
+      },
+      "duration_ms": 0,
+      "failure": {
+        "class": "provider_error",
+        "message": "generating and executing: Error 500, Message: once, Status: INTERNAL, Details: []",
+        "code": "agent_executor_error",
+        "retryable": true
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 31,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000007",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "usable?",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 32,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "status": "running",
+      "user_item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:00000000-0000-4000-8000-000000000007"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 33,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 1025,
+        "window_tokens": 1048576
+      },
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 34,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-19#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "stream": "text",
+      "text": "recovered"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 35,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:e58f5128-ba11-4aef-8953-68def29ace05:step-19#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "recovered",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 36,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 1000,
+        "output_tokens": 25,
+        "cache_read_input_tokens": 100,
+        "reasoning_output_tokens": 5
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 37,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "notice",
+    "payload": {
+      "level": "error",
+      "code": "agent_exited",
+      "text": "Antigravity stopped unexpectedly: Antigravity exited with code 0"
+    }
+  }
+]

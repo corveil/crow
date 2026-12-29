@@ -55,7 +55,7 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// sessions joined in crow#1872, and its Managers, jobs and reviews in
     /// crow#1875; OpenCode's work sessions in crow#2037, and its reviews, jobs
     /// and Managers in crow#2039. Grok Build runs work sessions only
-    /// (crow#2042); its other kinds stay in a terminal. A review's runner loads none of the clone's
+    /// (crow#2042), and so does Antigravity (crow#2044); their other kinds stay in a terminal. A review's runner loads none of the clone's
     /// config, whichever agent it is. A kind missing here keeps that agent in
     /// a terminal, even when a hand-edited config names the SDK for it.
     public static let supportedAgentKinds: [AgentKind: Set<SessionKind>] = [
@@ -63,10 +63,11 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         .codex: supportedKinds,
         .openCode: supportedKinds,
         .grok: [.work],
+        .antigravity: [.work],
     ]
 
     /// The agents the SDK runtime runs, in words, for a refusal.
-    public static let supportedAgentsDescription = "Claude Code, Codex, OpenCode and Grok Build"
+    public static let supportedAgentsDescription = "Claude Code, Codex, OpenCode, Grok Build and Antigravity"
 
     /// Whether a session of `kind` on `agent` may run on the SDK runtime: the
     /// one predicate the create paths, the supervisor's start gate and the
@@ -117,10 +118,10 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         case unsupportedKind(SessionKind)
         case unsupportedAgent(AgentKind)
         /// An agent the SDK runs, but not for this kind of session
-        /// (crow#1872): Grok Build's reviews, jobs and Managers.
+        /// (crow#1872): Grok Build's and Antigravity's reviews, jobs and Managers.
         case unsupportedAgentKind(AgentKind, SessionKind)
         /// An agent this host can't start on the SDK now, of those
-        /// ``needsHostCheck(agent:)`` names (Codex, OpenCode and Grok Build): the runner
+        /// ``needsHostCheck(agent:)`` names (each but Claude Code): the runner
         /// doesn't start it, or its binary fails the host check. `problems`
         /// is the host check's reason; empty when no check has run.
         case hostCantStart(AgentRuntimeHarness, problems: [String])
@@ -221,7 +222,7 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// started has no thread to move, so a host that can't run Codex's
     /// app-server keeps new Codex sessions on the terminal. OpenCode: its
     /// session never moves to a terminal (crow#2039), so one that can't start
-    /// here has nowhere to go. Grok Build: the same. Claude Code
+    /// here has nowhere to go. Grok Build and Antigravity: the same. Claude Code
     /// isn't held back: its start says what the host lacks, and
     /// `crow set-runtime terminal` moves it back.
     public static func needsHostCheck(agent: AgentKind) -> Bool {
@@ -270,13 +271,14 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
 extension AgentRuntimeHarness {
     /// The SDK runtime harness that runs `agent` (crow#1872): `claude` for
     /// Claude Code, `codex` for Codex, `opencode` for OpenCode, `grok` for
-    /// Grok Build. Nil for an agent the runtime doesn't run.
+    /// Grok Build, `antigravity` for Antigravity. Nil for an agent the runtime doesn't run.
     public init?(agent: AgentKind) {
         switch agent {
         case .claudeCode: self = .claude
         case .codex: self = .codex
         case .openCode: self = .opencode
         case .grok: self = .grok
+        case .antigravity: self = .antigravity
         default: return nil
         }
     }

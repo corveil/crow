@@ -79,6 +79,24 @@ test('a form with one unnamed field asks its message; a page or a damaged form i
   for (const p of [{ mode: 'url', url: 'https://x' }, { mode: 'form' }, { mode: 'form', requestedSchema: [] }, { mode: '_new', requestedSchema: {} }]) assert.equal(describeElicitation(profile, p), null);
 });
 
+test('a field for the operator\'s own words is part of its question, not one of its own', () => {
+  const own = mockProfile({ ownWordsField: (key) => (key.endsWith('_other') ? null : `${key}_other`) });
+  const choice = { type: 'string', title: 'Color', enum: ['red', 'blue'] };
+  const many = { type: 'array', title: 'Sizes', items: { type: 'string', enum: ['S', 'M'] } };
+  const words = { type: 'string', title: 'Other' };
+  const d = describeElicitation(own, form({ q0: choice, q0_other: words, q1: many, q1_other: words }));
+  assert.equal(d.kind, 'user_input');
+  assert.deepEqual(d.questions.map((q) => q.id), ['q0', 'q1']);
+  const content = (answers) => d.answer('accept', { answers }).result.content;
+  assert.deepEqual(content({ q0: ['red'], q1: ['S', 'M'] }), { q0: 'red', q1: ['S', 'M'] });
+  assert.deepEqual(content({ q0: ['teal'], q1: ['S', 'XXL'] }), { q0_other: 'teal', q1: ['S'], q1_other: 'XXL' });
+  assert.deepEqual(d.answer('accept', { answers: { q0: ['teal'], q1: ['XXL'] } }).answers, { q0: ['teal'], q1: ['XXL'] }, 'the row shows what was said');
+  assert.match(d.answer('accept', { answers: { q0: ['red'] } }).error, /unanswered/);
+  // Without the hook, or without such a field in the form, nothing changes.
+  assert.equal(describeElicitation(profile, form({ q0: choice, q0_other: words })).questions.length, 2);
+  assert.deepEqual(describeElicitation(own, form({ q0: choice })).answer('accept', { answers: { q0: ['red'] } }).result.content, { q0: 'red' });
+});
+
 test('answers: by id or by the question\'s words; a cancel also stops the turn', () => {
   const d = describeAcpRequest(profile, 'elicitation/create', form({ a: field, b: { type: 'integer' } }, ['a', 'b']));
   assert.deepEqual(answerFor(d, { answers: { a: ['x'], b: ['2'] } }).result, { action: 'accept', content: { a: 'x', b: 2 } });

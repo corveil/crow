@@ -68,9 +68,9 @@ const RPC_TIMEOUTS_MS = {
   // message (crow#1823). The New (crow#1834) and the Inbox's
   // Spawn a child (crow#1833) send it. CLI: 300s.
   'spawn-child': 300000,
-  // The host check runs `claude`, `codex`, `opencode` and `grok --version`
-  // (20 s), then their sign-in probes (15 s, Grok Build's 35 s; crow#1875,
-  // crow#2037, crow#2042). CLI: 60s.
+  // The host check runs `claude`, `codex`, `opencode`, `grok` and `agy
+  // --version` (20 s), then their sign-in probes (15 s, Grok Build's 35 s,
+  // Antigravity's 25 s; crow#1875, crow#2037, crow#2042, crow#2044). CLI: 60s.
   'agent-runtime-status': 60000,
   // What New shows before Start (crow#1988): a gh, glab or Jira read, and the
   // same host check.

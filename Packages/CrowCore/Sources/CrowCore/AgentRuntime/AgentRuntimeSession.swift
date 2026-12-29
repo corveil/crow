@@ -8,16 +8,18 @@ import Foundation
 /// through `codex app-server`. `opencode` joined in crow#2036 (epic
 /// crow#2035, ADR 0050): OpenCode 2, driven through its own `opencode serve`.
 /// `grok` joined in crow#2042: Grok Build, driven through `grok agent stdio`
-/// over the Agent Client Protocol. Adding a harness is additive and doesn't
+/// over the Agent Client Protocol, and `antigravity` in crow#2044: Google's
+/// Antigravity, through `agy acp`. Adding a harness is additive and doesn't
 /// change `v` (ADR 0035).
 public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
     case claude
     case codex
     case opencode
     case grok
+    case antigravity
     case unknown(String)
 
-    public static let knownCases: [AgentRuntimeHarness] = [.claude, .codex, .opencode, .grok]
+    public static let knownCases: [AgentRuntimeHarness] = [.claude, .codex, .opencode, .grok, .antigravity]
 
     public var rawValue: String {
         switch self {
@@ -25,6 +27,7 @@ public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
         case .codex: "codex"
         case .opencode: "opencode"
         case .grok: "grok"
+        case .antigravity: "antigravity"
         case .unknown(let raw): raw
         }
     }
@@ -34,7 +37,7 @@ public enum AgentRuntimeHarness: AgentRuntimeOpenEnum {
 /// conversation.
 public struct AgentRuntimeSessionStarted: Sendable, Equatable, Codable {
     /// The harness's own conversation id (for Claude, the SDK session id;
-    /// for Codex, the thread id; for OpenCode and Grok Build, their session id). Resuming by this id, in either runtime,
+    /// for Codex, the thread id; for OpenCode, Grok Build and Antigravity, their session id). Resuming by this id, in either runtime,
     /// continues the same conversation.
     public var conversationID: String
     public var harness: AgentRuntimeHarness

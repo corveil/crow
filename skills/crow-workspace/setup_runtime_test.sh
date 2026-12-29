@@ -233,6 +233,38 @@ not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
 contains "the log names Grok Build" "$grok_out" "Starting Grok Build on the SDK runtime"
 contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
 
+echo "== --runtime sdk with Antigravity (crow#2044): new-session asks for sdk + antigravity, start-agent, no terminal =="
+reset_run --runtime sdk --agent-kind antigravity
+CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=antigravity
+create_session >/dev/null 2>&1
+check "new-session argv" "new-session --name crow-1622-test --runtime sdk --agent antigravity" "$(new_session_line)"
+check "session agent read from new-session" "antigravity" "$SESSION_AGENT_KIND"
+write_test_prompt
+antigravity_out=$( (launch_agent) 2>&1 )
+antigravity_status=$?
+check "launch_agent succeeds" "0" "$antigravity_status"
+contains "start-agent called with the prompt file" "$(cat "$CROW_LOG")" "start-agent --session $SID --prompt-file $(prompt_dest)"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+contains "the log names Antigravity" "$antigravity_out" "Starting Antigravity on the SDK runtime"
+contains "result says sdk" "$(emit_result 2>/dev/null)" '"runtime":"sdk"'
+
+echo "== Antigravity by the configured default (crow#2044): sdk starts, terminal is refused with the way out =="
+reset_run --agent-kind antigravity
+CROW_FAKE_RUNTIME=sdk; CROW_FAKE_AGENT_KIND=antigravity
+create_session >/dev/null 2>&1
+check "new-session names the agent, no runtime" "new-session --name crow-1622-test --agent antigravity" "$(new_session_line)"
+write_test_prompt
+(launch_agent) >/dev/null 2>&1
+check "launch_agent succeeds on sdk" "0" "$?"
+reset_run --agent-kind antigravity
+CROW_FAKE_RUNTIME=terminal; CROW_FAKE_AGENT_KIND=antigravity
+create_session >/dev/null 2>&1
+write_test_prompt
+terminal_out=$( (launch_agent) 2>&1 )
+check "launch_agent refuses a terminal" "1" "$?"
+contains "and says how to start it" "$terminal_out" "Antigravity starts on the SDK runtime only: pass --runtime sdk"
+not_contains "no new-terminal" "$(cat "$CROW_LOG")" "new-terminal"
+
 echo "== --runtime sdk with the config's work agent codex =="
 mkdir -p "$DEV/.claude"
 reset_run
@@ -265,8 +297,10 @@ check "launch_agent succeeds" "0" "$?"
 contains "the log names Codex" "$existing_out" "Starting OpenAI Codex on the SDK runtime"
 
 echo "== --runtime sdk refusals at parse_args, before new-session =="
-expect_parse_death "--agent-kind cursor" "runs Claude Code, Codex, OpenCode and Grok Build only; the agent kind is cursor" --runtime sdk --agent-kind cursor
-expect_parse_death "--agent-kind muse" "runs Claude Code, Codex, OpenCode and Grok Build only" --runtime sdk --agent-kind muse
+expect_parse_death "--agent-kind cursor" "runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only; the agent kind is cursor" --runtime sdk --agent-kind cursor
+expect_parse_death "--agent-kind muse" "runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only" --runtime sdk --agent-kind muse
+expect_parse_death "--agent-kind antigravity with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind antigravity --agent-binary /opt/agy
+expect_parse_death "--agent-kind antigravity --runtime terminal" "Antigravity starts on the SDK runtime only" --runtime terminal --agent-kind antigravity
 expect_parse_death "--agent-kind grok with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind grok --agent-binary /opt/grok
 expect_parse_death "--agent-kind opencode with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind opencode --agent-binary /opt/opencode
 expect_parse_death "--agent-kind codex with --agent-binary" "no --agent-binary" --runtime sdk --agent-kind codex --agent-binary /opt/codex

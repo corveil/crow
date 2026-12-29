@@ -153,6 +153,9 @@ public final class SessionService {
     /// with the session and its worktree. Nil runs the real one. Tests set it,
     /// as above (ADR 0012).
     var grokRuntimeLaunchGate: (@MainActor (Session, String) -> Void)?
+    /// The same for an SDK Antigravity session (crow#2044), whose launch also
+    /// writes the Jira MCP mirror to `~/.gemini/config/mcp_config.json`.
+    var antigravityRuntimeLaunchGate: (@MainActor (Session, String) -> Void)?
     /// The development root Managers run against: `rebuildAllSurfaces` moves
     /// a shared-cwd extra Manager out of it and a primary saved elsewhere back
     /// to it (CROW-1281, crow#1348), an extra's `--add-dir` is built from it

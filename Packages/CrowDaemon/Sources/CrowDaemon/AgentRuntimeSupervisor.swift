@@ -47,10 +47,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// its runner gives it `GROK_LOAD_TIMEOUT_MS` (`grok-profile.mjs`),
         /// and this is longer, so the runner's own reason arrives.
         var grokStart: Duration = .seconds(130)
+        /// The same for an Antigravity runner's `start` (crow#2044): it waits
+        /// up to 7 s for an earlier `agy` of the session to end
+        /// (`OWNER_EXIT_WAIT_MS`), reads the process table twice, then gives
+        /// `agy` 25 s to load the conversation.
+        var antigravityStart: Duration = .seconds(45)
 
         /// How long `harness`'s runner may take to answer `type`.
         func limit(_ type: String, harness: AgentRuntimeHarness) -> Duration {
-            type == "start" && harness == .grok ? max(grokStart, command) : command
+            guard type == "start" else { return command }
+            switch harness {
+            case .grok: return max(grokStart, command)
+            case .antigravity: return max(antigravityStart, command)
+            default: return command
+            }
         }
         var backoffMin: Duration = .milliseconds(100)
         var backoffMax: Duration = .seconds(5)
@@ -76,7 +86,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     struct Tools: Sendable, Equatable {
         var nodePath: String
         /// The harness's executable: `claude`, `codex` (crow#1872),
-        /// `opencode` (crow#2037) or `grok` (crow#2042).
+        /// `opencode` (crow#2037), `grok` (crow#2042) or `agy` (crow#2044).
         var binaryPath: String
         var bundle: AgentRuntimeBundle
         var nodeVersion: String?
@@ -120,8 +130,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// The runner's environment (`AgentRuntimeEnvironment`).
         var environment: @Sendable (UUID) async -> [String: String]
         /// Why the session can't start with this environment, nil when it can:
-        /// an OpenCode or Grok Build session whose workspace has a gateway Crow can't send
-        /// it through (crow#2037). Asked before anything is started.
+        /// an OpenCode, Grok Build or Antigravity session whose workspace has a gateway Crow can't send
+        /// it through (crow#2037), or an Antigravity one whose workspace has any (crow#2044). Asked before anything is started.
         var startRefusal: @Sendable (UUID, _ environment: [String: String]) async -> String? = { _, _ in nil }
         /// Options the session's kind adds to `start`: a review's settings
         /// sources and flag settings (`ReviewSDKLaunch`, #1635). Passed to
@@ -920,7 +930,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // Work sessions (#1622), reviews (#1635), scheduled job runs (#1633)
         // and Managers (crow#1634) on Claude Code, Codex and OpenCode
         // (crow#2037, crow#2039), and work sessions on Grok Build
-        // (crow#2042). The same predicate the create paths use.
+        // (crow#2042) and Antigravity (crow#2044). The same predicate the create paths use.
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
@@ -998,7 +1008,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 reviewAutoPermissionMode: await sessions.reviewAutoPermissionMode(),
                 managerAutoPermissionMode: await sessions.managerAutoPermissionMode(), withoutAsking: withoutAsking)
             // A mode the agent lacks (`auto` on OpenCode without the operator's
-            // choice, crow#2039, or on Grok Build, crow#2042) goes to the runner as asked: it starts in
+            // choice, crow#2039, on Grok Build, crow#2042, or on Antigravity, crow#2044) goes to the runner as asked: it starts in
             // `default` and says so in the view, and that notice's mode is the
             // one kept.
             if AgentRuntimePermissionMode.modes(for: session.agentKind, withoutAsking: withoutAsking).contains(mode) {
@@ -1014,6 +1024,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             codexVersion: tools.harness == .codex ? tools.binaryVersion : nil,
             opencodeVersion: tools.harness == .opencode ? tools.binaryVersion : nil,
             grokVersion: tools.harness == .grok ? tools.binaryVersion : nil,
+            antigravityVersion: tools.harness == .antigravity ? tools.binaryVersion : nil,
             harness: tools.harness.rawValue, createdAt: now())
         // The record first: it names the bundle folder before it exists, so
         // a prune never takes a copy a runner is about to start from.
@@ -1122,14 +1133,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// Why a review's runner can't start on `options`, nil when they keep
     /// the clone's config out: Claude Code's user-only settings sources
     /// (#1635), Codex's and OpenCode's `review_isolation` (crow#1875,
-    /// crow#2039). Grok Build (crow#2042) and any other harness have no
-    /// isolation Crow knows, so their reviews never start.
+    /// crow#2039). Grok Build (crow#2042), Antigravity (crow#2044) and any
+    /// other harness have no isolation Crow knows, so their reviews never start.
     static func reviewOptionsRefusal(_ harness: AgentRuntimeHarness, options: [String: JSONValue]) -> String? {
         let isolated: Bool
         switch harness {
         case .claude: isolated = options["setting_sources"] == reviewSettingSources
         case .codex, .opencode: isolated = options["review_isolation"] == .bool(true)
-        case .grok, .unknown: isolated = false
+        case .grok, .antigravity, .unknown: isolated = false
         }
         guard !isolated else { return nil }
         return "Crow couldn't build this review's runner options, so it won't start a runner that could load "
@@ -1194,7 +1205,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///
     /// Every harness gets `cwd`, `harness`, the permission mode, `resume`
     /// (the session's conversation id: Claude's SDK session id, Codex's
-    /// thread id, OpenCode's and Grok Build's session ids), the model and effort chosen for the
+    /// thread id, OpenCode's, Grok Build's and Antigravity's session ids), the model and effort chosen for the
     /// session when its harness takes them, and `import_history` when the
     /// store holds nothing of the conversation it resumes (crow#1686; Codex's
     /// since crow#1874; OpenCode's runner can't read it back, and says so).
@@ -1218,6 +1229,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///   `sessions.startOptions` adds for it (`gateway`, `exclude_env`). It
     ///   runs work sessions only, so none of the options above that a
     ///   Manager, a job or a review adds.
+    /// - **Antigravity** (crow#2044): the same, and never a `gateway`: a
+    ///   workspace that has one is refused (`sessions.startRefusal`).
     /// - **A harness this crowd doesn't know** gets none: `tools(harness)`
     ///   refuses it before this.
     ///
@@ -1256,7 +1269,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             let extra = await sessions.additionalDirectories(id)
             if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
             if tools.harness == .opencode, withoutAsking { options["run_without_asking"] = .bool(true) }
-        case .grok:
+        case .grok, .antigravity:
             options["binary"] = .string(tools.binaryPath)
         case .unknown:
             break
@@ -2359,6 +2372,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if let codex = slot.record.codexVersion { versions["codex"] = codex }
             if let opencode = slot.record.opencodeVersion { versions["opencode"] = opencode }
             if let grok = slot.record.grokVersion { versions["grok"] = grok }
+            if let antigravity = slot.record.antigravityVersion { versions["antigravity"] = antigravity }
         }
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,

@@ -186,6 +186,13 @@ struct AgentRuntimeStatusTests {
             protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0",
             opencodeMin: "2.6.7", grokMin: ["1.0.122", "2.0.31"], harnesses: ["claude", "codex", "opencode", "grok"]))
 
+    /// One whose runner starts Antigravity as well (crow#2044).
+    static let antigravityBundle = AgentRuntimeBundle(
+        directory: URL(fileURLWithPath: "/crowd/agent-runtime"),
+        versions: AgentRuntimeVersions(
+            protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0",
+            antigravityMin: "1.6.1", harnesses: ["claude", "codex", "opencode", "grok", "antigravity"]))
+
     private func host(
         bundle: Result<AgentRuntimeBundle, AgentRuntimeBundle.LoadError> = .success(bundle),
         node: String? = "/usr/local/bin/node", nodeVersion: String = "v22.11.0\n",
@@ -196,6 +203,8 @@ struct AgentRuntimeStatusTests {
         opencodeAccount: String = Self.opencodeSignedOut,
         grok: String? = nil, grokVersion: String = "grok 2.0.31 (6601fc1d2a9d, public 1.0.122) [unified]\n",
         grokAccount: String = Self.grokSignedIn,
+        antigravity: String? = nil, antigravityVersion: String = "1.6.5\n",
+        antigravityAccount: String = Self.antigravitySignedIn,
         calls: Calls = Calls(), gate: Gate? = nil, probeGate: Gate? = nil
     ) -> AgentRuntimeStatusService.Host {
         AgentRuntimeStatusService.Host(
@@ -211,6 +220,7 @@ struct AgentRuntimeStatusTests {
                 case "codex": return codexVersion
                 case "opencode": return opencodeVersion
                 case "grok": return grokVersion
+                case "agy": return antigravityVersion
                 default: return claudeVersion
                 }
             },
@@ -230,8 +240,18 @@ struct AgentRuntimeStatusTests {
                 calls.add("probe \(node) \(runner) --grok-account \(grok) \(timeout.components.seconds)")
                 await probeGate?.wait()
                 return grokAccount
+            },
+            findAntigravity: { antigravity },
+            probeAntigravityAccount: { node, runner, agy, timeout in
+                calls.add("probe \(node) \(runner) --antigravity-account \(agy) \(timeout.components.seconds)")
+                await probeGate?.wait()
+                return antigravityAccount
             })
     }
+
+    /// The bundle runner's `--antigravity-account` answers (crow#2044), in the
+    /// shape `probeAntigravityAccount` prints (`antigravity-profile.test.mjs`).
+    static let antigravitySignedIn = #"{"type":"antigravity_account","ok":true,"antigravity_version":"1.6.5","state":"signed_in","sign_in_command":"agy login","problem":null}"#
 
     /// The bundle runner's `--grok-account` answers (crow#2042), in the shape
     /// `probeGrokAccount` prints (`grok-profile.test.mjs`).
@@ -360,7 +380,7 @@ struct AgentRuntimeStatusTests {
             "Codex sign-in: signed in (chatgpt).",
         ])
         let json = status.json
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true), "opencode": .bool(false), "grok": .bool(false)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true), "opencode": .bool(false), "grok": .bool(false), "antigravity": .bool(false)]))
         let codex = try #require(json["codex"]?.objectValue)
         #expect(codex["version"] == .string("0.171.0") && codex["ok"] == .bool(true))
         let encoder = JSONEncoder()
@@ -421,7 +441,7 @@ struct AgentRuntimeStatusTests {
                 + "Warning: " + refusal,
         ])
         let json = status.json
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(false), "grok": .bool(false)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(false), "grok": .bool(false), "antigravity": .bool(false)]))
         #expect(try #require(json["bundle"]?.objectValue)["harnesses"] == .null)
 
         // Codex and no Claude Code: nothing can run.
@@ -457,7 +477,7 @@ struct AgentRuntimeStatusTests {
             "Crow's OpenCode sign-in: signed in (2 providers).",
         ])
         let json = status.json
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(true), "grok": .bool(false)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(true), "grok": .bool(false), "antigravity": .bool(false)]))
         #expect(json["opencode"]?.objectValue?["version"] == .string("2.6.7"))
         #expect(json["bundle"]?.objectValue?["opencode_min"] == .string("2.6.7"))
         let account = try #require(json["opencode_account"]?.objectValue)
@@ -628,6 +648,95 @@ struct AgentRuntimeStatusTests {
         for lower in [["1.0.0", "2.0.0"], ["garbage"], [], nil] as [[String]?] {
             versions.grokMin = lower
             #expect(versions.grokFloors == AgentRuntimeHost.grokMinimums, "\(lower ?? [])")
+        }
+    }
+
+    // MARK: - Antigravity (crow#2044)
+
+    @Test("Antigravity: its version, its floor, whether it starts here, and its sign-in, in the payload and the log")
+    func antigravityReported() async throws {
+        let calls = Calls()
+        let lines = Lines()
+        let status = await AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.antigravityBundle), antigravity: "/opt/agy", calls: calls),
+            log: { lines.add($0) }).statusWithAccount()
+        #expect(status.ready(for: .antigravity) && status.warnings.isEmpty)
+        #expect(Set(calls.runs) == [
+            "node --version 5", "claude --version 20", "agy --version 20",
+            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --antigravity-account /opt/agy 25",
+        ])
+        #expect(lines.all == [
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, Antigravity 1.6.5.",
+            "Antigravity sign-in: signed in.",
+        ])
+        let json = status.json
+        #expect(json["harnesses"]?.objectValue?["antigravity"] == .bool(true))
+        #expect(json["antigravity"]?.objectValue?["version"] == .string("1.6.5"))
+        #expect(json["bundle"]?.objectValue?["antigravity_min"] == .string("1.6.1"))
+        let account = try #require(json["antigravity_account"]?.objectValue)
+        #expect(Set(account.keys) == ["state", "sign_in_command", "problem", "checked_at"])
+        #expect(account["state"] == .string("signed_in") && account["sign_in_command"] == .string("agy login"))
+        #expect(account["problem"] == .null)
+    }
+
+    @Test("Signed out, or a probe that fails: Antigravity stays ready, with a warning")
+    func antigravitySignedOutAndFailures() async throws {
+        for (answer, says) in [
+            (#"{"type":"antigravity_account","ok":true,"state":"signed_out","problem":null}"#, "run `agy login`"),
+            ("", "didn't answer"), (#"{"type":"antigravity_account","ok":false,"problem":"it broke"}"#, "it broke"),
+        ] {
+            let lines = Lines()
+            let status = await AgentRuntimeStatusService(
+                host: host(bundle: .success(Self.antigravityBundle), antigravity: "/opt/agy", antigravityAccount: answer),
+                log: { lines.add($0) }).statusWithAccount()
+            #expect(status.ready(for: .antigravity) && status.problems(for: .antigravity).isEmpty)
+            #expect(status.warnings.count == 1 && status.warnings.first?.contains(says) == true, "\(status.warnings)")
+            #expect(lines.all.last?.hasPrefix("WARNING: ") == true)
+        }
+    }
+
+    @Test("Antigravity below its floor, none, or a runner that can't start it: not ready, and no sign-in probe")
+    func antigravityNotReady() async throws {
+        let cases: [(AgentRuntimeStatusService.Host, String)] = [
+            (host(bundle: .success(Self.antigravityBundle), antigravity: "/opt/agy", antigravityVersion: "1.6.0\n"),
+             "Antigravity 1.6.0 is older than 1.6.1"),
+            (host(bundle: .success(Self.antigravityBundle), antigravity: "/opt/agy", antigravityVersion: ""),
+             "reported no version"),
+            (host(bundle: .success(Self.antigravityBundle)), "was not found"),
+            (host(bundle: .success(Self.grokBundle), antigravity: "/opt/agy"), "runner can't start antigravity"),
+        ]
+        for (host, why) in cases {
+            let calls = Calls()
+            var counted = host
+            counted.probeAntigravityAccount = { _, _, _, _ in calls.add("probe"); return Self.antigravitySignedIn }
+            let status = await AgentRuntimeStatusService(host: counted, log: { _ in }).statusWithAccount()
+            #expect(status.ready && !status.ready(for: .antigravity))
+            #expect(status.problems(for: .antigravity).contains { $0.contains(why) }, "\(why)")
+            #expect(calls.runs.isEmpty && status.json["antigravity_account"] == .null)
+        }
+    }
+
+    @Test("A session's start doesn't wait on Antigravity's sign-in probe")
+    func antigravityAccountOffTheCheckPath() async throws {
+        let probeGate = Gate()
+        let service = AgentRuntimeStatusService(
+            host: host(bundle: .success(Self.antigravityBundle), antigravity: "/opt/agy", probeGate: probeGate), log: { _ in })
+        let status = await service.status()
+        #expect(status.ready(for: .antigravity) && status.antigravityAccount == nil)
+        await probeGate.release()
+        #expect(await service.statusWithAccount().antigravityAccount?.state == .signedIn)
+        #expect(await service.status(refresh: true).antigravityAccount?.state == .signedIn)
+    }
+
+    @Test("versions.json's antigravity_min raises crowd's floor and never lowers it")
+    func antigravityFloor() {
+        var versions = Self.antigravityBundle.versions
+        #expect(versions.antigravityFloor == AgentRuntimeHost.antigravityMinimum)
+        versions.antigravityMin = "1.7.2"
+        #expect(versions.antigravityFloor.description == "1.7.2")
+        for lower in ["1.5.0", "garbage", nil] as [String?] {
+            versions.antigravityMin = lower
+            #expect(versions.antigravityFloor == AgentRuntimeHost.antigravityMinimum, "\(lower ?? "nil")")
         }
     }
 
@@ -822,7 +931,7 @@ struct AgentRuntimeStatusTests {
         #expect(bundle["present"] == .bool(true) && bundle["protocol"] == .int(1))
         #expect(bundle["sdk_version"] == .string("0.3.332") && bundle["claude_code_version"] == .string("2.1.332"))
         #expect(bundle["codex_min"] == .null)
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(false), "grok": .bool(false)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(false), "grok": .bool(false), "antigravity": .bool(false)]))
         // Asked only of a Codex the runtime can start (crow#1875).
         #expect(json["codex_account"] == .null)
         // Nor of an OpenCode (crow#2037).

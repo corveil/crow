@@ -291,7 +291,7 @@ struct SDKJobRunnerTests {
         // An agent the SDK doesn't run gets a terminal, with a warning.
         let other = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .cursor, sdkAvailable: true)
         #expect(other.runtime == .terminal)
-        #expect(other.warning?.contains("Claude Code, Codex, OpenCode and Grok Build only") == true)
+        #expect(other.warning?.contains("Claude Code, Codex, OpenCode, Grok Build and Antigravity only") == true)
         #expect(other.warning?.contains("job agent is cursor") == true)
         // OpenCode (crow#2039): the SDK on a host whose check says it starts.
         let ok = AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true)

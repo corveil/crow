@@ -282,6 +282,53 @@ struct AgentRuntimeHostTests {
         #expect(!host(["claude"]).warnings.contains(out.warning!), "not of a Grok Build that can't start here")
     }
 
+    @Test("agy --version is judged against 1.6.1, the oldest that was tried (crow#2044)")
+    func antigravity() {
+        #expect(AgentRuntimeHost.antigravityMinimum.description == "1.6.1")
+        for (banner, version) in [("1.6.1\n", "1.6.1"), ("agy 1.6.5\n", "1.6.5"), ("1.7.0", "1.7.0"), ("2.0.0", "2.0.0")] {
+            #expect(AgentRuntimeHost.checkAntigravity(path: "/x", output: banner)
+                == AgentRuntimeComponentStatus(found: true, version: version, ok: true))
+        }
+        for banner in ["1.6.0", "1.5.4", "0.9.9"] {
+            let old = AgentRuntimeHost.checkAntigravity(path: "/x", output: banner)
+            #expect(old.found && !old.ok && old.problem?.contains("\(banner) is older than 1.6.1") == true, "\(old)")
+        }
+        #expect(!AgentRuntimeHost.checkAntigravity(
+            path: "/x", output: "1.6.5", minimum: AgentRuntimeVersion(major: 1, minor: 7, patch: 0)).ok)
+        for silent in ["", "command failed", nil] {
+            let status = AgentRuntimeHost.checkAntigravity(path: "/x", output: silent)
+            #expect(status.found && !status.ok && status.problem?.contains("reported no version") == true)
+        }
+        let missing = AgentRuntimeHost.checkAntigravity(path: nil, output: nil)
+        #expect(!missing.found && !missing.ok)
+        #expect(missing.problem?.hasPrefix("Antigravity (`agy`) was not found. Install Antigravity 1.6.1 or newer") == true)
+    }
+
+    @Test("Antigravity's sign-in: parsed from the probe's last line, and signed out is only a warning (crow#2044)")
+    func antigravityAccount() {
+        let at = Date(timeIntervalSince1970: 0)
+        func answer(_ fields: String) -> String { "(node:1) a warning\n{\"type\":\"antigravity_account\",\(fields)}\n" }
+        let signedIn = AntigravityAccountStatus(probeOutput: answer(#""ok":true,"state":"signed_in""#), checkedAt: at)
+        #expect(signedIn.state == .signedIn && signedIn.warning == nil)
+        let out = AntigravityAccountStatus(probeOutput: answer(#""ok":true,"state":"signed_out""#), checkedAt: at)
+        #expect(out.state == .signedOut && out.warning?.contains("run `agy login`") == true)
+        for bad in ["", "not json", "{\"type\":\"antigravity_account\",\"ok\":tr", "{\"type\":\"grok_account\",\"ok\":true,\"state\":\"signed_in\"}",
+                    answer(#""ok":true,"state":"later""#), answer(#""ok":false,"problem":"it broke""#)] {
+            let status = AntigravityAccountStatus(probeOutput: bad, checkedAt: at)
+            #expect(status.state == nil && status.problem != nil && status.warning?.contains("couldn't ask") == true, "\(bad)")
+        }
+
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        func host(_ runs: [String]) -> AgentRuntimeStatus {
+            AgentRuntimeStatus(
+                bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: runs),
+                node: ok, claude: ok, antigravity: ok, antigravityAccount: out)
+        }
+        let ready = host(["claude", "antigravity"])
+        #expect(ready.ready(for: .antigravity) && ready.problems.isEmpty && ready.warnings == [out.warning!])
+        #expect(!host(["claude"]).warnings.contains(out.warning!), "not of an Antigravity that can't start here")
+    }
+
     @Test("Crow's OpenCode's sign-ins: parsed from the probe's last line, and signed out is only a warning (crow#2037)")
     func opencodeAccount() {
         let at = Date(timeIntervalSince1970: 0)

@@ -46,7 +46,7 @@ public struct AgentRuntimeVersion: Comparable, Sendable, Hashable, CustomStringC
 }
 
 /// One host requirement of the Agent SDK runtime (`node`, `claude`, `codex`,
-/// `opencode` or `grok`), as the startup check found it. Never carries a path: `agent-runtime-status` reports
+/// `opencode`, `grok` or `agy`), as the startup check found it. Never carries a path: `agent-runtime-status` reports
 /// what was found, not where, like `agents list` (crow#1615).
 public struct AgentRuntimeComponentStatus: Sendable, Equatable {
     /// The binary resolved.
@@ -86,6 +86,9 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     /// The oldest Grok Build of each major the bundle's runner drives
     /// (`GROK_VERSION_FLOORS`, crow#2042). Nil from a bundle built before it.
     public var grokMin: [String]?
+    /// The oldest Antigravity the bundle's runner drives
+    /// (`ANTIGRAVITY_VERSION_FLOOR`, crow#2044). Nil from a bundle built before it.
+    public var antigravityMin: String?
     /// The harnesses the bundle's runner starts, as its `--check` lists them
     /// (crow#1872). Nil from a bundle built before it, whose runner starts
     /// Claude only (``runs(_:)``).
@@ -96,7 +99,8 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     public init(
         present: Bool, protocolVersion: Int? = nil, sdkVersion: String? = nil,
         claudeCodeVersion: String? = nil, nodeMin: String? = nil, codexMin: String? = nil,
-        opencodeMin: String? = nil, grokMin: [String]? = nil, harnesses: [String]? = nil, problem: String? = nil
+        opencodeMin: String? = nil, grokMin: [String]? = nil, antigravityMin: String? = nil,
+        harnesses: [String]? = nil, problem: String? = nil
     ) {
         self.present = present
         self.protocolVersion = protocolVersion
@@ -106,6 +110,7 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
         self.codexMin = codexMin
         self.opencodeMin = opencodeMin
         self.grokMin = grokMin
+        self.antigravityMin = antigravityMin
         self.harnesses = harnesses
         self.problem = problem
     }
@@ -137,7 +142,7 @@ extension AgentRuntimeHarness {
 
 /// Whether this host can run the Agent SDK runtime: the bundle, Node, and
 /// the harnesses it starts, Claude Code (crow#1615), Codex (crow#1872),
-/// OpenCode (crow#2037) and Grok Build (crow#2042).
+/// OpenCode (crow#2037), Grok Build (crow#2042) and Antigravity (crow#2044).
 /// `crow agents runtime-status` and Settings → Experimental show it.
 public struct AgentRuntimeStatus: Sendable, Equatable {
     public var bundle: AgentRuntimeBundleStatus
@@ -159,6 +164,11 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// Whether Grok Build is signed in (crow#2042). Nil when it wasn't asked:
     /// no Grok Build the runtime can start here.
     public var grokAccount: GrokAccountStatus?
+    /// The host's `agy` (crow#2044). Not found is no problem, as for `codex`.
+    public var antigravity: AgentRuntimeComponentStatus
+    /// Whether Antigravity is signed in (crow#2044). Nil when it wasn't asked:
+    /// no Antigravity the runtime can start here.
+    public var antigravityAccount: AntigravityAccountStatus?
 
     public init(
         bundle: AgentRuntimeBundleStatus, node: AgentRuntimeComponentStatus, claude: AgentRuntimeComponentStatus,
@@ -167,7 +177,9 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         opencode: AgentRuntimeComponentStatus = AgentRuntimeHost.checkOpencode(path: nil, output: nil),
         opencodeAccount: OpencodeAccountStatus? = nil,
         grok: AgentRuntimeComponentStatus = AgentRuntimeHost.checkGrok(path: nil, output: nil),
-        grokAccount: GrokAccountStatus? = nil
+        grokAccount: GrokAccountStatus? = nil,
+        antigravity: AgentRuntimeComponentStatus = AgentRuntimeHost.checkAntigravity(path: nil, output: nil),
+        antigravityAccount: AntigravityAccountStatus? = nil
     ) {
         self.bundle = bundle
         self.node = node
@@ -178,6 +190,8 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         self.opencodeAccount = opencodeAccount
         self.grok = grok
         self.grokAccount = grokAccount
+        self.antigravity = antigravity
+        self.antigravityAccount = antigravityAccount
     }
 
     /// The bundle and Node: what every harness needs.
@@ -213,6 +227,7 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         case .codex: codex
         case .opencode: opencode
         case .grok: grok
+        case .antigravity: antigravity
         case .unknown: nil
         }
     }
@@ -227,6 +242,7 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         let harnesses = none ? [
             harnessProblem(.claude), codex.found ? harnessProblem(.codex) : nil,
             opencode.found ? harnessProblem(.opencode) : nil, grok.found ? harnessProblem(.grok) : nil,
+            antigravity.found ? harnessProblem(.antigravity) : nil,
         ] : []
         return ([bundle.problem, node.problem] + harnesses).compactMap { $0 }
     }
@@ -244,9 +260,10 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// warning, not a problem, since its sessions still start and say so
     /// themselves, and a terminal Codex would be signed out too. A Crow
     /// OpenCode that is signed out names its own sign-in command (crow#2037),
-    /// and a signed-out Grok Build says to run `grok login` (crow#2042).
+    /// a signed-out Grok Build says to run `grok login` (crow#2042), and a
+    /// signed-out Antigravity `agy login` (crow#2044).
     public var warnings: [String] {
-        var out = [node.warning, claude.warning, codex.warning, opencode.warning, grok.warning].compactMap { $0 }
+        var out = [node.warning, claude.warning, codex.warning, opencode.warning, grok.warning, antigravity.warning].compactMap { $0 }
         if ready {
             for harness in AgentRuntimeHarness.knownCases where component(for: harness)?.found == true {
                 if !ready(for: harness), let problem = harnessProblem(harness) { out.append(problem) }
@@ -255,6 +272,7 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         if ready(for: .codex), let warning = codexAccount?.warning { out.append(warning) }
         if ready(for: .opencode), let warning = opencodeAccount?.warning { out.append(warning) }
         if ready(for: .grok), let warning = grokAccount?.warning { out.append(warning) }
+        if ready(for: .antigravity), let warning = antigravityAccount?.warning { out.append(warning) }
         return out
     }
 }
@@ -301,6 +319,12 @@ public enum AgentRuntimeHost {
         AgentRuntimeVersion(major: 1, minor: 0, patch: 122), AgentRuntimeVersion(major: 2, minor: 0, patch: 31),
     ]
 
+    /// The oldest Antigravity the runtime drives (crow#2044): the older of the
+    /// two the probe ran, 1.6.1 and 1.6.5 (crow#2043). A bundle's own floor
+    /// (`ANTIGRAVITY_VERSION_FLOOR`) is used when it is higher, and a runtime
+    /// test keeps the two equal.
+    public static let antigravityMinimum = AgentRuntimeVersion(major: 1, minor: 6, patch: 1)
+
     /// `node --version` answers at once; 5 s only absorbs a loaded host.
     public static let nodeTimeout: Duration = .seconds(5)
     /// `claude --version` can take far longer than node: a native CLI's first
@@ -329,6 +353,12 @@ public enum AgentRuntimeHost {
     /// than the others: it ends within 33 s, and after the check's 20 s that is
     /// still inside every caller's wait (60 s).
     public static let grokAccountTimeout: Duration = .seconds(35)
+    /// `agy --version`: a native binary's banner.
+    public static let antigravityTimeout: Duration = .seconds(20)
+    /// The Antigravity sign-in probe (crow#2044): Node, then `agy --version`
+    /// and `agy login --status`, which get 20 s together
+    /// (`ANTIGRAVITY_PROBE_TIMEOUT_MS`), so its own reason arrives.
+    public static let antigravityAccountTimeout: Duration = .seconds(25)
 
     /// The `node` the runtime would run: `CROW_AGENT_SDK_NODE`, else the first
     /// `node` on the login-shell PATH.
@@ -477,6 +507,27 @@ public enum AgentRuntimeHost {
         if let floor, version < floor {
             return .init(found: true, version: shown, ok: false, problem:
                 "Grok Build \(shown) is older than \(floor), the oldest \(floor.major).x the Agent SDK runtime can start. Update Grok Build.")
+        }
+        return .init(found: true, version: shown, ok: true)
+    }
+
+    /// Judge `agy` (crow#2044). Older than `minimum` (``antigravityMinimum``, or
+    /// the bundle's floor when that is higher) is a problem: the runner refuses it.
+    public static func checkAntigravity(
+        path: String?, output: String?, minimum: AgentRuntimeVersion = antigravityMinimum
+    ) -> AgentRuntimeComponentStatus {
+        guard path != nil else {
+            return .init(found: false, ok: false, problem:
+                "Antigravity (`agy`) was not found. Install Antigravity \(minimum) or newer, or point defaults.binaries at it.")
+        }
+        guard let output, let version = parseAnyVersion(output) else {
+            return .init(found: true, ok: false, problem:
+                "`agy --version` reported no version within \(seconds(antigravityTimeout)) s.")
+        }
+        let shown = version.description
+        guard version >= minimum else {
+            return .init(found: true, version: shown, ok: false, problem:
+                "Antigravity \(shown) is older than \(minimum), the oldest the Agent SDK runtime can start. Update Antigravity.")
         }
         return .init(found: true, version: shown, ok: true)
     }

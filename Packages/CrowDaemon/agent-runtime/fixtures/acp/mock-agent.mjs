@@ -43,7 +43,8 @@ const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
  * @param {object} config  `{version, protocolVersion, systemPrompt, additionalDirectories, load, resume, image, http, modes, models,
  *   efforts: [levels] or {model: [levels], the first its default}, resetsEffort: a new model starts at its default even when it has the
  *   level, modelMode: the mode a new model goes into, endMode: the one it goes into
- *   as a turn ends, noticeFirst: it names either before its answer, not after, both in one write, ignore: [methods it never answers], errors: {method: {code, message, data}}, answers: {method: result}, replay: [updates], messageIds, askOnLoad}`
+ *   as a turn ends, noticeFirst: it names either before its answer, not after, both in one write, ignore: [methods it never answers], errors: {method: {code, message, data}}, answers: {method: result}, replay: [updates], messageIds, askOnLoad,
+ *   joins: a prompt sent during a turn goes into it, and the earlier one is answered then ('refused': the later one is), usage: each answer's}`
  */
 export function createMockAgent({ write, exit }, config = {}) {
   const c = {
@@ -137,6 +138,8 @@ export function createMockAgent({ write, exit }, config = {}) {
     }
   }
 
+  const respondTo = (id, result) => send({ id, result: { ...result, ...(c.usage ? { usage: c.usage } : {}) } });
+
   async function onRequest({ id, method, params = {} }) {
     if (c.ignore.includes(method)) return;
     if (c.errors[method]) { send({ id, error: c.errors[method] }); return; }
@@ -172,13 +175,21 @@ export function createMockAgent({ write, exit }, config = {}) {
       }
       case '_mock/steer': respond({}); say(params.sessionId, `Heard: ${params.text}`); return;
       case 'session/prompt': {
-        running = { id, session: params.sessionId, cancelled: false };
         const text = params.prompt.filter((b) => b.type === 'text').at(-1).text;
+        if (running && c.joins === 'refused') { send({ id, error: { code: -32603, message: 'busy' } }); return; }
+        if (running && c.joins) {
+          respondTo(running.id, { stopReason: 'end_turn' });
+          running.id = id;
+          say(params.sessionId, `Heard: ${text}`);
+          return;
+        }
+        const mine = { id, session: params.sessionId, cancelled: false };
+        running = mine;
         if (text === 'fail') { send({ id, error: { code: -32603, message: 'Internal error', data: { details: 'the model is overloaded' } } }); running = null; return; }
         const stopReason = await turn(params.sessionId, text);
         running = null;
         const result = { stopReason, ...(c.answerMeta ? { _meta: c.answerMeta } : {}) };
-        if (c.endMode && mode !== c.endMode) answerInMode({ id, result }, params.sessionId, c.endMode); else respond(result);
+        if (c.endMode && mode !== c.endMode) answerInMode({ id: mine.id, result }, params.sessionId, c.endMode); else respondTo(mine.id, result);
         return;
       }
       default: send({ id, error: { code: -32601, message: 'Method not found' } });

@@ -131,8 +131,8 @@ Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 
 Claude Code, Codex and OpenCode (2.6.7 or newer) run on the
 [SDK runtime](agent-runtime.md) as well as in a terminal, and so do Grok Build's
-work sessions (1.0.122 or newer on 1.x, 2.0.31 or newer). The other three run in a
-terminal only. Studies in December 2026 asked
+work sessions (1.0.122 or newer on 1.x, 2.0.31 or newer) and Antigravity's (1.6.1
+or newer). The other two run in a terminal only. Studies in December 2026 asked
 what each could run on instead, and
 [ADR 0050](adr/0050-terminal-only-agents-verdicts.md) records the verdicts. The
 work is epic [#2035](https://github.com/corveil/crow/issues/2035). OpenCode's
@@ -141,29 +141,30 @@ sessions with [#2037](https://github.com/corveil/crow/issues/2037), and its
 reviews, jobs and Managers with
 [#2039](https://github.com/corveil/crow/issues/2039). Grok Build's client came with
 [#2041](https://github.com/corveil/crow/issues/2041) and its work sessions with
-[#2042](https://github.com/corveil/crow/issues/2042). An OpenCode or Grok Build
-session doesn't switch between the runtimes.
+[#2042](https://github.com/corveil/crow/issues/2042). Antigravity's work sessions
+came with [#2044](https://github.com/corveil/crow/issues/2044), on the same client.
+An OpenCode, Grok Build or Antigravity session doesn't switch between the runtimes.
 
 | | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
 |---|---|---|---|---|---|
-| **Runs in Crow** | Work sessions, reviews, jobs and Managers, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037), [#2039](https://github.com/corveil/crow/issues/2039)) | No | Work sessions, on 1.0.122 or newer 1.x, and 2.0.31 or newer ([#2042](https://github.com/corveil/crow/issues/2042)) | No | No |
+| **Runs in Crow** | Work sessions, reviews, jobs and Managers, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037), [#2039](https://github.com/corveil/crow/issues/2039)) | No | Work sessions, on 1.0.122 or newer 1.x, and 2.0.31 or newer ([#2042](https://github.com/corveil/crow/issues/2042)) | Work sessions, on 1.6.1 or newer, not in a workspace with a gateway ([#2044](https://github.com/corveil/crow/issues/2044)) | No |
 | **Verdict** | Move | Replaced by Grok Build | Move: the probe says go, with limits ([below](#grok-build-over-acp-probed-2026-12-29)) | Move: the probe says go, with limits ([below](#antigravity-over-acp-probed-2026-12-29)) | Move, after a probe and Meta's terms |
 | **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | **Run** on 1.0.122 and 2.0.31 | **Run** on 1.6.1 and 1.6.5 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
-| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default, on both. Finishing a plan is a card with **Approve** and **Keep planning**. In default, some commands run unasked ([below](#grok-build-over-acp-probed-2026-12-29)) | Default, accept edits and plan. **Plan asks before an edit; it doesn't refuse it.** Auto sandboxes commands, but its file tools wrote outside the project unasked, so Auto only where the operator lets a session run without asking ([below](#antigravity-over-acp-probed-2026-12-29)) | Not checked |
-| **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | The user's own: 1.x at xAI, 2.x through a cursor.com page. Crow never reads the token ([Sign-in](agent-runtime.md#sign-in)) | Its own: `agy login`, in a terminal. Signed out, a session is refused with ACP's own error | Not checked |
+| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default, on both. Finishing a plan is a card with **Approve** and **Keep planning**. In default, some commands run unasked ([below](#grok-build-over-acp-probed-2026-12-29)) | Default, accept edits and plan. **Plan asks before an edit; it doesn't refuse it.** Auto sandboxes commands, but its file tools wrote outside the project unasked, so Crow doesn't offer Auto ([below](#antigravity-over-acp-probed-2026-12-29)) | Not checked |
+| **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | The user's own: 1.x at xAI, 2.x through a cursor.com page. Crow never reads the token ([Sign-in](agent-runtime.md#sign-in)) | Its own: `agy login`, in a terminal. Signed out, a session is refused with ACP's own error. Crow asks `agy login --status` and never reads the token ([Sign-in](agent-runtime.md#sign-in)) | Not checked |
 | **A review loads nothing from the clone** | Yes, checked at each start ([OpenCode reviews](agent-runtime.md#opencode-reviews)) | Not checked | An untrusted clone loaded nothing on either version. Not tried as a review | **No:** a clone's `.agents/` hooks and MCP servers ran, with no trust question | Not checked |
 | **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
 | **A message with a rejection** | Yes | No: ACP has no place for one | No. A rejection ends the turn, and the next message reaches the model right after it | No. A rejection ends the turn, and the next message reaches the model right after it | Not checked |
 | **Questions** | Yes | No | Yes, vendor method, even to a client that offers ACP's forms | Yes, as ACP forms | Yes |
-| **Crow's brief** | Yes, a session instruction entry | Not checked | Yes, in the vendor field `_meta.rules`, on a new session and each resume. ACP's `systemPrompt` is not advertised, and a text block did not work | Yes, in the vendor field `_meta.antigravity.systemPrompt`. ACP's own `systemPrompt` is not advertised. A text block worked too | Yes, `developerPrompt`; it replaces the user's own |
-| **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Both. Steering is a vendor method, and turns off if a version lacks it; Crow holds the queue | Steer: yes, a second prompt, but the shared client can't send one that way yet. Queue: Crow would hold it | Both |
-| **Interrupt, resume by id, model choice** | Yes | Yes | Yes, also after a kill and after an update from 1.x to 2.x | Yes, also after a kill. A resume forgets the mode, model and effort | Yes |
-| **Usage** | Yes | No over ACP | Yes, per turn; none for a turn cut before a model call finished | Yes, per turn, without subagents; none for a failed turn | Yes |
+| **Crow's brief** | Yes, a session instruction entry | Not checked | Yes, in the vendor field `_meta.rules`, on a new session and each resume. ACP's `systemPrompt` is not advertised, and a text block did not work | Yes, in the vendor field `_meta.antigravity.systemPrompt`, on a new session and each resume. It outlives a compaction, which the client can't see. ACP's own `systemPrompt` is not advertised. A text block worked too | Yes, `developerPrompt`; it replaces the user's own |
+| **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Both. Steering is a vendor method, and turns off if a version lacks it; Crow holds the queue | Both. A steer is a second prompt, which joins the running turn; Crow holds the queue | Both |
+| **Interrupt, resume by id, model choice** | Yes | Yes | Yes, also after a kill and after an update from 1.x to 2.x | Yes, also after a kill. A resume forgets the mode, model and effort, so Crow sends them again | Yes |
+| **Usage** | Yes | No over ACP | Yes, per turn; none for a turn cut before a model call finished | Yes, per turn, without subagents; none for a failed turn or one `agy` starts by itself | Yes |
 | **Subagents** | Yes | Partly | Yes: the subagent's own rows arrive, under its own session id. 2.x links them to the tool call from the start, 1.x only at the end ([below](#grok-build-over-acp-probed-2026-12-29)) | Partly: only a subagent's tool calls that needed approval arrive | Yes |
-| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, through a relay in the runner, since a command can read a key Grok holds. Refused when a Grok config of the user's names an address of its own | Yes, but only through a relay in the runner: a command can read a key `agy` holds | Probably, with an API key |
-| **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Yes, once the runner records the conversation id, which hooks do today | Yes |
+| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, through a relay in the runner, since a command can read a key Grok holds. Refused when a Grok config of the user's names an address of its own | **No: refused, with the reason.** It would need a relay in the runner that speaks Gemini's format, since a command can read a key `agy` holds | Probably, with an API key |
+| **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Yes: the runner's conversation id is recorded, as hooks do for a terminal. Not a subagent's own transcript | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992), probe [#2040](https://github.com/corveil/crow/issues/2040) | [#1993](https://github.com/corveil/crow/issues/1993), probe [#2043](https://github.com/corveil/crow/issues/2043) | [#1994](https://github.com/corveil/crow/issues/1994) |
 
 For Muse Code, a "yes" here comes from the vendor's docs or source. Nobody has
@@ -185,6 +186,21 @@ What a Grok Build work session does and doesn't do is in
   - **Behind the gateway,** no request went past the relay. That took more than the flag: 1.0.122 asked `api.x.ai` once until `GROK_XAI_API_BASE_URL` was set as well, 2.0.31 asks for a model by the relay's id and not its name, and a signed-in 1.0.122 sends its sign-in, not the token, to a model's address. With a proxy set and no `NO_PROXY`, both sent requests for the relay to the proxy, and 1.0.122 couldn't start, until the runner exempted the relay's address.
   - **Not run:** a real gateway, a real model on 1.x, and 2.x signed in through this code (the probe below ran 2.x signed in on a relay).
 - **The gateway's models** reach Grok under ids of Crow's own (`crow-corveil/<model>`), each with an address and a token of the relay's. Grok may save that list, token included, in `~/.grok/models_cache.json`. The token is dead once the session's relay closes.
+
+### Antigravity on the SDK runtime
+
+What an Antigravity work session does and doesn't do is in
+[SDK runtime: Antigravity](agent-runtime.md#antigravity). How it is built:
+
+- **A profile over the shared ACP client** (`antigravity-profile.mjs`), with no request of its own. The client still names no agent. What it had to learn is off unless a profile turns it on, so Grok Build's behaviour and recordings didn't change:
+  - **`promptsJoin`:** a steer is another `session/prompt`. The turn ends with the answer to the last one open.
+  - **`turnEnd`:** what the answer and the last message say about how a turn went. That is how a failed turn, and one that a rejection ended, are told from a finished one.
+  - **`startsTurns`:** rows that arrive with no turn open get one. It ends after 30 seconds of quiet with nothing running or waiting, and the notice `turn_end_unknown` says that this is a guess. A message sent meanwhile goes into it, and the answer to that message ends it. How `agy` takes one then hasn't been seen. The `Stop` hook could say more, but Crow puts no hooks in an SDK session.
+  - **`leftRunning`:** a daemon's row isn't closed with its turn, and a notice names it.
+  - **`oneProcess`:** the runner writes the pid and start time of its `agy` to a file before it opens the conversation. The next runner waits for that process, 7 seconds at most, and refuses the start if it is still there.
+  - **`ownWordsField`:** the "Other" beside a question is the question's own-words answer.
+- **How it was checked:** every recording of 1.6.1 and 1.6.5 is played through the profile in `antigravity-profile.test.mjs`, and both versions give the same rows, turns and requests. The rest runs against a scripted ACP agent.
+- **Not run:** this code against a real `agy`, and a session in an installed Crow. The recordings leave open how `agy` takes a steer while an approval is open or during a turn it started itself, `session/cancel` during such a turn, and an error after the turn's first model call.
 
 ### Grok Build over ACP, probed 2026-12-29
 
@@ -287,13 +303,13 @@ What a Grok Build work session does and doesn't do is in
 - **Reviews stay off.** `agy` itself keeps nothing of a clone out, so a review needs its own work and proof first (ADR 0050, decision 4).
 - **Set `AGY_CLI_DISABLE_AUTO_UPDATE=true`,** or `agy` can replace itself.
 
-**What the shared ACP client can't do for it yet.** These recordings were also played through [the client](../Packages/CrowDaemon/agent-runtime/README.md#the-shared-acp-client-crow2041) with a trial profile. Turns, approvals, rejections, cancels, resume, the brief and earlier turns came out right with profile fields alone. These didn't, and need a change in the client or a new profile hook:
+**What the shared ACP client couldn't do for it.** These recordings were also played through [the client](../Packages/CrowDaemon/agent-runtime/README.md#the-shared-acp-client-crow2041) as it was before [#2044](https://github.com/corveil/crow/issues/2044), with a trial profile. Turns, approvals, rejections, cancels, resume, the brief and earlier turns came out right with profile fields alone. These didn't, and [#2044](#antigravity-on-the-sdk-runtime) changed the client for them:
 
-- **A steer runs twice.** For `agy` a steer is a second `session/prompt`. It answers the first one with `end_turn` within about 20 ms, and the work goes on under the second. The client takes that answer as the turn's end: it closes the running command's row as interrupted, and after 2 seconds sends the steer again as a new turn. Until that changes, the profile should have no `steer`, so that a steer waits for the turn to end.
-- **A failed turn looks finished.** An error from the model (400, 401, 403 and 500 were tried) arrives as an ordinary message that starts with `⚠ agent executor error:`, with `end_turn` and no `usage`. A profile's `failure` hook sees only refused prompts. A 500 isn't retried. **A 429 is retried in silence:** after 90 seconds and 7 requests, the client had been told nothing about it.
-- **A turn `agy` starts by itself has no turn to go in.** A background command or a one-shot timer keeps the prompt open, so those are fine. A daemon that ends, and a cron schedule, start one after the prompt was answered. Its text, tool calls and approvals arrive, with nothing to say that it's over. The `Stop` hook does say so, with `fullyIdle: true`. It comes with `fullyIdle: false` while background work is left, and not at all after a rejection or a cancel.
-- **A question shows as a form.** `agy` adds an optional "Other" field to each question, and the client draws a form with an optional field as a form card, not a question card. The answer still works.
-- **A subagent's rows look like the main agent's.** They come under the main session's id. What marks them is the tool call id, `<subagent's conversation id>:<call id>`. The `invoke_subagent` call is finished at once and doesn't name the subagent. Its text, its reads and its answer never arrive. The prompt stays open until it is done.
+- **A steer ran twice.** For `agy` a steer is a second `session/prompt`. It answers the first one with `end_turn` within about 20 ms, and the work goes on under the second. The client took that answer as the turn's end, closed the running command's row as interrupted, and after 2 seconds sent the steer again as a new turn.
+- **A failed turn looked finished.** An error from the model (400, 401, 403 and 500 were tried) arrives as an ordinary message that starts with `⚠ agent executor error:`, with `end_turn` and no `usage`. A 500 isn't retried. **A 429 is retried in silence:** after 90 seconds and 7 requests, the client had been told nothing about it. That one is still so.
+- **A turn `agy` starts by itself had no turn to go in.** A background command or a one-shot timer keeps the prompt open, so those are fine. A daemon that ends, and a cron schedule, start one after the prompt was answered. Its text, tool calls and approvals arrive, with nothing to say that it's over. The `Stop` hook does say so, with `fullyIdle: true`. It comes with `fullyIdle: false` while background work is left, and not at all after a rejection or a cancel.
+- **A question showed as a form.** `agy` adds an optional "Other" field to each question.
+- **A subagent's rows looked like the main agent's.** They come under the main session's id. What marks them is the tool call id, `<subagent's conversation id>:<call id>`. The `invoke_subagent` call is finished at once and doesn't name the subagent. Its text, its reads and its answer never arrive. The prompt stays open until it is done.
 
 **Not checked:** a real gateway (it was a stand-in), its `openai` format (`agy` asks at `/v1/chat/completions`, and the stand-in didn't answer), an HTTP MCP server from the client (a stdio one works), `agy acp --process-per-session`, a paid plan, a real quota limit, an image with a real model, and the brief on `session/load`.
 
@@ -1943,7 +1959,10 @@ didn't use them, for three reasons:
 ADR 0050 is the decision this note asked for. It uses `agy acp`, not stream-json,
 which can't take an approval from outside. The probe says go: see
 [Antigravity over ACP](#antigravity-over-acp-probed-2026-12-29), where the version
-floor is 1.6.1, not 1.5.0.
+floor is 1.6.1, not 1.5.0. Work sessions run on it since
+[#2044](https://github.com/corveil/crow/issues/2044)
+([Antigravity on the SDK runtime](#antigravity-on-the-sdk-runtime)). The rest of this
+section is about the terminal.
 
 **Self-host gap — not wired, and not permanent as this page used to say.** The
 `agy` binary is **closed-source** and signs in with **Google Sign-In / GCP**, so

@@ -3,8 +3,9 @@
 // acp-events, acp-requests, acp-bridge, acp-history) name no agent and read
 // no vendor field; what an agent does its own way is a field or hook here.
 //
-// Grok Build's is grok-profile.mjs (crow#2042). The shared files' own tests
-// bring a mock's (fixtures/acp/profiles.mjs).
+// Grok Build's is grok-profile.mjs (crow#2042), and Antigravity's is
+// antigravity-profile.mjs (crow#2044). The shared files' own tests bring a
+// mock's (fixtures/acp/profiles.mjs).
 
 import { compareVersions } from './codex-app-server.mjs';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
@@ -18,7 +19,8 @@ const MCP_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MCP_FIELDS = new Set(['command', 'args', 'env', 'url', 'http_headers', 'enabled']);
 const MAX_WRITABLE_ROOTS = 16;
 const HOOKS = ['launch', 'versionOf', 'signInProblem', 'brief', 'optionRequests', 'optionScope', 'requestSession', 'steer', 'read', 'tool', 'usage',
-  'failure', 'eventId', 'messageId', 'timeOf', 'currentOptions'];
+  'failure', 'eventId', 'messageId', 'timeOf', 'currentOptions', 'turnEnd', 'sessionOf', 'leftRunning', 'ownWordsField'];
+const FLAGS = ['gateway', 'reviews', 'rejectionEndsTurn', 'promptsJoin', 'startsTurns', 'subagentCallsReturn', 'oneProcess'];
 
 /**
  * @typedef {object} AcpProfile
@@ -38,6 +40,8 @@ const HOOKS = ['launch', 'versionOf', 'signInProblem', 'brief', 'optionRequests'
  * @property {number} [loadTimeoutMs]
  * @property {boolean} [gateway]         `launch` can route the agent through the gateway. Without it a gateway is refused.
  * @property {boolean} [reviews]         `launch` keeps a pull request's own files out. Without it a review is refused.
+ * @property {boolean} [oneProcess]      Two processes on one conversation damage it, and the agent doesn't stop the second. A process
+ *   Crow stopped has to be gone before the next one starts: until then the start fails, and says so.
  *
  * What the session runs with:
  * @property {Record<string, string>} [modes]  Crow's permission mode → the agent's mode id. The profile has it, not the
@@ -57,6 +61,8 @@ const HOOKS = ['launch', 'versionOf', 'signInProblem', 'brief', 'optionRequests'
  * @property {boolean} [rejectionEndsTurn]  A declined approval ends the turn, and the next message reads as the reason.
  *   The request says so.
  * @property {Function} [requestSession]  `(params) => sessionId`: which session asked, when it isn't `params.sessionId`.
+ * @property {Function} [ownWordsField]   `(field, fields) => field | null`: the form field that takes an answer to `field` in the operator's own
+ *   words, for an agent that puts one beside each question. The two show as one question.
  * @property {Record<string, Function>} [requests]  Vendor requests (finishing a plan, a question of its own) by method:
  *   `(params) => description | null`, in the shape acp-requests.mjs returns. Null, or a method with none, is answered
  *   "Method not found".
@@ -69,8 +75,16 @@ const HOOKS = ['launch', 'versionOf', 'signInProblem', 'brief', 'optionRequests'
  * @property {Function} [eventId]   `(params) => string | null`: an update's own id. One that comes twice is dropped.
  * @property {Function} [messageId] `(update) => string | null`, when it isn't ACP's `messageId`.
  * @property {Function} [timeOf]    `(params) => ms | null`: when a replayed update happened.
+ * @property {Function} [sessionOf] `(params) => sessionId | null`: whose update it is, for an agent that sends a subagent's under the main session.
+ * @property {boolean} [subagentCallsReturn]  The call that starts a subagent ends at once, and the subagent goes on.
+ * @property {Function} [turnEnd]   `({lastChunk, declined}) => {failure} | {declined: true} | null`: how a turn that ended with `end_turn` really
+ *   ended. `lastChunk` is the last update's text, when that was the main agent's text; `declined`: an approval was turned down, and nothing new came after it.
+ * @property {boolean} [startsTurns]  The agent begins turns by itself, with no prompt, and doesn't say when one is over (acp-events.mjs).
+ * @property {Function} [leftRunning]  `(call) => boolean`: this call goes on after its turn, and says later how it ended.
  * @property {Function} [steer]     `({sessionId, commandId, prompt}) => [method, params] | null`: put a message into the running turn. Its
  *   answer means the agent has it. Without one a steer waits its turn.
+ * @property {boolean} [promptsJoin]  A prompt sent during a turn goes into it. The agent answers the earlier prompt then, and the work goes on
+ *   under the new one. So this is how to steer, and the turn is over with the last answer.
  */
 
 /** Check a profile's shape, and fill in what is left out. A mistake here is a programmer's, so it throws. */
@@ -81,11 +95,12 @@ export function defineAcpProfile(p) {
   if (!p.capabilities) wrong('capabilities is missing');
   if (typeof p.launch !== 'function') wrong('launch is missing');
   for (const hook of HOOKS) if (p[hook] !== undefined && typeof p[hook] !== 'function') wrong(`${hook} must be a function`);
+  for (const flag of FLAGS) if (p[flag] !== undefined && typeof p[flag] !== 'boolean') wrong(`${flag} must be true or false`);
   for (const v of p.versionFloors || []) if (!SEMVER_RE.test(v)) wrong(`${v} is not a version`);
   if (p.modes && !p.modes.default) wrong('modes needs a default');
   return Object.freeze({
-    versionFloors: [], modes: null, requests: {}, signInHelp: '', gateway: false, reviews: false, rejectionEndsTurn: false, ...p,
-    capabilities: { ...p.capabilities, turns: { ...p.capabilities.turns, supports_active_steering: typeof p.steer === 'function' } },
+    versionFloors: [], modes: null, requests: {}, signInHelp: '', ...Object.fromEntries(FLAGS.map((f) => [f, false])), ...p,
+    capabilities: { ...p.capabilities, turns: { ...p.capabilities.turns, supports_active_steering: typeof p.steer === 'function' || p.promptsJoin === true } },
   });
 }
 

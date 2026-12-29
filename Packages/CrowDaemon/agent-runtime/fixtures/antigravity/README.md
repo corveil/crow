@@ -1,6 +1,6 @@
 # Antigravity recordings
 
-Raw ACP traffic between a small test client and a real `agy acp`, recorded on 2026-12-29 for [#2043](https://github.com/corveil/crow/issues/2043). They are for the tests of Antigravity's profile for the [shared ACP client](../../README.md#the-shared-acp-client-crow2041). No test reads them yet.
+Raw ACP traffic between a small test client and a real `agy acp`, recorded on 2026-12-29 for [#2043](https://github.com/corveil/crow/issues/2043). `antigravity-profile.test.mjs` plays them through [Antigravity's profile](../../README.md#the-antigravity-profile-crow2044), and `scripts/write-antigravity-runner-goldens.mjs` writes the `antigravity-*.json` goldens from them.
 
 - **Folders:** `recordings/<agy version>/<scenario>.ndjson`, the same 14 scenarios on 1.6.1 and 1.6.5.
 - **Format:** the same line types as `fixtures/grok/recordings/`. A header says what the scenario does. After it, `expect_outbound` is a frame the client sent, `emit_inbound` a frame `agy` sent, and `runtime_exit` its end. `at_ms` counts from the first frame.

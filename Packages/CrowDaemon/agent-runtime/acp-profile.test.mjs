@@ -15,7 +15,7 @@ test('a profile\'s mistakes are named', () => {
   const good = { id: 'x', name: 'X', capabilities: {}, launch };
   for (const [more, says] of [
     [{ id: 'Grok Build' }, /id must be/], [{ name: '' }, /name is missing/], [{ capabilities: null }, /capabilities/], [{ launch: 'grok' }, /launch/],
-    [{ steer: true }, /steer must be a function/], [{ versionFloors: ['1.0'] }, /1.0 is not a version/], [{ modes: { plan: 'p' } }, /needs a default/],
+    [{ steer: true }, /steer must be a function/], [{ turnEnd: true }, /turnEnd must be a function/], [{ promptsJoin: 'yes' }, /promptsJoin must be true or false/], [{ oneProcess: 1 }, /oneProcess must be/], [{ versionFloors: ['1.0'] }, /1.0 is not a version/], [{ modes: { plan: 'p' } }, /needs a default/],
   ]) assert.throws(() => defineAcpProfile({ ...good, ...more }), says);
   assert.throws(() => defineAcpProfile(null), /id must be/);
 });
@@ -23,6 +23,7 @@ test('a profile\'s mistakes are named', () => {
 test('steering is a capability only with a way to steer', () => {
   assert.equal(profile.capabilities.turns.supports_active_steering, false);
   assert.equal(mockProfile({ steer: () => null }).capabilities.turns.supports_active_steering, true);
+  assert.equal(mockProfile({ promptsJoin: true }).capabilities.turns.supports_active_steering, true);
 });
 
 test('each major has its floor, a newer one passes, and one nobody can read is let through', () => {
@@ -80,6 +81,6 @@ test('MCP servers in ACP\'s words; an HTTP one needs an agent that takes them', 
 test('the shared files name no agent', () => {
   for (const file of ['acp-client', 'acp-events', 'acp-requests', 'acp-bridge', 'acp-history']) {
     const source = readFileSync(new URL(`./${file}.mjs`, import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /grok|x\.ai|gemini|cursor|goose/i, file);
+    assert.doesNotMatch(source, /grok|x\.ai|gemini|antigravity|\bagy\b|cursor|goose/i, file);
   }
 });

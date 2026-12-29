@@ -364,6 +364,39 @@ const check = (name, cond) => {
     check('a failed ask: unknown, and why', failed.r['Grok Build sign-in'].text === 'unknown' && /signed in: It hung\.$/.test(failed.warn));
   }
 
+  // crow#2044: Antigravity, judged as the others are, and the user's own sign-in.
+  console.log('\nAntigravity (crow#2044):');
+  {
+    const agyOk = { found: true, version: '1.6.5', ok: true, warning: null, problem: null };
+    const bundle = { ...READY.bundle, antigravity_min: '1.6.1', harnesses: ['claude', 'codex', 'opencode', 'grok', 'antigravity'] };
+    const none = await show(host({ bundle }));
+    check('none on the host: not found, unmarked, no warning', none.r.Antigravity && none.r.Antigravity.text === 'not found'
+      && !none.r.Antigravity.bad && none.warn === '' && !none.r['Antigravity sign-in']);
+
+    const old = 'Antigravity 1.5.9 is older than 1.6.1.';
+    const tooOld = await show(host({ bundle, antigravity: { ...agyOk, version: '1.5.9', ok: false, problem: old } }));
+    check('below its floor: Ready, its problem as a warning, its row marked', tooOld.state === 'Ready' && tooOld.warn === old
+      && tooOld.r.Antigravity.text === '1.5.9' && tooOld.r.Antigravity.bad);
+
+    const refused = await show(host({ antigravity: agyOk }));
+    check('a runner that can\'t start it says so', refused.r.Antigravity.bad
+      && refused.warn === "This Crow's SDK runtime runner can't start antigravity (it runs claude, codex).");
+
+    const only = await show(host({ bundle, antigravity: agyOk,
+      claude: { found: false, version: null, ok: false, warning: null, problem: NO_CLAUDE } }));
+    check('Antigravity alone makes a host Ready', only.state === 'Ready' && only.warn === '');
+
+    const acct = (state, over) => ({ state, sign_in_command: 'agy login', problem: null, checked_at: '2026-12-29T10:00:00Z', ...over });
+    const signedIn = await show(host({ bundle, antigravity: agyOk, antigravity_account: acct('signed_in') }));
+    check('signed in: a sign-in row', signedIn.r['Antigravity sign-in'].text === 'signed in'
+      && !signedIn.r['Antigravity sign-in'].bad && signedIn.warn === '');
+    const signedOut = await show(host({ bundle, antigravity: agyOk, antigravity_account: acct('signed_out') }));
+    check('signed out: still Ready, the row marked, with the command', signedOut.state === 'Ready'
+      && signedOut.r['Antigravity sign-in'].bad && signedOut.warn.includes('run `agy login` in a terminal'));
+    const failed = await show(host({ bundle, antigravity: agyOk, antigravity_account: acct(null, { problem: 'It hung.' }) }));
+    check('a failed ask: unknown, and why', failed.r['Antigravity sign-in'].text === 'unknown' && /signed in: It hung\.$/.test(failed.warn));
+  }
+
   console.log('\nA failed RPC still reports something:');
   {
     const { T, window } = load(() => { throw new Error('boom'); });
