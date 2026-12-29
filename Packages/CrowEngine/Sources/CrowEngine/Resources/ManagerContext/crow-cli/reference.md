@@ -416,6 +416,7 @@ crow spawn-child (--repo REPO --task "..." [--base-branch B] | --pr "<pr-url>") 
                                                 → {"session_id","name","worktree_path","branch","workspace","repo","parent_session_id","notify_parent","permission_mode","took_over_worktree","agent_started","pr_url"?,"pr_link_id"?,"parent_notice"?,"warning"?}
 crow pr-offer list [--session <uuid>]           → {"offers":[{"session_id","session_name","url","number","repo","branch","reasons":["custom_link"|"worktree"|"add_link_skip"],"since","headline"}]}
 crow pr-offer dismiss --session <uuid> --url "<pr-url>"  → {"session_id","url","dismissed":true,"already_dismissed":bool,"withdrawn":N}
+crow inbox dismiss --kind merge_alert|failing_job|release --id <owner/name|job-uuid|release-id>  → {"kind","id","dismissed":bool} — hides that Inbox card until something new; a session is set aside with snooze-session
 crow dispatch-log [--limit N]                   → {"capacity":200,"entries":[{"url","at","origin","explore","status","session_id","session_name","step","message","fallback_session_id","fallback_session_name","no_fallback_reason","cloned_path"}]}   (newest first)
 crow review restrip --session "$CROW_SESSION_ID" → {"ok":true,"clone_path":"...","removed":[...]}   (review sessions only, right after gh pr checkout)
 crow review body-dir --pr "<pr-url>" [--session "$CROW_SESSION_ID"] → {"dir":"...","body_file":".../body.md","target":"owner/repo#N"}

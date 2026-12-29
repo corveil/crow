@@ -320,9 +320,14 @@ public final class MergeNumbersService {
     }
 
     /// `list-sessions`' `merge_alerts`, what the Inbox shows: one entry per
-    /// repo with a number off its normal, oldest first.
-    public func alertsJSON() -> JSONValue {
-        let rows = alertsByRepo.map { repo, alerts in
+    /// repo with a number off its normal, oldest first, less the alerts whose
+    /// card was dismissed.
+    public func alertsJSON(dismissed: [String: InboxDismissal] = [:]) -> JSONValue {
+        let rows = alertsByRepo.compactMap { repo, all in
+            let gone = dismissed[InboxDismissKind.mergeAlert.key(repo)]
+            let alerts = all.filter { gone?.covers($0.ids) != true }
+            return alerts.isEmpty ? nil : (repo, alerts)
+        }.map { (repo: String, alerts: [MergeNumbers.Alert]) in
             (repo: repo, since: alerts.map(\.since).min() ?? .distantPast, alerts: alerts)
         }
         return .array(rows.sorted { ($0.since, $0.repo) < ($1.since, $1.repo) }.map {
@@ -333,6 +338,9 @@ public final class MergeNumbersService {
             ])
         })
     }
+
+    /// What `repo`'s alerts say now, for a dismissal of its card.
+    public func alertIDs(repo: String) -> [String] { alertsByRepo[repo.lowercased()]?.flatMap(\.ids) ?? [] }
 
     /// `get-merge-numbers`' `pipeline`: per repo, its recent numbers, its own
     /// normal, and its days, newest first. A number that can't be given is

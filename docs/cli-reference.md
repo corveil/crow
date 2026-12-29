@@ -4004,6 +4004,23 @@ The child tells its parent when its run ends, when its PR merges or closes, and 
 
 When the session is created but its agent doesn't start, the answer says `agent_started: false` and its `warning` gives the `crow start-agent --session <id> --prompt-file <path>` that starts it. `prompt_path` is `null` when the prompt file couldn't be written; the warning then says to pass the brief with `--prompt`.
 
+### `crow inbox dismiss`
+
+Puts away an [Inbox](agent-runtime.md#the-inbox) card that is no session and has nothing to answer, as its **Dismiss** button does, in every browser.
+
+```bash
+crow inbox dismiss --kind merge_alert --id acme/api
+crow inbox dismiss --kind failing_job --id 3f2c9a10-1111-4222-8333-444455556666
+crow inbox dismiss --kind release --id acme/api@v0.6.0
+```
+
+| Flag     | Required | Description |
+| -------- | -------- | ----------- |
+| `--kind` | yes      | `merge_alert` (a repo whose merges cost more than usual), `failing_job`, or `release` (a record that can't be read) |
+| `--id`   | yes      | The repo as `owner/name`, the job's UUID, or the release's id |
+
+It hides what the card says now and nothing newer: another alert, a job that succeeded and then kept failing again, or another reason shows again. Nothing is fixed by it. `crow list-sessions` leaves a dismissed alert or job out of `merge_alerts` and `failing_jobs`, and marks a dismissed release `dismissed: true`. The answer is `{"kind", "id", "dismissed"}`; `dismissed` is `false` when there is no such card. To set a session aside, use [`crow snooze-session`](automation.md#snooze).
+
 ### `crow pr-offer list` / `crow pr-offer dismiss`
 
 The **second PRs** Crow found and is offering a child session ([crow#1833](https://github.com/corveil/crow/issues/1833)). A work session's first PR is its `pr` link; a second PR it opens by hand has no link, so nothing watches it. Each poll of your open PRs looks for one (no extra `gh` calls) and offers it when it is open, not from a fork, held by no live session as its `pr` link, and tied to the session by at least one of: a primary `custom` link to it (`custom_link`), its branch checked out in one of the session's non-primary worktrees (`worktree`), or an `add-link --type pr` with its URL that was skipped because the session already has a PR (`add_link_skip`). A link captured from the agent's output alone doesn't count. See [Second PRs](automation.md#second-prs).

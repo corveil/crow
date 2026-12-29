@@ -401,11 +401,15 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
     /// The run failed, and its retries since failed the same way. They aren't
     /// recorded one by one.
     public var repeated: Bool
+    /// On the oldest failure of a streak whose first ones left the history:
+    /// when the streak started.
+    public var streakSince: Date?
 
     public init(
         at: Date, outcome: Outcome, sessionID: UUID? = nil,
         waitedSeconds: Int? = nil, detail: String? = nil, manual: Bool = false,
-        running: Bool = false, finishedAt: Date? = nil, runStartedAt: Date? = nil, repeated: Bool = false
+        running: Bool = false, finishedAt: Date? = nil, runStartedAt: Date? = nil, repeated: Bool = false,
+        streakSince: Date? = nil
     ) {
         self.at = at
         self.outcome = outcome
@@ -417,6 +421,7 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         self.finishedAt = finishedAt
         self.runStartedAt = runStartedAt
         self.repeated = repeated
+        self.streakSince = streakSince
     }
 
     public init(from decoder: Decoder) throws {
@@ -432,6 +437,7 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         finishedAt = try container.decodeIfPresent(Date.self, forKey: .finishedAt)
         runStartedAt = try container.decodeIfPresent(Date.self, forKey: .runStartedAt)
         repeated = try container.decodeIfPresent(Bool.self, forKey: .repeated) ?? false
+        streakSince = try container.decodeIfPresent(Date.self, forKey: .streakSince)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -446,11 +452,12 @@ public struct JobRunRecord: Codable, Sendable, Equatable {
         try container.encodeIfPresent(finishedAt, forKey: .finishedAt)
         try container.encodeIfPresent(runStartedAt, forKey: .runStartedAt)
         if repeated { try container.encode(repeated, forKey: .repeated) }
+        try container.encodeIfPresent(streakSince, forKey: .streakSince)
     }
 
     private enum CodingKeys: String, CodingKey {
         case at, outcome, sessionID = "sessionId", waitedSeconds, detail, manual
-        case running, finishedAt, runStartedAt, repeated
+        case running, finishedAt, runStartedAt, repeated, streakSince
     }
 }
 
@@ -479,7 +486,7 @@ public struct JobFailureStreak: Sendable, Equatable {
     /// Failed runs in a row. A run retried every tick counts twice, however
     /// often it was retried (`repeated`).
     public var count: Int
-    /// When the first of them started.
+    /// When the first of them started, also once the history lost it.
     public var since: Date
     /// The latest failure's reason and session.
     public var error: String?
@@ -516,8 +523,14 @@ extension Array where Element == JobRunRecord {
         while count > JobConfig.maxRunRecords {
             // While the job is failing, skips make room first: enough of them
             // would otherwise push its failures out, and it would read as fine.
-            let skip = failureStreak == nil ? nil : lastIndex { $0.outcome == .skipped }
+            let streak = failureStreak
+            let skip = streak == nil ? nil : lastIndex { $0.outcome == .skipped }
             remove(at: skip ?? count - 1)
+            // Without its first failure the streak would seem to start later.
+            if let streak, let kept = failureStreak, kept.since > streak.since,
+               let oldest = lastIndex(where: { $0.outcome == .failed }) {
+                self[oldest].streakSince = streak.since
+            }
         }
         return true
     }
@@ -545,7 +558,7 @@ extension Array where Element == JobRunRecord {
         for record in self {
             let run = record.runStartedAt ?? record.at
             if counted.contains(run) || record.running || record.outcome == .skipped { continue }
-            guard record.outcome == .failed else { break }
+            guard record.outcome == .failed else { return streak }
             counted.insert(run)
             var next = streak ?? JobFailureStreak(
                 count: 0, since: run, error: record.detail, sessionID: record.sessionID)
@@ -554,6 +567,9 @@ extension Array where Element == JobRunRecord {
             next.repeated = next.repeated || record.repeated
             streak = next
         }
+        // No success is left in the history, so the streak may have begun
+        // before it.
+        if let since = compactMap(\.streakSince).min() { streak?.since = since }
         return streak
     }
 }

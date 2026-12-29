@@ -52,6 +52,7 @@ public struct CrowCommand: ParsableCommand {
             StartOptionsCommand.self,
             SpawnChild.self,
             PROfferCommand.self,
+            InboxCommand.self,
             DispatchLogCommand.self,
             CreateManager.self,
             RefreshTickets.self,

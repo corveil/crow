@@ -64,7 +64,7 @@ A repo gets one card in the Inbox, with a line per number, when
 - a suites, updates or wait number is at least 1.5 times the repo's normal, over its target, and up by at least 0.5 suites, 0.5 updates or 15 minutes; or
 - a held PR got an unasked suite in the last 24 hours.
 
-The card stays, without repeating itself, until the number is back within 1.25 times normal or meets its target. A standing alert keeps the normal it was raised against for 14 days, so a jump that lasts doesn't become the normal and clear itself. A repo with too little data for a normal never alerts on a rate.
+The card stays, without repeating itself, until the number is back within 1.25 times normal or meets its target, or until you press **Dismiss**. A dismissed alert still shows on the Scorecard, and the card comes back only for a new one: another number that jumps, the same one again after it recovered, or another unasked suite. A standing alert keeps the normal it was raised against for 14 days, so a jump that lasts doesn't become the normal and clear itself. A repo with too little data for a normal never alerts on a rate.
 
 Jobs that keep failing are in the same place ([crow#1980](https://github.com/corveil/crow/issues/1980)).
 
