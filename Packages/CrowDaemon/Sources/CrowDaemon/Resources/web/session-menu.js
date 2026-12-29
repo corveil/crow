@@ -201,10 +201,12 @@ function sessionMenuItems(s) {
   const items = [];
   const manager = s.kind === 'manager';
   const prUrl = prUrlForSession(s);
-  // Copy-link items first — available for any session with an issue and/or PR.
+  // Copy items first: the links a session has, and its id on every one, the
+  // UUID the `crow` CLI takes as --session.
   if (s.ticket_url) items.push({ label: 'Copy issue link', action: () => copyToClipboard(s.ticket_url) });
   if (prUrl) items.push({ label: 'Copy PR link', action: () => copyToClipboard(prUrl) });
-  if (s.ticket_url || prUrl) items.push({ sep: true });
+  items.push({ label: 'Copy session ID', action: () => copyToClipboard(s.id) });
+  items.push({ sep: true });
   const state = sessionStateItems(s);
   if (state.length) items.push(...state, { sep: true });
   // In the menu, not only behind the header's double-click, so it works on

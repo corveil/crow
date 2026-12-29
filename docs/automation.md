@@ -702,6 +702,7 @@ The Inbox also has items that are no session: a dispatch run waiting for approva
 
   Terminal rows get **Needs you** from a permission prompt or question, and **Working** from their hooks, timed from the last prompt. Their other states (Finished, Waiting, Agent exited, the usage limit) show as a badge. **Merge blocked**, **Rebase stuck**, **Second PR** and **Release needs you** are badges too.
 - **Finishing and setting aside.** The header and the row's menu have the same two actions: **Finish** moves the session to Done, and asks whether to close its issue too when it has an open one; **Snooze…** moves it to Later. **Reopen** and **Unsnooze** undo them. **Delete** is for a finished session, or for any with the sidebar's select mode. **Rename** is in the menu, so it works on a phone.
+- **Copying a session's ID.** Right-click its row (on a phone, long-press it or tap its ⋯) and pick **Copy session ID**. It is the UUID that `crow` commands take as `--session`.
 
 ## Nested sessions
 
