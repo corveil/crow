@@ -67,7 +67,20 @@ enum Artifacts {
         return ArtifactPaths.dir(sessionID: uuid)
     }
 
-    /// Image and video files in a session's dir, newest first.
+    /// Whether a file is the runner's copy of an image the agent opened,
+    /// `viewed-<32 hex>.<ext>` (`viewedImageSaver` in
+    /// agent-runtime/image-files.mjs). The SDK view shows it under the call
+    /// that opened it; the serve route treats it as any other image.
+    static func isViewedImage(_ name: String) -> Bool {
+        let stem = (name as NSString).deletingPathExtension
+        guard stem.hasPrefix("viewed-") else { return false }
+        let digest = stem.dropFirst("viewed-".count)
+        return digest.count == 32 && digest.allSatisfy { "0123456789abcdef".contains($0) }
+    }
+
+    /// Image and video files in a session's dir, newest first, without the
+    /// images the agent only opened (``isViewedImage(_:)``): the list is what
+    /// it chose to show.
     static func list(sessionID: String) -> [(name: String, size: Int, mtime: Date, kind: Kind)] {
         guard let dir = dir(sessionID: sessionID) else { return [] }
         guard let entries = try? FileManager.default.contentsOfDirectory(
@@ -76,7 +89,8 @@ enum Artifacts {
             options: [.skipsHiddenFiles]
         ) else { return [] }
         return entries.compactMap { url -> (String, Int, Date, Kind)? in
-            guard let kind = kind(forName: url.lastPathComponent) else { return nil }
+            let name = url.lastPathComponent
+            guard let kind = kind(forName: name), !isViewedImage(name) else { return nil }
             let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             return (url.lastPathComponent, v?.fileSize ?? 0,
                     v?.contentModificationDate ?? Date(timeIntervalSince1970: 0), kind)

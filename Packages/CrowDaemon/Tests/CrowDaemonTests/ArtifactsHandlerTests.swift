@@ -42,6 +42,22 @@ struct ArtifactsHandlerTests {
         #expect(image["url"]?.stringValue == "/artifacts/\(sessionID)/shot.png")
     }
 
+    /// An image the agent only opened is the runner's copy for the SDK view: it
+    /// stays out of the list, and still serves.
+    @Test @MainActor func imagesTheAgentOnlyOpenedArentListed() async throws {
+        let sessionID = UUID().uuidString
+        let dir = try #require(Artifacts.dir(sessionID: sessionID))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let viewed = "viewed-" + String(repeating: "0a", count: 16) + ".png"
+        for name in ["shot.png", "viewed-site.png", viewed] {
+            try Data([0x00]).write(to: dir.appendingPathComponent(name))
+        }
+        #expect(Set(Artifacts.list(sessionID: sessionID).map(\.name)) == ["shot.png", "viewed-site.png"])
+        #expect(Artifacts.isViewedImage(viewed))
+        #expect(Artifacts.isSafeMediaName(viewed))
+    }
+
     /// #1592: `files` lists images and videos with their kind; `images` keeps
     /// its old contents (images only) so an older client never meets a video.
     @Test @MainActor func filesCarryKindsAndImagesStayImagesOnly() async throws {

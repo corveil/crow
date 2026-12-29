@@ -29,6 +29,7 @@
 
 import { isAbsolute, join } from 'node:path';
 import { unifiedDiffHunks } from './codex-events.mjs';
+import { imageRefs } from './image-files.mjs';
 import {
   COALESCE_MS, CONTRACT_VERSION, MAX_TASK_SUMMARY_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES, MAX_TOOL_OUTPUT_TEXT_BYTES,
   MAX_TOOL_RESULT_BYTES, OPENCODE_CAPABILITIES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine, redactSecrets,
@@ -131,6 +132,15 @@ function contentTexts(content) {
   }).filter(Boolean);
 }
 
+/** The images in a tool result, for `saveImage`: a data URL's bytes, else the file `path` it read. */
+function resultImages(content, path) {
+  return (Array.isArray(content) ? content : []).filter((c) => isRecord(c) && (str(c.mime).startsWith('image/') || c.type === 'image')).map((c) => {
+    const uri = str(c.uri);
+    const m = /^data:image\/[a-z0-9.+-]+;base64,/i.exec(uri);
+    return m ? { data: uri.slice(m[0].length) } : { path };
+  });
+}
+
 /** The body of a `<background-result …>` message: what the job printed or said. */
 export function backgroundResultText(text) {
   const m = /^<background-result [^\n]*>\n([\s\S]*)\n<\/background-result>\s*$/.exec(str(text));
@@ -192,11 +202,13 @@ function turnUsage(u) {
  * @param {Function} [deps.onChild]            `(sessionId) => void`: a subagent's session is known.
  * @param {Function} [deps.contextWindow]      `({providerID, id}) => tokens | undefined`.
  * @param {Function} [deps.log]
+ * @param {Function} [deps.saveImage]          `({data} | {path}) => ref | null`: keeps an image a read opened (image-files.mjs).
  */
 export function createOpencodeTranslator(deps) {
   const {
     sessionId, emit, clock = realClock, limits = {}, onTurnOpened = () => {}, onTurnClosed = () => {}, onDelivered = () => {},
     onRequestCancelled = () => {}, onCompacted = () => {}, onChild = () => {}, contextWindow = () => undefined, log = () => {},
+    saveImage = () => null,
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
@@ -578,6 +590,10 @@ export function createOpencodeTranslator(deps) {
       }
       for (const r of fileRows(rec)) if (!FINAL_ITEM.has(r.snap.status)) finish(r, 'completed');
     } else {
+      if (tool === 'read') {
+        const path = str(isRecord(rec.snap.input) && rec.snap.input.file_path);
+        changes.images = imageRefs(resultImages(d.content, path).map((image) => saveImage(image)));
+      }
       put(rec, { ...changes, ...outputOf(texts.join('\n')) });
     }
     rec.meta.input = null;

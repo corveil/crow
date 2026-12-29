@@ -40,6 +40,7 @@
 //
 // Only Node built-ins and runtime-events.mjs.
 
+import { imageRefs } from './image-files.mjs';
 import {
   CODEX_CAPABILITIES, COALESCE_MS, CONTRACT_VERSION, MAX_TASK_SUMMARY_BYTES, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES,
   MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_PROGRESS_CHARS, MAX_TOOL_RESULT_BYTES, capOutputText, capToolInput, capToolResult, commandProgram, oneLine,
@@ -458,6 +459,7 @@ function promptTitle(prompt) {
  * @param {object}  [deps.limits]         `{maxToolInputBytes, maxToolOutputTextBytes, maxToolResultBytes, maxToolItemBytes}`.
  * @param {Function} [deps.onTurnClosed]  `(turnId, status) => void`.
  * @param {Function} [deps.log]
+ * @param {Function} [deps.saveImage]     `({path}) => ref | null`: keeps an image Codex viewed (image-files.mjs).
  * @param {boolean}  [deps.imported]      A translator for a thread's earlier turns, read back from
  *   Codex (`thread/turns/list`, crow#1874; codex-history.mjs): its turns are opened and closed with
  *   `importedTurnStarted` and `importedTurnEnded`, already at their final status, both turn events
@@ -466,7 +468,7 @@ function promptTitle(prompt) {
 export function createCodexTranslator(deps) {
   const {
     sessionId, emit, clock = realClock, limits = {}, onTurnClosed = () => {}, onRequestCancelled = () => {}, log = () => {},
-    imported = false,
+    saveImage = () => null, imported = false,
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
   const maxOutput = limits.maxToolOutputTextBytes || MAX_TOOL_OUTPUT_TEXT_BYTES;
@@ -1109,7 +1111,10 @@ export function createCodexTranslator(deps) {
       case 'webSearch': return webSearchItem(ctx, itemId, item, done, startedAt, completedAt);
       case 'collabAgentToolCall': return collabItem(ctx, itemId, item, done, startedAt, completedAt);
       case 'subAgentActivity': return subAgentActivity(ctx, itemId, item, startedAt);
-      case 'imageView': return simpleTool(ctx, itemId, 'view_image', 'file_read', { file_path: str(item.path) }, done, startedAt, completedAt);
+      case 'imageView':
+        // Codex names the file, not its bytes: read now, while it is what Codex saw.
+        return simpleTool(ctx, itemId, 'view_image', 'file_read', { file_path: str(item.path) }, done, startedAt, completedAt,
+          done ? { images: imageRefs([saveImage({ path: str(item.path) })]) } : {});
       case 'sleep': return simpleTool(ctx, itemId, 'sleep', 'other', { duration_ms: count(item.durationMs) }, done, startedAt, completedAt);
       case 'imageGeneration': return simpleTool(ctx, itemId, 'image_generation', 'other', {}, done, startedAt, completedAt);
       case 'contextCompaction':
@@ -1413,9 +1418,9 @@ export function createCodexTranslator(deps) {
     put(rec, changes);
   }
 
-  function simpleTool(ctx, itemId, name, kind, input, done, startedAt, completedAt) {
+  function simpleTool(ctx, itemId, name, kind, input, done, startedAt, completedAt, extra = {}) {
     const rec = itemRec(ctx, itemId, 'tool_call', 'running', startedAt);
-    const changes = toolChanges(rec, name, kind, input);
+    const changes = { ...toolChanges(rec, name, kind, input), ...extra };
     if (done) Object.assign(changes, { status: 'completed', is_error: false, completed_at: completedAt || nowIso() });
     put(rec, changes);
   }
