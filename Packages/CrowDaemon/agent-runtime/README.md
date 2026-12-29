@@ -204,7 +204,7 @@ It runs one isolated `query()`: `persistSession: false`, user / project / local 
 {"type":"codex_account","ok":true,"codex_version":"0.171.0","state":"signed_in"|"signed_out"|"not_required","method":"chatgpt"|"apiKey"|null,"plan_type":…,"requires_openai_auth":…,"usage":{"rate_limits":[…],"rate_limits_available":true}|null,"problem":null}
 ```
 
-`ok: false` names why in `problem` (a Codex below the floor, one that doesn't start or answer; the probe stops itself at 12 s, inside crowd's 15 s wait). It never reads `$CODEX_HOME/auth.json` or any other credential file, writes nothing, never names the account's email, and never starts `account/login/start`: signed out, the operator runs `codex login`. crowd keeps the newest 5-hour and weekly reading from it and from each Codex session's rate-limit updates (`CodexUsageLedger`). A Codex session's `usage.updated` dates each window with `observed_at`, when Codex reported it: Codex's update is sparse and the runner re-sends every window it has seen, so a re-sent window keeps its first time and can't replace a newer reading from the check or another session.
+`ok: false` names why in `problem` (a Codex below the floor, one that doesn't start or answer; the probe ends within 14 s, inside crowd's 15 s wait). It never reads `$CODEX_HOME/auth.json` or any other credential file, writes nothing, never names the account's email, and never starts `account/login/start`: signed out, the operator runs `codex login`. crowd keeps the newest 5-hour and weekly reading from it and from each Codex session's rate-limit updates (`CodexUsageLedger`). A Codex session's `usage.updated` dates each window with `observed_at`, when Codex reported it: Codex's update is sparse and the runner re-sends every window it has seen, so a re-sent window keeps its first time and can't replace a newer reading from the check or another session.
 
 ## OpenCode account mode
 
@@ -214,7 +214,7 @@ It runs one isolated `query()`: `persistSession: false`, user / project / local 
 {"type":"opencode_account","ok":true,"opencode_version":"2.6.7","state":"signed_in"|"environment"|"signed_out","providers":[{"name":"Anthropic","source":"stored"|"environment","variable":…}],"sign_in_command":"OPENCODE_DB=… XDG_DATA_HOME=… opencode auth login --standalone","problem":null}
 ```
 
-`ok: false` names why in `problem` (an OpenCode below the floor, one that doesn't start or answer; it stops itself at 12 s, inside crowd's 15 s wait). It asks for no key: not `/api/credential`, which returns them, nor `/api/provider` and `/api/model`, which can carry one from a config. `OPENCODE_CONFIG_DIR` names an empty folder, since with the user's config a server starts their MCP servers; so a provider whose key is in that config isn't seen, and `signed_out` never stops a start.
+`ok: false` names why in `problem` (an OpenCode below the floor, one that doesn't start or answer; it ends within 14 s, inside crowd's 15 s wait). It asks for no key: not `/api/credential`, which returns them, nor `/api/provider` and `/api/model`, which can carry one from a config. `OPENCODE_CONFIG_DIR` names an empty folder, since with the user's config a server starts their MCP servers; so a provider whose key is in that config isn't seen, and `signed_out` never stops a start.
 
 ## Build
 

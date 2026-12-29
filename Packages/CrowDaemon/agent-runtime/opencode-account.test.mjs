@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
-import { ACCOUNT_PROBE_TIMEOUT_MS, integrationState, probeOpencodeAccount, signInCommand } from './opencode-account.mjs';
+import { ACCOUNT_PROBE_TIMEOUT_MS, CLOSE_GRACE_MS, integrationState, probeOpencodeAccount, signInCommand } from './opencode-account.mjs';
+import { KILL_GRACE_MS } from './opencode-server.mjs';
 import { opencodePaths } from './opencode-server.mjs';
 
 const FAKE = fileURLToPath(new URL('./fixtures/opencode/fake-opencode.mjs', import.meta.url));
@@ -89,7 +90,16 @@ test('an OpenCode that is too old, dies, hangs or answers oddly is ok: false wit
   assert.match(missing.problem, /ENOENT/);
   // Whatever went wrong, it still says how to sign in.
   assert.match(missing.sign_in_command, /auth login --standalone$/);
-  assert.ok(ACCOUNT_PROBE_TIMEOUT_MS < 15_000, 'inside crowd\'s wait for it (opencodeAccountTimeout)');
+});
+
+test('an OpenCode that ignores SIGTERM keeps its own reason: the probe and its close end inside crowd\'s wait', async (t) => {
+  assert.ok(ACCOUNT_PROBE_TIMEOUT_MS + CLOSE_GRACE_MS + KILL_GRACE_MS < 15_000, 'opencodeAccountTimeout');
+  const w = world(t, { serve: 'stubborn', loadingPolls: 1e9 });
+  const started = Date.now();
+  const out = await probeOpencodeAccount({ binary: FAKE, env: w.env, timeoutMs: 1_500 });
+  assert.match(out.problem, /didn't answer/);
+  // It did take the SIGKILL, so the sum above is the real worst case.
+  assert.ok(Date.now() - started >= CLOSE_GRACE_MS + KILL_GRACE_MS, `${Date.now() - started} ms`);
 });
 
 test('a data folder that can\'t be made is a problem, not a crash', async (t) => {

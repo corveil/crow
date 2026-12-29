@@ -28,11 +28,16 @@ import {
 } from './opencode-server.mjs';
 import { oneLine } from './runtime-events.mjs';
 
-/** How long the whole probe may take: inside crowd's own wait for it (15 s, `opencodeAccountTimeout`). */
-export const ACCOUNT_PROBE_TIMEOUT_MS = 12_000;
+/**
+ * How long OpenCode gets to answer. With the close after it (CLOSE_GRACE_MS,
+ * then `KILL_GRACE_MS` for one that ignores SIGTERM) the probe still ends
+ * inside crowd's own wait for it (15 s, `opencodeAccountTimeout`), so its
+ * reason reaches the operator.
+ */
+export const ACCOUNT_PROBE_TIMEOUT_MS = 10_000;
 /** How often it asks whether OpenCode's plugins are up: they register the providers. */
 const POLL_MS = 50;
-const CLOSE_GRACE_MS = 1_000;
+export const CLOSE_GRACE_MS = 1_000;
 const MAX_PROVIDERS = 50;
 
 function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }

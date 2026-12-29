@@ -564,7 +564,9 @@ public enum CrowDaemon {
             store: agentEventStore.store, runtime: agentRuntimeSupervisor,
             environment: .live(devRoot: options.devRoot, appState: appState),
             published: { session, events in await agentEventHub.publish(session: session, events: events) })
-        await agentRuntimeSupervisor.onUnexpectedExit { await agentRuntimeRecovery.runnerExited(session: $0) }
+        await agentRuntimeSupervisor.onUnexpectedExit {
+            await agentRuntimeRecovery.runnerExited(session: $0, crashLooped: $1)
+        }
         // SDK sessions' status (#1621): derived from the event store's
         // projections and the runners, written where every reader of
         // `activity` and attention already looks. Re-derived on every

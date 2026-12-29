@@ -285,7 +285,7 @@ public enum AgentRuntimeHost {
     /// Node first: as long as `claude`'s.
     public static let codexTimeout: Duration = .seconds(20)
     /// The Codex sign-in probe (crow#1875): Node, then a `codex app-server`
-    /// asked two questions. The probe bounds itself at 12 s; this is crowd's
+    /// asked two questions. The probe ends within 14 s; this is crowd's
     /// own backstop. It runs after the host check, never inside it, so only
     /// `agent-runtime-status` waits on it: at most the check's 20 s plus
     /// this, inside every caller's wait (the CLI and the web give it 60 s).
@@ -293,7 +293,7 @@ public enum AgentRuntimeHost {
     /// `opencode --version`: a native binary, or an npm shim that starts Node first.
     public static let opencodeTimeout: Duration = .seconds(20)
     /// The OpenCode sign-in probe (crow#2037): Node, then an `opencode serve`
-    /// asked for its sign-ins. It bounds itself at 12 s, as Codex's does, and
+    /// asked for its sign-ins. It ends within 14 s, as Codex's does, and
     /// runs beside it.
     public static let opencodeAccountTimeout: Duration = .seconds(15)
 

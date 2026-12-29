@@ -1606,7 +1606,7 @@ struct AgentRuntimeSupervisorTests {
             var all: [UUID] { lock.withLock { ids } }
         }
         let heard = Heard()
-        await s.supervisor.onUnexpectedExit { heard.add($0) }
+        await s.supervisor.onUnexpectedExit { id, _ in heard.add(id) }
         try await s.idle(for: ParkSetup.window)
         await s.expectParked()
         try await Task.sleep(for: .milliseconds(50))
@@ -2165,7 +2165,7 @@ struct AgentRuntimeSupervisorTests {
         // The last case's runner also speaks another protocol (review round 8):
         // it is replaced for that, and the agent change still falls back.
         let cases: [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?, Int)] = [
-            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99),
+            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99), (.openCode, nil, 1),
         ]
         for (agent, codex, protocolVersion) in cases {
             let f = try Fixture()
@@ -3035,15 +3035,17 @@ struct AgentRuntimeSupervisorTests {
         defer { f.cleanUp() }
         final class Heard: @unchecked Sendable {
             private let lock = NSLock()
-            private var calls: [(session: UUID, fellBack: Bool)] = []
-            func add(_ id: UUID, _ fellBack: Bool) { lock.withLock { calls.append((id, fellBack)) } }
-            var all: [(session: UUID, fellBack: Bool)] { lock.withLock { calls } }
+            private var calls: [(session: UUID, fellBack: Bool, looped: Bool)] = []
+            func add(_ id: UUID, _ fellBack: Bool, _ looped: Bool) { lock.withLock { calls.append((id, fellBack, looped)) } }
+            var all: [(session: UUID, fellBack: Bool, looped: Bool)] { lock.withLock { calls } }
         }
         let heard = Heard()
         let stopped = f.sessions.add()
         let supervisor = f.supervisor()
         let sessions = f.sessions
-        await supervisor.onUnexpectedExit { id in heard.add(id, sessions.read { $0.fallbacks.contains(id) }) }
+        await supervisor.onUnexpectedExit { id, looped in
+            heard.add(id, sessions.read { $0.fallbacks.contains(id) }, looped)
+        }
 
         _ = try await supervisor.start(session: stopped.id)
         try await supervisor.stop(session: stopped.id, reason: "test")
@@ -3057,6 +3059,90 @@ struct AgentRuntimeSupervisorTests {
         }
         #expect(heard.all.map(\.session) == [crashing.id, crashing.id, crashing.id])
         #expect(heard.all.map(\.fellBack) == [false, false, true])
+        #expect(heard.all.map(\.looped) == [false, false, true])
+    }
+
+    /// crow#2037 review: the supervisor and restart recovery together, wired
+    /// as crowd wires them. A session the fallback leaves on the SDK (an
+    /// OpenCode one, a review whose clone can't be made safe) crashes in a
+    /// turn each time its runner starts. Recovery brings it back twice; the
+    /// third crash stops it, and only a start from outside runs it again.
+    @Test("a crash loop that leaves the session on the SDK ends: recovery doesn't start it again", arguments: [
+        (AgentKind.openCode, SessionKind.work, TimeInterval(1)), (.openCode, .work, 200), (.claudeCode, .review, 1),
+    ])
+    func crashLoopOnTheSDKEnds(agent: AgentKind, kind: SessionKind, apart: TimeInterval) async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let clock = Clock()
+        let session = f.sessions.add(kind: kind, agent: agent, conversation: "conv-1")
+        f.sessions.update {
+            $0.fallbackStays = "It stays on the SDK runtime, stopped."
+            if kind == .review { $0.startOptions[session.id] = ["setting_sources": .array([.string("user")])] }
+        }
+        f.world.configure = { [f] runner in
+            clock.advance(apart)
+            runner.harnesses = ["claude", "codex", "opencode"]
+            runner.crashAfterStart = 1 << 8
+            runner.emit(f.event("turn.started", ["turn_id": .string("turn:\(runner.runnerID)"), "status": .string("running")]))
+        }
+        var tools = f.tools
+        if agent == .openCode {
+            tools.binaryPath = "/fake/opencode"
+            tools.binaryVersion = "2.6.7"
+            tools.harness = .opencode
+        }
+        let store = try AgentEventStore.inMemory(now: { clock.now })
+        let supervisor = f.supervisor(
+            tools: .success(tools), sink: StoreAgentRuntimeEventSink(store: store, now: { clock.now }, publish: { _, _ in }),
+            now: { clock.now })
+        let sessions = f.sessions
+        let recovery = AgentRuntimeRecovery(
+            store: store, runtime: supervisor,
+            environment: .init(
+                session: { id in sessions.read { $0.sessions[id] } }, flagEnabled: { true },
+                continueAfterRestart: { true }, now: { clock.now }))
+        await supervisor.onUnexpectedExit { await recovery.runnerExited(session: $0, crashLooped: $1) }
+        func notices(_ code: String) async -> [AgentRuntimeNotice] {
+            let events = (try? await store.events(session: session.id, after: 0, limit: 10_000).events) ?? []
+            return events.compactMap { if case .notice(let n) = $0.body, n.code == code { n } else { nil } }
+        }
+
+        _ = try? await supervisor.start(session: session.id)
+        #expect(await Self.eventually(.seconds(20)) { await notices("runtime_fallback").count == 1 })
+        // Recovery's pass for the third crash ends in this notice.
+        #expect(await Self.eventually(.seconds(20)) {
+            await notices(AgentRuntimeRecoveryPolicy.NoticeCode.stopped).last?.turnID
+                == f.world.read { $0.runners.last.map { "turn:\($0.runnerID)" } }
+        })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(f.world.read { $0.launches.count } == 3, "the first start and two recoveries")
+        #expect(supervisor.runnerInfo(session: session.id).state == .stopped)
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .sdk)
+        #expect(f.sessions.read { $0.notifications.count } == 1)
+
+        // The operator's message starts it, on the same conversation.
+        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode"] }
+        #expect(try await supervisor.start(session: session.id).state == .running)
+        #expect(f.world.read { $0.runners.last }?.frames("start").first?["options"]?.objectValue?["resume"] == .string("conv-1"))
+    }
+
+    /// Any message, Crow's own included, starts a parked session's runner
+    /// (crow#1818). One the crash limit stopped waits for the operator's.
+    @Test("a parked session the crash limit stopped is no longer parked")
+    func crashLoopEndsThePark() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(conversation: "conv-1")
+        f.sessions.update {
+            $0.sessions[session.id]?.agentParkedAt = Date(timeIntervalSince1970: 1_800_000_000)
+            $0.fallbackStays = "It stays on the SDK runtime, stopped."
+        }
+        let supervisor = f.supervisor()
+        #expect(await supervisor.noteFailure(session.id, "one") == false)
+        #expect(await supervisor.noteFailure(session.id, "two") == false)
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentParkedAt } != nil)
+        #expect(await supervisor.noteFailure(session.id, "three"))
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentParkedAt } == nil)
     }
 
     @Test("three Claude Code start failures fall back too, and the runner is stopped")

@@ -1659,6 +1659,31 @@ struct RuntimeSwitchControllerTests {
         #expect(f.current.agentRuntime == .sdk && f.managed.isEmpty)
     }
 
+    /// crow#2037 review: the primary Manager's agent can change to OpenCode
+    /// while its old runner is busy, and the SDK runtime runs no OpenCode
+    /// Manager. It gets its terminal, as one that changed to Cursor does: on
+    /// the SDK nothing could start it, and `set-runtime` refuses it.
+    @Test func anOpenCodeManagerTheSDKDoesntRunGoesToItsTerminal() async throws {
+        for agent in [AgentKind.openCode, .cursor] {
+            let f = fixture(runtime: .sdk, kind: .manager, agent: agent, conversation: nil)
+            defer { cleanUp(f) }
+            f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+            #expect(f.service.fallBackToTerminalRuntime(sessionID: f.session.id) == nil, "\(agent)")
+            #expect(f.current.agentRuntime == .terminal, "\(agent)")
+            #expect(f.log.all.contains("open"), "\(agent): \(f.log.all)")
+
+            // The same with the SDK runtime off: a terminal, and no notice
+            // that says there is none.
+            let off = fixture(runtime: .sdk, kind: .manager, agent: agent, conversation: nil)
+            defer { cleanUp(off) }
+            off.service.managerDevRoot = { off.root.appendingPathComponent("devroot").path }
+            off.host.flag = false
+            await off.service.reconcileSDKRuntimeFlag()
+            #expect(off.current.agentRuntime == .terminal && off.log.all.contains("open"), "\(agent): \(off.log.all)")
+            #expect(off.host.problems.isEmpty, "\(agent): \(off.host.problems)")
+        }
+    }
+
     /// crow#2037: with the SDK runtime off nothing can run it there, so it
     /// moves to the terminal runtime with no terminal, and the operator hears
     /// that the conversation doesn't come along.

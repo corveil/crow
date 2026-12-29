@@ -839,13 +839,18 @@ final class RuntimeSwitchController {
     /// doesn't resume the conversation either, the notice says so
     /// (``codexManagerNotice(_:for:)``).
     ///
-    /// An OpenCode session stays on the SDK runtime, stopped (crow#2037): no
-    /// terminal can resume its conversation, and nothing would bring it back
-    /// from one (``switchableAgents``). A message starts its runner again.
+    /// An OpenCode session of a kind the SDK runtime runs stays on it,
+    /// stopped (crow#2037): no terminal can resume its conversation, and
+    /// nothing would bring it back from one (``switchableAgents``). A message
+    /// starts its runner again; restart recovery doesn't
+    /// (``AgentRuntimeRecovery/runnerExited(session:crashLooped:)``). One of
+    /// another kind, a primary Manager whose agent changed to OpenCode while
+    /// its old runner was busy, has no runner to start: it goes to its
+    /// terminal, as any agent the SDK runtime doesn't run.
     @discardableResult
     func fallBackToTerminal(sessionID: UUID) -> String? {
         guard let session = session(sessionID) else { return nil }
-        if session.agentKind == .openCode {
+        if session.agentKind == .openCode, SDKRuntimeSettings.supports(agent: .openCode, kind: session.kind) {
             CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback skipped, a terminal OpenCode can't resume it")
             return "A terminal OpenCode can't resume this conversation, which is in Crow's own OpenCode database, so "
                 + "the session stays on the SDK runtime, stopped. Send it a message to start it again."
@@ -981,9 +986,11 @@ final class RuntimeSwitchController {
     /// What the operator hears when the SDK runtime flag is off and an open
     /// OpenCode session moved to the terminal runtime (crow#2037): its
     /// conversation didn't come along, and what starts its agent. Nil for a
-    /// closed one, which runs nothing anyway, and for any other session.
+    /// closed one, which runs nothing anyway, for a Manager, which got its
+    /// terminal, and for any other session.
     nonisolated static func flagOffOpencodeNotice(_ session: Session) -> String? {
-        guard session.agentKind == .openCode, session.agentRuntime == .terminal, !isClosed(session) else { return nil }
+        guard session.agentKind == .openCode, session.agentRuntime == .terminal, !isClosed(session),
+              !session.isManager else { return nil }
         let which = session.harnessConversationID.map { " \($0)" } ?? ""
         return "The SDK runtime is off, so Crow moved this session to the terminal runtime without opening a terminal: "
             + "its OpenCode conversation\(which) is in Crow's own OpenCode database, which a terminal OpenCode doesn't "

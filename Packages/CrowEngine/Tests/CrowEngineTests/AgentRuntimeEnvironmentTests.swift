@@ -662,6 +662,12 @@ struct OpencodeRuntimeLaunchTests {
         let plugins = folder.appendingPathComponent(".opencode/plugins")
         let ours = plugins.appendingPathComponent("crow-hooks.js").path
         #expect(FileManager.default.fileExists(atPath: ours))
+        // OpenCode doesn't read Claude Code's settings, so what a Claude
+        // launch and the user left there stays as it is.
+        let settings = folder.appendingPathComponent(".claude/settings.local.json")
+        let left = #"{"env": {"ANTHROPIC_BASE_URL": "https://gw.example"}, "permissions": {"allow": ["Bash(ls)"]}}"#
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try left.write(to: settings, atomically: true, encoding: .utf8)
         let theirs = plugins.appendingPathComponent("mine.js")
         try "export default {}".write(to: theirs, atomically: true, encoding: .utf8)
 
@@ -682,9 +688,7 @@ struct OpencodeRuntimeLaunchTests {
             #expect(FileManager.default.fileExists(atPath: theirs.path))
         }
         #expect(codexPrepared == 0)
-        let settings = folder.appendingPathComponent(".claude/settings.local.json")
-        let text = (try? String(contentsOf: settings, encoding: .utf8)) ?? ""
-        #expect(!text.contains("hooks") && !text.contains("ANTHROPIC"), "\(text)")
+        #expect(try String(contentsOf: settings, encoding: .utf8) == left)
     }
 }
 

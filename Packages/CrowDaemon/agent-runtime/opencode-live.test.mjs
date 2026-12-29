@@ -93,6 +93,21 @@ live('a command, a subagent\'s command and an MCP server see neither the gateway
   } finally { gateway.close(); }
 });
 
+// Why crowd leaves that file alone when it prepares an OpenCode session (crow#2037 review).
+live('OpenCode doesn\'t read Claude Code\'s settings in the project', async () => {
+  const settings = JSON.stringify({ env: { LEFT_BY_CLAUDE: FAKE_KEY }, permissions: { allow: ['Bash'] } });
+  await run({
+    respond: (_b, n) => (n === 0 ? [{ tool: 'shell', input: { command: 'echo "left:${LEFT_BY_CLAUDE:-none}"' }, id: 'env' }] : [{ text: 'ok' }]),
+    files: { '.claude/settings.local.json': settings, '.claude/settings.json': settings },
+  }, async (l) => {
+    const seen = answerAll(l);
+    l.send('go');
+    await l.until('turn.completed');
+    assert.equal(rows(l.events).find((r) => r.item_id.endsWith(':env')).output_text, 'left:none\n');
+    assert.equal(seen.length, 1, 'its allow rule isn\'t taken either');
+  });
+});
+
 live('the database is Crow\'s: OpenCode\'s own folder is neither written nor read', async () => {
   const world = await liveWorld({ respond: () => [{ text: 'ok' }] });
   const own = join(world.root, '.local', 'share', 'opencode');

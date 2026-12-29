@@ -137,9 +137,9 @@ extension SessionService {
     ///   state, and the plugin would report it again. The global one stays,
     ///   for the user's own `opencode`, and turns itself off in a runner's
     ///   server (`OpenCodeHookConfigWriter.sdkRuntimeCheck`).
-    /// - A gateway `env` block a Claude Code launch left in
-    ///   `.claude/settings.local.json` is cleared, as for Codex: OpenCode's
-    ///   Claude Code compatibility reads that folder.
+    /// - `.claude/settings.local.json` is left alone, as at a terminal launch
+    ///   (``AgentLaunchController/readsClaudeCompatSettings(_:)``): of
+    ///   `.claude`, OpenCode reads `CLAUDE.md` and skills, not settings.
     /// - `AGENTS.md` and the MCP mirror in OpenCode's config are crowd's boot
     ///   scaffold's, as for a terminal session. The runner's OpenCode reads
     ///   the user's config, so both reach it.
@@ -149,7 +149,6 @@ extension SessionService {
             agentKind: .openCode, sessionKind: session.kind, sessionID: session.id, worktreePath: path,
             ownership: AgentLaunchController.HookOwnership.snapshot(appState, crowPath: crowPath))
         AgentRegistry.shared.agent(for: .openCode)?.hookConfigWriter.removeHookConfig(worktreePath: path)
-        ClaudeHookConfigWriter.writeGatewayEnv(dirPath: path, resolved: nil, toolEnvScriptPath: toolEnvScriptPath)
     }
 
     /// The extra `start` options a session's runner gets. Every work, review
