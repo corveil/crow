@@ -58,7 +58,7 @@
 //     the empty composer and puts it in the box when taken.
 //   - The harness (crow#1873): the snapshot's status row and each
 //     `session.started` name the session's harness (`claude`, `codex`,
-//     `opencode`) and
+//     `opencode`, `grok`) and
 //     what it can do (`capabilities`). Tool rows and cards read each call
 //     through that harness's reader (agent-tools.js), and the composer hides
 //     a control the capabilities say the harness lacks (`agentCan`).
@@ -189,7 +189,7 @@ function newAgentViewState(sessionId) {
 
 // The harness each agent kind runs on the SDK runtime, for a session whose
 // own harness the view hasn't heard yet (the Inbox, a session not open).
-const AGENT_HARNESS_OF_KIND = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode' };
+const AGENT_HARNESS_OF_KIND = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode', grok: 'grok' };
 
 // Takes the harness and capabilities a snapshot's status row or a
 // `session.started` names. Returns whether either changed.

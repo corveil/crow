@@ -161,9 +161,9 @@ public struct SpawnChild: ParsableCommand {
 
     public func run() throws {
         // A git fetch, a worktree add and the SDK runner's start (up to its
-        // own limit) can take a while. With --host, so can the gateway's key
+        // own limit, 160 s for Grok Build) can take a while. With --host, so can the gateway's key
         // read, its machines and the send (15 s each).
-        let result = try rpc("spawn-child", params: sentParams(), timeoutSeconds: 180)
+        let result = try rpc("spawn-child", params: sentParams(), timeoutSeconds: 300)
         printJSON(result)
         if let warning = result["warning"]?.stringValue { warn(warning) }
     }

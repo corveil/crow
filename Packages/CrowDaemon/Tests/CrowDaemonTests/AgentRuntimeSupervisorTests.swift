@@ -1000,7 +1000,7 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
         // An agent the runtime runs only (crow#1872).
-        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code, Codex and OpenCode only") == true)
+        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code, Codex, OpenCode and Grok Build only") == true)
         // crow#1685: archived says so, and how to bring it back.
         #expect(await refusal(archived.id, supervisor)
             == AgentInputError.archivedMessage(name: archived.name, id: archived.id))
@@ -3088,6 +3088,7 @@ struct AgentRuntimeSupervisorTests {
     /// third crash stops it, and only a start from outside runs it again.
     @Test("a crash loop that leaves the session on the SDK ends: recovery doesn't start it again", arguments: [
         (AgentKind.openCode, SessionKind.work, TimeInterval(1)), (.openCode, .work, 200), (.claudeCode, .review, 1),
+        (.grok, .work, 1),
     ])
     func crashLoopOnTheSDKEnds(agent: AgentKind, kind: SessionKind, apart: TimeInterval) async throws {
         let f = try Fixture()
@@ -3100,7 +3101,7 @@ struct AgentRuntimeSupervisorTests {
         }
         f.world.configure = { [f] runner in
             clock.advance(apart)
-            runner.harnesses = ["claude", "codex", "opencode"]
+            runner.harnesses = ["claude", "codex", "opencode", "grok"]
             runner.crashAfterStart = 1 << 8
             runner.emit(f.event("turn.started", ["turn_id": .string("turn:\(runner.runnerID)"), "status": .string("running")]))
         }
@@ -3109,6 +3110,11 @@ struct AgentRuntimeSupervisorTests {
             tools.binaryPath = "/fake/opencode"
             tools.binaryVersion = "2.6.7"
             tools.harness = .opencode
+        }
+        if agent == .grok {
+            tools.binaryPath = "/fake/grok"
+            tools.binaryVersion = "2.0.31"
+            tools.harness = .grok
         }
         let store = try AgentEventStore.inMemory(now: { clock.now })
         let supervisor = f.supervisor(
@@ -3141,7 +3147,7 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == true, "Crow's messages wait on this")
 
         // The operator's message starts it, on the same conversation.
-        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode"] }
+        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode", "grok"] }
         #expect(try await supervisor.start(session: session.id).state == .running)
         #expect(f.world.read { $0.runners.last }?.frames("start").first?["options"]?.objectValue?["resume"] == .string("conv-1"))
         #expect(f.sessions.read { $0.sessions[session.id]?.agentCrashStoppedAt } == nil, "it runs: Crow's messages go again")
@@ -3509,6 +3515,28 @@ struct AgentRuntimeSupervisorTests {
         #expect(AgentRuntimeVersion(String(match.1)) == AgentRuntimeHost.opencodeMinimum)
     }
 
+    /// The same for Grok Build (crow#2042), one floor per major.
+    @Test("crowd's Grok Build floors are the runner's GROK_VERSION_FLOORS, and it waits longer than Grok may take to load")
+    func grokFloorsAreTheRunners() throws {
+        let versions = try String(
+            contentsOf: Self.agentRuntimeDir.appendingPathComponent("grok-versions.mjs"), encoding: .utf8)
+        let list = try #require(versions.firstMatch(of: /export const GROK_VERSION_FLOORS = Object\.freeze\(\[([^\]]*)\]\);/))
+        let floors = String(list.1).matches(of: /'(\d+\.\d+\.\d+)'/).compactMap { AgentRuntimeVersion(String($0.1)) }
+        #expect(floors == AgentRuntimeHost.grokMinimums)
+
+        let profile = try String(
+            contentsOf: Self.agentRuntimeDir.appendingPathComponent("grok-profile.mjs"), encoding: .utf8)
+        let load = try #require(profile.firstMatch(of: /export const GROK_LOAD_TIMEOUT_MS = ([\d_]+);/))
+        let milliseconds = try #require(Int(load.1.filter { $0 != "_" }))
+        let timing = AgentRuntimeSupervisor.Timing()
+        #expect(timing.limit("start", harness: .grok) > .milliseconds(milliseconds + 5000))
+        #expect(timing.limit("message", harness: .grok) == timing.command)
+        #expect(timing.limit("start", harness: .claude) == timing.command)
+        // `start-agent` waits longer than that again, and then its first message.
+        #expect(AgentRuntimeLaunch.limit(for: .grok) >= timing.startConnect + timing.grokStart)
+        #expect(AgentRuntimeLaunch.limit(for: .codex) == AgentRuntimeLaunch.limit)
+    }
+
     @Test("the welcome's harnesses are read, and a runner older than crow#1868 names none")
     func welcomeHarnesses() throws {
         var frame: [String: JSONValue] = [
@@ -3686,8 +3714,8 @@ struct AgentRuntimeSupervisorTests {
         defer { f.cleanUp() }
         let supervisor = codexSupervisor(f)
         let cases: [(Session, String)] = [
-            (f.sessions.add(agent: .cursor), "Claude Code, Codex and OpenCode only"),
-            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code, Codex and OpenCode only"),
+            (f.sessions.add(agent: .cursor), "Claude Code, Codex, OpenCode and Grok Build only"),
+            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code, Codex, OpenCode and Grok Build only"),
         ]
         for (session, expected) in cases {
             do {
@@ -3699,6 +3727,162 @@ struct AgentRuntimeSupervisorTests {
             }
         }
         #expect(f.world.read { $0.launches.isEmpty })
+    }
+
+    // MARK: - Grok Build (crow#2042)
+
+    private func grokSupervisor(
+        _ f: Fixture, timing: AgentRuntimeSupervisor.Timing = Fixture.timing, harness: AgentRuntimeHarness = .grok
+    ) -> AgentRuntimeSupervisor {
+        var tools = f.tools
+        tools.binaryPath = "/fake/\(harness.rawValue)"
+        tools.binaryVersion = "2.0.31"
+        tools.harness = harness
+        return AgentRuntimeSupervisor(
+            directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: f.sessions.port,
+            tools: { [tools] asked in
+                asked == harness ? .success(tools) : .failure(.refused("asked for \(asked.rawValue)"))
+            },
+            timing: timing, crowdVersion: "test", log: { _ in })
+    }
+
+    @Test("a Grok Build work session starts its runner with harness grok, its binary, its mode and its session id")
+    func grokStartOptions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "grok"] }
+        let session = f.sessions.add(agent: .grok, conversation: "g-1", model: "grok-4.7", effort: "high")
+        let gateway: JSONValue = .object(["base_url": .string("https://gw.example/v1")])
+        f.sessions.update { $0.startOptions[session.id] = ["gateway": gateway, "binary": .string("/elsewhere")] }
+        _ = try await grokSupervisor(f).start(session: session.id)
+
+        let options = try #require(starts(f).first)
+        // Every option, so one the runner refuses (Claude Code's, a review's
+        // or OpenCode's) would show here.
+        #expect(Set(options.keys) == [
+            "cwd", "harness", "binary", "permission_mode", "resume", "model", "effort", "import_history", "gateway",
+        ])
+        #expect(options["harness"] == .string("grok") && options["binary"] == .string("/fake/grok"))
+        #expect(options["resume"] == .string("g-1") && options["permission_mode"] == .string("plan"))
+        #expect(options["model"] == .string("grok-4.7") && options["effort"] == .string("high"))
+        #expect(options["gateway"] == gateway)
+        let record = try #require(f.directory.readRecord(session.id))
+        #expect(record.grokVersion == "2.0.31" && record.harness == "grok")
+        #expect(record.claudeVersion == nil && record.opencodeVersion == nil)
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .grok)
+    }
+
+    @Test("the gateway's key goes to a relaying runner on stdin; Codex, whose own process holds it, is started with it")
+    func gatewayKeyStaysOutOfTheEnvironment() async throws {
+        let name = "CROW_CORVEIL_GATEWAY_KEY"
+        for (agent, harness) in [(AgentKind.grok, AgentRuntimeHarness.grok), (.openCode, .opencode), (.codex, .codex)] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            f.world.configure = { $0.harnesses = ["claude", "codex", "opencode", "grok"] }
+            f.sessions.update { $0.env[name] = "sk-citadel-TESTTESTTEST" }
+            let session = f.sessions.add(agent: agent)
+            _ = try await grokSupervisor(f, harness: harness).start(session: session.id)
+            let launch = try #require(f.world.read { $0.launches.first })
+            let hidden = agent != .codex
+            #expect(launch.secrets == (hidden ? [name: "sk-citadel-TESTTESTTEST"] : [:]), "\(agent)")
+            #expect((launch.environment[name] == nil) == hidden)
+            #expect(launch.environment[AgentRunnerLaunch.secretsMarker] == (hidden ? "stdin" : nil))
+            #expect(launch.environment["CROW_FAKE"] == "1")
+        }
+    }
+
+    @Test("a real child reads its secrets on stdin and wasn't started with them; with none, stdin is empty")
+    func secretsOnStdin() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        try f.directory.ensure()
+        let host = LiveAgentRunnerHost(environment: [:], findExecutable: { _ in nil }, log: { _ in })
+        func said(_ secrets: [String: String]) async throws -> String {
+            let path = f.directory.root.appendingPathComponent("\(UUID().uuidString).log").path
+            var launch = AgentRunnerLaunch(
+                executable: "/bin/sh", arguments: ["-c", "/usr/bin/env; echo \"[$(cat)]\""],
+                environment: ["PLAIN": "1"].merging(secrets) { $1 }, logPath: path, workingDirectory: "/")
+            launch.hide(["KEY", "ABSENT"])
+            _ = try host.launch(launch) { _ in }
+            func text() -> String { (try? String(contentsOfFile: path, encoding: .utf8)) ?? "" }
+            #expect(await Self.eventually { text().contains("]") })
+            return text()
+        }
+        let with = try await said(["KEY": "sk-citadel-TESTTESTTEST"])
+        #expect(with.contains(#"[{"KEY":"sk-citadel-TESTTESTTEST"}]"#) && with.contains("PLAIN=1"))
+        #expect(!with.contains("KEY=") && with.contains("CROW_RUNNER_SECRETS=stdin"))
+        let without = try await said([:])
+        #expect(without.contains("[]") && !without.contains("CROW_RUNNER_SECRETS"))
+        // More than a pipe surely holds would block crowd: refused.
+        await #expect(throws: AgentRunnerHostError.self) { _ = try await said(["KEY": String(repeating: "x", count: 5000)]) }
+    }
+
+    @Test("a Grok Build session's `auto` from Settings goes to the runner and isn't stored; by hand it is refused")
+    func grokAutoIsTheRunnersToAnswer() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "grok"] }
+        f.sessions.update { $0.coderAuto = true }
+        let session = f.sessions.add(agent: .grok)
+        let supervisor = grokSupervisor(f)
+        _ = try await supervisor.start(session: session.id)
+        #expect(starts(f).first?["permission_mode"] == .string("auto"))
+        #expect(starts(f).first?["run_without_asking"] == nil)
+        #expect(f.sessions.read { $0.modes[session.id] } == nil, "auto isn't stored")
+        for change in [AgentRuntimeOptionsChange(permissionMode: "auto"), .init(permissionMode: "acceptEdits")] {
+            await #expect(throws: AgentRuntimeError.self) {
+                try await supervisor.setOptions(session: session.id, options: change, commandID: UUID().uuidString)
+            }
+        }
+    }
+
+    @Test("a Grok Build review, job or Manager is refused before anything starts, also with a runner that would take it")
+    func grokRunsWorkSessionsOnly() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "grok"] }
+        let supervisor = grokSupervisor(f)
+        for kind in [SessionKind.review, .job, .manager] {
+            let error = await #expect(throws: AgentRuntimeError.self) {
+                _ = try await supervisor.start(session: f.sessions.add(kind: kind, agent: .grok).id)
+            }
+            #expect(error?.localizedDescription.contains("runs grok for work sessions only") == true, "\(kind)")
+        }
+        #expect(f.world.read { $0.launches.isEmpty })
+        #expect(AgentRuntimeSupervisor.reviewOptionsRefusal(.grok, options: ["review_isolation": .bool(true)]) != nil)
+    }
+
+    /// Grok Build can take over a minute to load. The longer wait is its
+    /// `start`'s alone: another harness's still fails on time.
+    @Test("a Grok Build start that answers late is waited for; an OpenCode one is not")
+    func grokStartMayBeSlow() async throws {
+        var timing = Fixture.timing
+        timing.command = .seconds(1)
+        timing.grokStart = .seconds(60)
+        for (agent, harness) in [(AgentKind.grok, AgentRuntimeHarness.grok), (.openCode, .opencode)] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            f.world.configure = {
+                $0.harnesses = ["claude", "opencode", "grok"]
+                $0.silent = ["start"]
+            }
+            let session = f.sessions.add(agent: agent)
+            let supervisor = grokSupervisor(f, timing: timing, harness: harness)
+            let starting = Task { try await supervisor.start(session: session.id) }
+            #expect(await Self.eventually(.seconds(30)) { f.world.read { $0.runners.first }?.frames("start").count == 1 })
+            let runner = try #require(f.world.read { $0.runners.first })
+            guard harness == .grok else {
+                await #expect(throws: AgentRuntimeError.self) { _ = try await starting.value }
+                continue
+            }
+            try await Task.sleep(for: .milliseconds(1500))
+            #expect(supervisor.runnerInfo(session: session.id).state == .starting)
+            runner.push([
+                "type": .string("result"), "ok": .bool(true),
+                "command_id": runner.frames("start").first?["command_id"] ?? .null,
+            ])
+            #expect(try await starting.value.state == .running)
+        }
     }
 
     // MARK: - OpenCode (crow#2037)

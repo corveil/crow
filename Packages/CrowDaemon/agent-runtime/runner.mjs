@@ -7,7 +7,9 @@
 //
 //   node runner.mjs --session <uuid> --socket <rt>/<uuid>.sock --record <rt>/<uuid>.json
 //
-// stdin is /dev/null and stdout/stderr go to <rt>/<uuid>.log, which this
+// stdin is /dev/null, or with CROW_RUNNER_SECRETS=stdin one JSON object of
+// environment variables this process was not started with (a gateway key,
+// crow#2042): `ps -E` shows the ones it was. stdout/stderr go to <rt>/<uuid>.log, which this
 // process also writes its own lines to (5 MiB, rotated once to .log.1). The
 // record is crowd's: it names this runner's id and versions, and crowd checks
 // the pid and start time in it before it trusts the socket. Everything else is
@@ -20,7 +22,8 @@
 // `node runner.mjs --codex-account <codex>` prints one line and exits 0:
 // Codex's sign-in and usage, from a `codex app-server` of its own
 // (codex-account.mjs, crow#1875). crowd's host check runs it. `--opencode-account
-// <opencode>` does the same for Crow's OpenCode (opencode-account.mjs, crow#2037).
+// <opencode>` does the same for Crow's OpenCode (opencode-account.mjs, crow#2037),
+// and `--grok-account <grok>` for Grok Build (grok-account.mjs, crow#2042).
 //
 // A harness's SDK is loaded when crowd's `start` names that harness, never
 // before (crow#1868): the Agent SDK is Claude's, and a runner that runs
@@ -75,6 +78,7 @@ const { values: args } = parseArgs({
     check: { type: 'boolean' },
     'codex-account': { type: 'string' },
     'opencode-account': { type: 'string' },
+    'grok-account': { type: 'string' },
   },
 });
 
@@ -106,6 +110,14 @@ const harnesses = {
     const { createOpencodeBridge, opencodeStartProblem } = await import('./opencode-bridge.mjs');
     return { startProblem: opencodeStartProblem, createBridge: createOpencodeBridge };
   },
+  // Grok Build drives its own `grok agent stdio`, over ACP (crow#2042).
+  grok: async () => {
+    const [{ acpStartProblem, createAcpBridge }, { grokProfile }] = await Promise.all([import('./acp-bridge.mjs'), import('./grok-profile.mjs')]);
+    return {
+      startProblem: (options, env) => acpStartProblem(grokProfile, options, env),
+      createBridge: (bridgeDeps) => createAcpBridge({ ...bridgeDeps, profile: grokProfile }),
+    };
+  },
 };
 
 if (args.check) {
@@ -135,6 +147,13 @@ if (args['opencode-account'] != null) {
   process.exit(0);
 }
 
+if (args['grok-account'] != null) {
+  const { probeGrokAccount } = await import('./grok-account.mjs');
+  const answer = await probeGrokAccount({ binary: args['grok-account'], env: process.env });
+  await new Promise((resolve) => process.stdout.write(JSON.stringify(answer) + '\n', resolve));
+  process.exit(0);
+}
+
 for (const flag of ['session', 'socket', 'record']) {
   if (!args[flag]) {
     process.stderr.write(`runner: --${flag} is required\n`);
@@ -144,6 +163,18 @@ for (const flag of ['session', 'socket', 'record']) {
 
 // Sockets, journals and logs: owner only.
 process.umask(0o077);
+
+// Only this process's own copy: the kernel's, which `ps -E` and /proc read, is
+// what the process was started with.
+if (process.env.CROW_RUNNER_SECRETS === 'stdin') {
+  delete process.env.CROW_RUNNER_SECRETS;
+  try {
+    Object.assign(process.env, JSON.parse(fs.readFileSync(0, 'utf8')));
+  } catch (_) {
+    process.stderr.write('runner: no secrets on stdin\n');
+    process.exit(2);
+  }
+}
 
 const dir = path.dirname(args.record);
 const log = createLogger(path.join(dir, `${args.session}.log`));

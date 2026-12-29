@@ -28,9 +28,9 @@ export async function until(ready, what = 'the condition') {
 /** Let everything already on its way arrive. */
 export async function quiet(n = 40) { for (let i = 0; i < n; i += 1) await tick(); }
 
-/** The contract's errors for an event. A profile's harness isn't in its list until the agent ships, so that field is swapped. */
+/** The contract's errors for an event. The mock isn't in its list of harnesses, so that field is swapped. */
 export function contractErrors(event) {
-  const e = event.type === 'session.started' ? { ...event, payload: { ...event.payload, harness: 'opencode' } } : event;
+  const e = event.type === 'session.started' && event.payload.harness === 'mock' ? { ...event, payload: { ...event.payload, harness: 'opencode' } } : event;
   const errors = schemaErrors(e);
   return errors ? `${event.type}: ${JSON.stringify(errors)}\n${JSON.stringify(event)}` : null;
 }
@@ -182,3 +182,9 @@ async function waitForRequest(t, answered) {
   await quiet();
   return t.ofType('request.opened').some((r) => !answered.has(r.request_id));
 }
+
+/** The recordings whose events are goldens too (`grok-*.json`), by the golden's name: Swift and the web UI read those. */
+export const GROK_GOLDENS = Object.freeze({
+  'grok-1x-subagent': '1.0.122/subagent.ndjson', 'grok-1x-turn': '1.0.122/turn.ndjson', 'grok-2x-edits': '2.0.31/edits-for-session.ndjson',
+  'grok-2x-rejection': '2.0.31/rejection.ndjson', 'grok-2x-subagent': '2.0.31/subagent.ndjson', 'grok-2x-turn': '2.0.31/turn.ndjson',
+});

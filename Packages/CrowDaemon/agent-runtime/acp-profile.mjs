@@ -3,8 +3,8 @@
 // acp-events, acp-requests, acp-bridge, acp-history) name no agent and read
 // no vendor field; what an agent does its own way is a field or hook here.
 //
-// No agent has a profile yet: Grok Build's comes with crow#2042. Until then
-// the tests bring their own (fixtures/acp/profiles.mjs).
+// Grok Build's is grok-profile.mjs (crow#2042). The shared files' own tests
+// bring a mock's (fixtures/acp/profiles.mjs).
 
 import { compareVersions } from './codex-app-server.mjs';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
@@ -27,8 +27,10 @@ const HOOKS = ['launch', 'versionOf', 'signInProblem', 'brief', 'optionRequests'
  * @property {string} id            The harness's name in the contract and in every id: `[a-z0-9_]+`.
  * @property {string} name          What the operator reads.
  * @property {object} capabilities  The contract's capability set (runtime-events.mjs). `supports_active_steering` follows `steer`.
- * @property {Function} launch      `({binary, cwd, env, runnerEnv, options}) => {command?, args, env?, dispose?}`, or a promise.
- *   `env` has no gateway key; `runnerEnv` is the runner's own, for a hook that starts a relay. `dispose` ends what it started.
+ * @property {Function} launch      `({binary, cwd, env, runnerEnv, options, sessionId, crowVersion, log, timeoutMs}) => {command?, args,
+ *   env?, dispose?, modelFor?}`, or a promise. `env` has no gateway key; `runnerEnv` is the runner's own, for a hook that starts a
+ *   relay. `dispose` ends what it started. `modelFor(model | null)` is the agent's id for the operator's model, for an agent whose
+ *   own default must not be used: it names one for null too, or throws why the operator has to choose.
  * @property {string[]} [versionFloors]  The oldest version of each major Crow drives. A newer major is taken; an older one isn't.
  * @property {Function} [versionOf]      `(initializeAnswer) => string | null`. Default: ACP's `agentInfo.version`.
  * @property {Function} [signInProblem]  `(initializeAnswer) => string | null`: what the operator has to do first. It must not read a credential.

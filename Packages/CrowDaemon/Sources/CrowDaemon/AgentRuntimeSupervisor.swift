@@ -42,6 +42,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var startWait: Duration = .seconds(8)
         /// A command the runner doesn't answer in this long fails as unavailable.
         var command: Duration = .seconds(30)
+        /// The same for a Grok Build runner's `start` (crow#2042). Grok 2.x
+        /// took over a minute to load a session on a busy Mac (crow#2040), so
+        /// its runner gives it `GROK_LOAD_TIMEOUT_MS` (`grok-profile.mjs`),
+        /// and this is longer, so the runner's own reason arrives.
+        var grokStart: Duration = .seconds(130)
+
+        /// How long `harness`'s runner may take to answer `type`.
+        func limit(_ type: String, harness: AgentRuntimeHarness) -> Duration {
+            type == "start" && harness == .grok ? max(grokStart, command) : command
+        }
         var backoffMin: Duration = .milliseconds(100)
         var backoffMax: Duration = .seconds(5)
         var poll: Duration = .milliseconds(100)
@@ -65,8 +75,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// the host check (`AgentRuntimeStatusService`) passes for that harness.
     struct Tools: Sendable, Equatable {
         var nodePath: String
-        /// The harness's executable: `claude`, `codex` (crow#1872) or
-        /// `opencode` (crow#2037).
+        /// The harness's executable: `claude`, `codex` (crow#1872),
+        /// `opencode` (crow#2037) or `grok` (crow#2042).
         var binaryPath: String
         var bundle: AgentRuntimeBundle
         var nodeVersion: String?
@@ -110,7 +120,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// The runner's environment (`AgentRuntimeEnvironment`).
         var environment: @Sendable (UUID) async -> [String: String]
         /// Why the session can't start with this environment, nil when it can:
-        /// an OpenCode session whose workspace has a gateway Crow can't send
+        /// an OpenCode or Grok Build session whose workspace has a gateway Crow can't send
         /// it through (crow#2037). Asked before anything is started.
         var startRefusal: @Sendable (UUID, _ environment: [String: String]) async -> String? = { _, _ in nil }
         /// Options the session's kind adds to `start`: a review's settings
@@ -909,7 +919,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         // Work sessions (#1622), reviews (#1635), scheduled job runs (#1633)
         // and Managers (crow#1634) on Claude Code, Codex and OpenCode
-        // (crow#2037, crow#2039). The same predicate the create paths use.
+        // (crow#2037, crow#2039), and work sessions on Grok Build
+        // (crow#2042). The same predicate the create paths use.
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
@@ -987,7 +998,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 reviewAutoPermissionMode: await sessions.reviewAutoPermissionMode(),
                 managerAutoPermissionMode: await sessions.managerAutoPermissionMode(), withoutAsking: withoutAsking)
             // A mode the agent lacks (`auto` on OpenCode without the operator's
-            // choice, crow#2039) goes to the runner as asked: it starts in
+            // choice, crow#2039, or on Grok Build, crow#2042) goes to the runner as asked: it starts in
             // `default` and says so in the view, and that notice's mode is the
             // one kept.
             if AgentRuntimePermissionMode.modes(for: session.agentKind, withoutAsking: withoutAsking).contains(mode) {
@@ -1002,6 +1013,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             claudeVersion: tools.harness == .claude ? tools.binaryVersion : nil,
             codexVersion: tools.harness == .codex ? tools.binaryVersion : nil,
             opencodeVersion: tools.harness == .opencode ? tools.binaryVersion : nil,
+            grokVersion: tools.harness == .grok ? tools.binaryVersion : nil,
             harness: tools.harness.rawValue, createdAt: now())
         // The record first: it names the bundle folder before it exists, so
         // a prune never takes a copy a runner is about to start from.
@@ -1025,10 +1037,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         publish(slot)
         await loadSchedules(slot)
         let token = slot.token
-        let launch = AgentRunnerLaunch(
+        var launch = AgentRunnerLaunch(
             executable: tools.nodePath,
             arguments: [script, "--session", id.uuidString, "--socket", socket, "--record", directory.recordPath(id)],
             environment: environment, logPath: directory.logPath(id), workingDirectory: directory.root.path)
+        // A runner that relays to the gateway keeps the key to itself. Codex is
+        // started with it, so its runner is too.
+        if AgentRuntimeEnvironment.relayAgentName(session.agentKind) != nil {
+            launch.hide(AgentRuntimeEnvironment.codexSecretVariables)
+        }
         let pid: Int32
         do {
             pid = try host.launch(launch) { [weak self] status in
@@ -1105,14 +1122,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// Why a review's runner can't start on `options`, nil when they keep
     /// the clone's config out: Claude Code's user-only settings sources
     /// (#1635), Codex's and OpenCode's `review_isolation` (crow#1875,
-    /// crow#2039). Any other harness has no isolation Crow knows, so its
-    /// review never starts.
+    /// crow#2039). Grok Build (crow#2042) and any other harness have no
+    /// isolation Crow knows, so their reviews never start.
     static func reviewOptionsRefusal(_ harness: AgentRuntimeHarness, options: [String: JSONValue]) -> String? {
         let isolated: Bool
         switch harness {
         case .claude: isolated = options["setting_sources"] == reviewSettingSources
         case .codex, .opencode: isolated = options["review_isolation"] == .bool(true)
-        case .unknown: isolated = false
+        case .grok, .unknown: isolated = false
         }
         guard !isolated else { return nil }
         return "Crow couldn't build this review's runner options, so it won't start a runner that could load "
@@ -1177,7 +1194,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///
     /// Every harness gets `cwd`, `harness`, the permission mode, `resume`
     /// (the session's conversation id: Claude's SDK session id, Codex's
-    /// thread id, OpenCode's session id), the model and effort chosen for the
+    /// thread id, OpenCode's and Grok Build's session ids), the model and effort chosen for the
     /// session when its harness takes them, and `import_history` when the
     /// store holds nothing of the conversation it resumes (crow#1686; Codex's
     /// since crow#1874; OpenCode's runner can't read it back, and says so).
@@ -1197,6 +1214,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///   choice for its kind (crow#2039); and what `sessions.startOptions` adds
     ///   for it (`gateway`, `exclude_env`, a review's `review_isolation`). Its
     ///   runner refuses Claude Code's own options.
+    /// - **Grok Build** (crow#2042): its executable as `binary`, and what
+    ///   `sessions.startOptions` adds for it (`gateway`, `exclude_env`). It
+    ///   runs work sessions only, so none of the options above that a
+    ///   Manager, a job or a review adds.
     /// - **A harness this crowd doesn't know** gets none: `tools(harness)`
     ///   refuses it before this.
     ///
@@ -1235,6 +1256,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             let extra = await sessions.additionalDirectories(id)
             if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
             if tools.harness == .opencode, withoutAsking { options["run_without_asking"] = .bool(true) }
+        case .grok:
+            options["binary"] = .string(tools.binaryPath)
         case .unknown:
             break
         case .claude:
@@ -1846,10 +1869,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         frame["type"] = .string(type)
         frame["command_id"] = .string(commandID)
         let token = slot.token
-        let timeout = timing.command
+        let timeout = timing.limit(type, harness: Self.harness(of: slot.record))
         Task { [weak self] in
             try? await Task.sleep(for: timeout)
-            await self?.commandTimedOut(id, token: token, commandID: commandID)
+            await self?.commandTimedOut(id, token: token, commandID: commandID, after: timeout)
         }
         return try await withCheckedThrowingContinuation { continuation in
             if let pending = slot.pending[commandID] {
@@ -1864,11 +1887,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
     }
 
-    private func commandTimedOut(_ id: UUID, token: UUID, commandID: String) {
+    private func commandTimedOut(_ id: UUID, token: UUID, commandID: String, after timeout: Duration) {
         guard let slot = slots[id], slot.token == token, let pending = slot.pending.removeValue(forKey: commandID) else { return }
         for waiter in pending.waiters {
             waiter.resume(throwing: AgentRuntimeError.unavailable(
-                "The SDK runtime didn't answer in \(timing.command). Retrying with the same command id is safe."))
+                "The SDK runtime didn't answer in \(timeout). Retrying with the same command id is safe."))
         }
     }
 
@@ -2335,6 +2358,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             if let claude = slot.record.claudeVersion { versions["claude"] = claude }
             if let codex = slot.record.codexVersion { versions["codex"] = codex }
             if let opencode = slot.record.opencodeVersion { versions["opencode"] = opencode }
+            if let grok = slot.record.grokVersion { versions["grok"] = grok }
         }
         return AgentRunnerInfo(
             state: slot.state, pid: slot.record.pid, runnerID: slot.record.runnerID, connected: slot.greeted,

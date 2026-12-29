@@ -90,7 +90,7 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions by Claude Code, and by Codex or OpenCode where the host check says it starts, while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions by Claude Code, and by Codex, OpenCode or Grok Build where the host check says it starts, while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to new PR reviews by Claude Code, and by Codex or OpenCode where the host check says it starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, no .codex/, hooks or AGENTS.md, and no opencode.json or .opencode/. An OpenCode review asks you before each command. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
@@ -239,16 +239,17 @@
       const b = (s && s.bundle) || {};
       const n = (s && s.node) || {};
       const c = (s && s.claude) || {};
-      // Codex (crow#1872) and OpenCode (crow#2037): a host needs one agent,
-      // not all.
+      // Codex (crow#1872), OpenCode (crow#2037) and Grok Build (crow#2042): a
+      // host needs one agent, not all.
       const x = (s && s.codex) || {};
       const o = (s && s.opencode) || {};
+      const g = (s && s.grok) || {};
       const ready = !!(s && s.ready);
       // What the bundle's runner starts (crow#1872 review): its list, or
       // Claude only for a bundle that names none. A harness runs here when
       // its binary passes and the runner starts it, as crowd judges it.
       const runs = Array.isArray(b.harnesses) ? b.harnesses : ['claude'];
-      const harnesses = [[c, 'claude'], [x, 'codex'], [o, 'opencode']];
+      const harnesses = [[c, 'claude'], [x, 'codex'], [o, 'opencode'], [g, 'grok']];
       const usable = (h, name) => !!h.ok && runs.indexOf(name) >= 0;
       const problemOf = (h, name) => h.problem || (b.present && runs.indexOf(name) < 0
         ? "This Crow's SDK runtime runner can't start " + name
@@ -256,9 +257,9 @@
         : null);
       const anyHarness = harnesses.some(([h, name]) => usable(h, name));
       // As crowd's own problems/warnings: a harness's problem blocks only
-      // when none runs, and Codex's and OpenCode's only once found.
+      // when none runs, and any but Claude Code's only once found.
       const harnessProblems = anyHarness ? [] : [problemOf(c, 'claude'), x.found ? problemOf(x, 'codex') : null,
-        o.found ? problemOf(o, 'opencode') : null];
+        o.found ? problemOf(o, 'opencode') : null, g.found ? problemOf(g, 'grok') : null];
       const problems = [b.problem, n.problem].concat(harnessProblems).filter(Boolean);
       rtState.textContent = ready ? 'Ready' : 'Not ready' + (problems.length ? ': ' + problems.join(' ') : '.');
       rtState.className = 'st-runtime-state ' + (ready ? 'st-runtime-ready' : 'st-runtime-notready');
@@ -286,7 +287,17 @@
       } else if (ocAcct && !ocAcct.state) {
         ocSignIn = "Crow couldn't ask its OpenCode whether it's signed in: " + (ocAcct.problem || "it didn't answer.");
       }
-      const warnings = [n.warning, c.warning, x.warning, o.warning].concat(unusable, [signIn, ocSignIn]).filter(Boolean);
+      // Grok Build's sign-in (crow#2042), a warning too.
+      const grokAcct = s && s.grok_account;
+      let grokSignIn = null;
+      if (grokAcct && grokAcct.state === 'signed_out') {
+        grokSignIn = "Grok Build isn't signed in: run `" + (grokAcct.sign_in_command || 'grok login') + '` in a terminal.'
+          + ' A workspace with a gateway, or a model in your Grok config with its own key, needs no sign-in.';
+      } else if (grokAcct && !grokAcct.state) {
+        grokSignIn = "Crow couldn't ask Grok Build whether it's signed in: " + (grokAcct.problem || "it didn't answer.");
+      }
+      const warnings = [n.warning, c.warning, x.warning, o.warning, g.warning]
+        .concat(unusable, [signIn, ocSignIn, grokSignIn]).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
       // Red only when it is found but can't run, or when no harness runs.
@@ -316,6 +327,12 @@
         rtRow('OpenCode sign-in', (label[ocAcct.state] || 'unknown') + (names ? ' (' + names + ')' : ''),
           ocAcct.state === 'signed_in' || ocAcct.state === 'environment' ? null : false);
       }
+      rtRow('Grok Build', g.version || (g.found ? 'no version' : 'not found'), harnessOk(g, 'grok'));
+      if (grokAcct) {
+        const label = { signed_in: 'signed in', environment: 'an API key', signed_out: 'not signed in' };
+        rtRow('Grok Build sign-in', label[grokAcct.state] || 'unknown',
+          grokAcct.state === 'signed_in' || grokAcct.state === 'environment' ? null : false);
+      }
     }
 
     function loadRuntime(refresh) {
@@ -338,9 +355,9 @@
     };
     body.appendChild(S.field(null, recheckBtn,
       'Whether this host can run the Agent SDK runtime, which "Run sessions on the Agent SDK" '
-      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code, Codex or OpenCode. '
-      + 'Recheck runs node --version, claude --version, codex --version and opencode --version again (up to 20 seconds), '
-      + "and asks a Codex and an OpenCode it can run whether they're signed in. "
+      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code, Codex, OpenCode or Grok Build. '
+      + 'Recheck runs node --version, claude --version, codex --version, opencode --version and grok --version again (up to 20 seconds), '
+      + "and asks a Codex, an OpenCode and a Grok Build it can run whether they're signed in (up to 35 more). "
       + 'CLI: crow agents runtime-status.'));
   }
 

@@ -2,6 +2,7 @@ import CrowClaude
 import CrowCodex
 import CrowCore
 import CrowEngine
+import CrowGrok
 import CrowOpenCode
 import CrowPersistence
 import Foundation
@@ -80,16 +81,16 @@ extension AgentRuntimeSupervisor.Sessions {
                     // A review's runner reads no settings from its clone, so
                     // its gateway headers come in here (#1635). A Codex
                     // runner's gateway key does too (crow#1872), and an
-                    // OpenCode runner's (crow#2037).
+                    // OpenCode (crow#2037) or Grok Build (crow#2042) runner's.
                     sessionService?.applyReviewRunnerGateway(&env, sessionID: id)
                     sessionService?.applyCodexRunnerGateway(&env, sessionID: id)
-                    sessionService?.applyOpencodeRunnerGateway(&env, sessionID: id)
+                    sessionService?.applyRelayRunnerGateway(&env, sessionID: id)
                     return env
                 }
             },
             startRefusal: { id, environment in
                 await MainActor.run {
-                    sessionService?.opencodeGatewayRefusal(sessionID: id, environment: environment)
+                    sessionService?.relayGatewayRefusal(sessionID: id, environment: environment)
                 }
             },
             startOptions: { id in
@@ -220,8 +221,8 @@ extension AgentRuntimeSupervisor.Sessions {
 }
 
 extension AgentRuntimeSupervisor {
-    /// Node, the harness's binary (Claude Code's, Codex's (crow#1872) or
-    /// OpenCode's (crow#2037)) and the bundle, once the host check passes for
+    /// Node, the harness's binary (Claude Code's, Codex's (crow#1872),
+    /// OpenCode's (crow#2037) or Grok Build's (crow#2042)) and the bundle, once the host check passes for
     /// that harness. A refusal names what is missing. A harness this crowd
     /// doesn't know is refused, never started as Claude Code.
     static func liveTools(
@@ -262,6 +263,13 @@ extension AgentRuntimeSupervisor {
             return .success(Tools(
                 nodePath: node, binaryPath: opencode, bundle: bundle,
                 nodeVersion: status.node.version, binaryVersion: status.opencode.version, harness: .opencode))
+        case .grok:
+            guard let grok = GrokAgent().launchBinary() else {
+                return .failure(.refused("No grok for the SDK runtime to start."))
+            }
+            return .success(Tools(
+                nodePath: node, binaryPath: grok, bundle: bundle,
+                nodeVersion: status.node.version, binaryVersion: status.grok.version, harness: .grok))
         case .unknown(let name):
             return .failure(.refused("The SDK runtime doesn't run \(name)."))
         case .claude:

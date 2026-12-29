@@ -145,7 +145,7 @@ export function createMockAgent({ write, exit }, config = {}) {
     switch (method) {
       case 'initialize':
         respond({
-          protocolVersion: c.protocolVersion, ...(c.version ? { agentInfo: { name: 'mock', version: c.version } } : {}),
+          protocolVersion: c.protocolVersion, ...(c.version ? { agentInfo: { name: 'mock', version: c.version }, _meta: { agentVersion: c.version } } : {}),
           agentCapabilities: {
             loadSession: c.load, promptCapabilities: { image: c.image }, mcpCapabilities: { http: c.http },
             sessionCapabilities: { ...(c.resume ? { resume: {} } : {}), ...(c.systemPrompt ? { systemPrompt: {} } : {}), ...(c.additionalDirectories ? { additionalDirectories: {} } : {}) },

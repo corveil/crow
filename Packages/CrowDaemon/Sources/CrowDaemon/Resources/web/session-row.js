@@ -106,15 +106,15 @@ function usesSdkPill(s) {
 //
 // The labels read as the sidebar's inbox does (crow#1819): any approval or
 // question is **Needs you** (orange, the tooltip says which), a plan waiting
-// for approval (`ExitPlanMode`) is **Plan ready**, and an unseen completion is
-// **Unread**.
+// for approval (`ExitPlanMode`, Grok Build's `exit_plan_mode`) is **Plan
+// ready**, and an unseen completion is **Unread**.
 function sdkStatusPill(s, now) {
   // An exited agent can't take an answer, so a request it left open is stale,
   // as on terminal rows (CROW-1540).
   const exited = agentExited(s);
   const pending = !exited && openRequest(s);
   if (pending && pending.kind !== 'user_input') {
-    if (pending.tool_name === 'ExitPlanMode') {
+    if (pending.tool_name === 'ExitPlanMode' || pending.tool_name === 'exit_plan_mode') {
       return { kind: 'plan', label: 'Plan ready', color: 'var(--orange)', pulse: true,
         title: 'Needs you: the agent has a plan for you to approve' };
     }

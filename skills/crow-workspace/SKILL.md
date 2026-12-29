@@ -244,30 +244,31 @@ verbatim anyway, so their comments add nothing they couldn't already say.
 ## Runtime (`--runtime terminal|sdk`)
 
 A work session's agent runs in a managed terminal (`terminal`) or on the Agent
-SDK runtime (`sdk`): Claude Code, Codex or OpenCode in a runner `crowd`
+SDK runtime (`sdk`): Claude Code, Codex, OpenCode or Grok Build in a runner `crowd`
 supervises, with no tmux terminal. When the invocation includes `--runtime sdk` or `--runtime
 terminal`, pass it unchanged to the primary repo's `setup.sh` call (secondary
 repos use `--skip-launch` and need none). Without it, pass none: `crowd` then
 uses the configured default (`crow agents set --sdk-runtime true
---work-runtime sdk`), which applies only when the agent is Claude Code, Codex
-or OpenCode. That is also what the board's Start Working and the `crow:auto` pickup
+--work-runtime sdk`), which applies only when the agent is Claude Code, Codex,
+OpenCode or Grok Build. That is also what the board's Start Working and the `crow:auto` pickup
 get, since they pass no flag.
 
 With `--runtime sdk`, `setup.sh` creates the session with `crow new-session
---runtime sdk --agent <claude-code|codex|opencode>` and starts the agent with `crow
+--runtime sdk --agent <claude-code|codex|opencode|grok>` and starts the agent with `crow
 start-agent --session <id> --prompt-file <prompt>` instead of a terminal: in
 `plan` mode, or `auto` when Settings → Automation launches new coder views in
-auto, as the terminal launch does. OpenCode has no `auto`: asked for it by that setting, its
-session starts in `default` and says so. `setup.sh` refuses it at `parse_args`,
+auto, as the terminal launch does. OpenCode and Grok Build have no `auto`: asked for it by that
+setting, their session starts in `default` and says so. Grok Build takes only `plan` and
+`default`. `setup.sh` refuses it at `parse_args`,
 before anything is created, when the agent kind (`--agent-kind`, else the
-config) is none of `claude-code`, `codex` and `opencode`, or with `--agent-binary` /
+config) is none of `claude-code`, `codex`, `opencode` and `grok`, or with `--agent-binary` /
 `--claude-binary`. `crow new-session` refuses it while the SDK runtime is off.
-While this host can't start Codex or OpenCode on the SDK (Crow's runner can't
+While this host can't start Codex, OpenCode or Grok Build on the SDK (Crow's runner can't
 start it, or its binary is missing or too old), `crow new-session` refuses an
 explicit `--runtime sdk` for it ("The SDK runtime can't start codex here"), and
 the configured default keeps its session in a terminal. `crow start-agent` also
 refuses when the host's binary is missing or older than the SDK runtime's
-floor, or, for OpenCode, when Crow can't send it through the workspace's
+floor, or, for OpenCode and Grok Build, when Crow can't send it through the workspace's
 gateway; the message says which. Don't
 retry those as a terminal session; report the message to the user. An SDK session has no terminal, so
 remote control (`--rc`, Settings → Remote control) doesn't apply to it, and a
@@ -940,9 +941,9 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | `set_ticket` — crow set-ticket failed | Ticket metadata is required. Read `message` for the RPC error; retry with `--session-id` from `partial.session_id`. A ticket link is not a substitute — do not continue. |
 | `add_worktree` — crow add-worktree failed | Worktree registration is required for PR auto-link. Read `message` for the RPC error; retry with `--session-id`. A git checkout is not a substitute — do not continue into `new-terminal` / launch. |
 | `launch_agent` — no registered worktree | `crow list-worktrees` was empty. Call `crow add-worktree` (the first worktree is primary even without `--primary`) and re-run setup with `--session-id`. Do not launch. |
-| `parse_args` — `--runtime sdk runs Claude Code, Codex and OpenCode only` / `takes no --agent-binary` | The SDK runtime runs Claude Code, Codex and OpenCode only, with Crow's configured binaries. Report it; don't retry as a terminal session unless the user asks. |
+| `parse_args` — `--runtime sdk runs Claude Code, Codex, OpenCode and Grok Build only` / `takes no --agent-binary` | The SDK runtime runs Claude Code, Codex, OpenCode and Grok Build only, with Crow's configured binaries. Report it; don't retry as a terminal session unless the user asks. |
 | `new_session` — `The SDK runtime is off` | Report it: the user turns it on with `crow agents set --sdk-runtime true`. |
-| `new_session` — `The SDK runtime can't start codex here` (or `opencode`) | This host can't run that agent on the SDK; the message says why (the runner, or the host's binary). Report it; the user can run it in a terminal (re-run with `--runtime terminal`, or without `--runtime`). Don't switch on your own. |
+| `new_session` — `The SDK runtime can't start codex here` (or `opencode`, `grok`) | This host can't run that agent on the SDK; the message says why (the runner, or the host's binary). Report it; the user can run it in a terminal (re-run with `--runtime terminal`, or without `--runtime`). Don't switch on your own. |
 | `launch_agent` — crow start-agent failed | The SDK session exists but its agent didn't start, or started without its prompt. `message` names the step (the runner, or the first message). Retry with `crow start-agent --session <id> --prompt-file <prompt>`: it finishes the launch, waiting for the runner and sending the prompt once, even when the runner came up after the error. If the retry says the first message "wasn't sent again", the runner it went to was replaced and the prompt may already be in the conversation: don't resend it; tell the user to check the conversation. Report it if the retry fails too. Never fall back to `crow new-terminal` for an SDK session. |
 | `new_terminal` — crow new-terminal failed / could not create window | Session may not exist (check session_id), or tmux couldn't spawn a window under load |
 | `write_prompt` — prompt file not found | Verify prompt was written before calling setup.sh |

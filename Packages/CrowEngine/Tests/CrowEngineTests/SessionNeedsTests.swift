@@ -135,6 +135,8 @@ struct SessionNeedsTests {
         #expect(kinds(f, f.sdk.id) == [.approval])
         runtime(request(.command, tool: "ExitPlanMode"))
         #expect(kinds(f, f.sdk.id) == [.plan])
+        runtime(request(.permission, tool: "exit_plan_mode"))
+        #expect(kinds(f, f.sdk.id) == [.plan], "Grok Build's plan")
         runtime(nil, run: .failed)
         #expect(kinds(f, f.sdk.id) == [.runFailed])
         #expect(state(f, f.sdk.id) == .needsYou)

@@ -81,7 +81,7 @@ public enum SessionNeeds {
             if !request.kind.isApproval {
                 return SessionNeed(.question, message: "The agent asked a question.", since: since)
             }
-            if request.toolName == "ExitPlanMode" {
+            if let tool = request.toolName, AgentRuntimeRequest.planTools.contains(tool) {
                 return SessionNeed(.plan, message: "The agent has a plan for you to approve.", since: since)
             }
             return SessionNeed(

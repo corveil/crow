@@ -242,6 +242,10 @@ public struct AgentRuntimeQuestion: Sendable, Equatable, Codable {
 /// `request.opened` and `request.resolved` both carry the whole request,
 /// and the latest snapshot for a `request_id` wins, as items do.
 public struct AgentRuntimeRequest: Sendable, Equatable, Codable {
+    /// The tools whose approval is a plan's: Claude's, whose call carries the
+    /// plan, and Grok Build's, whose request's `reason` is it (crow#2042).
+    public static let planTools: Set<String> = ["ExitPlanMode", "exit_plan_mode"]
+
     /// See `AgentRuntimeID.request(toolUseID:harness:)`.
     public var requestID: String
     /// The tool-call item the request is about, when there is one.

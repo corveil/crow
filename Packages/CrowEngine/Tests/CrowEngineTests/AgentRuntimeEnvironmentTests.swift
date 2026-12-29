@@ -1,6 +1,7 @@
 import CrowClaude
 import CrowCodex
 import CrowCore
+import CrowGrok
 import CrowIPC
 import CrowOpenCode
 import CrowPersistence
@@ -562,7 +563,7 @@ struct OpencodeRunnerEnvironmentTests {
             "PATH": "/usr/bin", "HOME": "/Users/op", "ANTHROPIC_BASE_URL": "https://corveil.io",
             "ANTHROPIC_CUSTOM_HEADERS": "x-citadel-api-key: \(Self.key)", CodexGatewayArgs.keyEnvVar: Self.key,
         ]
-        let env = AgentRuntimeEnvironment.opencodeProcessEnvironment(sessionID: id, base: base)
+        let env = AgentRuntimeEnvironment.relayProcessEnvironment(sessionID: id, base: base)
         #expect(env["CROW_SESSION_ID"] == id.uuidString && env["PATH"] == "/usr/bin")
         #expect(!env.values.contains { $0.contains(Self.key) })
         #expect(env["ANTHROPIC_BASE_URL"] == nil)
@@ -572,11 +573,11 @@ struct OpencodeRunnerEnvironmentTests {
 
     @Test("A workspace's gateway routes OpenCode with no opt-in; one Crow can't use refuses, and never goes past it")
     func route() throws {
-        #expect(AgentRuntimeEnvironment.opencodeRoute(for: nil) == .none)
-        #expect(AgentRuntimeEnvironment.opencodeRoute(for: Self.gateway("", headers: [:])) == .none)
-        #expect(AgentRuntimeEnvironment.opencodeRoute(for: Self.gateway()) == .gateway(baseURL: "https://corveil.io/v1"))
+        #expect(AgentRuntimeEnvironment.relayRoute(for: nil, agent: "OpenCode") == .none)
+        #expect(AgentRuntimeEnvironment.relayRoute(for: Self.gateway("", headers: [:]), agent: "OpenCode") == .none)
+        #expect(AgentRuntimeEnvironment.relayRoute(for: Self.gateway(), agent: "OpenCode") == .gateway(baseURL: "https://corveil.io/v1"))
         for bad in [Self.gateway(headers: ["X-Other": "v"]), Self.gateway("ftp://corveil.io"), Self.gateway("not a url")] {
-            guard case .refused(let why) = AgentRuntimeEnvironment.opencodeRoute(for: bad) else {
+            guard case .refused(let why) = AgentRuntimeEnvironment.relayRoute(for: bad, agent: "OpenCode") else {
                 Issue.record("\(bad.baseURL) isn't refused")
                 continue
             }
@@ -754,6 +755,164 @@ struct OpencodeRuntimeLaunchTests {
         }
         #expect(codexPrepared == 0)
         #expect(try String(contentsOf: settings, encoding: .utf8) == left)
+    }
+}
+
+/// crow#2042: what a Grok Build session's runner gets from crowd.
+@Suite("Grok Build runner environment, route and options (crow#2042)")
+struct GrokRunnerEnvironmentTests {
+    private static let key = "sk-citadel-TESTTESTTEST"
+    private static func gateway(
+        _ url: String = "https://corveil.io", headers: [String: String] = ["x-citadel-api-key": key]
+    ) -> WorkspaceGateway { WorkspaceGateway(baseURL: url, customHeaders: headers) }
+
+    @Test("Its environment is OpenCode's: Crow's session variables, no gateway variable, and the user's own Grok home")
+    func environment() {
+        let session = Session(name: "g", kind: .work, agentKind: .grok, agentRuntime: .sdk)
+        let base = [
+            "PATH": "/usr/bin", "GROK_HOME": "/Users/op/grok", "ANTHROPIC_BASE_URL": "https://corveil.io",
+            "ANTHROPIC_CUSTOM_HEADERS": "x-citadel-api-key: \(Self.key)", CodexGatewayArgs.keyEnvVar: Self.key,
+        ]
+        let env = AgentRuntimeEnvironment.build(
+            session: session, match: nil, workspaces: [], telemetryPort: 4318, base: base, home: "/Users/op",
+            readFile: { _ in nil })
+        #expect(env["CROW_SESSION_ID"] == session.id.uuidString && env["GROK_HOME"] == "/Users/op/grok")
+        #expect(!env.values.contains { $0.contains(Self.key) })
+        #expect(env["ANTHROPIC_BASE_URL"] == nil && env["CLAUDE_CODE_ENTRYPOINT"] == nil)
+        #expect(!env.keys.contains { $0.hasPrefix("OTEL_") })
+    }
+
+    @Test("A workspace's gateway routes Grok, or the start is refused with a reason; it never goes past the gateway")
+    func route() throws {
+        func refusal(_ gateway: WorkspaceGateway?, key: String?) -> String? {
+            var env: [String: String] = [:]
+            AgentRuntimeEnvironment.applyCodexGateway(&env, key: key, sessionID: UUID())
+            return AgentRuntimeEnvironment.relayRefusal(for: gateway, agent: "Grok Build", environment: env)
+        }
+        #expect(refusal(nil, key: nil) == nil)
+        #expect(refusal(Self.gateway(), key: Self.key) == nil)
+        // The key couldn't be read, or holds a character no header takes.
+        for key in [nil, "", "a\nb"] as [String?] {
+            #expect(refusal(Self.gateway(), key: key)?.contains("doesn't send Grok Build past the gateway") == true)
+        }
+        for bad in [Self.gateway(headers: ["X-Other": "v"]), Self.gateway("ftp://corveil.io"), Self.gateway("not a url")] {
+            let why = try #require(refusal(bad, key: Self.key))
+            #expect(why.contains("Grok Build") && !why.contains("OpenCode") && !why.contains(Self.key), "\(why)")
+            #expect(AgentRuntimeEnvironment.grokStartOptions(gateway: bad)["gateway"] == nil)
+        }
+
+        let options = AgentRuntimeEnvironment.grokStartOptions(gateway: Self.gateway())
+        #expect(options.keys.sorted() == ["exclude_env", "gateway"])
+        #expect(options["exclude_env"] == .array([.string("CROW_CORVEIL_GATEWAY_KEY")]))
+        #expect(options["gateway"]?.objectValue?["base_url"] == .string("https://corveil.io/v1"))
+        let text = String(decoding: try JSONEncoder().encode(JSONValue.object(options)), as: UTF8.self)
+        #expect(!text.contains("TESTTESTTEST"))
+        #expect(AgentRuntimeEnvironment.grokStartOptions(gateway: nil).keys.sorted() == ["exclude_env"])
+    }
+
+    @Test("Permission modes: default and plan, and any other runs as default; an effort is what the model lists")
+    func modesAndEfforts() {
+        #expect(AgentRuntimePermissionMode.modes(for: .grok) == ["default", "plan"])
+        for mode in ["auto", "acceptEdits", "dontAsk"] {
+            #expect(AgentRuntimePermissionMode.effective(mode, for: .grok) == "default", "\(mode)")
+        }
+        #expect(AgentRuntimePermissionMode.effective("plan", for: .grok) == "plan")
+        #expect(AgentComposerOptions.pickerModes(for: .grok) == ["default"])
+        #expect(AgentStartChoice.startModes(for: .grok) == ["plan", "default"])
+        #expect(AgentComposerOptions.description(forMode: "default", agent: .grok).contains("without asking"))
+        #expect(AgentComposerOptions.effortLevels(for: .grok).isEmpty)
+        #expect(AgentComposerOptions.effortProblem("xhigh", agent: .grok) == nil)
+        for bad in ["", "two words", "-x", "a\nb"] {
+            #expect(AgentComposerOptions.effortProblem(bad, agent: .grok)?.contains("Grok Build") == true, "\(bad)")
+        }
+        #expect(throws: AgentStartChoice.Invalid.self) {
+            try AgentStartChoice(permissionMode: "auto").check(agent: .grok, runtime: .sdk)
+        }
+        #expect(agentOptionsUncheckedWarning(agent: .grok).contains("Grok Build isn't running"))
+    }
+
+    @Test("A Grok parent asked for auto passes on default on the SDK runtime, and auto from a terminal, which has it")
+    func parentMode() {
+        var config = AppConfig()
+        config.coderViewAutoPermissionMode = true
+        func mode(_ runtime: AgentRuntime) -> String {
+            ChildSpawn.parentPermissionMode(Session(name: "p", agentKind: .grok, agentRuntime: runtime), config: config)
+        }
+        #expect(mode(.sdk) == "default" && mode(.terminal) == "auto")
+    }
+
+    @Test("New's row for Grok Build: a work session on the SDK where it starts, every other kind in a terminal")
+    func startOptionsRow() {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "grok"]),
+            node: ok, claude: ok, grok: ok)
+        var config = AppConfig()
+        config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk, "manager": .sdk, "review": .sdk])
+        #expect(StartOptions.agents.contains(.grok))
+        func row(_ host: AgentRuntimeStatus?) -> [String: JSONValue] {
+            StartOptions.row(.grok, name: "Grok Build", available: true, config: config, host: host, catalog: nil)
+                .objectValue ?? [:]
+        }
+        let ready = row(host)
+        #expect(ready["work_runtime"] == .string("sdk") && ready["sdk_problem"] == .null)
+        #expect(ready["manager_runtime"] == .string("terminal") && ready["review_runtime"] == .string("terminal"))
+        let modes = (ready["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(modes == ["plan", "default"])
+        #expect(row(nil)["work_runtime"] == .string("terminal"))
+        #expect(row(nil)["sdk_problem"]?.stringValue?.contains("can't start grok here") == true)
+    }
+}
+
+/// crow#2042: an SDK Grok Build session's worktree loses Crow's terminal
+/// hooks, so its state is reported once, and the gateway block a Claude launch
+/// left, which Grok would read.
+@Suite("Grok Build runner launch preparation (crow#2042)")
+@MainActor
+struct GrokRuntimeLaunchTests {
+    @Test("Crow's hooks and a left-over gateway key are removed; the user's hooks and settings stay")
+    func preparation() throws {
+        AgentRegistry.shared.register(GrokAgent())
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("crow-grok-launch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let session = Session(name: "g", kind: .work, agentKind: .grok, agentRuntime: .sdk)
+        try GrokHookConfigWriter().writeHookConfig(
+            worktreePath: folder.path, sessionID: session.id, crowPath: "/opt/crow/bin/crow")
+        let hooks = folder.appendingPathComponent(".grok/hooks")
+        let ours = hooks.appendingPathComponent("crow.json").path
+        #expect(FileManager.default.fileExists(atPath: ours))
+        let theirs = hooks.appendingPathComponent("mine.json")
+        try "{}".write(to: theirs, atomically: true, encoding: .utf8)
+        let settings = folder.appendingPathComponent(".claude/settings.local.json")
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try #"{"env": {"ANTHROPIC_BASE_URL": "https://gw.example", "ANTHROPIC_CUSTOM_HEADERS": "x-citadel-api-key: sk-citadel-TESTTESTTEST", "MINE": "1"}, "permissions": {"allow": ["Bash(ls)"]}}"#
+            .write(to: settings, atomically: true, encoding: .utf8)
+
+        let appState = AppState()
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [SessionWorktree(
+            sessionID: session.id, repoName: "repo", repoPath: folder.path, worktreePath: folder.path,
+            branch: "feature/x")]
+        let service = SessionService(
+            store: JSONStore(directory: folder.appendingPathComponent("store", isDirectory: true)), appState: appState)
+        var gated: [String] = []
+        service.grokRuntimeLaunchGate = { gated.append($1) }
+
+        // Twice, as a restart prepares it again.
+        for _ in 0..<2 {
+            #expect(service.prepareAgentRuntimeLaunch(sessionID: session.id) == folder.path)
+            #expect(!FileManager.default.fileExists(atPath: ours))
+            #expect(FileManager.default.fileExists(atPath: theirs.path))
+            let left = try String(contentsOf: settings, encoding: .utf8)
+            #expect(!left.contains("sk-citadel") && !left.contains("ANTHROPIC_"), "\(left)")
+            #expect(left.contains("MINE") && left.contains("Bash(ls)"))
+        }
+        #expect(gated == [folder.path, folder.path])
+
+        // Its runner takes no plugin of Crow's, whether or not one is installed.
+        let options = service.agentRuntimeStartOptions(sessionID: session.id)
+        #expect(options["skills_plugin"] == nil && options["exclude_env"] != nil)
     }
 }
 

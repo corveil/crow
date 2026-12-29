@@ -36,7 +36,9 @@ extension SessionService {
     /// wrote there would load, and it gets no folder trust.
     ///
     /// An OpenCode session (crow#2037) gets the launch gate and loses Crow's
-    /// terminal plugin (``prepareOpencodeRuntimeLaunch(_:path:)``).
+    /// terminal plugin (``prepareOpencodeRuntimeLaunch(_:path:)``). A Grok
+    /// Build one (crow#2042) gets the launch gate, and loses Crow's terminal
+    /// hooks and any gateway block (``prepareGrokRuntimeLaunch(_:path:)``).
     @discardableResult
     public func prepareAgentRuntimeLaunch(sessionID: UUID) -> String? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
@@ -49,6 +51,10 @@ extension SessionService {
         }
         if session.agentKind == .openCode {
             prepareOpencodeRuntimeLaunch(session, path: path)
+            return path
+        }
+        if session.agentKind == .grok {
+            prepareGrokRuntimeLaunch(session, path: path)
             return path
         }
         let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
@@ -151,6 +157,34 @@ extension SessionService {
         AgentRegistry.shared.agent(for: .openCode)?.hookConfigWriter.removeHookConfig(worktreePath: path)
     }
 
+    /// An SDK Grok Build session's worktree (crow#2042): the launch gate a
+    /// terminal launch runs, with Grok's folder trust (`GrokTrustSeeder`), so
+    /// the project's own Grok config loads as it does there. Then:
+    ///
+    /// - Crow's hooks in the worktree's `.grok/hooks/crow.json`, which a
+    ///   terminal launch left, are removed: the runner reports the session's
+    ///   state, and the hooks would report it again.
+    /// - A gateway `env` block a Claude launch left in
+    ///   `.claude/settings.local.json` is cleared: Grok compat-loads that
+    ///   file, and the block holds the key (#861).
+    /// - `AGENTS.md` and the MCP mirror in Grok's config are crowd's boot
+    ///   scaffold's, as for a terminal session.
+    ///
+    /// ⚠️ The gate writes `$GROK_HOME/trusted_folders.toml`: tests replace it
+    /// with ``grokRuntimeLaunchGate``.
+    func prepareGrokRuntimeLaunch(_ session: Session, path: String) {
+        if let gate = grokRuntimeLaunchGate {
+            gate(session, path)
+        } else {
+            let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+            AgentLaunchController.prepareWorktreeForAgentLaunch(
+                agentKind: .grok, sessionKind: session.kind, sessionID: session.id, worktreePath: path,
+                ownership: AgentLaunchController.HookOwnership.snapshot(appState, crowPath: crowPath))
+        }
+        AgentRegistry.shared.agent(for: .grok)?.hookConfigWriter.removeHookConfig(worktreePath: path)
+        ClaudeHookConfigWriter.writeGatewayEnv(dirPath: path, resolved: nil, toolEnvScriptPath: toolEnvScriptPath)
+    }
+
     /// The extra `start` options a session's runner gets. Every work, review
     /// and job session gets `skills_plugin`, the folder of Crow's session
     /// skills (``SessionSkills``, crow#1989), when it is installed. It is
@@ -160,14 +194,16 @@ extension SessionService {
     /// `gateway` (``AgentRuntimeEnvironment/codexStartOptions(gateway:)``, read
     /// from config only: no header is resolved), and for a Codex review
     /// `review_isolation` (crow#1875); an OpenCode session's `exclude_env` and
-    /// `gateway` (crow#2037), and `review_isolation` for a review (crow#2039); nothing for any other session. A Codex
+    /// `gateway` (crow#2037), and `review_isolation` for a review (crow#2039); a
+    /// Grok Build session's `exclude_env` and `gateway` (crow#2042), with no
+    /// `skills_plugin`, which its runner doesn't take; nothing for any other session. A Codex
     /// session's gateway is the one its terminal launch would route through
     /// (``codexCandidateGateway(for:)``): a Manager's by the Manager rule
     /// (CROW-1478), any other session's by its workspace.
     public func agentRuntimeStartOptions(sessionID: UUID) -> [String: JSONValue] {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return [:] }
         var options = harnessStartOptions(session)
-        if !session.isManager, let plugin = SessionSkills.installedPlugin(devRoot: managerDevRoot()) {
+        if !session.isManager, session.agentKind != .grok, let plugin = SessionSkills.installedPlugin(devRoot: managerDevRoot()) {
             options["skills_plugin"] = .string(plugin)
         }
         return options
@@ -181,6 +217,9 @@ extension SessionService {
         if session.agentKind == .openCode {
             return AgentRuntimeEnvironment.opencodeStartOptions(
                 gateway: codexCandidateGateway(for: session), review: session.kind == .review)
+        }
+        if session.agentKind == .grok {
+            return AgentRuntimeEnvironment.grokStartOptions(gateway: codexCandidateGateway(for: session))
         }
         guard session.kind == .review else { return [:] }
         // The `crow` a terminal launch writes into its hooks (tests inject one).
@@ -234,19 +273,19 @@ extension SessionService {
             &env, key: CodexGatewayArgs.resolveKey(gateway) ?? "", sessionID: sessionID)
     }
 
-    /// Put an SDK OpenCode session's gateway key in its runner's environment
-    /// (crow#2037), under the names a Codex runner's has: set when its gateway
-    /// routes OpenCode, removed otherwise. Only the runner's relay reads it;
-    /// OpenCode never gets it. Does nothing for any other session.
+    /// Put the gateway key of an SDK session that a relay routes (OpenCode's,
+    /// crow#2037, and Grok Build's, crow#2042) in its runner's environment,
+    /// under the names a Codex runner's has: set when its gateway routes the
+    /// agent, removed otherwise. Only the runner's relay reads it; the agent
+    /// never gets it. Does nothing for any other session.
     ///
     /// ⚠️ Resolves the key, which runs `op read` for an `op://` reference.
     /// Launch path only.
-    public func applyOpencodeRunnerGateway(_ env: inout [String: String], sessionID: UUID) {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode else {
-            return
-        }
+    public func applyRelayRunnerGateway(_ env: inout [String: String], sessionID: UUID) {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let agent = AgentRuntimeEnvironment.relayAgentName(session.agentKind) else { return }
         let gateway = codexCandidateGateway(for: session)
-        guard let gateway, case .gateway = AgentRuntimeEnvironment.opencodeRoute(for: gateway) else {
+        guard let gateway, case .gateway = AgentRuntimeEnvironment.relayRoute(for: gateway, agent: agent) else {
             AgentRuntimeEnvironment.applyCodexGateway(&env, key: nil, sessionID: sessionID)
             return
         }
@@ -254,22 +293,16 @@ extension SessionService {
             &env, key: CodexGatewayArgs.resolveKey(gateway) ?? "", sessionID: sessionID)
     }
 
-    /// Why an OpenCode session can't go through its workspace's gateway with
-    /// the environment ``applyOpencodeRunnerGateway(_:sessionID:)`` made, nil
+    /// Why an OpenCode or Grok Build session can't go through its workspace's gateway with
+    /// the environment ``applyRelayRunnerGateway(_:sessionID:)`` made, nil
     /// when it can or has none to go through (crow#2037, ADR 0050): the
     /// gateway takes no key Crow knows, or the key couldn't be read. The start
     /// is refused with it. Nil for any other agent.
-    public func opencodeGatewayRefusal(sessionID: UUID, environment: [String: String]) -> String? {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode else {
-            return nil
-        }
-        switch AgentRuntimeEnvironment.opencodeRoute(for: codexCandidateGateway(for: session)) {
-        case .none: return nil
-        case .refused(let why): return why
-        case .gateway:
-            guard (environment[CodexGatewayArgs.keyEnvVar] ?? "").isEmpty else { return nil }
-            return "Crow couldn't read its workspace's gateway key, and doesn't send OpenCode past the gateway."
-        }
+    public func relayGatewayRefusal(sessionID: UUID, environment: [String: String]) -> String? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let agent = AgentRuntimeEnvironment.relayAgentName(session.agentKind) else { return nil }
+        return AgentRuntimeEnvironment.relayRefusal(
+            for: codexCandidateGateway(for: session), agent: agent, environment: environment)
     }
 
     /// The folder an SDK Manager runs in: the one its terminal would. The

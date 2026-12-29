@@ -110,6 +110,12 @@ printf "export const OPENCODE_VERSION_FLOOR = '2.3';\n" > "$TMP/pkg/opencode-ser
 check_rc "a floor that isn't X.Y.Z fails" 1 agent_runtime_opencode_min "$TMP/pkg"
 check "the real opencode-server.mjs" "2.6.7" \
   "$(agent_runtime_opencode_min "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
+printf "export const GROK_VERSION_FLOORS = ['1.2.3', '2.3.4'];\n" > "$TMP/pkg/grok-versions.mjs"
+check "reads GROK_VERSION_FLOORS from grok-versions.mjs" '["1.2.3","2.3.4"]' "$(agent_runtime_grok_min "$TMP/pkg")"
+printf "export const GROK_VERSION_FLOORS = ['1.2'];\n" > "$TMP/pkg/grok-versions.mjs"
+check_rc "a Grok Build floor that isn't X.Y.Z fails" 1 agent_runtime_grok_min "$TMP/pkg"
+check "the real grok-versions.mjs" '["1.0.122","2.0.31"]' \
+  "$(agent_runtime_grok_min "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
 
 echo "agent_runtime_smoke"
 # Fixture bundles: each prints what a built agent-runtime.mjs might.

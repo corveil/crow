@@ -112,13 +112,15 @@ import Testing
         #expect(workRow?["base_url"] == .string("https://corveil.test"))
     }
 
-    /// crow#2037: OpenCode goes through its workspace's gateway on the SDK
-    /// runtime, and has no route in a terminal.
-    @Test @MainActor func openCodesGatewayDependsOnItsRuntime() async throws {
+    /// crow#2037, crow#2042: OpenCode and Grok Build go through their
+    /// workspace's gateway on the SDK runtime, and have no route in a terminal.
+    @Test(arguments: [AgentKind.openCode, .grok]) @MainActor func aRelayedAgentsGatewayDependsOnItsRuntime(
+        _ agent: AgentKind
+    ) async throws {
         let (config, _) = Self.loadedConfig()
         let appState = AppState()
-        let sdk = Session(name: "sdk", kind: .work, agentKind: .openCode, agentRuntime: .sdk)
-        let terminal = Session(name: "terminal", kind: .work, agentKind: .openCode)
+        let sdk = Session(name: "sdk", kind: .work, agentKind: agent, agentRuntime: .sdk)
+        let terminal = Session(name: "terminal", kind: .work, agentKind: agent)
         appState.sessions = [sdk, terminal]
         for session in appState.sessions {
             appState.worktrees[session.id] = [SessionWorktree(

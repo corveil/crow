@@ -12,7 +12,8 @@
 //   prompt, and one that doesn't is left to Force stop.
 // - **The queue is the runner's.** ACP has none, and says nothing of a second
 //   prompt while one runs. A steer goes in only through a profile's `steer`;
-//   else it waits its turn.
+//   else it waits its turn. An agent that doesn't know that request keeps the
+//   session: steering is off for it from then on, and `session.started` says so.
 // - **A resumed session is opened without its replay** (`session/resume`), or
 //   the replay is dropped (`session/load`). A conversation that can't be
 //   opened fails the load; a new one never takes its place.
@@ -45,6 +46,8 @@ export const STEER_ANSWER_GRACE_MS = 2_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Names the runner's environment holds a gateway's key and session under. The agent, and so its commands, get none. */
 const RUNNER_ONLY = [GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, 'ANTHROPIC_CUSTOM_HEADERS'];
+/** JSON-RPC's own code. */
+const METHOD_NOT_FOUND = -32601;
 const OPTION_CATEGORY = { model: 'model', effort: 'thought_level' };
 const OPTION_WORD = { model: 'model', effort: 'effort level' };
 /** What Crow's client can do. It reads no files and runs no commands for the agent. */
@@ -139,6 +142,8 @@ export function createAcpBridge(deps) {
   let configOptions = [];
   /** The agent named its modes. One that didn't may have them as a config option instead. */
   let listsModes = false;
+  /** The agent's id for the operator's model, when `launch` gives one (behind a gateway). Null: they are the same. */
+  let modelFor = null;
   let promptCaps = {};
   let harnessVersion = null;
   let syncing = Promise.resolve();
@@ -166,6 +171,10 @@ export function createAcpBridge(deps) {
   /** The message that was interrupted before the agent had it. */
   let interruptPending = null;
   const seen = new Set();
+  /** The agent answered a steer with "Method not found". */
+  let steerless = false;
+  /** Methods it asked for that Crow doesn't do, each said once. */
+  const unsupported = new Set();
   let stopping = false;
   let fatal = false;
   let closing = null;
@@ -208,9 +217,10 @@ export function createAcpBridge(deps) {
     wait.then(() => { if (retiredExit === wait) retiredExit = null; });
   }
 
-  async function launch() {
+  async function launch(timeoutMs) {
     const launched = await profile.launch({
       binary: options.binary, cwd, env: acpChildEnv(env, hide), runnerEnv: env, options: { ...options, permissionMode: mode, runWithoutAsking },
+      sessionId, crowVersion, log, timeoutMs,
     });
     let disposed = false;
     return {
@@ -238,11 +248,13 @@ export function createAcpBridge(deps) {
     let c = null;
     let launched = null;
     try {
-      const launching = launch();
+      const launching = launch(left());
       // One that comes up after the deadline is ended at once.
       launching.then((l) => { if (failed) l.dispose(); }, () => {});
       launched = await step(launching);
       if (stopping) throw new Error('the runner is stopping');
+      modelFor = launched.modelFor || null;
+      wantedModel();
       replay = null;
       c = spawnAgent({
         name, command: launched.command || options.binary, args: launched.args || [], cwd, env: launchedEnv(launched.env || acpChildEnv(env, hide), launched.args || [], env, hide),
@@ -276,7 +288,7 @@ export function createAcpBridge(deps) {
       client = c;
       conversation = id;
       log(`${name} ${harnessVersion || ''} loaded ${id} (${mode}, ${current('model') || 'default model'}${options.gateway ? ', through the gateway' : ''})`);
-      translator.sessionStarted({ conversationId: id, model: current('model'), permissionMode: mode, cwd, harnessVersion, fresh });
+      translator.sessionStarted({ conversationId: id, model: current('model'), permissionMode: mode, cwd, harnessVersion, fresh, steerable: !steerless });
       c.onTerminated((error) => terminated(c, error));
       return c;
     } catch (e) {
@@ -377,7 +389,13 @@ export function createAcpBridge(deps) {
 
   function modeId(m) { return profile.modes ? profile.modes[m] || profile.modes.default : null; }
 
-  function current(kind) { return chosen[kind] || applied[kind] || null; }
+  /** The model the session is to run on, as the agent names it. Null: the agent's own default. Throws when `launch` has none to give. */
+  function wantedModel() { return modelFor ? modelFor(chosen.model) : chosen.model; }
+
+  function current(kind) {
+    if (kind !== 'model' || !modelFor) return chosen[kind] || applied[kind] || null;
+    try { return wantedModel(); } catch (_) { return applied.model; }
+  }
 
   /**
    * The agent says which mode it is in. If a turn left the mode for plan or
@@ -439,6 +457,8 @@ export function createAcpBridge(deps) {
     applied[kind] = value;
     if (option && isRecord(answer)) readConfig(answer.configOptions);
     if (kind !== 'model') return;
+    // Behind a gateway the wrong model can be one that isn't the gateway's.
+    if (modelFor && applied.model !== value) throw new Error(`${name} stayed on the model ${oneLine(applied.model, 100)}`);
     const runs = (own && profile.currentOptions && isRecord(answer) && profile.currentOptions(answer)) || {};
     if (str(runs.effort)) applied.effort = runs.effort;
     if (!applied.effort || defaultEfforts.has(applied.model)) return;
@@ -470,11 +490,12 @@ export function createAcpBridge(deps) {
    */
   async function apply(c, session) {
     await setMode(c, session);
-    const model = chosen.model || defaultModel;
+    const wanted = wantedModel();
+    const model = wanted || defaultModel;
     if (model && model !== applied.model) {
       // The model changes from its own default effort, so what the agent says after it is the new one's.
       await defaultEffort(c, session);
-      if (chosen.model) await setOption(c, session, 'model', model);
+      if (wanted) await setOption(c, session, 'model', model);
       else await setDefault(c, session, 'model', model, () => { defaultModel = null; });
     }
     if (chosen.effort) await setOption(c, session, 'effort', chosen.effort); else await defaultEffort(c, session);
@@ -511,6 +532,10 @@ export function createAcpBridge(deps) {
     if (!desc) {
       // An error, never silence: the agent waits for an answer.
       log(`acp: ${name} asked for ${oneLine(method, 100)}, which Crow doesn't do`);
+      if (c === client && !unsupported.has(method)) {
+        unsupported.add(method);
+        translator.notice('warning', 'request_unsupported', `${name} asked for ${oneLine(method, 100)}, which Crow doesn't answer. The session goes on without it.`, { data: { method: oneLine(method, 100) } });
+      }
       throw RequestError.methodNotFound(method);
     }
     const cancelled = () => desc.answer('cancel', {}).result;
@@ -643,7 +668,7 @@ export function createAcpBridge(deps) {
     if (seen.size > 4096) seen.delete(seen.values().next().value);
     const blocks = parsed.blocks.map((b) => (b.type === 'image' ? { type: 'image', mimeType: b.source.media_type, data: b.source.data } : { type: 'text', text: b.text }));
     // A steer goes into the running turn. With none to steer, or no way to, it waits, as a queued message does.
-    const steering = delivery === 'steer' && client && translator.openTurnId && !translator.interruptRequestedNow && profile.steer
+    const steering = delivery === 'steer' && client && translator.openTurnId && !translator.interruptRequestedNow && profile.steer && !steerless
       ? profile.steer({ sessionId: conversation, commandId: id, prompt: blocks }) : null;
     const wait = !!steering || busyNow() || queue.length > 0;
     const message = translator.userMessage({ commandId: id, text: parsed.text, images: parsed.images, delivery: steering ? 'steer' : wait ? 'queue' : 'start', wait });
@@ -667,6 +692,7 @@ export function createAcpBridge(deps) {
     // No deadline: a missed one would end the process, and the turn with it.
     message.sending = c.request(method, params, { timeoutMs: null }).then(() => true, (e) => {
       if (c === client) log(`acp: a steer failed (${why(e)}); the message runs as the next turn`);
+      if (c === client && e.kind === 'rpc' && e.code === METHOD_NOT_FOUND) steeringOff();
       return false;
     });
     message.sending.then((taken) => {
@@ -677,6 +703,14 @@ export function createAcpBridge(deps) {
       if (taken) translator.joined(message); else waitAgain(message);
       pump();
     });
+  }
+
+  /** This version of the agent has no such request, or calls it something else: messages wait their turn, and the session goes on. */
+  function steeringOff() {
+    if (steerless) return;
+    steerless = true;
+    translator.steeringOff({ model: current('model'), permissionMode: mode });
+    translator.notice('warning', 'steering_unavailable', `${name} ${harnessVersion || ''} doesn't take a message into a running turn, so messages wait for the turn to end.`.replace('  ', ' '));
   }
 
   function waitAgain(message) {
@@ -791,10 +825,10 @@ export function createAcpBridge(deps) {
     else mode = wanted;
     const stays = (kind) => translator.notice('warning', 'options_failed',
       `${name} doesn't name its default ${OPTION_WORD[kind]}, so the session stays on ${chosen[kind]}. Choose one instead.`);
-    if ('model' in change) { if (!change.model && chosen.model && !defaultModel) stays('model'); else chosen.model = change.model || null; }
+    if ('model' in change) { if (!change.model && chosen.model && !defaultModel && !modelFor) stays('model'); else chosen.model = change.model || null; }
     if ('effort' in change) {
       // With another model on its way, the effort is that one's own.
-      const model = chosen.model || defaultModel || applied.model;
+      const model = current('model') === chosen.model ? chosen.model || defaultModel || applied.model : current('model');
       if (!change.effort && chosen.effort && model === applied.model && !defaultEfforts.has(model)) stays('effort'); else chosen.effort = change.effort || null;
     }
     syncIdle();
@@ -840,6 +874,8 @@ export function createAcpBridge(deps) {
     get model() { return current('model'); },
     get effort() { return current('effort'); },
     get permissionMode() { return mode; },
+    /** The agent can run in Crow's mode `m` once the operator allows it. False: it has none. */
+    hasMode: (m) => m === 'default' || !!(profile.modes && profile.modes[m]),
     get reviewIsolation() { return reviewIsolation; },
     get harnessVersion() { return harnessVersion; },
     get running() { return !!client; },
