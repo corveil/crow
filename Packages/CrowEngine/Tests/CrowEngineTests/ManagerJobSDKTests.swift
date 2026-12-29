@@ -236,6 +236,23 @@ struct ManagerJobSDKTests {
         #expect(f.jobs.job(id).failing == nil)
     }
 
+    /// crow#2039: an OpenCode Manager the crash limit stopped stays on the
+    /// SDK. A job doesn't start it again; the run fails and says what does.
+    @Test func aCrashStoppedManagerFailsTheRunAndIsntStarted() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let manager = try f.manager(agent: .openCode)
+        f.runtime.detach(manager.id, state: .stopped)
+        let index = try #require(f.appState.sessions.firstIndex { $0.id == manager.id })
+        f.appState.sessions[index].agentCrashStoppedAt = Date()
+        let id = f.add(.manager(sessionID: manager.id))
+        await fire(f.crowd())
+        #expect(f.runtime.starts.isEmpty && f.texts.isEmpty)
+        let run = try #require(f.jobs.job(id).runs.first)
+        #expect(run.outcome == .failed, "\(run)")
+        #expect(run.detail?.contains("kept failing") == true, "\(run.detail ?? "nil")")
+    }
+
     @Test func aManualRunReportsTheSDKAndNoTerminal() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }

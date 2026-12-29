@@ -564,14 +564,15 @@ public final class JobScheduler {
     ///
     /// The SDK only when all hold: the global flag is on, the job's own
     /// choice (else `sdkRuntime.byKind.job`) is `sdk`, the job agent is one
-    /// the SDK runs jobs on (Claude Code, and Codex since crow#1875), `host`
-    /// (this host's runtime check) says it can start Codex when that is the
-    /// agent, and this process drives SDK jobs. Otherwise a terminal, as
-    /// before. A Manager job isn't decided here: it runs on its Manager's
+    /// the SDK runs jobs on (Claude Code, Codex since crow#1875, OpenCode since
+    /// crow#2039), `host` (this host's runtime check) says it can start Codex
+    /// or OpenCode when that is the agent, and this process drives SDK jobs.
+    /// Otherwise a terminal, as before. A Manager job isn't decided here: it runs on its Manager's
     /// runtime (`ManagerJobRunner`).
     ///
     /// On the SDK the run's mode is the jobs mode (D12, ADR 0042): `auto`
-    /// while `jobsAutoPermissionMode` is on, else `default`. A terminal run
+    /// while `jobsAutoPermissionMode` is on, else `default`; on OpenCode only
+    /// the operator's own choice for its jobs makes it `auto`. A terminal run
     /// keeps its own launch (Codex: `-a never -s workspace-write`). Neither
     /// turns approvals off with full access.
     public nonisolated static func runRuntime(
@@ -580,9 +581,8 @@ public final class JobScheduler {
     ) -> (runtime: AgentRuntime, warning: String?) {
         guard wantedRuntime(job: job, settings: settings) == .sdk else { return (.terminal, nil) }
         if let refusal = SDKRuntimeSettings.refusal(agent: agent, kind: .job) {
-            // OpenCode is one the SDK runs, but not for jobs yet (crow#2039).
             let why = if case .unsupportedAgentKind = refusal {
-                "the SDK runtime doesn't run scheduled jobs on \(agent.rawValue) yet"
+                "the SDK runtime doesn't run scheduled jobs on \(agent.rawValue)"
             } else {
                 "the SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only and the "
                     + "job agent is \(agent.rawValue)"

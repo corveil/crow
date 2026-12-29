@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
 import {
-  BRIEF_ENTRY, DELIVERY_CHECK_MS, DELIVERY_GRACE_MS, GATEWAY_PROVIDER, RETIRED_EXIT_WAIT_MS, createOpencodeBridge, gatewayProvider, modelRef, opencodeMode, opencodeRules,
+  BRIEF_ENTRY, DELIVERY_CHECK_MS, DELIVERY_GRACE_MS, GATEWAY_PROVIDER, RETIRED_EXIT_WAIT_MS, REVIEW_CONFIG, createOpencodeBridge, gatewayProvider, modelRef, opencodeMode, opencodeRules,
   opencodeStartProblem,
 } from './opencode-bridge.mjs';
 import { backgroundResultText, classifyOpencodeError, createOpencodeTranslator, mcpToolOf, opencodeTool, stepTokens } from './opencode-events.mjs';
@@ -214,8 +214,14 @@ test('a session on a model OpenCode hosts says so, once, unless somebody chose i
   assert.deepEqual(broken.fatal, []);
 });
 
-test('auto isn\'t offered: it runs as default', () => {
+test('auto runs as default without the operator\'s choice, and asks nothing with it', () => {
   assert.equal(opencodeMode('auto'), 'default');
+  assert.equal(opencodeMode('auto', true), 'auto');
+  assert.equal(opencodeMode('plan', true), 'plan');
+  const rules = opencodeRules({ mode: 'auto', gateway: true });
+  for (const [action, resource] of [['shell', 'rm -rf /'], ['edit', 'x'], ['external_directory', '/etc/*'], ['read', '.env'], ['linear_get_issue', '*']]) assert.equal(decide(rules, action, resource), 'allow', action);
+  // What a Crow session never has, it doesn't have here either.
+  for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_worktree_create', 'automation_create', 'generate_image']) assert.equal(decide(rules, never), 'deny', never);
   assert.equal(opencodeMode(undefined), 'default');
   assert.equal(opencodeMode('plan'), 'plan');
 });
@@ -241,12 +247,12 @@ test('opencodeStartProblem checks its own options and refuses the others\'', () 
   const gateway = { base_url: 'https://corveil.example.test' };
   assert.equal(opencodeStartProblem({}, {}), null);
   assert.equal(opencodeStartProblem({ resume: 'ses_d417729c8ffeDwnQJ6jXCxzvL8' }, {}), null);
-  assert.equal(opencodeStartProblem({ gateway, model: 'claude-x', effort: 'high', exclude_env: ['A'], writable_roots: ['/a'], review_isolation: false, mcp_servers: { a: { command: 'x' }, b: { url: 'https://x.test', enabled: false } } }, env), null);
+  assert.equal(opencodeStartProblem({ gateway, model: 'claude-x', effort: 'high', exclude_env: ['A'], writable_roots: ['/a'], review_isolation: true, run_without_asking: false, mcp_servers: { a: { command: 'x' }, b: { url: 'https://x.test', enabled: false } } }, env), null);
   for (const [o, says] of [
     [{ resume: '../credential' }, /session id/], [{ resume: 'ses_1/../../credential' }, /session id/], [{ resume: 5 }, /session id/],
     [{ effort: 'very high' }, /effort/], [{ model: '' }, /model/], [{ model: 'sonnet' }, /no provider/], [{ gateway: {} }, /base_url/], [{ gateway: { base_url: 'ftp://x' } }, /http/],
     [{ gateway: { ...gateway, provider: 'openai' } }, /provider/], [{ exclude_env: ['A B'] }, /exclude_env/], [{ mcp_servers: { 'a b': { command: 'x' } } }, /server name/], [{ mcp_servers: { a: {} } }, /command or a url/], [{ mcp_servers: { a: { url: 'https://x.test', bearer_token_env_var: 'T' } } }, /a.bearer_token_env_var/],
-    [{ writable_roots: ['a'] }, /writable_roots/], [{ writable_roots: ['/'] }, /writable_roots/], [{ writable_roots: ['/a*'] }, /writable_roots/], [{ review_isolation: true }, /can't run a review/],
+    [{ writable_roots: ['a'] }, /writable_roots/], [{ writable_roots: ['/'] }, /writable_roots/], [{ writable_roots: ['/a*'] }, /writable_roots/], [{ review_isolation: 'yes' }, /true or false/], [{ run_without_asking: 1 }, /true or false/], [{ review_isolation: true, run_without_asking: true }, /never runs without asking/],
     [{ skills_plugin: 'x' }, /skills_plugin/], [{ setting_sources: [] }, /Claude Code's/], [{ settings: {} }, /Claude Code's/],
   ]) assert.match(String(opencodeStartProblem(o, env)), says, JSON.stringify(o));
   assert.match(opencodeStartProblem({ gateway }, {}), /key isn't in the runner's environment/);
@@ -296,6 +302,85 @@ test('gatewayProvider: Claude models speak Messages, the rest Chat Completions; 
   assert.deepEqual(modelRef('moonshotai/kimi', { gateway: true }), { providerID: GATEWAY_PROVIDER, id: 'moonshotai/kimi' });
   assert.deepEqual(modelRef(`${GATEWAY_PROVIDER}/claude-x`, { gateway: true, effort: 'high' }), { providerID: GATEWAY_PROVIDER, id: 'claude-x', variant: 'high' });
   assert.deepEqual(modelRef('openrouter/a/b'), { providerID: 'openrouter', id: 'a/b' });
+});
+
+// --- A review ------------------------------------------------------------------------------
+
+/** What OpenCode answers when nothing is from the clone (/work). */
+const CLEAN = {
+  'GET /api/config': [{ type: 'document', path: '/home/jane/.config/opencode/opencode.json', info: { compaction: { keep: { tokens: 9 } } } }, { type: 'document', info: REVIEW_CONFIG }],
+  'GET /api/plugin': { data: [{ id: CROW_PLUGIN_ID, source: { path: '/plugin' }, state: { status: 'active' } }, { id: 'openai' }] },
+  'GET /api/skill': { data: [{ id: 'report', path: 'skill://report/SKILL.md' }, { id: 'mine', path: '/home/jane/.claude/skills/mine/SKILL.md' }] },
+  [`GET /api/experimental/session/${ROOT}/context/raw`]: { data: { parts: [{ ref: { kind: 'instruction', name: BRIEF_ENTRY } }, { ref: { kind: 'instruction', name: '/workshop/AGENTS.md' } }] } },
+};
+const review = (on = {}, options = {}) => rig({ options: { reviewIsolation: true, ...options }, on: { ...CLEAN, ...on } });
+
+test('a review checks what OpenCode loaded before its session exists, and its instructions before any message', async () => {
+  const r = await review().load();
+  const order = r.asked.map((a) => `${a.method} ${a.path}`);
+  for (const path of ['config', 'skill']) assert.ok(order.indexOf(`GET /api/${path}`) < order.indexOf('POST /api/session'), path);
+  assert.ok(order.at(-2).endsWith('/context/raw') || order.at(-1).endsWith('/context/raw'), order.join());
+  assert.equal(r.of('session.started').length, 1);
+  assert.equal(r.bridge.reviewIsolation, true);
+  const config = JSON.parse(r.spawns[0].env.OPENCODE_CONFIG_CONTENT);
+  assert.deepEqual([config.compaction, config.formatter], [{ keep: { tokens: 0 }, background: false }, false]);
+  // Any other session asks none of it, and keeps the user's settings.
+  const work = await rig().load();
+  assert.equal(work.did('GET', /config|skill|raw/).length, 0);
+  assert.equal(JSON.parse(work.spawns[0].env.OPENCODE_CONFIG_CONTENT).compaction, undefined);
+});
+
+test('a review is refused when anything is from the clone, or when OpenCode\'s answer can\'t show it', async () => {
+  const raw = `GET /api/experimental/session/${ROOT}/context/raw`;
+  const doc = (info) => [...CLEAN['GET /api/config'], { type: 'document', info }];
+  for (const [on, says] of [
+    [{ 'GET /api/config': [...CLEAN['GET /api/config'], { type: 'directory', path: '/work/.opencode' }] }, /loaded a config \(\/work\/.opencode\)/],
+    [{ 'GET /api/plugin': { data: [...CLEAN['GET /api/plugin'].data, { source: { path: '/work/p' }, state: { status: 'failed' } }] } }, /a plugin \(\/work\/p\)/],
+    [{ 'GET /api/skill': { data: [{ id: 's', path: '/work/skills/s/SKILL.md' }] } }, /a skill .*names a relative path/],
+    [{ [raw]: { data: { parts: [...CLEAN[raw].data.parts, { ref: { kind: 'instruction', name: '/work/AGENTS.md' } }] } } }, /instructions from the pull request's own files: \/work\/AGENTS.md/],
+    // It doesn't answer, or answers something else.
+    [{ 'GET /api/config': new OpencodeServerError('http', 'gone', { status: 404 }) }, /didn't say which config it loaded \(gone\)/],
+    [{ 'GET /api/config': { data: null } }, /can't read which config/], [{ 'GET /api/skill': { data: ['s'] } }, /can't read which skills/],
+    [{ [raw]: new OpencodeServerError('http', 'gone', { status: 404 }) }, /didn't say which instruction files/],
+    [{ [raw]: { data: {} } }, /can't read which instruction files/], [{ [raw]: { data: { parts: [{ title: 'x' }] } } }, /can't read which instruction files/],
+    // Managed settings that would keep the nested instructions, or run the project's formatter.
+    [{ 'GET /api/config': doc({ compaction: { keep: { tokens: 5000 } } }) }, /settings Crow gives a review/], [{ 'GET /api/config': doc({ formatter: true }) }, /settings Crow gives a review/],
+    [{ 'GET /api/config': doc({ compaction: { background: true } }) }, /settings Crow gives a review/], [{ 'GET /api/config': [] }, /settings Crow gives a review/],
+  ]) {
+    const r = review(on);
+    await assert.rejects(r.load(), (e) => /^Error: Crow won't run this review: /.test(String(e)) && says.test(e.message), String(says));
+    assert.equal(r.server.retired, 'failed');
+    assert.equal(r.of('session.started').length, 0);
+    assert.equal(r.prompts().length, 0);
+  }
+});
+
+test('a review checks again each time it loads: after a force stop, one that lets the clone in runs nothing', async () => {
+  const r = await review().load();
+  await r.say('review it');
+  r.begin();
+  r.bridge.forceStop();
+  await settle();
+  r.on['GET /api/skill'] = { data: [{ id: 's', path: '/work/s/SKILL.md' }] };
+  await r.say('go on');
+  await settle(30);
+  assert.equal(r.servers.length, 2);
+  assert.equal(r.prompts().length, 1, 'only the first message was ever sent');
+  assert.match(r.of('turn.completed').at(-1).error?.message || JSON.stringify(r.of('turn.completed').at(-1)), /won't run this review/);
+});
+
+test('the choice to run without asking reaches a running session, its subagents, and comes back off', async () => {
+  const r = await rig({ options: { permissionMode: 'auto' } }).load();
+  assert.equal(r.bridge.permissionMode, 'default');
+  r.bridge.setOptions({ run_without_asking: true });
+  assert.equal(r.bridge.permissionMode, 'default', 'the choice alone changes no mode');
+  r.bridge.setOptions({ permission_mode: 'auto' });
+  await settle();
+  assert.deepEqual(r.did('PATCH', /./).at(-1).body.permissions, opencodeRules({ mode: 'auto' }));
+  r.bridge.setOptions({ run_without_asking: false });
+  await settle();
+  assert.equal(r.bridge.permissionMode, 'default');
+  assert.deepEqual(r.did('PATCH', /./).at(-1).body.permissions, opencodeRules({ mode: 'default' }));
 });
 
 // --- Loading and resuming -----------------------------------------------------------------

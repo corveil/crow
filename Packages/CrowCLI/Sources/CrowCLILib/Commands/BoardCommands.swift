@@ -223,11 +223,12 @@ public struct StartReview: ParsableCommand {
         (Crow's SDK runtime, whose agent loads none of the pull request's own \
         .claude/ config, CLAUDE.md or .mcp.json, nor its .codex/, AGENTS.md or \
         .agents/ skills, which Crow strips; a PR's skills can come back only \
-        between gh pr checkout and crow review restrip). \
+        between gh pr checkout and crow review restrip; nor its opencode.json or \
+        .opencode/). An OpenCode review asks you before each command. \
         Without it, the review gets the runtime set for reviews (crow agents set \
         --review-runtime). sdk needs the SDK runtime on (crow agents set \
-        --sdk-runtime true) and Claude Code or Codex as the review agent, Codex \
-        only where this host can start it on the SDK; otherwise it is refused \
+        --sdk-runtime true) and Claude Code, Codex or OpenCode as the review \
+        agent, the last two only where this host can start them on the SDK; otherwise it is refused \
         and nothing is cloned.
 
         \(AgentStartOptions.note)
@@ -426,8 +427,8 @@ public struct CreateManager: ParsableCommand {
         --runtime terminal|sdk picks how the Manager's agent runs; omitted, it is \
         the configured runtime for new Managers (`crow agents set \
         --manager-runtime`). sdk needs the SDK runtime on (`crow agents set \
-        --sdk-runtime true`) and Claude Code or Codex (Codex where this host \
-        can start it on the SDK; OpenCode runs work sessions only); an explicit sdk the Manager can't use is \
+        --sdk-runtime true`) and Claude Code, Codex or OpenCode (the last two \
+        where this host can start them on the SDK); an explicit sdk the Manager can't use is \
         refused, and no Manager is created. An SDK Manager has no \
         terminal: it opens in the session view, its prompt is its first \
         message, and `seeded` says whether the agent acknowledged it. --model, \

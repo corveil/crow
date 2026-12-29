@@ -13,9 +13,9 @@ extension ReviewSessionController {
     /// The runtime a new review gets: `SDKRuntimeSettings.newSessionRuntime`
     /// for the review kind. An explicit `sdk` is refused while the flag is off
     /// or the review agent isn't one the SDK runs; with no choice,
-    /// `byKind.review` applies, only to Claude Code and Codex. A Codex review
-    /// (crow#1875) also needs `host`, this host's runtime check, to say Codex
-    /// starts here; its runner loads none of the clone's config.
+    /// `byKind.review` applies, only to those. A Codex (crow#1875) or OpenCode
+    /// (crow#2039) review also needs `host`, this host's runtime check, to say
+    /// its agent starts here; its runner loads none of the clone's config.
     nonisolated static func reviewRuntime(
         requested: AgentRuntime?, agent: AgentKind, settings: SDKRuntimeSettings, host: AgentRuntimeStatus? = nil
     ) throws -> AgentRuntime {
@@ -53,7 +53,8 @@ extension ReviewSessionController {
     /// message's id, rendered again from Crow's own inputs
     /// (``sdkReviewBrief(prURL:agentKind:reviewBlocking:reviewInstructions:bundledSkill:)``),
     /// never read from the clone. If it can't be sent, the review falls back
-    /// to a terminal review, as at kickoff. Returns the reviews it re-drove.
+    /// to a terminal review, as at kickoff, or stays where it is for OpenCode.
+    /// Returns the reviews it re-drove.
     @discardableResult
     func resumeCutSDKKickoffs() async -> [UUID] {
         let cut = appState.sessions.filter(Self.kickoffWasCut).map(\.id).filter { !sdkKickoffsInFlight.contains($0) }
@@ -89,7 +90,8 @@ extension ReviewSessionController {
     /// When either fails, the review falls back to a terminal: the runner is
     /// stopped, the session moves to the terminal runtime, and a managed
     /// terminal launches the review from its prompt file, as any terminal
-    /// review starts. The operator is told why.
+    /// review starts. The operator is told why. An OpenCode review doesn't
+    /// fall back (``fallBackToTerminalReview(_:why:)``).
     func launchSDKReview(sessionID: UUID, prompt: String) async {
         guard sdkKickoffsInFlight.insert(sessionID).inserted else { return }
         defer { sdkKickoffsInFlight.remove(sessionID) }
@@ -130,7 +132,23 @@ extension ReviewSessionController {
         }
     }
 
+    /// Start a review that couldn't start on the SDK runtime in a terminal, and
+    /// tell the operator why. Not an OpenCode one (crow#2039): its start is also
+    /// refused when something of the pull request's own config loaded, and a
+    /// terminal OpenCode loads all of it. It stays on the SDK runtime, stopped;
+    /// a restart of crowd tries it again while its first message hasn't gone
+    /// out (``kickoffWasCut(_:)``).
     private func fallBackToTerminalReview(_ sessionID: UUID, why: String) async {
+        if let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode {
+            CrowLog.automation("[ReviewKickoff] sdk session \(sessionID) didn't start on the SDK runtime (\(why)); not starting OpenCode in a terminal")
+            if let runtime = owner.agentRuntime { try? await runtime.stop(session: sessionID, reason: "stopped") }
+            guard let current = appState.sessions.first(where: { $0.id == sessionID }), current.agentRuntime == .sdk else { return }
+            owner.onRuntimeSwitchProblem?(
+                current, "The review couldn't start on the SDK runtime: \(why) Crow doesn't start it in a terminal, "
+                    + "where OpenCode loads the pull request's own config, so it is stopped. Once that is fixed, "
+                    + "restart Crow, or delete this review and start it again.")
+            return
+        }
         CrowLog.automation("[ReviewKickoff] sdk session \(sessionID) didn't start on the SDK runtime (\(why)); starting it in a terminal")
         if let runtime = owner.agentRuntime {
             // Nothing may still hold the conversation when the terminal starts.

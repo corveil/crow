@@ -632,18 +632,22 @@ func makeSettingsHandlers(
                 let sdkByKind = try AgentsRPC.decodeSDKRuntimeByKind(params)
                 let sdkContinue = try AgentsRPC.decodeSDKContinueAfterRestart(params)
                 let sdkSuggestions = try AgentsRPC.decodeSDKPromptSuggestions(params)
+                // OpenCode without asking (crow#2039), for its jobs and its Managers.
+                let opencodeJobs = try AgentsRPC.decodeOpenCodeJobsWithoutAsking(params)
+                let opencodeManagers = try AgentsRPC.decodeOpenCodeManagersWithoutAsking(params)
                 // Conflict before emptiness: a call carrying both a value and a
                 // clear for the same role passes the emptiness check, so the
                 // generic message would bury the actual mistake.
                 try AgentsRPC.validateNoClearConflict(setting: setting, clearing: clearing)
                 guard defaultKind != nil || !setting.isEmpty || !clearing.isEmpty
                     || sdkEnabled != nil || !sdkByKind.isEmpty || sdkContinue != nil
-                    || sdkSuggestions != nil
+                    || sdkSuggestions != nil || opencodeJobs != nil || opencodeManagers != nil
                 else {
                     throw RPCError.invalidParams(
                         "Nothing to set — provide at least one of default_agent_kind, by_kind, clear, "
                             + "sdk_runtime_enabled, sdk_runtime_by_kind, sdk_continue_after_restart, "
-                            + "sdk_prompt_suggestions.")
+                            + "sdk_prompt_suggestions, opencode_jobs_without_asking, "
+                            + "opencode_managers_without_asking.")
                 }
                 // Every decode above throws before `mutateConfig` is entered, so a
                 // rejected kind or role leaves config.json untouched — no lock
@@ -654,7 +658,8 @@ func makeSettingsHandlers(
                         &config.agentsByKind, setting: setting, clearing: clearing)
                     AgentsRPC.applySDKRuntime(
                         &config.sdkRuntime, enabled: sdkEnabled, byKind: sdkByKind,
-                        continueAfterRestart: sdkContinue, promptSuggestions: sdkSuggestions)
+                        continueAfterRestart: sdkContinue, promptSuggestions: sdkSuggestions,
+                        openCodeJobsWithoutAsking: opencodeJobs, openCodeManagersWithoutAsking: opencodeManagers)
                     return config
                 }
                 return [

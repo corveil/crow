@@ -236,6 +236,7 @@ export function codexStartProblem(o, env = process.env) {
   if (o.review_isolation != null && typeof o.review_isolation !== 'boolean') {
     return 'options.review_isolation must be true or false';
   }
+  if (o.run_without_asking != null) return 'options.run_without_asking is OpenCode\'s; Codex takes options.permission_mode';
   if (o.skills_plugin != null && !isAbsolutePath(o.skills_plugin)) return 'options.skills_plugin must be an absolute folder';
   // `import_history` is both harnesses' (crow#1874): Codex reads the earlier turns back with `thread/turns/list`.
   for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'prompt_suggestions']) {

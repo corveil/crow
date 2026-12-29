@@ -111,6 +111,7 @@
     experimental: ['Chat view', 'Show the Terminal | Chat toggle', 'Agent SDK runtime',
       'Run sessions on the Agent SDK', 'New coding sessions run in', 'New reviews run in',
       'Scheduled jobs run in', 'New Managers run in', 'Suggest your next message',
+      'Let OpenCode\'s scheduled jobs run without asking', 'Let OpenCode\'s Managers run without asking', 'sandbox',
       'Agent SDK host check', 'Recheck', 'Node', 'experimental', 'CI queue',
       'Serialize the ci:full suite across session PRs', 'ci:full', 'merge queue', 'Open the queue',
       'Trials',

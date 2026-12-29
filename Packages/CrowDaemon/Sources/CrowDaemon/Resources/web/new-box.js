@@ -340,7 +340,10 @@ function newBoxOptions(d) {
   const modelRow = model ? models.find((m) => m.value === model) || null : null;
   const efforts = modelRow ? modelRow.supported_effort_levels || [] : (row && row.effort_levels) || [];
   const effort = own.effort && efforts.includes(own.effort) ? own.effort : null;
-  const modes = ((row && row.permission_modes) || []).filter((m) => (kind === 'work' || m.value !== 'plan')
+  // An OpenCode Manager has Auto only by the operator's choice (crow#2039), so
+  // a Manager's modes are their own.
+  const offered = (row && ((kind === 'manager' && row.manager_permission_modes) || row.permission_modes)) || [];
+  const modes = offered.filter((m) => (kind === 'work' || m.value !== 'plan')
     && !(m.value === 'auto' && agent === 'claude-code' && modelRow && !modelRow.supports_auto_mode));
   const chosenMode = d.choices.modes[kind];
   const permission = chosenMode && modes.some((m) => m.value === chosenMode) ? chosenMode : null;
@@ -491,9 +494,11 @@ function newBoxSyncOptions(box, d) {
     .concat(o.efforts.map((v) => ({ value: v, label: newBoxEffortLabel(v) }))), o.sdk ? o.effort : null,
   off || !o.efforts.length);
   const own = d.options && d.options.defaults && d.options.defaults[o.kind];
-  // OpenCode has no Auto: a session whose settings ask for it starts in Ask.
-  const rowModes = (o.row && o.row.permission_modes) || [];
-  const asked = own && own.permission_mode;
+  // OpenCode has no Auto of its own: a session whose settings ask for it
+  // starts in Ask. A Manager's row says which mode one of its agent starts in.
+  const manager = o.kind === 'manager' ? o.row : null;
+  const rowModes = (manager && manager.manager_permission_modes) || (o.row && o.row.permission_modes) || [];
+  const asked = (manager && manager.manager_permission_mode) || (own && own.permission_mode);
   const ownMode = asked && rowModes.length && !rowModes.some((m) => m.value === asked) ? 'default' : asked;
   const ownLabel = ownMode && ((rowModes.find((m) => m.value === ownMode) || {}).label || ownMode);
   newBoxFill(box.querySelector('.nb-mode'), [{ value: '', label: 'Default' + (ownLabel ? ' (' + ownLabel + ')' : '') }]

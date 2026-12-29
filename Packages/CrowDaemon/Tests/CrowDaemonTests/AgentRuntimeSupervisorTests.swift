@@ -189,11 +189,11 @@ struct AgentRuntimeSupervisorTests {
             var answer = answers[type] ?? [:]
             // As the real runner, unless a test scripted its answer: a
             // Claude Code `start` reports the settings sources it applied
-            // (crow#1635), and a Codex review's reports that it keeps the
-            // clone's config out (crow#1875).
+            // (crow#1635), and a Codex or OpenCode review's reports that it
+            // keeps the clone's config out (crow#1875, crow#2039).
             if type == "start", answers["start"] == nil {
                 let options = frame["options"]?.objectValue
-                if options?["harness"]?.stringValue == "codex" {
+                if ["codex", "opencode"].contains(options?["harness"]?.stringValue ?? "") {
                     if options?["review_isolation"] == .bool(true) { answer["review_isolation"] = .bool(true) }
                 } else {
                     answer["setting_sources"] = options?["setting_sources"]
@@ -467,6 +467,10 @@ struct AgentRuntimeSupervisorTests {
         var flag = true
         var coderAuto = false
         var reviewAuto = true
+        /// `managerAutoPermissionMode`, on by default as in the config.
+        var managerAuto = true
+        /// The kinds OpenCode runs without asking for (crow#2039).
+        var withoutAsking: Set<SessionKind> = []
         /// `AppConfig.sdkRuntime.promptSuggestions` (#1734).
         var promptSuggestions = true
         /// What crowd adds to a session's `start` options (a review's
@@ -531,7 +535,16 @@ struct AgentRuntimeSupervisorTests {
                 flagEnabled: { self.read { $0.flag } },
                 coderViewAutoPermissionMode: { self.read { $0.coderAuto } },
                 reviewAutoPermissionMode: { self.read { $0.reviewAuto } },
+                managerAutoPermissionMode: { self.read { $0.managerAuto } },
                 promptSuggestions: { self.read { $0.promptSuggestions } },
+                runsWithoutAsking: { session in
+                    let settings = self.read {
+                        SDKRuntimeSettings(
+                            openCodeJobsWithoutAsking: $0.withoutAsking.contains(.job),
+                            openCodeManagersWithoutAsking: $0.withoutAsking.contains(.manager))
+                    }
+                    return settings.runsWithoutAsking(agent: session.agentKind, kind: session.kind)
+                },
                 terminalAgent: { id in
                     self.read { $0.terminalLive.contains(id) ? .live : $0.terminalUnreadable.contains(id) ? .unknown : .none }
                 },
@@ -2168,10 +2181,12 @@ struct AgentRuntimeSupervisorTests {
     func refusedReplacementFallsBackToTheTerminal() async throws {
         let noCodex: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError> = .failure(
             .refused("Codex (codex) was not found on the machine running crowd."))
+        let noOpencode: Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError> = .failure(
+            .refused("OpenCode (opencode) was not found on the machine running crowd."))
         // The last case's runner also speaks another protocol (review round 8):
         // it is replaced for that, and the agent change still falls back.
         let cases: [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?, Int)] = [
-            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99), (.openCode, nil, 1),
+            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99), (.openCode, noOpencode, 1),
         ]
         for (agent, codex, protocolVersion) in cases {
             let f = try Fixture()
@@ -3528,7 +3543,7 @@ struct AgentRuntimeSupervisorTests {
             directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: f.sessions.port,
             tools: { [claude = f.tools] harness in
                 asks.add(harness)
-                return harness == .codex ? codex : .success(claude)
+                return harness == .claude ? .success(claude) : codex
             },
             timing: Fixture.timing, crowdVersion: "test", codexUsage: codexUsage, log: { _ in })
     }
@@ -3665,7 +3680,7 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.launches.isEmpty })
     }
 
-    @Test("a harness the runtime doesn't run, or not for that kind, is refused")
+    @Test("a harness the runtime doesn't run is refused")
     func otherHarnessesRefused() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
@@ -3673,10 +3688,6 @@ struct AgentRuntimeSupervisorTests {
         let cases: [(Session, String)] = [
             (f.sessions.add(agent: .cursor), "Claude Code, Codex and OpenCode only"),
             (f.sessions.add(kind: .review, agent: .cursor), "Claude Code, Codex and OpenCode only"),
-            // OpenCode runs work sessions only (crow#2037).
-            (f.sessions.add(kind: .review, agent: .openCode), "runs opencode for work sessions only"),
-            (f.sessions.add(kind: .job, agent: .openCode), "runs opencode for work sessions only"),
-            (f.sessions.add(kind: .manager, agent: .openCode), "runs opencode for work sessions only"),
         ]
         for (session, expected) in cases {
             do {
@@ -3728,7 +3739,10 @@ struct AgentRuntimeSupervisorTests {
         #expect(options["effort"] == .string("xhigh"))
         #expect(options["gateway"] == gateway)
         // None of Claude Code's or Codex's own.
-        for key in ["claude", "prompt_suggestions", "additional_directories", "writable_roots", "continue"] {
+        for key in [
+            "claude", "prompt_suggestions", "additional_directories", "writable_roots", "continue",
+            "review_isolation", "run_without_asking",
+        ] {
             #expect(options[key] == nil, "\(key)")
         }
         let record = try #require(f.directory.readRecord(session.id))
@@ -3765,6 +3779,213 @@ struct AgentRuntimeSupervisorTests {
             try await supervisor.setOptions(
                 session: session.id, options: AgentRuntimeOptionsChange(effort: "not an effort"), commandID: "c2")
         }
+    }
+
+    /// The `start` options each of `sessions`' runners got, in order.
+    private func starts(_ f: Fixture) -> [[String: JSONValue]] {
+        f.world.read { $0.runners }.compactMap { $0.frames("start").first?["options"]?.objectValue }
+    }
+
+    /// crow#2039: the auto permission settings for jobs, Managers and reviews
+    /// are on here, and none of them lets OpenCode run without asking. The
+    /// runner is asked for `auto`, starts in `default` and says so, and crowd
+    /// stores no `auto`.
+    @Test("without the operator's choice no OpenCode session is started without asking, whatever the auto settings say")
+    func opencodeNeverUnaskedBySettings() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.sessions.update { $0.coderAuto = true }
+        let manager = f.sessions.add(kind: .manager, agent: .openCode)
+        // As `JobRunner` creates one with the jobs setting on.
+        let job = f.sessions.add(kind: .job, agent: .openCode, mode: "auto")
+        let review = f.sessions.add(kind: .review, agent: .openCode)
+        f.sessions.update {
+            $0.startOptions[review.id] = ["review_isolation": .bool(true)]
+            $0.extraDirectories[manager.id] = ["/dev-root"]
+        }
+        let supervisor = opencodeSupervisor(f)
+        for session in [manager, job, review] { _ = try await supervisor.start(session: session.id) }
+        let sent = starts(f)
+        #expect(sent.count == 3)
+        for options in sent {
+            #expect(options["permission_mode"] == .string("auto"))
+            #expect(options["run_without_asking"] == nil, "so its runner starts in default")
+        }
+        #expect(f.sessions.read { $0.modes }.isEmpty, "auto isn't stored for any")
+        // An extra Manager's development root, as Codex's.
+        #expect(sent[0]["writable_roots"] == .array([.string("/dev-root")]))
+        #expect(sent[0]["additional_directories"] == nil)
+    }
+
+    /// crow#2039: with the choice for a kind, its sessions start in `auto`
+    /// with `run_without_asking`, also when the auto settings are off. The
+    /// other kinds, and a review with both choices on, don't.
+    @Test("the operator's choice starts OpenCode's jobs or Managers without asking, never a review or a work session")
+    func opencodeWithoutAsking() async throws {
+        for chosen in [Set([SessionKind.job]), [.manager], [.job, .manager]] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            f.sessions.update {
+                $0.withoutAsking = chosen
+                $0.managerAuto = false
+            }
+            let kinds: [SessionKind] = [.job, .manager, .review, .work]
+            // A job's session carries the mode `JobRunner` gave it.
+            let sessions = kinds.map {
+                f.sessions.add(kind: $0, agent: .openCode, mode: $0 == .job && chosen.contains(.job) ? "auto" : nil)
+            }
+            f.sessions.update { $0.startOptions[sessions[2].id] = ["review_isolation": .bool(true)] }
+            let supervisor = opencodeSupervisor(f)
+            for session in sessions { _ = try await supervisor.start(session: session.id) }
+            for (kind, options) in zip(kinds, starts(f)) {
+                let unasked = chosen.contains(kind)
+                #expect(options["run_without_asking"] == (unasked ? .bool(true) : nil), "\(kind) with \(chosen)")
+                if unasked { #expect(options["permission_mode"] == .string("auto"), "\(kind)") }
+            }
+            if chosen.contains(.manager) {
+                #expect(f.sessions.read { $0.modes[sessions[1].id] } == "auto")
+            }
+        }
+    }
+
+    /// A Claude Code or Codex session never gets the option: its runner
+    /// refuses one it doesn't know.
+    @Test("run_without_asking is OpenCode's alone")
+    func withoutAskingIsOpencodes() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "codex"] }
+        f.sessions.update { $0.withoutAsking = [.job, .manager] }
+        let supervisor = codexSupervisor(f)
+        for agent in [AgentKind.claudeCode, .codex] {
+            _ = try await supervisor.start(session: f.sessions.add(kind: .manager, agent: agent).id)
+        }
+        #expect(starts(f).count == 2)
+        #expect(starts(f).allSatisfy { $0["run_without_asking"] == nil })
+    }
+
+    /// crow#2039: as for Codex, an OpenCode review whose options don't ask for
+    /// the isolation never gets a `start`, and one whose runner doesn't report
+    /// it is stopped.
+    @Test("an OpenCode review without review_isolation, or on a runner that doesn't confirm it, is refused")
+    func opencodeReviewRefusedWithoutIsolation() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let none = f.sessions.add(kind: .review, agent: .openCode)
+        let off = f.sessions.add(kind: .review, agent: .openCode)
+        f.sessions.update { $0.startOptions[off.id] = ["review_isolation": .bool(false)] }
+        let supervisor = opencodeSupervisor(f)
+        for review in [none, off] {
+            let error = await #expect(throws: AgentRuntimeError.self) {
+                _ = try await supervisor.start(session: review.id)
+            }
+            #expect(error?.localizedDescription.contains("pull request's own config") == true)
+            #expect(supervisor.runnerInfo(session: review.id).state == .stopped)
+        }
+        #expect(starts(f).isEmpty)
+
+        let g = try Fixture()
+        defer { g.cleanUp() }
+        let review = g.sessions.add(kind: .review, agent: .openCode)
+        g.sessions.update { $0.startOptions[review.id] = ["review_isolation": .bool(true)] }
+        let older = opencodeSupervisor(g)
+        g.world.configure = {
+            $0.harnesses = ["claude", "codex", "opencode"]
+            $0.answers["start"] = ["harness": .string("opencode")]
+        }
+        let error = await #expect(throws: AgentRuntimeError.self) { _ = try await older.start(session: review.id) }
+        #expect(error?.localizedDescription.contains("older than crowd") == true)
+        #expect(older.runnerInfo(session: review.id).state == .stopped)
+
+        // One whose clone put something in: the runner's own refusal is what
+        // the operator reads, and it is stopped.
+        let h = try Fixture()
+        defer { h.cleanUp() }
+        let hostile = h.sessions.add(kind: .review, agent: .openCode)
+        h.sessions.update { $0.startOptions[hostile.id] = ["review_isolation": .bool(true)] }
+        let refusing = opencodeSupervisor(h)
+        h.world.configure = {
+            $0.harnesses = ["claude", "codex", "opencode"]
+            $0.failing["start"] = "OpenCode loaded the pull request's plugin"
+        }
+        let refused = await #expect(throws: AgentRuntimeError.self) { _ = try await refusing.start(session: hostile.id) }
+        #expect(refused?.localizedDescription.contains("OpenCode loaded the pull request's plugin") == true)
+        #expect(await Self.eventually { refusing.runnerInfo(session: hostile.id).state == .stopped })
+    }
+
+    /// Setting `auto` by hand (crow#2039): refused without the choice, and
+    /// with it the runner is told both, since it may have started before the
+    /// choice was made.
+    @Test("setOptions takes auto for an OpenCode Manager only with the operator's choice, and tells its runner so")
+    func opencodeSetAuto() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let manager = f.sessions.add(kind: .manager, agent: .openCode, mode: "default")
+        let supervisor = opencodeSupervisor(f)
+        _ = try await supervisor.start(session: manager.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        let auto = AgentRuntimeOptionsChange(permissionMode: "auto")
+        let error = await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(session: manager.id, options: auto, commandID: "c1")
+        }
+        #expect(error?.localizedDescription.contains("no sandbox") == true)
+        #expect(runner.frames("set_options").isEmpty)
+
+        f.sessions.update { $0.withoutAsking = [.manager] }
+        _ = try await supervisor.setOptions(session: manager.id, options: auto, commandID: "c2")
+        #expect(runner.frames("set_options").last?["options"] == .object([
+            "permission_mode": .string("auto"), "run_without_asking": .bool(true),
+        ]))
+        // Any other mode names no choice.
+        _ = try await supervisor.setOptions(
+            session: manager.id, options: AgentRuntimeOptionsChange(permissionMode: "acceptEdits"), commandID: "c3")
+        #expect(runner.frames("set_options").last?["options"] == .object(["permission_mode": .string("acceptEdits")]))
+    }
+
+    /// crow#2039: turning the choice off reaches the sessions that run now. A
+    /// runner that didn't take it is told again on the next pass, and only
+    /// OpenCode sessions in `auto` whose choice is gone are told.
+    @Test("turning off running without asking tells each live session's runner to ask, until it has")
+    func opencodeAsksAgain() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.sessions.update { $0.withoutAsking = [.job, .manager] }
+        let manager = f.sessions.add(kind: .manager, agent: .openCode, mode: "auto")
+        let job = f.sessions.add(kind: .job, agent: .openCode, mode: "auto")
+        let asking = f.sessions.add(kind: .manager, agent: .openCode, mode: "default")
+        let supervisor = opencodeSupervisor(f)
+        for session in [manager, job, asking] { _ = try await supervisor.start(session: session.id) }
+        let runners = f.world.read { $0.runners }
+        #expect(runners.count == 3)
+        func told(_ i: Int) -> [JSONValue?] { runners[i].frames("set_options").map { $0["options"] } }
+        let ask = JSONValue.object(["run_without_asking": .bool(false)])
+
+        await supervisor.reconcileWithoutAsking()
+        // The Managers' choice goes; the first runner refuses the first call.
+        runners[0].failing["set_options"] = "busy"
+        f.sessions.update { $0.withoutAsking = [.job] }
+        await supervisor.reconcileWithoutAsking()
+        #expect(await Self.eventually { told(0) == [ask] })
+        #expect(f.sessions.read { $0.sessions[manager.id]?.agentPermissionMode } == "auto")
+
+        // The next reap tries again; the runner's notice settles it.
+        runners[0].failing = [:]
+        #expect(await Self.eventually {
+            await supervisor.reap()
+            return told(0).count >= 2
+        })
+        #expect(told(0).allSatisfy { $0 == ask })
+        runners[0].emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("permission_mode"), "text": .string("It asks again."),
+            "data": .object(["permission_mode": .string("default"), "previous": .string("auto")]),
+        ]))
+        #expect(await Self.eventually { f.sessions.read { $0.modes[manager.id] } == "default" })
+        let count = told(0).count
+        await supervisor.reconcileWithoutAsking()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(told(0).count == count, "told once it stands in default: never again")
+        #expect(told(1).isEmpty, "the jobs' choice still stands")
+        #expect(told(2).isEmpty, "it was asking already")
     }
 
     @Test("a start the gateway refuses leaves no runner and no record, and says why")

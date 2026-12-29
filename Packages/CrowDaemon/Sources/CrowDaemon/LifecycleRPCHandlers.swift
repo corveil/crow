@@ -98,7 +98,9 @@ func makeLifecycleHandlers(
                 do {
                     let runtime = try config.sdkRuntime.newSessionRuntime(
                         requested: requestedRuntime, kind: .manager, agent: agentKind, host: host)
-                    try choice.check(agent: agentKind, runtime: runtime)
+                    try choice.check(
+                        agent: agentKind, runtime: runtime,
+                        withoutAsking: config.sdkRuntime.runsWithoutAsking(agent: agentKind, kind: .manager))
                 } catch {
                     throw DaemonRPCError.applicationError(error.localizedDescription)
                 }

@@ -184,9 +184,9 @@ public struct AgentsSet: ParsableCommand {
         --runtime`), and --manager-runtime terminal|sdk the one new Managers \
         (the primary Manager, when it is first created, included) get. Coding \
         sessions, reviews, scheduled jobs and Managers can run on the SDK in \
-        this release with Claude Code or Codex, and coding sessions with \
-        OpenCode too (Codex and OpenCode where `crow agents runtime-status` \
-        says this host can start them); anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, \
+        this release with Claude Code, Codex or OpenCode (Codex and OpenCode \
+        where `crow agents runtime-status` says this host can start them); \
+        anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \
         conversation, Crow asks the agent to continue the cut turn (on by \
         default; at most 3 times in 5 minutes). Off, the session waits for your \
@@ -194,6 +194,16 @@ public struct AgentsSet: ParsableCommand {
         session suggests your next message after each reply, shown grayed out in \
         its message box (on by default; each suggestion is a small extra model \
         call). It applies to runners started after the change.
+
+        --opencode-jobs-without-asking true|false and \
+        --opencode-managers-without-asking true|false let OpenCode's scheduled \
+        jobs, or its Managers, on the SDK runtime run every command and edit \
+        without asking you (both off by default). OpenCode has no sandbox, so \
+        nothing else holds such an agent back. The auto permission mode settings \
+        don't turn them on: without one, a job or Manager that needs an approval \
+        waits for you in the Inbox. On, new ones start in Auto, and a running one \
+        can be put in Auto. Off again, a session in Auto asks from its next turn. \
+        Reviews always ask.
 
         --clear <role> removes that role's override so the role falls back to the \
         default; repeat the flag per role. Setting and clearing the same role in \
@@ -259,6 +269,16 @@ public struct AgentsSet: ParsableCommand {
         help: "Suggest your next message after each reply in an SDK session (true|false)")
     var sdkPromptSuggestions: Bool?
 
+    @Option(
+        name: .customLong("opencode-jobs-without-asking"),
+        help: "Let OpenCode's scheduled jobs on the SDK runtime run everything without asking (true|false). OpenCode has no sandbox")
+    var opencodeJobsWithoutAsking: Bool?
+
+    @Option(
+        name: .customLong("opencode-managers-without-asking"),
+        help: "Let OpenCode's Managers on the SDK runtime run everything without asking (true|false). OpenCode has no sandbox")
+    var opencodeManagersWithoutAsking: Bool?
+
     public init() {}
 
     /// The four role flags as (role, kind) pairs, in `SessionKind` declaration
@@ -298,12 +318,13 @@ public struct AgentsSet: ParsableCommand {
             || sdkRuntime != nil || workRuntime != nil || reviewRuntime != nil || jobRuntime != nil
             || managerRuntime != nil
             || sdkContinueAfterRestart != nil || sdkPromptSuggestions != nil
+            || opencodeJobsWithoutAsking != nil || opencodeManagersWithoutAsking != nil
         else {
             throw ValidationError(
                 "Nothing to set — provide --default, one of --work/--review/--job/--manager, "
                     + "--clear <role>, --sdk-runtime, --work-runtime, --review-runtime, --job-runtime, "
-                    + "--manager-runtime, --sdk-continue-after-restart or "
-                    + "--sdk-prompt-suggestions.")
+                    + "--manager-runtime, --sdk-continue-after-restart, --sdk-prompt-suggestions, "
+                    + "--opencode-jobs-without-asking or --opencode-managers-without-asking.")
         }
         // A blank kind would reach the daemon as "" and come back as "'' is not an
         // available agent", which points at the wrong thing. Deliberately NOT
@@ -347,6 +368,10 @@ public struct AgentsSet: ParsableCommand {
         if !runtimeByKind.isEmpty { params["sdk_runtime_by_kind"] = .object(runtimeByKind) }
         if let sdkContinueAfterRestart { params["sdk_continue_after_restart"] = .bool(sdkContinueAfterRestart) }
         if let sdkPromptSuggestions { params["sdk_prompt_suggestions"] = .bool(sdkPromptSuggestions) }
+        if let opencodeJobsWithoutAsking { params["opencode_jobs_without_asking"] = .bool(opencodeJobsWithoutAsking) }
+        if let opencodeManagersWithoutAsking {
+            params["opencode_managers_without_asking"] = .bool(opencodeManagersWithoutAsking)
+        }
         return params
     }
 

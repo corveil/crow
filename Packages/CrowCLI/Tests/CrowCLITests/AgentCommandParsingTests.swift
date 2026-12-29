@@ -219,6 +219,20 @@ import CrowCore
     #expect(setParseError([]).contains("--sdk-prompt-suggestions"))
 }
 
+/// Running OpenCode without asking (crow#2039): each flag is something to set
+/// on its own, neither is sent unless given, and "nothing to set" names both.
+@Test func agentsSetParsesOpenCodeWithoutAsking() throws {
+    let jobs = try AgentsSet.parse(["--opencode-jobs-without-asking", "true"])
+    try jobs.validate()
+    #expect(jobs.sentParams() == ["opencode_jobs_without_asking": .bool(true)])
+    let managers = try AgentsSet.parse(["--opencode-managers-without-asking", "false"])
+    try managers.validate()
+    #expect(managers.sentParams() == ["opencode_managers_without_asking": .bool(false)])
+    #expect(setParseMessage(["--opencode-managers-without-asking", "maybe"]).contains("maybe"))
+    #expect(setParseError([]).contains("--opencode-jobs-without-asking"))
+    #expect(setParseError([]).contains("--opencode-managers-without-asking"))
+}
+
 /// An omitted runtime flag sends nothing, so the stored value is left alone.
 @Test func agentsSetLeavesTheRuntimeOutWhenNotGiven() throws {
     let cmd = try AgentsSet.parse(["--work", "codex"])

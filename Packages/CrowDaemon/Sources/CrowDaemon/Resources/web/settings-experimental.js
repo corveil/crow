@@ -53,7 +53,11 @@
   // --review-runtime / --job-runtime / --manager-runtime` writes the same
   // fields. Below the selects, the suggested next message
   // (sdkRuntime.promptSuggestions, crow#1734; `--sdk-prompt-suggestions`), on
-  // unless it is false.
+  // unless it is false. Then the operator's own choice to let OpenCode's jobs
+  // or its Managers run without asking (crow#2039;
+  // sdkRuntime.openCodeJobsWithoutAsking / .openCodeManagersWithoutAsking,
+  // `--opencode-jobs-without-asking` / `--opencode-managers-without-asking`),
+  // off unless it is true.
 
   // The rendered controls, so syncSdkRuntime can update them in place.
   let sdkToggle = null;
@@ -62,6 +66,11 @@
   let sdkJobSelect = null;
   let sdkManagerSelect = null;
   let sdkSuggestionsToggle = null;
+  // Each OpenCode choice's config key, class and input.
+  const OPENCODE_UNASKED = [
+    { key: 'openCodeJobsWithoutAsking', cls: 'st-opencode-jobs-unasked', input: null },
+    { key: 'openCodeManagersWithoutAsking', cls: 'st-opencode-managers-unasked', input: null },
+  ];
 
   // A config block as Swift might send it, or as a hand edit left it, reduced to
   // the two values the controls show. Anything unexpected reads as off/terminal.
@@ -69,7 +78,9 @@
     const src = (block && typeof block === 'object') ? block : {};
     const byKind = (src.byKind && typeof src.byKind === 'object' && !Array.isArray(src.byKind))
       ? src.byKind : {};
-    return { enabled: src.enabled === true, byKind };
+    const out = { enabled: src.enabled === true, byKind };
+    for (const c of OPENCODE_UNASKED) out[c.key] = src[c.key] === true;
+    return out;
   }
 
   function renderSdkRuntime(body) {
@@ -82,20 +93,35 @@
     ], { help: 'Applies to new coding sessions by Claude Code, and by Codex or OpenCode where the host check says it starts, while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new PR reviews by Claude Code, and by Codex where the host check says Codex starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, and no .codex/, hooks or AGENTS.md. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
+    ], { help: 'Applies to new PR reviews by Claude Code, and by Codex or OpenCode where the host check says it starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, no .codex/, hooks or AGENTS.md, and no opencode.json or .opencode/. An OpenCode review asks you before each command. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
     // Scheduled jobs (crow#1633): the default for jobs that don't pick their
     // own runtime in Settings → Jobs.
     const jobSelect = S.selectField('Scheduled jobs run in', rt.byKind, 'job', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code and Codex (where the host check says Codex starts) only: jobs with another agent, and Manager jobs, run in a terminal. CLI: crow agents set --job-runtime terminal|sdk.' });
+    ], { help: 'Applies to scheduled job runs while the toggle above is on, unless the job picks its own runtime in Jobs. On the Agent SDK each prompt is one turn. Claude Code, and Codex and OpenCode where the host check says they start: a job with another agent runs in a terminal, and a Manager job wherever its Manager does. CLI: crow agents set --job-runtime terminal|sdk.' });
     // Managers (crow#1634).
     const managerSelect = S.selectField('New Managers run in', rt.byKind, 'manager', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new Managers (New, Scratch, crow:auto) while the toggle above is on, with Claude Code, or Codex where the host check says Codex starts. Move an existing Manager with its header pill. CLI: crow agents set --manager-runtime terminal|sdk.' });
+    ], { help: 'Applies to new Managers (New, Scratch, crow:auto) while the toggle above is on, with Claude Code, or Codex or OpenCode where the host check says it starts. Move an existing Claude Code or Codex Manager with its header pill; an OpenCode one doesn\'t switch. CLI: crow agents set --manager-runtime terminal|sdk.' });
     // The suggested next message (crow#1734). On unless stored as false, so
     // toggleField's own `!!value` is corrected below.
     const suggestions = S.toggleField('Suggest your next message', rt, 'promptSuggestions',
       'After each reply in an SDK session, Claude suggests what you might send next, grayed out in the message box. Tab or Option+click uses it. Each suggestion is a small extra model call. CLI: crow agents set --sdk-prompt-suggestions true|false.');
+    // OpenCode without asking (crow#2039). Its own choice, so the help says
+    // what it takes away and that the auto permission settings don't make it.
+    const unasked = (who, key, flag) => S.toggleField('Let OpenCode\'s ' + who + ' run without asking', rt, key,
+      'Off by default. OpenCode has no sandbox: with this on, its ' + who + ' on the Agent SDK run every command and '
+      + 'edit on this machine without asking you. Off, they wait for you in the Inbox when they need an approval, even '
+      + 'with auto permission mode on. Off again, one in Auto asks from its next turn. Reviews always ask. '
+      + 'CLI: crow agents set --' + flag + ' true|false.');
+    const unaskedFields = [
+      unasked('scheduled jobs', 'openCodeJobsWithoutAsking', 'opencode-jobs-without-asking'),
+      unasked('Managers', 'openCodeManagersWithoutAsking', 'opencode-managers-without-asking'),
+    ];
+    OPENCODE_UNASKED.forEach((c, i) => {
+      c.input = unaskedFields[i].querySelector('input');
+      c.input.classList.add(c.cls);
+    });
     sdkToggle = toggle.querySelector('input');
     sdkWorkSelect = select.querySelector('select');
     sdkReviewSelect = reviewSelect.querySelector('select');
@@ -114,7 +140,8 @@
     sdkReviewSelect.value = rt.byKind.review === 'sdk' ? 'sdk' : 'terminal';
     sdkJobSelect.value = rt.byKind.job === 'sdk' ? 'sdk' : 'terminal';
     sdkManagerSelect.value = rt.byKind.manager === 'sdk' ? 'sdk' : 'terminal';
-    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect, sdkManagerSelect, sdkSuggestionsToggle];
+    const sels = [sdkWorkSelect, sdkReviewSelect, sdkJobSelect, sdkManagerSelect, sdkSuggestionsToggle]
+      .concat(OPENCODE_UNASKED.map((c) => c.input));
     for (const sel of sels) sel.disabled = !rt.enabled;
     const onToggle = sdkToggle.onchange;
     sdkToggle.onchange = () => { onToggle(); for (const sel of sels) sel.disabled = !rt.enabled; };
@@ -124,6 +151,7 @@
     body.appendChild(jobSelect);
     body.appendChild(managerSelect);
     body.appendChild(suggestions);
+    for (const field of unaskedFields) body.appendChild(field);
   }
 
   // Called by loadUIConfig (rpc.js) on every config load, including the
@@ -149,6 +177,13 @@
     const sugg = block && typeof block === 'object' ? block.promptSuggestions : undefined;
     if (typeof sugg === 'boolean') rt.promptSuggestions = sugg;
     else delete rt.promptSuggestions;
+    for (const c of OPENCODE_UNASKED) {
+      rt[c.key] = fresh[c.key];
+      if (c.input && c.input.isConnected) {
+        c.input.checked = fresh[c.key];
+        c.input.disabled = !fresh.enabled;
+      }
+    }
     if (sdkToggle && sdkToggle.isConnected) sdkToggle.checked = rt.enabled;
     if (sdkWorkSelect && sdkWorkSelect.isConnected) {
       sdkWorkSelect.value = rt.byKind.work === 'sdk' ? 'sdk' : 'terminal';

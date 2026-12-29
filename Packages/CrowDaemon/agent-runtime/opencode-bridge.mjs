@@ -20,6 +20,10 @@
 //   left in the inbox is deleted before anything is sent.
 // - **The brief is an instruction entry** of the session, set at each load, and
 //   checked after each compaction: sent again if it was lost.
+// - **A review loads nothing from the pull request's clone** (crow#2039):
+//   OpenCode's project config is off, and each load asks the server what it
+//   has, before a message is sent. Anything from the clone, or no answer that
+//   shows it, fails the load (`cloneKeptOut`).
 // - **A gateway session** gets one provider, Crow's, whose address is the
 //   runner's relay (opencode-relay.mjs): the key never enters OpenCode's
 //   process. The plugin refuses every other provider's models.
@@ -80,6 +84,13 @@ export const DENIED_ACTIONS = Object.freeze(['execute', 'browser', 'generate_vid
   ...['create', 'update', 'list', 'pause', 'resume', 'delete'].map((t) => `automation_${t}`),
   ...['rename', 'move', 'search', 'read', 'create', 'prompt', 'interrupt'].map((t) => `opencode_session_${t}`),
   ...['create', 'list'].map((t) => `opencode_worktree_${t}`)]);
+/**
+ * A review's config, over the user's own. A compaction keeps no recent message
+ * word for word: those can hold a nested AGENTS.md of the clone, which the
+ * plugin takes out of requests but not out of that text. And no formatter runs
+ * after an edit: they run the project's own.
+ */
+export const REVIEW_CONFIG = Object.freeze({ compaction: { keep: { tokens: 0 }, background: false }, formatter: false });
 /** OpenCode's own provider, whose free models need no account. */
 const HOSTED_PROVIDER = 'opencode';
 /** Reading and asking, which every mode allows. */
@@ -96,10 +107,11 @@ function realOr(p) { try { return realpathSync(p); } catch (_) { return p; } }
 function why(e) { return oneLine(String((e && e.message) || e), 1000); }
 
 /**
- * The mode a session runs in. OpenCode's `auto` runs everything unasked, with
- * no sandbox, so Crow doesn't offer it: a session that asks for it asks the operator.
+ * The mode a session runs in. `auto` runs everything unasked, and OpenCode has
+ * no sandbox, so a session gets it only when the operator chose that for its
+ * kind (`run_without_asking`, crow#2039). Any other that asks for it asks the operator.
  */
-export function opencodeMode(mode) { return !mode || mode === 'auto' ? 'default' : mode; }
+export function opencodeMode(mode, runWithoutAsking = false) { return !mode || (mode === 'auto' && !runWithoutAsking) ? 'default' : mode; }
 
 /**
  * A session's rules (ADR 0050's table). The last rule that matches decides.
@@ -108,10 +120,11 @@ export function opencodeMode(mode) { return !mode || mode === 'auto' ? 'default'
  *   default      edits, commands and what reaches outside the project ask
  *   acceptEdits  edits in the project are allowed; the rest asks
  *   dontAsk      what would ask is denied
+ *   auto         nothing asks: commands, edits and paths anywhere are allowed
  */
 export function opencodeRules({ mode = 'default', accepted = [], writableRoots = [], gateway = false } = {}) {
   const rule = (action, effect, resource = '*') => ({ action, resource, effect });
-  const ask = mode === 'dontAsk' ? 'deny' : 'ask';
+  const ask = mode === 'dontAsk' ? 'deny' : mode === 'auto' ? 'allow' : 'ask';
   return [
     rule('*', ask),
     ...ALLOWED_ACTIONS.map((a) => rule(a, 'allow')),
@@ -172,8 +185,8 @@ export function opencodeStartProblem(o, env = process.env) {
       return 'options.writable_roots must be a list of absolute folders';
     }
   }
-  // A clone's own OpenCode config, plugins and AGENTS.md would load: a review waits for its isolation (crow#2039).
-  if (o.review_isolation != null && o.review_isolation !== false) return 'OpenCode can\'t run a review yet: Crow doesn\'t keep the pull request\'s own config out of it';
+  for (const key of ['review_isolation', 'run_without_asking']) if (o[key] != null && typeof o[key] !== 'boolean') return `options.${key} must be true or false`;
+  if (o.review_isolation === true && o.run_without_asking === true) return 'a review never runs without asking: OpenCode has no sandbox';
   if (o.skills_plugin != null && !isAbsolutePath(o.skills_plugin)) return 'options.skills_plugin must be an absolute folder';
   for (const key of ['setting_sources', 'settings', 'additional_directories', 'chrome', 'prompt_suggestions']) {
     if (o[key] != null) return `options.${key} is Claude Code's; OpenCode doesn't take it`;
@@ -230,7 +243,7 @@ async function readGatewayModels({ url, token, timeoutMs }) {
  * @param {object} deps
  * @param {string}   deps.sessionId
  * @param {Function} deps.emit
- * @param {object}   deps.options     `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers, writableRoots, skillsPlugin}`.
+ * @param {object}   deps.options     `{cwd, binary, resume, permissionMode, model, effort, gateway, excludeEnv, mcpServers, writableRoots, skillsPlugin, reviewIsolation, runWithoutAsking}`.
  * @param {object}  [deps.env]        The runner's environment.
  * @param {Function} [deps.onFatal]   `(message) => void`: the server died on its own.
  * @param {string}  [deps.crowVersion]
@@ -252,6 +265,8 @@ export function createOpencodeBridge(deps) {
   const { cwd } = options;
   const gateway = options.gateway || null;
   const writableRoots = (Array.isArray(options.writableRoots) ? options.writableRoots : []).filter(isAbsolutePath);
+  const reviewIsolation = options.reviewIsolation === true;
+  let runWithoutAsking = options.runWithoutAsking === true && !reviewIsolation;
 
   let client = null;
   let loading = null;
@@ -262,7 +277,7 @@ export function createOpencodeBridge(deps) {
   let routing = null;
 
   let conversation = typeof options.resume === 'string' && options.resume ? options.resume : null;
-  let mode = opencodeMode(options.permissionMode);
+  let mode = opencodeMode(options.permissionMode, runWithoutAsking);
   let model = options.model || null;
   let effort = options.effort || null;
   /** What a session with no model chosen runs on, as OpenCode says. */
@@ -375,7 +390,7 @@ export function createOpencodeBridge(deps) {
   }
 
   function config(plugin) {
-    const out = { autoupdate: false, share: 'disabled', plugins: [plugin] };
+    const out = { autoupdate: false, share: 'disabled', plugins: [plugin], ...(reviewIsolation ? REVIEW_CONFIG : {}) };
     if (isAbsolutePath(options.skillsPlugin)) out.skills = [`${options.skillsPlugin}/skills`];
     if (isRecord(options.mcpServers) && Object.keys(options.mcpServers).length) out.mcp = { servers: mcpConfig(options.mcpServers) };
     if (routing) {
@@ -405,7 +420,7 @@ export function createOpencodeBridge(deps) {
       await step(routed);
       const password = randomBytes(32).toString('base64url');
       const serverEnv = opencodeServerEnv({
-        env, paths, password, config: config(plugin),
+        env, paths, password, config: config(plugin), review: reviewIsolation,
         // The runner's relay holds the key. OpenCode, and so its commands, get none of the names it comes under.
         drop: [GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, 'ANTHROPIC_CUSTOM_HEADERS'],
         hide: options.excludeEnv || [],
@@ -423,7 +438,9 @@ export function createOpencodeBridge(deps) {
       await step(c.ready);
       harnessVersion = c.version || version;
       await step(pluginActive(c, plugin));
+      if (reviewIsolation) await step(cloneKeptOut(c, left));
       const id = await step(loadSession(c, left));
+      if (reviewIsolation) await step(instructionsKeptOut(c, id, left));
       clock.clearTimeout(timer);
       if (loadingClient === c) loadingClient = null;
       if (expectedEnds.has(c)) throw new Error('OpenCode was stopped while it loaded the conversation');
@@ -461,6 +478,61 @@ export function createOpencodeBridge(deps) {
       await new Promise((resolve) => { clock.setTimeout(resolve, PLUGIN_POLL_MS); });
       if (c.terminationError) throw c.terminationError;
     }
+  }
+
+  function reviewRefused(what) { return new Error(`Crow won't run this review: ${what}`); }
+
+  /** The path, when it is in the clone: as it is written, or where its links lead. */
+  function inClone(path) {
+    const roots = [cwd, realOr(cwd)];
+    return [path, realOr(path)].some((p) => roots.some((root) => p === root || p.startsWith(`${root.replace(/\/+$/, '')}/`)));
+  }
+
+  /**
+   * A review's check, at every load: nothing OpenCode loaded is from the
+   * clone. Config entries stand for the agents, commands and MCP servers in
+   * them, which name no file of their own; plugins and skills name theirs. An
+   * answer that can't show it fails too. Of the config only paths and three
+   * settings are read, and none is logged: it can hold a user's API key.
+   */
+  async function cloneKeptOut(c, left) {
+    const list = async (path, what) => {
+      const answer = await c.request('GET', path, { query: at, timeoutMs: left() })
+        .catch((e) => { throw reviewRefused(`OpenCode didn't say which ${what} it loaded (${why(e)}), so Crow can't tell that the pull request's own stay out.`); });
+      const all = Array.isArray(answer) ? answer : isRecord(answer) ? answer.data : null;
+      if (!Array.isArray(all) || !all.every(isRecord)) throw reviewRefused(`Crow can't read which ${what} OpenCode loaded, so it can't tell that the pull request's own stay out.`);
+      return all;
+    };
+    const [entries, plugins, skills] = await Promise.all([list('/api/config', 'config'), list('/api/plugin', 'plugins'), list('/api/skill', 'skills')]);
+    const found = [
+      ...entries.map((e) => ['config', str(e.path)]),
+      ...plugins.map((p) => ['plugin', isRecord(p.source) ? str(p.source.path) : '']),
+      ...skills.map((s) => ['skill', str(s.path)]),
+    ].filter(([, path]) => isAbsolutePath(path) && inClone(path));
+    if (found.length) {
+      throw reviewRefused(`OpenCode loaded ${found.slice(0, 5).map(([kind, path]) => `a ${kind} (${path})`).join(', ')} from the pull request's own files. `
+        + 'If your own OpenCode config names a relative path, make it absolute: OpenCode looks for it in the folder it runs in.');
+    }
+    // What a later entry says wins. Only a company's managed settings come after Crow's.
+    const documents = entries.map((e) => e.info).filter(isRecord);
+    const last = (read) => documents.map(read).filter((v) => v !== undefined).at(-1);
+    const compaction = (d) => (isRecord(d.compaction) ? d.compaction : {});
+    if (last((d) => (isRecord(compaction(d).keep) ? compaction(d).keep.tokens : undefined)) !== 0
+      || last((d) => compaction(d).background) !== false || last((d) => d.formatter) !== false) {
+      throw reviewRefused('OpenCode doesn\'t run with the settings Crow gives a review (compaction and formatter): managed settings on this computer may replace them.');
+    }
+  }
+
+  /** The other half, which OpenCode tells of a session only: the instruction files its prompt has. */
+  async function instructionsKeptOut(c, session, left) {
+    const answer = await c.request('GET', `/api/experimental/session/${session}/context/raw`, { timeoutMs: left() })
+      .catch((e) => { throw reviewRefused(`OpenCode didn't say which instruction files it loaded (${why(e)}), so Crow can't tell that the pull request's own stay out.`); });
+    const parts = isRecord(answer) && isRecord(answer.data) && Array.isArray(answer.data.parts) ? answer.data.parts.filter((p) => isRecord(p) && isRecord(p.ref)) : [];
+    // The brief is one, so an answer without it isn't the whole prompt.
+    const named = parts.filter((p) => p.ref.kind === 'instruction').map((p) => str(p.ref.name));
+    if (!named.includes(BRIEF_ENTRY)) throw reviewRefused('Crow can\'t read which instruction files OpenCode loaded, so it can\'t tell that the pull request\'s own stay out.');
+    const found = named.filter((path) => isAbsolutePath(path) && inClone(path));
+    if (found.length) throw reviewRefused(`OpenCode loaded instructions from the pull request's own files: ${found.slice(0, 5).join(', ')}.`);
   }
 
   /** Make the session, or take up the one named: its rules, agent and model, an empty inbox, and the brief. */
@@ -1096,7 +1168,8 @@ export function createOpencodeBridge(deps) {
 
   /** Change the mode, model or effort: now when no turn runs, else once it ends. Null puts a model or effort back to OpenCode's default. */
   function setOptions(change) {
-    if (change.permission_mode) mode = opencodeMode(change.permission_mode);
+    if (typeof change.run_without_asking === 'boolean') runWithoutAsking = change.run_without_asking && !reviewIsolation;
+    mode = opencodeMode(change.permission_mode || mode, runWithoutAsking);
     if ('model' in change) {
       // With no default to name, OpenCode would stay on the old model and Crow would say it hadn't.
       if (!change.model && model && !defaultModel) {
@@ -1159,7 +1232,7 @@ export function createOpencodeBridge(deps) {
     get model() { return currentModel(); },
     get effort() { return effort; },
     get permissionMode() { return mode; },
-    get reviewIsolation() { return false; },
+    get reviewIsolation() { return reviewIsolation; },
     get harnessVersion() { return harnessVersion; },
     get running() { return !!client; },
   };

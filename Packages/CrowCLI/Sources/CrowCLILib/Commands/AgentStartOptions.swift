@@ -103,7 +103,10 @@ public struct StartOptionsCommand: ParsableCommand {
         installed (available), the runtime a work session, a Manager and a \
         review would get, sdk_problem when this host can't start it on the SDK \
         runtime, and its models, effort_levels and permission_modes. The models \
-        are the ones a running session last reported. defaults names the agent \
+        are the ones a running session last reported. manager_permission_modes and \
+        manager_permission_mode are the modes a Manager on that agent takes and the \
+        one it starts in: OpenCode's have auto only while the operator lets its \
+        Managers run without asking. defaults names the agent \
         and mode each kind of session starts with.
         """)
 

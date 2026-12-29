@@ -20,9 +20,10 @@ public struct AgentStartChoice: Equatable, Sendable {
     public static let paramKeys = ["agent_kind", "model", "effort", "permission_mode"]
 
     /// The modes a session may be started in: the composer's, and plan, which
-    /// is what a work session starts in by default.
-    public static func startModes(for agent: AgentKind) -> [String] {
-        let modes = AgentRuntimePermissionMode.modes(for: agent)
+    /// is what a work session starts in by default. `withoutAsking` is the
+    /// operator's choice for an OpenCode Manager (crow#2039), which adds auto.
+    public static func startModes(for agent: AgentKind, withoutAsking: Bool = false) -> [String] {
+        let modes = AgentRuntimePermissionMode.modes(for: agent, withoutAsking: withoutAsking)
         return (["plan"] + AgentComposerOptions.pickerModes).filter(modes.contains)
     }
 
@@ -90,7 +91,7 @@ public struct AgentStartChoice: Equatable, Sendable {
     /// Checks the choice against the agent and runtime the session gets.
     /// Models aren't checked: only a running session's own list says which it
     /// takes (`set-agent-options`).
-    public func check(agent resolved: AgentKind, runtime: AgentRuntime) throws {
+    public func check(agent resolved: AgentKind, runtime: AgentRuntime, withoutAsking: Bool = false) throws {
         guard setsRuntimeOptions else { return }
         guard runtime == .sdk else {
             throw Invalid(
@@ -101,9 +102,11 @@ public struct AgentStartChoice: Equatable, Sendable {
         if let effort, let why = AgentComposerOptions.effortProblem(effort, agent: resolved) {
             throw Invalid(efforts.isEmpty ? why : "effort must be one of: \(efforts.joined(separator: ", ")), or default.")
         }
-        let modes = Self.startModes(for: resolved)
+        let modes = Self.startModes(for: resolved, withoutAsking: withoutAsking)
         if let permissionMode, !modes.contains(permissionMode) {
-            throw Invalid("permission_mode must be one of: \(modes.joined(separator: ", ")).")
+            throw Invalid(
+                "Unknown permission_mode \(permissionMode). "
+                    + AgentRuntimePermissionMode.unknownMode(modes, asked: permissionMode, agent: resolved))
         }
     }
 

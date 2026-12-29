@@ -278,6 +278,20 @@ public enum AgentsRPC {
         return on
     }
 
+    /// `opencode_jobs_without_asking` (crow#2039): whether OpenCode's scheduled
+    /// jobs on the SDK runtime run everything without asking.
+    ///
+    /// - Returns: `nil` when the key is absent or null ("leave unchanged").
+    /// - Throws: `RPCError.invalidParams` when present but not a Bool.
+    public static func decodeOpenCodeJobsWithoutAsking(_ params: [String: JSONValue]) throws -> Bool? {
+        try decodeSDKPromptSuggestions(params, "opencode_jobs_without_asking")
+    }
+
+    /// `opencode_managers_without_asking`: the same for its Managers.
+    public static func decodeOpenCodeManagersWithoutAsking(_ params: [String: JSONValue]) throws -> Bool? {
+        try decodeSDKPromptSuggestions(params, "opencode_managers_without_asking")
+    }
+
     /// Decode the per-kind runtime map (`{"work": "sdk"}`).
     ///
     /// - Returns: empty when the key is absent or null ("leave unchanged").
@@ -323,12 +337,16 @@ public enum AgentsRPC {
         enabled: Bool?,
         byKind: [SessionKind: AgentRuntime],
         continueAfterRestart: Bool? = nil,
-        promptSuggestions: Bool? = nil
+        promptSuggestions: Bool? = nil,
+        openCodeJobsWithoutAsking: Bool? = nil,
+        openCodeManagersWithoutAsking: Bool? = nil
     ) {
         if let enabled { stored.enabled = enabled }
         for (role, runtime) in byKind { stored.byKind[role.rawValue] = runtime }
         if let continueAfterRestart { stored.continueAfterRestart = continueAfterRestart }
         if let promptSuggestions { stored.promptSuggestions = promptSuggestions }
+        if let openCodeJobsWithoutAsking { stored.openCodeJobsWithoutAsking = openCodeJobsWithoutAsking }
+        if let openCodeManagersWithoutAsking { stored.openCodeManagersWithoutAsking = openCodeManagersWithoutAsking }
     }
 
     // MARK: - Mutation
@@ -426,6 +444,8 @@ public enum AgentsRPC {
                 "effective": .object(runtimeEffective),
                 "continue_after_restart": .bool(config.sdkRuntime.continueAfterRestart),
                 "prompt_suggestions": .bool(config.sdkRuntime.promptSuggestions),
+                "opencode_jobs_without_asking": .bool(config.sdkRuntime.openCodeJobsWithoutAsking),
+                "opencode_managers_without_asking": .bool(config.sdkRuntime.openCodeManagersWithoutAsking),
             ]),
         ])
     }

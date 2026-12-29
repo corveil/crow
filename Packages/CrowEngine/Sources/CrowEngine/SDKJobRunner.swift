@@ -338,6 +338,17 @@ public final class SDKJobRunner {
             onRunEnded(id, JobRunEnd(at: now(), detail: "Its session left the SDK runtime before the run ended."))
             return
         }
+        // The crash limit stopped its runner and it stayed on the SDK runtime
+        // (an OpenCode job, crow#2039). Sending the next prompt would start it
+        // again on every pass, so the run ends here; the operator's message
+        // still brings the session back.
+        if session?.isAgentCrashStopped == true {
+            log("job run \(id.uuidString): its runner kept failing, so Crow stopped it; sending nothing more")
+            settle(id)
+            onRunEnded(id, JobRunEnd(
+                at: now(), failed: true, detail: "Its SDK runner kept failing, so Crow stopped it before the run ended."))
+            return
+        }
         // Set aside with no end time: the run waits, whatever its turns did,
         // and picks up on the first pass after that (crow#1987).
         if session?.isHeld == true { return }

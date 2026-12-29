@@ -605,9 +605,9 @@ struct AgentComposerRPCTests {
         f.runtime.catalogValue = AgentComposerTests.catalog
         f.runtime.attach(f.sdk.id, turn: "running")
         await expectError(f, "set-agent-options", [:], containing: "at least one")
-        await expectError(f, "set-agent-options", ["permission_mode": .string("plan")], containing: "permission_mode must be")
+        await expectError(f, "set-agent-options", ["permission_mode": .string("plan")], containing: "Unknown permission_mode")
         await expectError(f, "set-agent-options", ["permission_mode": .string("bypassPermissions")],
-                          containing: "permission_mode must be")
+                          containing: "Unknown permission_mode")
         await expectError(f, "set-agent-options", ["effort": .string("huge")], containing: "effort must be")
         await expectError(f, "set-agent-options", ["model": .string("haiku"), "effort": .string("low")],
                           containing: "takes no effort level")
@@ -804,6 +804,52 @@ struct AgentComposerRPCTests {
         #expect(saved["checked"] == .bool(false))
         #expect(saved["warning"] == .string(agentOptionsUncheckedWarning(agent: .codex)))
         #expect(agentOptionsUncheckedWarning(agent: .codex).contains("this session's Codex isn't running"))
+    }
+
+    /// crow#2039: OpenCode's Auto is offered, and taken, only for a job or a
+    /// Manager whose kind the operator lets run without asking. The auto
+    /// permission settings and the model list have no say.
+    @Test("An OpenCode session is offered and can set Auto only by the operator's own choice for its kind")
+    func openCodeAuto() async throws {
+        let f = try Self.fixture()
+        let appState = f.base.appState
+        appState.managerAutoPermissionMode = true
+        func options(_ session: Session) async throws -> [String] {
+            let shown = try await call(f, "get-agent-options", ["session_id": .string(session.id.uuidString)])
+            #expect(shown["auto_per_model"] == .bool(false))
+            return (shown["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        }
+        var sessions: [SessionKind: Session] = [:]
+        for kind in [SessionKind.work, .review, .job, .manager] {
+            let session = Session(name: "o", kind: kind, agentKind: .openCode, agentRuntime: .sdk)
+            appState.sessions.append(session)
+            f.runtime.attach(session.id, turn: "idle")
+            sessions[kind] = session
+        }
+        for (chosen, settings) in [
+            ([], SDKRuntimeSettings(enabled: true)),
+            ([.job], SDKRuntimeSettings(enabled: true, openCodeJobsWithoutAsking: true)),
+            ([.manager], SDKRuntimeSettings(enabled: true, openCodeManagersWithoutAsking: true)),
+        ] as [([SessionKind], SDKRuntimeSettings)] {
+            // As a config reload applies it.
+            var config = AppConfig()
+            config.sdkRuntime = settings
+            appState.applyAgentConfig(config)
+            for (kind, session) in sessions {
+                let auto: [String: JSONValue] = [
+                    "session_id": .string(session.id.uuidString), "permission_mode": .string("auto"),
+                ]
+                #expect(try await options(session).contains("auto") == chosen.contains(kind), "\(kind) \(chosen)")
+                if chosen.contains(kind) {
+                    _ = try await call(f, "set-agent-options", auto)
+                    #expect(f.runtime.options.last?.permissionMode == "auto")
+                } else {
+                    let before = f.runtime.options.count
+                    await expectError(f, "set-agent-options", auto, containing: "Unknown permission_mode")
+                    #expect(f.runtime.options.count == before, "nothing reaches the runner")
+                }
+            }
+        }
     }
 
     /// crow#1872 review: Codex's Auto is its own reviewer (ADR 0042), so a

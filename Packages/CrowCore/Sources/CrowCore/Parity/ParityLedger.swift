@@ -1288,6 +1288,10 @@ public enum ParityLedger {
         .field("sdkRuntime.continueAfterRestart", read: "agents list", write: "agents set"),
         // Prompt suggestions (#1734): `agents set --sdk-prompt-suggestions`.
         .field("sdkRuntime.promptSuggestions", read: "agents list", write: "agents set"),
+        // OpenCode without asking (#2039): `agents set
+        // --opencode-jobs-without-asking / --opencode-managers-without-asking`.
+        .field("sdkRuntime.openCodeJobsWithoutAsking", read: "agents list", write: "agents set"),
+        .field("sdkRuntime.openCodeManagersWithoutAsking", read: "agents list", write: "agents set"),
 
         // MARK: Workspaces — `crow workspace` (CROW-809)
         //

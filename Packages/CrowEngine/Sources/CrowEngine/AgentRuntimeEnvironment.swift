@@ -304,14 +304,18 @@ public enum AgentRuntimeEnvironment {
 
     /// An OpenCode runner's own `start` options for its workspace's `gateway`:
     /// `exclude_env`, as Codex's, and `gateway` when there is one to route
-    /// through. Pure: the key is never in them.
-    public static func opencodeStartOptions(gateway: WorkspaceGateway?) -> [String: JSONValue] {
+    /// through. Pure: the key is never in them. A review's (crow#2039) also
+    /// carry `review_isolation: true`, Codex's option: the runner keeps the
+    /// clone's config out, checks that nothing of it loaded, and refuses the
+    /// review if anything did.
+    public static func opencodeStartOptions(gateway: WorkspaceGateway?, review: Bool = false) -> [String: JSONValue] {
         var options: [String: JSONValue] = ["exclude_env": .array(codexSecretVariables.map { .string($0) })]
         if case .gateway(let baseURL) = opencodeRoute(for: gateway) {
             options["gateway"] = .object([
                 "provider": .string(CodexGatewayArgs.providerID), "name": .string("Corveil"), "base_url": .string(baseURL),
             ])
         }
+        if review { options[ReviewSDKLaunch.codexIsolationOption] = .bool(true) }
         return options
     }
 

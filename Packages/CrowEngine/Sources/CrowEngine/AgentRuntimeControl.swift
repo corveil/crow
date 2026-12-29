@@ -250,18 +250,19 @@ public enum AgentComposerOptions {
     }
 
     /// The modes the picker offers `agent`'s SDK session: ``pickerModes``,
-    /// for Codex as for Claude Code (ADR 0042, decision 4). OpenCode's have no
-    /// Auto (ADR 0050).
-    public static func pickerModes(for agent: AgentKind) -> [String] {
-        let modes = AgentRuntimePermissionMode.modes(for: agent)
+    /// for Codex as for Claude Code (ADR 0042, decision 4). OpenCode's have
+    /// Auto only where the operator chose it (`withoutAsking`, ADR 0050).
+    public static func pickerModes(for agent: AgentKind, withoutAsking: Bool = false) -> [String] {
+        let modes = AgentRuntimePermissionMode.modes(for: agent, withoutAsking: withoutAsking)
         return pickerModes.filter(modes.contains)
     }
 
     /// Whether `agent`'s Auto mode depends on the model: Claude Code's runs
     /// only on a model that `supportsAutoMode`. Codex's is its own reviewer
-    /// (ADR 0042), so every Codex model takes it (crow#1872), and OpenCode has
-    /// none on any model (crow#2037). Offering and setting Auto both follow
-    /// this, so neither refuses what the other offers.
+    /// (ADR 0042), so every Codex model takes it (crow#1872), and OpenCode's is
+    /// the operator's choice for its kind, whatever the model (crow#2039).
+    /// Offering and setting Auto both follow this, so neither refuses what the
+    /// other offers.
     public static func autoModePerModel(for agent: AgentKind) -> Bool {
         agent == .claudeCode
     }
@@ -282,9 +283,11 @@ public enum AgentComposerOptions {
         }
     }
 
-    /// The one line the picker shows under each mode.
-    public static func description(forMode mode: String) -> String {
+    /// The one line the picker shows under each mode. OpenCode's Auto has no
+    /// sandbox or reviewer behind it, so it says what it does (crow#2039).
+    public static func description(forMode mode: String, agent: AgentKind = .claudeCode) -> String {
         switch mode {
+        case "auto" where agent == .openCode: "Runs everything without asking. OpenCode has no sandbox."
         case "default": "Ask before commands and file changes."
         case "acceptEdits": "Auto-approve edits, ask before other actions."
         case "auto": "Approves routine actions automatically and asks before riskier ones."
@@ -464,21 +467,32 @@ public enum AgentRuntimePermissionMode {
     /// The modes `agent`'s SDK session may run in (crow#1872): all five for
     /// Claude Code, and for Codex, whose runner maps each to an approval
     /// policy, a reviewer and a sandbox (ADR 0042, decision 4). OpenCode has
-    /// no `auto` (ADR 0050): with no sandbox and no reviewer it would run
-    /// everything unasked. None for an agent the runtime doesn't run.
-    public static func modes(for agent: AgentKind) -> [String] {
+    /// `auto` only with `withoutAsking`, the operator's choice for its jobs or
+    /// Managers (``SDKRuntimeSettings/runsWithoutAsking(agent:kind:)``, ADR
+    /// 0050): with no sandbox and no reviewer it runs everything unasked. None
+    /// for an agent the runtime doesn't run.
+    public static func modes(for agent: AgentKind, withoutAsking: Bool = false) -> [String] {
         switch agent {
         case .claudeCode, .codex: all
-        case .openCode: all.filter { $0 != "auto" }
+        case .openCode: all.filter { $0 != "auto" || withoutAsking }
         default: []
         }
     }
 
+    /// Why `mode` isn't one `agent`'s session takes, for a refusal: the modes
+    /// it does, and for OpenCode's `auto`, what would allow it.
+    public static func unknownMode(_ modes: [String], asked mode: String, agent: AgentKind) -> String {
+        let list = "Use one of: \(modes.joined(separator: ", "))."
+        guard agent == .openCode, mode == "auto" else { return list }
+        return list + " OpenCode has no sandbox, so auto is only for its jobs or Managers, once you choose it: "
+            + "crow agents set --opencode-jobs-without-asking true or --opencode-managers-without-asking true."
+    }
+
     /// The mode `agent`'s session runs in when `mode` is asked for: that one,
-    /// or `default` for one the agent lacks (`auto` on OpenCode, crow#2037),
-    /// as its runner starts it.
-    public static func effective(_ mode: String, for agent: AgentKind) -> String {
-        let modes = modes(for: agent)
+    /// or `default` for one the agent lacks (`auto` on OpenCode without the
+    /// operator's choice, crow#2039), as its runner starts it.
+    public static func effective(_ mode: String, for agent: AgentKind, withoutAsking: Bool = false) -> String {
+        let modes = modes(for: agent, withoutAsking: withoutAsking)
         return modes.isEmpty || modes.contains(mode) ? mode : "default"
     }
 
@@ -490,14 +504,20 @@ public enum AgentRuntimePermissionMode {
     /// Manager starts in `auto` when `managerAutoPermissionMode` is on (ADR
     /// 0004, the default), else `default`. Never with permissions bypassed.
     ///
+    /// `withoutAsking` is the operator's own choice for an OpenCode Manager
+    /// (crow#2039): on, it starts in `auto` whatever the setting above says.
+    /// Off, `auto` may still come back here; ``effective(_:for:withoutAsking:)``
+    /// says OpenCode starts in `default` then.
+    ///
     /// A scheduled job's session (#1633) gets its mode when the run creates
     /// it, from ``job(autoPermissionMode:)``, so the supervisor never falls
     /// back to this for one.
     public static func initial(
         for kind: SessionKind, coderViewAutoPermissionMode: Bool, reviewAutoPermissionMode: Bool = true,
-        managerAutoPermissionMode: Bool = false
+        managerAutoPermissionMode: Bool = false, withoutAsking: Bool = false
     ) -> String {
-        switch kind {
+        if withoutAsking { return "auto" }
+        return switch kind {
         case .work: coderViewAutoPermissionMode ? "auto" : "plan"
         case .review: reviewAutoPermissionMode ? "auto" : "default"
         case .manager: managerAutoPermissionMode ? "auto" : "default"
@@ -507,9 +527,10 @@ public enum AgentRuntimePermissionMode {
 
     /// A scheduled job's mode (#1633, D12): `auto` while
     /// `jobsAutoPermissionMode` is on, as its terminal launch passes
-    /// `--permission-mode auto`, else `default`.
-    public static func job(autoPermissionMode: Bool) -> String {
-        autoPermissionMode ? "auto" : "default"
+    /// `--permission-mode auto`, else `default`. `withoutAsking`, the
+    /// operator's choice for OpenCode's jobs (crow#2039), is `auto` too.
+    public static func job(autoPermissionMode: Bool, withoutAsking: Bool = false) -> String {
+        autoPermissionMode || withoutAsking ? "auto" : "default"
     }
 }
 

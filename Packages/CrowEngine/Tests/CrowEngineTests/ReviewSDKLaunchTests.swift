@@ -364,6 +364,76 @@ struct ReviewSDKLaunchTests {
         #expect(try f.service.reviewRuntime(requested: nil, settings: on) == .sdk)
     }
 
+    // MARK: - An OpenCode review (crow#2039)
+
+    private static func openCodeFixture() throws -> Fixture {
+        let f = try fixture()
+        f.appState.sessions[0].agentKind = .openCode
+        let session = f.appState.sessions[0]
+        f.store.mutate { $0.sessions = [session] }
+        return f
+    }
+
+    @Test func anOpenCodeReviewTakesTheSDKOnlyWhereOpenCodeStarts() throws {
+        let on = SDKRuntimeSettings(enabled: true, byKind: ["review": .sdk])
+        let ok = AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "opencode"]),
+            node: ok, claude: ok, opencode: ok)
+        #expect(try ReviewSessionController.reviewRuntime(requested: nil, agent: .openCode, settings: on, host: host) == .sdk)
+        #expect(try ReviewSessionController.reviewRuntime(requested: .sdk, agent: .openCode, settings: on, host: host) == .sdk)
+        #expect(try ReviewSessionController.reviewRuntime(requested: nil, agent: .openCode, settings: on) == .terminal)
+        #expect(throws: SDKRuntimeSettings.Refusal.hostCantStart(.opencode, problems: [])) {
+            try ReviewSessionController.reviewRuntime(requested: .sdk, agent: .openCode, settings: on)
+        }
+    }
+
+    /// Its start is refused when something of the pull request's own config
+    /// loaded, and a terminal OpenCode would load all of it. So it never gets
+    /// a terminal: it stays on the SDK, stopped, with its prompt unsent, and
+    /// the operator hears why. The next crowd tries it again.
+    @Test func anOpenCodeRunnerThatWontStartOpensNoTerminal() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        let runtime = FakeRuntime()
+        runtime.startFailure = .refused("OpenCode loaded the pull request's plugin.")
+        f.service.agentRuntime = runtime
+        var preps = 0
+        f.service.runtimeSwitch.ports.prepareReviewTerminal = { _, _ in preps += 1 }
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+
+        await f.service.review.launchSDKReview(sessionID: f.session.id, prompt: "p")
+
+        #expect(runtime.calls == ["start", "stop stopped"])
+        #expect(f.current.agentRuntime == .sdk && f.stored?.agentRuntime == .sdk)
+        #expect(f.appState.terminals(for: f.session.id).isEmpty && preps == 0)
+        #expect(!f.current.reviewPromptDispatched)
+        #expect(problems.count == 1)
+        #expect(problems.first?.contains("OpenCode loaded the pull request's plugin.") == true)
+        #expect(problems.first?.contains("doesn't start it in a terminal") == true)
+
+        // crowd restarts, and what stopped it is fixed.
+        runtime.startFailure = nil
+        #expect(await f.service.resumeCutSDKReviewKickoffs() == [f.session.id])
+        #expect(f.current.reviewPromptDispatched && f.current.agentRuntime == .sdk)
+        #expect(runtime.commandIDs == [ReviewSessionController.firstMessageID(sessionID: f.session.id)])
+    }
+
+    /// The same for a kickoff a restart cut short with no pull request link.
+    @Test func aCutOpenCodeKickoffWithNoPRLinkOpensNoTerminal() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        f.appState.links[f.session.id] = []
+        f.service.agentRuntime = FakeRuntime()
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+        _ = await f.service.resumeCutSDKReviewKickoffs()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.appState.terminals(for: f.session.id).isEmpty)
+        #expect(problems.first?.contains("no pull request link to rebuild it from") == true)
+    }
+
     // MARK: - Flip back (D6)
 
     /// What `crow set-runtime terminal` does to a review's clone before the
