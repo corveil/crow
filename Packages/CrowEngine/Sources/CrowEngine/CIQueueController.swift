@@ -865,8 +865,7 @@ public final class CIQueueController {
 // MARK: - Operator actions
 
 extension CIQueueController {
-    /// The `ci-queue-control` actions: the queue view's and the notifications'
-    /// buttons, and the `crow ci-queue` verbs.
+    /// The `ci-queue-control` actions: the queue view's buttons, and the `crow ci-queue` verbs.
     public enum Action: String, CaseIterable, Sendable {
         /// `order` puts the PR at the front ("Move first").
         case hold, release, order, stop, start, ack, relabel, leave
@@ -1053,7 +1052,7 @@ public struct CIQueueAction: Equatable, Sendable {
     }
 }
 
-/// Something the operator should hear about, with its buttons.
+/// Something the operator should hear about.
 public struct CIQueueNotice: Equatable, Sendable {
     public var repo: String
     public var pr: Int

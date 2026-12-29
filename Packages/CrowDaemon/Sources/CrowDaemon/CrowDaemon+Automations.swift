@@ -221,10 +221,10 @@ extension CrowDaemon {
     /// `ciQueue.enabled` is on, read fresh every tick, so the Settings toggle
     /// and `crow ci-queue set` take effect without a restart.
     ///
-    /// Its operator decisions arrive as `ciQueueDecision` notifications whose
-    /// buttons call the same RPCs as `crow ci-queue`. With respond-to-failed-
-    /// checks off, a failed holder's fix goes to its coder through
-    /// `autoRespond`, as the skill did with `crow quick-action`.
+    /// Its operator decisions arrive as `ciQueueDecision` notifications. Their
+    /// buttons, on the Merge train page, call the same RPCs as `crow ci-queue`.
+    /// With respond-to-failed-checks off, a failed holder's fix goes to its
+    /// coder through `autoRespond`, as the skill did with `crow quick-action`.
     @MainActor
     static func startCIQueueController(
         appState: AppState,
