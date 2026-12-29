@@ -753,7 +753,11 @@ export function createRunner(deps) {
         gateway: o.gateway || null, excludeEnv: o.exclude_env || [], mcpServers: o.mcp_servers || null,
         writableRoots: o.writable_roots || [], reviewIsolation: o.review_isolation === true,
         runWithoutAsking: o.run_without_asking === true, skillsPlugin: o.skills_plugin || null,
+        // An ACP agent gives its earlier turns only while it opens the session (acp-history.mjs).
+        importHistory: importing,
       },
+      // Only an ACP agent leaves a mode by itself, once its session is open.
+      onPermissionMode: (mode) => { if (bridge === b) modeChanged(mode); },
       onFatal: (why) => {
         if (!answered) { diedStarting = why; return; }
         release();

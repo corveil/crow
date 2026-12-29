@@ -83,3 +83,17 @@ export const OPENCODE_BRIEF = [
   '',
   'The operator can decline an approval with a message. Read it, and do what it says.',
 ].join('\n');
+
+// --- Agents over ACP (crow#2041, ADR 0050) -----------------------------------
+//
+// One text for every agent behind the shared client, so it names no tool and
+// no permission mode. How it gets there is the agent's: a field of its own,
+// ACP's `systemPrompt`, or a text block (acp-bridge.mjs). It doesn't say that
+// a declined approval can carry a message, since ACP has no field for one.
+
+/** The ten-second brief, for an agent driven over ACP. */
+export const ACP_BRIEF = [
+  '# Questions the operator answers from Crow\'s Inbox',
+  '',
+  'This is a Crow session: the operator follows it in Crow\'s SDK view. They may be running many sessions at once and answer this one\'s questions and approvals from Crow\'s Inbox, a list of every open question across sessions, without having read this session. So make each question you ask stand on its own. Open it with a ten-second brief, a few plain sentences for someone who hasn\'t seen this session: what you are working on, what you found that needs their decision, the options and what each one costs, and the option you recommend and why. Name things in full (the ticket, the PR, the file) rather than "it" or "the earlier approach". Then ask the question. A plan you propose opens the same way: a short summary of the goal and the approach before the details.',
+].join('\n');

@@ -1,6 +1,6 @@
 # Grok Build recordings
 
-Raw ACP traffic between a small test client and a real `grok agent stdio`, recorded on 2026-12-28 and 2026-12-29 for [#2040](https://github.com/corveil/crow/issues/2040). They are for the shared ACP client's tests ([#2041](https://github.com/corveil/crow/issues/2041)). No test reads them yet.
+Raw ACP traffic between a small test client and a real `grok agent stdio`, recorded on 2026-12-28 and 2026-12-29 for [#2040](https://github.com/corveil/crow/issues/2040). They are for the shared ACP client's tests ([#2041](https://github.com/corveil/crow/issues/2041)). `acp-recordings.test.mjs` plays them through its bridge.
 
 - **Folders:** `recordings/<grok version>/<scenario>.ndjson`. 1.0.122 is the 1.x engine and 2.0.31 is the 2.x ("unified") one.
 - **Format:** the same line types as `fixtures/codex/transcripts/`. A header says what the scenario does. After it, `expect_outbound` is a frame the client sent, `emit_inbound` a frame Grok sent, and `runtime_exit` its end. `at_ms` counts from the first frame.
