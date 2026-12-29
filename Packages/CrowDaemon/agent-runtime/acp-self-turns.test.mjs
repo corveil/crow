@@ -281,6 +281,58 @@ test('a message waits for it, or goes into it and ends it', async () => {
   valid(waits); valid(joins);
 });
 
+test('a message that goes into it runs with the mode, model and effort chosen since', async () => {
+  const t = await loaded({ options: { permissionMode: 'acceptEdits' } });
+  await t.text('Woken.');
+  const before = t.agent.received.length;
+  t.bridge.setOptions({ permission_mode: 'default', model: 'big', effort: 'high' });
+  await quiet();
+  assert.equal(t.agent.received.length, before, 'the turn goes on as it began');
+  t.send('say mine', { mode: 'steer' });
+  await t.ended(1);
+  const sent = t.agent.received.slice(before);
+  const at = sent.findIndex((m) => m.method === 'session/prompt');
+  assert.ok(at > 0);
+  assert.deepEqual(sent.slice(at + 1), [], 'nothing is left for after it');
+  assert.deepEqual(sent.slice(0, at).map((m) => m.params.modeId || m.params.value), ['default', 'big', 'high', 'default']);
+  assert.equal(t.ofType('turn.started').length, 1);
+  assert.equal(t.row('user_message').delivery, 'steer');
+  valid(t);
+});
+
+test('an agent that refuses the mode never gets the message', async () => {
+  const t = await loaded({ config: { errors: { 'session/set_mode': { code: -32001, message: 'busy' } } } });
+  await t.text('Woken.');
+  t.bridge.setOptions({ permission_mode: 'plan' });
+  t.send('say mine', { mode: 'steer' });
+  await t.ended(2);
+  assert.deepEqual(t.statuses(), ['completed', 'failed']);
+  assert.equal(t.agent.got('session/prompt').length, 0);
+  valid(t);
+});
+
+test('a Stop while a message is on its way into it stops both, and what waits runs after', async () => {
+  const t = await loaded({ config: { ignore: ['session/set_mode'] } });
+  await t.text('Woken.');
+  t.bridge.setOptions({ permission_mode: 'plan' });
+  t.send('say mine', { mode: 'steer' });
+  await until(() => t.agent.received.some((m) => m.method === 'session/set_mode'));
+  t.bridge.handle({ op: 'interrupt' });
+  const [asked] = t.agent.received.filter((m) => m.method === 'session/set_mode');
+  t.agent.send({ id: asked.id, result: {} });
+  await quiet();
+  assert.equal(t.agent.received.filter((m) => m.method === 'session/cancel').length, 1);
+  assert.equal(t.row('user_message').status, 'cancelled');
+  t.send('say next');
+  await t.quiet(SELF_TURN_STOPPED_MS);
+  await t.ended(2);
+  assert.deepEqual(t.statuses(), ['interrupted', 'completed']);
+  assert.equal(t.agent.got('session/prompt').length, 1);
+  assert.equal(texts(t).at(-1), 'next');
+  assert.equal(t.clock.pendingTimers, 0);
+  valid(t);
+});
+
 test('one that begins while a message is on its way takes the message in', async () => {
   const t = await loaded();
   const { translator } = t.bridge;

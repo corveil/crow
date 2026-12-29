@@ -206,9 +206,12 @@ struct StartWorkRepoCloneTests {
             }
         }
         #expect(world.fake.with { world.fake.setupCalls.isEmpty })
+        // The repo has no clone here, and a refusal makes none.
+        #expect(world.cloned.isEmpty)
 
         let started = await start(host: ready)
         #expect(started["status"] == .string("ok"))
+        #expect(world.cloned.count == 1)
         #expect(StartWorkRunnerTests.value(world.fake.call(0), "--agent-kind") == "antigravity")
     }
 

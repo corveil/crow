@@ -372,7 +372,9 @@ public struct StartWorkRunner: Sendable {
     }
 
     /// Refuses an agent the workspace's gateway can't route (crow#2044), also
-    /// while there is nothing to clean up. The start itself refuses it too.
+    /// while there is nothing to clean up: before a missing repo is cloned, and
+    /// again for the workspace a clone was found in. The start itself refuses
+    /// it too.
     private func checkRoute(_ request: StartWorkRequest, workspace: WorkspaceInfo) throws {
         let agent = request.choice.agent ?? config.agentKind(for: .work)
         guard let why = AgentRuntimeEnvironment.noRouteRefusal(for: workspace.gateway, agent: agent) else { return }
@@ -471,6 +473,7 @@ public struct StartWorkRunner: Sendable {
         // 2. Clone it, where exactly one workspace claims it.
         guard let claimant else { throw refusal }
         try checkPin(request, workspace: claimant)
+        try checkRoute(request, workspace: claimant)
         func refuse(_ step: String, _ message: String) -> StartWorkFailure {
             StartWorkFailure(step, message, workspace: claimant.name)
         }

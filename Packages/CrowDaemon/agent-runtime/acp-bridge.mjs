@@ -29,7 +29,8 @@
 //   again after a compaction. The view shows only the operator's words.
 // - **Mode, model and effort** are sent when they change, and are in place
 //   before each turn: a turn never starts in a mode that allows more than the
-//   operator chose, as far as the agent has said which it is in.
+//   operator chose, as far as the agent has said which it is in. A message that
+//   takes over a turn the agent started by itself is one of these.
 // - **Signing in is the operator's.** The bridge never calls `authenticate`.
 
 import { setImmediate as tick } from 'node:timers/promises';
@@ -611,7 +612,8 @@ export function createAcpBridge(deps) {
         interruptPending = null;
         message.settled = true;
         translator.messageCancelled(message);
-        turnOver(message);
+        // A turn the agent started, which the interrupt was for too, ends in its own time.
+        if (translator.selfTurnOpen) inFlight = null; else turnOver(message);
         return;
       }
       if (c !== client) throw new Error(`${name} was stopped before the turn started`);
@@ -747,11 +749,9 @@ export function createAcpBridge(deps) {
 
   // --- Steers ---
 
-  /** Send the message into the running turn as a prompt of its own. */
+  /** Send the message into the running turn as a prompt of its own. It takes over one the agent started by itself, so what the operator chose comes first. */
   function joinTurn(message) {
-    if (!inFlight) { inFlight = message; prompt(client, message); return; }
-    const blocks = message.prompt;
-    ask(client, message, blocks);
+    if (inFlight) ask(client, message, message.prompt); else run(message);
   }
 
   function steerTurn(message, [method, params]) {
@@ -809,14 +809,15 @@ export function createAcpBridge(deps) {
   // --- Interrupt -------------------------------------------------------------------
 
   function onInterrupt() {
+    // A message on its way: it never runs.
+    if (inFlight && !inFlight.turnId && !inFlight.settled) interruptPending = inFlight;
     if (translator.openTurnId && client) {
       translator.interruptRequested();
       client.notify('session/cancel', { sessionId: conversation });
       // ACP wants each open request answered `cancelled`.
       for (const requestId of Array.from(pending.keys())) translator.cancelRequest(requestId);
       escalate(translator.openTurnId);
-    // On its way: it never runs.
-    } else if (inFlight && !inFlight.turnId && !inFlight.settled) interruptPending = inFlight;
+    }
     return null;
   }
 

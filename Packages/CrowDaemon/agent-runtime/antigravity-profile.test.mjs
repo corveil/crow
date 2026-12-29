@@ -20,7 +20,7 @@ import { ANTIGRAVITY_SIGN_IN_HELP, antigravityProfile as profile } from './antig
 import { ANTIGRAVITY_VERSION_FLOOR } from './antigravity-versions.mjs';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
 import { ACP_BRIEF } from './question-brief.mjs';
-import { ANTIGRAVITY_GOLDENS, ANTIGRAVITY_RECORDINGS, contractErrors, playRecording, readRecording, recordings, startBridge } from './fixtures/acp/harness.mjs';
+import { ANTIGRAVITY_GOLDENS, ANTIGRAVITY_RECORDINGS, contractErrors, playRecording, quiet, readRecording, recordings, startBridge } from './fixtures/acp/harness.mjs';
 import { CONTRACT_FIXTURES, readContractFixture } from './fixtures/harness.mjs';
 
 const FAKE_KEY = 'sk-citadel-TESTTESTTEST';
@@ -184,6 +184,19 @@ test('a resume gets the session\'s mode again: `agy` starts it in its default', 
   await t.bridge.load();
   await t.turn('say hi');
   assert.match(JSON.stringify(t.agent.received.filter((m) => /^session\/set_/.test(m.method))), /accept-edits/);
+});
+
+test('Auto-accept edits turned off during a turn `agy` started: the message sent into it runs supervised', async () => {
+  const t = startBridge({ profile, config: { version: '1.6.5', joins: true, modes: ['default', 'plan', 'accept-edits'] }, options: { permissionMode: 'acceptEdits' } });
+  await t.bridge.load();
+  t.agent.update('s1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Woken.' } });
+  await quiet();
+  t.clock.advance(5_000);
+  t.bridge.setOptions({ permission_mode: 'default' });
+  t.send('say hi', { mode: 'steer' });
+  await t.ended(1);
+  const sent = t.agent.received.filter((m) => /^session\/(set_mode|prompt)$/.test(m.method)).map((m) => m.params.modeId || 'prompt');
+  assert.deepEqual(sent, ['accept-edits', 'default', 'prompt']);
 });
 
 test('signed out, the message fails and says how to sign in', async () => {

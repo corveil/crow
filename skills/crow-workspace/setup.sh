@@ -55,6 +55,7 @@ SESSION_RUNTIME=""
 SDK_AGENT_KIND=""
 SESSION_AGENT_KIND=""
 # This script has no terminal launch for Antigravity (crow#2044).
+ANTIGRAVITY_SDK_OFF="Antigravity starts on the SDK runtime only, and that is off: turn it on for work sessions (crow agents set --sdk-runtime true --work-runtime sdk)"
 ANTIGRAVITY_NEEDS_SDK="Antigravity starts on the SDK runtime only: pass --runtime sdk, or make it the default for work sessions (crow agents set --sdk-runtime true --work-runtime sdk)"
 # An SDK session's model, effort and permission mode (crow#1988), passed to
 # `crow new-session`, which checks them. Empty: the session's defaults.
@@ -1031,6 +1032,54 @@ preflight() {
   log "Resolved crow binary: $CROW_BIN"
   if ! command -v git >/dev/null 2>&1; then
     die "preflight" "git binary not found in PATH"
+  fi
+}
+
+# Whether `key` is true in the JSON object `object` of a `crow` answer on stdin:
+# true, false, or nothing when the answer doesn't say.
+json_flag_in() { # json_flag_in <object> <key>
+  tr -d '\n' | sed 's/[[:space:]]*:[[:space:]]*/:/g' | grep -oE "\"$1\":\{[^}]*\}" | head -1 \
+    | grep -oE "\"$2\":(true|false)" | head -1 | cut -d: -f2
+}
+
+# Refuse an Antigravity start that can't work while there is nothing to clean up
+# (crow#2044), as `crow start-work` does. This script has no terminal launch for
+# it, and Crow has no gateway route for it. Without this, new-session or
+# launch_agent refuses it once the worktree is there, and launch_agent once the
+# session is there too and the ticket has moved. The answers are crowd's. One it
+# doesn't give (an older crowd) refuses nothing here: those two steps still do.
+check_antigravity() {
+  [[ "$SKIP_LAUNCH" != "true" ]] || return 0
+  local kind="$AGENT_KIND"
+  if [[ -n "$SESSION_ID" ]]; then
+    resolve_session_runtime || return 0
+    [[ "$SESSION_RUNTIME" != "sdk" ]] || kind="$SESSION_AGENT_KIND"
+  fi
+  [[ -n "$kind" ]] || kind=$(read_agent_kind_from_config "work")
+  [[ "$kind" == "antigravity" ]] || return 0
+
+  local answer
+  if answer=$("$CROW_BIN" gateway get --workspace "$WORKSPACE" 2>/dev/null) \
+      && grep -qE '"gateway_set"[[:space:]]*:[[:space:]]*true' <<< "$answer"; then
+    die "check_antigravity" "Workspace $WORKSPACE sends agents through a gateway, and Crow can't send Antigravity through one yet. Use another agent, or a workspace without a gateway."
+  fi
+  if [[ -n "$SESSION_ID" ]]; then
+    [[ "$SESSION_RUNTIME" == "sdk" ]] || die "check_antigravity" "$ANTIGRAVITY_NEEDS_SDK"
+    return 0
+  fi
+
+  # An explicit --runtime sdk needs the SDK runtime on. Without one it must also be the default for work sessions.
+  answer=$("$CROW_BIN" agents list 2>/dev/null) || answer=""
+  answer=$(tr -d '\n' <<< "$answer" | sed 's/[[:space:]]*:[[:space:]]*/:/g')
+  if [[ "$answer" == *'"sdk_runtime":{'* ]]; then
+    answer="${answer#*\"sdk_runtime\":}"
+    [[ "$answer" != *'"enabled":false'* ]] || die "check_antigravity" "$ANTIGRAVITY_SDK_OFF"
+    if [[ -z "$RUNTIME" ]] && grep -oE '"effective":\{[^}]*\}' <<< "$answer" | grep -q '"work":"terminal"'; then
+      die "check_antigravity" "$ANTIGRAVITY_NEEDS_SDK"
+    fi
+  fi
+  if [[ "$("$CROW_BIN" agents runtime-status 2>/dev/null | json_flag_in harnesses antigravity)" == "false" ]]; then
+    die "check_antigravity" "This host can't start Antigravity on the SDK runtime. crow agents runtime-status says why."
   fi
 }
 
@@ -2620,6 +2669,7 @@ main() {
   preflight
 
   validate_worktree_path
+  check_antigravity
   setup_worktree
   create_session
   write_settings_local

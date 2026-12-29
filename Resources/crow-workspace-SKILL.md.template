@@ -260,7 +260,9 @@ start-agent --session <id> --prompt-file <prompt>` instead of a terminal: in
 auto, as the terminal launch does. OpenCode, Grok Build and Antigravity have no `auto`: asked for it by that
 setting, their session starts in `default` and says so. Grok Build takes only `plan` and
 `default`; Antigravity also takes `acceptEdits`. **Antigravity starts on the SDK runtime only**:
-`setup.sh` has no terminal launch for it. `setup.sh` refuses `--runtime sdk` at `parse_args`,
+`setup.sh` has no terminal launch for it. It refuses one that would get a terminal, that
+this host can't start, or whose workspace has a gateway at `check_antigravity`, before
+anything is created. `setup.sh` also refuses `--runtime sdk` at `parse_args`,
 before anything is created, when the agent kind (`--agent-kind`, else the
 config) is none of `claude-code`, `codex`, `opencode`, `grok` and `antigravity`, or with `--agent-binary` /
 `--claude-binary`. `crow new-session` refuses it while the SDK runtime is off.
@@ -945,7 +947,8 @@ If `setup.sh` returns a JSON error (`"status": "error"`):
 | `parse_args` — `--runtime sdk runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only` / `takes no --agent-binary` | The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only, with Crow's configured binaries. Report it; don't retry as a terminal session unless the user asks. |
 | `new_session` — `The SDK runtime is off` | Report it: the user turns it on with `crow agents set --sdk-runtime true`. |
 | `new_session` — `The SDK runtime can't start codex here` (or `opencode`, `grok`, `antigravity`) | This host can't run that agent on the SDK; the message says why (the runner, or the host's binary). Report it; the user can run it in a terminal (re-run with `--runtime terminal`, or without `--runtime`). Don't switch on your own. |
-| `parse_args` or `launch_agent` — `Antigravity starts on the SDK runtime only` | `setup.sh` has no terminal launch for Antigravity. Report it: the user picks another agent, or the SDK runtime (`--runtime sdk`, or `crow agents set --sdk-runtime true --work-runtime sdk`). At `launch_agent` the session exists already, on a terminal runtime: a retry on the SDK needs a new session. |
+| `parse_args` or `check_antigravity` — `Antigravity starts on the SDK runtime only` | `setup.sh` has no terminal launch for Antigravity. Nothing was created. Report it: the user picks another agent, or the SDK runtime (`--runtime sdk`, or `crow agents set --sdk-runtime true --work-runtime sdk`). At `launch_agent` (`crowd` couldn't say earlier), or with `--session-id`, the session exists already, on a terminal runtime: a retry on the SDK needs a new session. |
+| `check_antigravity` — `sends agents through a gateway` or `This host can't start Antigravity` | Nothing was created. Report the message: the user picks another agent, a workspace without a gateway, or fixes what `crow agents runtime-status` names. |
 | `launch_agent` — crow start-agent failed | The SDK session exists but its agent didn't start, or started without its prompt. `message` names the step (the runner, or the first message). Retry with `crow start-agent --session <id> --prompt-file <prompt>`: it finishes the launch, waiting for the runner and sending the prompt once, even when the runner came up after the error. If the retry says the first message "wasn't sent again", the runner it went to was replaced and the prompt may already be in the conversation: don't resend it; tell the user to check the conversation. Report it if the retry fails too. Never fall back to `crow new-terminal` for an SDK session. |
 | `new_terminal` — crow new-terminal failed / could not create window | Session may not exist (check session_id), or tmux couldn't spawn a window under load |
 | `write_prompt` — prompt file not found | Verify prompt was written before calling setup.sh |

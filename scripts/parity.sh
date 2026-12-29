@@ -63,6 +63,7 @@ setup.sh Grok Build 2.x ask-mode pin (CROW-1572)|skills/crow-workspace|bash skil
 setup.sh gives a terminal session Crow's skills (crow#1989)|skills/crow-workspace|bash skills/crow-workspace/setup_session_skills_test.sh
 setup.sh gives a terminal session Crow's skills, release template (crow#1989)|skills/crow-workspace Resources/crow-workspace-setup.sh.template|SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_session_skills_test.sh
 setup.sh runtime choice / SDK launch via start-agent (#1622)|skills/crow-workspace|bash skills/crow-workspace/setup_runtime_test.sh
+setup.sh runtime choice, release template (crow#2044)|skills/crow-workspace Resources/crow-workspace-setup.sh.template|SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_runtime_test.sh
 setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)|skills/crow-workspace|bash skills/crow-workspace/setup_session_test.sh
 setup.sh worktree-path placement (CROW-1396)|skills/crow-workspace|bash skills/crow-workspace/setup_worktree_path_test.sh
 macos-sign-notarize helpers (CROW-1150)|scripts/macos-sign-notarize.sh scripts/macos-sign-notarize_test.sh Crow.entitlements|bash scripts/macos-sign-notarize_test.sh
