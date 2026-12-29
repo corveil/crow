@@ -20,7 +20,7 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'merge-train' | 'new-session' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'manager' | 'merge-train' | 'new-session' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
 
 // Last-known sidebar layout (sessions + ticket/review badge counts) so first
@@ -543,6 +543,8 @@ async function refreshSessions() {
     if (typeof machinePickerOnFlags === 'function') machinePickerOnFlags(res.flags);
     // The Merge train pill, while `merge.trainShadow` is on (merge-train.js).
     if (typeof mergeTrainOnFlags === 'function') mergeTrainOnFlags(res.flags);
+    // What the Manager pill opens, by `manager.openList` (manager-list.js).
+    if (typeof managerListOnFlags === 'function') managerListOnFlags(res.flags);
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
       const route = pendingRoute;
@@ -561,6 +563,7 @@ async function refreshSessions() {
       return; // showEmptyDetail renders the sidebar itself
     }
     renderSidebar();
+    if (typeof managerListOnSessions === 'function') managerListOnSessions();
     // The open SDK session's status line, and its view when a runtime switch
     // flipped it (agent-view.js, crow#1626).
     if (typeof onAgentViewSessions === 'function') onAgentViewSessions();
@@ -586,6 +589,7 @@ async function refreshLive() {
   } catch (_) { return; }
   detectSessionSounds();
   renderSidebar();
+  if (typeof managerListOnSessions === 'function') managerListOnSessions();
   if (selectedId) {
     const s = sessions.find((x) => x.id === selectedId);
     if (s) renderHeaderIfChanged(s);

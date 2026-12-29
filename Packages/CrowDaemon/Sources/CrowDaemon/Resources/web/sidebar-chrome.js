@@ -357,7 +357,8 @@ function sidebarLeftStack() {
   // the extra rows must not move this pill (CROW-1294).
   const primaryManager = sessions.find(isPrimaryManager);
   if (primaryManager) {
-    const mgr = navPill('Manager', selectedId === primaryManager.id, () => selectSession(primaryManager.id));
+    const mgr = navPill('Manager', selectedId === primaryManager.id || selectedBoard === 'manager',
+      () => openPrimaryManager(primaryManager.id));
     mgr.dataset.sessionId = primaryManager.id;
     const ind = activityIndicator(primaryManager);
     const dot = el('span', 'pill-dot' + (ind.pulse ? ' pulse' : ''));

@@ -94,7 +94,7 @@ refreshBoard('scratch');
 // Slow fallback — board changes are push-driven via the daemon's poll nudge.
 setInterval(() => {
   if (selectedBoard === 'tickets' || selectedBoard === 'reviews' || selectedBoard === 'scratch'
-      || selectedBoard === 'merge-train') {
+      || selectedBoard === 'merge-train' || selectedBoard === 'manager') {
     refreshBoard(selectedBoard);
   }
   // The Inbox follows list-sessions; only its waiting times move here.
