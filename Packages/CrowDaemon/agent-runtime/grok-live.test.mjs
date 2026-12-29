@@ -110,11 +110,16 @@ function storedSignIn() {
   } };
 }
 
+/** Behind a gateway the runner has to keep Grok off the user's proxy itself, so nothing here does. */
+const proxies = (url, gw) => ({
+  ...Object.fromEntries(['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'].map((n) => [n, url])), ...(gw ? {} : { NO_PROXY: '127.0.0.1' }),
+});
+
 async function session(t, { gw, home, out, options = {}, env = {}, profile = createGrokProfile() }) {
   const events = [];
   const bridge = createAcpBridge({
     profile, sessionId: randomUUID().toUpperCase(), emit: (e) => events.push(e),
-    env: { ...home.env, HTTPS_PROXY: out.url, HTTP_PROXY: out.url, NO_PROXY: '127.0.0.1,localhost', ...(gw ? { [GATEWAY_KEY_ENV]: KEY } : {}), ...env },
+    env: { ...home.env, ...proxies(out.url, gw), ...(gw ? { [GATEWAY_KEY_ENV]: KEY } : {}), ...env },
     options: { cwd: home.cwd, binary: GROK, permissionMode: 'default', ...(gw ? { gateway: { base_url: gw.url } } : {}), ...options },
   });
   after(t, () => bridge.close());

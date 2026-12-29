@@ -220,7 +220,7 @@ live('OpenCode keeps its requests to the relay off the user\'s proxy', async () 
   try {
     await run({
       options: { gateway: { base_url: gateway.url }, model: 'm1' },
-      env: { [GATEWAY_KEY_ENV]: FAKE_KEY, HTTP_PROXY: at, http_proxy: at, HTTPS_PROXY: at, https_proxy: at },
+      env: { [GATEWAY_KEY_ENV]: FAKE_KEY, HTTP_PROXY: at, http_proxy: at, HTTPS_PROXY: at, https_proxy: at, ALL_PROXY: at, all_proxy: at },
     }, async (l) => {
       l.send('go');
       const { payload } = await l.until('turn.completed');

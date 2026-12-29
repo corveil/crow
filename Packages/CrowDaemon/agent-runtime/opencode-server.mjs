@@ -278,8 +278,9 @@ export function spawnOpencodeServer({ binary, cwd, env, password, onEvent, clock
       inFlight.add(fail);
       timer = clock.setTimeout(() => fail(new OpencodeServerError('timeout',
         `OpenCode didn't answer ${method} ${url.pathname} in ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+      // No shared agent: under `NODE_USE_ENV_PROXY=1` it goes through the user's proxy, the server's password too.
       req = httpRequest(url, {
-        method, headers: headers(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}),
+        agent: false, method, headers: headers(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}),
       }, (res) => {
         const chunks = [];
         let size = 0;

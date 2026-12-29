@@ -182,7 +182,7 @@ What a Grok Build work session does and doesn't do is in
   - **A finished plan:** approving it leaves plan mode. "Keep planning" stays in it and the model gets the words. Stop ends the turn. 2.x sends the same request as 1.x, with a YAML header before the plan, which Crow takes off the card.
   - **"Always approve" in the user's config** made both run a command unasked. With `yoloMode: false` and `autoMode: false` in `_meta`, both asked.
   - **An image in a steer, an MCP server's form, a resume and a change of effort** worked on both.
-  - **Behind the gateway,** no request went past the relay. That took more than the flag: 1.0.122 asked `api.x.ai` once until `GROK_XAI_API_BASE_URL` was set as well, 2.0.31 asks for a model by the relay's id and not its name, and a signed-in 1.0.122 sends its sign-in, not the token, to a model's address.
+  - **Behind the gateway,** no request went past the relay. That took more than the flag: 1.0.122 asked `api.x.ai` once until `GROK_XAI_API_BASE_URL` was set as well, 2.0.31 asks for a model by the relay's id and not its name, and a signed-in 1.0.122 sends its sign-in, not the token, to a model's address. With a proxy set and no `NO_PROXY`, both sent requests for the relay to the proxy, and 1.0.122 couldn't start, until the runner exempted the relay's address.
   - **Not run:** a real gateway, a real model on 1.x, and 2.x signed in through this code (the probe below ran 2.x signed in on a relay).
 - **The gateway's models** reach Grok under ids of Crow's own (`crow-corveil/<model>`), each with an address and a token of the relay's. Grok may save that list, token included, in `~/.grok/models_cache.json`. The token is dead once the session's relay closes.
 

@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
+import http, { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
 import { createOpencodeBridge, opencodeStartProblem } from './opencode-bridge.mjs';
 import { CROW_PLUGIN_ENV, CROW_PLUGIN_SOURCE } from './opencode-plugin.mjs';
-import { gatewayKey, startGatewayRelay } from './opencode-relay.mjs';
+import { gatewayKey, readGatewayModels, relayProxyExemption, startGatewayRelay } from './opencode-relay.mjs';
 import {
   OPENCODE_VERSION_FLOOR, SERVER_ENV, STREAM_RECHECK_MS, STREAM_SILENCE_MS, ensureOpencodeFiles, opencodePaths, opencodeServerEnv,
   parseOpencodeVersion, readOpencodeVersion, spawnOpencodeServer, versionProblem,
@@ -502,6 +502,53 @@ test('the relay follows no redirect, says when the gateway is unreachable, and n
   assert.match(await (await fetch(`${proxied.url}/models`, { headers: { authorization: `Bearer ${proxied.token}` } })).text(), /directly: HTTPS_PROXY is set/);
   await assert.rejects(startGatewayRelay({ baseUrl: up.url, key: ' Bearer ' }), /no key/);
   assert.equal(gatewayKey(' bearer  abc '), 'abc');
+});
+
+test('the relay is off every proxy, and what the user exempted still counts', () => {
+  const both = (v) => ({ NO_PROXY: v, no_proxy: v });
+  for (const [env, want] of [
+    [{}, both('127.0.0.1')], [{ HTTP_PROXY: 'http://proxy.example.test:3128' }, both('127.0.0.1')],
+    [{ NO_PROXY: 'a.test, .b.test' }, both('a.test, .b.test,127.0.0.1')], [{ no_proxy: 'a.test' }, both('a.test,127.0.0.1')],
+    // Grok reads the first, even an empty one, and curl the second.
+    [{ NO_PROXY: 'a.test', no_proxy: 'b.test' }, { NO_PROXY: 'a.test,127.0.0.1', no_proxy: 'b.test,127.0.0.1' }], [{ NO_PROXY: '', no_proxy: 'b.test' }, both('b.test,127.0.0.1')],
+    [{ NO_PROXY: ' ', no_proxy: '' }, both('127.0.0.1')], [{ NO_PROXY: 'a.test 127.0.0.1' }, both('a.test 127.0.0.1')], [{ NO_PROXY: '127.0.0.10' }, both('127.0.0.10,127.0.0.1')],
+    // Grok's `*` leaves an IP address on the proxy; curl's is one only on its own.
+    [{ NO_PROXY: '*' }, { NO_PROXY: '*,127.0.0.1', no_proxy: '*' }], [{ no_proxy: ' * ' }, { NO_PROXY: '*,127.0.0.1', no_proxy: '*' }],
+  ]) assert.deepEqual(relayProxyExemption(env), want, JSON.stringify(env));
+});
+
+test('the runner\'s own requests use neither fetch nor Node\'s shared agent, which NODE_USE_ENV_PROXY sends through the user\'s proxy', async (t) => {
+  const up = await upstream(t, (_q, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"data":[{"id":"m"}]}'); });
+  const relay = await startGatewayRelay({ baseUrl: up.url, key: FAKE_KEY });
+  t.after(() => relay.close());
+  const { c } = serve(t, {});
+  const saved = [http.globalAgent, globalThis.fetch];
+  t.after(() => { [http.globalAgent, globalThis.fetch] = saved; });
+  const shared = () => { throw new Error('through the shared agent'); };
+  http.globalAgent = Object.assign(new http.Agent(), { addRequest: shared });
+  globalThis.fetch = shared;
+  assert.throws(() => http.get(up.url), /through the shared agent/);
+  assert.deepEqual(await readGatewayModels({ url: relay.url, token: relay.token, timeoutMs: 10_000 }), [{ id: 'm' }]);
+  assert.equal(up.seen[0].headers.authorization, `Bearer ${FAKE_KEY}`);
+  await c.ready;
+  assert.ok(await c.request('GET', '/api/info'));
+});
+
+test('a model list that can\'t be read says why', async (t) => {
+  let answer = (_q, res) => { res.writeHead(401); res.end('{"error":{"message":"no such key"}}'); };
+  const up = await upstream(t, (q, res) => answer(q, res));
+  const relay = await startGatewayRelay({ baseUrl: up.url, key: FAKE_KEY });
+  t.after(() => relay.close());
+  const read = (timeoutMs = 10_000) => readGatewayModels({ url: relay.url, token: relay.token, timeoutMs });
+  await assert.rejects(read(), /refused to list its models \(HTTP 401\): no such key/);
+  answer = (_q, res) => { res.end('{"data":[]}'); };
+  await assert.rejects(read(), /offers no models/);
+  answer = (_q, res) => { res.writeHead(200, { 'content-length': 100 }); res.write('{"data"'); setTimeout(() => res.destroy(), 50); };
+  await assert.rejects(read(), /couldn't read the gateway's models: /);
+  answer = () => {};
+  await assert.rejects(read(100), /couldn't read the gateway's models: .*timeout/);
+  relay.close();
+  await assert.rejects(read(), /couldn't read the gateway's models: .*ECONNREFUSED/);
 });
 
 test('an answer the gateway cuts short is cut short for OpenCode too, and a call it gives up is given up upstream', async (t) => {

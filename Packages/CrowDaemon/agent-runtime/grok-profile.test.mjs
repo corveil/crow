@@ -156,6 +156,7 @@ test('through a gateway: Grok gets a loopback token and the relay\'s model, neve
   const env = {
     PATH: '/bin', HOME: '/nowhere', [GATEWAY_KEY_ENV]: `Bearer ${FAKE_KEY}`, [GATEWAY_SESSION_ENV]: 'CROW-1', XAI_API_KEY: 'mine', GROK_CODE_XAI_API_KEY: 'mine', GROK_DEPLOYMENT_KEY: 'mine',
     GROK_MODELS_BASE_URL: 'https://elsewhere', GROK_MODELS_LIST_URL: 'https://elsewhere', GROK_XAI_API_BASE_URL: 'https://elsewhere', ANTHROPIC_CUSTOM_HEADERS: `x: ${FAKE_KEY}`,
+    HTTP_PROXY: 'http://proxy.example.test', ALL_PROXY: 'http://proxy.example.test', no_proxy: 'mine.test',
   };
   const profile = createGrokProfile({ readFile: noFiles });
   const t = startBridge({ profile, env, config: offering(IDS), options: { gateway: { base_url: up.url } } });
@@ -168,6 +169,9 @@ test('through a gateway: Grok gets a loopback token and the relay\'s model, neve
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
   // Some of Grok reads the address here and not from the flag: 1.0.122 asked api.x.ai without it.
   assert.equal(given.GROK_XAI_API_BASE_URL, url);
+  // The user's proxy stays, for the agent's commands, but not on the way to the relay.
+  assert.equal(given.HTTP_PROXY, 'http://proxy.example.test');
+  assert.deepEqual([given.NO_PROXY, given.no_proxy], ['mine.test,127.0.0.1', 'mine.test,127.0.0.1']);
   // The arguments are readable by every user of the machine, so no secret is in them.
   const closed = given.GROK_CLI_CHAT_PROXY_BASE_URL;
   assert.ok(!args.join(' ').includes(given.XAI_API_KEY) && !args.join(' ').includes(new URL(closed).pathname.split('/')[1]));
@@ -436,7 +440,10 @@ test('signed in, by a key, signed out: from the names Grok lists, and nothing el
   }
 });
 
-test('a probe that can\'t say names why, and never hangs', async () => {
+test('a probe that can\'t say names why, and never hangs', async (t) => {
+  // As a real Grok's process does: the client's timers don't hold the loop open.
+  const running = setInterval(() => {}, 1000);
+  t.after(() => clearInterval(running));
   const probe = (config, more) => { const mock = mockSpawn(createAcpClient, config); return probeGrokAccount({ binary: '/bin/grok', env: {}, spawnAgent: mock.spawnAgent, ...more }); };
   assert.match((await probe(initialized(['grok.com'], '2.0.5'))).problem, /Grok Build 2\.0\.5 is older than 2\.0\.31/);
   assert.match((await probe(initialized(null))).problem, /didn't say how it is signed in/);

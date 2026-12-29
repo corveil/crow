@@ -18,8 +18,8 @@
 // second address that needs no token, and `closedUrl` a third that answers with
 // that list and forwards nothing.
 
-import { createServer, request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { Agent as HttpAgent, createServer, request as httpRequest } from 'node:http';
+import { Agent as HttpsAgent, request as httpsRequest } from 'node:https';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV } from './codex-bridge.mjs';
 import { oneLine } from './runtime-events.mjs';
@@ -31,6 +31,27 @@ const DROPPED_HEADERS = new Set([
   'x-crow-session', 'x-crow-version', 'cookie',
 ]);
 const DROPPED_RESPONSE_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding', 'proxy-authenticate', 'trailer', 'upgrade', 'set-cookie']);
+
+const RELAY_HOST = '127.0.0.1';
+
+/**
+ * `env` with the relay's address off every proxy: the variables an agent needs
+ * besides its own. An agent's HTTP library may send even a loopback request to
+ * the user's proxy, with the relay's token in clear text (Grok Build's does).
+ * Always set, also with no proxy variable: the library Grok uses (hyper-util)
+ * can take the proxy from macOS's own settings.
+ *
+ * What the user exempted still counts. Grok reads `NO_PROXY` first and curl
+ * `no_proxy`, so each keeps its own list and takes the other's when it has none.
+ * A `*` doesn't cover an IP address for Grok, so the address goes after it too,
+ * except in `no_proxy`, where curl and Node know a `*` only on its own.
+ */
+export function relayProxyExemption(env) {
+  const upper = str(env.NO_PROXY).trim() || str(env.no_proxy).trim();
+  const lower = str(env.no_proxy).trim() || str(env.NO_PROXY).trim();
+  const and = (list) => (list.split(/[\s,]+/).includes(RELAY_HOST) ? list : [list, RELAY_HOST].filter(Boolean).join(','));
+  return { NO_PROXY: and(upper), no_proxy: lower === '*' ? lower : and(lower) };
+}
 
 /** The key without a `Bearer ` a config may hold with it. */
 export function gatewayKey(value) {
@@ -63,19 +84,36 @@ export function relayOptions({ gateway, env, sessionId, crowVersion = null, log 
   };
 }
 
+/**
+ * One GET to the relay. Not `fetch`, and with no shared agent: under
+ * `NODE_USE_ENV_PROXY=1` Node sends both through the user's proxy, the token too.
+ */
+function getFromRelay(url, token, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { headers: { authorization: `Bearer ${token}` }, agent: false, signal: AbortSignal.timeout(timeoutMs) }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('error', reject);
+      res.on('end', () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 /** The models the gateway offers for its key, asked through the relay. `name` is the agent that is to run on one. */
 export async function readGatewayModels({ url, token, timeoutMs, name = 'OpenCode' }) {
   let answer;
-  let text;
   try {
-    answer = await fetch(`${url}/models`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(timeoutMs) });
-    text = await answer.text();
+    answer = await getFromRelay(`${url}/models`, token, timeoutMs);
   } catch (e) {
-    throw new Error(`Crow couldn't read the gateway's models: ${oneLine(String((e && e.message) || e), 1000)}`);
+    // A timeout says so in its cause only.
+    throw new Error(`Crow couldn't read the gateway's models: ${oneLine(String((e && e.cause && e.cause.message) || (e && e.message) || e), 1000)}`);
   }
+  const { text } = answer;
   let json = null;
   try { json = JSON.parse(text); } catch (_) { /* named below */ }
-  if (!answer.ok) throw new Error(`the gateway refused to list its models (HTTP ${answer.status}): ${oneLine(str(isRecord(json) && isRecord(json.error) && json.error.message) || text, 300)}`);
+  if (answer.status < 200 || answer.status >= 300) throw new Error(`the gateway refused to list its models (HTTP ${answer.status}): ${oneLine(str(isRecord(json) && isRecord(json.error) && json.error.message) || text, 300)}`);
   const models = (isRecord(json) && Array.isArray(json.data) ? json.data : []).filter((m) => isRecord(m) && str(m.id));
   if (!models.length) throw new Error(`the gateway offers no models for this key, so ${name} has none to run on`);
   return models;
@@ -108,7 +146,10 @@ export async function startGatewayRelay({ baseUrl, key, headers = {}, proxyVar =
   const secret = gatewayKey(key);
   if (!secret) throw new Error('the gateway has no key');
   const token = randomBytes(32).toString('base64url');
-  const send = base.protocol === 'https:' ? httpsRequest : httpRequest;
+  const secure = base.protocol === 'https:';
+  const send = secure ? httpsRequest : httpRequest;
+  // Node's defaults for its shared agent, which it points at the user's proxy under `NODE_USE_ENV_PROXY=1`.
+  const agent = new (secure ? HttpsAgent : HttpAgent)({ keepAlive: true, scheduling: 'lifo', timeout: 5000 });
   const prefix = base.pathname.replace(/\/+$/, '');
 
   const closed = randomBytes(32).toString('base64url');
@@ -145,7 +186,7 @@ export async function startGatewayRelay({ baseUrl, key, headers = {}, proxyVar =
     out.authorization = `Bearer ${secret}`;
     const upstream = send({
       protocol: base.protocol, hostname: base.hostname.replace(/^\[|\]$/g, ''), port: base.port || undefined, method: req.method,
-      path: `${prefix}${target.pathname}${target.search}`, headers: out,
+      path: `${prefix}${target.pathname}${target.search}`, headers: out, agent,
     }, (answer) => {
       // Followed, a redirect would take the conversation somewhere that isn't the gateway.
       if (answer.statusCode >= 300 && answer.statusCode < 400 && answer.statusCode !== 304) {
@@ -188,10 +229,10 @@ export async function startGatewayRelay({ baseUrl, key, headers = {}, proxyVar =
   server.on('clientError', (_e, socket) => socket.destroy());
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(0, RELAY_HOST, resolve);
   });
   server.unref();
-  const origin = `http://127.0.0.1:${server.address().port}`;
+  const origin = `http://${RELAY_HOST}:${server.address().port}`;
   return {
     url: `${origin}/v1`,
     closedUrl: `${origin}/${closed}/v1`,
@@ -204,6 +245,7 @@ export async function startGatewayRelay({ baseUrl, key, headers = {}, proxyVar =
     close() {
       server.close();
       server.closeAllConnections();
+      agent.destroy();
     },
   };
 }

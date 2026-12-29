@@ -25,7 +25,7 @@ import { defineAcpProfile } from './acp-profile.mjs';
 import { describeElicitation } from './acp-requests.mjs';
 import { lines, picked } from './codex-requests.mjs';
 import { GROK_VERSION_FLOORS } from './grok-versions.mjs';
-import { readGatewayModels, relayOptions, startGatewayRelay } from './opencode-relay.mjs';
+import { readGatewayModels, relayOptions, relayProxyExemption, startGatewayRelay } from './opencode-relay.mjs';
 import { GROK_CAPABILITIES, oneLine } from './runtime-events.mjs';
 
 /** 2.x starts a service of its own for each client: 5 seconds as a rule, and over a minute on a busy Mac. crowd waits longer than this. */
@@ -135,6 +135,7 @@ function childEnv(env) {
  * - A signed-in Grok asks its vendor's proxy for models, titles and more,
  *   with the operator's sign-in. That address is the relay's closed one: it
  *   lists the same models and answers nothing else.
+ * - No proxy of the user's stands between Grok and the relay.
  * - A config that names an address of its own fails the start.
  */
 async function launchThroughGateway({ env, runnerEnv, options, sessionId, crowVersion, log, timeoutMs }, { startRelay, readModels, readFile }) {
@@ -148,7 +149,7 @@ async function launchThroughGateway({ env, runnerEnv, options, sessionId, crowVe
     const own = childEnv(env);
     for (const name of ROUTE_ENV) delete own[name];
     // The closed address is a secret, so it goes in the environment and not in the arguments, which every user of the machine can read.
-    Object.assign(own, { XAI_API_KEY: relay.token, GROK_XAI_API_BASE_URL: relay.url, GROK_CLI_CHAT_PROXY_BASE_URL: relay.closedUrl });
+    Object.assign(own, { XAI_API_KEY: relay.token, GROK_XAI_API_BASE_URL: relay.url, GROK_CLI_CHAT_PROXY_BASE_URL: relay.closedUrl }, relayProxyExemption(env));
     return {
       args: ['agent', '--no-leader', '--xai-api-base-url', relay.url, 'stdio'], env: own, modelFor: (m) => gatewayModelFor(models, m), dispose: () => relay.close(),
     };

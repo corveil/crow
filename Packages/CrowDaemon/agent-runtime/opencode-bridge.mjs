@@ -35,7 +35,7 @@ import { GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT
 import { viewedImageSaver } from './image-files.mjs';
 import { createOpencodeTranslator } from './opencode-events.mjs';
 import { CROW_PLUGIN_ID } from './opencode-plugin.mjs';
-import { readGatewayModels, relayOptions, startGatewayRelay } from './opencode-relay.mjs';
+import { readGatewayModels, relayOptions, relayProxyExemption, startGatewayRelay } from './opencode-relay.mjs';
 import { OPENCODE_DECISIONS, describeForm, describePermission, normalizeOpencodeDecision, requestShown } from './opencode-requests.mjs';
 import {
   CLOSE_GRACE_MS, KILL_GRACE_MS, ensureOpencodeFiles, opencodePaths, opencodeServerEnv, readOpencodeVersion, spawnOpencodeServer,
@@ -397,7 +397,7 @@ export function createOpencodeBridge(deps) {
       await step(routed);
       const password = randomBytes(32).toString('base64url');
       const serverEnv = opencodeServerEnv({
-        env, paths, password, config: config(plugin), review: reviewIsolation,
+        env: routing ? { ...env, ...relayProxyExemption(env) } : env, paths, password, config: config(plugin), review: reviewIsolation,
         // The runner's relay holds the key. OpenCode, and so its commands, get none of the names it comes under.
         drop: [GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, 'ANTHROPIC_CUSTOM_HEADERS'],
         hide: options.excludeEnv || [],
