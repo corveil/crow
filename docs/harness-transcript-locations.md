@@ -61,7 +61,7 @@ CROW-1090. "cwd-attributable?" is the wiring test above.
 | Cursor | `cursor-agent` | ✅ | `~/.cursor/chats/<chatId>/<subId>/` | `store.db` (+ sibling `meta.json`) | SQLite (content-addressed blobs, ordered by a root protobuf) | ✅ content-filtered (cwd in sibling `meta.json`) | **Wired** (CROW-1095) |
 | OpenCode | `opencode` | ✅ | `~/.local/share/opencode/opencode.db` (the user's) and `~/.local/share/crow/opencode/crow.db` (Crow's own, for SDK sessions). SQLite; 1.17+ — the pre-1.17 `storage/{project,session,message,part}/` JSON tree is legacy, migrated in on upgrade | OpenCode 1: `session`/`message`/`part` rows. OpenCode 2: `session_v2`/`session_message`/`session_part` rows. An upgraded database has both | SQLite | ✅ content-filtered (the session row's `directory` column) | **Wired** (CROW-1096; OpenCode 2 in #2038) |
 | Grok Build | `grok` | ✅ | `<$GROK_HOME or ~/.grok>/sessions/<urlencoded-abs-cwd>/<uuid>/` | `chat_history.jsonl` | NDJSON | ✅ path-partitioned (URL-encoded cwd) | **Wired** (CROW-1098) |
-| Antigravity | `agy` | ✅ | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/` (pooled globally, keyed by id) | `transcript_full.jsonl` (`transcript.jsonl` is truncated) | NDJSON | ✅ runtime-map (`conversationId → worktree`, from Crow's hooks) | **Wired** (CROW-1107) — ⚠️ payload fields docs-derived, pending live-verify |
+| Antigravity | `agy` | ✅ | `~/.gemini/antigravity-cli/brain/<conv-id>/.system_generated/logs/` (pooled globally, keyed by id) | `transcript_full.jsonl` (`transcript.jsonl` is truncated) | NDJSON | ✅ runtime-map (`conversationId → worktree`, from Crow's hooks) | **Wired** (CROW-1107) — payload fields checked on `agy` 1.6.5 ([#2043](https://github.com/corveil/crow/issues/2043)) |
 | Muse Code | `muse` | ✅ | `<${XDG_DATA_HOME:-~/.local/share}/muse>/sessions/<YYYY>/<MM>/<DD>/<id>/` (pooled globally, date-partitioned) | `session.jsonl` | NDJSON | ✅ content-filtered (`runtime.session.metadata` → `payload.record.workspace_root`, line 1) | **Wired** (CROW-1106) ⚠️ `workspace_root` unverified live |
 | Cowork (Claude desktop, local-agent mode) | — (desktop app) | ❌ | `~/Library/Application Support/Claude/local-agent-mode-sessions/<acct>/<install>/local_<uuid>/` | `audit.jsonl` | NDJSON | ⚠️ cwd inside JSON, no path shortcut | Out of harness scope — see below |
 | Grok Bot | — (Electron app) | ❌ | `~/Library/Application Support/Grok Bot/` | — (leveldb / server-side) | — | ❌ no durable local transcript | No collectable log — skip |
@@ -215,11 +215,10 @@ not blocked on discovery.
   (`AntigravityConversationMap`) as hooks arrive, and `logSources` reads it back. The
   worktree is taken from Crow's own session ownership, **never** the hook payload, so
   a transcript with no map entry is dropped, never guessed. Backfill reuses the same
-  map (a conversation with no entry → `low`/orphan). ⚠️ **Docs-derived, pending
-  live-verify:** `agy` isn't installable on the dev machines (Google-Sign-In/GCP-
-  gated), so the hook payload field name (`conversationId`) and the brain-dir template
-  are from Antigravity CLI docs + community tooling, not first-party capture — confirm
-  against a live `agy` before promoting Antigravity out of Tier-2. Full rationale in
+  map (a conversation with no entry → `low`/orphan). **Checked live** on
+  `agy` 1.6.5 ([#2043](https://github.com/corveil/crow/issues/2043)): the hook
+  payload's `conversationId` and the brain-dir path are as described here, and
+  `logSources` found the transcripts of `agy acp` sessions. Full rationale in
   `AntigravityAgent.logSources` and `AntigravityConversationMap`.
 - **[#1099](https://github.com/corveil/crow/issues/1099) (Muse Code)** —
   **research done; wired under [#1106](https://github.com/corveil/crow/issues/1106).**
