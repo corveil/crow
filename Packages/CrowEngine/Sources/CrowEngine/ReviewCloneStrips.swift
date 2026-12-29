@@ -177,11 +177,13 @@ extension ReviewSessionController {
 
     /// The folders an Antigravity review clone loses. The strip removes them and
     /// `prepareReviewClone` restores them before its `git pull`, both from this
-    /// one list, like ``codexReviewCloneStripPaths``. `agy` loads project config
-    /// from `.agents/`, `.agent/` and `_agents/` alike (1.6.5); `.gemini/` is
-    /// defensive.
+    /// one list, like ``codexReviewCloneStripPaths``. The first four are every name
+    /// `agy` documents for its project folder, and `.gemini/config.json` can add
+    /// another one (https://antigravity.google/docs/customization-discovery/,
+    /// read 2026-12-29). `agy` looks only from its start folder up to the
+    /// repository root, so the clone's root is the one place to strip.
     nonisolated static let antigravityReviewCloneStripPaths = [
-        ".agents", ".agent", "_agents", ".gemini",
+        ".agents", ".agent", "_agents", "_agent", ".gemini",
     ]
 
     /// Neutralize a review clone's committed Antigravity config layers by removing
@@ -198,13 +200,14 @@ extension ReviewSessionController {
     ///    `.agents/mcp_config.json` (attacker-controlled MCP). Crow's user-scope
     ///    Jira bridge writes `~/.gemini/config/mcp_config.json`
     ///    (`AntigravityMCPConfigWriter`, CROW-1207), not this project file.
-    ///  - `.agent/` and `_agents/` — other names `agy` accepts for the same
-    ///    folder.
+    ///  - `.agent/`, `_agents/` and `_agent/` — other names `agy` accepts for the
+    ///    same folder.
     ///  - `.gemini/` — `agy` is Gemini-derived (`GEMINI_CONFIG_HOME`, default
     ///    `~/.gemini/config`, `LaunchScaffold`), so a project-scope
     ///    `.gemini/settings.json` can carry `mcpServers` (a `{command,args}` server
     ///    spawned at startup) or an `always-proceed` approval mode that would
-    ///    disarm the gate the review otherwise leans on. Stripped **defensively**
+    ///    disarm the gate the review otherwise leans on. Its `config.json` can
+    ///    also name a folder whose own `.agents/` `agy` then loads. Stripped **defensively**
     ///    (#902 review r7, Red): removing a path `agy` turns out not to read
     ///    costs nothing on a throwaway review clone, and a miss here is
     ///    unsandboxed RCE with no second layer. User-scope MCP is a different

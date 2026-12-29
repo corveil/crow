@@ -35,6 +35,7 @@ public enum ReviewCloneRestrip {
         ".agents",
         ".agent",
         "_agents",
+        "_agent",
         ".gemini",
         ".muse",
         ".codex",

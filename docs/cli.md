@@ -3921,7 +3921,7 @@ Remove PR-supplied harness config from a review session's clone.
 crow review restrip --session <session>
 ```
 
-Run right after `gh pr checkout` in a review session. Checkout restores the PR head's harness config (.cursor, .grok, .agents, .agent, _agents, .gemini, .muse, .codex, .mcp.json, .claude/settings.json, .claude/settings.local.json), and this removes it again (CROW-960).
+Run right after `gh pr checkout` in a review session. Checkout restores the PR head's harness config (.cursor, .grok, .agents, .agent, _agents, _agent, .gemini, .muse, .codex, .mcp.json, .claude/settings.json, .claude/settings.local.json), and this removes it again (CROW-960).
 
 The daemon does the removal, outside the agent's sandbox, because Claude Code's sandbox blocks writes to .claude/settings*.json. It acts only on the session's own clone under {devRoot}/crow-reviews/, and refuses any other kind of session. Working tree only: the files stay in git, so `git show HEAD:<path>` still shows them. It never deletes .claude/ itself.
 

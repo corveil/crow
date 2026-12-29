@@ -69,7 +69,7 @@ struct SessionServiceCodexReviewCloneStripTests {
     /// from one list in the same way, so it runs here too.
     @Test(arguments: [
         (AgentKind.codex, [".codex", ".agents"]),
-        (AgentKind.antigravity, [".agents", ".agent", "_agents", ".gemini"]),
+        (AgentKind.antigravity, [".agents", ".agent", "_agents", "_agent", ".gemini"]),
     ])
     func aSecondRoundPullsTheNewHeadWhenPullRebases(agent: AgentKind, folders: [String]) async throws {
         let fm = FileManager.default

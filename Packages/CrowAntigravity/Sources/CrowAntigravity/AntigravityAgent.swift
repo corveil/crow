@@ -148,8 +148,8 @@ public struct AntigravityAgent: CodingAgent {
             // that config is the *only* defense. It runs at clone creation
             // (`prepareReviewClone`) AND on every launch path
             // (`prepareWorktreeForAgentLaunch`), and covers the whole
-            // plausibly-discovered surface (`.agents/`, `.agent/`, `_agents/`
-            // and `.gemini/`), because the
+            // plausibly-discovered surface (`.agents/`, `.agent/`, `_agents/`,
+            // `_agent/` and `.gemini/`), because the
             // SKILL's `gh pr checkout` / a head-advancing re-review can restore a
             // committed layer from the head between launches (#902 review Red).
             // This launch-time strip assumes `agy` reads config *once at process

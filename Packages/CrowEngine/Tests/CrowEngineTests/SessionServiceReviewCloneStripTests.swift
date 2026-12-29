@@ -121,7 +121,7 @@ struct SessionServiceReviewCloneStripTests {
     /// The project folders an Antigravity review clone must lose. Spelled out
     /// rather than read from `antigravityReviewCloneStripPaths`, so dropping one
     /// from that list fails here.
-    private static let antigravityFolders = [".agents", ".agent", "_agents", ".gemini"]
+    private static let antigravityFolders = [".agents", ".agent", "_agents", "_agent", ".gemini"]
 
     /// Every project folder `agy` may load config from (hooks with no approval
     /// gate, MCP servers) is gone from the working tree after the strip, so a

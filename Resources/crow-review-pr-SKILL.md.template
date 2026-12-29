@@ -52,7 +52,7 @@ Split `$ARGUMENTS` (see **Arguments** above) before running anything:
 gh pr checkout "$PR"
 ```
 
-Checkout restores the PR head into the working tree, including attacker-controlled harness config that Crow stripped at launch (CROW-960: `.cursor/`, `.grok/`, `.agents/`, `.agent/`, `_agents/`, `.gemini/`, `.muse/`, `.codex/`, repo-root `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`). **Immediately after checkout — a separate Bash call, before any other tool use — have Crow re-strip those layers from the working tree:**
+Checkout restores the PR head into the working tree, including attacker-controlled harness config that Crow stripped at launch (CROW-960: `.cursor/`, `.grok/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/`, `.muse/`, `.codex/`, repo-root `.mcp.json`, `.claude/settings.json`, `.claude/settings.local.json`). **Immediately after checkout — a separate Bash call, before any other tool use — have Crow re-strip those layers from the working tree:**
 
 ```bash
 crow review restrip --session "$CROW_SESSION_ID"

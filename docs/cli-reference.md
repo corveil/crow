@@ -4067,7 +4067,7 @@ crow dispatch-log --limit 20 | jq '.entries[] | select(.status == "error")'
 
 ### `crow review restrip`
 
-Remove PR-supplied harness config from a review session's clone (CROW-1492). The review skill and the re-review prompt run it right after `gh pr checkout`, which restores the PR head's `.cursor/`, `.grok/`, `.agents/`, `.agent/`, `_agents/`, `.gemini/`, `.muse/`, `.codex/`, `.mcp.json`, `.claude/settings.json` and `.claude/settings.local.json` into the live session (CROW-960).
+Remove PR-supplied harness config from a review session's clone (CROW-1492). The review skill and the re-review prompt run it right after `gh pr checkout`, which restores the PR head's `.cursor/`, `.grok/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/`, `.muse/`, `.codex/`, `.mcp.json`, `.claude/settings.json` and `.claude/settings.local.json` into the live session (CROW-960).
 
 ```bash
 crow review restrip --session "$CROW_SESSION_ID"
