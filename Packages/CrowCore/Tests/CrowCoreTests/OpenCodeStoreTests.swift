@@ -518,3 +518,13 @@ import SQLite3
     }
 }
 #endif
+
+/// Outside the SQLite gate, so Linux runs it too.
+@Test func openCodeStoreProblemMessageShortensTheHomeFolder() {
+    let home = NSHomeDirectory()
+    #expect(OpenCodeStoreProblem(path: home + "/x/opencode.db", reason: .locked).message
+        == "OpenCode database ~/x/opencode.db is locked by another process")
+    // Another folder that merely starts with the same characters is left alone.
+    #expect(OpenCodeStoreProblem(path: home + "-other/opencode.db", reason: .locked).message
+        == "OpenCode database \(home)-other/opencode.db is locked by another process")
+}

@@ -66,7 +66,9 @@ public struct OpenCodeStoreProblem: Error, Sendable, Equatable {
 
     /// For a log line. Names the file and its tables, never what is in them.
     public var message: String {
-        let file = (path as NSString).abbreviatingWithTildeInPath
+        // By hand: Foundation has no `abbreviatingWithTildeInPath` on Linux.
+        let home = NSHomeDirectory()
+        let file = !home.isEmpty && path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
         switch reason {
         case .locked:
             return "OpenCode database \(file) is locked by another process"
