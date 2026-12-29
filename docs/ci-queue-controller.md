@@ -4,7 +4,7 @@ The CI queue controller runs the full suites of approved PRs one at a time per r
 
 On a repo that follows the CI Gate convention (ADR 0082, today `corveil/corveil`), the full `test.yml` suite runs only while a PR carries `ci:full`, and the auto-merge watcher adds that label to each Ship PR once its review passes. When several session PRs are approved at once, they all run the suite together: they fight over the runners, and since `main` requires branches to be up to date, every merge throws the others' runs away. The queue runs those PRs one at a time per repo.
 
-A Manager skill, `crow-ci-queue`, did this first, and every turn of it was mechanical: about 30 of one night's turns only re-armed a watcher. It is retired (crow#1983). The controller does the same work deterministically, and asks the operator only the questions that need a person, as notifications with buttons.
+A Manager skill, `crow-ci-queue`, did this first, and every turn of it was mechanical: about 30 of one night's turns only re-armed a watcher. It is retired (crow#1983). The controller does the same work deterministically, and asks the operator only the questions that need a person, as notifications, with buttons on the Merge train page.
 
 ## Turning it on
 
@@ -43,7 +43,7 @@ It polls every 60 seconds, and every 15 while a PR is being advanced.
 
 ## Decisions that need you
 
-Each arrives once as a **CI Queue Needs You** (`ciQueueDecision`) notification. Its buttons are in the notification center (the bell) and on the [Merge train page](merge-train.md#where-it-shows), and each is a `crow` verb too:
+Each arrives once as a **CI Queue Needs You** (`ciQueueDecision`) notification. Its buttons are on the [Merge train page](merge-train.md#where-it-shows), and each is a `crow` verb too:
 
 | Question | Buttons | Verbs |
 |---|---|---|
@@ -56,11 +56,11 @@ While a "`ci:full` was removed" question is open, that repo's queue waits: nothi
 
 The PRs on Ask me that are there when the controller first reads a repo count as seen and are not asked about; they are listed in the queue view with the same two buttons. A PR on Hold is never asked about, and gets no button to queue it.
 
-The controller also tells you, with a button, when it couldn't update a PR's branch, whether it was next in line or a green holder that fell behind (it holds that PR and moves on; **Release** puts it back), and when it stripped a PR whose suite had failed.
+The controller also tells you when it couldn't update a PR's branch, whether it was next in line or a green holder that fell behind (it holds that PR and moves on; **Release** puts it back), and when it stripped a PR whose suite had failed.
 
 ### PRs you labeled by hand
 
-You and the coder sessions share one GitHub identity, so the queue can't tell a `ci:full` you added for early signal from one an agent added. The rule is explicit, per PR: **let it run**. A queued PR that isn't the holder loses its `ci:full`; when it wasn't ready (not approved yet, a draft), no approval put the label there, so the notification offers **Let it run**. That puts `ci:full` back and keeps the PR outside the queue: never stripped, never labeled, never the holder, and it doesn't count as contention. `crow ci-queue let-run --repo R --pr N` does the same; `crow ci-queue release` puts it back in the queue.
+You and the coder sessions share one GitHub identity, so the queue can't tell a `ci:full` you added for early signal from one an agent added. The rule is explicit, per PR: **let it run**. A queued PR that isn't the holder loses its `ci:full`; when it wasn't ready (not approved yet, a draft), no approval put the label there, so the notification points it out, and its row on the Merge train page offers **Let it run**. That puts `ci:full` back and keeps the PR outside the queue: never stripped, never labeled, never the holder, and it doesn't count as contention. `crow ci-queue let-run --repo R --pr N` does the same; `crow ci-queue release` puts it back in the queue.
 
 ### Stale reads
 

@@ -910,7 +910,7 @@ crow ci-queue <status|set|hold|release|order|stop|start|let-run|ack|relabel|leav
 
 Experimental and off by default. While on, crowd keeps at most one queued session PR per CI Gate repo carrying ci:full (the holder), strips it from the others, and labels the next ready PR (updated from its base first) when the holder merges, with no agent in the loop. Queued means: an open PR of an active or in-review work session, on that session's branch, carrying crow:merge, in a repo that follows the CI Gate convention. Other PRs are reported, never touched.
 
-Decisions only you can make (a holder lost ci:full, a failure got no fix, a session PR has no crow:merge, a green PR won't merge) arrive as ciQueueDecision notifications with buttons; each button is one of these verbs. Hold, order, let-run and stop choices live in {devRoot}/.claude/ci-queues/{owner}-{name}.json. See docs/ci-queue-controller.md.
+Decisions only you can make (a holder lost ci:full, a failure got no fix, a session PR has no crow:merge, a green PR won't merge) arrive as ciQueueDecision notifications, with their buttons on the Merge train page; each button is one of these verbs. Hold, order, let-run and stop choices live in {devRoot}/.claude/ci-queues/{owner}-{name}.json. See docs/ci-queue-controller.md.
 
 Subcommands: [`status`](#crow-ci-queue-status), [`set`](#crow-ci-queue-set), [`hold`](#crow-ci-queue-hold), [`release`](#crow-ci-queue-release), [`order`](#crow-ci-queue-order), [`stop`](#crow-ci-queue-stop), [`start`](#crow-ci-queue-start), [`let-run`](#crow-ci-queue-let-run), [`ack`](#crow-ci-queue-ack), [`relabel`](#crow-ci-queue-relabel), [`leave`](#crow-ci-queue-leave).
 

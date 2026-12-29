@@ -31,19 +31,19 @@ document.getElementById('back-to-sidebar').onclick = () => {
   });
 }
 
+// The notification history went with the bell. Drop what an older build stored:
+// it holds session names and PR titles, and nothing else would clear it.
+try { localStorage.removeItem('crow.notif.history'); } catch (_) {}
+
 // Paint the left pane immediately — cached last-known layout, or skeleton
 // placeholders — before the first /rpc round-trip (CROW-613). A stale-schema
 // cache entry must not abort the rest of boot (polls / refreshSessions).
 try {
   restoreSidebarCache();
-  restoreNotifHistory();
   renderSidebar();
 } catch (_) {
   clearSidebarCache();
   sessions = [];
-  // A poisoned notif history is filtered on restore, but reset here too so this
-  // recovery path can't itself re-throw on the retry render below (review).
-  notifHistory = [];
   lastSidebarSig = null;
   try { renderSidebar(); } catch (_) { /* keep going — RPC refresh will paint */ }
 }

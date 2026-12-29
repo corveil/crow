@@ -2290,7 +2290,7 @@ crow ci-queue stop --repo corveil/corveil              # no more queue writes in
 crow ci-queue start --repo corveil/corveil
 ```
 
-The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
+The decisions only you can make arrive as `ciQueueDecision` notifications, with their buttons on the Merge train page, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
 
 ### `crow merge-train status | compare | set`
 

@@ -71,6 +71,21 @@ struct CIQueueControllerTests {
         var notices: Box
     }
 
+    /// The buttons of the one open decision, as `get-ci-queue` gives them to
+    /// the Merge train page.
+    func openButtons(_ f: Fixture) throws -> [[String: JSONValue]] {
+        guard case .object(let status) = f.controller.statusJSON(),
+              case .array(let decisions)? = status["decisions"] else { return [] }
+        #expect(decisions.count == 1)
+        guard case .object(let decision)? = decisions.first,
+              case .array(let actions)? = decision["actions"] else { return [] }
+        return actions.compactMap { if case .object(let o) = $0 { o } else { nil } }
+    }
+
+    func labels(_ buttons: [[String: JSONValue]]) -> [String] {
+        buttons.compactMap { $0["label"]?.stringValue }
+    }
+
     final class Box { var notices: [CIQueueNotice] = []; var enabled = true }
 
     /// Sessions for each PR number, each on branch b<n>; PRs default to an
@@ -142,7 +157,7 @@ struct CIQueueControllerTests {
         #expect(f.gh.writes.isEmpty)
     }
 
-    @Test func aNotReadyStripOffersLetItRun() async throws {
+    @Test func aNotReadyStripSaysHowToLetItRun() async throws {
         var early = Self.holding(16)
         early.review = "REVIEW_REQUIRED"
         early.labeledBy = "dgershman"
@@ -151,8 +166,7 @@ struct CIQueueControllerTests {
         await f.controller.tick()
         #expect(f.gh.writes == ["remove 16"])
         let notice = try #require(f.notices.notices.first)
-        #expect(notice.actions.first?.label == "Let it run")
-        #expect(notice.actions.first?.params["action"] == .string("let-run"))
+        #expect(notice.body.contains("let it run"))
 
         try await f.controller.perform(.letRun, repo: "o/r", pr: 16)
         #expect(f.gh.writes == ["remove 16", "add 16"])
@@ -247,7 +261,7 @@ struct CIQueueControllerTests {
         await f.controller.tick()
         #expect(f.gh.writes == ["update 12", "add 16"])
         #expect(try f.store.load(repo: "o/r")?.hold == [12])
-        #expect(f.notices.notices.contains { $0.pr == 12 && $0.actions.contains { $0.label == "Release" } })
+        #expect(f.notices.notices.contains { $0.pr == 12 && $0.body.contains("Release it") })
     }
 
     @Test func mergedHolderAdvancesWithNoAgentTurn() async throws {
@@ -282,9 +296,10 @@ struct CIQueueControllerTests {
 
         f.gh.now = done.addingTimeInterval(2700)
         await f.controller.tick()
-        let ask = try #require(f.notices.notices.last)
-        #expect(ask.actions.map(\.label) == ["Keep waiting", "Skip (hold it)"])
-        #expect(ask.actions[0].cli == "crow ci-queue ack --repo o/r --pr 11")
+        #expect(f.notices.notices.count == 1)
+        let buttons = try openButtons(f)
+        #expect(labels(buttons) == ["Keep waiting", "Skip (hold it)"])
+        #expect(buttons.first?["cli"] == .string("crow ci-queue ack --repo o/r --pr 11"))
 
         try await f.controller.perform(.ack, repo: "o/r", pr: 11)
         guard case .object(let status) = f.controller.statusJSON() else { Issue.record(); return }
@@ -345,7 +360,7 @@ struct CIQueueControllerTests {
         #expect(try f.store.load(repo: "o/r")?.hold == [11], "a failed update holds the holder")
         let ask = try #require(f.notices.notices.last)
         #expect(ask.pr == 11)
-        #expect(ask.actions.map(\.label) == ["Release", "Open PR"])
+        #expect(ask.body.contains("Release it"))
         // The once-per-head key would block a retry and BEHIND never turns into
         // stuck-after-green, so without the hold the queue would sit on it.
         await f.controller.tick()
@@ -361,7 +376,7 @@ struct CIQueueControllerTests {
         f.gh.now = done.addingTimeInterval(900)
         await f.controller.tick()
         let ask = try #require(f.notices.notices.first)
-        #expect(ask.actions.map(\.label) == ["Open PR"])
+        #expect(try labels(openButtons(f)) == ["Open PR"])
         #expect(ask.body.contains("crow merge-gate --pr"))
     }
 
@@ -377,7 +392,7 @@ struct CIQueueControllerTests {
         await f.controller.tick()
         #expect(f.gh.writes.isEmpty, "never re-added unasked, and nothing else advances")
         let ask = try #require(f.notices.notices.first)
-        #expect(ask.actions.map(\.label) == ["Re-add", "Skip", "Stop queue"])
+        #expect(try labels(openButtons(f)) == ["Re-add", "Skip", "Stop queue"])
         #expect(ask.body.contains("@teammate"))
         await f.controller.tick()
         #expect(f.notices.notices.count == 1, "asked once")
@@ -418,11 +433,12 @@ struct CIQueueControllerTests {
         await f.controller.tick()
         await f.controller.tick()
         #expect(f.notices.notices.count == 1)
-        let ask = try #require(f.notices.notices.first)
-        #expect(ask.actions.map(\.label) == ["Ship", "Hold"])
-        #expect(ask.actions.map(\.method) == ["set-autonomy", "set-autonomy"])
-        #expect(ask.actions[0].params == ["session_id": .string(s.id.uuidString), "autonomy": .string("ship")])
-        #expect(ask.actions[1].params["autonomy"] == .string("hold"))
+        let buttons = try openButtons(f)
+        #expect(labels(buttons) == ["Ship", "Hold"])
+        #expect(buttons.map { $0["method"] } == [.string("set-autonomy"), .string("set-autonomy")])
+        #expect(buttons.map { $0["params"] } == ["ship", "hold"].map {
+            .object(["session_id": .string(s.id.uuidString), "autonomy": .string($0)])
+        })
         #expect(f.gh.writes.isEmpty, "never adds crow:merge without a yes")
     }
 

@@ -257,11 +257,9 @@ extension CrowDaemon {
             autoRespond?.dispatchManual(action: .fixChecks, sessionID: sessionID).isSent == true
         }
         controller.onNotice = { notice in
-            let actions = notice.actions.map(\.json)
             Task {
                 await eventHub.broadcastNotification(
-                    event: .ciQueueDecision, key: notice.url, title: notice.title, body: notice.body,
-                    actions: actions)
+                    event: .ciQueueDecision, key: notice.url, title: notice.title, body: notice.body)
             }
         }
         // Holds itself through its loop, like the daemon's other polls.

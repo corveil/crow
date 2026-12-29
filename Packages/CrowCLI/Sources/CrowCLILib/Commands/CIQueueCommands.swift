@@ -25,8 +25,8 @@ public struct CIQueue: ParsableCommand {
 
         Decisions only you can make (a holder lost ci:full, a failure got no fix, \
         a session PR has no crow:merge, a green PR won't merge) arrive as \
-        ciQueueDecision notifications with buttons; each button is one of these \
-        verbs. Hold, order, let-run and stop choices live in \
+        ciQueueDecision notifications, with their buttons on the Merge train page; \
+        each button is one of these verbs. Hold, order, let-run and stop choices live in \
         {devRoot}/.claude/ci-queues/{owner}-{name}.json. See docs/ci-queue-controller.md.
         """,
         subcommands: [

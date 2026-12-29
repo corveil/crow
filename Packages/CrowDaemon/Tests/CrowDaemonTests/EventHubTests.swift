@@ -72,26 +72,6 @@ import CrowCore
         #expect(params["body"] == "PR #12 will merge.")
     }
 
-    @Test func notifyFrameCarriesActionsOnlyWhenGiven() throws {
-        // crow#1787: the CI queue's decisions carry buttons. Every other
-        // event's frame stays as it was: no `actions` key at all.
-        let plain = EventHub.notifyFrame(event: .autoMergeEnabled, key: "k", title: "t", body: "b")
-        #expect(!plain.contains("actions"))
-
-        let text = EventHub.notifyFrame(
-            event: .ciQueueDecision, key: "https://github.com/o/r/pull/3", title: "t", body: "b",
-            actions: [.object([
-                "label": .string("Skip (hold it)"), "method": .string("ci-queue-control"),
-                "params": .object(["repo": .string("o/r"), "action": .string("hold"), "pr": .int(3)]),
-            ])])
-        let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
-        let params = object?["params"] as? [String: Any]
-        #expect(params?["event"] as? String == "ciQueueDecision")
-        let actions = params?["actions"] as? [[String: Any]]
-        #expect(actions?.first?["label"] as? String == "Skip (hold it)")
-        #expect((actions?.first?["params"] as? [String: Any])?["pr"] as? Int == 3)
-    }
-
     @Test func notifyFrameEscapesQuotesAndBackslashes() throws {
         // Titles/bodies embed issue titles and session names — user-controlled
         // text that must not be able to produce a malformed frame.
