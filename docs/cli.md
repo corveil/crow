@@ -458,7 +458,7 @@ crow agents runtime-status [--refresh]
 
 `codex_account` is Codex's sign-in (signed_in, signed_out or not_required) and its 5-hour and weekly usage, asked of Codex itself (`account/read`); Crow never reads Codex's credential files. Signed out, run `codex login`.
 
-`opencode_account` is the sign-in of Crow's own OpenCode, which has its own database and shares none of yours: signed_in, environment (only a provider key in an environment variable) or signed_out, and the providers by name. Crow asks OpenCode; it never reads or copies a credential, nor asks for one. `sign_in_command` signs in to Crow's. Signed out, OpenCode still has the models that need no account.
+`opencode_account` is the sign-in of Crow's own OpenCode, which has its own database and shares none of yours: signed_in, environment (only a provider key in an environment variable) or signed_out, and the providers by name. Crow asks OpenCode; it never reads or copies a credential, nor asks for one. `sign_in_command` signs in to Crow's. Signed out, OpenCode still has the free models it hosts, and a session with no model chosen runs on one.
 
 crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version`, `codex --version` and `opencode --version` can take up to 20 seconds, and the sign-ins up to 15 more). Whether a session can start never waits on a sign-in.
 

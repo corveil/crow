@@ -38,11 +38,12 @@ extension ReviewSessionController {
     /// An SDK review whose kickoff a `crowd` exit cut short: still open, on
     /// the SDK runtime, with no conversation and its prompt never sent.
     /// Nothing else re-drives one: recovery acts on a cut turn, and there is
-    /// no terminal to launch the prompt file.
+    /// no terminal to launch the prompt file. Not one the crash limit stopped,
+    /// which waits for a message (crow#2037).
     nonisolated static func kickoffWasCut(_ session: Session) -> Bool {
         session.kind == .review && session.agentRuntime == .sdk && !session.reviewPromptDispatched
             && (session.harnessConversationID ?? "").isEmpty
-            && session.status != .completed && session.status != .archived
+            && session.status != .completed && session.status != .archived && !session.isAgentCrashStopped
     }
 
     /// Re-drive every SDK review whose kickoff a `crowd` exit cut short

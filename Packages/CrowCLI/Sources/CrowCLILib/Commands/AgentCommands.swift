@@ -108,7 +108,8 @@ public struct AgentsRuntimeStatus: ParsableCommand {
         provider key in an environment variable) or signed_out, and the \
         providers by name. Crow asks OpenCode; it never reads or copies a \
         credential, nor asks for one. `sign_in_command` signs in to Crow's. \
-        Signed out, OpenCode still has the models that need no account.
+        Signed out, OpenCode still has the free models it hosts, and a session \
+        with no model chosen runs on one.
 
         crowd checks at startup and when config.json changes, and answers from \
         that cache. --refresh checks again now (`claude --version`, \

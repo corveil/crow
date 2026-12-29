@@ -151,6 +151,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// Record when the session's runner was parked, or clear it (nil):
         /// `Session.agentParkedAt`, persisted (crow#1818).
         var setParked: @Sendable (UUID, Date?) async -> Void = { _, _ in }
+        /// Record when the crash limit stopped a session that stays on the
+        /// SDK runtime, or clear it (nil): `Session.agentCrashStoppedAt`,
+        /// persisted (crow#2037).
+        var setCrashStopped: @Sendable (UUID, Date?) async -> Void = { _, _ in }
         /// The session's stored calls to the scheduling tools
         /// (``AgentArmedSchedules/toolNames``), oldest first: what a runner's
         /// Claude Code armed before this crowd saw it (crow#1818).
@@ -384,7 +388,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private var detached = false
     /// Told when a runner exits without being asked to, after the crash-loop
     /// accounting: restart recovery (crow#1625).
-    private var unexpectedExitHandler: (@Sendable (_ session: UUID, _ crashLooped: Bool) async -> Void)?
+    private var unexpectedExitHandler: (@Sendable (UUID) async -> Void)?
 
     init(
         directory: AgentRunnerDirectory,
@@ -563,10 +567,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// Call `handler` with the session whenever its runner exits without
     /// being asked to while crowd runs, once that exit has counted toward the
-    /// crash-loop fallback. `crashLooped`: it reached the limit, so nothing
-    /// may start the session again on its own, also when the fallback left it
-    /// on the SDK runtime. crowd hands both to restart recovery (crow#1625).
-    func onUnexpectedExit(_ handler: @escaping @Sendable (_ session: UUID, _ crashLooped: Bool) async -> Void) {
+    /// crash-loop fallback. crowd hands it to restart recovery (crow#1625).
+    func onUnexpectedExit(_ handler: @escaping @Sendable (UUID) async -> Void) {
         unexpectedExitHandler = handler
     }
 
@@ -853,6 +855,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         // A runner runs again: the park is over (crow#1818).
         if session.agentParkedAt != nil { await sessions.setParked(id, nil) }
+        // So is a crash limit's stop: nothing of Crow's own starts one of those.
+        if session.agentCrashStoppedAt != nil { await sessions.setCrashStopped(id, nil) }
         return started
     }
 
@@ -1237,6 +1241,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // (crowd exited first) runs on, so the session isn't parked
         // (crow#1818). One found shutting down finishes the park.
         if session?.agentParkedAt != nil, slot.state != .stopping { await sessions.setParked(id, nil) }
+        if session?.agentCrashStoppedAt != nil, slot.state != .stopping { await sessions.setCrashStopped(id, nil) }
         switch Self.retirement(session) {
         case .now(let why)?:
             log("agent runner for \(id.uuidString): \(why); stopping it")
@@ -2081,12 +2086,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString) \(described) unexpectedly")
             let why = "The SDK runtime \(described) unexpectedly."
             // Restart recovery (crow#1625) runs once the crash-loop accounting
-            // is done, and is told when this exit reached the limit: that
-            // session is never started again, and that exit never continued,
-            // whether it went to the terminal or stayed (crow#2037).
+            // is done: a session the limit just stopped is on the terminal, or
+            // marked crash-stopped (crow#2037), and is never started again,
+            // nor that exit continued.
             Task {
-                let crashLooped = await self.noteFailure(id, why)
-                await self.unexpectedExitHandler?(id, crashLooped)
+                await self.noteFailure(id, why)
+                await self.unexpectedExitHandler?(id)
             }
         } else {
             log("agent runner for \(id.uuidString) stopped")
@@ -2186,17 +2191,14 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// Three unexpected runner exits or Claude Code start failures in ten
     /// minutes: back to the terminal runtime, stopped, and the operator told.
-    /// True when this failure was the third.
-    @discardableResult
-    func noteFailure(_ id: UUID, _ why: String) async -> Bool {
+    func noteFailure(_ id: UUID, _ why: String) async {
         let cutoff = now().addingTimeInterval(-timing.crashWindow)
         var list = (failures[id] ?? []).filter { $0 > cutoff }
         list.append(now())
         failures[id] = list
-        guard list.count >= timing.crashLimit else { return false }
+        guard list.count >= timing.crashLimit else { return }
         failures[id] = nil
         await fallBack(id, why: why)
-        return true
     }
 
     /// The runner that outlived the session's agent change is gone, and the
@@ -2223,20 +2225,29 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         let name = await sessions.session(id)?.name ?? id.uuidString
         let failed = "The SDK runtime failed \(timing.crashLimit) times in \(Int(timing.crashWindow / 60)) minutes"
         log("agent runner for \(id.uuidString) (\(name)): falling back to the terminal runtime. \(why)")
+        // Before anything waits, so none of Crow's messages starts it meanwhile.
+        await sessions.setCrashStopped(id, now())
         // The runner stops first, so the terminal that resumes the
         // conversation never runs beside it (crow#1624).
         if slots[id] != nil { try? await stop(session: id, reason: "stopped") }
         let text: String
         if let instead = await sessions.fallBackToTerminal(id) {
             log("agent runner for \(id.uuidString) (\(name)): not resumed in a terminal. \(instead)")
-            // Any message starts a parked session's runner (crow#1818). One
-            // that couldn't start this often is stopped, not parked: only the
-            // operator's does.
+            // Stopped, not parked: a parked session (crow#1818) couldn't
+            // start this often.
             if await sessions.session(id)?.agentParkedAt != nil { await sessions.setParked(id, nil) }
             text = "\(failed). \(instead) Last failure: \(why)"
         } else {
             text = "\(failed), so Crow moved this session back to the terminal runtime, where it resumes the same "
                 + "conversation. Last failure: \(why)"
+        }
+        // On a terminal there is nothing to hold. Where it stayed, a message
+        // may have started it meanwhile, which cleared the mark: marked again
+        // only if the stop above ended that runner too.
+        if await sessions.session(id)?.agentRuntime != .sdk {
+            await sessions.setCrashStopped(id, nil)
+        } else if slots[id].map({ $0.state == .stopping }) ?? true {
+            await sessions.setCrashStopped(id, now())
         }
         await storeCrowdEvent(id, .notice(AgentRuntimeNotice(level: .error, code: "runtime_fallback", text: text)))
         await sessions.notifyFallback(id, text)

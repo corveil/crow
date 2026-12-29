@@ -80,6 +80,8 @@ export const DENIED_ACTIONS = Object.freeze(['execute', 'browser', 'generate_vid
   ...['create', 'update', 'list', 'pause', 'resume', 'delete'].map((t) => `automation_${t}`),
   ...['rename', 'move', 'search', 'read', 'create', 'prompt', 'interrupt'].map((t) => `opencode_session_${t}`),
   ...['create', 'list'].map((t) => `opencode_worktree_${t}`)]);
+/** OpenCode's own provider, whose free models need no account. */
+const HOSTED_PROVIDER = 'opencode';
 /** Reading and asking, which every mode allows. */
 const ALLOWED_ACTIONS = ['read', 'glob', 'grep', 'skill', 'subagent', 'question', 'todowrite', 'opencode_models', 'opencode_list_mcp_resources'];
 /** Names a rule decides for OpenCode's own tool, which an MCP server's tool could have too. */
@@ -288,6 +290,7 @@ export function createOpencodeBridge(deps) {
   let interruptPending = null;
   const seen = new Set();
   const saidShared = new Set();
+  let ranOn = null; // the provider a resumed conversation last ran on
   let stopping = false;
   let fatal = false;
   let closing = null;
@@ -431,6 +434,7 @@ export function createOpencodeBridge(deps) {
       translator.sessionStarted({ conversationId: id, model: currentModel(), permissionMode: mode, cwd, harnessVersion });
       c.onTerminated((error) => terminated(c, error));
       readServers(c);
+      sayHosted(c);
       return c;
     } catch (e) {
       clock.clearTimeout(timer);
@@ -489,6 +493,7 @@ export function createOpencodeBridge(deps) {
       const inbox = (await c.request('GET', `/api/session/${session.id}/inbox`, { timeoutMs: left() })).data;
       for (const item of Array.isArray(inbox) ? inbox : []) await takeBack(c, session.id, item.id);
       applied = { mode: null, rules: null, agent: str(session.agent) || defaultAgent, model: refKey(session.model) };
+      ranOn = isRecord(session.model) ? str(session.model.providerID) : null;
       await apply(c, session.id);
     } else {
       const wanted = target();
@@ -513,6 +518,24 @@ export function createOpencodeBridge(deps) {
     c.request('GET', '/api/mcp', { query: at }).then((answer) => {
       if (c === client && isRecord(answer) && Array.isArray(answer.data)) { translator.mcpServers(answer.data); sharedNames(answer.data); }
     }, (e) => log(`opencode: GET /api/mcp: ${why(e)}`));
+  }
+
+  /**
+   * With no sign-in, OpenCode runs on a free model it hosts itself, also when
+   * the user's config names another provider's, and says nothing. The prompts
+   * and the code then go to a provider nobody here chose, so Crow says so:
+   * once for a conversation, and again only if it moves there on a resume.
+   */
+  function sayHosted(c) {
+    if (gateway || model || !defaultModel || defaultModel.providerID !== HOSTED_PROVIDER || ranOn === HOSTED_PROVIDER) return;
+    c.request('GET', '/api/integration', { query: at }).then((answer) => {
+      if (c !== client || !isRecord(answer) || !Array.isArray(answer.data)) return;
+      const hosted = answer.data.find((i) => isRecord(i) && i.id === HOSTED_PROVIDER);
+      if (hosted && Array.isArray(hosted.connections) && hosted.connections.length) return; // the user's own OpenCode account
+      translator.notice('warning', 'hosted_model', `No model was chosen and Crow's OpenCode has no sign-in for one, so this session runs on ${currentModel()}, `
+        + 'a free model OpenCode hosts: your prompts and code go there. To use another, choose a model, or sign in to your provider '
+        + '(Settings → Integrations → OpenCode shows how).', { data: { model: currentModel() } });
+    }, (e) => log(`opencode: GET /api/integration: ${why(e)}`));
   }
 
   /** A server's tool with the name of one of OpenCode's own gets that one's rule: say so once, for each server that could have one. */

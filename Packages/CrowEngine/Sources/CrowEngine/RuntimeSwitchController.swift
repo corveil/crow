@@ -842,11 +842,11 @@ final class RuntimeSwitchController {
     /// An OpenCode session of a kind the SDK runtime runs stays on it,
     /// stopped (crow#2037): no terminal can resume its conversation, and
     /// nothing would bring it back from one (``switchableAgents``). A message
-    /// starts its runner again; restart recovery doesn't
-    /// (``AgentRuntimeRecovery/runnerExited(session:crashLooped:)``). One of
-    /// another kind, a primary Manager whose agent changed to OpenCode while
-    /// its old runner was busy, has no runner to start: it goes to its
-    /// terminal, as any agent the SDK runtime doesn't run.
+    /// starts its runner again; Crow itself doesn't
+    /// (``Session/isAgentCrashStopped``). One of another kind, a primary
+    /// Manager whose agent changed to OpenCode while its old runner was busy,
+    /// has no runner to start: it goes to its terminal, as any agent the SDK
+    /// runtime doesn't run.
     @discardableResult
     func fallBackToTerminal(sessionID: UUID) -> String? {
         guard let session = session(sessionID) else { return nil }

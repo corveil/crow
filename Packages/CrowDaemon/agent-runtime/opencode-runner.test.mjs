@@ -189,6 +189,31 @@ test('a user\'s MCP server named like OpenCode\'s own tools asks as any other, a
   assert.deepEqual(opencodeRules({ gateway: true }).filter((r) => r.action !== '*' && /[*?]/.test(r.action)), []);
 });
 
+test('a session on a model OpenCode hosts says so, once, unless somebody chose it', async () => {
+  const free = { data: { providerID: 'opencode', id: 'big-pickle' } };
+  const on = (connections = []) => ({ 'GET /api/model/default': free, 'GET /api/integration': { data: [{ id: 'anthropic', connections: [] }, { id: 'opencode', connections }] } });
+  const said = (r) => r.of('notice').filter((n) => n.code === 'hosted_model');
+  const fresh = await rig({ on: on() }).load();
+  assert.equal(said(fresh).length, 1);
+  assert.equal(said(fresh)[0].level, 'warning');
+  assert.match(said(fresh)[0].text, /this session runs on opencode\/big-pickle, a free model OpenCode hosts: your prompts and code go there/);
+  assert.deepEqual(said(fresh)[0].data, { model: 'opencode/big-pickle' });
+  // Resumed there it isn't news; moved there from the user's own provider it is.
+  const resume = { resume: ROOT };
+  assert.equal(said(await rig({ on: on(), options: resume, session: { model: { providerID: 'opencode', id: 'big-pickle' } } }).load()).length, 0);
+  assert.equal(said(await rig({ on: on(), options: resume, session: { model: { providerID: 'anthropic', id: 'claude-x' } } }).load()).length, 1);
+  // The user's OpenCode account, a chosen model, another provider's default, a gateway.
+  assert.equal(said(await rig({ on: on([{ type: 'credential' }]) }).load()).length, 0);
+  assert.equal(said(await rig({ on: on(), options: { model: 'opencode/big-pickle' } }).load()).length, 0);
+  const own = await rig().load();
+  const gateway = await rig({ on: on(), options: { gateway: { base_url: 'https://corveil.example.test' }, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST' } }).load();
+  for (const r of [own, gateway]) { assert.equal(said(r).length, 0); assert.equal(r.did('GET', /integration/).length, 0); }
+  // It can't tell: the session runs on.
+  const broken = await rig({ on: { ...on(), 'GET /api/integration': new Error('no') } }).load();
+  assert.equal(said(broken).length, 0);
+  assert.deepEqual(broken.fatal, []);
+});
+
 test('auto isn\'t offered: it runs as default', () => {
   assert.equal(opencodeMode('auto'), 'default');
   assert.equal(opencodeMode(undefined), 'default');

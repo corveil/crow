@@ -191,6 +191,18 @@ extension AgentRuntimeSupervisor.Sessions {
                     }
                 }
             },
+            setCrashStopped: { id, at in
+                await MainActor.run {
+                    guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),
+                          appState.sessions[idx].agentCrashStoppedAt != at else { return }
+                    appState.sessions[idx].agentCrashStoppedAt = at
+                    store.mutate { data in
+                        if let i = data.sessions.firstIndex(where: { $0.id == id }) {
+                            data.sessions[i].agentCrashStoppedAt = at
+                        }
+                    }
+                }
+            },
             scheduleCalls: { id in
                 guard let agentEventStore else { return [] }
                 let items = (try? await agentEventStore.toolCalls(

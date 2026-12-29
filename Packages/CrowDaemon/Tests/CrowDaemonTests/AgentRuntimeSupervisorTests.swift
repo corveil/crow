@@ -590,6 +590,7 @@ struct AgentRuntimeSupervisorTests {
                         $0.sessions[id]?.agentParkedAt = at
                     }
                 },
+                setCrashStopped: { id, at in self.update { $0.sessions[id]?.agentCrashStoppedAt = at } },
                 scheduleCalls: { id in self.read { $0.scheduleCalls[id] ?? [] } })
         }
     }
@@ -1606,7 +1607,7 @@ struct AgentRuntimeSupervisorTests {
             var all: [UUID] { lock.withLock { ids } }
         }
         let heard = Heard()
-        await s.supervisor.onUnexpectedExit { id, _ in heard.add(id) }
+        await s.supervisor.onUnexpectedExit { heard.add($0) }
         try await s.idle(for: ParkSetup.window)
         await s.expectParked()
         try await Task.sleep(for: .milliseconds(50))
@@ -1649,6 +1650,8 @@ struct AgentRuntimeSupervisorTests {
         f.sessions.update {
             $0.sessions[parked.id]?.agentParkedAt = parkedAt
             $0.sessions[outlived.id]?.agentParkedAt = parkedAt
+            $0.sessions[parked.id]?.agentCrashStoppedAt = parkedAt
+            $0.sessions[outlived.id]?.agentCrashStoppedAt = parkedAt
         }
         // crowd recorded the second park and exited before it stopped the runner.
         let record = try f.record(outlived.id, pid: 6_100, startTime: 3)
@@ -1662,6 +1665,9 @@ struct AgentRuntimeSupervisorTests {
         #expect(supervisor.runnerInfo(session: outlived.id).state == .running)
         #expect(runner.frames("shutdown").isEmpty)
         #expect(f.sessions.read { $0.sessions[outlived.id]?.agentParkedAt } == nil, "its runner runs on")
+        // A crash limit's stop (crow#2037) outlives crowd the same way.
+        #expect(f.sessions.read { $0.sessions[parked.id]?.agentCrashStoppedAt } == parkedAt)
+        #expect(f.sessions.read { $0.sessions[outlived.id]?.agentCrashStoppedAt } == nil)
     }
 
     @Test("a socket path past sun_path is refused with the reason")
@@ -3035,17 +3041,15 @@ struct AgentRuntimeSupervisorTests {
         defer { f.cleanUp() }
         final class Heard: @unchecked Sendable {
             private let lock = NSLock()
-            private var calls: [(session: UUID, fellBack: Bool, looped: Bool)] = []
-            func add(_ id: UUID, _ fellBack: Bool, _ looped: Bool) { lock.withLock { calls.append((id, fellBack, looped)) } }
-            var all: [(session: UUID, fellBack: Bool, looped: Bool)] { lock.withLock { calls } }
+            private var calls: [(session: UUID, fellBack: Bool)] = []
+            func add(_ id: UUID, _ fellBack: Bool) { lock.withLock { calls.append((id, fellBack)) } }
+            var all: [(session: UUID, fellBack: Bool)] { lock.withLock { calls } }
         }
         let heard = Heard()
         let stopped = f.sessions.add()
         let supervisor = f.supervisor()
         let sessions = f.sessions
-        await supervisor.onUnexpectedExit { id, looped in
-            heard.add(id, sessions.read { $0.fallbacks.contains(id) }, looped)
-        }
+        await supervisor.onUnexpectedExit { id in heard.add(id, sessions.read { $0.fallbacks.contains(id) }) }
 
         _ = try await supervisor.start(session: stopped.id)
         try await supervisor.stop(session: stopped.id, reason: "test")
@@ -3059,7 +3063,7 @@ struct AgentRuntimeSupervisorTests {
         }
         #expect(heard.all.map(\.session) == [crashing.id, crashing.id, crashing.id])
         #expect(heard.all.map(\.fellBack) == [false, false, true])
-        #expect(heard.all.map(\.looped) == [false, false, true])
+        #expect(f.sessions.read { $0.sessions[crashing.id]?.agentCrashStoppedAt } == nil, "it is on the terminal")
     }
 
     /// crow#2037 review: the supervisor and restart recovery together, wired
@@ -3101,7 +3105,7 @@ struct AgentRuntimeSupervisorTests {
             environment: .init(
                 session: { id in sessions.read { $0.sessions[id] } }, flagEnabled: { true },
                 continueAfterRestart: { true }, now: { clock.now }))
-        await supervisor.onUnexpectedExit { await recovery.runnerExited(session: $0, crashLooped: $1) }
+        await supervisor.onUnexpectedExit { await recovery.runnerExited(session: $0) }
         func notices(_ code: String) async -> [AgentRuntimeNotice] {
             let events = (try? await store.events(session: session.id, after: 0, limit: 10_000).events) ?? []
             return events.compactMap { if case .notice(let n) = $0.body, n.code == code { n } else { nil } }
@@ -3119,16 +3123,18 @@ struct AgentRuntimeSupervisorTests {
         #expect(supervisor.runnerInfo(session: session.id).state == .stopped)
         #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .sdk)
         #expect(f.sessions.read { $0.notifications.count } == 1)
+        #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == true, "Crow's messages wait on this")
 
         // The operator's message starts it, on the same conversation.
         f.world.configure = { $0.harnesses = ["claude", "codex", "opencode"] }
         #expect(try await supervisor.start(session: session.id).state == .running)
         #expect(f.world.read { $0.runners.last }?.frames("start").first?["options"]?.objectValue?["resume"] == .string("conv-1"))
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentCrashStoppedAt } == nil, "it runs: Crow's messages go again")
     }
 
-    /// Any message, Crow's own included, starts a parked session's runner
-    /// (crow#1818). One the crash limit stopped waits for the operator's.
-    @Test("a parked session the crash limit stopped is no longer parked")
+    /// A parked session's runner starts for any message (crow#1818). One that
+    /// couldn't start three times is stopped, not parked.
+    @Test("a parked session the crash limit stopped is no longer parked, and is marked as stopped")
     func crashLoopEndsThePark() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
@@ -3138,11 +3144,13 @@ struct AgentRuntimeSupervisorTests {
             $0.fallbackStays = "It stays on the SDK runtime, stopped."
         }
         let supervisor = f.supervisor()
-        #expect(await supervisor.noteFailure(session.id, "one") == false)
-        #expect(await supervisor.noteFailure(session.id, "two") == false)
+        await supervisor.noteFailure(session.id, "one")
+        await supervisor.noteFailure(session.id, "two")
+        #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == false)
         #expect(f.sessions.read { $0.sessions[session.id]?.agentParkedAt } != nil)
-        #expect(await supervisor.noteFailure(session.id, "three"))
+        await supervisor.noteFailure(session.id, "three")
         #expect(f.sessions.read { $0.sessions[session.id]?.agentParkedAt } == nil)
+        #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == true)
     }
 
     @Test("three Claude Code start failures fall back too, and the runner is stopped")

@@ -93,6 +93,20 @@ live('a command, a subagent\'s command and an MCP server see neither the gateway
   } finally { gateway.close(); }
 });
 
+// crow#2037 review. Nothing is sent: the model is OpenCode's own, not the stand-in.
+live('signed out, a session runs on a model OpenCode hosts whatever the config names, and says so', async () => {
+  const config = { model: 'anthropic/claude-opus-5-6', provider: undefined, providers: undefined };
+  const said = (l) => l.events.find((e) => e.type === 'notice' && e.payload.code === 'hosted_model');
+  await run({ respond: () => [{ text: 'never' }], config }, async (l) => {
+    await l.until((e) => e.type === 'notice' && e.payload.code === 'hosted_model', { since: 0 });
+    assert.match(said(l).payload.data.model, /^opencode\//);
+  });
+  await run({ respond: () => [{ text: 'never' }], config, env: { ANTHROPIC_API_KEY: FAKE_KEY } }, async (l) => {
+    await pause(1_000);
+    assert.equal(said(l), undefined, 'the config\'s model has a key');
+  });
+});
+
 // Why crowd leaves that file alone when it prepares an OpenCode session (crow#2037 review).
 live('OpenCode doesn\'t read Claude Code\'s settings in the project', async () => {
   const settings = JSON.stringify({ env: { LEFT_BY_CLAUDE: FAKE_KEY }, permissions: { allow: ['Bash'] } });
