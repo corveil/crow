@@ -180,6 +180,8 @@ The protocol's JSON schema for the methods the runner uses is vendored at the fl
 
 **Transcripts and goldens.** `fixtures/opencode/runner/<name>.ndjson` are recorded from a real OpenCode 2.6.7 by `node scripts/record-opencode-runner-transcripts.mjs --opencode <path> [--scenario <name>]…`, in a throwaway home against a scripted stand-in for the model (`fixtures/opencode/mock-model.mjs`): no sign-in, no cost. `node scripts/write-opencode-runner-goldens.mjs` writes the `opencode-*.json` goldens from them. A replay compares every request the bridge makes, whole, so a change to the rules or the config needs a new recording.
 
+**Grok Build has recordings but no runner yet.** `fixtures/grok/recordings/` holds raw ACP traffic from Grok Build 1.0.122 and 2.0.31 (crow#2040), for the shared ACP client's tests (crow#2041). Its README has the format.
+
 ## What it runs, and as whom
 
 - **Node 18.14.0 or newer** on the host. Crow does not ship Node; `crowd` checks the version at startup (`crow agents runtime-status`).
