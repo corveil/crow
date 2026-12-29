@@ -4,7 +4,7 @@ const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
 
 // CROW-917 behaviour test: the Select-sessions toggle lives in the far-right
-// sidebar icon column (`sidebarIconColumn`), stacked under bell/gear/+. Runs the
+// sidebar icon column (`sidebarIconColumn`), stacked under gear/+. Runs the
 // REAL app.js under jsdom and drives the `.nav-select` button — a string guard
 // proves only that the code moved files; this proves the behaviour survived the
 // move (toggles `selectionMode`, and clears `selectedSessionIDs` on cancel). Same
@@ -28,6 +28,8 @@ const dom = new JSDOM(
   { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' }
 );
 const { window } = dom;
+// What a build that still had the bell left behind.
+window.localStorage.setItem('crow.notif.history', '[{"ts":1,"title":"secret"}]');
 window.WebSocket = function () {
   return { send() {}, close() {},
     set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
@@ -49,6 +51,12 @@ const check = (name, cond) => { if (cond) { pass++; console.log('  ✓ ' + name)
 const selBtn = () => T.sidebarIconColumn().querySelector('.nav-select');
 
 T.neuterRender();
+
+console.log('\nThe notifications bell is gone:');
+check('the icon column is gear, +, select',
+  T.sidebarIconColumn().children.length === 3 && !T.sidebarIconColumn().querySelector('.tk-bell'));
+check('boot drops the notification history an older build stored',
+  window.localStorage.getItem('crow.notif.history') === null);
 
 console.log('\nSelect toggle — idle → active:');
 T.selectionMode = false;

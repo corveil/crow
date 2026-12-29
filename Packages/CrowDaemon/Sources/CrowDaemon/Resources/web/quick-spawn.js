@@ -1,7 +1,9 @@
 'use strict';
 // Crow web UI — New: one box that starts anything (crow#1834, crow#1988).
 //
-// The sidebar's "+" opens it in the main pane. Type what you want, or paste an
+// The sidebar's "+" opens it in the middle of the main pane, under a question
+// that names the repo ("What should we build in widgets?"): the name is the
+// Repo select. Type what you want, or paste an
 // issue or pull request link, and one line says what Start will do with it.
 // new-box.js decides that; this file draws the box, sends it, and keeps the
 // sidebar's Starting rows. Nothing here goes through a Manager's conversation.
@@ -370,12 +372,28 @@ function quickSpawnCard(hostOn) {
   const d = quickSpawnDraft;
   if (!d.choices) d.choices = newBoxChoices();
   const card = el('div', 'quick-spawn');
-  const head = el('div', 'board-head');
-  head.appendChild(el('div', 'board-title', 'New'));
-  card.appendChild(head);
+  // The question, with the Repo select in it: the select lies unseen over the
+  // name, so the name reads as part of the sentence and a press opens the
+  // system's own picker (quickSpawnUpdateHero).
+  const hero = el('h1', 'qs-hero');
+  hero.appendChild(el('span', 'qs-hero-ask'));
+  const repoLabel = el('span', 'qs-hero-repo');
+  const repoPick = el('span', 'qs-repo-pick');
+  const repoName = el('span', 'qs-repo-name');
+  repoName.setAttribute('aria-hidden', 'true');
+  repoPick.appendChild(repoName);
+  repoLabel.append(repoPick, el('span', 'qs-hero-end', '?'));
+  hero.appendChild(repoLabel);
+  card.appendChild(hero);
 
+  // One frame: the text, and under it how it runs, where, and Start.
+  const box = el('div', 'qs-box');
   const ta = el('textarea', 'text-prompt-input qs-prompt');
-  card.appendChild(ta);
+  box.appendChild(ta);
+  const bar = el('div', 'qs-bar');
+  bar.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
+  box.appendChild(bar);
+  card.appendChild(box);
   // Read out as it changes: it is what the box will do.
   const plan = el('div', 'nb-plan');
   plan.setAttribute('role', 'status');
@@ -406,8 +424,6 @@ function quickSpawnCard(hostOn) {
     if (d.workspace) quickSpawnLoadRepos(d.workspace, quickSpawnLoadGen);
   };
   wsLabel.appendChild(ws);
-  const repoLabel = el('label', 'qs-field');
-  repoLabel.appendChild(el('span', 'qs-label', 'Repo'));
   const repo = el('select', 'text-prompt-input qs-repo');
   repo.setAttribute('aria-label', 'Repo');
   repo.onchange = () => {
@@ -416,9 +432,9 @@ function quickSpawnCard(hostOn) {
     d.error = '';
     quickSpawnRerender();
   };
-  repoLabel.appendChild(repo);
-  pickers.append(wsLabel, repoLabel);
-  card.appendChild(pickers);
+  repoPick.appendChild(repo);
+  pickers.append(wsLabel);
+  bar.appendChild(pickers);
 
   // Which machine starts it (crow#1941): the Host field, reading this box as
   // the first message. This machine starts it itself, as without the field; a
@@ -442,10 +458,9 @@ function quickSpawnCard(hostOn) {
     host.note.classList.add('qs-host-note');
     card.appendChild(host.note);
   }
-  card.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
   card.appendChild(el('div', 'qs-note'));
 
-  ta.rows = 6;
+  ta.rows = 4;
   ta.placeholder = 'What do you want done? Or paste an issue or pull request link.';
   ta.setAttribute('aria-label', 'What to start');
   ta.value = d.text;
@@ -476,12 +491,12 @@ function quickSpawnCard(hostOn) {
   error.setAttribute('role', 'alert');
   card.appendChild(error);
 
-  const actions = el('div', 'qs-actions');
   const log = el('a', 'qs-manager', 'Dispatch log');
   log.href = '#/dispatch-log';
   log.title = 'Every start from an issue link, and what came of it';
   log.onclick = (e) => { e.preventDefault(); selectBoard('dispatch-log'); };
-  actions.appendChild(log);
+  card.appendChild(log);
+  const actions = el('div', 'qs-actions');
   const next = el('button', 'text-prompt-btn qs-send-next', 'Start & next');
   next.type = 'button';
   next.title = 'Start it in the background and leave a fresh box (⌘/Ctrl+Enter)';
@@ -494,7 +509,7 @@ function quickSpawnCard(hostOn) {
     quickSpawnSend({ background: !!(e.metaKey || e.ctrlKey) });
   };
   actions.append(next, send);
-  card.appendChild(actions);
+  bar.appendChild(actions);
   return card;
 }
 
@@ -554,6 +569,8 @@ function quickSpawnUpdate(card) {
   }
   repo.value = d.manager ? NEW_BOX_NO_REPO : asks ? '' : d.repo;
   repo.disabled = busy || !d.workspace || wsGone;
+
+  quickSpawnUpdateHero(card, isLink, asks);
 
   // What stops a start before crowd is asked.
   const note = card.querySelector('.qs-note');
@@ -661,6 +678,27 @@ function quickSpawnUpdate(card) {
   quickSpawnUpdateButtons(card);
 }
 
+// The question over the box. With a repo it names it; with none picked, or "No
+// repo", the select sits under the question; a link names its own repo.
+function quickSpawnUpdateHero(card, isLink, asks) {
+  const d = quickSpawnDraft;
+  const repo = card.querySelector('.qs-repo');
+  const inline = !d.manager && !asks;
+  const ask = isLink ? 'What should we build?'
+    : d.manager ? 'What should we work on?'
+      : inline ? 'What should we build in' : 'What should we build?';
+  const askEl = card.querySelector('.qs-hero-ask');
+  if (askEl.textContent !== ask) askEl.textContent = ask;
+  card.querySelector('.qs-hero').classList.toggle('qs-hero-stacked', !inline);
+  card.querySelector('.qs-hero-repo').hidden = isLink;
+  card.querySelector('.qs-hero-end').hidden = !inline;
+  const shown = repo.selectedOptions[0];
+  const name = d.manager ? 'No repo' : (shown && shown.textContent) || '—';
+  const nameEl = card.querySelector('.qs-repo-name');
+  if (nameEl.textContent !== name) nameEl.textContent = name;
+  card.querySelector('.qs-repo-pick').classList.toggle('qs-repo-off', repo.disabled);
+}
+
 // What the Host field asks and says for a session or a Manager. Returns which.
 function quickSpawnHostFor(cfg, d) {
   const manager = d.manager;
@@ -691,6 +729,11 @@ function quickSpawnUpdateButtons(card) {
   send.disabled = blocked;
   next.disabled = blocked;
   next.hidden = !!holder;
+  // Start lights up once there is something for it to start.
+  const mode = newBoxMode(d);
+  const enough = mode === 'manager' || (!!d.text.trim() && (mode !== 'task' || (!!d.repo && !quickSpawnRepoGone(d))));
+  send.classList.toggle('qs-ready', !blocked && enough && (!!holder || !quickSpawnSdkOff(d)));
+  send.classList.toggle('qs-busy', busy);
   const label = busy ? 'Starting…' : holder ? 'Open session' : 'Start';
   if (send.__label !== label) {
     send.__label = label;

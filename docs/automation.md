@@ -421,6 +421,8 @@ The row shows a failed dispatch until the next dispatch of the same URL or a `cr
 
 **The dispatch log** lists what each start came to, newest first: the URL, when it finished, where it came from (New and the board, `crow:auto`, `crow:explore`, Scratch, MCP), and the session it created (linked) or the step that failed, with the fallback Manager it was handed to (#1806) or why there is none. It is a page of its own: **Log** at the top of the Ticket board, or `#/dispatch-log`. [`crow dispatch-log`](cli-reference.md#crow-dispatch-log) prints the same. crowd keeps the last 200 entries in `~/.local/share/crow/dispatch-log.json`, across restarts.
 
+**The Manager as a list of what is open** is a [trial](trial-flags.md): `crow flag on manager.openList`, or Settings → Experimental → Trials. **Manager** in the sidebar then opens `#/manager` instead of the primary Manager's conversation. The page has the starts that failed, each linked to the Manager Crow opened to finish it, and every open session under Needs you, Working and Later. A failed start leaves the list when the link starts, when that Manager is finished or deleted, or, with no Manager to take it, after 7 days. How a link starts is the same either way, and nothing is locked: **Open conversation** opens the primary Manager's conversation, and so do the session switcher, notifications and direct links.
+
 Until crow#1988 this was an experimental flag (`deterministicDispatch.enabled`, `crow automation set --deterministic-dispatch`), which also locked the primary Manager. Both are gone: a value left in `config.json` is ignored. See [ADR 0048](adr/0048-one-new-box-and-one-path-for-ticket-links.md).
 
 ### Cascading an epic
@@ -633,7 +635,7 @@ A second PR whose branch is checked out in the session's **primary** worktree (t
 
 ### New: one box that starts anything
 
-**+** in the web sidebar opens **New** in the main pane (`#/new-session`): one box that takes a request in your own words, an issue link or a pull request link (crow#1834, crow#1988). A line under the box says what Start will do, before you press it.
+**+** in the web sidebar opens **New** in the main pane (`#/new-session`): one box that takes a request in your own words, an issue link or a pull request link (crow#1834, crow#1988). It sits in the middle of the pane under a question, **What should we build in `<repo>`?**, and the repo's name there is the Repo picker. A line under the box says what Start will do, before you press it. Start fills in once there is something to start.
 
 | In the box | Start makes |
 |---|---|
@@ -702,6 +704,7 @@ The Inbox also has items that are no session: a dispatch run waiting for approva
 
   Terminal rows get **Needs you** from a permission prompt or question, and **Working** from their hooks, timed from the last prompt. Their other states (Finished, Waiting, Agent exited, the usage limit) show as a badge. **Merge blocked**, **Rebase stuck**, **Second PR** and **Release needs you** are badges too.
 - **Finishing and setting aside.** The header and the row's menu have the same two actions: **Finish** moves the session to Done, and asks whether to close its issue too when it has an open one; **Snooze…** moves it to Later. **Reopen** and **Unsnooze** undo them. **Delete** is for a finished session, or for any with the sidebar's select mode. **Rename** is in the menu, so it works on a phone.
+- **Copying a session's ID.** Right-click its row (on a phone, long-press it or tap its ⋯) and pick **Copy session ID**. It is the UUID that `crow` commands take as `--session`.
 
 ## Nested sessions
 
@@ -782,7 +785,7 @@ watcher acts:
 | Branch Rebased           | An auto-rebase (or merge) succeeded and pushed                              |
 | Rebase Conflicts         | An auto-rebase hit conflicts (needs attention — deliberately harsher tone) |
 | Rebase Stuck             | An auto-rebase can't proceed — a dirty worktree (Crow's own `.claude/settings.local.json` edits don't count, CROW-1785), or local commits a force-push would destroy (needs attention; fires once per PR + reason) |
-| CI Queue Needs You       | The experimental [CI queue controller](ci-queue-controller.md) needs a decision: a holder lost `ci:full`, a failure got no fix, a session PR is on Ask me, a green PR won't merge, or it stripped a PR you may have labeled by hand. Carries buttons |
+| CI Queue Needs You       | The experimental [CI queue controller](ci-queue-controller.md) needs a decision: a holder lost `ci:full`, a failure got no fix, a session PR is on Ask me, a green PR won't merge, or it stripped a PR you may have labeled by hand. Answer it on the [Merge train page](merge-train.md#where-it-shows) |
 | Config Reloaded          | `{devRoot}/.claude/config.json` changed and was picked up               |
 
 Each has its own **Enabled / Play sound / System notification / Sound** row under
@@ -793,12 +796,6 @@ session they belong to — an action Crow took on your behalf is worth surfacing
 Transport is the existing `/rpc` WebSocket: the daemon broadcasts an idless JSON-RPC
 `notify` frame (`EventHub.notifyFrame`), which the web client turns into a chime plus a
 browser/Tauri notification with the same 2s per-`(key, event)` dedup as everything else.
-
-A frame may carry `actions` (crow#1787): buttons, each either an RPC call (`{label, method,
-params, cli}`) or a link (`{label, url}`). The notification center (the bell) shows them on the
-entry, and a click answers it once. The client calls only the RPCs it allows
-(`ci-queue-control`, `set-autonomy`), whatever a frame says, and opens only http(s) links.
-The CI queue controller's decisions use them; every other event's frame is unchanged.
 
 ## Per-PR feature notes
 

@@ -2301,7 +2301,7 @@ crow ci-queue stop --repo corveil/corveil              # no more queue writes in
 crow ci-queue start --repo corveil/corveil
 ```
 
-The decisions only you can make arrive as `ciQueueDecision` notifications with buttons, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
+The decisions only you can make arrive as `ciQueueDecision` notifications, with their buttons on the Merge train page, and each button is one of these verbs (`status` lists them under `decisions[].actions[].cli`). Turning it off with `crow ci-queue set --enabled false` stops every queue write at once and leaves each PR as it is.
 
 ### `crow merge-train status | compare | set`
 
@@ -3052,7 +3052,7 @@ Returns, newest first:
 }
 ```
 
-`files` lists every artifact the web UI can show, each with a `kind` of `image` (PNG, JPG, GIF, WEBP, SVG) or `video` (MP4, WEBM, MOV). `images` is the images alone, in the shape it had before videos were served, so older clients see no change. `path` and `dir` are absolute on-disk locations — use these from a shell. `url` only resolves against the daemon's own web server and is there for the web UI, which streams videos from it with byte ranges so they seek. The directory is the one agents see as `$CROW_ARTIFACTS_DIR`; it lives under `$TMPDIR` and does not survive a reboot.
+`files` lists every artifact the web UI can show, each with a `kind` of `image` (PNG, JPG, GIF, WEBP, SVG) or `video` (MP4, WEBM, MOV). `images` is the images alone, in the shape it had before videos were served, so older clients see no change. `path` and `dir` are absolute on-disk locations — use these from a shell. `url` only resolves against the daemon's own web server and is there for the web UI, which streams videos from it with byte ranges so they seek. Images the agent only opened, which Crow copies there to show in the SDK view (`viewed-<hash>.png`), aren't listed. The directory is the one agents see as `$CROW_ARTIFACTS_DIR`; it lives under `$TMPDIR` and does not survive a reboot.
 
 `pages` lists the decision pages the session registered with `crow page register` (whose `--session` defaults to `$CROW_SESSION_ID`), newest run first, with `kind: "page"` and the fields `crow page list --session <uuid>` gives each one. `url` is the page's claude.ai address, which the web UI opens in a new tab; it's never served from the daemon. `waiting` is the number of items still waiting on a person (null when the page has no `items.json`). If the registry can't be read, `pages` is empty and `crow page list` says why.
 
@@ -4014,6 +4014,23 @@ A parent may have `defaults.maxLiveChildren` live children (5; [`crow defaults s
 The child tells its parent when its run ends, when its PR merges or closes, and when it waits on a question or an approval: crowd types a [child notice](automation.md#child-notices) into the parent's conversation (`notify_parent: true` in the answer). `--no-notify` (`notify: false` on the RPC and the MCP tool) turns that off for this child.
 
 When the session is created but its agent doesn't start, the answer says `agent_started: false` and its `warning` gives the `crow start-agent --session <id> --prompt-file <path>` that starts it. `prompt_path` is `null` when the prompt file couldn't be written; the warning then says to pass the brief with `--prompt`.
+
+### `crow inbox dismiss`
+
+Puts away an [Inbox](agent-runtime.md#the-inbox) card that is no session and has nothing to answer, as its **Dismiss** button does, in every browser.
+
+```bash
+crow inbox dismiss --kind merge_alert --id acme/api
+crow inbox dismiss --kind failing_job --id 3f2c9a10-1111-4222-8333-444455556666
+crow inbox dismiss --kind release --id acme/api@v0.6.0
+```
+
+| Flag     | Required | Description |
+| -------- | -------- | ----------- |
+| `--kind` | yes      | `merge_alert` (a repo whose merges cost more than usual), `failing_job`, or `release` (a record that can't be read) |
+| `--id`   | yes      | The repo as `owner/name`, the job's UUID, or the release's id |
+
+It hides what the card says now and nothing newer: another alert, a job that succeeded and then kept failing again, or another reason shows again. Nothing is fixed by it. `crow list-sessions` leaves a dismissed alert or job out of `merge_alerts` and `failing_jobs`, and marks a dismissed release `dismissed: true`. The answer is `{"kind", "id", "dismissed"}`; `dismissed` is `false` when there is no such card. To set a session aside, use [`crow snooze-session`](automation.md#snooze).
 
 ### `crow pr-offer list` / `crow pr-offer dismiss`
 

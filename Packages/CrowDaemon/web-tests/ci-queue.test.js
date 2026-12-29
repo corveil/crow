@@ -13,8 +13,8 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //   - every row button calls ci-queue-control with the repo, action and PR,
 //     the RPC behind `crow ci-queue <action>`; an Ask me PR's Ship and Hold
 //     call set-autonomy with its session, and a PR on Hold is offered neither;
-//   - a notify frame's `actions` reach the notification history, only the
-//     allowed RPCs and http(s) links survive, and a button calls its RPC.
+//   - of a decision's `actions`, only the allowed RPCs and http(s) links
+//     survive, and a button calls its RPC.
 
 const epilogue = `
 ;globalThis.__t = {
@@ -24,9 +24,6 @@ const epilogue = `
   saveSettings: () => window.CrowSettings && window.CrowSettings.save && window.CrowSettings.save(),
   notifActions: (a) => notifActions(a),
   notifActionButton: (a, done) => notifActionButton(a, done),
-  onServerNotify: (p) => onServerNotify(p),
-  history: () => notifHistory,
-  arm: () => { _soundArmed = true; uiConfig.notifications = { events: {}, globalMute: false }; },
 };
 `;
 
@@ -236,7 +233,7 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.ciq-row'))
     check('no queue on the page', !/CI queue/.test(board(doc).textContent) && !doc.querySelector('.ciq-repo'));
   }
 
-  console.log('\nNotification buttons');
+  console.log('\nDecision buttons');
   {
     const { T, doc, state, opened } = load();
     const kept = T.notifActions([
@@ -248,19 +245,9 @@ const rowFor = (doc, n) => Array.from(doc.querySelectorAll('.ciq-row'))
     ]);
     check('only allowed RPCs and http(s) links survive', kept.map((a) => a.label).join(',') === 'Hold,Open PR');
 
-    T.arm();
-    await T.onServerNotify({
-      event: 'ciQueueDecision', key: 'https://github.com/o/r/pull/3', title: 'CI queue: no fix for #3 yet', body: 'b',
-      actions: [{ label: 'Skip (hold it)', method: 'ci-queue-control', params: { repo: 'o/r', action: 'hold', pr: 3 } },
-        { label: 'Evil', method: 'set-config', params: {} }],
-    });
-    const entry = T.history().find((e) => e.event === 'ciQueueDecision');
-    check('the decision reaches the history', !!entry);
-    check('with its allowed actions only', !!entry && entry.actions.length === 1 && entry.actions[0].label === 'Skip (hold it)');
-
     state.calls.length = 0;
     let done = null;
-    const b = T.notifActionButton(entry.actions[0], (s) => { done = s; });
+    const b = T.notifActionButton(kept[0], (s) => { done = s; });
     doc.body.appendChild(b);
     b.click();
     await settle();

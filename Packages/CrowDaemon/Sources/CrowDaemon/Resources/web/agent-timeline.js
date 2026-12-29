@@ -128,7 +128,8 @@ function agentMarkdownBlocks(text) {
 
 // markdown-it 14.1.1, vendored at /markdown-it.min.js, with the Chat view's
 // options: raw HTML escaped, links limited to http(s)/mailto and opened in a
-// new tab, images shown as links (the CSP blocks remote images anyway).
+// new tab, remote images shown as links (the CSP blocks them anyway). Unlike
+// Chat, an image or video in the session's artifact folder is shown in place.
 // Loaded on first use; an already-loaded copy is reused.
 let agentMd = null;
 let agentMdLoading = false;
@@ -157,12 +158,67 @@ function agentMarkdown() {
   return null;
 }
 
+// Where the browser gets a file of a session's artifact folder that a message
+// names, `{url, name, video}`, or null for any other destination. The agent
+// writes the folder as `$CROW_ARTIFACTS_DIR`, as question-brief.mjs asks (the
+// open view's session), or as its path, which names the session. Only a bare
+// image or video name counts, as the serve route requires (Artifacts.swift):
+// everything else on the machine stays out of reach.
+function agentArtifactFile(src) {
+  let dest;
+  try { dest = decodeURIComponent(String(src == null ? '' : src).trim()); } catch (_) { return null; }
+  const m = /^(?:(?:file:\/\/)?\/(?:[^\\]*\/)?crow\/artifacts\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})|\$CROW_ARTIFACTS_DIR|\$\{CROW_ARTIFACTS_DIR\})\/([^/\\]+)$/i.exec(dest);
+  if (!m || m[2].includes('..')) return null;
+  const type = /\.(?:(png|jpe?g|gif|webp|svg)|mp4|webm|mov)$/i.exec(m[2]);
+  const session = m[1] || (typeof agentView !== 'undefined' && agentView ? agentView.sessionId : null);
+  if (!type || !session) return null;
+  return { url: '/artifacts/' + encodeURIComponent(session) + '/' + encodeURIComponent(m[2]), name: m[2], video: !type[1] };
+}
+
+// An image of the artifact folder as a button that opens it full size. One
+// that can't be loaded (the folder is cleared on a restart) says so by name.
+function agentImageButton(url, alt, className) {
+  const button = el('button', 'agent-image ' + className);
+  button.type = 'button';
+  button.title = alt;
+  button.setAttribute('aria-label', 'Open image: ' + alt);
+  const img = document.createElement('img');
+  img.alt = alt;
+  img.loading = 'lazy';
+  button.appendChild(img);
+  agentWireImage(button);
+  img.src = url;
+  return button;
+}
+
+function agentWireImage(button) {
+  const img = button.querySelector('img');
+  button.onclick = (ev) => {
+    // It may sit inside a link.
+    ev.preventDefault();
+    ev.stopPropagation();
+    openLightbox(img.getAttribute('src'), img.alt);
+  };
+  // It takes its height only now: a log that follows the newest row still does.
+  img.addEventListener('load', () => {
+    const log = button.closest('#agent-log');
+    if (log && typeof agentView !== 'undefined' && agentView && agentView.stuck) log.scrollTop = log.scrollHeight;
+  });
+  img.addEventListener('error', () => {
+    const gone = el('span', 'agent-image-gone', img.alt + ' (image no longer available)');
+    if (button.parentNode) button.parentNode.replaceChild(gone, button);
+  });
+}
+
 function agentBuildMarkdown(markdownit) {
   const md = markdownit({ html: false, linkify: true, breaks: true });
-  md.validateLink = (url) => /^(https?:|mailto:)/i.test(String(url).trim());
+  const webLink = (url) => /^(https?:|mailto:)/i.test(String(url).trim());
+  md.validateLink = (url) => webLink(url) || !!agentArtifactFile(url);
   const linkOpen = md.renderer.rules.link_open
     || ((tokens, idx, opts, env, self) => self.renderToken(tokens, idx, opts));
   md.renderer.rules.link_open = (tokens, idx, opts, env, self) => {
+    const file = agentArtifactFile(tokens[idx].attrGet('href'));
+    if (file) tokens[idx].attrSet('href', file.url);
     tokens[idx].attrSet('target', '_blank');
     tokens[idx].attrSet('rel', 'noopener noreferrer');
     return linkOpen(tokens, idx, opts, env, self);
@@ -170,8 +226,17 @@ function agentBuildMarkdown(markdownit) {
   md.renderer.rules.image = (tokens, idx) => {
     const t = tokens[idx];
     const src = t.attrGet('src') || '';
-    const alt = md.utils.escapeHtml(t.content || src);
-    if (!md.validateLink(src)) return alt;
+    const file = agentArtifactFile(src);
+    const alt = md.utils.escapeHtml(t.content || (file ? file.name : src));
+    if (file) {
+      const url = md.utils.escapeHtml(file.url);
+      // Wired by agentFillMarkdown: the CSP allows no inline handler.
+      return file.video
+        ? '<video class="agent-md-video" controls playsinline preload="metadata" src="' + url + '" title="' + alt + '"></video>'
+        : '<button type="button" class="agent-image agent-md-image" title="' + alt + '" aria-label="Open image: ' + alt
+          + '"><img src="' + url + '" alt="' + alt + '" loading="lazy"></button>';
+    }
+    if (!webLink(src)) return alt;
     return '<a href="' + md.utils.escapeHtml(src) + '" target="_blank" rel="noopener noreferrer">' + alt + '</a>';
   };
   return md;
@@ -184,7 +249,12 @@ function agentFillMarkdown(node, text) {
   // Each code block gets its own Copy (message-copy.js, crow#1739). A
   // streamed block is filled afresh whenever its source changes and kept
   // whole otherwise, so its Copy is neither lost nor doubled.
-  if (md) { node.innerHTML = md.render(text); addChatCodeCopy(node); return; }
+  if (md) {
+    node.innerHTML = md.render(text);
+    addChatCodeCopy(node);
+    for (const button of node.querySelectorAll('.agent-md-image')) agentWireImage(button);
+    return;
+  }
   node.textContent = '';
   node.appendChild(el('p', 'agent-md-plain', text));
 }
@@ -528,9 +598,25 @@ function agentWithStandIns(entries) {
 // Row types the layout makes, never an item's kind. A file that makes rows
 // of its own adds their types.
 const AGENT_LAYOUT_ROWS = new Set([
-  'user', 'assistant', 'tool', 'tool-group', 'call', 'fold', 'turn-error',
+  'user', 'assistant', 'tool', 'tool-group', 'viewed-images', 'call', 'fold', 'turn-error',
   'thinking-live', 'working', 'generic',
 ]);
+
+// The images a group's calls opened, each once: the runner kept them in the
+// session's artifact folder (image-files.mjs). They get a row of their own
+// under the group, so they show while it is closed.
+function agentViewedImages(items) {
+  const byName = new Map();
+  for (const item of items) {
+    if (item.kind !== 'tool_call' || !Array.isArray(item.images)) continue;
+    const input = agentInput(item);
+    for (const image of item.images) {
+      if (!image || typeof image.name !== 'string' || !image.name || byName.has(image.name)) continue;
+      byName.set(image.name, { name: image.name, label: agentBaseName(input.file_path || input.path) || image.name });
+    }
+  }
+  return [...byName.values()];
+}
 
 // Adjacent tool calls and thinking of one turn become one group; a group of
 // one shows that item in place. `ctx.live` is true inside the active turn.
@@ -563,6 +649,8 @@ function agentGroupRows(entries, ctx) {
           : { type: 'call', key: i.item_id, item: i, live: ctx.live && AGENT_OPEN_ITEM.has(i.status) })),
       });
     }
+    const images = agentViewedImages(group);
+    if (images.length) rows.push({ type: 'viewed-images', key: 'images:' + group[0].item_id, images });
     group = [];
   };
   for (const item of entries) {
@@ -788,6 +876,7 @@ function agentRowSig(row) {
   switch (row.type) {
     case 'tool-group':
       return [row.header, row.live, row.failed, row.items.map(agentStamp).join(',')].join('|');
+    case 'viewed-images': return JSON.stringify(row.images);
     case 'fold': return row.label;
     case 'turn-error': return JSON.stringify(row.turn && row.turn.failure || null);
     case 'thinking-live': return row.shimmer + '|' + !!row.standby;
@@ -1030,6 +1119,18 @@ agentRowRenderers['tool-group'] = (row, ctx, extra) => {
   d.appendChild(body);
   d.__agentBody = body;
   return agentRedraw(ctx, d);
+};
+
+// Redrawn into its node, so an image already there isn't asked for again.
+agentRowRenderers['viewed-images'] = (row, ctx) => {
+  const sessionId = typeof agentView !== 'undefined' && agentView ? agentView.sessionId : null;
+  const node = el('div', 'agent-viewed-images');
+  if (!sessionId) return node;
+  for (const image of row.images) {
+    node.appendChild(agentImageButton('/artifacts/' + encodeURIComponent(sessionId) + '/' + encodeURIComponent(image.name),
+      image.label, 'agent-viewed-image'));
+  }
+  return agentRedraw(ctx, node);
 };
 
 agentRowRenderers.fold = (row, ctx) => {

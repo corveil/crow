@@ -7,7 +7,7 @@
 // why a PR isn't ready, with Hold / Release / Move first / Let it run on each
 // row and Stop or Start per repo. Every button is a `ci-queue-control` call,
 // the RPC behind `crow ci-queue <action>`. Open decisions show with their
-// buttons, as their notifications do.
+// buttons, which their notifications don't carry.
 
 // Append the queues in `status`. `reload` runs after a button's call worked,
 // `failed(error)` after one that didn't.

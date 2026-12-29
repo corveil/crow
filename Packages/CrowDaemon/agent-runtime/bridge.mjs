@@ -20,6 +20,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import {
   COMPONENT_TOOL_NAME, componentHookAllow, componentServerProblem, isOwnComponentCall, withComponentServer,
 } from './components.mjs';
+import { sniffImageType, viewedImageSaver } from './image-files.mjs';
 import { contentText, createRuntimeTranslator, ids } from './runtime-events.mjs';
 
 export { contentText };
@@ -461,16 +462,7 @@ export function parseMessageContent(content) {
  */
 export const MESSAGE_IMAGE_BUDGET_BYTES = 20 * 1024 * 1024;
 
-/** The image type of `bytes` from their first bytes, or null: never from a file name. */
-export function sniffImageType(bytes) {
-  if (!bytes || bytes.length < 4) return null;
-  const at = (i, list) => list.every((b, j) => bytes[i + j] === b);
-  if (bytes.length >= 8 && at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return 'image/png';
-  if (at(0, [0xff, 0xd8, 0xff])) return 'image/jpeg';
-  if (bytes.length >= 6 && (at(0, [0x47, 0x49, 0x46, 0x38, 0x37, 0x61]) || at(0, [0x47, 0x49, 0x46, 0x38, 0x39, 0x61]))) return 'image/gif';
-  if (bytes.length >= 12 && at(0, [0x52, 0x49, 0x46, 0x46]) && at(8, [0x57, 0x45, 0x42, 0x50])) return 'image/webp';
-  return null;
-}
+export { sniffImageType };
 
 /** Base64 length of `n` bytes. */
 const base64Length = (n) => 4 * Math.ceil(n / 3);
@@ -782,6 +774,8 @@ export function createCanonicalBridge({
 
   const translator = createRuntimeTranslator({
     sessionId, emit: emitEvent, sdkVersion, clock: timers, limits, stallMs,
+    // The session's folder, from the environment its Claude Code gets.
+    saveImage: viewedImageSaver(options.env && options.env.CROW_ARTIFACTS_DIR),
     onTurnClosed: (turnId) => { if (escalation && escalation.turnId === turnId) clearEscalation(); },
     // Claude Code's own cancel (`cancel_async_message`), not in the SDK's
     // published types, so it is feature-detected. Without it, or when the

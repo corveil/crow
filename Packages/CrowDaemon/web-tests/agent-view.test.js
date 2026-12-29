@@ -37,6 +37,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //     time as Chat does (sent; finished, else begun while it streams), live,
 //     imported and on older pages, and none for a missing, unreadable or
 //     epoch time;
+//   - images: a message shows those of the session's artifact folder in place
+//     and no other path or site, and an image a call opened shows under it;
 //   - the spike's UI is gone;
 //   - history (crow#1732, agent-history.js): the main thread pages back
 //     through `get-agent-snapshot` once scrolled near its top, one page at a
@@ -1488,6 +1490,73 @@ async function openSDK(T, id) {
     }));
     check('carried again, they stay carried', T.agentView.carried.has('task1') && T.agentView.carried.has('k1-b'));
     eq('the bar still shows the command', T.doc.querySelector('#agent-request-bar .agent-request-summary').textContent, 'rm -rf build/');
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nImages of the artifact folder show in place:');
+  {
+    const T = load();
+    vm.runInContext(fs.readFileSync(path.join(WEB, 'markdown-it.min.js'), 'utf8'), T.ctx);
+    const opened = [];
+    T.ctx.openLightbox = (url, alt) => opened.push([url, alt]);
+    const stream = await openSDK(T);
+    replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Show me'))]);
+    const say = (text) => { live(stream, upsert(reply('a1', 't1', text, 'running'))); T.flushFrames(); return log(T).querySelector('.agent-assistant'); };
+    const srcs = (node) => [...node.querySelectorAll('img, video')].map((n) => n.getAttribute('src'));
+    const OTHER = '0A1B2C3D-0000-4000-8000-00000000000A';
+
+    let msg = say('Before\n\n![The new header]($CROW_ARTIFACTS_DIR/after.png)\n\nand more');
+    eq('while the reply streams, from the session\'s own folder', srcs(msg), ['/artifacts/' + SDK.id + '/after.png']);
+    const held = msg.querySelector('img');
+    eq('its alt text is the image\'s', held.alt, 'The new header');
+    msg = say('Before\n\n![The new header]($CROW_ARTIFACTS_DIR/after.png)\n\nand more text');
+    check('a growing reply keeps its node', msg.querySelector('img') === held);
+    msg.querySelector('button.agent-image').click();
+    eq('a click opens it full size', opened, [['/artifacts/' + SDK.id + '/after.png', 'The new header']]);
+
+    msg = say('![a](/var/folders/x/T/crow/artifacts/' + OTHER + '/one.png) ![b](</tmp/crow/artifacts/' + OTHER + '/two%20b.webp>) ![c](${CROW_ARTIFACTS_DIR}/run.mp4)');
+    eq('a path names its session; a video plays in place', srcs(msg),
+      ['/artifacts/' + OTHER + '/one.png', '/artifacts/' + OTHER + '/two%20b.webp', '/artifacts/' + SDK.id + '/run.mp4']);
+    check('with controls', msg.querySelector('video').hasAttribute('controls'));
+
+    msg = say(['/etc/secret.png', '$CROW_ARTIFACTS_DIR/../x.png', '$CROW_ARTIFACTS_DIR/%2e%2e%2fx.png', '$CROW_ARTIFACTS_DIR/a/b.png',
+      '$CROW_ARTIFACTS_DIR/notes.txt', '/tmp/crow/artifacts/nope/x.png', 'https://example.com/x.png', 'javascript:x.png', 'data:image/png;base64,AA']
+      .map((p) => '![pic](' + p + ')').join('\n\n'));
+    eq('nothing else is loaded: no other path, folder, type or site', srcs(msg), []);
+    eq('a web image is still a link', [...msg.querySelectorAll('a')].map((a) => a.getAttribute('href')), ['https://example.com/x.png']);
+
+    msg = say('[the shot]($CROW_ARTIFACTS_DIR/after.png) and [a file](/etc/passwd)');
+    eq('a link to an artifact opens it, and no other path is a link', [...msg.querySelectorAll('a')].map((a) => a.getAttribute('href')),
+      ['/artifacts/' + SDK.id + '/after.png']);
+    msg = say('![x" onerror="alert(1)]($CROW_ARTIFACTS_DIR/a.png)');
+    check('alt text can\'t add an attribute', !msg.querySelector('[onerror]') && msg.querySelectorAll('img').length === 1);
+    msg.querySelector('img').dispatchEvent(new T.window.Event('error'));
+    check('an image that is gone says so', !msg.querySelector('img') && msg.textContent.includes('no longer available'));
+  }
+
+  console.log('\nImages the agent opened show under its calls:');
+  {
+    const T = load();
+    const stream = await openSDK(T);
+    const ref = (name) => ({ media_type: 'image/png', byte_length: 1, sha256: 'a'.repeat(64), name });
+    const read = (id, file, images, status) => Object.assign({ item_id: id, turn_id: 't1', kind: 'tool_call', status: status || 'completed',
+      tool_name: 'Read', tool_kind: 'file_read', input: { file_path: file } }, images ? { images } : {});
+    const shown = () => [...log(T).querySelectorAll('.agent-viewed-images img')].map((i) => [i.getAttribute('src'), i.alt]);
+    replay(stream, [started('t1', 0), upsert(user('u1', 't1', 'Look')), upsert(read('r1', '/w/before.png', null, 'running'))]);
+    T.flushFrames();
+    eq('none while the read runs', shown(), []);
+    live(stream, upsert(read('r1', '/w/before.png', [ref('viewed-1.png')])));
+    T.flushFrames();
+    eq('then one, named by its file', shown(), [['/artifacts/' + SDK.id + '/viewed-1.png', 'before.png']]);
+    check('outside the closed call', !log(T).querySelector('details .agent-viewed-images'));
+    const held = log(T).querySelector('.agent-viewed-images');
+    live(stream, upsert(bash('b1', 't1', 'ls', 'completed', 'x')));
+    T.flushFrames();
+    check('it stays, not reloaded, when the call becomes a group', log(T).querySelector('.agent-viewed-images') === held);
+    live(stream, upsert(read('r2', '/w/before.png', [ref('viewed-1.png')])));
+    live(stream, upsert(read('r3', '/w/after.png', [ref('viewed-2.png'), { media_type: 'image/png' }])));
+    T.flushFrames();
+    eq('each image once, in order', shown().map((s) => s[1]), ['before.png', 'after.png']);
   }
 
   if (failed) { console.log('\n' + failed + ' failed'); process.exit(1); }

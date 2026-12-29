@@ -412,6 +412,7 @@ async function newBox(chrome, where, size) {
   }, sel, value);
   const URL_OF = 'https://github.com/acme-industries/warehouse-inventory-api/';
   const states = [
+    ['empty', () => pick('.qs-repo', 'site'), 'Say what you want done'],
     ['request', async () => { await pick('.qs-repo', 'warehouse-inventory-api'); await type('Stop the counts going negative.'); },
       'Starts a Claude session in warehouse-inventory-api'],
     ['options', async () => { await page.run(() => { document.querySelector('.nb-options').open = true; }); await pick('.nb-agent', 'codex');
@@ -489,6 +490,40 @@ async function mergeTrain(chrome, where, size) {
     check(where + ' ' + theme + ': the Merge train page fits', wide.length === 0, wide.slice(0, 6).join('\n       '));
     await shot(page, where + '-merge-train-' + theme);
   }
+  await page.close();
+}
+
+// The Manager as a list of what is open (manager-list.js), with long names.
+async function managerList(chrome, where, size) {
+  const page = await chrome.open(size);
+  const url = 'https://github.com/acme-industries/warehouse-inventory-api/issues/48';
+  await page.run((sessions, entries) => {
+    Object.assign(window.__server, {
+      'list-sessions': { sessions, flags: { 'manager.openList': true } },
+      'list-dispatch-log': { entries, capacity: 200 },
+    });
+  }, [
+    { id: '00000000-0000-0000-0000-000000000000', name: 'Manager', kind: 'manager', status: 'active', is_primary_manager: true },
+    { id: 'F1', name: 'setup warehouse-inventory-api-48', kind: 'manager', status: 'active' },
+    { id: 'S1', name: 'warehouse-inventory-api-51-retry-the-nightly-supplier-import', kind: 'work', status: 'active',
+      repo: 'acme-industries/warehouse-inventory-api', ticket_title: 'Retry the nightly supplier import when the connection drops',
+      ticket_badge: '#51', ticket_url: url, links: [{ type: 'pr', label: 'PR #4821', url }],
+      needs_you: [{ kind: 'merge_blocked', message: 'The merge is blocked: Test (PostgreSQL), Lint and Quick checks failed' }] },
+    { id: 'S2', name: 'paginate', kind: 'work', status: 'active', repo: 'acme-industries/warehouse-inventory-api' },
+  ], [{ id: 'e1', at: AT, url: url + '1', origin: 'crow:auto', explore: false, status: 'error', step: 'create_worktree',
+    message: 'fatal: /Users/someone/Dev/Acme/warehouse-inventory-api-48-count-reserved-stock already exists',
+    fallback_session_id: 'F1', fallback_session_name: 'setup warehouse-inventory-api-48', no_fallback_reason: null }]);
+  await page.run(async () => { await refreshSessions(); selectBoard('manager'); });
+  await page.until('the list', () => document.querySelectorAll('.manager-list-row').length === 3
+    && document.querySelectorAll('#board .dispatch-entry').length === 1);
+  const wide = await page.run(() => {
+    const board = document.getElementById('board');
+    const right = Math.min(innerWidth, board.getBoundingClientRect().right);
+    return [...board.querySelectorAll('*')].filter((n) => n.getClientRects().length && n.getBoundingClientRect().right > right + 0.5)
+      .map((n) => n.tagName + '.' + n.className + ' ' + n.textContent.slice(0, 40));
+  });
+  check(where + ': the Manager list fits', wide.length === 0, wide.slice(0, 6).join('\n       '));
+  await shot(page, where + '-manager-list');
   await page.close();
 }
 
@@ -693,6 +728,9 @@ async function releaseCards(chrome, where, size) {
     console.log('The Merge train page:');
     await mergeTrain(chrome, 'desktop', DESKTOP);
     await mergeTrain(chrome, 'phone', PHONE);
+    console.log('The Manager list:');
+    await managerList(chrome, 'desktop', DESKTOP);
+    await managerList(chrome, 'phone', PHONE);
     console.log('New:');
     await newBox(chrome, 'desktop', DESKTOP);
     await newBox(chrome, 'phone', PHONE);

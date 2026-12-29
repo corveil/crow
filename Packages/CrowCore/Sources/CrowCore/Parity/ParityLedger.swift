@@ -429,6 +429,8 @@ public enum ParityLedger {
         // --pr`.
         .read("pr-offer-list", cli: "pr-offer list"),
         .write("pr-offer-dismiss", cli: "pr-offer dismiss"),
+        // Puts away an Inbox card that is no session and has nothing to answer.
+        .write("inbox-dismiss", cli: "inbox dismiss"),
         // Every start from a ticket link, which the Dispatch log page reads
         // (crow#1805).
         .read("list-dispatch-log", cli: "dispatch-log"),
@@ -533,7 +535,7 @@ public enum ParityLedger {
         .read("automation-get", cli: "automation get"),
         .write("automation-set", cli: "automation set"),
         // crow#1787: the experimental CI queue controller. Un-gated on `/rpc`
-        // (no secrets, and its notification buttons must work from a phone).
+        // (no secrets, and its buttons must work from a phone).
         // `ci-queue-control` backs every action verb (hold, release, order,
         // stop, start, let-run, ack, relabel, leave); `hold` is the row's
         // representative path.
@@ -1205,6 +1207,8 @@ public enum ParityLedger {
         .field("jobs[].runs[].finishedAt", read: "job get", writeNoCLI: jobRunHistoryWhy),
         .field("jobs[].runs[].runStartedAt", read: "job get", writeNoCLI: jobRunHistoryWhy),
         .field("jobs[].runs[].repeated", read: "job get", writeNoCLI: jobRunHistoryWhy),
+        // Read as `failing.since`.
+        .field("jobs[].runs[].streakSince", read: "job get", writeNoCLI: jobRunHistoryWhy),
 
         // MARK: Covered — global defaults (CROW-810)
 

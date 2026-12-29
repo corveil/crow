@@ -22,6 +22,7 @@
 
 import { createHash } from 'node:crypto';
 import { COMPONENT_TOOL_NAME, checkComponent } from './components.mjs';
+import { imageRefs } from './image-files.mjs';
 
 /** The runtime event contract's version, `v` on every event. Equals bridge.mjs `PROTOCOL_VERSION` (tested). */
 export const CONTRACT_VERSION = 1;
@@ -846,6 +847,8 @@ const realClock = {
  *   messages; the bridge calls `messageWithdrawn` for each one it confirms.
  * @param {Function} [deps.onStalled]      `(turnId) => void`: the bridge stops the stalled query.
  * @param {Function} [deps.onConversation] `(conversationId) => void`: the SDK session id to resume.
+ * @param {Function} [deps.saveImage]      `({data}) => ref | null`: keeps an image Claude read
+ *   (image-files.mjs). Without it, as for turns read back, the item lists none.
  * @param {boolean}  [deps.imported]  A translator for a conversation's earlier turns, read back from
  *   Claude Code's transcript (crow#1686, runtime-history.mjs), not for a live query. Its events go out
  *   at once (no live session comes first), its turns are opened and closed with `importedTurnStarted`
@@ -861,6 +864,7 @@ export function createRuntimeTranslator(deps) {
     withdrawMessages = () => {},
     onStalled = () => {},
     onConversation = () => {},
+    saveImage = () => null,
     imported = false,
   } = deps;
   const maxInput = limits.maxToolInputBytes || MAX_TOOL_INPUT_BYTES;
@@ -1582,6 +1586,11 @@ export function createRuntimeTranslator(deps) {
     if (!running && (!FINAL_ITEM.has(rec.snap.status) || rec.snap.status !== status)) {
       changes.status = status;
       changes.completed_at = nowIso();
+    }
+    // An image it opened: kept for the view to show (image-files.mjs).
+    if (!isError && rec.snap.tool_name === 'Read' && Array.isArray(b.content)) {
+      changes.images = imageRefs(b.content.filter((c) => c && c.type === 'image' && c.source && c.source.type === 'base64')
+        .map((c) => saveImage({ data: c.source.data })));
     }
     // Last, so the item it has to fit is otherwise complete.
     const structured = structuredToolResult(rec.snap.tool_name, msg && msg.tool_use_result);

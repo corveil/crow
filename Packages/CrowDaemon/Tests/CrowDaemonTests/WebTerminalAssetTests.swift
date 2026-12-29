@@ -633,7 +633,7 @@ import Testing
     }
 
     /// CROW-917: the Select-sessions toggle lives in the far-right icon column
-    /// (`sidebarIconColumn`, stacked under bell/gear/+), NOT in the left stack
+    /// (`sidebarIconColumn`, stacked under gear/+), NOT in the left stack
     /// (`sidebarLeftStack`, which holds the Tickets card + nav rows). Pin the
     /// placement so the toggle can't drift into the left stack, and keep the
     /// now-dead `.tk-tool.nav-selecting` rule out of app.css — only `.nav-select`

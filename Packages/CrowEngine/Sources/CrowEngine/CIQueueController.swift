@@ -19,7 +19,8 @@ import Foundation
 /// | green but not merged and `BEHIND` | update the branch |
 ///
 /// The events only a person can decide become ``CIQueueDecision``s: a
-/// notification with buttons, each of them a `crow ci-queue` verb too.
+/// notification, and buttons on the Merge train page, each of them a
+/// `crow ci-queue` verb too.
 ///
 /// Policy lives in ``CIQueuePolicy``; this type only reads, writes and
 /// remembers. Off by default (`AppConfig.ciQueue.enabled`). With it off a
@@ -177,8 +178,8 @@ public final class CIQueueController {
     /// Asks a session's agent to fix its failed checks, when
     /// respond-to-failed-checks is off. Returns whether it was sent.
     public var dispatchFix: (@MainActor (UUID) -> Bool)?
-    /// A notice for the operator. The daemon pushes it as a notification
-    /// with the notice's buttons.
+    /// A notice for the operator. The daemon pushes it as a notification.
+    /// What answers it is on the Merge train page.
     public var onNotice: (@MainActor (CIQueueNotice) -> Void)?
 
     /// Per-repo memory. In memory only, except the holder (queue file).
@@ -555,12 +556,11 @@ public final class CIQueueController {
                     repo: repo, pr: number, url: item.pr.url,
                     title: "CI queue: #\(number)'s red suite was hidden",
                     body: "#\(number) \(item.pr.title) had a failed suite when the queue stripped its ci:full. "
-                        + "It runs again when its turn comes; tell its coder if the fix shouldn't wait.",
-                    actions: [.open(item.pr.url)]))
+                        + "It runs again when its turn comes; tell its coder if the fix shouldn't wait."))
             }
             // Not ready and not held: no approval put that label there, so a
             // person probably did, for early signal. The rule for those is
-            // "let it run", one click away.
+            // "let it run", a button on the Merge train page.
             if !item.ready && !item.held {
                 notice(&rt, key: "stripped:\(number):\(item.pr.labeledAt.map { "\($0.timeIntervalSince1970)" } ?? "")",
                        CIQueueNotice(
@@ -568,8 +568,7 @@ public final class CIQueueController {
                     title: "CI queue: stripped ci:full from #\(number)",
                     body: "#\(number) \(item.pr.title) isn't ready (\(item.reasons.joined(separator: ", "))), "
                         + "so the queue took ci:full off it\(by). If you labeled it to get early signal, "
-                        + "let it run: it gets ci:full back and the queue leaves it alone.",
-                    actions: [.control("Let it run", action: "let-run", repo: repo, pr: number)]))
+                        + "let it run: it gets ci:full back and the queue leaves it alone."))
             }
         }
     }
@@ -761,8 +760,7 @@ public final class CIQueueController {
             repo: repo, pr: pr.number, url: pr.url,
             title: "CI queue: couldn't update #\(pr.number)",
             body: "#\(pr.number) \(pr.title) couldn't be brought up to date with \(pr.base) (\(why)), "
-                + "so the queue put it on hold and moved on. Release it once its branch is fixed.",
-            actions: [.control("Release", action: "release", repo: repo, pr: pr.number), .open(pr.url)]))
+                + "so the queue put it on hold and moved on. Release it once its branch is fixed."))
     }
 
     // MARK: Manual-merge PRs
@@ -812,7 +810,7 @@ public final class CIQueueController {
         note(&rt, now, decision.title.replacingOccurrences(of: "CI queue: ", with: "") + " — waiting on you")
         onNotice?(CIQueueNotice(
             repo: decision.repo, pr: decision.pr, url: decision.url,
-            title: decision.title, body: decision.body, actions: decision.actions))
+            title: decision.title, body: decision.body))
     }
 
     private func notice(_ rt: inout Runtime, key: String, _ notice: CIQueueNotice) {
@@ -867,8 +865,7 @@ public final class CIQueueController {
 // MARK: - Operator actions
 
 extension CIQueueController {
-    /// The `ci-queue-control` actions: the queue view's and the notifications'
-    /// buttons, and the `crow ci-queue` verbs.
+    /// The `ci-queue-control` actions: the queue view's buttons, and the `crow ci-queue` verbs.
     public enum Action: String, CaseIterable, Sendable {
         /// `order` puts the PR at the front ("Move first").
         case hold, release, order, stop, start, ack, relabel, leave
@@ -1055,14 +1052,13 @@ public struct CIQueueAction: Equatable, Sendable {
     }
 }
 
-/// Something the operator should hear about, with its buttons.
+/// Something the operator should hear about.
 public struct CIQueueNotice: Equatable, Sendable {
     public var repo: String
     public var pr: Int
     public var url: String
     public var title: String
     public var body: String
-    public var actions: [CIQueueAction]
 }
 
 /// A question only the operator can answer. The queue keeps it until it's

@@ -192,7 +192,7 @@ function load() {
     T.calls.push({ method, params });
     if (method === 'list-sessions') {
       return { sessions: withNeedsAll(T.server.sessions), flags: T.server.flags || {}, failing_jobs: T.server.failing_jobs,
-        merge_alerts: T.server.merge_alerts, aws_waits: T.server.aws_waits };
+        merge_alerts: T.server.merge_alerts, aws_waits: T.server.aws_waits, releases: T.server.releases };
     }
     // Open Scorecard goes there; what it draws is scorecard.test.js's.
     if (method === 'get-scorecard' || method === 'get-merge-numbers') throw new Error('not here');
@@ -312,8 +312,8 @@ async function run() {
       ['terminal-one', 'exited-one']);
     eq('…named for what it is', plain.map((c) => c.querySelector('.inbox-kind').textContent), ['Question', 'Agent exited']);
     eq('…saying what crowd says', plain[0].querySelector('.inbox-need-text').textContent, 'The agent asked a question.');
-    eq('…with Open session alone', plain.map((c) => [...c.querySelectorAll('.agent-request-actions button')]
-      .map((b) => b.textContent)), [['Open session'], ['Open session']]);
+    eq('…with Open session and Dismiss', plain.map((c) => [...c.querySelectorAll('.agent-request-actions button')]
+      .map((b) => b.textContent)), [['Open session', 'Dismiss'], ['Open session', 'Dismiss']]);
     const cards = T.cards().filter((c) => c.dataset.request);
     eq('one card per open request, oldest first across sessions',
       cards.map((c) => c.dataset.request), [w.qOld.request_id, w.aB.request_id, w.qA.request_id, w.multi.request_id]);
@@ -1203,8 +1203,9 @@ async function run() {
     eq('oldest first', cards.map((c) => c.dataset.repo), ['acme/site', 'acme/api']);
     eq('a line per number, as text', [...cards[1].querySelectorAll('.inbox-merge-line')].map((n) => n.textContent),
       ['4.1 full suites per merged PR. Normal here is 2.', 'A second line <img src=x>']);
-    check('it says when it goes', /^Since .*stays here until it recovers\.$/.test(cards[0].querySelector('.inbox-job-streak').textContent));
-    check('nothing to dismiss', cards[0].querySelectorAll('.agent-request-actions button').length === 1);
+    check('it says when it goes', /^Since .*stays here until it recovers or you dismiss it\.$/.test(cards[0].querySelector('.inbox-job-streak').textContent));
+    eq('Dismiss, and the way to the numbers', [...cards[0].querySelectorAll('.agent-request-actions button')].map((b) => b.textContent),
+      ['Dismiss', 'Open Scorecard']);
 
     await T.land([PRIMARY]);
     check('the same alert on the next poll is the same card', T.$$('#board .inbox-card-merges')[0] === cards[0]);
@@ -1217,6 +1218,94 @@ async function run() {
     T.server.merge_alerts = undefined;
     await T.land([PRIMARY]);
     eq('…and so does the last one', T.inboxCount(), 0);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nDismiss: cards with nothing to answer');
+  {
+    const T = load();
+    T.sessionsLoaded = true;
+    const alerts = [];
+    T.setAlert((m) => alerts.push(m));
+    const term = (id, extra) => Object.assign({ id, name: id, status: 'active', kind: 'work', agent_kind: 'claude-code',
+      agent_runtime: 'terminal' }, extra);
+    const need = (kind) => [{ kind, message: kind, since: ago(5) }];
+    // `needs_you` as given: withNeeds would work it out again.
+    const land = async (...rows) => {
+      T.server.sessions = [];
+      const get = T.server;
+      T.setRpc(async (method, params) => {
+        T.calls.push({ method, params });
+        if (method === 'list-sessions') {
+          return { sessions: [PRIMARY].concat(rows), flags: {}, failing_jobs: get.failing_jobs, merge_alerts: get.merge_alerts,
+            releases: get.releases };
+        }
+        return typeof get[method] === 'function' ? get[method](params) : {};
+      });
+      await T.refreshSessions();
+      await settle();
+    };
+    T.server.merge_alerts = [{ repo: 'acme/api', since: ago(60), alerts: [{ metric: 'suites_per_merged_pr', text: 'Up.' }] }];
+    T.server.failing_jobs = [{ job_id: 'J1', name: 'Brief', failures: 3, since: ago(50), error: 'gone' }];
+    T.server.releases = [{ id: 'acme/api@v1', unreadable: 'It is damaged.' }];
+    await land();
+    T.selectBoard('inbox');
+    await settle();
+    eq('three cards wait', T.inboxCount(), 3);
+
+    T.server['inbox-dismiss'] = () => { throw new Error('no such verb'); };
+    T.click(T.button(T.$('#board .inbox-card-merges'), 'Dismiss'));
+    await settle();
+    check('a failed dismissal says so', /no such verb/.test(alerts[0]));
+    check('…and keeps the card, to press again', !T.button(T.$('#board .inbox-card-merges'), 'Dismiss').disabled);
+
+    // crowd leaves out what was dismissed, and marks a release.
+    T.server['inbox-dismiss'] = (p) => {
+      if (p.kind === 'merge_alert') T.server.merge_alerts = [];
+      if (p.kind === 'failing_job') T.server.failing_jobs = [];
+      if (p.kind === 'release') T.server.releases = [Object.assign({ dismissed: true }, T.server.releases[0])];
+      return { dismissed: true };
+    };
+    T.calls.length = 0;
+    for (const card of ['merges', 'job', 'release']) {
+      T.click(T.button(T.$('#board .inbox-card-' + card), 'Dismiss'));
+      await settle();
+      check('Dismiss takes the ' + card + ' card away', !T.$('#board .inbox-card-' + card));
+    }
+    eq('each through inbox-dismiss, by its id', T.called('inbox-dismiss').map((c) => [c.params.kind, c.params.id]),
+      [['merge_alert', 'acme/api'], ['failing_job', 'J1'], ['release', 'acme/api@v1']]);
+    eq('…and off the count', T.inboxCount(), 0);
+
+    const dismissOf = (id) => T.button(T.$('#board .inbox-card[data-session-id="' + id + '"]'), 'Dismiss');
+    T.server['snooze-session'] = (p) => ({ session_id: p.session_id, snoozed_until: '9999-12-31T00:00:00Z' });
+    await land(term('W', { needs_you: need('agent_exited') }), term('P', { attention: 'permission_prompt', needs_you: need('approval') }),
+      term('R', { kind: 'review', status: 'completed', needs_you: need('review_failed') }));
+    eq('three sessions wait', T.inboxCount(), 3);
+    check('none for an agent that waits for an approval', !dismissOf('P'));
+
+    // crowd refuses to snooze a session with an open approval, also when that
+    // is on a card of its own.
+    const approve = approval('M', 3);
+    T.server.snapshots.M = { session_id: 'M', open_requests: [approve], items: [], request_items: [] };
+    T.server['get-agent-snapshot'] = (p) => T.server.snapshots[p.session_id];
+    const both = need('approval').concat(need('merge_blocked'));
+    const rest = [term('W', { needs_you: need('agent_exited') }),
+      term('R', { kind: 'review', status: 'completed', needs_you: need('review_failed') })];
+    const blocked = () => T.$('#board .inbox-card[data-need="merge_blocked"]');
+    await land(sdk('M', 'M', { pending_request: pending(approve), needs_you: both }), ...rest);
+    check('a blocked merge beside an open approval has a card of its own', !!T.card(approve.request_id) && !!blocked());
+    check('…with no Dismiss', !T.button(blocked(), 'Dismiss'));
+    await land(sdk('M', 'M', { pending_request: null, needs_you: need('merge_blocked') }), ...rest);
+    check('…until the approval is answered', !!T.button(blocked(), 'Dismiss'));
+
+    T.click(dismissOf('W'));
+    await settle();
+    eq('a session is snoozed until it needs you', T.called('snooze-session').map((c) => c.params),
+      [{ session_id: 'W', indefinitely: true }]);
+    check('…and its card goes', !T.$('#board .inbox-card[data-session-id="W"]'));
+    T.click(dismissOf('R'));
+    await settle();
+    eq('a review with no verdict is finished', T.called('complete-session').map((c) => c.params.session_id), ['R']);
   }
 
   // -------------------------------------------------------------------------

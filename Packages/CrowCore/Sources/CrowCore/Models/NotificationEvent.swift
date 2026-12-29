@@ -56,8 +56,8 @@ public enum NotificationEvent: String, Codable, Sendable, CaseIterable, Identifi
     /// The CI queue controller (crow#1787) needs the operator: a holder's
     /// `ci:full` was removed, a failure got no fix, a session PR has no
     /// `crow:merge`, a green PR won't merge, or it stripped a PR someone may
-    /// have labeled by hand. Its frame carries buttons, each one a
-    /// `crow ci-queue` verb too.
+    /// have labeled by hand. The buttons that answer it are on the
+    /// Merge train page, each one a `crow` verb too.
     case ciQueueDecision
     /// A review ended without a verdict because its clone was deleted under
     /// it (crow#1921). Crow completes the session, so a new round can start.

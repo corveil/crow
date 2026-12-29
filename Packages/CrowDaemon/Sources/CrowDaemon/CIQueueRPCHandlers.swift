@@ -7,8 +7,8 @@ import Foundation
 /// The CI queue controller's verbs (crow#1787, experimental): `get-ci-queue`
 /// (`crow ci-queue status`), `ci-queue-set` (`crow ci-queue set --enabled`)
 /// and `ci-queue-control` (`crow ci-queue hold|release|order|stop|start|ack|
-/// relabel|leave|let-run`, and the buttons on the queue's notifications and
-/// its view on the Merge train page).
+/// relabel|leave|let-run`, and the buttons of the queue's view on the Merge
+/// train page).
 ///
 /// Not gated in `RPCWebSocketHandler.localOnlyDenial`: no secrets, and the
 /// queue's buttons must work from a phone. Each write changes only labels and

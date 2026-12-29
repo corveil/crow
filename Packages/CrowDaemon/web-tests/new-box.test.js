@@ -205,6 +205,30 @@ function load({ storage, options, sessions } = {}) {
     check('it opens', h.T.opened.join() === 's-new');
   }
 
+  console.log('\nThe question over the box, and Start lighting up');
+  {
+    const h = load();
+    await h.open();
+    const ask = () => h.q('.qs-hero-ask').textContent;
+    const name = () => (h.q('.qs-hero-repo').hidden ? null : h.q('.qs-repo-name').textContent);
+    const ready = () => h.q('.qs-send').classList.contains('qs-ready');
+    check('with no repo picked it asks for one', ask() === 'What should we build?' && name() === 'Choose a repo…');
+    h.type('Fix the font');
+    check('and Start is not lit', !ready());
+    h.choose('.qs-repo', 'widgets');
+    check('a picked repo is named in the question', ask() === 'What should we build in' && name() === 'widgets'
+      && !h.q('.qs-hero-end').hidden);
+    check('the Repo select is in the question', h.q('.qs-hero').contains(h.q('.qs-repo')));
+    check('Start lights up', ready());
+    h.type('  ');
+    check('and goes out with nothing typed', !ready());
+    h.type(ISSUE);
+    check('a link names its own repo', ask() === 'What should we build?' && name() === null && ready());
+    h.type('');
+    h.choose('.qs-repo', '/manager');
+    check('a Manager has no repo, and needs no text', ask() === 'What should we work on?' && name() === 'No repo' && ready());
+  }
+
   console.log('\nNo repo: a Manager');
   {
     const h = load();

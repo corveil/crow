@@ -35,6 +35,7 @@ import { acpMode, acpStartProblem, acpVersionProblem, mcpServersFor } from './ac
 import { answerFor, describeAcpRequest } from './acp-requests.mjs';
 import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent, stripInheritedSession } from './bridge.mjs';
 import { GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS, RETIRED_EXIT_WAIT_MS } from './codex-bridge.mjs';
+import { viewedImageSaver } from './image-files.mjs';
 import { ACP_BRIEF } from './question-brief.mjs';
 import { oneLine } from './runtime-events.mjs';
 
@@ -182,7 +183,7 @@ export function createAcpBridge(deps) {
   const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const translator = createAcpTranslator({
-    profile, sessionId, emit, clock, limits, log,
+    profile, sessionId, emit, clock, limits, log, saveImage: viewedImageSaver(env.CROW_ARTIFACTS_DIR),
     onCompacted: () => { briefDue = briefIsText; },
     onMode: (id) => agentMode(id),
     onConfigOptions: (list) => readConfig(list),

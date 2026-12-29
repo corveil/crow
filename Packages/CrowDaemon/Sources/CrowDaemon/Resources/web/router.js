@@ -21,6 +21,7 @@
 //                                          subagent's task tool call)
 //   #/tickets  #/reviews  #/scorecard  #/scratch  #/inbox
 //   #/dispatch-log  (starts from ticket links, crow#1805)
+//   #/manager       (what is open, manager-list.js)
 //   #/merge-train   (each repo's merge train and CI queue, crow#1978)
 //   #/new-session   (New, crow#1834)
 //   #/settings/:tab
@@ -28,7 +29,7 @@
 // Only the addressable view lives in the URL — scroll position, open menus,
 // selection mode and board filters stay out of it on purpose.
 // ---------------------------------------------------------------------------
-const ROUTE_BOARDS = ['tickets', 'reviews', 'scorecard', 'scratch', 'inbox', 'dispatch-log', 'merge-train', 'new-session'];
+const ROUTE_BOARDS = ['tickets', 'reviews', 'scorecard', 'scratch', 'inbox', 'dispatch-log', 'manager', 'merge-train', 'new-session'];
 // Mirrors TABS in settings.js. An unknown tab degrades to 'general' rather than
 // 404ing, so a link from an older/newer build still opens Settings.
 const ROUTE_SETTINGS_TABS = [

@@ -30,6 +30,29 @@ struct JobFailureStreakTests {
         #expect(job([run(4, .launched)] + failed).failing == nil)
     }
 
+    /// A dismissed Inbox card stays away for that streak only.
+    @Test func aDismissalCoversItsStreakAlsoOnceTheHistoryIsFull() throws {
+        let full = JobConfig.maxRunRecords * 3
+        var j = job([run(3, .failed), run(2, .failed), run(1, .sent)])
+        let dismissal = InboxDismissal(at: at(4))
+        for i in 0..<full { j.recordRun(run(Double(10 + i), .failed), advancesSchedule: true) }
+        #expect(j.runs.count == JobConfig.maxRunRecords)
+        // crowd restarts: the start is in the file.
+        j = try JSONDecoder().decode(JobConfig.self, from: JSONEncoder().encode(j))
+        let long = try #require(j.failing)
+        #expect(long.since == at(2), "its first failures left the history, and no run succeeded")
+        #expect(dismissal.covers(long))
+
+        // A success nobody looked at, and then enough failures to push it out.
+        j.recordRun(run(100, .sent), advancesSchedule: true)
+        #expect(j.failing == nil)
+        for i in 0..<full { j.recordRun(run(Double(101 + i), .failed), advancesSchedule: true) }
+        #expect(!j.runs.contains { $0.outcome == .sent })
+        let next = try #require(j.failing)
+        #expect(next.since == at(101))
+        #expect(!dismissal.covers(next))
+    }
+
     /// A skip says the Manager was busy, and a run under way says nothing yet.
     @Test func aSkipOrARunUnderWayChangesNothing() {
         let runs = [

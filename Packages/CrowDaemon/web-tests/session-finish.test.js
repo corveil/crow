@@ -6,6 +6,7 @@ const { withNeeds } = require('./needs-fixture');
 // crow#1987: one way to finish a session and one to set it aside, the same two
 // in the row's menu and the header (session-menu.js, session-header.js).
 //   - the menu's items for each kind and state, Rename on every one;
+//   - Copy session ID on every one, after the links;
 //   - Finish asks whether to close the issue too only when there is an open one;
 //   - Reopen, Unsnooze and Delete show where they apply;
 //   - the header's buttons are the menu's first items.
@@ -84,6 +85,20 @@ const state = (s) => labels(s).filter((l) => ACTIONS.includes(l)).map((l) => l.r
   for (const [what, s] of cases) {
     check(what + ' has no older word for it', !labels(s).some((l) => /mark (as )?(completed|done|issue)|move to active|pause/i.test(l)));
   }
+
+  console.log('\nCopy session ID');
+  const copied = [];
+  Object.defineProperty(window.navigator, 'clipboard',
+    { configurable: true, value: { writeText: async (text) => { copied.push(text); } } });
+  for (const [what, row] of cases) {
+    const it = item(row, 'Copy session ID');
+    check(what + ' has it', !!it);
+    if (it) it.action();
+    eq('…and it copies the id', copied.splice(0), ['S']);
+  }
+  eq('it follows the links', labels(session(Object.assign({}, ISSUE,
+    { links: [{ type: 'pr', url: 'https://github.com/acme/api/pull/10' }] }))).slice(0, 3),
+  ['Copy issue link', 'Copy PR link', 'Copy session ID']);
 
   console.log('\nFinish');
   const s = session();

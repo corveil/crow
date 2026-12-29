@@ -71,6 +71,9 @@ public struct StoreData: Codable, Sendable {
     /// starts earlier. Optional for the same backward-compat reason as
     /// `hookStates`.
     public var terminalVisitsSince: Date?
+    /// The Inbox cards the operator dismissed, by ``InboxDismissKind/key(_:)``.
+    /// Optional for the same backward-compat reason as `hookStates`.
+    public var inboxDismissals: [String: InboxDismissal]?
 
     public init(
         sessions: [Session] = [],
@@ -86,7 +89,8 @@ public struct StoreData: Codable, Sendable {
         reviewRounds: [String: ReviewRoundLedger]? = nil,
         prRoundHistory: [String: PRRoundHistory]? = nil,
         mergeSettingsMigratedAt: Date? = nil,
-        terminalVisitsSince: Date? = nil
+        terminalVisitsSince: Date? = nil,
+        inboxDismissals: [String: InboxDismissal]? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -102,6 +106,7 @@ public struct StoreData: Codable, Sendable {
         self.prRoundHistory = prRoundHistory
         self.mergeSettingsMigratedAt = mergeSettingsMigratedAt
         self.terminalVisitsSince = terminalVisitsSince
+        self.inboxDismissals = inboxDismissals
     }
 }
 

@@ -877,7 +877,9 @@ and it leaves when answered elsewhere. Failing jobs (crow#1980): one card per
 often it failed, Open job and Open session, gone once crowd stops listing it.
 Merge alerts (crow#1982): one card per repo in `merge_alerts`, the same card
 while it stands, Open Scorecard, gone once crowd stops listing it.
-AWS sign-ins (crow#2014): one card per `aws_waits` entry with the sessions and
+Dismiss: a merge alert, a failing job and an unreadable release go through
+`inbox-dismiss`, a session through a snooze or Finish, and a failure keeps the
+card. AWS sign-ins (crow#2014): one card per `aws_waits` entry with the sessions and
 steps that wait, Sign in on this Mac only in a local browser, the link and code
 only on the page that started the sign-in, Cancel, a failed or refused start,
 another account, and a profile that isn't added.

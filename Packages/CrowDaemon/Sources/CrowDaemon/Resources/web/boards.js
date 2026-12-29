@@ -43,7 +43,7 @@ async function refreshBoard(key) {
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
-    : key === 'dispatch-log' ? 'list-dispatch-log'
+    : key === 'dispatch-log' || key === 'manager' ? 'list-dispatch-log'
     : 'get-scorecard';
   // The Pipeline and Evals cards read their own numbers (crow#1982).
   if (key === 'scorecard') refreshMergeNumbers();
@@ -75,6 +75,8 @@ function renderBoard() {
   if (selectedBoard === 'inbox') { renderInboxBoard(root); return; }
   // So does New, so a poll never drops what is typed.
   if (selectedBoard === 'new-session') { renderQuickSpawnDraft(root); return; }
+  // The Manager's list redraws only what changed (manager-list.js).
+  if (selectedBoard === 'manager') { renderManagerList(root); return; }
   root.innerHTML = '';
   if (selectedBoard === 'tickets') renderTicketBoard(root);
   else if (selectedBoard === 'reviews') renderReviewBoard(root);

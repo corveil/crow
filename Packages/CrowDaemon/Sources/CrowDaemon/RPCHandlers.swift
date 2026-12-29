@@ -216,6 +216,10 @@ func makeCommandRouter(
     handlers.merge(makeCIQueueHandlers(controller: ciQueue, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMergeTrainHandlers(train: mergeTrain, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMergeNumbersHandlers(service: mergeNumbers)) { existing, _ in existing }
+    handlers.merge(
+        makeInboxHandlers(
+            store: store, devRoot: devRoot, sharedJobs: sharedJobs, mergeNumbers: mergeNumbers, releases: releases)
+    ) { existing, _ in existing }
     handlers.merge(makeReleaseHandlers(releases: releases)) { existing, _ in existing }
     handlers.merge(makeFlagHandlers(appState: appState, store: store, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeMachineHandlers(heartbeat: machineHeartbeat, fleet: fleetPush, devRoot: devRoot)) { existing, _ in existing }

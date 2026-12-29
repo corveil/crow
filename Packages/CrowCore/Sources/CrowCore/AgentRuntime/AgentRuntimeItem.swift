@@ -181,8 +181,8 @@ public struct AgentRuntimeTodo: Sendable, Equatable, Codable {
     }
 }
 
-/// An image the operator sent with a message. The event names the image;
-/// the bytes never travel in events.
+/// An image the operator sent with a message, or one a tool call opened. The
+/// event names the image; the bytes never travel in events.
 public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
     /// For example `image/png`.
     public var mediaType: String
@@ -190,7 +190,8 @@ public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
     /// Lowercase hex SHA-256 of the image bytes.
     public var sha256: String
     /// The file's name in the session's artifact folder, for an image the
-    /// operator uploaded there (crow#1631). A reader shows it from
+    /// operator uploaded there (crow#1631) or one the runner kept there
+    /// because a tool call opened it. A reader shows it from
     /// `/artifacts/<session>/<name>`. Nil for an image sent as bytes.
     public var name: String?
 
@@ -222,8 +223,8 @@ public struct AgentRuntimeImageRef: Sendable, Equatable, Codable {
 /// - `tool_call`: `tool_name`, `tool_kind`, `input`, then `output_text` and
 ///   `is_error` once it has a result, `progress` while it runs, when the
 ///   harness reports it, `result` when the tool reports one a
-///   row draws from, and the `*_truncated` flags when a value was cut (see
-///   `AgentRuntimeLimits`);
+///   row draws from, `images` when it opened any, and the `*_truncated`
+///   flags when a value was cut (see `AgentRuntimeLimits`);
 /// - `todo_list`: `todos`;
 /// - `component`: `component`.
 public struct AgentRuntimeItem: Sendable, Equatable, Codable {
@@ -244,7 +245,8 @@ public struct AgentRuntimeItem: Sendable, Equatable, Codable {
     public var text: String?
     /// `user_message`: how the operator sent it.
     public var delivery: AgentMessageDelivery?
-    /// `user_message`: the images sent with it, in order.
+    /// `user_message`: the images sent with it, in order. `tool_call`: the
+    /// images it opened, each kept in the session's artifact folder.
     public var images: [AgentRuntimeImageRef]?
 
     /// `tool_call`: the tool's name as the harness gives it (`Bash`,

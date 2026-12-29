@@ -32,6 +32,7 @@ import { randomBytes } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent } from './bridge.mjs';
 import { GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS } from './codex-bridge.mjs';
+import { viewedImageSaver } from './image-files.mjs';
 import { createOpencodeTranslator } from './opencode-events.mjs';
 import { CROW_PLUGIN_ID } from './opencode-plugin.mjs';
 import { readGatewayModels, relayOptions, startGatewayRelay } from './opencode-relay.mjs';
@@ -297,7 +298,7 @@ export function createOpencodeBridge(deps) {
   const done = new Promise((resolve) => { resolveDone = resolve; });
 
   const translator = createOpencodeTranslator({
-    sessionId, emit, clock, limits, log,
+    sessionId, emit, clock, limits, log, saveImage: viewedImageSaver(env.CROW_ARTIFACTS_DIR),
     contextWindow: (m) => windows.get(`${m.providerID}/${m.id}`),
     onDelivered: (message) => {
       unwatch(message);

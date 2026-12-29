@@ -18,7 +18,7 @@ import {
   CONV, SESSION_ID, TRANSCRIPT_FIXTURES, readContractFixture, schemaErrors, scriptedQuery, sdk, uuid,
 } from './fixtures/harness.mjs';
 import { COMPONENT_PROMPT, COMPONENT_SERVER } from './components.mjs';
-import { QUESTION_BRIEF_PROMPT } from './question-brief.mjs';
+import { IMAGE_PROMPT, QUESTION_BRIEF_PROMPT } from './question-brief.mjs';
 import { CONTRACT_VERSION } from './runtime-events.mjs';
 import { groupTurns, readChain, translateHistory } from './runtime-history.mjs';
 import {
@@ -196,8 +196,8 @@ test('query options declare the per-task stop affordance', () => {
 // crow#1714: the operator answers from the Inbox without reading the
 // session, so every runner query asks the agent to open a question with a
 // ten-second brief.
-test('query options append the ten-second brief to the claude_code prompt, for work and review runners', () => {
-  const want = { type: 'preset', preset: 'claude_code', append: QUESTION_BRIEF_PROMPT };
+test('query options append the ten-second brief and the image paragraph to the claude_code prompt, for work and review runners', () => {
+  const want = { type: 'preset', preset: 'claude_code', append: `${QUESTION_BRIEF_PROMPT}\n\n${IMAGE_PROMPT}` };
   assert.deepEqual(runnerQueryOptions({ cwd: '/w', env: {} }).systemPrompt, want);
   assert.deepEqual(runnerQueryOptions({ cwd: '/r', env: {}, settingSources: ['user'], settings: {} }).systemPrompt, want);
   // Each call gets its own object: the components paragraph is added to a copy.
@@ -226,7 +226,7 @@ test('a started query carries the brief, and the components paragraph after it',
   assert.equal((await command(runner, c, { type: 'start', command_id: 'c1', options: { cwd: '/w', claude: '/c' } })).ok, true);
   await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
   assert.equal(fake.state.options.systemPrompt.preset, 'claude_code');
-  assert.equal(fake.state.options.systemPrompt.append, `${QUESTION_BRIEF_PROMPT}\n\n${COMPONENT_PROMPT}`);
+  assert.equal(fake.state.options.systemPrompt.append, `${QUESTION_BRIEF_PROMPT}\n\n${IMAGE_PROMPT}\n\n${COMPONENT_PROMPT}`);
 });
 
 test('start never passes continue, whatever crowd sends, and the query resumes by id', async () => {
@@ -370,7 +370,7 @@ test('runner.mjs imports no harness SDK at the top: a start loads it', () => {
   assert.match(source, /import\('@anthropic-ai\/claude-agent-sdk'\)/);
   // Neither does anything it imports.
   for (const file of ['bridge.mjs', 'claude-process.mjs', 'components.mjs', 'runner-core.mjs', 'runner-journal.mjs',
-    'runtime-events.mjs', 'runtime-history.mjs', 'question-brief.mjs',
+    'runtime-events.mjs', 'runtime-history.mjs', 'question-brief.mjs', 'image-files.mjs',
     'codex-app-server.mjs', 'codex-bridge.mjs', 'codex-events.mjs', 'codex-requests.mjs',
     'opencode-server.mjs', 'opencode-bridge.mjs', 'opencode-events.mjs', 'opencode-requests.mjs',
     'opencode-relay.mjs', 'opencode-plugin.mjs']) {

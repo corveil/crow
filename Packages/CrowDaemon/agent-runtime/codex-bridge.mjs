@@ -61,6 +61,7 @@ import { CodexRpcError, KILL_GRACE_MS, RPC_ERRORS } from './codex-app-server.mjs
 import { createCodexTranslator } from './codex-events.mjs';
 import { importCodexHistory } from './codex-history.mjs';
 import { CODEX_DECISIONS, describeCodexRequest, normalizeCodexDecision } from './codex-requests.mjs';
+import { viewedImageSaver } from './image-files.mjs';
 import { codexBrief } from './question-brief.mjs';
 import { oneLine } from './runtime-events.mjs';
 
@@ -499,7 +500,7 @@ export function createCodexBridge(deps) {
   const shownLoadNotices = new Set();
 
   const translator = createCodexTranslator({
-    sessionId, emit, clock, limits, log,
+    sessionId, emit, clock, limits, log, saveImage: viewedImageSaver(env.CROW_ARTIFACTS_DIR),
     onTurnClosed: (turnId) => {
       if (inFlight && inFlight.turnId === turnId) inFlight = null;
       if (escalation && escalation.turnId === turnId) clearEscalation();
