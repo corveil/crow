@@ -178,8 +178,8 @@ function isTerminal(s) {
 // Collapse a PR's duplicate rows in Done, keeping one survivor each. The
 // survivor takes the place of the first of them; every other row keeps its own.
 // Returns { rows, collapsedIds }: the rows to render, plus the ids folded away
-// so the section's select-all can still reach them (they'd otherwise be
-// undeletable from the sidebar — CROW-877 review). Only terminal rows collapse,
+// so the session switcher can still order them. Deleting the survivor brings
+// the next of them back as a row. Only terminal rows collapse,
 // so a live session is never hidden, and no review that failed. A pair collapses only when at least one
 // side is a review CLONE — a merged PR's work row + its completed review clone,
 // or a pile-up of completed clones. Two independent work/job sessions that
@@ -231,8 +231,8 @@ function groupSessions(list, now) {
       : familiesByInboxNewest(assigned);
     const rows = sorted.flat();
     const ids = rows.map((r) => r.id);
-    // `allIds` = rendered survivors + folded-away ids, so a section's "select
-    // all" (and thus bulk-delete) still reaches the hidden collapsed rows.
+    // `allIds` = rendered survivors + folded-away ids, so the session
+    // switcher's order (switcherSidebarOrdered) has the hidden rows too.
     // Only finished rows fold, and those are all in Done.
     out.push({ title, families: sorted, rows, allIds: title === DONE_TITLE ? ids.concat(collapsedIds) : ids });
   }
@@ -702,9 +702,8 @@ function sidebarPlan(now) {
     patchSessionRow(node, s);
     if (node.classList.contains('nested') !== !!nested) node.classList.toggle('nested', !!nested);
   }, sessionRowShape(drag), updateSessionRow);
-  const addHeading = (key, sig, selection, build, pill) => add(key, sig, build,
-    (node) => patchHeading(node, pill), headingShape(selection), domMorph);
-  const allSelected = (ids) => !!ids.length && ids.every((id) => selectedSessionIDs.has(id));
+  const addHeading = (key, sig, build, pill) => add(key, sig, build,
+    (node) => patchHeading(node, pill), HEADING_SHAPE, domMorph);
 
   add('brand', '', sidebarBrandmark);
   // Two-column sidebar top (CROW-917): a left stack [tickets → Reviews/Scorecard
@@ -744,9 +743,7 @@ function sidebarPlan(now) {
     if (!rows.length) return;
     const collapsed = nestedCollapsed.has(parent.id);
     const pill = collapsed ? groupPill(rows) : null;
-    const ids = rows.map((s) => s.id);
-    const selection = selectionMode ? [ids, allSelected(ids)] : null;
-    addHeading('nested:' + parent.id, nestedHeadingSignature(rows, collapsed, pill, selection), selection,
+    addHeading('nested:' + parent.id, nestedHeadingSignature(rows, collapsed, pill),
       () => nestedHeading(parent, rows, collapsed, pill), pill);
     for (const s of rows) if (!collapsed || s.id === selectedId) addRow(s, false, true);
   };
@@ -776,18 +773,17 @@ function sidebarPlan(now) {
   const groups = new Map(groupSessions(sessions, now).map((g) => [g.title, g]));
   let shown = 0;
   for (const title of SECTION_TITLES) {
-    const { families, rows, allIds } = groups.get(title) || { families: [], rows: [], allIds: [] };
+    const { families, rows } = groups.get(title) || { families: [], rows: [] };
     const needs = title === NEEDS_TITLE;
     const extra = needs ? loose.length : title === WORKING_TITLE ? starting.length : 0;
     if (!rows.length && !extra) continue;
     // Needs you counts what waits, as the Inbox does, not the rows its families
     // bring along.
     const count = needs ? inboxCount() : rows.length + extra;
-    const selection = selectionMode ? [allIds, allSelected(allIds)] : null;
     const folded = sectionsFolded.has(title);
     const pill = folded ? foldedSectionPill(title, rows) : null;
-    addHeading('divider:' + title, JSON.stringify([count, folded, pillSignature(pill), selection]), selection,
-      () => sectionHeader(title, count, allIds, folded, pill), pill);
+    addHeading('divider:' + title, JSON.stringify([count, folded, pillSignature(pill)]),
+      () => sectionHeader(title, count, folded, pill), pill);
     // Rows under a folded heading exist too, so no "No sessions".
     shown += rows.length + extra;
     if (title === WORKING_TITLE) {
@@ -1166,11 +1162,9 @@ const SECTION_WHAT = {
   [DONE_TITLE]: 'the finished sessions',
 };
 
-// `ids` is the section's full id set (survivors + PR-collapsed rows), so
-// "select all" reaches the hidden rows too.
-function sectionHeader(title, count, ids, collapsed, pill) {
+function sectionHeader(title, count, collapsed, pill) {
   return foldableHeader({
-    title, count, ids, collapsed, pill, what: SECTION_WHAT[title],
+    title, count, collapsed, pill, what: SECTION_WHAT[title],
     cls: title === NEEDS_TITLE ? 'divider-needs' : '',
     onToggle: () => setSectionFolded(title, !sectionsFolded.has(title)),
   });
@@ -1186,11 +1180,11 @@ function foldedSectionPill(title, rows) {
 }
 
 // A section's heading: a toggle that folds the section to its heading and
-// says how many sessions it holds, then in selection mode its select-all.
+// says how many sessions it holds.
 // `what` names what it shows and hides, for the tooltip. The node outlives
-// its state (headingShape), so `onToggle` reads the state when it runs.
-function foldableHeader({ title, count, ids, collapsed, pill, what, cls, onToggle }) {
-  const head = el('div', 'divider divider-sel' + (cls ? ' ' + cls : ''));
+// its state (HEADING_SHAPE), so `onToggle` reads the state when it runs.
+function foldableHeader({ title, count, collapsed, pill, what, cls, onToggle }) {
+  const head = el('div', 'divider divider-fold' + (cls ? ' ' + cls : ''));
   const toggle = el('button', 'shelf-toggle');
   toggle.type = 'button';
   toggle.setAttribute('aria-expanded', String(!collapsed));
@@ -1204,21 +1198,7 @@ function foldableHeader({ title, count, ids, collapsed, pill, what, cls, onToggl
     onToggle();
   };
   head.appendChild(toggle);
-  if (selectionMode) head.appendChild(selectAllButton(ids));
   return head;
-}
-
-function selectAllButton(ids) {
-  const allSel = ids.length && ids.every((id) => selectedSessionIDs.has(id));
-  const btn = el('button', 'divider-selall', allSel ? 'Clear' : 'All');
-  btn.title = allSel ? 'Deselect all in section' : 'Select all in section';
-  btn.onclick = (e) => {
-    e.stopPropagation();
-    if (allSel) ids.forEach((id) => selectedSessionIDs.delete(id));
-    else ids.forEach((id) => selectedSessionIDs.add(id));
-    renderSidebar();
-  };
-  return btn;
 }
 
 // "N selected" + cancel + bulk-delete, mirroring the desktop bulkActionBar.

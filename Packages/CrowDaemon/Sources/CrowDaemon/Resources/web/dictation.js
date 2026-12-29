@@ -253,7 +253,7 @@ function dictationControl(d, changed) {
 
 // Why it failed, with what can be done about it.
 function dictationNote() {
-  const note = el('div', 'qs-error nb-mic-note');
+  const note = el('div', 'nb-mic-note');
   note.setAttribute('role', 'alert');
   note.hidden = true;
   return note;

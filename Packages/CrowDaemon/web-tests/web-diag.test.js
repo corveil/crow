@@ -217,7 +217,8 @@ const settle = () => new Promise((r) => setImmediate(r));
     await settle(); await settle(); await settle(); await settle();
     const calls = b.diagCalls().slice(base);
     check('120 events go out in batches of at most 50', calls.length === 3 && calls.every((c) => c.params.events.length <= 50));
-    const order = calls.flatMap((c) => c.params.events).map((e) => e.i);
+    // The page's own events (jsdom fires `pageshow` after load) can land among them.
+    const order = calls.flatMap((c) => c.params.events).filter((e) => e.type === 'probe').map((e) => e.i);
     check('…in order, each once', order.length === 120 && order.every((v, k) => v === k));
 
     b.state.reply = 'error';

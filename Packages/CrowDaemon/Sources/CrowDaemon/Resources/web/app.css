@@ -92,15 +92,9 @@ body {
   padding: 14px 6px 6px;
 }
 
-/* ---- Multi-select (#5) ---- */
-.divider.divider-sel { display: flex; align-items: center; gap: 8px; }
+/* ---- Section headings ---- */
+.divider.divider-fold { display: flex; align-items: center; gap: 8px; }
 .divider-label { flex: 1 1 auto; }
-.divider-selall {
-  flex: 0 0 auto; background: none; border: 1px solid var(--border-subtle);
-  color: var(--text-secondary); border-radius: 6px; padding: 1px 7px;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer;
-}
-.divider-selall:hover { color: var(--accent); border-color: var(--accent); }
 /* A section's heading: the whole label folds the section, with a chevron, a
    count and, folded, its most urgent row's pill. */
 .shelf-toggle {
@@ -2925,7 +2919,8 @@ select.text-prompt-input { cursor: pointer; }
 .nb-mic-time { font-size: 12px; font-variant-numeric: tabular-nums; animation: nb-mic-pulse 1.5s ease-in-out infinite; }
 @keyframes nb-mic-pulse { 50% { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { .nb-mic-time { animation: none; } }
-.nb-mic-note:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.quick-spawn .nb-mic-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.quick-spawn .nb-mic-note[hidden] { display: none; }
 .quick-spawn .nb-record { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; color: var(--text-secondary); }
 .quick-spawn .nb-record[hidden] { display: none; }
 /* A video attached to New: its first still, its length, and a press plays it. */
@@ -2985,7 +2980,7 @@ select.text-prompt-input { cursor: pointer; }
 }
 .qs-prompt { display: block; resize: vertical; min-height: 104px; line-height: 1.5; }
 .qs-box .qs-prompt { padding: 14px 16px 8px; font-size: 15px; background: transparent; border: 0; border-radius: 16px 16px 0 0; }
-.qs-error {
+.qs-error, .nb-mic-note {
   font-size: 12px; color: var(--red); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
   border: 1px solid color-mix(in srgb, var(--red) 50%, transparent); border-radius: 6px; padding: 8px 10px;
 }

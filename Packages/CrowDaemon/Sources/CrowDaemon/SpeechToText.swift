@@ -37,13 +37,13 @@ enum SpeechToText {
     static var unavailableReason: String? {
         #if canImport(Speech) && compiler(>=6.2)
         guard #available(macOS 26, *) else {
-            return "Dictation needs macOS 26 on the machine crowd runs on"
+            return "Speech to text needs macOS 26 on the machine crowd runs on"
         }
         return SpeechTranscriber.isAvailable ? nil : "This Mac can't transcribe speech: that needs Apple silicon"
         #elseif os(macOS)
-        return "This crowd was built without dictation: that needs Xcode 26"
+        return "This crowd was built without speech to text: that needs Xcode 26"
         #else
-        return "Dictation needs a Mac with macOS 26 to run crowd"
+        return "Speech to text needs a Mac with macOS 26 to run crowd"
         #endif
     }
 

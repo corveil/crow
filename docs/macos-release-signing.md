@@ -54,7 +54,10 @@ On a `v*` tag (and on `workflow_dispatch`):
    timestamp + `Crow.entitlements`, re-packs the tarball, writes a zip, and
    submits the zip to `xcrun notarytool submit --wait`. It then signs the
    `.app` inside-out (sidecars, then the bundle — identifier `com.corveil.crow`;
-   CLI `crow` is `com.corveil.crow.cli`), notarizes a zip of it, **staples**
+   CLI `crow` is `com.corveil.crow.cli`). The bundle alone gets
+   `Crow-app.entitlements`, the microphone for dictation in New
+   ([ADR 0052](adr/0052-dictation-is-transcribed-on-crowds-mac.md)); the
+   binaries inside keep the empty `Crow.entitlements`. It then notarizes a zip of it, **staples**
    `Crow.app`, and re-zips to `Crow-<version>-macos.app.zip`.
 4. The keychain (and the decoded `.p12` / `.p8`) are deleted in an `EXIT`
    trap — including on failure. The Developer ID cert never enters the login
@@ -90,7 +93,8 @@ native-host runner (the Mac that hosts Colima, **outside** the Linux VM):
    ["self-hosted", "macOS", "signing"]
    ```
 
-No workflow change. `setup-xcode` is skipped on self-hosted; Xcode CLT is a
+No workflow change. The runner needs Xcode 26: an older one builds a `crowd`
+without dictation. `setup-xcode` is skipped on self-hosted; Xcode CLT is a
 runner prerequisite.
 
 ## Local dry-run
