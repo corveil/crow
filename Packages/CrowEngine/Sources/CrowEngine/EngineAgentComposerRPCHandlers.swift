@@ -170,7 +170,8 @@ func makeEngineAgentComposerHandlers(
 /// What `set-agent-options` says when it couldn't check a change, naming the
 /// session's own agent (crow#1872).
 func agentOptionsUncheckedWarning(agent: AgentKind) -> String {
-    let name = agent == .codex ? "Codex" : agent == .claudeCode ? "Claude Code" : agent.rawValue
+    let name = agent == .codex ? "Codex" : agent == .claudeCode ? "Claude Code"
+        : agent == .openCode ? "OpenCode" : agent.rawValue
     return "Saved without checking: this session's \(name) isn't running, so the models, effort levels "
         + "and modes it offers aren't known yet."
 }
@@ -286,8 +287,10 @@ func parseAgentOptionsChange(
         throw RPCError.invalidParams("permission_mode must be one of: \(modes.joined(separator: ", ")).")
     }
     let efforts = AgentComposerOptions.effortLevels(for: agent)
-    if let effort = change.effort, !effort.isEmpty, !efforts.contains(effort) {
-        throw RPCError.invalidParams("effort must be one of: \(efforts.joined(separator: ", ")), or default.")
+    if let effort = change.effort, !effort.isEmpty,
+       let why = AgentComposerOptions.effortProblem(effort, agent: agent) {
+        throw RPCError.invalidParams(
+            efforts.isEmpty ? why : "effort must be one of: \(efforts.joined(separator: ", ")), or default.")
     }
     return change
 }
@@ -354,9 +357,12 @@ func agentOptionsJSON(
     // A default the runner can't name now (a change back to it waits for the
     // turn to end) still offers what the list's own `default` row does.
     let chosen = catalog?.model(model ?? AgentComposerOptions.defaultChoice)
-    let mode = session.agentPermissionMode
-        ?? AgentRuntimePermissionMode.initial(
-            for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto)
+    // What it runs in: `default` for an OpenCode session asked for `auto` (crow#2037).
+    let mode = AgentRuntimePermissionMode.effective(
+        session.agentPermissionMode
+            ?? AgentRuntimePermissionMode.initial(
+                for: session.kind, coderViewAutoPermissionMode: coderAuto, managerAutoPermissionMode: managerAuto),
+        for: session.agentKind)
     // A Codex session with no model list yet: its harness's levels (crow#1872).
     let effortLevels = chosen?.supportedEffortLevels
         ?? (session.agentKind == .codex ? AgentComposerOptions.effortLevels(for: .codex) : [])

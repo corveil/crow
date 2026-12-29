@@ -250,6 +250,14 @@ public struct Session: Identifiable, Codable, Sendable {
     // nil.
     public var agentParkedAt: Date?
 
+    // When the SDK runtime's crash limit stopped this session and it stayed on
+    // that runtime (crow#2037): an OpenCode session, or a review whose clone
+    // can't be made safe for a terminal. Kept here so that a crowd restart
+    // doesn't start it either; cleared once a runner starts. Read it through
+    // ``isAgentCrashStopped``. Nil on every row written before it existed, and
+    // a wrong-typed value reads as nil.
+    public var agentCrashStoppedAt: Date?
+
     // The session's snooze (crow#1828): hidden from the sidebar's sections
     // until `snoozedUntil`, or until something that needs the operator happens
     // after `snoozedAt` (an approval, a question, a failed run, their own
@@ -390,6 +398,13 @@ public struct Session: Identifiable, Codable, Sendable {
     public var isAgentParked: Bool {
         agentParkedAt != nil && agentRuntime == .sdk && status != .completed && status != .archived
     }
+
+    /// Whether the crash limit stopped this SDK session's agent (crow#2037).
+    /// Until a message from the operator, or from another session, starts it,
+    /// Crow doesn't: restart recovery leaves it, and Crow's own messages wait.
+    /// It holds in any status, since a completed session's runner starts for
+    /// messages too, and not on the terminal runtime.
+    public var isAgentCrashStopped: Bool { agentCrashStoppedAt != nil && agentRuntime == .sdk }
 
     /// Whether the session is snoozed (crow#1828): hidden until
     /// ``snoozedUntil`` or a wake event.
@@ -680,6 +695,7 @@ public struct Session: Identifiable, Codable, Sendable {
         mergeSetting: StoredMergeSetting? = nil,
         mergeSettingSeeded: SessionAutonomy? = nil,
         agentParkedAt: Date? = nil,
+        agentCrashStoppedAt: Date? = nil,
         snoozedUntil: Date? = nil,
         snoozedAt: Date? = nil,
         snoozeWakeOn: [SnoozePRWake] = [],
@@ -739,6 +755,7 @@ public struct Session: Identifiable, Codable, Sendable {
         self.autonomy = mergeSetting.map { LegacyMergeMode($0.mode) }
         self.autonomySeeded = mergeSettingSeeded.map(LegacyMergeMode.init)
         self.agentParkedAt = agentParkedAt
+        self.agentCrashStoppedAt = agentCrashStoppedAt
         self.snoozedUntil = snoozedUntil
         self.snoozedAt = snoozedAt
         self.snoozeWakeOn = snoozeWakeOn
@@ -831,6 +848,7 @@ public struct Session: Identifiable, Codable, Sendable {
         mergeSettingSeeded = seeded
         autonomySeeded = seeded.map(LegacyMergeMode.init)
         agentParkedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentParkedAt)) ?? nil
+        agentCrashStoppedAt = (try? container.decodeIfPresent(Date.self, forKey: .agentCrashStoppedAt)) ?? nil
         // Tolerant (crow#1828): a wrong type reads as unset, and an unknown
         // wake event (one a later build added) is dropped.
         snoozedUntil = (try? container.decodeIfPresent(Date.self, forKey: .snoozedUntil)) ?? nil

@@ -98,8 +98,8 @@ public struct AgentStartChoice: Equatable, Sendable {
                     + "in a terminal. Turn it on for this kind of session in Settings, or leave them out.")
         }
         let efforts = AgentComposerOptions.effortLevels(for: resolved)
-        if let effort, !efforts.contains(effort) {
-            throw Invalid("effort must be one of: \(efforts.joined(separator: ", ")), or default.")
+        if let effort, let why = AgentComposerOptions.effortProblem(effort, agent: resolved) {
+            throw Invalid(efforts.isEmpty ? why : "effort must be one of: \(efforts.joined(separator: ", ")), or default.")
         }
         let modes = Self.startModes(for: resolved)
         if let permissionMode, !modes.contains(permissionMode) {

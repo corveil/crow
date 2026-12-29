@@ -579,9 +579,15 @@ public final class JobScheduler {
         host: AgentRuntimeStatus? = nil
     ) -> (runtime: AgentRuntime, warning: String?) {
         guard wantedRuntime(job: job, settings: settings) == .sdk else { return (.terminal, nil) }
-        guard SDKRuntimeSettings.supports(agent: agent, kind: .job) else {
-            return (.terminal, "the SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only and the "
-                + "job agent is \(agent.rawValue), so this run uses a terminal")
+        if let refusal = SDKRuntimeSettings.refusal(agent: agent, kind: .job) {
+            // OpenCode is one the SDK runs, but not for jobs yet (crow#2039).
+            let why = if case .unsupportedAgentKind = refusal {
+                "the SDK runtime doesn't run scheduled jobs on \(agent.rawValue) yet"
+            } else {
+                "the SDK runtime runs \(SDKRuntimeSettings.supportedAgentsDescription) only and the "
+                    + "job agent is \(agent.rawValue)"
+            }
+            return (.terminal, why + ", so this run uses a terminal")
         }
         if SDKRuntimeSettings.needsHostCheck(agent: agent), let harness = AgentRuntimeHarness(agent: agent),
            host?.ready(for: harness) != true {

@@ -99,7 +99,7 @@ public struct StartOptionsCommand: ParsableCommand {
         commandName: "start-options",
         abstract: "List the agents a session can start with, and their models, efforts and modes",
         discussion: """
-        One row per agent New offers (Claude Code and Codex): whether it is \
+        One row per agent New offers (Claude Code, Codex and OpenCode): whether it is \
         installed (available), the runtime a work session, a Manager and a \
         review would get, sdk_problem when this host can't start it on the SDK \
         runtime, and its models, effort_levels and permission_modes. The models \
@@ -110,7 +110,7 @@ public struct StartOptionsCommand: ParsableCommand {
     public init() {}
 
     public func run() throws {
-        // The first call may wait for crowd's check of the Codex binary.
+        // The first call may wait for crowd's check of the Codex and OpenCode binaries.
         printJSON(try rpc("start-options", timeoutSeconds: 60))
     }
 }

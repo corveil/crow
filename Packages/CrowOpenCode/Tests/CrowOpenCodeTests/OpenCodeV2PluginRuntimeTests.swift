@@ -47,7 +47,9 @@ struct OpenCodeV2PluginRuntimeTests {
         ctxOverride: String? = nil,
         sessionID: UUID? = UUID(),
         exerciseToolHooks: Bool = false,
-        sessionHookAPI: SessionHookAPI = .available
+        sessionHookAPI: SessionHookAPI = .available,
+        before: String = "",
+        silent: Bool = false
     ) throws -> [String] {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("crow-oc2-\(UUID().uuidString)")
@@ -127,8 +129,9 @@ struct OpenCodeV2PluginRuntimeTests {
         async function until(pred) {
           for (let i = 0; i < 400 && !pred(lines()); i++) await new Promise((r) => setTimeout(r, 25));
         }
+        \(before)
         const cleanup = await plugin.setup(\(ctx));
-        await until((l) => l.includes("BridgeUnavailable"));
+        \(silent ? "await new Promise((r) => setTimeout(r, 300));" : #"await until((l) => l.includes("BridgeUnavailable"));"#)
         if (\(exerciseToolHooks) && HOOKS["execute.before"]) await HOOKS["execute.before"]({ tool: "bash" });
         if (\(exerciseToolHooks) && HOOKS["execute.after"]) await HOOKS["execute.after"]({ tool: "bash" });
         if (typeof cleanup === "function") cleanup();
@@ -170,6 +173,38 @@ struct OpenCodeV2PluginRuntimeTests {
     private func jsString(_ s: String) -> String {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+
+    /// crow#2037: in a server Crow's SDK runner started, the runner reports
+    /// the session's state, so the plugin registers nothing. The runner's own
+    /// plugin swaps the variable for the symbol as it loads, so either one,
+    /// alone, turns this one off.
+    @Test(arguments: [
+        #"process.env.CROW_OPENCODE_RUNTIME = "{}";"#,
+        #"globalThis[Symbol.for("crow.opencode.runtime")] = {};"#,
+    ])
+    func silentInAServerCrowsRunnerStarted(marker: String) throws {
+        let names = try run(events: """
+        [
+          { type: "session.created", data: { sessionID: "ses_root" } },
+          { type: "session.execution.started", data: { sessionID: "ses_root" } },
+          { type: "session.execution.succeeded", data: { sessionID: "ses_root" } },
+        ]
+        """, exerciseToolHooks: true, before: marker, silent: true)
+        #expect(names.isEmpty, "\(names)")
+    }
+
+    /// The names are the runner's plugin's (`agent-runtime/opencode-plugin.mjs`).
+    @Test func theRunnersNamesAreTheOnesChecked() throws {
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath)
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("CrowDaemon/agent-runtime/opencode-plugin.mjs"),
+            encoding: .utf8)
+        #expect(source.contains("export const CROW_PLUGIN_ENV = 'CROW_OPENCODE_RUNTIME';"))
+        #expect(source.contains("Symbol.for('crow.opencode.runtime')"))
+        #expect(OpenCodeHookConfigWriter.sdkRuntimeCheck.contains("process.env.CROW_OPENCODE_RUNTIME"))
+        #expect(OpenCodeHookConfigWriter.sdkRuntimeCheck.contains(#"Symbol.for("crow.opencode.runtime")"#))
     }
 
     @Test func rootTurnMapsToStartPromptStopAndToolHooks() throws {

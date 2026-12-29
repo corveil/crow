@@ -427,7 +427,7 @@ public struct CreateManager: ParsableCommand {
         the configured runtime for new Managers (`crow agents set \
         --manager-runtime`). sdk needs the SDK runtime on (`crow agents set \
         --sdk-runtime true`) and Claude Code or Codex (Codex where this host \
-        can start it on the SDK); an explicit sdk the Manager can't use is \
+        can start it on the SDK; OpenCode runs work sessions only); an explicit sdk the Manager can't use is \
         refused, and no Manager is created. An SDK Manager has no \
         terminal: it opens in the session view, its prompt is its first \
         message, and `seeded` says whether the agent acknowledged it. --model, \

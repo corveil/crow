@@ -42,18 +42,20 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     public static let supportedKindsDescription = "work sessions, reviews, scheduled jobs and Managers"
 
     /// The agents that may run on the SDK, each with the session kinds it
-    /// runs there (crow#1872). Both run every supported kind: Codex work
-    /// sessions joined in crow#1872, and its Managers, jobs and reviews in
-    /// crow#1875 (a review's runner loads none of the clone's `.codex/`). A
-    /// kind missing here keeps that agent in a terminal, even when a
-    /// hand-edited config names the SDK for it.
+    /// runs there (crow#1872). Claude Code and Codex run every supported kind:
+    /// Codex work sessions joined in crow#1872, and its Managers, jobs and
+    /// reviews in crow#1875 (a review's runner loads none of the clone's
+    /// `.codex/`). OpenCode runs work sessions only (crow#2037); the other
+    /// kinds are crow#2039. A kind missing here keeps that agent in a
+    /// terminal, even when a hand-edited config names the SDK for it.
     public static let supportedAgentKinds: [AgentKind: Set<SessionKind>] = [
         .claudeCode: supportedKinds,
         .codex: supportedKinds,
+        .openCode: [.work],
     ]
 
     /// The agents the SDK runtime runs, in words, for a refusal.
-    public static let supportedAgentsDescription = "Claude Code and Codex"
+    public static let supportedAgentsDescription = "Claude Code, Codex and OpenCode"
 
     /// Whether a session of `kind` on `agent` may run on the SDK runtime: the
     /// one predicate the create paths, the supervisor's start gate and the
@@ -88,11 +90,10 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
         case unsupportedKind(SessionKind)
         case unsupportedAgent(AgentKind)
         /// An agent the SDK runs, but not for this kind of session yet
-        /// (crow#1872). None today: Claude Code and Codex run every kind
-        /// (crow#1875). Kept for the next harness that joins one kind first.
+        /// (crow#1872): OpenCode, for anything but a work session (crow#2037).
         case unsupportedAgentKind(AgentKind, SessionKind)
         /// An agent this host can't start on the SDK now, of those
-        /// ``needsHostCheck(agent:)`` names (crow#1872: Codex): the runner
+        /// ``needsHostCheck(agent:)`` names (Codex and OpenCode): the runner
         /// doesn't start it, or its binary fails the host check. `problems`
         /// is the host check's reason; empty when no check has run.
         case hostCantStart(AgentRuntimeHarness, problems: [String])
@@ -133,9 +134,8 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// wins, and an explicit `.sdk` the session can't use is refused rather
     /// than quietly turned into a terminal session. With none, the configured
     /// default for `kind` applies, but only for an agent the SDK runs for
-    /// that kind (``supports(agent:kind:)``: Claude Code and Codex, crow#1872
-    /// and crow#1875): a config default never fails a create, so a session on
-    /// any other agent gets `.terminal`.
+    /// that kind (``supports(agent:kind:)``): a config default never fails a
+    /// create, so any other session gets `.terminal`.
     ///
     /// `host`, this host's runtime check (`crow agents runtime-status`),
     /// holds back an agent that ``needsHostCheck(agent:)`` names unless the
@@ -192,7 +192,8 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
     /// `host`). Codex: `set-runtime` moves a Codex work session back to the
     /// terminal on its thread (crow#1874), but a session whose runner never
     /// started has no thread to move, so a host that can't run Codex's
-    /// app-server keeps new Codex sessions on the terminal. Claude Code
+    /// app-server keeps new Codex sessions on the terminal. OpenCode: nothing
+    /// moves its session to a terminal yet (crow#2039). Claude Code
     /// isn't held back: its start says what the host lacks, and
     /// `crow set-runtime terminal` moves it back.
     public static func needsHostCheck(agent: AgentKind) -> Bool {
@@ -234,11 +235,13 @@ public struct SDKRuntimeSettings: Codable, Sendable, Equatable {
 
 extension AgentRuntimeHarness {
     /// The SDK runtime harness that runs `agent` (crow#1872): `claude` for
-    /// Claude Code, `codex` for Codex. Nil for an agent the runtime doesn't run.
+    /// Claude Code, `codex` for Codex, `opencode` for OpenCode. Nil for an
+    /// agent the runtime doesn't run.
     public init?(agent: AgentKind) {
         switch agent {
         case .claudeCode: self = .claude
         case .codex: self = .codex
+        case .openCode: self = .opencode
         default: return nil
         }
     }

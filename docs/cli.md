@@ -22,7 +22,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow agents`](#crow-agents) | Show and change which coding agent Crow launches |
 | [`crow agents auth-status`](#crow-agents-auth-status) | Show which Claude account Agent SDK sessions run as, and whether it is signed in |
 | [`crow agents list`](#crow-agents-list) | Show known agents, the configured default, and the agent each role resolves to |
-| [`crow agents runtime-status`](#crow-agents-runtime-status) | Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code and Codex |
+| [`crow agents runtime-status`](#crow-agents-runtime-status) | Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code, Codex and OpenCode |
 | [`crow agents set`](#crow-agents-set) | Change the default agent, a per-role override, or the SDK runtime flag |
 | [`crow answer-question`](#crow-answer-question) | Answer the question a session's agent is waiting on |
 | [`crow approve`](#crow-approve) | Answer an approval an SDK session's agent is waiting on |
@@ -448,17 +448,19 @@ crow agents list
 
 ## `crow agents runtime-status`
 
-Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code and Codex.
+Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code, Codex and OpenCode.
 
 ```
 crow agents runtime-status [--refresh]
 ```
 
-`bundle` is the Agent SDK runtime crowd ships: whether it is present, its protocol, the SDK and Claude Code versions it was built with, and the oldest Codex its client accepts (`codex_min`). `node`, `claude` and `codex` are what crowd found on this host (versions only, never paths). `harnesses` says which agents this host can start on it, and `ready` is true when the bundle and Node can run at least one. Node must be 18.14.0 or newer and Codex 0.171.0 or newer. A Claude Code older than the SDK's version is a warning, not a failure.
+`bundle` is the Agent SDK runtime crowd ships: whether it is present, its protocol, the SDK and Claude Code versions it was built with, and the oldest Codex and OpenCode it accepts (`codex_min`, `opencode_min`). `node`, `claude`, `codex` and `opencode` are what crowd found on this host (versions only, never paths). `harnesses` says which agents this host can start on it, and `ready` is true when the bundle and Node can run at least one. Node must be 18.14.0 or newer, Codex 0.171.0 or newer and OpenCode 2.6.7 or newer. A Claude Code older than the SDK's version is a warning, not a failure.
 
 `codex_account` is Codex's sign-in (signed_in, signed_out or not_required) and its 5-hour and weekly usage, asked of Codex itself (`account/read`); Crow never reads Codex's credential files. Signed out, run `codex login`.
 
-crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version` and `codex --version` can take up to 20 seconds, and Codex's sign-in up to 15 more). Whether a session can start never waits on the sign-in.
+`opencode_account` is the sign-in of Crow's own OpenCode, which has its own database and shares none of yours: signed_in, environment (only a provider key in an environment variable) or signed_out, and the providers by name. Crow asks OpenCode; it never reads or copies a credential, nor asks for one. `sign_in_command` signs in to Crow's. Signed out, OpenCode still has the free models it hosts, and a session with no model chosen runs on one.
+
+crowd checks at startup and when config.json changes, and answers from that cache. --refresh checks again now (`claude --version`, `codex --version` and `opencode --version` can take up to 20 seconds, and the sign-ins up to 15 more). Whether a session can start never waits on a sign-in.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -476,7 +478,7 @@ crow agents set [--default <default>] [--work <work>] [--review <review>] [--job
 
 Only the flags you pass change; at least one is required.
 
---sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release with Claude Code or Codex (Codex where `crow agents runtime-status` says this host can start it); anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message. --sdk-prompt-suggestions true|false decides whether an SDK session suggests your next message after each reply, shown grayed out in its message box (on by default; each suggestion is a small extra model call). It applies to runners started after the change.
+--sdk-runtime true|false is the global SDK runtime opt-in (experimental, off by default). --work-runtime terminal|sdk is the runtime new coding sessions get while it is on, --review-runtime terminal|sdk the runtime new PR reviews get (a review on the SDK loads none of the pull request's own .claude/ config), --job-runtime terminal|sdk the runtime of scheduled job runs whose job doesn't pick one (`crow job edit --runtime`), and --manager-runtime terminal|sdk the one new Managers (the primary Manager, when it is first created, included) get. Coding sessions, reviews, scheduled jobs and Managers can run on the SDK in this release with Claude Code or Codex, and coding sessions with OpenCode too (Codex and OpenCode where `crow agents runtime-status` says this host can start them); anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, after an SDK session's runner exits mid-turn and Crow resumes the conversation, Crow asks the agent to continue the cut turn (on by default; at most 3 times in 5 minutes). Off, the session waits for your next message. --sdk-prompt-suggestions true|false decides whether an SDK session suggests your next message after each reply, shown grayed out in its message box (on by default; each suggestion is a small extra model call). It applies to runners started after the change.
 
 --clear <role> removes that role's override so the role falls back to the default; repeat the flag per role. Setting and clearing the same role in one call is rejected.
 
@@ -1391,7 +1393,7 @@ crow create-manager [--agent <agent>] [--runtime <terminal|sdk>] [--workspace <w
 
 --prompt / --prompt-file hand the new Manager a brief in the same call: the text is written to a brief file and passed to the agent as its first prompt on launch (argv, nothing pasted), after the workspace brief. --prompt-file - reads stdin. The response's `seeded` says whether it rode the launch. --name names the Manager at creation (same rules as rename-session), so it never comes up as "Manager N" and skips the Manager context's rename step.
 
---runtime terminal|sdk picks how the Manager's agent runs; omitted, it is the configured runtime for new Managers (`crow agents set --manager-runtime`). sdk needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code or Codex (Codex where this host can start it on the SDK); an explicit sdk the Manager can't use is refused, and no Manager is created. An SDK Manager has no terminal: it opens in the session view, its prompt is its first message, and `seeded` says whether the agent acknowledged it. --model, --effort and --permission-mode pick how it runs, need the SDK runtime and go only to a Manager on this machine; `crow start-options` lists what each agent takes.
+--runtime terminal|sdk picks how the Manager's agent runs; omitted, it is the configured runtime for new Managers (`crow agents set --manager-runtime`). sdk needs the SDK runtime on (`crow agents set --sdk-runtime true`) and Claude Code or Codex (Codex where this host can start it on the SDK; OpenCode runs work sessions only); an explicit sdk the Manager can't use is refused, and no Manager is created. An SDK Manager has no terminal: it opens in the session view, its prompt is its first message, and `seeded` says whether the agent acknowledged it. --model, --effort and --permission-mode pick how it runs, need the SDK runtime and go only to a Manager on this machine; `crow start-options` lists what each agent takes.
 
 --host (the machines.picker trial) picks the machine it runs on: this (here, as without it), another of your machines by id or label, or auto for the least-loaded one that can take it (crow machines list --workspace shows the scores). Another machine gets it through Corveil dispatch, pinned to it, and must have taken dispatch for the workspace (crow machine dispatch enable there); it needs --prompt (up to 16 KB), which becomes its first message, and it names and runs the Manager by its own defaults. Automatic never picks a machine whose opt-in Corveil doesn't report; picked by hand, the reply's warning says so. The reply then has dispatched, run_id and host (crow dispatch-status <run_id> follows it). Every pick is logged (crow machines picks). Local-only for another machine or auto.
 
@@ -3956,7 +3958,7 @@ Change an SDK session's model, effort or permission mode.
 crow set-agent-options --session <session> [--model <model>] [--effort <effort>] [--permission-mode <permission-mode>]
 ```
 
-The session keeps the change, so every later start, restart or recovery of its runner uses it. The running agent gets it now when no turn runs ("applied": "now"), or when the running turn ends ("after_turn"); with no runner it applies at the next start ("next_start"). --permission-mode is default (Supervised), acceptEdits (Auto-accept edits) or auto (Auto; on Claude Code, on models that have it). --effort is a level of the session's agent: Claude Code's low, medium, high, xhigh or max, or Codex's none, minimal, low, medium, high or xhigh. Another level, a model this session's agent doesn't offer, an effort level the model doesn't support, or Auto on a model without it, is refused. When that list isn't known (the session's Claude Code isn't running and hasn't reported it), the change is saved unchecked: "checked" is false and "warning" says so. --model default and --effort default go back to Claude Code's default model and the model's default effort. A new model keeps the session's effort only when its list shows the model offers it; otherwise the effort goes back to the default and "note" says so. "permission_mode" in the output is the mode Claude Code reports.
+The session keeps the change, so every later start, restart or recovery of its runner uses it. The running agent gets it now when no turn runs ("applied": "now"), or when the running turn ends ("after_turn"); with no runner it applies at the next start ("next_start"). --permission-mode is default (Supervised), acceptEdits (Auto-accept edits) or auto (Auto; on Claude Code, on models that have it; OpenCode has none). --effort is a level of the session's agent: Claude Code's low, medium, high, xhigh or max, Codex's none, minimal, low, medium, high or xhigh, or a variant of the OpenCode model. Another level, a model this session's agent doesn't offer, an effort level the model doesn't support, or Auto on a model without it, is refused. When that list isn't known (the session's Claude Code isn't running and hasn't reported it), the change is saved unchecked: "checked" is false and "warning" says so. --model default and --effort default go back to Claude Code's default model and the model's default effort. A new model keeps the session's effort only when its list shows the model offers it; otherwise the effort goes back to the default and "note" says so. "permission_mode" in the output is the mode Claude Code reports.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4373,7 +4375,7 @@ Start an SDK session's agent with its first prompt.
 crow start-agent --session <session> [--prompt-file <prompt-file>] [--prompt <prompt>]
 ```
 
-For a session created with `crow new-session --runtime sdk` (or with the SDK runtime as the configured default). The agent runs in the session's primary worktree, in plan mode, or auto mode when Settings → Automation launches new coder views in auto. A session that already has a conversation resumes it by id (for Codex, its thread). Refused for a terminal session, a session with no worktree, a session whose agent is already running, and a Codex session when this host's codex is missing or too old or Crow's runner can't start Codex (the error says which). Returns once the runner is up and, with a prompt, has accepted it; fails after 60 s, naming the step that didn't finish. Running it again after a failure finishes that launch: the runner left without its first message gets the prompt, once.
+For a session created with `crow new-session --runtime sdk` (or with the SDK runtime as the configured default). The agent runs in the session's primary worktree, in plan mode, or auto mode when Settings → Automation launches new coder views in auto. A session that already has a conversation resumes it by id (for Codex, its thread; for OpenCode, its session). Refused for a terminal session, a session with no worktree, a session whose agent is already running, and a Codex or OpenCode session when this host's codex or opencode is missing or too old or Crow's runner can't start it (the error says which). Returns once the runner is up and, with a prompt, has accepted it; fails after 60 s, naming the step that didn't finish. Running it again after a failure finishes that launch: the runner left without its first message gets the prompt, once.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4391,7 +4393,7 @@ List the agents a session can start with, and their models, efforts and modes.
 crow start-options
 ```
 
-One row per agent New offers (Claude Code and Codex): whether it is installed (available), the runtime a work session, a Manager and a review would get, sdk_problem when this host can't start it on the SDK runtime, and its models, effort_levels and permission_modes. The models are the ones a running session last reported. defaults names the agent and mode each kind of session starts with.
+One row per agent New offers (Claude Code, Codex and OpenCode): whether it is installed (available), the runtime a work session, a Manager and a review would get, sdk_problem when this host can't start it on the SDK runtime, and its models, effort_levels and permission_modes. The models are the ones a running session last reported. defaults names the agent and mode each kind of session starts with.
 
 ---
 

@@ -288,11 +288,15 @@ struct SDKJobRunnerTests {
         #expect(choose(job(.terminal), onJobSDK) == .terminal)
         #expect(choose(job(nil), onJobSDK) == .sdk)
         #expect(choose(job(nil), on) == .terminal, "no per-kind default is a terminal")
-        // Claude Code and Codex only: any other agent runs in a terminal, with a warning.
+        // An agent the SDK doesn't run gets a terminal, with a warning.
         let other = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .cursor, sdkAvailable: true)
         #expect(other.runtime == .terminal)
-        #expect(other.warning?.contains("Claude Code and Codex only") == true)
+        #expect(other.warning?.contains("Claude Code, Codex and OpenCode only") == true)
         #expect(other.warning?.contains("job agent is cursor") == true)
+        // OpenCode runs work sessions there, not jobs yet (crow#2037).
+        let open = JobScheduler.runRuntime(job: job(.sdk), settings: on, agent: .openCode, sdkAvailable: true)
+        #expect(open.runtime == .terminal)
+        #expect(open.warning?.contains("doesn't run scheduled jobs on opencode yet") == true, "\(open.warning ?? "")")
         #expect(choose(job(nil), onJobSDK, agent: .cursor) == .terminal)
         // Codex (crow#1875): the SDK on a host that can start it, the job's own
         // choice or the per-kind default.

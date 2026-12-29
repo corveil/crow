@@ -97,8 +97,19 @@ public enum AgentInputOrigin: String, Sendable, CaseIterable {
     /// AWS sign-in message (crow#2014): the session asked for it. And what the
     /// operator approved on a release's card (crow#2018): the session waits
     /// for it.
+    ///
+    /// None of Crow's own starts a session the crash limit stopped
+    /// (``Session/isAgentCrashStopped``, crow#2037):
+    /// ``mayStartRunner(of:)`` is what decides.
     public var startsStoppedRunner: Bool {
         self == .operatorSend || self == .session || self == .childNotice || self == .awsSignIn || self == .releaseCard
+    }
+
+    /// Whether a message from here may start `session`'s runner when none
+    /// runs. One the crash limit stopped waits, as after a Stop, for a message
+    /// that ends one (``endsStop``).
+    public func mayStartRunner(of session: Session) -> Bool {
+        (startsStoppedRunner || session.isAgentParked) && (endsStop || !session.isAgentCrashStopped)
     }
 
     /// Whether a message from here ends a Stop (``AppState/agentStoppedAt``,
@@ -490,7 +501,7 @@ public final class AgentInputRouter {
             throw AgentInputError.sessionArchived(name: session.name, id: sessionID)
         }
         var info = runnerInfo(sessionID)
-        if origin.startsStoppedRunner || session.isAgentParked, Self.restartable(info.state) {
+        if origin.mayStartRunner(of: session), Self.restartable(info.state) {
             info = try await startStoppedRunner(session, runtime: runtime, origin: origin)
         }
         guard info.state == .running, info.connected else { throw AgentInputError.runnerDetached(name: session.name) }
@@ -508,7 +519,7 @@ public final class AgentInputRouter {
             do {
                 try await send()
             } catch AgentRuntimeError.notRunning
-                where origin.startsStoppedRunner || self.session(sessionID)?.isAgentParked == true {
+                where self.session(sessionID).map(origin.mayStartRunner(of:)) == true {
                 // Stopped between the check and the send: crowd retired an
                 // idle completed session's runner, or parked an idle one
                 // (crow#1818), just then. The message never reached it, so

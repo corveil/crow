@@ -145,8 +145,10 @@ public enum AgentRuntimeEnvironment {
         devRoot: String? = nil,
         readFile: (String) -> Data? = liveReadFile
     ) -> [String: String] {
-        if session.agentKind == .codex {
-            return codexProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
+        switch session.agentKind {
+        case .codex: return codexProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
+        case .openCode: return opencodeProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
+        default: break
         }
         let account = account(for: session.kind, match: match, workspaces: workspaces, loginEnv: base, home: home)
         return build(
@@ -255,6 +257,62 @@ public enum AgentRuntimeEnvironment {
                 CrowSessionHeader.name: .string(CodexGatewayArgs.crowSessionEnvVar),
             ]),
         ])
+    }
+
+    // MARK: - An OpenCode runner (crow#2037)
+
+    /// The environment of an OpenCode session's runner: as
+    /// ``codexProcessEnvironment(sessionID:base:devRoot:)``, and like it with
+    /// no gateway variable, Claude's or Crow's, until
+    /// ``applyCodexGateway(_:key:sessionID:crowVersion:)`` puts Crow's in for a
+    /// session its gateway routes. The runner points OpenCode at Crow's
+    /// database and folder itself (`opencodeServerEnv`), so nothing here
+    /// names them.
+    public static func opencodeProcessEnvironment(
+        sessionID: UUID, base: [String: String], devRoot: String? = nil
+    ) -> [String: String] {
+        codexProcessEnvironment(sessionID: sessionID, base: base, devRoot: devRoot)
+    }
+
+    /// Where an OpenCode session's gateway sends it (crow#2037, ADR 0050
+    /// decision 4): nowhere, when its workspace has none; else through the
+    /// relay in its runner, at `baseURL`; or nowhere Crow can prove, which
+    /// refuses the start. It never goes straight to a vendor in silence.
+    public enum OpencodeRoute: Equatable, Sendable {
+        case none
+        case gateway(baseURL: String)
+        case refused(String)
+    }
+
+    /// The route for `gateway`, read from config only. OpenCode needs no
+    /// opt-in, unlike Codex (`codexUpstream`): Codex keeps its own sign-in
+    /// behind the gateway, while OpenCode runs on the gateway's models with
+    /// the gateway's key, as Claude Code does.
+    public static func opencodeRoute(for gateway: WorkspaceGateway?) -> OpencodeRoute {
+        guard let gateway, !gateway.isEmpty else { return .none }
+        guard CodexGatewayArgs.keyHeaderName(in: gateway) != nil else {
+            return .refused(
+                "Its workspace's gateway has no \(CodexGatewayArgs.keyHeaderNames.joined(separator: " or ")) header, so "
+                    + "Crow has no key to send OpenCode through it with, and doesn't send it past the gateway.")
+        }
+        guard let base = CodexGatewayArgs.responsesBaseURL(gateway.baseURL),
+              base.wholeMatch(of: /https?:\/\/[^\s"@?#]+/) != nil else {
+            return .refused("Its workspace's gateway base URL isn't an http(s) address Crow can send OpenCode to.")
+        }
+        return .gateway(baseURL: base)
+    }
+
+    /// An OpenCode runner's own `start` options for its workspace's `gateway`:
+    /// `exclude_env`, as Codex's, and `gateway` when there is one to route
+    /// through. Pure: the key is never in them.
+    public static func opencodeStartOptions(gateway: WorkspaceGateway?) -> [String: JSONValue] {
+        var options: [String: JSONValue] = ["exclude_env": .array(codexSecretVariables.map { .string($0) })]
+        if case .gateway(let baseURL) = opencodeRoute(for: gateway) {
+            options["gateway"] = .object([
+                "provider": .string(CodexGatewayArgs.providerID), "name": .string("Corveil"), "base_url": .string(baseURL),
+            ])
+        }
+        return options
     }
 
     /// The Claude account a session's runtime child runs as (crow#1616): the

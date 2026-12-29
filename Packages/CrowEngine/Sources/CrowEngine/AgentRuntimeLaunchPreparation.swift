@@ -34,6 +34,9 @@ extension SessionService {
     /// its environment, never a file. A Codex review gets the launch gate only
     /// (crow#1875): its runner keeps the clone untrusted, so nothing Crow
     /// wrote there would load, and it gets no folder trust.
+    ///
+    /// An OpenCode session (crow#2037) gets the launch gate and loses Crow's
+    /// terminal plugin (``prepareOpencodeRuntimeLaunch(_:path:)``).
     @discardableResult
     public func prepareAgentRuntimeLaunch(sessionID: UUID) -> String? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
@@ -42,6 +45,10 @@ extension SessionService {
         let path = worktree.worktreePath
         if session.agentKind == .codex {
             prepareCodexRuntimeLaunch(session, path: path)
+            return path
+        }
+        if session.agentKind == .openCode {
+            prepareOpencodeRuntimeLaunch(session, path: path)
             return path
         }
         let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
@@ -122,6 +129,28 @@ extension SessionService {
         }
     }
 
+    /// An SDK OpenCode session's worktree (crow#2037): the launch gate a
+    /// terminal launch runs, and none of what only a terminal needs.
+    ///
+    /// - Crow's plugin in the worktree's `.opencode/plugins/`, which a
+    ///   terminal launch left, is removed: the runner reports the session's
+    ///   state, and the plugin would report it again. The global one stays,
+    ///   for the user's own `opencode`, and turns itself off in a runner's
+    ///   server (`OpenCodeHookConfigWriter.sdkRuntimeCheck`).
+    /// - `.claude/settings.local.json` is left alone, as at a terminal launch
+    ///   (``AgentLaunchController/readsClaudeCompatSettings(_:)``): of
+    ///   `.claude`, OpenCode reads `CLAUDE.md` and skills, not settings.
+    /// - `AGENTS.md` and the MCP mirror in OpenCode's config are crowd's boot
+    ///   scaffold's, as for a terminal session. The runner's OpenCode reads
+    ///   the user's config, so both reach it.
+    func prepareOpencodeRuntimeLaunch(_ session: Session, path: String) {
+        let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+        AgentLaunchController.prepareWorktreeForAgentLaunch(
+            agentKind: .openCode, sessionKind: session.kind, sessionID: session.id, worktreePath: path,
+            ownership: AgentLaunchController.HookOwnership.snapshot(appState, crowPath: crowPath))
+        AgentRegistry.shared.agent(for: .openCode)?.hookConfigWriter.removeHookConfig(worktreePath: path)
+    }
+
     /// The extra `start` options a session's runner gets. Every work, review
     /// and job session gets `skills_plugin`, the folder of Crow's session
     /// skills (``SessionSkills``, crow#1989), when it is installed. It is
@@ -130,7 +159,8 @@ extension SessionService {
     /// Codex session's `exclude_env` and, when its gateway routes Codex,
     /// `gateway` (``AgentRuntimeEnvironment/codexStartOptions(gateway:)``, read
     /// from config only: no header is resolved), and for a Codex review
-    /// `review_isolation` (crow#1875); nothing for any other session. A Codex
+    /// `review_isolation` (crow#1875); an OpenCode session's `exclude_env` and
+    /// `gateway` (crow#2037); nothing for any other session. A Codex
     /// session's gateway is the one its terminal launch would route through
     /// (``codexCandidateGateway(for:)``): a Manager's by the Manager rule
     /// (CROW-1478), any other session's by its workspace.
@@ -147,6 +177,9 @@ extension SessionService {
         if session.agentKind == .codex {
             return AgentRuntimeEnvironment.codexStartOptions(
                 gateway: codexCandidateGateway(for: session), review: session.kind == .review)
+        }
+        if session.agentKind == .openCode {
+            return AgentRuntimeEnvironment.opencodeStartOptions(gateway: codexCandidateGateway(for: session))
         }
         guard session.kind == .review else { return [:] }
         // The `crow` a terminal launch writes into its hooks (tests inject one).
@@ -198,6 +231,44 @@ extension SessionService {
         // Corveil refuses loudly, as on the terminal path.
         AgentRuntimeEnvironment.applyCodexGateway(
             &env, key: CodexGatewayArgs.resolveKey(gateway) ?? "", sessionID: sessionID)
+    }
+
+    /// Put an SDK OpenCode session's gateway key in its runner's environment
+    /// (crow#2037), under the names a Codex runner's has: set when its gateway
+    /// routes OpenCode, removed otherwise. Only the runner's relay reads it;
+    /// OpenCode never gets it. Does nothing for any other session.
+    ///
+    /// ⚠️ Resolves the key, which runs `op read` for an `op://` reference.
+    /// Launch path only.
+    public func applyOpencodeRunnerGateway(_ env: inout [String: String], sessionID: UUID) {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode else {
+            return
+        }
+        let gateway = codexCandidateGateway(for: session)
+        guard let gateway, case .gateway = AgentRuntimeEnvironment.opencodeRoute(for: gateway) else {
+            AgentRuntimeEnvironment.applyCodexGateway(&env, key: nil, sessionID: sessionID)
+            return
+        }
+        AgentRuntimeEnvironment.applyCodexGateway(
+            &env, key: CodexGatewayArgs.resolveKey(gateway) ?? "", sessionID: sessionID)
+    }
+
+    /// Why an OpenCode session can't go through its workspace's gateway with
+    /// the environment ``applyOpencodeRunnerGateway(_:sessionID:)`` made, nil
+    /// when it can or has none to go through (crow#2037, ADR 0050): the
+    /// gateway takes no key Crow knows, or the key couldn't be read. The start
+    /// is refused with it. Nil for any other agent.
+    public func opencodeGatewayRefusal(sessionID: UUID, environment: [String: String]) -> String? {
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }), session.agentKind == .openCode else {
+            return nil
+        }
+        switch AgentRuntimeEnvironment.opencodeRoute(for: codexCandidateGateway(for: session)) {
+        case .none: return nil
+        case .refused(let why): return why
+        case .gateway:
+            guard (environment[CodexGatewayArgs.keyEnvVar] ?? "").isEmpty else { return nil }
+            return "Crow couldn't read its workspace's gateway key, and doesn't send OpenCode past the gateway."
+        }
     }
 
     /// The folder an SDK Manager runs in: the one its terminal would. The

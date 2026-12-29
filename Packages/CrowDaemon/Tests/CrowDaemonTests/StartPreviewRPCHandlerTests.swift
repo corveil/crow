@@ -65,7 +65,7 @@ struct StartPreviewRPCHandlerTests {
         let answer = try await options([:])
         let kinds = answer["agents"]?.arrayValue?.compactMap { $0.objectValue?["kind"]?.stringValue } ?? []
         #expect(kinds.first == "claude-code")
-        #expect(kinds.allSatisfy { ["claude-code", "codex"].contains($0) })
+        #expect(kinds.allSatisfy { ["claude-code", "codex", "opencode"].contains($0) })
         for kind in ["work", "manager", "review"] {
             #expect(answer["defaults"]?.objectValue?[kind]?.objectValue?["permission_mode"]?.stringValue?.isEmpty == false)
         }

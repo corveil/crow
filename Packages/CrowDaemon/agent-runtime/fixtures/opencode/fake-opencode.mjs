@@ -7,10 +7,13 @@
 //
 // FAKE_OPENCODE (JSON) says how it behaves: `version`; `serve`: `crash` |
 // `hang` | `no-plugin` | `stubborn` (ignores stdin's end and SIGTERM) |
-// `drop-stream` (ends the event stream when asked).
+// `drop-stream` (ends the event stream when asked). `integrations` is what
+// `GET /api/integration` lists, and `loadingPolls` how often its plugins are
+// still loading first; `log` names a file each request's path, and at the
+// start the settings the sign-in probe makes, are appended to.
 
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
@@ -26,8 +29,14 @@ if (how.serve === 'crash') { process.stderr.write('error: the database is locked
 const password = process.env.OPENCODE_PASSWORD;
 const config = JSON.parse(process.env.OPENCODE_CONFIG_CONTENT);
 const hooks = [];
+const note = (line) => { if (how.log) appendFileSync(how.log, `${line}\n`); };
+note(JSON.stringify({
+  db: process.env.OPENCODE_DB, data: process.env.XDG_DATA_HOME, config_dir: process.env.OPENCODE_CONFIG_DIR ?? null, cwd: process.cwd(),
+  names: Object.keys(process.env),
+}));
+let loadingPolls = how.loadingPolls || 0;
 const listed = { data: [{ id: 'build', mode: 'primary', permissions: [] }, { id: 'plan', mode: 'primary', permissions: [] }] };
-if (how.serve !== 'no-plugin') {
+if (how.serve !== 'no-plugin' && config.plugins) {
   // As a module whatever its folder says: Node 18 takes a bare `.js` for CommonJS, and OpenCode's Bun doesn't.
   const source = readFileSync(join(config.plugins[0], 'index.js'), 'utf8');
   const plugin = (await import(`data:text/javascript,${encodeURIComponent(source)}`)).default;
@@ -51,6 +60,7 @@ const emit = (type, data) => stream.write(`data: ${JSON.stringify({ id: `evt_${t
 const session = { id: 'ses_fake', agent: 'build', location: { directory: process.cwd() } };
 const server = createServer(async (req, res) => {
   const { pathname } = new URL(req.url, 'http://x');
+  note(`${req.method} ${pathname}`);
   let raw = '';
   for await (const c of req) raw += c;
   const send = (body, status = 200) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -63,7 +73,11 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       emit('server.connected', {});
       return;
-    case 'GET /api/plugin': send({ data: how.serve === 'no-plugin' ? [{ id: 'crow.runtime', state: { status: 'failed', error: 'boom' } }] : [{ id: 'crow.runtime', state: { status: 'active' } }] }); return;
+    case 'GET /api/integration': send(how.integrations === undefined ? { data: [] } : how.integrations); return;
+    case 'GET /api/plugin':
+      // OpenCode lists none, then some that are still loading, as it starts.
+      if (loadingPolls > 0) { loadingPolls -= 1; send({ data: loadingPolls % 2 ? [] : [{ id: 'openai', state: { status: 'loading' } }] }); return; }
+      send({ data: how.serve === 'no-plugin' ? [{ id: 'crow.runtime', state: { status: 'failed', error: 'boom' } }] : [{ id: 'crow.runtime', state: { status: 'active' } }] }); return;
     case 'GET /api/agent': send(listed); return;
     case 'GET /api/model': send({ data: [{ providerID: 'mock', id: 'm1', limit: { context: 1000 } }] }); return;
     case 'GET /api/model/default': send({ data: { providerID: 'mock', id: 'm1' } }); return;

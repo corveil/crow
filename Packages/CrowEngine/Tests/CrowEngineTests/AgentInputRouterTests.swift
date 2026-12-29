@@ -334,6 +334,28 @@ struct AgentInputRouterTests {
         #expect(f.appState.sessions.first { $0.id == f.sdk.id }?.status == .active, "parking leaves the status alone")
     }
 
+    /// crow#2037 review: only a message from a person or another session runs
+    /// a crash-looping agent again; Crow's own, a child's news included, doesn't.
+    @Test("A session the crash limit stopped is started only by somebody's message",
+          arguments: AgentInputOrigin.allCases, [false, true])
+    func crashStoppedSessionWaits(origin: AgentInputOrigin, parked: Bool) async throws {
+        let f = Self.fixture()
+        if parked { Self.park(f) }
+        let i = try #require(f.appState.sessions.firstIndex { $0.id == f.sdk.id })
+        f.appState.sessions[i].agentCrashStoppedAt = Date(timeIntervalSince1970: 2_000)
+        f.runtime.attachOnStart = true
+        let starts = origin == .operatorSend || origin == .session || (origin == .mcp && parked)
+        if starts {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "hi", mode: .queue, origin: origin)
+        } else {
+            await #expect(throws: AgentInputError.self) {
+                try await f.router.deliver(sessionID: f.sdk.id, text: "hi", mode: .queue, origin: origin)
+            }
+        }
+        #expect(f.runtime.starts == (starts ? [f.sdk.id] : []))
+        #expect(f.runtime.sent.count == (starts ? 1 : 0))
+    }
+
     @Test("A runner parked between the check and the send is started again for Crow's prompt, under the same id")
     func parkedMidSendIsResent() async throws {
         let f = Self.fixture()

@@ -172,6 +172,12 @@ struct AgentRuntimeStatusTests {
         versions: AgentRuntimeVersions(
             protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0",
             harnesses: ["claude", "codex"]))
+    /// One whose runner starts OpenCode as well (crow#2037).
+    static let opencodeBundle = AgentRuntimeBundle(
+        directory: URL(fileURLWithPath: "/crowd/agent-runtime"),
+        versions: AgentRuntimeVersions(
+            protocolVersion: 1, sdkVersion: "0.3.332", claudeCodeVersion: "2.1.332", nodeMin: "18.14.0",
+            opencodeMin: "2.6.7", harnesses: ["claude", "codex", "opencode"]))
 
     private func host(
         bundle: Result<AgentRuntimeBundle, AgentRuntimeBundle.LoadError> = .success(bundle),
@@ -179,6 +185,8 @@ struct AgentRuntimeStatusTests {
         claude: String? = "/Users/op/.local/bin/claude", claudeVersion: String = "2.1.332 (Claude Code)\n",
         codex: String? = nil, codexVersion: String = "codex-cli 0.171.0\n",
         account: String = Self.signedOut,
+        opencode: String? = nil, opencodeVersion: String = "opencode v2.6.7\n",
+        opencodeAccount: String = Self.opencodeSignedOut,
         calls: Calls = Calls(), gate: Gate? = nil, probeGate: Gate? = nil
     ) -> AgentRuntimeStatusService.Host {
         AgentRuntimeStatusService.Host(
@@ -192,6 +200,7 @@ struct AgentRuntimeStatusTests {
                 switch (binary as NSString).lastPathComponent {
                 case "node": return nodeVersion
                 case "codex": return codexVersion
+                case "opencode": return opencodeVersion
                 default: return claudeVersion
                 }
             },
@@ -199,8 +208,19 @@ struct AgentRuntimeStatusTests {
                 calls.add("probe \(node) \(runner) --codex-account \(codex) \(timeout.components.seconds)")
                 await probeGate?.wait()
                 return account
+            },
+            findOpencode: { opencode },
+            probeOpencodeAccount: { node, runner, opencode, timeout in
+                calls.add("probe \(node) \(runner) --opencode-account \(opencode) \(timeout.components.seconds)")
+                await probeGate?.wait()
+                return opencodeAccount
             })
     }
+
+    /// The bundle runner's `--opencode-account` answers (crow#2037), in the
+    /// shape a scratch OpenCode 2.6.7 gave.
+    static let opencodeSignedOut = #"{"type":"opencode_account","ok":true,"opencode_version":"2.6.7","state":"signed_out","providers":[],"sign_in_command":"OPENCODE_DB=x opencode auth login --standalone","problem":null}"#
+    static let opencodeSignedIn = #"{"type":"opencode_account","ok":true,"opencode_version":"2.6.7","state":"signed_in","providers":[{"name":"Anthropic","source":"stored"},{"name":"OpenAI","source":"environment","variable":"OPENAI_API_KEY"}],"sign_in_command":"OPENCODE_DB=x opencode auth login --standalone","problem":null}"#
 
     /// The bundle runner's `--codex-account` answers (crow#1875), hand-written
     /// from the shape a scratch Codex 0.171.0 printed signed out. The signed-in
@@ -320,7 +340,7 @@ struct AgentRuntimeStatusTests {
             "Codex sign-in: signed in (chatgpt).",
         ])
         let json = status.json
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(true), "opencode": .bool(false)]))
         let codex = try #require(json["codex"]?.objectValue)
         #expect(codex["version"] == .string("0.171.0") && codex["ok"] == .bool(true))
         let encoder = JSONEncoder()
@@ -381,7 +401,7 @@ struct AgentRuntimeStatusTests {
                 + "Warning: " + refusal,
         ])
         let json = status.json
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(false)]))
         #expect(try #require(json["bundle"]?.objectValue)["harnesses"] == .null)
 
         // Codex and no Claude Code: nothing can run.
@@ -394,6 +414,112 @@ struct AgentRuntimeStatusTests {
             host: host(bundle: .success(Self.codexBundle), codex: "/opt/codex"), log: { _ in }).status()
         #expect(try #require(listed.json["bundle"]?.objectValue)["harnesses"]
             == .array([.string("claude"), .string("codex")]))
+    }
+
+    // MARK: - OpenCode (crow#2037)
+
+    @Test("OpenCode: its version, whether it starts here, and Crow's sign-ins, in the payload and the log")
+    func opencodeReported() async throws {
+        let calls = Calls()
+        let lines = Lines()
+        let status = await AgentRuntimeStatusService(
+            host: host(
+                bundle: .success(Self.opencodeBundle), opencode: "/opt/opencode", opencodeAccount: Self.opencodeSignedIn,
+                calls: calls),
+            log: { lines.add($0) }).statusWithAccount()
+        #expect(status.ready(for: .opencode) && status.warnings.isEmpty)
+        #expect(Set(calls.runs) == [
+            "node --version 5", "claude --version 20", "opencode --version 20",
+            "probe /usr/local/bin/node /crowd/agent-runtime/agent-runner.mjs --opencode-account /opt/opencode 15",
+        ])
+        #expect(lines.all == [
+            "Agent SDK runtime ready: protocol 1, SDK 0.3.332, Node v22.11.0, Claude Code 2.1.332, OpenCode 2.6.7.",
+            "Crow's OpenCode sign-in: signed in (2 providers).",
+        ])
+        let json = status.json
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(true)]))
+        #expect(json["opencode"]?.objectValue?["version"] == .string("2.6.7"))
+        #expect(json["bundle"]?.objectValue?["opencode_min"] == .string("2.6.7"))
+        let account = try #require(json["opencode_account"]?.objectValue)
+        #expect(Set(account.keys) == ["state", "providers", "sign_in_command", "problem", "checked_at"])
+        #expect(account["state"] == .string("signed_in") && account["problem"] == .null)
+        #expect(account["sign_in_command"] == .string("OPENCODE_DB=x opencode auth login --standalone"))
+        #expect(account["providers"] == .array([
+            .object(["name": .string("Anthropic"), "source": .string("stored"), "variable": .null]),
+            .object(["name": .string("OpenAI"), "source": .string("environment"), "variable": .string("OPENAI_API_KEY")]),
+        ]))
+    }
+
+    @Test("Signed out, OpenCode stays ready with a warning that names the command; a probe that fails is a warning too")
+    func opencodeSignedOutAndFailures() async throws {
+        for (answer, says) in [
+            (Self.opencodeSignedOut, "OPENCODE_DB=x opencode auth login --standalone"), ("", "didn't answer"),
+            (#"{"type":"opencode_account","ok":false,"problem":"it broke"}"#, "it broke"),
+        ] {
+            let lines = Lines()
+            let status = await AgentRuntimeStatusService(
+                host: host(bundle: .success(Self.opencodeBundle), opencode: "/opt/opencode", opencodeAccount: answer),
+                log: { lines.add($0) }).statusWithAccount()
+            #expect(status.ready(for: .opencode) && status.problems(for: .opencode).isEmpty)
+            #expect(status.warnings.count == 1 && status.warnings.first?.contains(says) == true, "\(status.warnings)")
+            #expect(lines.all.last?.hasPrefix("WARNING: ") == true)
+        }
+    }
+
+    @Test("OpenCode 1, none, or a runner that can't start it: not ready, with the reason, and no sign-in probe")
+    func opencodeNotReady() async throws {
+        let cases: [(AgentRuntimeStatusService.Host, String)] = [
+            (host(bundle: .success(Self.opencodeBundle), opencode: "/opt/opencode", opencodeVersion: "1.1.29\n"),
+             "OpenCode 1.1.29 is older than 2.6.7"),
+            (host(bundle: .success(Self.opencodeBundle)), "was not found"),
+            (host(bundle: .success(Self.codexBundle), opencode: "/opt/opencode"), "runner can't start opencode"),
+        ]
+        for (host, why) in cases {
+            let calls = Calls()
+            var counted = host
+            counted.probeOpencodeAccount = { _, _, _, _ in calls.add("probe"); return Self.opencodeSignedIn }
+            let status = await AgentRuntimeStatusService(host: counted, log: { _ in }).statusWithAccount()
+            #expect(status.ready && !status.ready(for: .opencode))
+            #expect(status.problems(for: .opencode).contains { $0.contains(why) }, "\(why)")
+            #expect(calls.runs.isEmpty && status.json["opencode_account"] == .null)
+        }
+    }
+
+    @Test("A session's start waits on neither sign-in probe; agent-runtime-status waits on both")
+    func bothAccountsOffTheCheckPath() async throws {
+        let probeGate = Gate()
+        let calls = Calls()
+        let service = AgentRuntimeStatusService(
+            host: host(
+                bundle: .success(Self.opencodeBundle), codex: "/opt/codex", account: Self.signedIn,
+                opencode: "/opt/opencode", opencodeAccount: Self.opencodeSignedIn, calls: calls, probeGate: probeGate),
+            log: { _ in })
+        let status = await service.status()
+        #expect(status.ready(for: .codex) && status.ready(for: .opencode))
+        #expect(status.codexAccount == nil && status.opencodeAccount == nil)
+        let rpc = Task { await service.statusWithAccount() }
+        for _ in 0..<1000 where calls.runs.filter({ $0.hasPrefix("probe ") }).count < 2 {
+            try await Task.sleep(for: .milliseconds(2))
+        }
+        // Side by side: both were asked while both are held.
+        #expect(calls.runs.filter { $0.hasPrefix("probe ") }.count == 2)
+        await probeGate.release()
+        let answered = await rpc.value
+        #expect(answered.codexAccount?.state == .signedIn && answered.opencodeAccount?.state == .signedIn)
+        // A recheck carries the last answer until its own probe is back.
+        #expect(await service.status(refresh: true).opencodeAccount?.state == .signedIn)
+    }
+
+    @Test("versions.json's opencode_min raises crowd's floor and never lowers it")
+    func opencodeFloor() {
+        var versions = Self.opencodeBundle.versions
+        #expect(versions.opencodeFloor == AgentRuntimeHost.opencodeMinimum)
+        versions.opencodeMin = "2.9.0"
+        #expect(versions.opencodeFloor == AgentRuntimeVersion("2.9.0"))
+        for lower in ["2.0.0", "garbage", nil] {
+            versions.opencodeMin = lower
+            #expect(versions.opencodeFloor == AgentRuntimeHost.opencodeMinimum)
+        }
     }
 
     // MARK: - Codex sign-in and usage (crow#1875)
@@ -587,10 +713,12 @@ struct AgentRuntimeStatusTests {
         #expect(bundle["present"] == .bool(true) && bundle["protocol"] == .int(1))
         #expect(bundle["sdk_version"] == .string("0.3.332") && bundle["claude_code_version"] == .string("2.1.332"))
         #expect(bundle["codex_min"] == .null)
-        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false)]))
+        #expect(json["harnesses"] == .object(["claude": .bool(true), "codex": .bool(false), "opencode": .bool(false)]))
         // Asked only of a Codex the runtime can start (crow#1875).
         #expect(json["codex_account"] == .null)
-        for key in ["node", "claude", "codex"] {
+        // Nor of an OpenCode (crow#2037).
+        #expect(json["opencode_account"] == .null && bundle["opencode_min"] == .null)
+        for key in ["node", "claude", "codex", "opencode"] {
             let c = try #require(json[key]?.objectValue)
             #expect(Set(c.keys) == ["found", "version", "ok", "warning", "problem"])
         }

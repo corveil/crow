@@ -5,7 +5,8 @@
 // recorded (Crow never signs one in), so those answers are written by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ACCOUNT_PROBE_TIMEOUT_MS, accountRateLimits, accountState, probeCodexAccount } from './codex-account.mjs';
+import { ACCOUNT_PROBE_TIMEOUT_MS, CLOSE_GRACE_MS, accountRateLimits, accountState, probeCodexAccount } from './codex-account.mjs';
+import { KILL_GRACE_MS } from './codex-app-server.mjs';
 
 function fakeAppServer(answers = {}, { initialize = () => ({ codexVersion: '0.171.0' }) } = {}) {
   const sent = [];
@@ -103,7 +104,8 @@ test('a Codex that refuses, fails or never answers is ok: false with why, and is
   const broken = await probeCodexAccount({ codexPath: '/c', spawnAppServer: () => { throw new Error('spawn ENOENT'); } });
   assert.equal(broken.ok, false);
   assert.match(broken.problem, /ENOENT/);
-  assert.ok(ACCOUNT_PROBE_TIMEOUT_MS < 15_000, 'inside crowd\'s wait for it (codexAccountTimeout)');
+  // Even a Codex that ignores SIGTERM ends inside crowd's wait, so its reason is the one shown.
+  assert.ok(ACCOUNT_PROBE_TIMEOUT_MS + CLOSE_GRACE_MS + KILL_GRACE_MS < 15_000, 'codexAccountTimeout');
 });
 
 test('the account\'s state and windows from the raw answers', () => {

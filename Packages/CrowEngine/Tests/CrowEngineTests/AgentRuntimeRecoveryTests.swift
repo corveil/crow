@@ -389,6 +389,35 @@ import Testing
         #expect(try await f.notices().isEmpty)
     }
 
+    /// crow#2037 review: an OpenCode session, or a review whose clone can't be
+    /// made safe, stays on the SDK after a crash loop. Its notice says it is
+    /// stopped until a message arrives, so recovery must not start it.
+    @Test("a session the crash limit stopped on the SDK is settled, never restarted, also by the next crowd")
+    func crashLoopedSessionStaysStopped() async throws {
+        let f = try Fixture()
+        let recovery = f.recovery()
+        try await f.startTurn()
+        try await f.question("request:q", turn: try #require(try await f.view().latestTurn).turnID)
+        f.world.update(f.id) { $0.agentCrashStoppedAt = f.clock.now }
+        await recovery.runnerExited(session: f.id)
+        #expect(try await f.view().latestTurn.map(Policy.isCut) == true)
+        #expect(f.runtime.starts.isEmpty && f.runtime.sent.isEmpty)
+        #expect(try await f.notices().map(\.text) == [Policy.stoppedNotice])
+
+        // The next crowd reads the same mark.
+        await f.recovery().recoverAll()
+        #expect(f.runtime.starts.isEmpty && f.runtime.sent.isEmpty)
+
+        // The operator's message started it since: a single crash is
+        // recovered from as any other.
+        f.clock.advance(60)
+        f.world.update(f.id) { $0.agentCrashStoppedAt = nil }
+        let turn = try await f.startTurn()
+        await recovery.runnerExited(session: f.id)
+        #expect(f.runtime.starts.count == 1)
+        #expect(f.runtime.sent.map(\.commandID) == [Policy.messageUUID(for: Policy.continuationCommandID(cutTurnID: turn))])
+    }
+
     @Test("an archived session is left as it is")
     func archivedSessionIsLeft() async throws {
         let f = try Fixture(status: .archived)

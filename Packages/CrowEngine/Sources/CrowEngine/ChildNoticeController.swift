@@ -25,13 +25,13 @@ import Foundation
 /// ``AgentInputOrigin/childNotice``, once nothing holds the parent:
 ///
 /// - an SDK parent: not stopped since the last message from someone
-///   (``AppState/agentStoppedAt``: a Stop sticks), no turn running, no
-///   approval or question open (one its runner left answerable by message
-///   included, until the next turn, which the answer starts), no usage limit
-///   in force, and a runner
-///   attached or none at all. A runner that is stopped or parked is started
-///   on the same conversation by the delivery itself, since `childNotice`
-///   starts a stopped runner. News that comes in while the parent works joins
+///   (``AppState/agentStoppedAt``: a Stop sticks) nor by the crash
+///   limit (``Session/isAgentCrashStopped``), no turn running, no approval or
+///   question open (one its runner left answerable by message included, until
+///   the next turn, which the answer starts), no usage limit in force, and a
+///   runner attached or none at all. A runner that is stopped or parked is
+///   started on the same conversation by the delivery itself, since
+///   `childNotice` starts a stopped runner. News that comes in while the parent works joins
 ///   the waiting notice instead of queueing a second one behind its turn.
 /// - a terminal parent: as auto-respond types its prompts, once its
 ///   terminal can take text, its agent hasn't exited to a shell, no
@@ -207,6 +207,11 @@ public final class ChildNoticeController {
             // Their next message (or another session's, or MCP's) ends that.
             if appState.agentStoppedAt[parentID] != nil {
                 return .hold("it was stopped; the notice waits for its next message")
+            }
+            // The same for one the crash limit stopped (crow#2037), which would
+            // run a turn, and may crash again, with nobody asking.
+            if parent?.isAgentCrashStopped == true {
+                return .hold("its runner kept crashing, so it was stopped; the notice waits for its next message")
             }
             // Its runner went away on a question: starting it for a notice
             // would run a turn without the answer.

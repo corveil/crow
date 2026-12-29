@@ -17,13 +17,16 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     /// The oldest Codex its app-server client accepts (`CODEX_VERSION_FLOOR`
     /// in `codex-app-server.mjs`, crow#1872). Nil in a bundle built before it.
     var codexMin: String?
+    /// The oldest OpenCode its runner drives (`OPENCODE_VERSION_FLOOR` in
+    /// `opencode-server.mjs`, crow#2037). Nil in a bundle built before it.
+    var opencodeMin: String?
     /// The harnesses its runner starts, as `agent-runner.mjs --check` lists
     /// them (crow#1872). Nil in a bundle built before it: Claude only.
     var harnesses: [String]?
 
     init(
         protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String,
-        runnerProtocol: Int? = nil, codexMin: String? = nil, harnesses: [String]? = nil
+        runnerProtocol: Int? = nil, codexMin: String? = nil, opencodeMin: String? = nil, harnesses: [String]? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.sdkVersion = sdkVersion
@@ -31,6 +34,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         self.nodeMin = nodeMin
         self.runnerProtocol = runnerProtocol
         self.codexMin = codexMin
+        self.opencodeMin = opencodeMin
         self.harnesses = harnesses
     }
 
@@ -41,6 +45,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         case nodeMin = "node_min"
         case runnerProtocol = "runner_protocol"
         case codexMin = "codex_min"
+        case opencodeMin = "opencode_min"
         case harnesses
     }
 
@@ -50,6 +55,14 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     var codexFloor: AgentRuntimeVersion {
         guard let raw = codexMin, let bundled = AgentRuntimeVersion(raw),
               bundled > AgentRuntimeHost.codexMinimum else { return AgentRuntimeHost.codexMinimum }
+        return bundled
+    }
+
+    /// The oldest OpenCode the host check accepts: crowd's own floor, or the
+    /// bundle's when that is higher, as ``codexFloor``.
+    var opencodeFloor: AgentRuntimeVersion {
+        guard let raw = opencodeMin, let bundled = AgentRuntimeVersion(raw),
+              bundled > AgentRuntimeHost.opencodeMinimum else { return AgentRuntimeHost.opencodeMinimum }
         return bundled
     }
 }
@@ -140,7 +153,7 @@ struct AgentRuntimeBundle: Sendable, Equatable {
             return AgentRuntimeBundleStatus(
                 present: true, protocolVersion: v.protocolVersion, sdkVersion: v.sdkVersion,
                 claudeCodeVersion: v.claudeCodeVersion, nodeMin: v.nodeMin, codexMin: v.codexMin,
-                harnesses: v.harnesses, problem: bundle.problem)
+                opencodeMin: v.opencodeMin, harnesses: v.harnesses, problem: bundle.problem)
         case .failure(let error):
             return AgentRuntimeBundleStatus(present: false, problem: error.description)
         }

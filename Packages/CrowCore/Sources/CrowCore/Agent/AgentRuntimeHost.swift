@@ -45,8 +45,8 @@ public struct AgentRuntimeVersion: Comparable, Sendable, Hashable, CustomStringC
     }
 }
 
-/// One host requirement of the Agent SDK runtime (`node`, `claude` or `codex`),
-/// as the startup check found it. Never carries a path: `agent-runtime-status` reports
+/// One host requirement of the Agent SDK runtime (`node`, `claude`, `codex` or
+/// `opencode`), as the startup check found it. Never carries a path: `agent-runtime-status` reports
 /// what was found, not where, like `agents list` (crow#1615).
 public struct AgentRuntimeComponentStatus: Sendable, Equatable {
     /// The binary resolved.
@@ -80,6 +80,9 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     /// The oldest Codex the bundle's app-server client accepts
     /// (`CODEX_VERSION_FLOOR`, crow#1872). Nil from a bundle built before it.
     public var codexMin: String?
+    /// The oldest OpenCode the bundle's runner drives
+    /// (`OPENCODE_VERSION_FLOOR`, crow#2037). Nil from a bundle built before it.
+    public var opencodeMin: String?
     /// The harnesses the bundle's runner starts, as its `--check` lists them
     /// (crow#1872). Nil from a bundle built before it, whose runner starts
     /// Claude only (``runs(_:)``).
@@ -90,7 +93,7 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
     public init(
         present: Bool, protocolVersion: Int? = nil, sdkVersion: String? = nil,
         claudeCodeVersion: String? = nil, nodeMin: String? = nil, codexMin: String? = nil,
-        harnesses: [String]? = nil, problem: String? = nil
+        opencodeMin: String? = nil, harnesses: [String]? = nil, problem: String? = nil
     ) {
         self.present = present
         self.protocolVersion = protocolVersion
@@ -98,6 +101,7 @@ public struct AgentRuntimeBundleStatus: Sendable, Equatable {
         self.claudeCodeVersion = claudeCodeVersion
         self.nodeMin = nodeMin
         self.codexMin = codexMin
+        self.opencodeMin = opencodeMin
         self.harnesses = harnesses
         self.problem = problem
     }
@@ -128,7 +132,8 @@ extension AgentRuntimeHarness {
 }
 
 /// Whether this host can run the Agent SDK runtime: the bundle, Node, and
-/// the harnesses it starts, Claude Code (crow#1615) and Codex (crow#1872).
+/// the harnesses it starts, Claude Code (crow#1615), Codex (crow#1872) and
+/// OpenCode (crow#2037).
 /// `crow agents runtime-status` and Settings → Experimental show it.
 public struct AgentRuntimeStatus: Sendable, Equatable {
     public var bundle: AgentRuntimeBundleStatus
@@ -140,25 +145,33 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// Codex's sign-in, from `account/read` (crow#1875). Nil when it wasn't
     /// asked: no Codex the runtime can start here.
     public var codexAccount: CodexAccountStatus?
+    /// The host's `opencode` (crow#2037). Not found is no problem, as for `codex`.
+    public var opencode: AgentRuntimeComponentStatus
+    /// Whether Crow's OpenCode is signed in (crow#2037). Nil when it wasn't
+    /// asked: no OpenCode the runtime can start here.
+    public var opencodeAccount: OpencodeAccountStatus?
 
     public init(
         bundle: AgentRuntimeBundleStatus, node: AgentRuntimeComponentStatus, claude: AgentRuntimeComponentStatus,
         codex: AgentRuntimeComponentStatus = AgentRuntimeHost.checkCodex(path: nil, output: nil),
-        codexAccount: CodexAccountStatus? = nil
+        codexAccount: CodexAccountStatus? = nil,
+        opencode: AgentRuntimeComponentStatus = AgentRuntimeHost.checkOpencode(path: nil, output: nil),
+        opencodeAccount: OpencodeAccountStatus? = nil
     ) {
         self.bundle = bundle
         self.node = node
         self.claude = claude
         self.codex = codex
         self.codexAccount = codexAccount
+        self.opencode = opencode
+        self.opencodeAccount = opencodeAccount
     }
 
     /// The bundle and Node: what every harness needs.
     private var baseReady: Bool { bundle.present && bundle.problem == nil && node.ok }
 
-    /// The runtime runs at least one harness here: Claude Code, or Codex. A
-    /// host with Codex and no Claude Code runs Codex SDK sessions.
-    /// Warnings don't count against it.
+    /// The runtime runs at least one harness here: a host with Codex and no
+    /// Claude Code runs Codex SDK sessions. Warnings don't count against it.
     public var ready: Bool { AgentRuntimeHarness.knownCases.contains { ready(for: $0) } }
 
     /// The runtime can start `harness` here (crow#1872): the host's binary
@@ -185,9 +198,7 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
         switch harness {
         case .claude: claude
         case .codex: codex
-        // The runner drives OpenCode (crow#2036); this host check doesn't
-        // cover it yet, so nothing starts one (crow#2037).
-        case .opencode: nil
+        case .opencode: opencode
         case .unknown: nil
         }
     }
@@ -195,11 +206,14 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     /// Why the runtime can't run at all, in bundle → node → harness order:
     /// the one startup log line, and the Settings page's "Not ready" text.
     /// A harness's problem is listed only while no harness can run, and
-    /// Codex's only when a `codex` was found: most hosts have none, and
-    /// Claude Code's problem says what they need.
+    /// Codex's and OpenCode's only when their binary was found: most hosts
+    /// have none, and Claude Code's problem says what they need.
     public var problems: [String] {
         let none = !AgentRuntimeHarness.knownCases.contains { component(for: $0)?.ok == true && bundle.runs($0) }
-        let harnesses = none ? [harnessProblem(.claude), codex.found ? harnessProblem(.codex) : nil] : []
+        let harnesses = none ? [
+            harnessProblem(.claude), codex.found ? harnessProblem(.codex) : nil,
+            opencode.found ? harnessProblem(.opencode) : nil,
+        ] : []
         return ([bundle.problem, node.problem] + harnesses).compactMap { $0 }
     }
 
@@ -210,19 +224,21 @@ public struct AgentRuntimeStatus: Sendable, Equatable {
     }
 
     /// Warnings, and the problem of a harness that was found but can't run
-    /// while the other can (a Codex older than the floor beside a working
+    /// while another can (a Codex older than the floor beside a working
     /// Claude Code). A harness that isn't installed isn't worth a warning.
     /// A Codex that is signed out says to run `codex login` (crow#1875): a
     /// warning, not a problem, since its sessions still start and say so
-    /// themselves, and a terminal Codex would be signed out too.
+    /// themselves, and a terminal Codex would be signed out too. A Crow
+    /// OpenCode that is signed out names its own sign-in command (crow#2037).
     public var warnings: [String] {
-        var out = [node.warning, claude.warning, codex.warning].compactMap { $0 }
+        var out = [node.warning, claude.warning, codex.warning, opencode.warning].compactMap { $0 }
         if ready {
             for harness in AgentRuntimeHarness.knownCases where component(for: harness)?.found == true {
                 if !ready(for: harness), let problem = harnessProblem(harness) { out.append(problem) }
             }
         }
         if ready(for: .codex), let warning = codexAccount?.warning { out.append(warning) }
+        if ready(for: .opencode), let warning = opencodeAccount?.warning { out.append(warning) }
         return out
     }
 }
@@ -254,6 +270,12 @@ public enum AgentRuntimeHost {
     /// of the two, and a runtime test keeps the client's at or below this.
     public static let codexMinimum = AgentRuntimeVersion(major: 0, minor: 171, patch: 0)
 
+    /// The oldest OpenCode the runtime drives (crow#2036): what its runner was
+    /// built and checked against. OpenCode 1 has another API. The host check
+    /// uses the bundle's `OPENCODE_VERSION_FLOOR` when that is higher, and a
+    /// runtime test keeps the two equal.
+    public static let opencodeMinimum = AgentRuntimeVersion(major: 2, minor: 6, patch: 7)
+
     /// `node --version` answers at once; 5 s only absorbs a loaded host.
     public static let nodeTimeout: Duration = .seconds(5)
     /// `claude --version` can take far longer than node: a native CLI's first
@@ -263,11 +285,17 @@ public enum AgentRuntimeHost {
     /// Node first: as long as `claude`'s.
     public static let codexTimeout: Duration = .seconds(20)
     /// The Codex sign-in probe (crow#1875): Node, then a `codex app-server`
-    /// asked two questions. The probe bounds itself at 12 s; this is crowd's
+    /// asked two questions. The probe ends within 14 s; this is crowd's
     /// own backstop. It runs after the host check, never inside it, so only
     /// `agent-runtime-status` waits on it: at most the check's 20 s plus
     /// this, inside every caller's wait (the CLI and the web give it 60 s).
     public static let codexAccountTimeout: Duration = .seconds(15)
+    /// `opencode --version`: a native binary, or an npm shim that starts Node first.
+    public static let opencodeTimeout: Duration = .seconds(20)
+    /// The OpenCode sign-in probe (crow#2037): Node, then an `opencode serve`
+    /// asked for its sign-ins. It ends within 14 s, as Codex's does, and
+    /// runs beside it.
+    public static let opencodeAccountTimeout: Duration = .seconds(15)
 
     /// The `node` the runtime would run: `CROW_AGENT_SDK_NODE`, else the first
     /// `node` on the login-shell PATH.
@@ -366,6 +394,30 @@ public enum AgentRuntimeHost {
         guard version >= minimum else {
             return .init(found: true, version: shown, ok: false, problem:
                 "Codex \(shown) is older than \(minimum), the oldest the Agent SDK runtime can start. Update Codex.")
+        }
+        return .init(found: true, version: shown, ok: true)
+    }
+
+    /// Judge `opencode` (crow#2037). Older than `minimum` (``opencodeMinimum``,
+    /// or the bundle's floor when that is higher) is a problem: the runner
+    /// refuses it. `opencode --version` prints `opencode v2.6.7`, and OpenCode
+    /// 1 only `1.1.29`.
+    public static func checkOpencode(
+        path: String?, output: String?, minimum: AgentRuntimeVersion = opencodeMinimum
+    ) -> AgentRuntimeComponentStatus {
+        guard path != nil else {
+            return .init(found: false, ok: false, problem:
+                "OpenCode (`opencode`) was not found. Install OpenCode \(minimum) or newer, or point defaults.binaries at it.")
+        }
+        guard let output, let version = parseAnyVersion(output) else {
+            return .init(found: true, ok: false, problem:
+                "`opencode --version` reported no version within \(seconds(opencodeTimeout)) s.")
+        }
+        let shown = version.description
+        guard version >= minimum else {
+            return .init(found: true, version: shown, ok: false, problem:
+                "OpenCode \(shown) is older than \(minimum), the oldest the Agent SDK runtime can start."
+                    + (version.major < 2 ? " OpenCode 1 has a different API." : "") + " Update OpenCode.")
         }
         return .init(found: true, version: shown, ok: true)
     }

@@ -113,6 +113,13 @@ import CrowCore
 /// (`OpenCodePluginGeneration`) and emits the matching body into the same
 /// `crow-hooks.js`: `pluginSourceV1` below for `< 2.0.0`, `pluginSourceV2` for
 /// `≥ 2.0.0`. The vocabulary Crow receives is the same either way.
+///
+/// **Off on the SDK runtime (crow#2037).** An SDK session's runner reads the
+/// session's state from its own `opencode serve`, so this plugin would report
+/// it a second time. The global file and a user's checked-out copy still load
+/// there, so the V2 body returns before it registers anything when it runs
+/// inside a server Crow's runner started (``sdkRuntimeCheck``). The V1 body
+/// carries no check: the runner refuses OpenCode 1.
 public struct OpenCodeHookConfigWriter: HookConfigWriter {
 
     private let generationResolver: @Sendable () -> OpenCodePluginGeneration
@@ -217,6 +224,15 @@ public struct OpenCodeHookConfigWriter: HookConfigWriter {
     // MARK: - Plugin Source
 
     static let pluginFileName = "crow-hooks.js"
+
+    /// JavaScript that is true inside an `opencode serve` Crow's runner
+    /// started. The runner names its own plugin's settings in
+    /// `CROW_OPENCODE_RUNTIME`; that plugin (`agent-runtime/opencode-plugin.mjs`)
+    /// deletes the variable as it loads and leaves the symbol in its place, so
+    /// one of the two is there whichever plugin loads first. A runtime test
+    /// keeps the names equal.
+    static let sdkRuntimeCheck =
+        #"Boolean(process.env.CROW_OPENCODE_RUNTIME || globalThis[Symbol.for("crow.opencode.runtime")])"#
 
     /// `<configHome>/plugins` — the global config home already ends at
     /// `…/opencode`, so no `.opencode` segment is added.
@@ -678,6 +694,9 @@ public struct OpenCodeHookConfigWriter: HookConfigWriter {
           // fails the rest as duplicates, and loads the global config dir first.
           id: \(pluginID),
           async setup(ctx) {
+            // A server Crow's SDK runner started: the runner reports this
+            // session's state itself.
+            if (\(sdkRuntimeCheck)) return;
             const location = (ctx && ctx.location) || {};
             const cwd = location.directory || process.cwd();
             // Global fallback only: defer to a session-scoped Crow plugin in

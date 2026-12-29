@@ -38,7 +38,9 @@ const AGENT_STOP_UNRESPONSIVE_MS = 20000;
 const AGENT_STOP_REPEAT_MS = 500;
 const AGENT_METER_WARN = 0.8;
 const AGENT_METER_DANGER = 0.9;
-// Claude's levels, and Codex's `none` and `minimal` (crow#1873).
+// Claude's levels, and Codex's `none` and `minimal` (crow#1873). OpenCode's
+// are its models' variants, which mostly share these names; one that doesn't
+// shows as it is named.
 const AGENT_EFFORT_LABELS = {
   none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
 };

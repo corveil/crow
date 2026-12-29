@@ -376,6 +376,29 @@ struct ChildNoticeTests {
         #expect(f.logs.notices.count == 1)
     }
 
+    /// crow#2037 review: the crash limit stopped the parent and it stayed on
+    /// the SDK (an OpenCode one). Its child's news mustn't run it again.
+    @Test("A parent the crash limit stopped gets the notice only once somebody wrote to it",
+          arguments: [SessionStatus.active, .completed])
+    func crashStoppedParentWaits(status: SessionStatus) async throws {
+        let f = Self.fixture()
+        let i = try #require(f.appState.sessions.firstIndex { $0.id == f.parent.id })
+        f.appState.sessions[i].status = status
+        f.appState.sessions[i].agentCrashStoppedAt = f.clock.now
+        f.controller.notePRFinished(childID: f.child.id, merged: true, prNumber: 12)
+        await f.controller.deliverWaiting()
+        #expect(f.controller.readiness(parentID: f.parent.id)
+            == .hold("its runner kept crashing, so it was stopped; the notice waits for its next message"))
+        #expect(f.runtime.starts.isEmpty && f.runtime.sent.isEmpty)
+        #expect(f.controller.waiting[f.parent.id]?.count == 1, "the notice still waits")
+
+        // A message started it, which clears the mark (`startNow`).
+        f.appState.sessions[i].agentCrashStoppedAt = nil
+        f.runtime.attach(f.parent.id)
+        await f.controller.deliverWaiting()
+        #expect(f.runtime.sent.count == 1 && f.runtime.starts.isEmpty)
+    }
+
     @Test("A completed parent's stopped runner is resumed too, and the parent stays completed")
     func completedParentResumed() async throws {
         let f = Self.fixture()

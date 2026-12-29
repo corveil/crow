@@ -22,6 +22,11 @@ import Foundation
 // 3. **Continue the cut turn** with a fixed prompt, at most 3 times in a
 //    chain inside 5 minutes, or post a notice that says the session stopped.
 //
+// A session the crash limit stopped (#1618) gets only the first step and that
+// notice, also when it stays on the SDK runtime
+// (``Session/isAgentCrashStopped``, crow#2037): the operator's next message
+// starts it, never recovery.
+//
 // Each decision is recorded through #1619's command receipts, so a second
 // crowd restart in the middle neither sends the continuation twice nor drops
 // it. The policy is pure functions over the projection rows
@@ -514,6 +519,14 @@ public actor AgentRuntimeRecovery {
         // Back on the terminal (#1618's crash-loop fallback, or #1624's flip):
         // that runtime resumes the conversation, never this one.
         guard session.agentRuntime == .sdk else { return }
+        // The crash limit stopped it, and it stayed on the SDK runtime: an
+        // OpenCode session (crow#2037), or a review whose clone can't be made
+        // safe for a terminal.
+        if session.isAgentCrashStopped {
+            environment.log("agent runtime recovery for \(id.uuidString): the crash limit stopped it; not resuming it")
+            try await postNotice(id, cut: cut, code: Policy.NoticeCode.stopped, text: Policy.stoppedNotice)
+            return
+        }
         // A completed session's runner isn't started again for it: the
         // operator's next message does that (crow#1685).
         if session.status == .completed {

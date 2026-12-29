@@ -439,6 +439,31 @@ function load({ storage, options, sessions } = {}) {
     check('a ticket link sends them too', p.agent_kind === 'codex' && p.model === 'gpt-x' && p.permission_mode === 'auto' && p.wait === true);
   }
   {
+    // crow#2037: OpenCode runs work sessions on the SDK runtime, and the rest
+    // in a terminal. It has no Auto, so a session whose settings ask for it
+    // starts in the mode that asks.
+    const OPENCODE = agentRow({ kind: 'opencode', name: 'OpenCode', manager_runtime: 'terminal', review_runtime: 'terminal',
+      effort_levels: [], permission_modes: MODES.filter((m) => m.value !== 'auto'),
+      models: [{ value: 'acme/fast', display_name: 'Fast', supported_effort_levels: ['high'], supports_auto_mode: false }] });
+    const auto = { agent: 'opencode', permission_mode: 'auto' };
+    const h = load({ options: { agents: [agentRow(), CODEX, OPENCODE], defaults: { work: auto, manager: auto, review: auto } } });
+    await h.open();
+    await h.paste(ISSUE);
+    check('a ticket\'s default agent is Settings\', OpenCode here', h.q('.nb-agent').options[0].textContent === 'Default (OpenCode)');
+    check('it takes a model, and no Auto', h.values('.nb-model') === ',acme/fast' && h.values('.nb-mode') === ',plan,default,acceptEdits');
+    check('the default mode is the one it starts in', h.q('.nb-mode').options[0].textContent === 'Default (Manual)');
+    h.choose('.nb-agent', 'opencode');
+    h.choose('.nb-model', 'acme/fast');
+    h.key();
+    await drain();
+    const p = h.starts()[0].params;
+    check('Start sends the agent and its model', p.agent_kind === 'opencode' && p.model === 'acme/fast' && !p.permission_mode);
+    await h.open();
+    h.choose('.qs-repo', '/manager');
+    check('a Manager runs in a terminal, and says so', h.q('.nb-model').disabled
+      && /starts in a terminal/.test(h.q('.nb-options-note').textContent));
+  }
+  {
     // Claude in a terminal takes none of the three; Codex isn't there.
     const h = load({
       storage: { 'crow.newBox.options': JSON.stringify({ agent: null, byAgent: { 'claude-code': { model: 'opus' } }, modes: { work: 'auto' } }) },

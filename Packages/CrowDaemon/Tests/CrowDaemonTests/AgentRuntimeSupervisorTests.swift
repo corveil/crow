@@ -590,6 +590,7 @@ struct AgentRuntimeSupervisorTests {
                         $0.sessions[id]?.agentParkedAt = at
                     }
                 },
+                setCrashStopped: { id, at in self.update { $0.sessions[id]?.agentCrashStoppedAt = at } },
                 scheduleCalls: { id in self.read { $0.scheduleCalls[id] ?? [] } })
         }
     }
@@ -985,8 +986,8 @@ struct AgentRuntimeSupervisorTests {
         }
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
-        // Claude Code and Codex only (crow#1872).
-        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code and Codex only") == true)
+        // An agent the runtime runs only (crow#1872).
+        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code, Codex and OpenCode only") == true)
         // crow#1685: archived says so, and how to bring it back.
         #expect(await refusal(archived.id, supervisor)
             == AgentInputError.archivedMessage(name: archived.name, id: archived.id))
@@ -1649,6 +1650,8 @@ struct AgentRuntimeSupervisorTests {
         f.sessions.update {
             $0.sessions[parked.id]?.agentParkedAt = parkedAt
             $0.sessions[outlived.id]?.agentParkedAt = parkedAt
+            $0.sessions[parked.id]?.agentCrashStoppedAt = parkedAt
+            $0.sessions[outlived.id]?.agentCrashStoppedAt = parkedAt
         }
         // crowd recorded the second park and exited before it stopped the runner.
         let record = try f.record(outlived.id, pid: 6_100, startTime: 3)
@@ -1662,6 +1665,9 @@ struct AgentRuntimeSupervisorTests {
         #expect(supervisor.runnerInfo(session: outlived.id).state == .running)
         #expect(runner.frames("shutdown").isEmpty)
         #expect(f.sessions.read { $0.sessions[outlived.id]?.agentParkedAt } == nil, "its runner runs on")
+        // A crash limit's stop (crow#2037) outlives crowd the same way.
+        #expect(f.sessions.read { $0.sessions[parked.id]?.agentCrashStoppedAt } == parkedAt)
+        #expect(f.sessions.read { $0.sessions[outlived.id]?.agentCrashStoppedAt } == nil)
     }
 
     @Test("a socket path past sun_path is refused with the reason")
@@ -2165,7 +2171,7 @@ struct AgentRuntimeSupervisorTests {
         // The last case's runner also speaks another protocol (review round 8):
         // it is replaced for that, and the agent change still falls back.
         let cases: [(AgentKind, Result<AgentRuntimeSupervisor.Tools, AgentRuntimeError>?, Int)] = [
-            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99),
+            (.cursor, nil, 1), (.codex, noCodex, 1), (.cursor, nil, 99), (.openCode, nil, 1),
         ]
         for (agent, codex, protocolVersion) in cases {
             let f = try Fixture()
@@ -3057,6 +3063,94 @@ struct AgentRuntimeSupervisorTests {
         }
         #expect(heard.all.map(\.session) == [crashing.id, crashing.id, crashing.id])
         #expect(heard.all.map(\.fellBack) == [false, false, true])
+        #expect(f.sessions.read { $0.sessions[crashing.id]?.agentCrashStoppedAt } == nil, "it is on the terminal")
+    }
+
+    /// crow#2037 review: the supervisor and restart recovery together, wired
+    /// as crowd wires them. A session the fallback leaves on the SDK (an
+    /// OpenCode one, a review whose clone can't be made safe) crashes in a
+    /// turn each time its runner starts. Recovery brings it back twice; the
+    /// third crash stops it, and only a start from outside runs it again.
+    @Test("a crash loop that leaves the session on the SDK ends: recovery doesn't start it again", arguments: [
+        (AgentKind.openCode, SessionKind.work, TimeInterval(1)), (.openCode, .work, 200), (.claudeCode, .review, 1),
+    ])
+    func crashLoopOnTheSDKEnds(agent: AgentKind, kind: SessionKind, apart: TimeInterval) async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let clock = Clock()
+        let session = f.sessions.add(kind: kind, agent: agent, conversation: "conv-1")
+        f.sessions.update {
+            $0.fallbackStays = "It stays on the SDK runtime, stopped."
+            if kind == .review { $0.startOptions[session.id] = ["setting_sources": .array([.string("user")])] }
+        }
+        f.world.configure = { [f] runner in
+            clock.advance(apart)
+            runner.harnesses = ["claude", "codex", "opencode"]
+            runner.crashAfterStart = 1 << 8
+            runner.emit(f.event("turn.started", ["turn_id": .string("turn:\(runner.runnerID)"), "status": .string("running")]))
+        }
+        var tools = f.tools
+        if agent == .openCode {
+            tools.binaryPath = "/fake/opencode"
+            tools.binaryVersion = "2.6.7"
+            tools.harness = .opencode
+        }
+        let store = try AgentEventStore.inMemory(now: { clock.now })
+        let supervisor = f.supervisor(
+            tools: .success(tools), sink: StoreAgentRuntimeEventSink(store: store, now: { clock.now }, publish: { _, _ in }),
+            now: { clock.now })
+        let sessions = f.sessions
+        let recovery = AgentRuntimeRecovery(
+            store: store, runtime: supervisor,
+            environment: .init(
+                session: { id in sessions.read { $0.sessions[id] } }, flagEnabled: { true },
+                continueAfterRestart: { true }, now: { clock.now }))
+        await supervisor.onUnexpectedExit { await recovery.runnerExited(session: $0) }
+        func notices(_ code: String) async -> [AgentRuntimeNotice] {
+            let events = (try? await store.events(session: session.id, after: 0, limit: 10_000).events) ?? []
+            return events.compactMap { if case .notice(let n) = $0.body, n.code == code { n } else { nil } }
+        }
+
+        _ = try? await supervisor.start(session: session.id)
+        #expect(await Self.eventually(.seconds(20)) { await notices("runtime_fallback").count == 1 })
+        // Recovery's pass for the third crash ends in this notice.
+        #expect(await Self.eventually(.seconds(20)) {
+            await notices(AgentRuntimeRecoveryPolicy.NoticeCode.stopped).last?.turnID
+                == f.world.read { $0.runners.last.map { "turn:\($0.runnerID)" } }
+        })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(f.world.read { $0.launches.count } == 3, "the first start and two recoveries")
+        #expect(supervisor.runnerInfo(session: session.id).state == .stopped)
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentRuntime } == .sdk)
+        #expect(f.sessions.read { $0.notifications.count } == 1)
+        #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == true, "Crow's messages wait on this")
+
+        // The operator's message starts it, on the same conversation.
+        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode"] }
+        #expect(try await supervisor.start(session: session.id).state == .running)
+        #expect(f.world.read { $0.runners.last }?.frames("start").first?["options"]?.objectValue?["resume"] == .string("conv-1"))
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentCrashStoppedAt } == nil, "it runs: Crow's messages go again")
+    }
+
+    /// A parked session's runner starts for any message (crow#1818). One that
+    /// couldn't start three times is stopped, not parked.
+    @Test("a parked session the crash limit stopped is no longer parked, and is marked as stopped")
+    func crashLoopEndsThePark() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(conversation: "conv-1")
+        f.sessions.update {
+            $0.sessions[session.id]?.agentParkedAt = Date(timeIntervalSince1970: 1_800_000_000)
+            $0.fallbackStays = "It stays on the SDK runtime, stopped."
+        }
+        let supervisor = f.supervisor()
+        await supervisor.noteFailure(session.id, "one")
+        await supervisor.noteFailure(session.id, "two")
+        #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == false)
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentParkedAt } != nil)
+        await supervisor.noteFailure(session.id, "three")
+        #expect(f.sessions.read { $0.sessions[session.id]?.agentParkedAt } == nil)
+        #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == true)
     }
 
     @Test("three Claude Code start failures fall back too, and the runner is stopped")
@@ -3391,6 +3485,15 @@ struct AgentRuntimeSupervisorTests {
         #expect(client <= AgentRuntimeHost.codexMinimum)
     }
 
+    /// The same for OpenCode (crow#2037): equal, as the two are one decision.
+    @Test("crowd's OpenCode floor is the runner's OPENCODE_VERSION_FLOOR")
+    func opencodeFloorIsTheRunners() throws {
+        let source = try String(
+            contentsOf: Self.agentRuntimeDir.appendingPathComponent("opencode-server.mjs"), encoding: .utf8)
+        let match = try #require(source.firstMatch(of: /export const OPENCODE_VERSION_FLOOR = '(\d+\.\d+\.\d+)';/))
+        #expect(AgentRuntimeVersion(String(match.1)) == AgentRuntimeHost.opencodeMinimum)
+    }
+
     @Test("the welcome's harnesses are read, and a runner older than crow#1868 names none")
     func welcomeHarnesses() throws {
         var frame: [String: JSONValue] = [
@@ -3562,14 +3665,18 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.world.read { $0.launches.isEmpty })
     }
 
-    @Test("harnesses other than Claude Code and Codex are refused")
+    @Test("a harness the runtime doesn't run, or not for that kind, is refused")
     func otherHarnessesRefused() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
         let supervisor = codexSupervisor(f)
         let cases: [(Session, String)] = [
-            (f.sessions.add(agent: .cursor), "Claude Code and Codex only"),
-            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code and Codex only"),
+            (f.sessions.add(agent: .cursor), "Claude Code, Codex and OpenCode only"),
+            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code, Codex and OpenCode only"),
+            // OpenCode runs work sessions only (crow#2037).
+            (f.sessions.add(kind: .review, agent: .openCode), "runs opencode for work sessions only"),
+            (f.sessions.add(kind: .job, agent: .openCode), "runs opencode for work sessions only"),
+            (f.sessions.add(kind: .manager, agent: .openCode), "runs opencode for work sessions only"),
         ]
         for (session, expected) in cases {
             do {
@@ -3581,6 +3688,125 @@ struct AgentRuntimeSupervisorTests {
             }
         }
         #expect(f.world.read { $0.launches.isEmpty })
+    }
+
+    // MARK: - OpenCode (crow#2037)
+
+    private func opencodeSupervisor(_ f: Fixture) -> AgentRuntimeSupervisor {
+        var tools = f.tools
+        tools.binaryPath = "/fake/opencode"
+        tools.binaryVersion = "2.6.7"
+        tools.harness = .opencode
+        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode"] }
+        return AgentRuntimeSupervisor(
+            directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: f.sessions.port,
+            tools: { [tools] harness in
+                harness == .opencode ? .success(tools) : .failure(.refused("asked for \(harness.rawValue)"))
+            },
+            timing: Fixture.timing, crowdVersion: "test", log: { _ in })
+    }
+
+    @Test("an OpenCode work session starts its runner with harness opencode, its binary, its mode and its session id")
+    func opencodeStartOptions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(
+            agent: .openCode, conversation: "ses_1", model: "anthropic/claude-opus-5-6", effort: "xhigh")
+        let gateway: JSONValue = .object(["base_url": .string("https://gw.example/v1")])
+        f.sessions.update { $0.startOptions[session.id] = ["gateway": gateway, "binary": .string("/elsewhere")] }
+        let supervisor = opencodeSupervisor(f)
+        _ = try await supervisor.start(session: session.id)
+
+        let runner = try #require(f.world.read { $0.runners.first })
+        let options = try #require(runner.frames("start").first?["options"]?.objectValue)
+        #expect(options["harness"] == .string("opencode"))
+        #expect(options["binary"] == .string("/fake/opencode"))
+        #expect(options["resume"] == .string("ses_1"))
+        #expect(options["permission_mode"] == .string("plan"))
+        #expect(options["model"] == .string("anthropic/claude-opus-5-6"))
+        // A variant the model names, which neither Claude Code nor Codex checks.
+        #expect(options["effort"] == .string("xhigh"))
+        #expect(options["gateway"] == gateway)
+        // None of Claude Code's or Codex's own.
+        for key in ["claude", "prompt_suggestions", "additional_directories", "writable_roots", "continue"] {
+            #expect(options[key] == nil, "\(key)")
+        }
+        let record = try #require(f.directory.readRecord(session.id))
+        #expect(record.opencodeVersion == "2.6.7" && record.harness == "opencode")
+        #expect(record.claudeVersion == nil && record.codexVersion == nil)
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .opencode)
+    }
+
+    /// `auto` comes from Settings, and OpenCode has none: the runner is asked
+    /// for it, starts in `default` and says so, and that mode is the one kept.
+    @Test("asked for auto by Settings, an OpenCode session keeps the mode its runner started in, never auto")
+    func opencodeAutoIsTheRunnersToAnswer() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.sessions.update { $0.coderAuto = true }
+        let session = f.sessions.add(agent: .openCode)
+        let supervisor = opencodeSupervisor(f)
+        _ = try await supervisor.start(session: session.id)
+        let runner = try #require(f.world.read { $0.runners.first })
+        #expect(runner.frames("start").first?["options"]?.objectValue?["permission_mode"] == .string("auto"))
+        #expect(f.sessions.read { $0.modes[session.id] } == nil, "auto isn't stored")
+
+        runner.emit(f.event("notice", [
+            "level": .string("warning"), "code": .string("permission_mode"), "text": .string("OpenCode has no auto mode."),
+            "data": .object(["permission_mode": .string("default"), "previous": .string("auto")]),
+        ]))
+        #expect(await Self.eventually { f.sessions.read { $0.modes[session.id] } == "default" })
+        // Asked for by hand it is refused, and an effort is any variant's name.
+        await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(
+                session: session.id, options: AgentRuntimeOptionsChange(permissionMode: "auto"), commandID: "c1")
+        }
+        await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(
+                session: session.id, options: AgentRuntimeOptionsChange(effort: "not an effort"), commandID: "c2")
+        }
+    }
+
+    @Test("a start the gateway refuses leaves no runner and no record, and says why")
+    func opencodeStartRefused() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let session = f.sessions.add(agent: .openCode)
+        var port = f.sessions.port
+        port.startRefusal = { _, environment in
+            environment["CROW_FAKE"] == "1" ? "Crow couldn't read its workspace's gateway key." : nil
+        }
+        var tools = f.tools
+        tools.harness = .opencode
+        let supervisor = AgentRuntimeSupervisor(
+            directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: port,
+            tools: { [tools] _ in .success(tools) }, timing: Fixture.timing, crowdVersion: "test", log: { _ in })
+        do {
+            _ = try await supervisor.start(session: session.id)
+            Issue.record("started past the gateway")
+        } catch let AgentRuntimeError.refused(why) {
+            #expect(why.contains("can't start on the SDK runtime. Crow couldn't read its workspace's gateway key."))
+        }
+        #expect(f.world.read { $0.launches.isEmpty })
+        #expect(f.directory.readRecord(session.id) == nil)
+    }
+
+    @Test("a runner's record names its harness; one from before crow#2037 is read by its versions")
+    func recordHarness() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        var record = try f.record(UUID(), pid: 7_100, startTime: 9)
+        record.harness = nil
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .claude)
+        record.codexVersion = "codex-cli 0.171.0"
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .codex)
+        record.harness = "opencode"
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .opencode)
+        // One a newer crowd started matches no session here.
+        record.harness = "later"
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .unknown("later"))
+        let encoded = String(decoding: try JSONEncoder().encode(record), as: UTF8.self)
+        #expect(encoded.contains("\"harness\":\"later\""))
     }
 
     /// crow#1875: a Codex review's runner keeps the clone's config out

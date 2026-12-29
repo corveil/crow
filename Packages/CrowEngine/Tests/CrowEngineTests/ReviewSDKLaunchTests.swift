@@ -576,7 +576,9 @@ struct ReviewSDKLaunchTests {
         terminal.agentRuntime = .terminal
         var work = cut
         work.kind = .work
-        for session in [dispatched, conversing, closed, archived, terminal, work] {
+        var crashStopped = cut
+        crashStopped.agentCrashStoppedAt = Date()
+        for session in [dispatched, conversing, closed, archived, terminal, work, crashStopped] {
             #expect(!ReviewSessionController.kickoffWasCut(session))
         }
         cut.status = .paused

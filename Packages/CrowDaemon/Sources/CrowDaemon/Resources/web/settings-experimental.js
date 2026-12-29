@@ -79,7 +79,7 @@
       'Off by default. While off, every session runs its agent in a terminal. Turn it on to pick a runtime per session kind below. Separate from the Chat view. CLI: crow agents set --sdk-runtime true|false.');
     const select = S.selectField('New coding sessions run in', rt.byKind, 'work', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
-    ], { help: 'Applies to new coding sessions by Claude Code or Codex while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
+    ], { help: 'Applies to new coding sessions by Claude Code, and by Codex or OpenCode where the host check says it starts, while the toggle above is on; another agent runs in a terminal. CLI: crow agents set --work-runtime terminal|sdk.' });
     const reviewSelect = S.selectField('New reviews run in', rt.byKind, 'review', [
       ['terminal', 'Terminal'], ['sdk', 'Agent SDK'],
     ], { help: 'Applies to new PR reviews by Claude Code, and by Codex where the host check says Codex starts, while the toggle above is on. On the Agent SDK, the review loads none of the pull request\'s own config: no .claude/ settings, CLAUDE.md or .mcp.json, and no .codex/, hooks or AGENTS.md. A Codex review\'s project skills (.agents/) are stripped, since Codex lists them even untrusted: they can come back only between the review\'s gh pr checkout and its re-strip. CLI: crow agents set --review-runtime terminal|sdk.' });
@@ -187,6 +187,14 @@
     rt.append(rtState, rtWarn, rtRows);
     body.appendChild(rt);
 
+    // "Anthropic, OpenAI from OPENAI_API_KEY": the providers Crow's OpenCode is
+    // connected to. Never a key.
+    function opencodeProviderNames(acct) {
+      return (Array.isArray(acct.providers) ? acct.providers : [])
+        .filter((p) => p && typeof p.name === 'string' && p.name)
+        .map((p) => p.name + (p.source === 'environment' && p.variable ? ' from ' + p.variable : '')).join(', ');
+    }
+
     function rtRow(label, value, ok) {
       rtRows.appendChild(el('dt', null, label));
       rtRows.appendChild(el('dd', ok === false ? 'st-runtime-bad' : null, value));
@@ -196,14 +204,16 @@
       const b = (s && s.bundle) || {};
       const n = (s && s.node) || {};
       const c = (s && s.claude) || {};
-      // Codex (crow#1872): a host needs Claude Code or Codex, not both.
+      // Codex (crow#1872) and OpenCode (crow#2037): a host needs one agent,
+      // not all.
       const x = (s && s.codex) || {};
+      const o = (s && s.opencode) || {};
       const ready = !!(s && s.ready);
       // What the bundle's runner starts (crow#1872 review): its list, or
       // Claude only for a bundle that names none. A harness runs here when
       // its binary passes and the runner starts it, as crowd judges it.
       const runs = Array.isArray(b.harnesses) ? b.harnesses : ['claude'];
-      const harnesses = [[c, 'claude'], [x, 'codex']];
+      const harnesses = [[c, 'claude'], [x, 'codex'], [o, 'opencode']];
       const usable = (h, name) => !!h.ok && runs.indexOf(name) >= 0;
       const problemOf = (h, name) => h.problem || (b.present && runs.indexOf(name) < 0
         ? "This Crow's SDK runtime runner can't start " + name
@@ -211,8 +221,9 @@
         : null);
       const anyHarness = harnesses.some(([h, name]) => usable(h, name));
       // As crowd's own problems/warnings: a harness's problem blocks only
-      // when neither runs, and Codex's only once it is found.
-      const harnessProblems = anyHarness ? [] : [problemOf(c, 'claude'), x.found ? problemOf(x, 'codex') : null];
+      // when none runs, and Codex's and OpenCode's only once found.
+      const harnessProblems = anyHarness ? [] : [problemOf(c, 'claude'), x.found ? problemOf(x, 'codex') : null,
+        o.found ? problemOf(o, 'opencode') : null];
       const problems = [b.problem, n.problem].concat(harnessProblems).filter(Boolean);
       rtState.textContent = ready ? 'Ready' : 'Not ready' + (problems.length ? ': ' + problems.join(' ') : '.');
       rtState.className = 'st-runtime-state ' + (ready ? 'st-runtime-ready' : 'st-runtime-notready');
@@ -229,7 +240,18 @@
       } else if (acct && !acct.state) {
         signIn = "Crow couldn't ask Codex whether it's signed in: " + (acct.problem || "it didn't answer.");
       }
-      const warnings = [n.warning, c.warning, x.warning].concat(unusable, [signIn]).filter(Boolean);
+      // Crow's own OpenCode's sign-in (crow#2037), likewise only a warning:
+      // it keeps its sign-ins apart from yours, and Crow never copies those.
+      const ocAcct = s && s.opencode_account;
+      let ocSignIn = null;
+      if (ocAcct && ocAcct.state === 'signed_out') {
+        ocSignIn = "Crow's OpenCode isn't signed in. It keeps its own sign-ins, apart from yours: "
+          + (ocAcct.sign_in_command ? 'run `' + ocAcct.sign_in_command + '` in a terminal.' : 'sign in from a terminal.')
+          + ' A workspace with a gateway, or a provider whose key is in your OpenCode config, needs none.';
+      } else if (ocAcct && !ocAcct.state) {
+        ocSignIn = "Crow couldn't ask its OpenCode whether it's signed in: " + (ocAcct.problem || "it didn't answer.");
+      }
+      const warnings = [n.warning, c.warning, x.warning, o.warning].concat(unusable, [signIn, ocSignIn]).filter(Boolean);
       rtWarn.textContent = warnings.join(' ');
       rtWarn.hidden = warnings.length === 0;
       // Red only when it is found but can't run, or when no harness runs.
@@ -251,6 +273,13 @@
         const detail = [method, acct.plan_type].filter((v) => typeof v === 'string' && v).join(', ');
         rtRow('Codex sign-in', (label[acct.state] || 'unknown') + (detail ? ' (' + detail + ')' : ''),
           acct.state === 'signed_in' || acct.state === 'not_required' ? null : false);
+      }
+      rtRow('OpenCode', o.version || (o.found ? 'no version' : 'not found'), harnessOk(o, 'opencode'));
+      if (ocAcct) {
+        const label = { signed_in: 'signed in', environment: 'a key from the environment', signed_out: 'not signed in' };
+        const names = opencodeProviderNames(ocAcct);
+        rtRow('OpenCode sign-in', (label[ocAcct.state] || 'unknown') + (names ? ' (' + names + ')' : ''),
+          ocAcct.state === 'signed_in' || ocAcct.state === 'environment' ? null : false);
       }
     }
 
@@ -274,9 +303,9 @@
     };
     body.appendChild(S.field(null, recheckBtn,
       'Whether this host can run the Agent SDK runtime, which "Run sessions on the Agent SDK" '
-      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code or Codex. '
-      + 'Recheck runs node --version, claude --version and codex --version again (up to 20 seconds), '
-      + "and asks a Codex it can run whether it's signed in. "
+      + 'above turns on. It needs Node 18.14.0 or newer and Claude Code, Codex or OpenCode. '
+      + 'Recheck runs node --version, claude --version, codex --version and opencode --version again (up to 20 seconds), '
+      + "and asks a Codex and an OpenCode it can run whether they're signed in. "
       + 'CLI: crow agents runtime-status.'));
   }
 

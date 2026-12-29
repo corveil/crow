@@ -95,7 +95,8 @@ export function describePermission(ask, call = null) {
     toolName: (call && str(call.name)) || action,
     reason: lines(sentence(str(ask.message)), what ? sentence(what) : '', commandShown(command), cwdShown(cwd), sessionShown(ask, rules, (call && str(call.name)) || action)),
     command: requestCommand(command), cwd: cwd || undefined,
-    blockedPath: outside || action === 'read' || action === 'edit' ? (resources[0] || '').replace(/\/\*$/, '') || undefined : undefined,
+    // Only a path outside the project: a file in it is its call's own, and nothing blocked it.
+    blockedPath: outside ? (resources[0] || '').replace(/\/\*$/, '') || undefined : undefined,
     offered, supportsFeedback: true, waitItem: true,
     files: isRecord(ask.metadata) && Array.isArray(ask.metadata.files) ? ask.metadata.files : null,
     answer: (decision, { feedback } = {}) => {
