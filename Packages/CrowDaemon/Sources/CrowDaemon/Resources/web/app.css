@@ -2919,7 +2919,8 @@ select.text-prompt-input { cursor: pointer; }
 .nb-mic-time { font-size: 12px; font-variant-numeric: tabular-nums; animation: nb-mic-pulse 1.5s ease-in-out infinite; }
 @keyframes nb-mic-pulse { 50% { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { .nb-mic-time { animation: none; } }
-.nb-mic-note:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.quick-spawn .nb-mic-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.quick-spawn .nb-mic-note[hidden] { display: none; }
 .qs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px 10px; }
 .nb-plan { text-align: center; font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; min-height: 1.45em; }
 .nb-plan-problem { color: var(--orange); }
@@ -2961,7 +2962,7 @@ select.text-prompt-input { cursor: pointer; }
 }
 .qs-prompt { display: block; resize: vertical; min-height: 104px; line-height: 1.5; }
 .qs-box .qs-prompt { padding: 14px 16px 8px; font-size: 15px; background: transparent; border: 0; border-radius: 16px 16px 0 0; }
-.qs-error {
+.qs-error, .nb-mic-note {
   font-size: 12px; color: var(--red); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
   border: 1px solid color-mix(in srgb, var(--red) 50%, transparent); border-radius: 6px; padding: 8px 10px;
 }

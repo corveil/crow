@@ -14,7 +14,7 @@ const { findChrome, launch } = require('./browser');
 //   - the Scorecard's Pipeline and Evals cards (crow#1982), every table open,
 //     fit a phone with no sideways scroll and no number cut off;
 //   - New (crow#1988), with a request, a Manager, an issue link, a pull request
-//     link and a failed start, its options open: every control on the screen,
+//     link, dictation and a failed start, its options open: every control on the screen,
 //     and none covering another;
 //   - the release card (crow#2017) stays on screen while an SDK session's log
 //     scrolls and above a terminal, fits both widths, leaves the session most
@@ -382,7 +382,7 @@ async function newBox(chrome, where, size) {
     const board = document.getElementById('board');
     if (document.documentElement.scrollWidth > innerWidth || board.scrollWidth > board.clientWidth) out.push('it scrolls sideways');
     const card = document.querySelector('.quick-spawn');
-    const all = [...card.querySelectorAll('textarea, select, button, summary, a, .nb-plan, .qs-note, .qs-error')]
+    const all = [...card.querySelectorAll('textarea, select, button, summary, a, .nb-plan, .qs-note, .qs-error, .nb-mic-note')]
       .filter((n) => n.getClientRects().length && n.checkVisibility({ contentVisibilityAuto: true }));
     for (const n of all) {
       n.scrollIntoView({ block: 'nearest' });
@@ -413,6 +413,18 @@ async function newBox(chrome, where, size) {
   const URL_OF = 'https://github.com/acme-industries/warehouse-inventory-api/';
   const states = [
     ['empty', () => pick('.qs-repo', 'site'), 'Say what you want done'],
+    // The microphone (crow#2068): this server has no crowd to offer it.
+    ['dictating', () => page.run(() => {
+      dictationOffer = { available: true, needs_download: false };
+      quickSpawnDraft.dictation = { state: 'listening', started: Date.now() - 83000 };
+      quickSpawnRerender();
+    }), 'Listening'],
+    ['dictation-failed', () => page.run(() => {
+      quickSpawnDraft.dictation = { state: 'failed', blob: new Blob(['x']),
+        message: 'What you said wasn’t written down: the speech model couldn’t be downloaded: The Internet connection appears to be offline.' };
+      quickSpawnRerender();
+    }), 'Say what you want done'],
+    ['dictation-off', () => page.run(() => { quickSpawnDraft.dictation = null; quickSpawnRerender(); }), 'Say what you want done'],
     ['request', async () => { await pick('.qs-repo', 'warehouse-inventory-api'); await type('Stop the counts going negative.'); },
       'Starts a Claude session in warehouse-inventory-api'],
     ['options', async () => { await page.run(() => { document.querySelector('.nb-options').open = true; }); await pick('.nb-agent', 'codex');
