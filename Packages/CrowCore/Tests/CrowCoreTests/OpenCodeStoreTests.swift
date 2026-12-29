@@ -438,7 +438,7 @@ import SQLite3
         #expect(sqlite3_exec(holder, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK)
 
         let locked = read([path], cwd: "/w")
-        #expect(locked.value == nil && locked.isLocked)
+        #expect(locked.value == nil && locked.held?.reason == .locked)
         #expect(throws: OpenCodeStoreProblem(path: path, reason: .locked)) { try OpenCodeStore.sessions(databasePath: path) }
 
         #expect(sqlite3_exec(holder, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
@@ -466,6 +466,48 @@ import SQLite3
         #expect(try objects(result.value).last?["id"] as? String == "committed")
     }
 
+    /// A client that removes the `-wal` and `-shm` files when it closes, or a copied
+    /// `opencode.db`, leaves a healthy database that a read-only open can't read.
+    @Test func aWALDatabaseWithoutItsSideFilesIsReadAndNotChanged() throws {
+        let (path, cleanup) = try tempPath(); defer { cleanup() }
+        let (other, cleanOther) = try tempPath("crow.db"); defer { cleanOther() }
+        try walWithoutSideFiles(path)
+        try OpenCodeDBFixture.writeV2(at: other, sessions: [(id: "other", cwd: "/w", parentID: nil)])
+        let before = try Data(contentsOf: URL(fileURLWithPath: path))
+
+        let result = read([path, other], cwd: "/w")
+        #expect(result.problems.isEmpty)
+        let ids = try objects(result.value).compactMap { $0["id"] as? String }
+        #expect(ids.contains("msg_s_2") && ids.contains("msg_other_2"))
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == before)
+    }
+
+    private func walWithoutSideFiles(_ path: String) throws {
+        try OpenCodeDBFixture.writeV2(at: path, sessions: [(id: "s", cwd: "/w", parentID: nil)])
+        try OpenCodeDBFixture.exec(path, "PRAGMA journal_mode = WAL;")
+        for suffix in ["-wal", "-shm"] where FileManager.default.fileExists(atPath: path + suffix) {
+            try FileManager.default.removeItem(atPath: path + suffix)
+        }
+    }
+
+    /// Neither says anything about what is in the file, so neither may pass for a
+    /// damaged one: the first is no permission on the file, the second a folder where
+    /// SQLite can't make the side files. (Root is allowed both.)
+    @Test(.enabled(if: getuid() != 0), arguments: [false, true])
+    func aDatabaseThatCannotBeOpenedForNowIsHeldNotDamaged(theFolder: Bool) throws {
+        let (path, cleanup) = try tempPath(); defer { cleanup() }
+        try walWithoutSideFiles(path)
+        let target = theFolder ? (path as NSString).deletingLastPathComponent : path
+        let files = FileManager.default
+        try files.setAttributes([.posixPermissions: theFolder ? 0o555 : 0o000], ofItemAtPath: target)
+        defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target) }
+        let result = read([path], cwd: "/w")
+        #expect(result.value == nil && result.held?.code == "unavailable", "\(result.problems)")
+
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: target)
+        #expect(read([path], cwd: "/w").value != nil)
+    }
+
     @Test func aFileThatIsNotADatabaseIsReportedAndTheOtherIsStillRead() throws {
         let (bad, cleanBad) = try tempPath(); defer { cleanBad() }
         let (good, cleanGood) = try tempPath("crow.db"); defer { cleanGood() }
@@ -474,7 +516,7 @@ import SQLite3
 
         #expect(throws: OpenCodeStoreProblem.self) { try OpenCodeStore.sessions(databasePath: bad) }
         let result = read([bad, good], cwd: "/w")
-        #expect(result.problems.map(\.path) == [bad] && !result.isLocked)
+        #expect(result.problems.map(\.path) == [bad] && result.held == nil)
         #expect(try texts(objects(result.value)) == ["ask s", "answer s"])
     }
 

@@ -49,8 +49,12 @@ public struct OpenCodeStoreProblem: Error, Sendable, Equatable {
     public enum Reason: Sendable, Equatable {
         /// Another process holds the database. The next read may succeed.
         case locked
-        /// SQLite couldn't open or read it: damaged, not a database, no
-        /// permission, or a column this reader needs is gone.
+        /// SQLite couldn't open or read it, and that says nothing about what is in
+        /// it: no permission, too many open files, an I/O error. The next read may
+        /// succeed.
+        case unavailable(String)
+        /// The file itself is the problem: damaged, not a database, or a column
+        /// this reader needs is gone.
         case unreadable(String)
         /// It opened, and its tables are neither OpenCode 1's nor OpenCode 2's.
         case unknownLayout(tables: [String])
@@ -64,6 +68,24 @@ public struct OpenCodeStoreProblem: Error, Sendable, Equatable {
         self.reason = reason
     }
 
+    /// Whether a later read may succeed with the file as it is, so what it holds
+    /// isn't known yet.
+    public var mayClear: Bool {
+        switch reason {
+        case .locked, .unavailable: return true
+        case .unreadable, .unknownLayout: return false
+        }
+    }
+
+    /// The reason as one word, for a skip note or an upload outcome.
+    public var code: String {
+        switch reason {
+        case .locked: return "locked"
+        case .unavailable: return "unavailable"
+        case .unreadable, .unknownLayout: return "unreadable"
+        }
+    }
+
     /// For a log line. Names the file and its tables, never what is in them.
     public var message: String {
         // By hand: Foundation has no `abbreviatingWithTildeInPath` on Linux.
@@ -72,6 +94,8 @@ public struct OpenCodeStoreProblem: Error, Sendable, Equatable {
         switch reason {
         case .locked:
             return "OpenCode database \(file) is locked by another process"
+        case .unavailable(let why):
+            return "OpenCode database \(file) can't be opened or read for now: \(why)"
         case .unreadable(let why):
             return "OpenCode database \(file) can't be read: \(why)"
         case .unknownLayout(let tables):
@@ -93,9 +117,10 @@ public struct OpenCodeStoreRead<Value: Sendable>: Sendable {
         self.problems = problems
     }
 
-    /// Whether a database was locked: what it holds isn't known yet, so nothing
-    /// read without it may be uploaded as the whole (an upload is write-once).
-    public var isLocked: Bool { problems.contains { $0.reason == .locked } }
+    /// The first problem that may clear. What that database holds isn't known yet,
+    /// so nothing read without it may be uploaded as the whole (an upload is
+    /// write-once).
+    public var held: OpenCodeStoreProblem? { problems.first(where: \.mayClear) }
 }
 
 /// Reads OpenCode's SQLite databases and reassembles a session's rows into one
@@ -295,17 +320,8 @@ public enum OpenCodeStore {
         init?(path: String) throws {
             guard FileManager.default.fileExists(atPath: path) else { return nil }
             self.path = path
-            var handle: OpaquePointer?
-            let status = sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil)
-            guard let handle else {
-                throw OpenCodeStoreProblem(path: path, reason: .unreadable("out of memory"))
-            }
             // From here on `deinit` closes it, also when this initializer throws.
-            db = handle
-            guard status == SQLITE_OK else { throw problem() }
-            // A live OpenCode may hold the write lock, so bound the wait.
-            sqlite3_busy_timeout(db, 2_000)
-            guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { throw problem() }
+            db = try Self.connect(path, SQLITE_OPEN_READONLY)
             tables = Set(try query("SELECT name FROM sqlite_master WHERE type = 'table'") { columnText($0, 0) })
             guard hasV1 || hasV2 else {
                 throw OpenCodeStoreProblem(path: path, reason: .unknownLayout(tables: tables.sorted()))
@@ -313,6 +329,34 @@ public enum OpenCodeStore {
         }
 
         deinit { sqlite3_close(db) }
+
+        /// Open `path` and start the read transaction.
+        ///
+        /// OpenCode's database is in WAL mode, and macOS's SQLite can't read one
+        /// read-only when its `-wal` file is gone: some clients remove it when they
+        /// close, and a copied database may never have had one. Then it is opened
+        /// for writing, which lets SQLite make the `-wal` and `-shm` files, as the
+        /// next `opencode` would. This reader still only reads, and with no `-wal`
+        /// there was nothing waiting to be moved into the main file.
+        private static func connect(_ path: String, _ flags: Int32) throws -> OpaquePointer {
+            var opened: OpaquePointer?
+            let status = sqlite3_open_v2(path, &opened, flags, nil)
+            guard let handle = opened else {
+                throw OpenCodeStoreProblem(path: path, reason: .unavailable("out of memory"))
+            }
+            // A live OpenCode may hold the write lock, so bound the wait.
+            sqlite3_busy_timeout(handle, 2_000)
+            // `BEGIN` alone touches no file; the SELECT takes the snapshot.
+            if status == SQLITE_OK,
+               sqlite3_exec(handle, "BEGIN; SELECT 1 FROM sqlite_master LIMIT 1", nil, nil, nil) == SQLITE_OK {
+                return handle
+            }
+            let cannotOpen = sqlite3_errcode(handle) & 0xFF == SQLITE_CANTOPEN
+            let failure = problem(handle, path)
+            sqlite3_close(handle)
+            if cannotOpen, flags == SQLITE_OPEN_READONLY { return try connect(path, SQLITE_OPEN_READWRITE) }
+            throw failure
+        }
 
         /// Every session, or the one named `id`.
         ///
@@ -484,10 +528,17 @@ public enum OpenCodeStore {
         }
 
         /// The connection's last error.
-        private func problem() -> OpenCodeStoreProblem {
+        private func problem() -> OpenCodeStoreProblem { Self.problem(db, path) }
+
+        /// Only a code that is about the file's own content says it is unreadable.
+        /// `SQLITE_ERROR` is one: the SQL is fixed, so a table or column is gone.
+        private static func problem(_ db: OpaquePointer, _ path: String) -> OpenCodeStoreProblem {
+            let why = String(cString: sqlite3_errmsg(db))
             switch sqlite3_errcode(db) & 0xFF {
-            case SQLITE_BUSY, SQLITE_LOCKED: return OpenCodeStoreProblem(path: path, reason: .locked)
-            default: return OpenCodeStoreProblem(path: path, reason: .unreadable(String(cString: sqlite3_errmsg(db))))
+            case SQLITE_BUSY, SQLITE_LOCKED, SQLITE_PROTOCOL: return OpenCodeStoreProblem(path: path, reason: .locked)
+            case SQLITE_CORRUPT, SQLITE_NOTADB, SQLITE_FORMAT, SQLITE_ERROR:
+                return OpenCodeStoreProblem(path: path, reason: .unreadable(why))
+            default: return OpenCodeStoreProblem(path: path, reason: .unavailable(why))
             }
         }
     }

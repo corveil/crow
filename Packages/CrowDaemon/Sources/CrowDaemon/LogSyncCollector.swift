@@ -489,23 +489,24 @@ struct LogSyncCollector: Sendable {
     /// What a read of the OpenCode databases already decides, as
     /// `collectHarness`'s answer; nil to go on with what it found (crow#2038).
     ///
-    /// Every problem is logged once. A locked database holds the upload for the
-    /// next sweep, since the server keeps the first transcript for good and this
-    /// one may be missing a session. One that is damaged or has unknown tables
-    /// won't get better by waiting, so whatever the other database has still ships.
+    /// Every problem is logged once. A database that is locked, or can't be opened
+    /// or read for now, holds the upload for a later sweep, since the server keeps
+    /// the first transcript for good and this one may be missing a session. One that
+    /// is damaged or has unknown tables won't get better by waiting, so whatever the
+    /// other database has still ships.
     private func settleOpenCode<Value: Sendable>(
         _ read: OpenCodeStoreRead<Value>, _ session: Session, harness: LogSyncHarness, _ agentKind: AgentKind
     ) -> Bool? {
         for problem in read.problems { log.warnOnce("log-sync: \(problem.message)") }
-        guard read.isLocked || read.value == nil else { return nil }
-        guard !read.problems.isEmpty else { return false }  // no session in this worktree
+        guard read.held != nil || read.value == nil else { return nil }
+        guard let deciding = read.held ?? read.problems.first else { return false }  // no session in this worktree
         // Only a session labelled OpenCode is known to be missing something.
         if session.agentKind == agentKind {
-            skip(session, harness: harness, read.isLocked ? "store-locked" : "store-unreadable",
+            skip(session, harness: harness, "store-\(deciding.code)",
                  read.problems.map(\.message).joined(separator: "; "))
             return true
         }
-        return read.isLocked
+        return deciding.mayClear
     }
 
     /// Ship a tagged Manager's transcripts (CROW-1382).

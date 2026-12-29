@@ -151,7 +151,8 @@ workspace's gateway.
   database's included ([details](session-log-collector.md#opencodes-databases)). A
   database that can't be read is named in `crowd`'s log and its sessions aren't
   listed; if that happens between the scan and the upload, the upload fails with
-  `store_locked` or `store_unreadable` and can be tried again. Muse's `subagent/` child journals are skipped
+  `store_locked`, `store_unavailable` (it can't be opened for now) or
+  `store_unreadable`, and can be tried again. Muse's `subagent/` child journals are skipped
   the same way (each is a different session; the parent supplies its cwd). ⚠️ The
   Muse `workspace_root` key is unverified against a live install (Meta-auth-gated,
   CROW-1099) — it fails safe: a journal with no readable cwd reconstructs as a

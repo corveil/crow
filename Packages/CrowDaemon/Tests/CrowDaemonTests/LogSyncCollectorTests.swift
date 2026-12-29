@@ -421,6 +421,15 @@ import SQLite3
         #expect(about(terminal.session, locked).first?.contains("is locked by another process") == true)
         #expect(!about(claude.session, locked).contains { $0.contains("locked") })
 
+        // Can't be opened for now: waits the same way.
+        if getuid() != 0 {
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: crow.path)
+            let closed = await sweep([user, crow])
+            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: crow.path)
+            #expect(!closed.contains { $0.hasPrefix("uploaded") }, "\(closed)")
+            #expect(about(terminal.session, closed).first?.contains("can't be opened or read for now") == true)
+        }
+
         // Unknown tables: said once, and the other database's session still ships.
         let odd = root.appendingPathComponent("odd.db")
         try OpenCodeDBFixture.exec(odd.path, "CREATE TABLE something(id TEXT);")
@@ -429,6 +438,10 @@ import SQLite3
             .filter { $0.hasPrefix("log-sync: OpenCode database") }.count == 1)
         #expect(about(terminal.session, unknown).contains { $0.hasPrefix("uploaded") })
         #expect(about(sdk.session, unknown).first?.contains("has neither") == true)
+
+        // A healthy WAL database whose side files are gone is read like any other.
+        try OpenCodeDBFixture.exec(crow.path, "PRAGMA journal_mode = WAL;")
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: crow.path + suffix) }
 
         // Both readable: Crow's session ships, the one mid-turn waits quietly, and a
         // worktree with no OpenCode session says that, not "normalized to nothing".

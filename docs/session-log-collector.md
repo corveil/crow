@@ -112,10 +112,16 @@ version (crow#2038; checked on databases OpenCode 2.6.7 created and upgraded):
   store under `<dataDir>/storage/` isn't read; OpenCode migrates it into the database.
 - **A database that can't be read is logged**, once per `crowd` run, as
   `[LogSync] log-sync: OpenCode database <path> …`: it has neither layout (with the
-  tables it does have), it is damaged, or it is locked. A **locked** one holds the
-  upload until a later sweep, because the server keeps the first transcript for good.
-  A damaged or unknown one is left out whole, and what the other database has is
-  uploaded. Later, `crow backfill upload` can send what was left out.
+  tables it does have), it is damaged, it is locked, or it can't be opened or read for
+  now (no permission, too many open files, an I/O error). A **locked** one, or one that
+  can't be opened **for now**, holds the upload until a later sweep, because the server
+  keeps the first transcript for good. If the cause stays, so does the hold: fix it, or
+  move the file away. A damaged or unknown one is left out whole, and what the other
+  database has is uploaded. Later, `crow backfill upload` can send what was left out.
+- **Crow changes no session data.** It opens the files read-only. One exception: a
+  database in WAL mode (OpenCode's own mode) whose `-wal` file is gone can't be read
+  that way on macOS, so SQLite is allowed to make the empty `-wal` and `-shm` files
+  again, as the next `opencode` would.
 
 ## Pipeline
 

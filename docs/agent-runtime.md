@@ -511,7 +511,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 | What | Where |
 |---|---|
 | The conversation | Claude Code's JSONL transcript under `~/.claude/projects/` (or the account's `CLAUDE_CONFIG_DIR`), as for a terminal session. Log sync, handoff and resume read it, and a runner reads it once to show a switched session's earlier turns. Crow never writes it. |
-| An OpenCode session's conversation, and Crow's OpenCode sign-ins | `~/.local/share/crow/opencode/` (0700): `crow.db`, which OpenCode writes, and `data/`. Your own OpenCode's data is elsewhere and isn't read. |
+| An OpenCode session's conversation, and Crow's OpenCode sign-ins | `~/.local/share/crow/opencode/` (0700): `crow.db`, which OpenCode writes, and `data/`. Your own OpenCode's data is elsewhere. Crow's sessions don't use it; [log sync](session-log-collector.md#opencodes-databases) and backfill read the sessions in it. |
 | Runtime state | `agent-runtime.sqlite` beside `store.json` in Crow's data folder (`~/Library/Application Support/crow/` on macOS): events, items, turns, requests and each session's status row. Owner-only (0600), since it holds full tool inputs. It exists only once the SDK runtime has been on. [The event store](agent-event-store.md) describes it. |
 | Per-session settings | `store.json`: the session's runtime, its permission mode, model and effort, and its message queue. |
 | Runner files | `~/.local/share/crow/rt/` (0700): per session, `<session-uuid>.sock`, `.json` (the runner's record), `.journal` (events not yet stored) and `.log`, plus `bundles/<version>/`, the copy of the runtime each runner runs from. A runner that stops cleanly removes its socket, record and journal; the log stays. |

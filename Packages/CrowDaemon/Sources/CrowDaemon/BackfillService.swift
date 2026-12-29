@@ -133,7 +133,7 @@ struct BackfillService: Sendable {
                 return BackfillUploadOutcome(
                     claudeSessionUID: uid, result: .failed, harness: harness,
                     ownerRepo: session.ownerRepo,
-                    reason: problem?.reason == .locked ? "store_locked" : "store_unreadable")
+                    reason: "store_\(problem?.code ?? "unreadable")")
             }
         } else {
             let file = URL(fileURLWithPath: session.filePath)
