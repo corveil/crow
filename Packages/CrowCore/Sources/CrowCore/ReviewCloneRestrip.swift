@@ -33,6 +33,8 @@ public enum ReviewCloneRestrip {
         ".cursor",
         ".grok",
         ".agents",
+        ".agent",
+        "_agents",
         ".gemini",
         ".muse",
         ".codex",

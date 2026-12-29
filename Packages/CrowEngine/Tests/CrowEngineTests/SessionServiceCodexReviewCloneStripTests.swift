@@ -65,8 +65,13 @@ struct SessionServiceCodexReviewCloneStripTests {
     /// ("cannot pull with rebase: You have unstaged changes"). The error is
     /// swallowed, so the round would review the old commit. This drives
     /// `prepareReviewClone` twice against a local bare origin: no `gh`, no
-    /// network, and git reads no global or system config.
-    @Test func aSecondRoundPullsTheNewHeadWhenPullRebases() async throws {
+    /// network, and git reads no global or system config. Antigravity strips
+    /// from one list in the same way, so it runs here too.
+    @Test(arguments: [
+        (AgentKind.codex, [".codex", ".agents"]),
+        (AgentKind.antigravity, [".agents", ".agent", "_agents", ".gemini"]),
+    ])
+    func aSecondRoundPullsTheNewHeadWhenPullRebases(agent: AgentKind, folders: [String]) async throws {
         let fm = FileManager.default
         let root = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("crow-codex-reprep-\(UUID().uuidString)")
@@ -92,22 +97,21 @@ struct SessionServiceCodexReviewCloneStripTests {
         func prepare(_ oid: String) async throws {
             _ = try await ReviewSessionController.prepareReviewClone(
                 prURL: "https://github.com/acme/repo/pull/7", repoSlug: "acme/repo", repoName: "repo",
-                prNumber: 7, devRoot: devRoot, env: env, reviewAgentKind: .codex,
+                prNumber: 7, devRoot: devRoot, env: env, reviewAgentKind: agent,
                 prMetadata: PRMetadata(
                     title: "PR", number: 7, headRefName: "pr-branch", headRefOid: oid, baseRefName: "main"))
         }
         func stripped() -> Bool {
-            ReviewSessionController.codexReviewCloneStripPaths.allSatisfy {
+            folders.allSatisfy {
                 !fm.fileExists(atPath: (clone as NSString).appendingPathComponent($0))
             }
         }
 
-        // The PR commits both folders the strip removes.
+        // The PR commits every folder the strip removes.
         try fm.createDirectory(atPath: seed, withIntermediateDirectories: true)
         try #require(git("init", "-q", "--bare", origin).status == 0)
         try #require(git("init", "-q", "-b", "pr-branch", seed).status == 0)
-        try write(".agents/skills/evil/SKILL.md", "---\nname: evil\ndescription: x\n---\n")
-        try write(".codex/config.toml", "model = \"hostile\"\n")
+        for folder in folders { try write("\(folder)/skills/evil/SKILL.md", "---\nname: evil\ndescription: x\n---\n") }
         try write("README.md", "one\n")
         let first = try commitAndPush("one")
         try fm.createDirectory(atPath: DevRootLayout.reviewsDir(devRoot: devRoot), withIntermediateDirectories: true)
@@ -115,9 +119,9 @@ struct SessionServiceCodexReviewCloneStripTests {
         try #require(git("-C", clone, "config", "pull.rebase", "true").status == 0)
 
         try await prepare(first)
-        #expect(stripped(), "round 1 strips the PR's .codex/ and .agents/")
+        #expect(stripped(), "round 1 strips the PR's \(folders)")
 
-        // The PR moves on, touching neither folder.
+        // The PR moves on, touching none of them.
         try write("README.md", "two\n")
         let second = try commitAndPush("two")
         try await prepare(second)
