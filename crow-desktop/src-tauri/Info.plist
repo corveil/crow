@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- Tauri merges this file into the app's Info.plist. macOS shows the text
+         when New first asks for the microphone (crow#2068). -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Crow records what you say while you dictate in New, and turns it into text on this Mac.</string>
+</dict>
+</plist>

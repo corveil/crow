@@ -1284,6 +1284,7 @@ public enum CrowDaemon {
         // Per-session generated images (diagrams/screenshots an agent dropped
         // in the scratch dir), served read-only + sandboxed (CROW-593).
         Artifacts.mount(on: httpRouter, boundHost: options.host)
+        DictationRoutes.mount(on: httpRouter, boundHost: options.host)
         TuiRecordingRoutes.mount(on: httpRouter, boundHost: options.host, recorder: tuiRecorder)
         CustomSoundRoutes.mount(
             on: httpRouter, boundHost: options.host, library: soundLibrary)
