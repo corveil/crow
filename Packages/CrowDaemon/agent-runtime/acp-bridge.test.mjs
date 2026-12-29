@@ -405,13 +405,64 @@ test('a model set through the profile\'s own request: the old effort isn\'t sent
   }
 });
 
-test('a mode that changes with the model is put back before the turn', async () => {
-  const t = await loaded({ config: perModel({ modelMode: 'yolo' }), options: { permissionMode: 'plan' } });
-  t.bridge.setOptions({ model: 'big' });
+for (const noticeFirst of [true, false]) {
+  const order = noticeFirst ? 'before' : 'after';
+  test(`a mode that changes with the model is put back before the turn: named ${order} the answer`, async () => {
+    for (const [permissionMode, own, modelMode] of [['plan', 'planning', 'default'], ['plan', 'planning', 'yolo'], ['default', 'default', 'yolo'], ['default', 'default', 'planning']]) {
+      const config = perModel({ modelMode, noticeFirst });
+      const note = `${permissionMode}, ${modelMode}`;
+      const prompted = (t) => { const modes = []; t.agent.received.forEach((m, i) => { if (m.method === 'session/prompt') modes.push(t.agent.received.slice(0, i).filter((x) => /set_/.test(x.method)).at(-1)); }); return modes; };
+      const kept = (t) => {
+        assert.deepEqual([t.agent.mode, t.bridge.permissionMode, t.modes], [own, permissionMode, []], note);
+        const at = prompted(t).at(-1);
+        assert.deepEqual([at.method, at.params.modeId], ['session/set_mode', own], note);
+      };
+      // Idle, and the next message later.
+      const idle = await loaded({ config, options: { permissionMode } });
+      idle.bridge.setOptions({ model: 'big' });
+      await quiet();
+      await idle.turn('say hi');
+      kept(idle);
+      // The next message is there already.
+      const now = await loaded({ config, options: { permissionMode } });
+      now.bridge.setOptions({ model: 'big' });
+      await now.turn('say hi');
+      kept(now);
+      // Changed in a turn, with a message waiting.
+      const queued = await loaded({ config, options: { permissionMode } });
+      queued.send('run');
+      const r = await queued.request();
+      queued.bridge.setOptions({ model: 'big' });
+      queued.send('say hi');
+      queued.respond(r, { decision: 'accept' });
+      await queued.ended(2);
+      kept(queued);
+      // Chosen from the start.
+      const first = await loaded({ config, options: { permissionMode, model: 'big' } });
+      await quiet();
+      await first.turn('say hi');
+      kept(first);
+    }
+  });
+
+  test(`a mode the agent goes into as a turn ends, with a message waiting: named ${order} the answer`, async () => {
+    for (const [endMode, permissionMode, own] of [['yolo', 'plan', 'planning'], ['default', 'default', 'default']]) {
+      const t = await loaded({ config: { endMode, noticeFirst }, options: { permissionMode: 'plan' } });
+      t.send('run');
+      const r = await t.request();
+      t.send('run');
+      t.respond(r, { decision: 'accept' });
+      await t.request(2);
+      assert.deepEqual([t.agent.mode, t.bridge.permissionMode], [own, permissionMode], endMode);
+    }
+  });
+}
+
+test('with nothing changed, no mode is sent again', async () => {
+  const t = await loaded({ options: { permissionMode: 'plan' } });
   await t.turn('say hi');
-  assert.deepEqual([t.agent.mode, t.bridge.permissionMode, t.modes], ['planning', 'plan', []]);
-  const loose = await loaded({ config: perModel({ modelMode: 'default' }), options: { permissionMode: 'plan', model: 'big' } });
-  assert.deepEqual([loose.agent.mode, loose.bridge.permissionMode, loose.modes], ['planning', 'plan', []]);
+  await t.turn('say hi');
+  assert.equal(t.agent.got('session/set_mode').length, 1);
 });
 
 test('a mode that is a config option: one the agent stays out of starts no turn', async () => {

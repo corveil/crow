@@ -42,7 +42,8 @@ const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
  * @param {object} io      `{write(line), exit(code)}`
  * @param {object} config  `{version, protocolVersion, systemPrompt, additionalDirectories, load, resume, image, http, modes, models,
  *   efforts: [levels] or {model: [levels], the first its default}, resetsEffort: a new model starts at its default even when it has the
- *   level, modelMode: the mode a new model goes into, ignore: [methods it never answers], errors: {method: {code, message, data}}, answers: {method: result}, replay: [updates], messageIds, askOnLoad}`
+ *   level, modelMode: the mode a new model goes into, endMode: the one it goes into
+ *   as a turn ends, noticeFirst: it names either before its answer, not after, both in one write, ignore: [methods it never answers], errors: {method: {code, message, data}}, answers: {method: result}, replay: [updates], messageIds, askOnLoad}`
  */
 export function createMockAgent({ write, exit }, config = {}) {
   const c = {
@@ -60,7 +61,8 @@ export function createMockAgent({ write, exit }, config = {}) {
   [chosen.effort] = efforts();
   let running = null; // {id, session, cancelled, ignoreCancel, resolve}
 
-  const send = (message) => write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);
+  const line = (message) => `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`;
+  const send = (message) => write(line(message));
   const notify = (method, params) => send({ method, params });
   const update = (sessionId, u) => notify('session/update', { sessionId, update: u });
   const request = (method, params) => new Promise((resolve) => { nextId += 1; waiting.set(nextId, resolve); send({ id: nextId, method, params }); });
@@ -71,6 +73,13 @@ export function createMockAgent({ write, exit }, config = {}) {
     ...(efforts().length ? [{ ...select('the-effort', 'thought_level', efforts(), chosen.effort), options: [{ group: 'g', name: 'All', options: efforts().map((v) => ({ value: v, name: v })) }] }] : []),
     ...(c.modes ? [] : (c.modeOptions || []).map((ids) => select('the-mode', 'mode', ids, mode)))] : undefined);
   const opened = () => ({ ...(c.modes ? { modes: { currentModeId: mode, availableModes: c.modes } } : {}), ...(c.models ? { configOptions: options() } : {}) });
+
+  /** Answer, and name a mode the agent went into with it. ACP has no rule for which comes first. */
+  function answerInMode(answer, sessionId, into) {
+    mode = into;
+    const both = [line(answer), line({ method: 'session/update', params: { sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: into } } })];
+    write((c.noticeFirst ? both.reverse() : both).join(''));
+  }
 
   async function turn(s, text) {
     const [word, ...rest] = text.split(' ');
@@ -156,7 +165,7 @@ export function createMockAgent({ write, exit }, config = {}) {
         chosen[params.configId === 'the-model' ? 'model' : 'effort'] = params.value;
         if (params.configId === 'the-model') {
           if (c.resetsEffort || !efforts().includes(chosen.effort)) [chosen.effort] = efforts();
-          if (c.modelMode) { mode = c.modelMode; update(params.sessionId, { sessionUpdate: 'current_mode_update', currentModeId: mode }); }
+          if (c.modelMode) { answerInMode({ id, result: { configOptions: options() } }, params.sessionId, c.modelMode); return; }
         }
         respond({ configOptions: options() });
         return;
@@ -168,7 +177,8 @@ export function createMockAgent({ write, exit }, config = {}) {
         if (text === 'fail') { send({ id, error: { code: -32603, message: 'Internal error', data: { details: 'the model is overloaded' } } }); running = null; return; }
         const stopReason = await turn(params.sessionId, text);
         running = null;
-        respond({ stopReason, ...(c.answerMeta ? { _meta: c.answerMeta } : {}) });
+        const result = { stopReason, ...(c.answerMeta ? { _meta: c.answerMeta } : {}) };
+        if (c.endMode && mode !== c.endMode) answerInMode({ id, result }, params.sessionId, c.endMode); else respond(result);
         return;
       }
       default: send({ id, error: { code: -32601, message: 'Method not found' } });

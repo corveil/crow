@@ -49,6 +49,8 @@ import { textDiffHunks } from './text-diff.mjs';
 
 /** Updates kept for a subagent whose call isn't known yet. */
 export const MAX_HELD_EVENTS = 256;
+/** The notice in a turn some of whose subagent rows aren't shown. */
+export const LEFT_OUT_CODE = 'subagent_rows_left_out';
 /** Sessions kept: subagents, and sessions nothing has claimed. The oldest go first. */
 export const MAX_KEPT_SESSIONS = 64;
 /** Ended rows and seen event ids remembered, so that a repeat changes nothing. */
@@ -466,7 +468,7 @@ export function createAcpTranslator(deps) {
   function dropUnplaced() {
     for (const child of Array.from(children.values())) if (!child.itemId) dropChild(child);
     for (const session of Array.from(unclaimed.keys())) dropUnclaimed(session);
-    if (leftOut) notice('warning', 'subagent_rows_left_out', `Some of what ${agentName}'s subagents did isn't shown: ${agentName} didn't say in time which call started them.`);
+    if (leftOut) notice('warning', LEFT_OUT_CODE, `Some of what ${agentName}'s subagents did isn't shown: ${agentName} didn't say in time which call started them.`);
     leftOut = false;
   }
 

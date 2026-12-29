@@ -23,9 +23,10 @@
 //   again after a compaction. The view shows only the operator's words.
 // - **Mode, model and effort** are sent when they change, and are in place
 //   before each turn: a turn never starts in a mode that allows more than the
-//   operator chose.
+//   operator chose, as far as the agent has said which it is in.
 // - **Signing in is the operator's.** The bridge never calls `authenticate`.
 
+import { setImmediate as tick } from 'node:timers/promises';
 import { ACP_CLOSE_GRACE_MS, AUTH_REQUIRED, RequestError, spawnAcpAgent } from './acp-client.mjs';
 import { createAcpTranslator } from './acp-events.mjs';
 import { briefBlock, createReplay, translateReplay } from './acp-history.mjs';
@@ -141,8 +142,10 @@ export function createAcpBridge(deps) {
   let promptCaps = {};
   let harnessVersion = null;
   let syncing = Promise.resolve();
-  /** Crow is changing what the session runs with: a mode the agent names now isn't one it left by itself. */
-  let applying = 0;
+  /** No turn has begun since Crow opened the session or changed a setting. A mode the agent names now comes from that, not from a turn. */
+  let ownChange = true;
+  /** A model or effort was changed, and the mode not sent since. */
+  let modeUnsure = false;
 
   /** The brief waits for the next message: this agent gets it as a text block. */
   let briefDue = false;
@@ -256,6 +259,7 @@ export function createAcpBridge(deps) {
       c.exited.then(launched.dispose);
       loadingClient = c;
       loadingSession = null;
+      ownChange = true;
       const answer = await step(c.initialize({
         clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0' }, clientCapabilities: CLIENT_CAPABILITIES, timeoutMs: left(),
       }));
@@ -376,16 +380,18 @@ export function createAcpBridge(deps) {
   function current(kind) { return chosen[kind] || applied[kind] || null; }
 
   /**
-   * The agent says which mode it is in. One it left by itself, for plan or
-   * for default (it finished a plan, say), becomes the session's. Any other
-   * allows more than the operator chose: it is put back before the next turn.
+   * The agent says which mode it is in. If a turn left the mode for plan or
+   * for default (it finished a plan, say), that becomes the session's. Any
+   * other change is undone before the next turn: a mode that allows more than
+   * the operator chose, or one that came with a setting Crow changed. ACP
+   * doesn't say if that one is named before Crow's request is answered or after.
    */
   function agentMode(id) {
     const before = applied.mode;
     if (!id || id === before) return;
     applied.mode = id;
-    if (!client || applying || !profile.modes || id === modeId(mode) || before !== modeId(mode)) return;
-    const now = ['plan', 'default'].find((m) => profile.modes[m] === id);
+    if (!client || !profile.modes || id === modeId(mode) || before !== modeId(mode)) return;
+    const now = ownChange ? null : ['plan', 'default'].find((m) => profile.modes[m] === id);
     if (!now) { log(`acp: ${name} went into its mode ${oneLine(id, 100)} by itself; the next turn starts in ${mode}`); return; }
     mode = now;
     onPermissionMode(mode);
@@ -395,6 +401,7 @@ export function createAcpBridge(deps) {
     const wanted = modeId(mode);
     if (!wanted || applied.mode === wanted) return;
     applied.mode = null;
+    ownChange = true;
     const option = listsModes ? null : configOption('mode');
     if (!option || !choicesOf(option).includes(wanted)) {
       await c.request('session/set_mode', { sessionId: session, modeId: wanted });
@@ -416,6 +423,8 @@ export function createAcpBridge(deps) {
     if (!own && !option) throw new Error(`${name} doesn't let Crow choose its ${OPTION_WORD[kind]}`);
     if (option && !choicesOf(option).includes(value)) throw new Error(`${name} has no ${OPTION_WORD[kind]} ${oneLine(value, 100)}. It has: ${oneLine(choicesOf(option).join(', '), 500)}`);
     const before = { ...applied };
+    ownChange = true;
+    modeUnsure = true;
     applied[kind] = null;
     // Each model has its own effort levels, and its own default among them.
     if (kind === 'model') applied.effort = null;
@@ -454,23 +463,24 @@ export function createAcpBridge(deps) {
   }
 
   /**
-   * Give the agent what changed. The mode first: it decides what may run. It
-   * is checked again at the end, since an agent may change it with its model.
+   * Give the agent what changed. The mode first: it decides what may run.
+   * After another setting the mode is sent again, also when it looks right:
+   * an agent may change it with its model, and name it only after its answer.
+   * The agent takes requests in order, so the last one stands.
    */
   async function apply(c, session) {
-    applying += 1;
-    try {
-      await setMode(c, session);
-      const model = chosen.model || defaultModel;
-      if (model && model !== applied.model) {
-        // The model changes from its own default effort, so what the agent says after it is the new one's.
-        await defaultEffort(c, session);
-        if (chosen.model) await setOption(c, session, 'model', model);
-        else await setDefault(c, session, 'model', model, () => { defaultModel = null; });
-      }
-      if (chosen.effort) await setOption(c, session, 'effort', chosen.effort); else await defaultEffort(c, session);
-      await setMode(c, session);
-    } finally { applying -= 1; }
+    await setMode(c, session);
+    const model = chosen.model || defaultModel;
+    if (model && model !== applied.model) {
+      // The model changes from its own default effort, so what the agent says after it is the new one's.
+      await defaultEffort(c, session);
+      if (chosen.model) await setOption(c, session, 'model', model);
+      else await setDefault(c, session, 'model', model, () => { defaultModel = null; });
+    }
+    if (chosen.effort) await setOption(c, session, 'effort', chosen.effort); else await defaultEffort(c, session);
+    if (modeUnsure) applied.mode = null;
+    await setMode(c, session);
+    modeUnsure = false;
   }
 
   /** One change at a time, each from what the one before it left. */
@@ -542,6 +552,8 @@ export function createAcpBridge(deps) {
     inFlight = message;
     try {
       const c = await load();
+      // What the agent said with the last turn's end is read before its mode is.
+      await tick();
       // The mode, model and effort the operator chose come first.
       if (!message.settled && !stopping) await sync(c);
       if (message.settled || stopping) return;
@@ -569,6 +581,7 @@ export function createAcpBridge(deps) {
     const withBrief = briefDue;
     briefDue = false;
     message.prompt = null;
+    ownChange = false;
     translator.openTurn(message, message.commandId);
     c.request('session/prompt', { sessionId: conversation, prompt: blocks }, { timeoutMs: null }).then((answer) => {
       if (c !== client || inFlight !== message) return;

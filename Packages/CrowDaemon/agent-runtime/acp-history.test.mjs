@@ -81,6 +81,20 @@ test('a replay over its own limit loses its oldest updates and says so', () => {
   assert.deepEqual(Object.keys(h.events[0].payload.data), ['turns_shown']);
 });
 
+test('a turn whose subagent rows have no place says so, in that turn and only there', () => {
+  const profile = mockProfile({ tool: (call) => (call.title === 'task' ? { kind: 'task' } : {}), read: (m, p) => (p.update.child ? [{ type: 'subagent', session: p.update.child }] : []) });
+  const replay = recorded([user('one'), tool('t1', { title: 'task', status: 'in_progress' }), tool('t2', { title: 'task', status: 'in_progress' }), { sessionUpdate: 'x', child: 'k1' }]);
+  replay.add('session/update', { sessionId: 'k1', update: agent('lost') });
+  for (const u of [user('two'), agent('b')]) replay.add('session/update', { sessionId: 's1', update: u });
+  const h = translate([], { profile, replay });
+  const notices = h.events.filter((e) => e.type === 'notice').map((e) => e.payload);
+  assert.deepEqual(notices.map((n) => [n.code, n.turn_id]), [['subagent_rows_left_out', h.events[0].payload.turn_id]]);
+  assert.deepEqual([h.partial, asked(h)], [false, ['one', 'two']]);
+  // It stays when the turn is cut to its newest rows.
+  const cut = translate([], { profile, replay: { ...replay, updates: replay.updates.slice(0, -2) }, maxEvents: 5 });
+  assert.deepEqual(cut.events.filter((e) => e.type === 'notice').map((e) => e.payload.code), ['history_partial', 'subagent_rows_left_out']);
+});
+
 test('an empty or damaged replay is no turns', () => {
   assert.deepEqual(translate([]), { events: [], turnsShown: 0, turnsTotal: 0, partial: false });
   const replay = createReplay();

@@ -11,7 +11,7 @@
 // says otherwise (`turn_ended`), nor when it happened, unless `timeOf` does.
 // A message the operator steered in shows as a turn of its own.
 
-import { contentText, createAcpTranslator } from './acp-events.mjs';
+import { LEFT_OUT_CODE, contentText, createAcpTranslator } from './acp-events.mjs';
 import { MAX_TOOL_OUTPUT_TEXT_BYTES, utf8Prefix, wireBytes } from './runtime-events.mjs';
 import { HISTORY_MAX_BYTES, HISTORY_MAX_EVENTS, HISTORY_PARTIAL_CODE } from './runtime-history.mjs';
 
@@ -120,7 +120,9 @@ function newestRows(events, maxEvents, maxBytes) {
  * `history_partial` notice first when older ones were left out. Alone and
  * too long, the newest turn keeps its newest rows.
  *
- * @returns `{events, turnsShown, turnsTotal, partial}`. `turnsTotal` is null when the replay itself was cut.
+ * A turn whose subagent rows have no place says so itself, as a live one does.
+ *
+ * @returns `{events, turnsShown, turnsTotal, partial}`. `partial`: older turns or rows were left out for room. `turnsTotal` is null when the replay itself was cut.
  */
 export function translateReplay({
   profile, sessionId, conversationId, cwd, replay, now, limits, log, maxEvents = HISTORY_MAX_EVENTS, maxBytes = HISTORY_MAX_BYTES,
@@ -138,7 +140,7 @@ export function translateReplay({
   setTime(firstTime === null ? now : firstTime);
   let bucket = [];
   const translator = createAcpTranslator({
-    profile, sessionId, limits, log, imported: true, emit: (e) => { if (e.type.startsWith('turn.') || e.type.startsWith('item.')) bucket.push(e); },
+    profile, sessionId, limits, log, imported: true, emit: (e) => { if (/^(turn|item)\./.test(e.type) || (e.type === 'notice' && e.payload.code === LEFT_OUT_CODE)) bucket.push(e); },
     clock: { now: () => time, setTimeout: () => 0, clearTimeout: () => {} },
   });
   translator.sessionStarted({ conversationId, cwd });
