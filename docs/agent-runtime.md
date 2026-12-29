@@ -205,7 +205,7 @@ An OpenCode session on the SDK runs `opencode serve` in a runner, one server per
 - **It doesn't switch runtimes.** `crow set-runtime` refuses an OpenCode session, both ways, and its header has no runtime pill. A terminal `opencode` keeps its conversations in your database and an SDK session in Crow's, so neither can resume the other's, and two OpenCodes on one database can both answer the same conversation ([anomalyco/opencode#51213](https://github.com/anomalyco/opencode/issues/51213)). Start a new session on the other runtime instead.
 - **After a crash loop it stays on the SDK runtime,** stopped, with an **SDK Runtime Fell Back** notification. Crow doesn't restart it, not even to deliver [its own messages](#crowd-restarts-and-runner-crashes): send it a message to start it again. A job's run ends there as failed. A Manager that has no conversation yet moves to a terminal instead, since it loses nothing.
 - **When you turn the SDK runtime off,** Crow moves an OpenCode session to the terminal runtime at its next idle moment, and its conversation stays behind. A work session, review or job gets no terminal, and the notification says what to do: `crow relaunch-agent --session <uuid>` for a work session (a new conversation), start the review again, or run the job again. A Manager gets its terminal, on a new conversation, and the notification names the old one.
-- **Not uploaded.** Corveil log sync doesn't read these sessions yet ([crow#2038](https://github.com/corveil/crow/issues/2038)).
+- **Log upload.** In a workspace that [uploads session logs](session-log-collector.md#opencodes-databases), log sync reads these sessions from Crow's database, and terminal ones from yours.
 
 ### OpenCode without asking
 
@@ -538,7 +538,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 | What | Where |
 |---|---|
 | The conversation | Claude Code's JSONL transcript under `~/.claude/projects/` (or the account's `CLAUDE_CONFIG_DIR`), as for a terminal session. Log sync, handoff and resume read it, and a runner reads it once to show a switched session's earlier turns. Crow never writes it. |
-| An OpenCode session's conversation, and Crow's OpenCode sign-ins | `~/.local/share/crow/opencode/` (0700): `crow.db`, which OpenCode writes, and `data/`. Your own OpenCode's data is elsewhere and isn't read. |
+| An OpenCode session's conversation, and Crow's OpenCode sign-ins | `~/.local/share/crow/opencode/` (0700): `crow.db`, which OpenCode writes, and `data/`. Your own OpenCode's data is elsewhere. Crow's sessions don't use it; [log sync](session-log-collector.md#opencodes-databases) and backfill read the sessions in it. |
 | Runtime state | `agent-runtime.sqlite` beside `store.json` in Crow's data folder (`~/Library/Application Support/crow/` on macOS): events, items, turns, requests and each session's status row. Owner-only (0600), since it holds full tool inputs. It exists only once the SDK runtime has been on. [The event store](agent-event-store.md) describes it. |
 | Per-session settings | `store.json`: the session's runtime, its permission mode, model and effort, and its message queue. |
 | Runner files | `~/.local/share/crow/rt/` (0700): per session, `<session-uuid>.sock`, `.json` (the runner's record), `.journal` (events not yet stored) and `.log`, plus `bundles/<version>/`, the copy of the runtime each runner runs from. A runner that stops cleanly removes its socket, record and journal; the log stays. |

@@ -160,7 +160,7 @@ switch between the runtimes.
 | **Usage** | Yes | No over ACP | Partly | Partly | Yes |
 | **Subagents** | Yes | Partly | Partly | Partly | Yes |
 | **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Likely, with a Corveil key | Possible, not ready | Probably, with an API key |
-| **Log upload** | No: OpenCode 2 changed its tables ([#2038](https://github.com/corveil/crow/issues/2038)) | With a small change | Likely on 1.x, not known on 2.x | Probably | Yes |
+| **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | Likely on 1.x, not known on 2.x | Probably | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992) | [#1993](https://github.com/corveil/crow/issues/1993) | [#1994](https://github.com/corveil/crow/issues/1994) |
 
 For Grok Build, Antigravity and Muse Code, a "yes" here comes from the vendor's

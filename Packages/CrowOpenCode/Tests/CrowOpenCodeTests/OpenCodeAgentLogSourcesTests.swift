@@ -4,19 +4,19 @@ import CrowCore
 @testable import CrowOpenCode
 
 @Suite struct OpenCodeAgentLogSourcesTests {
-    @Test func cwdFilteredDatabaseSource() {
+    @Test func aCwdFilteredSourceForTheUsersDatabaseAndForCrows() {
         let sources = OpenCodeAgent().logSources(
             worktreePath: "/Users/j/Dev/acme-1", harnessSessionID: nil)
-        #expect(sources.count == 1)
-        let s = sources[0]
-        // One SQLite database holds every session across every worktree, so a single
-        // `.file` source at `opencode.db`, attributed by row (cwd) inside
-        // `OpenCodeStore` — not a per-file path filter.
-        #expect(s.selector == .file)
-        #expect(s.format == .openCodeStore)
-        #expect(s.cwdFilter == "/Users/j/Dev/acme-1")
-        // Points at the resolved OpenCode database (honors $XDG_DATA_HOME).
-        #expect(s.path == OpenCodeHome.databasePath())
+        // One SQLite database holds every session across every worktree, so each is
+        // a `.file` source, attributed by row (cwd) inside `OpenCodeStore` — not a
+        // per-file path filter.
+        for s in sources {
+            #expect(s.selector == .file)
+            #expect(s.format == .openCodeStore)
+            #expect(s.cwdFilter == "/Users/j/Dev/acme-1")
+        }
+        // The user's own (honors $XDG_DATA_HOME), then the SDK runtime's (crow#2038).
+        #expect(sources.map(\.path) == [OpenCodeHome.databasePath(), OpenCodeHome.crowDatabasePath()])
     }
 
     @Test func harnessSessionIDIsIgnoredForAttribution() {
