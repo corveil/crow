@@ -414,12 +414,11 @@ func makeSessionHandlers(
                 return .object(object)
             }
             // The Inbox's cards that are no session, less the dismissed ones.
-            let failing = await MainActor.run { () -> [(job: JobConfig, streak: JobFailureStreak)] in
-                let jobs = InboxDismissals.jobs(config: config, sharedJobs: sharedJobs)
-                InboxDismissals.forgetRecovered(jobs, store: store)
-                return InboxDismissals.failing(jobs, dismissed: store.data.inboxDismissals ?? [:])
-            }
             let dismissed = store.data.inboxDismissals ?? [:]
+            let failing = await MainActor.run {
+                InboxDismissals.failing(
+                    InboxDismissals.jobs(config: config, sharedJobs: sharedJobs), dismissed: dismissed)
+            }
             return [
                 "sessions": .array(items), "flags": globalFlagsJSON(config),
                 // Jobs that keep failing (crow#1980): this machine's own, then

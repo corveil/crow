@@ -27,19 +27,6 @@ public enum InboxDismissals {
         }
     }
 
-    /// Drop the dismissals of jobs that aren't in that streak any more, so the
-    /// next one shows however long it gets. A job that isn't in `jobs` keeps
-    /// its own: the shared ones may not have been read yet.
-    public static func forgetRecovered(_ jobs: [Job], store: JSONStore) {
-        guard let dismissed = store.data.inboxDismissals, !dismissed.isEmpty else { return }
-        let over = jobs.filter { job, streak in
-            guard let dismissal = dismissed[key(job)] else { return false }
-            return streak.map { !dismissal.covers($0) } ?? true
-        }.map { key($0.job) }
-        guard !over.isEmpty else { return }
-        store.mutate { data in for key in over { data.inboxDismissals?[key] = nil } }
-    }
-
     /// `releases` with `dismissed: true` on each record that can't be read and
     /// whose card was dismissed. The row stays: a release's own card reads it.
     nonisolated public static func releases(_ rows: JSONValue, dismissed: [String: InboxDismissal]) -> JSONValue {

@@ -32,14 +32,25 @@ struct JobFailureStreakTests {
 
     /// A dismissed Inbox card stays away for that streak only.
     @Test func aDismissalCoversItsStreakAlsoOnceTheHistoryIsFull() throws {
+        let full = JobConfig.maxRunRecords * 3
         var j = job([run(3, .failed), run(2, .failed), run(1, .sent)])
         let dismissal = InboxDismissal(at: at(4))
-        #expect(dismissal.covers(try #require(j.failing)))
-        for i in 0..<(JobConfig.maxRunRecords * 2) { j.recordRun(run(Double(10 + i), .failed), advancesSchedule: true) }
+        for i in 0..<full { j.recordRun(run(Double(10 + i), .failed), advancesSchedule: true) }
+        #expect(j.runs.count == JobConfig.maxRunRecords)
+        // crowd restarts: the start is in the file.
+        j = try JSONDecoder().decode(JobConfig.self, from: JSONEncoder().encode(j))
         let long = try #require(j.failing)
-        #expect(long.since > dismissal.at)
-        #expect(dismissal.covers(long), "its first failures left the history, and no run succeeded")
-        #expect(!dismissal.covers(try #require(job([run(7, .failed), run(6, .failed), run(5, .sent)] + j.runs).failing)))
+        #expect(long.since == at(2), "its first failures left the history, and no run succeeded")
+        #expect(dismissal.covers(long))
+
+        // A success nobody looked at, and then enough failures to push it out.
+        j.recordRun(run(100, .sent), advancesSchedule: true)
+        #expect(j.failing == nil)
+        for i in 0..<full { j.recordRun(run(Double(101 + i), .failed), advancesSchedule: true) }
+        #expect(!j.runs.contains { $0.outcome == .sent })
+        let next = try #require(j.failing)
+        #expect(next.since == at(101))
+        #expect(!dismissal.covers(next))
     }
 
     /// A skip says the Manager was busy, and a run under way says nothing yet.

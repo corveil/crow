@@ -635,7 +635,7 @@ function inboxCardSig(entry) {
   if (entry.ask) return JSON.stringify(['ask', entry.session.id, entry.session.name, entry.session.ticket_title || null, entry.ask]);
   if (entry.needs) {
     return JSON.stringify(['needs', entry.session.id, entry.session.name, entry.session.ticket_title || null,
-      entry.session.ticket_badge || null, entry.needs]);
+      entry.session.ticket_badge || null, entry.needs, inboxSnoozeRefused(entry.session)]);
   }
   if (entry.offer) {
     const key = inboxEntryKey(entry);
@@ -1175,6 +1175,14 @@ async function dismissInboxCard(kind, id) {
   await refreshSessions();
 }
 
+// Whether the session's agent waits on an approval, which may be on a card of
+// its own: crowd's `SessionSnoozeController.pendingApproval`, which refuses a
+// snooze then.
+function inboxSnoozeRefused(s) {
+  return s.agent_runtime === 'sdk' ? !!s.pending_request && s.pending_request.kind !== 'user_input'
+    : s.attention === 'permission_prompt';
+}
+
 // Dismiss for a session's card, or null where nothing sets it aside: the
 // primary Manager, and an agent that waits for an approval.
 function inboxNeedsDismiss(s, needs) {
@@ -1182,7 +1190,7 @@ function inboxNeedsDismiss(s, needs) {
     if (!needs.some((n) => n.kind === 'review_failed')) return null;
     return inboxDismissButton('You have seen it: the review moves to Done', () => finishSession(latestSession(s)));
   }
-  if (isPrimaryManager(s) || needs.some((n) => n.kind === 'approval' || n.kind === 'plan')) return null;
+  if (isPrimaryManager(s) || inboxSnoozeRefused(s)) return null;
   return inboxDismissButton('Move the session to Later until something new needs you', async () => {
     await snoozeSession(s.id, null, []);
     inboxChanged();

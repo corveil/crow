@@ -23,8 +23,7 @@ struct InboxDismissalsTests {
     }
 
     private func shown(_ job: InboxDismissals.Job) -> Bool {
-        InboxDismissals.forgetRecovered([job], store: store)
-        return !InboxDismissals.failing([job], dismissed: store.data.inboxDismissals ?? [:]).isEmpty
+        !InboxDismissals.failing([job], dismissed: store.data.inboxDismissals ?? [:]).isEmpty
     }
 
     @Test func aJobStaysAwayUntilItSucceedsAndFailsAgain() {
@@ -34,9 +33,7 @@ struct InboxDismissalsTests {
         #expect(!shown(job(id, [(2, .failed), (1, .failed)])))
         #expect(!shown(job(id, [(4, .failed), (2, .failed), (1, .failed)])), "the same failures, one more")
         #expect(shown(job(UUID(), [(2, .failed), (1, .failed)])), "another job isn't dismissed")
-        #expect(store.data.inboxDismissals?.count == 1, "a job that isn't listed keeps its dismissal")
         #expect(!shown(job(id, [(5, .sent), (4, .failed)])))
-        #expect(store.data.inboxDismissals?.isEmpty == true, "a success forgets it")
         #expect(shown(job(id, [(7, .failed), (6, .failed), (5, .sent)])))
     }
 

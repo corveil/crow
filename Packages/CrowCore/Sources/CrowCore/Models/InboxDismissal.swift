@@ -34,8 +34,7 @@ public struct InboxDismissal: Codable, Sendable, Equatable {
     /// Whether everything `ids` says was there when this was dismissed.
     public func covers(_ ids: [String]) -> Bool { !ids.isEmpty && Set(ids).isSubset(of: self.ids) }
 
-    /// Whether `streak` is the one that was dismissed. A streak that fills the
-    /// job's history loses its oldest failures, so its start moves past `at`
-    /// with no success in between.
-    public func covers(_ streak: JobFailureStreak) -> Bool { streak.since <= at || streak.fillsHistory }
+    /// Whether `streak` is the one that was dismissed: one that starts later
+    /// came after a success.
+    public func covers(_ streak: JobFailureStreak) -> Bool { streak.since <= at }
 }

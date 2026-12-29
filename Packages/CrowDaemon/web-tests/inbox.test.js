@@ -1278,10 +1278,26 @@ async function run() {
 
     const dismissOf = (id) => T.button(T.$('#board .inbox-card[data-session-id="' + id + '"]'), 'Dismiss');
     T.server['snooze-session'] = (p) => ({ session_id: p.session_id, snoozed_until: '9999-12-31T00:00:00Z' });
-    await land(term('W', { needs_you: need('agent_exited') }), term('P', { needs_you: need('approval') }),
+    await land(term('W', { needs_you: need('agent_exited') }), term('P', { attention: 'permission_prompt', needs_you: need('approval') }),
       term('R', { kind: 'review', status: 'completed', needs_you: need('review_failed') }));
     eq('three sessions wait', T.inboxCount(), 3);
     check('none for an agent that waits for an approval', !dismissOf('P'));
+
+    // crowd refuses to snooze a session with an open approval, also when that
+    // is on a card of its own.
+    const approve = approval('M', 3);
+    T.server.snapshots.M = { session_id: 'M', open_requests: [approve], items: [], request_items: [] };
+    T.server['get-agent-snapshot'] = (p) => T.server.snapshots[p.session_id];
+    const both = need('approval').concat(need('merge_blocked'));
+    const rest = [term('W', { needs_you: need('agent_exited') }),
+      term('R', { kind: 'review', status: 'completed', needs_you: need('review_failed') })];
+    const blocked = () => T.$('#board .inbox-card[data-need="merge_blocked"]');
+    await land(sdk('M', 'M', { pending_request: pending(approve), needs_you: both }), ...rest);
+    check('a blocked merge beside an open approval has a card of its own', !!T.card(approve.request_id) && !!blocked());
+    check('…with no Dismiss', !T.button(blocked(), 'Dismiss'));
+    await land(sdk('M', 'M', { pending_request: null, needs_you: need('merge_blocked') }), ...rest);
+    check('…until the approval is answered', !!T.button(blocked(), 'Dismiss'));
+
     T.click(dismissOf('W'));
     await settle();
     eq('a session is snoozed until it needs you', T.called('snooze-session').map((c) => c.params),
