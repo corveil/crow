@@ -216,7 +216,7 @@ function machineHostField(context, c) {
     } else if (o && o.value === 'auto') {
       const auto = list && list.auto;
       if (saidStaysHere) {
-        text += 'Automatic keeps it on this machine: another one can’t take the model, effort or permission mode you picked.';
+        text += 'Automatic keeps it on this machine: another one can’t take the model, effort, permission mode or files you picked.';
       } else if (answered !== null && answered !== messageState()) {
         // Asked again; until it answers, say nothing that may not hold.
         text += 'Automatic picks the least-loaded machine that can take it when you ' + action.toLowerCase() + ' it.';

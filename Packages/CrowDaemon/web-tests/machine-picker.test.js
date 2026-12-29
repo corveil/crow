@@ -338,7 +338,7 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     const pick = (value) => { const s = card.querySelector('.nb-model'); s.value = value; s.onchange(); };
     pick('opus');
     check('with one, the note says it stays on this machine', note()
-      === 'Automatic keeps it on this machine: another one can’t take the model, effort or permission mode you picked.');
+      === 'Automatic keeps it on this machine: another one can’t take the model, effort, permission mode or files you picked.');
     pick('');
     check('without it again, the Mini', note() === 'Automatic picks Mini now, through Corveil dispatch.');
     pick('opus');

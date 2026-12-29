@@ -57,6 +57,8 @@ func makeLifecycleHandlers(
         }
         // Model, effort and permission mode (crow#1988).
         let choice = try agentStartChoice(params)
+        // Files attached in New. `EngineMCPGuard` passes none on from MCP.
+        let attached = try startAttachments(params, origin: nil)
         // Workspace tag (CROW-1382). Every new extra Manager has one
         // (CROW-1386): explicit `workspace`, else the tagged Manager the
         // request came from (`from_session`), else
@@ -113,14 +115,21 @@ func makeLifecycleHandlers(
             // The prompt goes the `todo explore` way: written to the
             // explore brief file and passed as argv on first launch,
             // never pasted (CROW-1327).
+            // Attached files are the Manager's own before it launches, and
+            // its brief lists them.
+            let sessionID = UUID()
+            let brief = StartAttachments.prompt(
+                prompt, listing: StartAttachments.adopt(attached, into: sessionID))
             let id = sessionService.createManagerSession(
                 name: name, cwd: devRoot, agentKind: requestedAgentKind,
-                initialPrompt: prompt, workspaceID: tag.workspaceID, runtime: requestedRuntime,
+                initialPrompt: brief, workspaceID: tag.workspaceID, runtime: requestedRuntime,
+                sessionID: sessionID,
                 parentSessionID: SessionLineage.parent(of: caller, sessions: appState.sessions),
                 sdkHost: host, choice: choice)
             return (id, name, sessionService.isSDKManager(id))
         }
         let id = created.id
+        let briefed = prompt != nil || !attached.isEmpty
         // An SDK Manager's brief is its first message: `seeded` is whether
         // the runner acknowledged it (receipt `seed:<session>`), not whether
         // a pane came up.
@@ -130,10 +139,10 @@ func makeLifecycleHandlers(
             let onSDK = sessionService.isSDKManager(id)
             let seeded: Bool
             if onSDK {
-                if case .running(seeded: true)? = launch { seeded = prompt != nil } else { seeded = false }
+                if case .running(seeded: true)? = launch { seeded = briefed } else { seeded = false }
             } else {
                 seeded = ManagerCreation.seeded(
-                    promptGiven: prompt != nil,
+                    promptGiven: briefed,
                     briefWritten: FileManager.default.fileExists(atPath: path),
                     paneUp: appState.terminals[id]?.first != nil)
             }
@@ -145,7 +154,7 @@ func makeLifecycleHandlers(
                 "agent_runtime": .string(onSDK ? AgentRuntime.sdk.rawValue : AgentRuntime.terminal.rawValue),
                 "seeded": .bool(seeded),
             ]
-            if prompt != nil, !seeded {
+            if briefed, !seeded {
                 result["warning"] = .string(onSDK
                     ? ManagerSDKLaunchOutcome.unseededWarning(launch, sessionID: id)
                     : "The Manager launched without its prompt (\(path) was not written or the pane never appeared). "
@@ -170,6 +179,7 @@ func makeLifecycleHandlers(
             let origin = try daemonMCPOrigin(params)
             let caller = EngineMCPGuard.lineageCaller(origin: origin, params: params)
             if let origin {
+                _ = try startAttachments(params, origin: origin)  // refuses any
                 return try await EngineMCPGuard.createManager(
                     origin: origin, params: params, limiter: .shared,
                     create: { try await createManager($0, caller) })

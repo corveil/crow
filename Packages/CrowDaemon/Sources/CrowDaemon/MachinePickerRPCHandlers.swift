@@ -776,7 +776,8 @@ func makeCreateManagerHostRoute(
             // As another machine would get it. This machine gets it as typed.
             let sendable = prompt.map(MachineHostPicker.dispatchPrompt)
             let agent = (params["agent_kind"]?.stringValue).flatMap { $0.isEmpty ? nil : $0 }
-            try refuseOptionsElsewhere(params, keys: ["model", "effort", "permission_mode"], host: host)
+            try refuseOptionsElsewhere(
+                params, keys: ["model", "effort", "permission_mode", StartAttachments.paramKey], host: host)
             let request = MachinePickRequest(
                 workspace: tag.workspaceName, agent: agent, mode: .manager, hasPrompt: prompt != nil,
                 promptBytes: sendable?.utf8.count)
@@ -944,7 +945,8 @@ func makeSpawnChildHostRoute(
             }
             // `auto` never sends a session with no ticket elsewhere.
             if host.lowercased() != "auto" {
-                try refuseOptionsElsewhere(params, keys: AgentStartChoice.paramKeys, host: host)
+                try refuseOptionsElsewhere(
+                    params, keys: AgentStartChoice.paramKeys + [StartAttachments.paramKey], host: host)
             }
             // As `spawn-child` resolves it: an id, or a name in any case.
             let byName = config.workspaces.filter { $0.name.caseInsensitiveCompare(workspaceRef) == .orderedSame }
@@ -1097,6 +1099,11 @@ func spawnChildRepoSlug(devRoot: String, workspace: String, repo: String) -> Str
 func refuseOptionsElsewhere(_ params: [String: JSONValue], keys: [String], host: String) throws {
     guard !["this", "local"].contains(host.lowercased()),
           let key = keys.first(where: { params[$0].map { $0 != .null } ?? false }) else { return }
+    if key == StartAttachments.paramKey {
+        throw RPCError.invalidParams(
+            "attachments can't go with host \(host): the files are on this machine. "
+                + "Leave them out, or start it on this machine.")
+    }
     throw RPCError.invalidParams(
         "\(key) can't go with host \(host): another machine starts it with its own agent, model, effort and mode. "
             + "Leave it out, or start it on this machine.")

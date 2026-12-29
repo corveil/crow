@@ -598,6 +598,7 @@ struct SDKSessionLaunchTests {
         private var state: AgentRunnerState = .stopped
         private(set) var sent: [[AgentRuntimeContentBlock]] = []
         private(set) var sentIDs: [UUID] = []
+        private var sentAttachments: [[AgentRuntimeAttachment]] = []
         private(set) var finished = 0
         private var sendErrors: [AgentRuntimeError] = []
 
@@ -607,6 +608,7 @@ struct SDKSessionLaunchTests {
         var finishedCount: Int { lock.withLock { finished } }
         var sentContent: [[AgentRuntimeContentBlock]] { lock.withLock { sent } }
         var commandIDs: [UUID] { lock.withLock { sentIDs } }
+        var attachments: [[AgentRuntimeAttachment]] { lock.withLock { sentAttachments } }
 
         /// Let every stalled call finish.
         func release() {
@@ -644,6 +646,7 @@ struct SDKSessionLaunchTests {
             let failure = lock.withLock { () -> AgentRuntimeError? in
                 sent.append(content)
                 sentIDs.append(commandID)
+                sentAttachments.append(attachments)
                 return sendErrors.isEmpty ? nil : sendErrors.removeFirst()
             }
             if let failure { throw failure }
@@ -707,6 +710,19 @@ struct SDKSessionLaunchTests {
         }
         #expect(second.finishedCount == 0)
         #expect(second.sentContent == [[.text("secret prompt")]])
+    }
+
+    @Test("files attached in New go with the first message")
+    func attachmentsGoWithTheFirstMessage() async throws {
+        let (appState, id) = await plainSDKSession()
+        let runtime = StallingRuntime()
+        defer { runtime.release() }
+        let files = [AgentRuntimeAttachment(path: "/t/shot.png", name: "shot.png")]
+        _ = try await AgentRuntimeLaunch.start(
+            sessionID: id, prompt: "Fix this", attachments: files, appState: appState, runtime: runtime,
+            ledger: launches)
+        #expect(runtime.sentContent == [[.text("Fix this")]])
+        #expect(runtime.attachments == [files])
     }
 
     // MARK: - A launch that fails between its steps

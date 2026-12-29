@@ -716,37 +716,40 @@ async function uploadFilesAsArtifacts(sid, files) {
   const paths = [];
   const failures = [];
   for (const picked of files) {
-    const file = await convertHeicToJpeg(picked);
-    const name = file.name || 'file';
-    if (typeof file.size === 'number' && file.size > MAX_ARTIFACT_UPLOAD_BYTES) {
-      failures.push({ name, reason: 'over the 10 MB upload limit' });
-      continue;
-    }
-    try {
-      const res = await fetch('/artifacts/' + encodeURIComponent(sid), {
-        method: 'POST',
-        headers: {
-          // Empty for unknown types — the server derives the extension from the
-          // filename, so fall back to a generic binary type.
-          'Content-Type': file.type || 'application/octet-stream',
-          'X-Filename': encodeURIComponent(name),
-        },
-        body: file,
-        credentials: 'same-origin',
-      });
-      if (!res.ok) {
-        failures.push({ name, reason: uploadFailureReason(res.status) });
-        continue;
-      }
-      const data = await res.json();
-      if (data && data.path) paths.push(shellEscapePath(data.path));
-      else failures.push({ name, reason: 'the server returned no path' });
-    } catch (_) {
-      failures.push({ name, reason: 'network error' });
-    }
+    const { name, data, reason } = await uploadArtifact(sid, picked);
+    if (data && data.path) paths.push(shellEscapePath(data.path));
+    else failures.push({ name, reason: reason || 'the server returned no path' });
   }
   if (failures.length) reportUploadFailures(failures);
   return paths;
+}
+
+// Upload one file to the artifacts dir of `sid`, a session's id or New's draft
+// id (new-box-files.js). Never throws: { name, data } with crowd's answer
+// (`name`, `path`, `url`), or { name, reason }.
+async function uploadArtifact(sid, picked) {
+  const file = await convertHeicToJpeg(picked);
+  const name = file.name || 'file';
+  if (typeof file.size === 'number' && file.size > MAX_ARTIFACT_UPLOAD_BYTES) {
+    return { name, reason: 'over the 10 MB upload limit' };
+  }
+  try {
+    const res = await fetch('/artifacts/' + encodeURIComponent(sid), {
+      method: 'POST',
+      headers: {
+        // Empty for unknown types — the server derives the extension from the
+        // filename, so fall back to a generic binary type.
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Filename': encodeURIComponent(name),
+      },
+      body: file,
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return { name, reason: uploadFailureReason(res.status) };
+    return { name, data: await res.json() };
+  } catch (_) {
+    return { name, reason: 'network error' };
+  }
 }
 
 // Artifacts.swift's POST statuses, in words.
