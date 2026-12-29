@@ -226,6 +226,27 @@ private struct StubRunner: ShellRunner {
             maxUploadBytes: 8_000_000)
         #expect(again.result == .alreadyUploaded)
     }
+
+    /// A session in Crow's own OpenCode 2 database, and one whose database can't be
+    /// read: that one fails with the reason and stays out of the ledger, so a later
+    /// try can still upload it (crow#2038).
+    @Test func openCode2SessionUploadsAndAnUnreadableDatabaseCanBeRetried() async throws {
+        let devRoot = try tempDevRoot()
+        let path = URL(fileURLWithPath: devRoot).appendingPathComponent("crow.db").path
+        try Data("not a database, not a database".utf8).write(to: URL(fileURLWithPath: path))
+        let svc = service(devRoot, status: 201, ticket: .success(#"{"number":12}"#))
+        var s = session(devRoot, uid: "ses_V2", path: path)
+        s.harness = .opencode
+        func upload() async -> BackfillUploadOutcome {
+            await svc.upload(session: s, upload: (baseURL: "https://corveil.io", apiKey: "k"), maxUploadBytes: 8_000_000)
+        }
+        let failed = await upload()
+        #expect(failed.result == .failed && failed.reason == "store_unreadable")
+
+        try FileManager.default.removeItem(atPath: path)
+        try OpenCodeDBFixture.writeV2(at: path, sessions: [(id: "ses_V2", cwd: "/dev/ws/repo-1", parentID: nil)])
+        #expect(await upload().result == .uploaded)
+    }
 #endif
 
     // MARK: Muse harness (CROW-1106)

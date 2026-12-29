@@ -29,7 +29,7 @@
     body.appendChild(S.toggleField('Enable remote control for new sessions', S.cfg, 'remoteControlEnabled',
       'New Claude Code sessions start with --rc so you can drive them from claude.ai or the mobile app.'));
     body.appendChild(S.toggleField('Manager Terminal: launch in auto permission mode', S.cfg, 'managerAutoPermissionMode',
-      'Passes --permission-mode auto so the Manager can run crow/gh/git without per-call approval. Takes effect on next app launch.'));
+      'Passes --permission-mode auto so the Manager can run crow/gh/git without per-call approval. An OpenCode Manager on the Agent SDK asks you anyway: OpenCode has no sandbox, so letting it run without asking is its own choice in Experimental. Takes effect on next app launch.'));
     body.appendChild(S.toggleField('Coder Views: launch new coder views in auto permission mode', S.cfg, 'coderViewAutoPermissionMode',
       'Passes --permission-mode auto so new work coder views start in auto-accept instead of plan mode. Off by default.'));
     body.appendChild(S.toggleField('Code Reviews: launch in auto permission mode', S.cfg, 'reviewAutoPermissionMode',

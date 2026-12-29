@@ -1693,6 +1693,50 @@ import Testing
     #expect(block["promptSuggestions"] as? Bool == false)
 }
 
+/// Running OpenCode without asking (crow#2039) is off by default, for old
+/// configs, and for a wrong-typed value: a damaged setting never turns it on.
+/// Each of the two survives a round trip on its own.
+@Test func sdkRuntimeOpenCodeWithoutAskingDefaultsOffAndRoundTrips() throws {
+    #expect(!SDKRuntimeSettings().openCodeJobsWithoutAsking)
+    #expect(!SDKRuntimeSettings().openCodeManagersWithoutAsking)
+    for value in ["\"true\"", "1", "null", "{}", "[true]"] {
+        let block = #"{"sdkRuntime": {"enabled": true, "openCodeJobsWithoutAsking": \#(value), "openCodeManagersWithoutAsking": \#(value)}}"#
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: Data(block.utf8))
+        #expect(decoded.sdkRuntime == SDKRuntimeSettings(enabled: true), "\(block)")
+    }
+    for settings in [
+        SDKRuntimeSettings(openCodeJobsWithoutAsking: true),
+        SDKRuntimeSettings(openCodeManagersWithoutAsking: true),
+    ] {
+        var config = AppConfig()
+        config.sdkRuntime = settings
+        let decoded = try JSONDecoder().decode(AppConfig.self, from: JSONEncoder().encode(config))
+        #expect(decoded.sdkRuntime == settings)
+    }
+}
+
+/// Only OpenCode's jobs and Managers can run without asking, each by its own
+/// setting. A review and a work session never do, and the auto permission
+/// settings have no say (crow#2039).
+@Test func sdkRuntimeRunsWithoutAskingOnlyWhatTheOperatorChose() {
+    let kinds: [SessionKind] = [.work, .review, .job, .manager]
+    func unasked(_ settings: SDKRuntimeSettings, _ agent: AgentKind) -> [SessionKind] {
+        kinds.filter { settings.runsWithoutAsking(agent: agent, kind: $0) }
+    }
+    let both = SDKRuntimeSettings(openCodeJobsWithoutAsking: true, openCodeManagersWithoutAsking: true)
+    #expect(unasked(SDKRuntimeSettings(enabled: true), .openCode) == [])
+    #expect(unasked(SDKRuntimeSettings(openCodeJobsWithoutAsking: true), .openCode) == [.job])
+    #expect(unasked(SDKRuntimeSettings(openCodeManagersWithoutAsking: true), .openCode) == [.manager])
+    #expect(unasked(both, .openCode) == [.job, .manager])
+    #expect(unasked(both, .claudeCode) == [])
+    #expect(unasked(both, .codex) == [])
+
+    // A terminal Manager's own setting is on by default, and isn't the choice.
+    let config = AppConfig()
+    #expect(config.managerAutoPermissionMode)
+    #expect(!config.sdkRuntime.runsWithoutAsking(agent: .openCode, kind: .manager))
+}
+
 /// Layer one gates layer two: while the flag is off every kind is a terminal,
 /// whatever `byKind` says, and `work`, `review` (#1635), `job` (#1633) and
 /// `manager` (crow#1634) can resolve to the SDK in this release.
@@ -1718,8 +1762,8 @@ import Testing
 /// A new session's runtime (#1622): an explicit choice wins, an explicit `sdk`
 /// the session can't use is refused, and the config default never fails a
 /// create — it falls back to a terminal for any agent the SDK doesn't run
-/// for that kind (Claude Code and Codex everywhere, crow#1872 and crow#1875;
-/// Codex on a host that can start it).
+/// for that kind (Claude Code, Codex and OpenCode everywhere, crow#1872,
+/// crow#1875 and crow#2039; the last two on a host that can start them).
 @Test func sdkRuntimeResolvesANewSessionsRuntime() throws {
     let on = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
     let off = SDKRuntimeSettings(enabled: false, byKind: ["work": .sdk])
@@ -1778,9 +1822,6 @@ import Testing
         == "The SDK runtime is off: crow agents set --sdk-runtime true")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgent(cursor).localizedDescription
         == "The SDK runtime runs Claude Code, Codex and OpenCode only; this session's agent is cursor.")
-    // OpenCode runs work sessions only (crow#2037).
-    #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(.openCode, .review).localizedDescription
-        == "The SDK runtime runs opencode for work sessions only in this release, not review sessions.")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(codex, .review).localizedDescription
         == "The SDK runtime runs codex for job, manager, review, work only in this release, not review sessions.")
 }
@@ -1805,11 +1846,10 @@ import Testing
 }
 
 /// The one predicate the create paths, the supervisor and `setup.sh` share
-/// (crow#1872): Claude Code and Codex for every SDK kind (Codex's Managers,
-/// jobs and reviews since crow#1875).
-@Test func sdkRuntimeSupportsClaudeCodeAndCodexEverywhere() {
+/// (crow#1872): Claude Code, Codex and OpenCode for every SDK kind.
+@Test func sdkRuntimeSupportsItsAgentsEverywhere() {
     for kind in SDKRuntimeSettings.supportedKinds {
-        for agent in [AgentKind.claudeCode, .codex] {
+        for agent in [AgentKind.claudeCode, .codex, .openCode] {
             #expect(SDKRuntimeSettings.supports(agent: agent, kind: kind))
             #expect(SDKRuntimeSettings.refusal(agent: agent, kind: kind) == nil)
         }
@@ -1825,10 +1865,10 @@ import Testing
     #expect(AgentRuntimeHarness(agent: .openCode) == .opencode)
 }
 
-/// crow#2037: OpenCode runs work sessions on the SDK, where this host can
-/// start it, and nothing else. Every other kind stays in a terminal by
-/// default, and an explicit `sdk` for it is refused with the reason.
-@Test func sdkRuntimeRunsOpenCodeForWorkSessionsOnly() throws {
+/// crow#2037 and crow#2039: OpenCode runs every SDK kind where this host can
+/// start it. Where it can't, the default keeps the session in a terminal, and
+/// an explicit `sdk` is refused with the reason.
+@Test func sdkRuntimeRunsOpenCodeWhereTheHostStartsIt() throws {
     let kinds = Dictionary(uniqueKeysWithValues: SDKRuntimeSettings.supportedKinds.map { ($0.rawValue, AgentRuntime.sdk) })
     let on = SDKRuntimeSettings(enabled: true, byKind: kinds)
     let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
@@ -1838,19 +1878,17 @@ import Testing
             node: ok, claude: ok, opencode: opencode)
     }
     #expect(SDKRuntimeSettings.needsHostCheck(agent: .openCode))
-    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .openCode, host: host(ok)) == .sdk)
-    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .openCode, host: host(ok)) == .sdk)
     #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
         try SDKRuntimeSettings(enabled: false).newSessionRuntime(
             requested: .sdk, kind: .work, agent: .openCode, host: host(ok))
     }
 
-    for kind in SDKRuntimeSettings.supportedKinds where kind != .work {
-        #expect(!SDKRuntimeSettings.supports(agent: .openCode, kind: kind))
-        #expect(try on.newSessionRuntime(requested: nil, kind: kind, agent: .openCode, host: host(ok)) == .terminal)
-        #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgentKind(.openCode, kind)) {
-            try on.newSessionRuntime(requested: .sdk, kind: kind, agent: .openCode, host: host(ok))
-        }
+    for kind in SDKRuntimeSettings.supportedKinds {
+        #expect(try on.newSessionRuntime(requested: nil, kind: kind, agent: .openCode, host: host(ok)) == .sdk)
+        #expect(try on.newSessionRuntime(requested: .sdk, kind: kind, agent: .openCode, host: host(ok)) == .sdk)
+        // Each kind follows its own setting.
+        #expect(try SDKRuntimeSettings(enabled: true).newSessionRuntime(
+            requested: nil, kind: kind, agent: .openCode, host: host(ok)) == .terminal)
     }
 
     // OpenCode 1, a runner that doesn't start OpenCode, and no check yet.
@@ -1861,9 +1899,11 @@ import Testing
         (nil, "this Crow hasn't checked its host yet"),
     ]
     for (status, why) in held {
-        #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .openCode, host: status) == .terminal)
+        for kind in SDKRuntimeSettings.supportedKinds {
+            #expect(try on.newSessionRuntime(requested: nil, kind: kind, agent: .openCode, host: status) == .terminal)
+        }
         let refusal = #expect(throws: SDKRuntimeSettings.Refusal.self) {
-            try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .openCode, host: status)
+            try on.newSessionRuntime(requested: .sdk, kind: .review, agent: .openCode, host: status)
         }
         let words = refusal?.localizedDescription ?? ""
         #expect(words.hasPrefix("The SDK runtime can't start opencode here: "), "\(words)")

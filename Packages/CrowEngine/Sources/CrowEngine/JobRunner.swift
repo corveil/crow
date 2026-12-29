@@ -169,13 +169,17 @@ final class JobRunner {
     /// terminal, on the job agent the runtime was chosen for: Claude Code, or
     /// Codex (crow#1875). Its mode is the jobs mode (D12, ADR 0042), `auto`
     /// or `default`; for Codex `auto` is `on-request` with the auto-reviewer
-    /// in a workspace-write sandbox, never approvals off with full access.
+    /// in a workspace-write sandbox, never approvals off with full access. An
+    /// OpenCode run (crow#2039) gets `auto` only with the operator's own choice
+    /// for its jobs: asked for by the jobs mode alone, its runner starts it in
+    /// `default` and says so, and what it asks waits in the Inbox.
     private func launchSDKSession(
         _ job: JobConfig, name: String, agent: AgentKind, worktree: (UUID) -> SessionWorktree,
         at worktreePath: String
     ) -> JobLaunch {
         let session = Self.sdkSession(
-            job, name: name, agent: agent, jobsAutoPermissionMode: appState.jobsAutoPermissionMode)
+            job, name: name, agent: agent, jobsAutoPermissionMode: appState.jobsAutoPermissionMode,
+            withoutAsking: appState.sdkRuntimeSettings.runsWithoutAsking(agent: agent, kind: .job))
         let worktree = worktree(session.id)
         appState.sessions.append(session)
         appState.worktrees[session.id] = [worktree]
@@ -190,14 +194,15 @@ final class JobRunner {
     /// An SDK run's session: on `agent`, in the jobs mode, with the job's
     /// prompts. Pure so it's unit-testable.
     nonisolated static func sdkSession(
-        _ job: JobConfig, name: String, agent: AgentKind, jobsAutoPermissionMode: Bool
+        _ job: JobConfig, name: String, agent: AgentKind, jobsAutoPermissionMode: Bool, withoutAsking: Bool = false
     ) -> Session {
         Session(
             name: name,
             kind: .job,
             agentKind: agent,
             agentRuntime: .sdk,
-            agentPermissionMode: AgentRuntimePermissionMode.job(autoPermissionMode: jobsAutoPermissionMode),
+            agentPermissionMode: AgentRuntimePermissionMode.job(
+                autoPermissionMode: jobsAutoPermissionMode, withoutAsking: withoutAsking),
             jobPrompts: SDKJobRunner.prompts(of: job)
         )
     }

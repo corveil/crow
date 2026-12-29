@@ -278,7 +278,10 @@ public enum StartOptions {
             supportsAutoMode: $0 != "haiku")
     }
 
-    /// One agent's row. `host` is this host's SDK runtime check.
+    /// One agent's row. `host` is this host's SDK runtime check. A Manager's
+    /// modes and the one it starts in come apart from a session's, since an
+    /// OpenCode Manager may run without asking by the operator's choice
+    /// (crow#2039).
     public static func row(
         _ agent: AgentKind, name: String, available: Bool, config: AppConfig, host: AgentRuntimeStatus?,
         catalog: AgentRuntimeCatalog?
@@ -292,6 +295,21 @@ public enum StartOptions {
         do {
             _ = try config.sdkRuntime.newSessionRuntime(requested: .sdk, kind: .work, agent: agent, host: host)
         } catch { problem = error.localizedDescription }
+        func modes(withoutAsking: Bool) -> JSONValue {
+            .array(AgentStartChoice.startModes(for: agent, withoutAsking: withoutAsking).map { mode in
+                .object([
+                    "value": .string(mode),
+                    "label": .string(AgentComposerOptions.label(forMode: mode)),
+                    "description": .string(AgentComposerOptions.description(forMode: mode, agent: agent)),
+                ])
+            })
+        }
+        let managerWithoutAsking = config.sdkRuntime.runsWithoutAsking(agent: agent, kind: .manager)
+        let managerMode = AgentRuntimePermissionMode.effective(
+            AgentRuntimePermissionMode.initial(
+                for: .manager, coderViewAutoPermissionMode: config.coderViewAutoPermissionMode,
+                managerAutoPermissionMode: config.managerAutoPermissionMode, withoutAsking: managerWithoutAsking),
+            for: agent, withoutAsking: managerWithoutAsking)
         let models = (catalog?.models ?? []).isEmpty && agent == .claudeCode ? claudeAliases : catalog?.models ?? []
         return .object([
             "kind": .string(agent.rawValue),
@@ -303,13 +321,9 @@ public enum StartOptions {
             "sdk_problem": problem.map { .string($0) } ?? .null,
             "models": .array(models.map(\.json)),
             "effort_levels": .array(AgentComposerOptions.effortLevels(for: agent).map { .string($0) }),
-            "permission_modes": .array(AgentStartChoice.startModes(for: agent).map { mode in
-                .object([
-                    "value": .string(mode),
-                    "label": .string(AgentComposerOptions.label(forMode: mode)),
-                    "description": .string(AgentComposerOptions.description(forMode: mode)),
-                ])
-            }),
+            "permission_modes": modes(withoutAsking: false),
+            "manager_permission_modes": modes(withoutAsking: managerWithoutAsking),
+            "manager_permission_mode": .string(managerMode),
         ])
     }
 

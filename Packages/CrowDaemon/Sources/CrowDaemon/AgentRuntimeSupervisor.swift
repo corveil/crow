@@ -91,6 +91,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// start: whether the runner asks Claude Code for a suggested next
         /// message after each turn.
         var promptSuggestions: @Sendable () async -> Bool = { true }
+        /// Whether the operator chose for the session's agent and kind to run
+        /// without asking (`SDKRuntimeSettings.runsWithoutAsking(agent:kind:)`,
+        /// crow#2039), read afresh from the config each time: OpenCode's jobs
+        /// and Managers only.
+        var runsWithoutAsking: @Sendable (Session) async -> Bool = { _ in false }
         /// Whether an agent (not a shell) runs in the session's managed tmux panes.
         var terminalAgent: @Sendable (UUID) async -> TerminalAgent
         /// Hooks, gateway env and the launch gate in the worktree, as for a
@@ -510,11 +515,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         -> AgentOptionsReceipt
     {
         // Checked against the session's harness (crow#1872).
-        let agent = await sessions.session(session)?.agentKind ?? .claudeCode
-        let modes = AgentRuntimePermissionMode.modes(for: agent)
+        let row = await sessions.session(session)
+        let agent = row?.agentKind ?? .claudeCode
+        var withoutAsking = false
+        if let row { withoutAsking = await sessions.runsWithoutAsking(row) }
+        let modes = AgentRuntimePermissionMode.modes(for: agent, withoutAsking: withoutAsking)
         if let mode = options.permissionMode, !modes.contains(mode) {
             throw AgentRuntimeError.refused(
-                "Unknown permission mode \(mode). Use one of: \(modes.joined(separator: ", ")).")
+                "Unknown permission mode \(mode). "
+                    + AgentRuntimePermissionMode.unknownMode(modes, asked: mode, agent: agent))
         }
         // Empty is back to the model's default effort.
         if let effort = options.effort, !effort.isEmpty,
@@ -649,6 +658,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     }
 
     func reap() async {
+        await reconcileWithoutAsking()
         for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
             let session = await sessions.session(id)
             let retirement = Self.retirement(session)
@@ -667,6 +677,32 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 Task { _ = try? await self.inOrder(id) { await self.retireIdle(id, token: token) } }
             case nil:
                 break
+            }
+        }
+    }
+
+    /// Take back running without asking from every live session whose choice
+    /// for it was turned off (crow#2039): its runner goes to `default`, now or
+    /// when its turn ends, and says so. Run when the config reloads and on
+    /// each reap, so a runner that didn't answer, or a config changed while
+    /// crowd was away, is caught too. A stopped session needs nothing: its
+    /// next start reads the choice.
+    func reconcileWithoutAsking() async {
+        for (id, slot) in slots where [.running, .reconnecting].contains(slot.state) {
+            guard Self.harness(of: slot.record) == .opencode, let session = await sessions.session(id),
+                  session.agentPermissionMode == "auto", await !sessions.runsWithoutAsking(session) else { continue }
+            log("agent runner for \(id.uuidString): running without asking was turned off for it; it asks from now on")
+            Task {
+                do {
+                    _ = try await self.inOrder(id) {
+                        try await self.command(
+                            id, "set_options", ["options": .object(["run_without_asking": .bool(false)])],
+                            commandID: "ask-again-\(UUID().uuidString.lowercased())")
+                    }
+                } catch {
+                    self.log("agent runner for \(id.uuidString): it wasn't told to ask again (\(error.localizedDescription)); "
+                        + "trying again on the next pass")
+                }
             }
         }
     }
@@ -872,8 +908,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused("Session \(session.name) runs on the terminal runtime, not the SDK runtime.")
         }
         // Work sessions (#1622), reviews (#1635), scheduled job runs (#1633)
-        // and Managers (crow#1634) on Claude Code and Codex; work sessions on
-        // OpenCode (crow#2037). The same predicate the create paths use.
+        // and Managers (crow#1634) on Claude Code, Codex and OpenCode
+        // (crow#2037, crow#2039). The same predicate the create paths use.
         guard SDKRuntimeSettings.supportedKinds.contains(session.kind) else {
             throw AgentRuntimeError.refused(
                 "SDK runtime supports \(SDKRuntimeSettings.supportedKindsDescription) only in this release.")
@@ -941,6 +977,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         if let refusal = await sessions.startRefusal(id, environment) {
             throw AgentRuntimeError.refused("Session \(session.name) can't start on the SDK runtime. \(refusal)")
         }
+        let withoutAsking = await sessions.runsWithoutAsking(session)
         let mode: String
         if let stored = session.agentPermissionMode, AgentRuntimePermissionMode.all.contains(stored) {
             mode = stored
@@ -948,11 +985,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             mode = AgentRuntimePermissionMode.initial(
                 for: session.kind, coderViewAutoPermissionMode: await sessions.coderViewAutoPermissionMode(),
                 reviewAutoPermissionMode: await sessions.reviewAutoPermissionMode(),
-                managerAutoPermissionMode: await sessions.managerAutoPermissionMode())
-            // A mode the agent lacks (`auto` on OpenCode, crow#2037) goes to
-            // the runner as asked: it starts in `default` and says so in the
-            // view, and that notice's mode is the one kept.
-            if AgentRuntimePermissionMode.modes(for: session.agentKind).contains(mode) {
+                managerAutoPermissionMode: await sessions.managerAutoPermissionMode(), withoutAsking: withoutAsking)
+            // A mode the agent lacks (`auto` on OpenCode without the operator's
+            // choice, crow#2039) goes to the runner as asked: it starts in
+            // `default` and says so in the view, and that notice's mode is the
+            // one kept.
+            if AgentRuntimePermissionMode.modes(for: session.agentKind, withoutAsking: withoutAsking).contains(mode) {
                 await sessions.setPermissionMode(id, mode)
             }
         }
@@ -1038,7 +1076,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             throw AgentRuntimeError.refused(refusal)
         }
 
-        let options = await startOptions(session, cwd: cwd, mode: mode, tools: tools)
+        let options = await startOptions(session, cwd: cwd, mode: mode, tools: tools, withoutAsking: withoutAsking)
         do {
             // A review's runner loads none of the clone's config, always:
             // without the isolation option from crowd nothing keeps it out,
@@ -1066,15 +1104,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// Why a review's runner can't start on `options`, nil when they keep
     /// the clone's config out: Claude Code's user-only settings sources
-    /// (#1635), Codex's `review_isolation` (crow#1875). Any other harness
-    /// has no isolation Crow knows, so its review never starts.
+    /// (#1635), Codex's and OpenCode's `review_isolation` (crow#1875,
+    /// crow#2039). Any other harness has no isolation Crow knows, so its
+    /// review never starts.
     static func reviewOptionsRefusal(_ harness: AgentRuntimeHarness, options: [String: JSONValue]) -> String? {
         let isolated: Bool
         switch harness {
         case .claude: isolated = options["setting_sources"] == reviewSettingSources
-        case .codex: isolated = options["review_isolation"] == .bool(true)
-        // Its runner refuses a review until it has an isolation (crow#2039).
-        case .opencode, .unknown: isolated = false
+        case .codex, .opencode: isolated = options["review_isolation"] == .bool(true)
+        case .unknown: isolated = false
         }
         guard !isolated else { return nil }
         return "Crow couldn't build this review's runner options, so it won't start a runner that could load "
@@ -1083,7 +1121,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// Why a runner's `start` reply can't run a review, nil when it reports
     /// the isolation crowd asked for: the settings sources it applied
-    /// (Claude Code), or `review_isolation: true` (Codex). A runner that
+    /// (Claude Code), or `review_isolation: true` (Codex, OpenCode). A runner that
     /// doesn't say is older than this crowd and would load the clone's config.
     static func reviewReplyRefusal(options: [String: JSONValue], reply: [String: JSONValue]) -> String? {
         let sources = options["setting_sources"].map { reply["setting_sources"] == $0 } ?? true
@@ -1153,8 +1191,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     ///   form of `additional_directories`; and what `sessions.startOptions`
     ///   adds for it (`gateway`, ADR 0042 decision 3; a review's
     ///   `review_isolation`, crow#1875).
-    /// - **OpenCode** (crow#2037): its executable as `binary`, and what
-    ///   `sessions.startOptions` adds for it (`gateway`, `exclude_env`). Its
+    /// - **OpenCode** (crow#2037): its executable as `binary`; an extra
+    ///   Manager's development root as `writable_roots`, as Codex's;
+    ///   `run_without_asking` for a job or a Manager, only with the operator's
+    ///   choice for its kind (crow#2039); and what `sessions.startOptions` adds
+    ///   for it (`gateway`, `exclude_env`, a review's `review_isolation`). Its
     ///   runner refuses Claude Code's own options.
     /// - **A harness this crowd doesn't know** gets none: `tools(harness)`
     ///   refuses it before this.
@@ -1163,7 +1204,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// flag settings, #1635; a Codex session's gateway route) never replaces
     /// the fields above.
     private func startOptions(
-        _ session: Session, cwd: String, mode: String, tools: Tools
+        _ session: Session, cwd: String, mode: String, tools: Tools, withoutAsking: Bool
     ) async -> [String: JSONValue] {
         let id = session.id
         var options: [String: JSONValue] = [
@@ -1189,12 +1230,11 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // Never once the store has items: that would draw them twice.
         if resume != nil, await !sink.hasItems(session: id) { options["import_history"] = .bool(true) }
         switch tools.harness {
-        case .codex:
+        case .codex, .opencode:
             options["binary"] = .string(tools.binaryPath)
             let extra = await sessions.additionalDirectories(id)
             if !extra.isEmpty { options["writable_roots"] = .array(extra.map { .string($0) }) }
-        case .opencode:
-            options["binary"] = .string(tools.binaryPath)
+            if tools.harness == .opencode, withoutAsking { options["run_without_asking"] = .bool(true) }
         case .unknown:
             break
         case .claude:
@@ -1850,7 +1890,19 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         var receipt = AgentOptionsReceipt(applied: .nextStart)
         if let slot = slots[id], [.running, .reconnecting].contains(slot.state) {
             var change: [String: JSONValue] = [:]
-            if let mode = options.permissionMode { change["permission_mode"] = .string(mode) }
+            if let mode = options.permissionMode {
+                change["permission_mode"] = .string(mode)
+                // The operator may have chosen it since this runner started
+                // (crow#2039), or taken it back while this waited its turn.
+                if mode == "auto", Self.harness(of: slot.record) == .opencode {
+                    guard let session = await sessions.session(id), await sessions.runsWithoutAsking(session) else {
+                        throw AgentRuntimeError.refused(
+                            "This session can't run in auto. " + AgentRuntimePermissionMode.unknownMode(
+                                AgentRuntimePermissionMode.modes(for: .openCode), asked: mode, agent: .openCode))
+                    }
+                    change["run_without_asking"] = .bool(true)
+                }
+            }
             // Null puts the model or effort back to Claude Code's default.
             if let model = options.model { change["model"] = model.isEmpty ? .null : .string(model) }
             if let effort = options.effort { change["effort"] = effort.isEmpty ? .null : .string(effort) }

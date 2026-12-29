@@ -439,9 +439,9 @@ function load({ storage, options, sessions } = {}) {
     check('a ticket link sends them too', p.agent_kind === 'codex' && p.model === 'gpt-x' && p.permission_mode === 'auto' && p.wait === true);
   }
   {
-    // crow#2037: OpenCode runs work sessions on the SDK runtime, and the rest
-    // in a terminal. It has no Auto, so a session whose settings ask for it
-    // starts in the mode that asks.
+    // crow#2037: OpenCode with work sessions on the SDK runtime, and the rest
+    // in a terminal. It has no Auto of its own, so a session whose settings ask
+    // for it starts in the mode that asks.
     const OPENCODE = agentRow({ kind: 'opencode', name: 'OpenCode', manager_runtime: 'terminal', review_runtime: 'terminal',
       effort_levels: [], permission_modes: MODES.filter((m) => m.value !== 'auto'),
       models: [{ value: 'acme/fast', display_name: 'Fast', supported_effort_levels: ['high'], supports_auto_mode: false }] });
@@ -462,6 +462,26 @@ function load({ storage, options, sessions } = {}) {
     h.choose('.qs-repo', '/manager');
     check('a Manager runs in a terminal, and says so', h.q('.nb-model').disabled
       && /starts in a terminal/.test(h.q('.nb-options-note').textContent));
+  }
+  {
+    // crow#2039: an OpenCode Manager on the SDK runtime. Its row says which
+    // modes a Manager gets and the one it starts in: Auto only once the
+    // operator chose to let OpenCode's Managers run without asking.
+    const noAuto = MODES.filter((m) => m.value !== 'auto');
+    for (const unasked of [false, true]) {
+      const OPENCODE = agentRow({ kind: 'opencode', name: 'OpenCode', manager_runtime: 'sdk', effort_levels: [],
+        permission_modes: noAuto, manager_permission_modes: unasked ? MODES : noAuto,
+        manager_permission_mode: unasked ? 'auto' : 'default', models: [] });
+      const auto = { agent: 'opencode', permission_mode: 'auto' };
+      const h = load({ options: { agents: [agentRow(), CODEX, OPENCODE], defaults: { work: auto, manager: auto, review: auto } } });
+      await h.open();
+      h.choose('.qs-repo', '/manager');
+      check(unasked ? 'chosen, a Manager starts in Auto and offers it' : 'not chosen, a Manager starts in the mode that asks, with no Auto',
+        h.values('.nb-mode') === (unasked ? ',default,acceptEdits,auto' : ',default,acceptEdits')
+          && h.q('.nb-mode').options[0].textContent === (unasked ? 'Default (Auto)' : 'Default (Manual)'));
+      await h.paste(ISSUE);
+      check('and a work session never offers it', h.values('.nb-mode') === ',plan,default,acceptEdits');
+    }
   }
   {
     // Claude in a terminal takes none of the three; Codex isn't there.

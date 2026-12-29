@@ -364,6 +364,194 @@ struct ReviewSDKLaunchTests {
         #expect(try f.service.reviewRuntime(requested: nil, settings: on) == .sdk)
     }
 
+    // MARK: - An OpenCode review (crow#2039)
+
+    private static func openCodeFixture() throws -> Fixture {
+        let f = try fixture()
+        f.appState.sessions[0].agentKind = .openCode
+        let session = f.appState.sessions[0]
+        f.store.mutate { $0.sessions = [session] }
+        return f
+    }
+
+    @Test func anOpenCodeReviewTakesTheSDKOnlyWhereOpenCodeStarts() throws {
+        let on = SDKRuntimeSettings(enabled: true, byKind: ["review": .sdk])
+        let ok = AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "opencode"]),
+            node: ok, claude: ok, opencode: ok)
+        #expect(try ReviewSessionController.reviewRuntime(requested: nil, agent: .openCode, settings: on, host: host) == .sdk)
+        #expect(try ReviewSessionController.reviewRuntime(requested: .sdk, agent: .openCode, settings: on, host: host) == .sdk)
+        #expect(try ReviewSessionController.reviewRuntime(requested: nil, agent: .openCode, settings: on) == .terminal)
+        #expect(throws: SDKRuntimeSettings.Refusal.hostCantStart(.opencode, problems: [])) {
+            try ReviewSessionController.reviewRuntime(requested: .sdk, agent: .openCode, settings: on)
+        }
+    }
+
+    /// Its start is refused when something of the pull request's own config
+    /// loaded, and a terminal OpenCode would load all of it. So it never gets
+    /// a terminal: it stays on the SDK, stopped, with its prompt unsent, and
+    /// the operator hears why. The next crowd tries it again.
+    @Test func anOpenCodeRunnerThatWontStartOpensNoTerminal() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        let runtime = FakeRuntime()
+        runtime.startFailure = .refused("OpenCode loaded the pull request's plugin.")
+        f.service.agentRuntime = runtime
+        var preps = 0
+        f.service.runtimeSwitch.ports.prepareReviewTerminal = { _, _ in preps += 1 }
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+
+        await f.service.review.launchSDKReview(sessionID: f.session.id, prompt: "p")
+
+        #expect(runtime.calls == ["start", "stop stopped"])
+        #expect(f.current.agentRuntime == .sdk && f.stored?.agentRuntime == .sdk)
+        #expect(f.appState.terminals(for: f.session.id).isEmpty && preps == 0)
+        #expect(!f.current.reviewPromptDispatched)
+        #expect(problems.count == 1)
+        #expect(problems.first?.contains("OpenCode loaded the pull request's plugin.") == true)
+        #expect(problems.first?.contains("doesn't start it in a terminal") == true)
+
+        // crowd restarts, and what stopped it is fixed.
+        runtime.startFailure = nil
+        #expect(await f.service.resumeCutSDKReviewKickoffs() == [f.session.id])
+        #expect(f.current.reviewPromptDispatched && f.current.agentRuntime == .sdk)
+        #expect(runtime.commandIDs == [ReviewSessionController.firstMessageID(sessionID: f.session.id)])
+    }
+
+    /// The turn an OpenCode review's brief opens, as its runner reports it
+    /// (opencode-events.mjs `opencodeIds`), in a store of its own.
+    private static func storeBriefTurn(_ store: AgentEventStore, session: UUID, message: UUID) async throws {
+        let id = message.uuidString.lowercased()
+        _ = try await store.append(session: session, events: [AgentEventInput(
+            eventID: AgentEventInput.eventID(runnerID: "R1", runnerSeq: 1), runnerID: "R1",
+            event: AgentRuntimeEvent(
+                sessionID: session, runnerSeq: 1, at: AgentRuntimeRecoveryPolicy.timestamp(Date()),
+                body: .turnStarted(AgentRuntimeTurnStarted(
+                    turnID: "turn:opencode:\(id)", status: .running, userItemID: "item:opencode:ses_1:\(id)"))))])
+    }
+
+    /// OpenCode reports its conversation id as the session loads, before any
+    /// message, so the id doesn't show that the brief went out. A start that
+    /// worked and a send that didn't leaves the review stopped, and the next
+    /// crowd sends it its brief, as the notice says.
+    @Test func anOpenCodeReviewThatStartedButGotNoBriefIsTriedAgain() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        f.service.agentRecords = try AgentEventStore.inMemory()
+        let runtime = FakeRuntime()
+        let appState = f.appState
+        runtime.onStart = { await MainActor.run { appState.sessions[0].harnessConversationID = "ses_1" } }
+        runtime.sendFailures = [.unavailable("no answer in 30 s"), .unavailable("no answer in 30 s")]
+        f.service.agentRuntime = runtime
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+
+        await f.service.review.launchSDKReview(sessionID: f.session.id, prompt: "p")
+
+        #expect(runtime.calls == ["start", "send start: p", "send start: p", "stop stopped"])
+        #expect(f.current.harnessConversationID == "ses_1" && !f.current.reviewPromptDispatched)
+        #expect(f.current.agentRuntime == .sdk && f.appState.terminals(for: f.session.id).isEmpty)
+        #expect(problems.count == 1 && problems[0].contains("restart Crow"))
+
+        #expect(await f.service.resumeCutSDKReviewKickoffs() == [f.session.id])
+        #expect(f.current.reviewPromptDispatched && f.stored?.reviewPromptDispatched == true)
+        #expect(Set(runtime.commandIDs) == [ReviewSessionController.firstMessageID(sessionID: f.session.id)])
+        #expect(runtime.commandIDs.count == 3)
+        #expect(await f.service.resumeCutSDKReviewKickoffs().isEmpty, "once")
+    }
+
+    /// crowd stopped between the start and the first message. Someone's own
+    /// message since then isn't the brief, so the review still gets it.
+    @Test func anOpenCodeReviewCutBeforeItsFirstMessageGetsIt() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        let events = try AgentEventStore.inMemory()
+        f.service.agentRecords = events
+        try await Self.storeBriefTurn(events, session: f.session.id, message: UUID())
+        f.appState.sessions[0].harnessConversationID = "ses_1"
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+        #expect(await f.service.resumeCutSDKReviewKickoffs() == [f.session.id])
+        #expect(runtime.commandIDs == [ReviewSessionController.firstMessageID(sessionID: f.session.id)])
+        #expect(f.current.reviewPromptDispatched)
+    }
+
+    /// crowd stopped after the brief opened its turn but before it marked the
+    /// brief sent: it isn't sent again, now or later.
+    @Test func anOpenCodeReviewWhoseBriefOpenedItsTurnIsNotSentItAgain() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        let events = try AgentEventStore.inMemory()
+        f.service.agentRecords = events
+        try await Self.storeBriefTurn(
+            events, session: f.session.id, message: ReviewSessionController.firstMessageID(sessionID: f.session.id))
+        f.appState.sessions[0].harnessConversationID = "ses_1"
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+        #expect(await f.service.resumeCutSDKReviewKickoffs().isEmpty)
+        #expect(runtime.calls.isEmpty)
+        #expect(f.current.reviewPromptDispatched && f.stored?.reviewPromptDispatched == true)
+    }
+
+    /// The brief got there and only its answers were lost: the review is
+    /// stopped, and the notice asks for a message, not for a restart.
+    @Test func anOpenCodeReviewWhoseBriefWasTakenUnansweredAsksForAMessage() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        let events = try AgentEventStore.inMemory()
+        f.service.agentRecords = events
+        let runtime = FakeRuntime()
+        let appState = f.appState
+        let id = f.session.id
+        runtime.onStart = {
+            await MainActor.run { appState.sessions[0].harnessConversationID = "ses_1" }
+            try? await Self.storeBriefTurn(
+                events, session: id, message: ReviewSessionController.firstMessageID(sessionID: id))
+        }
+        runtime.sendFailures = [.unavailable("no answer in 30 s"), .unavailable("no answer in 30 s")]
+        f.service.agentRuntime = runtime
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+        await f.service.review.launchSDKReview(sessionID: id, prompt: "p")
+        #expect(runtime.calls.last == "stop stopped")
+        #expect(f.current.reviewPromptDispatched && f.current.agentRuntime == .sdk)
+        #expect(problems.count == 1 && problems[0].contains("Send it a message to go on"))
+        #expect(!problems[0].contains("restart Crow"))
+        #expect(await f.service.resumeCutSDKReviewKickoffs().isEmpty)
+    }
+
+    /// With the store unreadable, whether the brief went out isn't known: it
+    /// isn't sent, and the review stays one the next crowd looks at.
+    @Test func anOpenCodeReviewIsNotSentItsBriefWhenTheStoreCantBeRead() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        let events = try AgentEventStore.inMemory()
+        await events.close()
+        f.service.agentRecords = events
+        f.appState.sessions[0].harnessConversationID = "ses_1"
+        let runtime = FakeRuntime()
+        f.service.agentRuntime = runtime
+        #expect(await f.service.resumeCutSDKReviewKickoffs().isEmpty)
+        #expect(runtime.calls.isEmpty && !f.current.reviewPromptDispatched)
+        #expect(ReviewSessionController.kickoffWasCut(f.current))
+    }
+
+    /// The same for a kickoff a restart cut short with no pull request link.
+    @Test func aCutOpenCodeKickoffWithNoPRLinkOpensNoTerminal() async throws {
+        let f = try Self.openCodeFixture()
+        defer { f.cleanUp() }
+        f.appState.links[f.session.id] = []
+        f.service.agentRuntime = FakeRuntime()
+        var problems: [String] = []
+        f.service.onRuntimeSwitchProblem = { _, body in problems.append(body) }
+        _ = await f.service.resumeCutSDKReviewKickoffs()
+        #expect(f.current.agentRuntime == .sdk)
+        #expect(f.appState.terminals(for: f.session.id).isEmpty)
+        #expect(problems.first?.contains("no pull request link to rebuild it from") == true)
+    }
+
     // MARK: - Flip back (D6)
 
     /// What `crow set-runtime terminal` does to a review's clone before the
@@ -581,6 +769,12 @@ struct ReviewSDKLaunchTests {
         for session in [dispatched, conversing, closed, archived, terminal, work, crashStopped] {
             #expect(!ReviewSessionController.kickoffWasCut(session))
         }
+        // Codex reports its id as Claude Code does, once a turn runs; OpenCode
+        // before any message (crow#2039).
+        conversing.agentKind = .codex
+        #expect(!ReviewSessionController.kickoffWasCut(conversing))
+        conversing.agentKind = .openCode
+        #expect(ReviewSessionController.kickoffWasCut(conversing))
         cut.status = .paused
         #expect(ReviewSessionController.kickoffWasCut(cut), "a paused review still never got its prompt")
     }
@@ -663,6 +857,8 @@ struct ReviewSDKLaunchTests {
         private var _ids: [UUID] = []
         var startFailure: AgentRuntimeError?
         var sendFailures: [AgentRuntimeError] = []
+        /// What the start does before it answers: a runner's own reports.
+        var onStart: (@Sendable () async -> Void)?
 
         var calls: [String] { lock.withLock { _calls } }
         var commandIDs: [UUID] { lock.withLock { _ids } }
@@ -671,6 +867,7 @@ struct ReviewSDKLaunchTests {
         func start(session: UUID) async throws -> AgentRunnerInfo {
             record("start")
             if let startFailure { throw startFailure }
+            await onStart?()
             return AgentRunnerInfo(state: .running, runnerID: "R1", connected: true)
         }
         func send(

@@ -98,10 +98,22 @@ public final class AppState {
     /// into runtime state so `agentKind(for:)` resolves the just-saved value
     /// without a config reload (CROW-733). The single choke point every
     /// config→state sync site funnels through, so no save path can leave the
-    /// mirror stale.
+    /// mirror stale. `sdkRuntime` comes along for the choice behind
+    /// ``runsWithoutAsking(_:)`` (crow#2039).
     public func applyAgentConfig(_ config: AppConfig) {
         defaultAgentKind = config.defaultAgentKind
         agentsByKind = config.agentsByKind
+        sdkRuntimeSettings = config.sdkRuntime
+    }
+
+    /// Mirrors `AppConfig.sdkRuntime`. Only for what a session is shown and
+    /// first given: a runner's start reads the config itself.
+    public private(set) var sdkRuntimeSettings = SDKRuntimeSettings()
+
+    /// Whether the operator chose for this session's agent and kind to run
+    /// without asking (``SDKRuntimeSettings/runsWithoutAsking(agent:kind:)``).
+    public func runsWithoutAsking(_ session: Session) -> Bool {
+        sdkRuntimeSettings.runsWithoutAsking(agent: session.agentKind, kind: session.kind)
     }
 
     /// Terminal IDs whose Claude Code was launched with `--rc` — drives the

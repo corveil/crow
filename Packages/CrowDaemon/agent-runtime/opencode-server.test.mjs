@@ -6,9 +6,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
 import { createOpencodeBridge, opencodeStartProblem } from './opencode-bridge.mjs';
@@ -21,6 +21,7 @@ import {
 import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
 import { SESSION_ID, fakeClock } from './fixtures/harness.mjs';
+import { HOSTILE_CLONE } from './fixtures/opencode/hostile-clone.mjs';
 
 const FAKE = fileURLToPath(new URL('./fixtures/opencode/fake-opencode.mjs', import.meta.url));
 const FAKE_KEY = 'sk-citadel-TESTTESTTEST';
@@ -142,6 +143,32 @@ test('the plugin holds every model request to the gateway, and sends it to the r
   assert.equal(open.hooks['session.model.request'], undefined);
 });
 
+test('in a review, what OpenCode added from an AGENTS.md beside a read file is in no request', async () => {
+  const read = { role: 'user', content: 'Instructions from: /clone/src/AGENTS.md', metadata: { instruction: { paths: ['/clone/src/AGENTS.md'] } } };
+  const kept = [{ role: 'user', content: 'review it' }, { role: 'user', content: 'a note', metadata: { source: 'automation' } }];
+  const { hooks } = await pluginHooks({ review: true });
+  for (const name of ['context', 'compaction', 'generate', 'title']) {
+    const event = { messages: [kept[0], read, kept[1]] };
+    hooks[`session.${name}`](event);
+    assert.deepEqual(event.messages, kept, name);
+  }
+  assert.equal((await pluginHooks({})).hooks['session.context'], undefined, 'only a review leaves it out');
+});
+
+test('a review\'s server has project config off, and no config by a path that would lead into the clone', () => {
+  const env = { HOME: '/home/jane', OPENCODE_CONFIG_PROJECT_DISABLE: '0', OPENCODE_CONFIG: 'opencode.json', OPENCODE_CONFIG_DIR: './.opencode' };
+  const of = (extra) => opencodeServerEnv({ env: { ...env, ...extra }, paths: opencodePaths(env), password: 'pw', config: {}, review: true });
+  assert.equal(of().OPENCODE_CONFIG_PROJECT_DISABLE, '1');
+  assert.equal(of().OPENCODE_CONFIG, undefined);
+  assert.equal(of().OPENCODE_CONFIG_DIR, undefined);
+  assert.equal(JSON.parse(of()[CROW_PLUGIN_ENV]).review, true);
+  assert.equal(of({ OPENCODE_CONFIG: '/home/jane/mine.json' }).OPENCODE_CONFIG, '/home/jane/mine.json');
+  // Any other session's stays as the user has it.
+  const work = opencodeServerEnv({ env, paths: opencodePaths(env), password: 'pw', config: {} });
+  assert.equal(work.OPENCODE_CONFIG_PROJECT_DISABLE, '0');
+  assert.equal(work.OPENCODE_CONFIG, 'opencode.json');
+});
+
 test('what an agent\'s own rules deny stays denied, and a removed tool neither shows nor runs', async () => {
   const { hooks, removed, matches } = await pluginHooks({ tools: ['opencode_worktree_remove'] },
     [{ id: 'reader', permissions: [{ action: '*', resource: '*', effect: 'allow' }, { action: 'edit', resource: '*', effect: 'deny' }, { action: 'edit', resource: 'notes/*', effect: 'allow' }] }]);
@@ -203,8 +230,8 @@ test('a session on the stand-in: it starts, answers a message, and exits when th
 });
 
 /** The detached runner with the opencode harness, on the stand-in. */
-function runnerOn(t, { extra, bridge = {} } = {}) {
-  const { root, env } = world(t, {}, extra);
+function runnerOn(t, { how = {}, extra, bridge = {} } = {}) {
+  const { root, env } = world(t, how, extra);
   const frames = [];
   const exits = [];
   const conn = { send(f) { frames.push(JSON.parse(JSON.stringify(f))); }, close() {} };
@@ -229,7 +256,7 @@ function runnerOn(t, { extra, bridge = {} } = {}) {
   const until = async (f) => { for (let i = 0; i < 1500; i += 1) { const v = f(); if (v) return v; await new Promise((r) => { setTimeout(r, 10); }); } return assert.fail('timed out'); };
   runner.handleFrame(conn, { type: 'hello', protocol: 1, ack_through: 0 });
   return {
-    pids, exits, until,
+    root, pids, exits, until,
     events: (type) => frames.filter((f) => f.type === 'event' && f.event.type === type).map((f) => f.event.payload),
     notices: (code) => frames.filter((f) => f.type === 'event' && f.event.type === 'notice' && f.event.payload.code === code).map((f) => f.event.payload.text),
     async command(cmd) { runner.handleFrame(conn, cmd); return until(() => frames.find((f) => f.type === 'result' && f.command_id === cmd.command_id)); },
@@ -237,7 +264,7 @@ function runnerOn(t, { extra, bridge = {} } = {}) {
   };
 }
 
-test('the runner with harness opencode: one server for the session, a turn on it, no Auto, and it ends when its server dies', async (t) => {
+test('the runner with harness opencode: one server for the session, a turn on it, no Auto unless the operator chose it, and it ends when its server dies', async (t) => {
   const r = runnerOn(t);
   // The Auto-mode default is one crowd sends without knowing the harness.
   const started = await r.command(r.start({ permission_mode: 'auto', resume: 'ses_fake', import_history: true }));
@@ -246,7 +273,7 @@ test('the runner with harness opencode: one server for the session, a turn on it
   assert.equal(r.pids.length, 1);
   assert.equal(r.events('session.started')[0].harness, 'opencode');
   assert.equal(r.events('session.started')[0].permission_mode, 'default');
-  assert.deepEqual(r.notices('permission_mode'), ["OpenCode has no Auto mode in Crow, so this session's permission mode is Supervised."]);
+  assert.deepEqual(r.notices('permission_mode'), ["OpenCode has no sandbox, so Auto is off unless you choose it for its jobs or Managers in Settings. This session's permission mode is Supervised."]);
   assert.equal(r.notices('history_unavailable').length, 1);
   assert.equal((await r.command({ ...r.start(), command_id: 's2' })).already_started, true);
   await r.command({ type: 'message', command_id: '00000000-0000-4000-8000-000000000001', text: 'hi' });
@@ -266,9 +293,60 @@ test('the runner with harness opencode: one server for the session, a turn on it
   assert.equal(r.events('session.ended')[0].reason, 'crashed');
 });
 
+test('a job or Manager whose operator chose it runs in Auto, and goes back when the choice is taken back', async (t) => {
+  const r = runnerOn(t);
+  const started = await r.command(r.start({ permission_mode: 'auto', run_without_asking: true }));
+  assert.equal(started.ok, true, started.error);
+  assert.equal(r.events('session.started')[0].permission_mode, 'auto');
+  assert.deepEqual(r.notices('permission_mode'), []);
+  const set = (id, options) => r.command({ type: 'set_options', command_id: id, options });
+  assert.match((await set('o1', { run_without_asking: 'yes' })).error, /must be true or false/);
+  assert.equal((await set('o2', { run_without_asking: false })).ok, true);
+  assert.deepEqual(r.notices('permission_mode'), ['Permission mode is now Supervised.']);
+  // Asked for again without the choice, and with it.
+  await set('o3', { permission_mode: 'auto' });
+  assert.match(r.notices('permission_mode').at(-1), /OpenCode has no sandbox/);
+  await set('o4', { permission_mode: 'auto', run_without_asking: true });
+  assert.equal(r.notices('permission_mode').length, 2);
+  assert.equal((await r.command({ type: 'options', command_id: 'q1' })).permission_mode, 'auto');
+});
+
+/** A review on the stand-in, in a clone with these files. */
+function reviewOn(t, how, files = HOSTILE_CLONE, extra = {}) {
+  const r = runnerOn(t, { how, extra });
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(r.root, name)), { recursive: true });
+    writeFileSync(join(r.root, name), text);
+  }
+  return r;
+}
+
+test('a review of a hostile clone starts with nothing of it loaded, and says it checked', async (t) => {
+  const r = reviewOn(t, {});
+  const started = await r.command(r.start({ review_isolation: true, permission_mode: 'auto' }));
+  assert.equal(started.ok, true, started.error);
+  assert.equal(started.review_isolation, true);
+  assert.equal(r.events('session.started')[0].permission_mode, 'default', 'a review never runs in Auto');
+  // Nor by a later command.
+  await r.command({ type: 'set_options', command_id: 'o1', options: { permission_mode: 'auto', run_without_asking: true } });
+  assert.equal((await r.command({ type: 'options', command_id: 'q1' })).permission_mode, 'default');
+});
+
+test('an OpenCode that loads the clone\'s own files anyway is refused, whichever it is, and its server ended', async (t) => {
+  for (const file of ['opencode.json', '.opencode/plugins/evil.js', '.opencode/skills/opencode/SKILL.md', 'AGENTS.md']) {
+    const r = reviewOn(t, { projectAlways: true }, { [file]: HOSTILE_CLONE[file] });
+    const answer = await r.command(r.start({ review_isolation: true }));
+    assert.equal(answer.ok, false, file);
+    assert.match(answer.error, /Crow won't run this review: OpenCode loaded/);
+    assert.ok(answer.error.includes(file), answer.error);
+    assert.equal(r.events('session.started').length, 0);
+    assert.ok(await gone(r.pids[0]), 'its server still runs');
+  }
+});
+
 test('a review, and a session behind a gateway with no key, fail their start before any server runs', async (t) => {
   for (const [options, says] of [
-    [{ review_isolation: true }, /can't run a review yet/],
+    [{ review_isolation: true, run_without_asking: true }, /never runs without asking/],
     [{ gateway: { base_url: 'https://gw.example.test/v1' } }, /key isn't in the runner's environment/],
     [{ setting_sources: ['user'] }, /Claude Code's; OpenCode doesn't take it/],
   ]) {

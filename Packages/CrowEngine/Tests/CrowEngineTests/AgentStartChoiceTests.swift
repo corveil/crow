@@ -53,6 +53,22 @@ struct AgentStartChoiceTests {
         }
     }
 
+    /// crow#2039: `create-manager --agent opencode --permission-mode auto`
+    /// needs the operator's own choice, and the refusal names it.
+    @Test func openCodeTakesAutoOnlyByTheOperatorsChoice() throws {
+        let auto = AgentStartChoice(permissionMode: "auto")
+        #expect(!AgentStartChoice.startModes(for: .openCode).contains("auto"))
+        let refusal = #expect(throws: AgentStartChoice.Invalid.self) {
+            try auto.check(agent: .openCode, runtime: .sdk)
+        }
+        #expect(refusal?.message.contains("--opencode-managers-without-asking true") == true)
+        #expect(AgentStartChoice.startModes(for: .openCode, withoutAsking: true).contains("auto"))
+        try auto.check(agent: .openCode, runtime: .sdk, withoutAsking: true)
+        for mode in ["plan", "default", "acceptEdits"] {
+            try AgentStartChoice(permissionMode: mode).check(agent: .openCode, runtime: .sdk)
+        }
+    }
+
     @Test func itIsKeptOnTheSession() {
         var session = Session(name: "x", agentKind: .codex, agentRuntime: .sdk)
         AgentStartChoice(model: "gpt-x", effort: "high", permissionMode: "auto").apply(to: &session)

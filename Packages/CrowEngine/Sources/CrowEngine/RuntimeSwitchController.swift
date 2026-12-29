@@ -38,6 +38,8 @@ import Foundation
 // rule, any other session's by its workspace), so a thread either one
 // recorded passes. On the SDK the runner reads the thread's earlier turns
 // back from Codex when crowd's store has none (`import_history`).
+// OpenCode sessions don't switch (crow#2039): each runtime keeps its
+// conversations in a database of its own.
 
 /// Why a runtime switch was refused or failed. A refusal changes nothing.
 public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded {
@@ -50,6 +52,9 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
     case reviewCloneUnsafe(name: String, why: String)
     /// The session's harness doesn't switch runtimes: Claude Code and Codex do.
     case agentNotSwitchable(name: String, agent: String)
+    /// An OpenCode session never switches (crow#2039): the two runtimes keep
+    /// their conversations in different OpenCode databases.
+    case opencodeNotSwitchable(name: String)
     /// The Codex thread was recorded under another `model_provider` than the
     /// one the session's Codex runs under now (crow#1874): Codex resumes a
     /// thread only under its own. `gateway` names the gateway that routes the
@@ -109,6 +114,11 @@ public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded 
             "Crow couldn't make \(name)'s review clone safe for a terminal agent: \(why) It stays on the SDK runtime."
         case .agentNotSwitchable(let name, let agent):
             "Only Claude Code and Codex sessions switch runtimes in this release; \(name) uses \(agent)."
+        case .opencodeNotSwitchable(let name):
+            "\(name) runs OpenCode, which doesn't switch runtimes. An Agent SDK session's conversation is in Crow's own "
+                + "OpenCode database and a terminal one's is in yours, so neither can resume the other's, and two "
+                + "OpenCodes on one database can both answer the same conversation. Nothing changed. Start a new "
+                + "session on the other runtime instead."
         case .codexProviderMismatch(let name, let id, let recorded, let current, let gateway):
             "\(name)'s Codex conversation \(id) was recorded under the model provider '\(recorded)', but its Codex "
                 + "runs under '\(current)' now, and Codex resumes a conversation only under the provider it was "
@@ -359,8 +369,11 @@ final class RuntimeSwitchController {
     /// ``switchableKinds``: Claude Code, and Codex (crow#1874), whose
     /// reviews, Managers and jobs run on the SDK too (crow#1875). The web
     /// UI's pill follows this through `Session.runtimeSwitchable` (crow#1873).
-    /// Not OpenCode (crow#2037): its SDK conversations are in Crow's own
-    /// database, which a terminal `opencode` doesn't read. crow#2039 adds it.
+    /// Not OpenCode (crow#2039): its SDK conversations are in Crow's own
+    /// database, which a terminal `opencode` doesn't read, and a terminal
+    /// OpenCode opened on that database could resume a conversation its server
+    /// still runs, which runs the same turn twice (anomalyco/opencode#51213).
+    /// ``RuntimeSwitchError/opencodeNotSwitchable(name:)`` says so.
     nonisolated static let switchableAgents: Set<AgentKind> = [.claudeCode, .codex]
 
     /// Whether a switch runs for the session now.
@@ -371,6 +384,9 @@ final class RuntimeSwitchController {
         if target == .sdk, !ports.sdkRuntimeEnabled() { throw RuntimeSwitchError.flagOff }
         guard Self.switchableKinds.contains(session.kind) else {
             throw RuntimeSwitchError.notWorkSession(name: session.name, kind: session.kind.rawValue)
+        }
+        guard session.agentKind != .openCode else {
+            throw RuntimeSwitchError.opencodeNotSwitchable(name: session.name)
         }
         guard Self.switchableAgents.contains(session.agentKind) else {
             throw RuntimeSwitchError.agentNotSwitchable(name: session.name, agent: session.agentKind.rawValue)
@@ -604,15 +620,25 @@ final class RuntimeSwitchController {
     /// Claude Code straight in the clone. A clone that can't be made safe
     /// throws ``RuntimeSwitchError/reviewCloneUnsafe(name:why:)`` and the
     /// review stays on the SDK runtime.
+    ///
+    /// An OpenCode Manager's conversation is set aside (crow#2039): it is in
+    /// Crow's own database, and `opencode --session` with its id fails in a
+    /// terminal, so its terminal starts a new one. A handoff keeps the id
+    /// (`keepConversation`), which its brief names before the new agent drops
+    /// it.
     @discardableResult
     func finishOnTerminal(
-        _ id: UUID, openTerminal: Bool, permissionMode: TerminalPermissionMode = .conversation
+        _ id: UUID, openTerminal: Bool, permissionMode: TerminalPermissionMode = .conversation,
+        keepConversation: Bool = false
     ) throws -> UUID? {
         guard let idx = appState.sessions.firstIndex(where: { $0.id == id }) else {
             throw RuntimeSwitchError.sessionNotFound
         }
         try prepareReviewForTerminal(appState.sessions[idx])
         var session = appState.sessions[idx]
+        if session.agentKind == .openCode, session.isManager, session.agentRuntime == .sdk, !keepConversation {
+            session.setAsideHarnessConversation()
+        }
         session.agentRuntime = .terminal
         session.resumeByID = true
         switch permissionMode {
@@ -818,7 +844,7 @@ final class RuntimeSwitchController {
         try prepareReviewForTerminal(session)
         let busy = await sdkBusy(sessionID)
         try await stopSDK(sessionID, runtime: runtime, interrupt: busy != nil)
-        try finishOnTerminal(sessionID, openTerminal: false)
+        try finishOnTerminal(sessionID, openTerminal: false, keepConversation: true)
         CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=handoff")
     }
 
@@ -839,18 +865,19 @@ final class RuntimeSwitchController {
     /// doesn't resume the conversation either, the notice says so
     /// (``codexManagerNotice(_:for:)``).
     ///
-    /// An OpenCode session of a kind the SDK runtime runs stays on it,
-    /// stopped (crow#2037): no terminal can resume its conversation, and
-    /// nothing would bring it back from one (``switchableAgents``). A message
-    /// starts its runner again; Crow itself doesn't
-    /// (``Session/isAgentCrashStopped``). One of another kind, a primary
-    /// Manager whose agent changed to OpenCode while its old runner was busy,
-    /// has no runner to start: it goes to its terminal, as any agent the SDK
-    /// runtime doesn't run.
+    /// An OpenCode session stays on the SDK runtime, stopped (crow#2037): no
+    /// terminal can resume its conversation, and nothing would bring it back
+    /// from one (``switchableAgents``). A review stays whether or not it has a
+    /// conversation: a terminal OpenCode would load the pull request's own
+    /// config (crow#2039). A message starts its runner again; Crow itself
+    /// doesn't (``Session/isAgentCrashStopped``). Only a Manager with no
+    /// conversation yet (a new one, or a primary whose agent just changed to
+    /// OpenCode) goes to a terminal, since it has nothing to lose there.
     @discardableResult
     func fallBackToTerminal(sessionID: UUID) -> String? {
         guard let session = session(sessionID) else { return nil }
-        if session.agentKind == .openCode, SDKRuntimeSettings.supports(agent: .openCode, kind: session.kind) {
+        let freshOpencodeManager = session.agentKind == .openCode && Self.opencodeManagerMayLeave(session)
+        if session.agentKind == .openCode, !freshOpencodeManager {
             CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback skipped, a terminal OpenCode can't resume it")
             return "A terminal OpenCode can't resume this conversation, which is in Crow's own OpenCode database, so "
                 + "the session stays on the SDK runtime, stopped. Send it a message to start it again."
@@ -862,6 +889,9 @@ final class RuntimeSwitchController {
                 sessionID, openTerminal: open && (refusal == nil || session.isManager))
             CrowLog.info("[CrowTelemetry runtime:switch] session=\(sessionID.uuidString) to=terminal reason=fallback "
                 + "terminal=\(terminal?.uuidString ?? "-")")
+            if freshOpencodeManager {
+                return "Crow moved this Manager to the terminal runtime, where its OpenCode starts a new conversation."
+            }
             if session.isManager {
                 if let notice = codexManagerNotice(refusal, for: session) {
                     return "Crow moved this Manager to the terminal runtime, but \(notice)"
@@ -878,6 +908,13 @@ final class RuntimeSwitchController {
             CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback to the terminal: \(error.localizedDescription)")
         }
         return nil
+    }
+
+    /// Whether an OpenCode session may go to a terminal when its runner can't
+    /// run (crow#2039): only a Manager with no conversation. Any other would
+    /// lose the one it has, or for a review, load the pull request's config.
+    nonisolated static func opencodeManagerMayLeave(_ session: Session) -> Bool {
+        session.isManager && (session.harnessConversationID ?? "").isEmpty
     }
 
     // MARK: - Flag off
@@ -957,9 +994,12 @@ final class RuntimeSwitchController {
             // OpenCode session's operator hears that no terminal can (crow#2037).
             CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime flag is off and "
                 + "\(error.localizedDescription) Moving it to the terminal runtime, stopped.")
+            // Read before the move, which sets a Manager's aside.
+            let conversation = session.harnessConversationID
             await moveToTerminalStopped(id)
             if let refusal = error as? RuntimeSwitchError, let moved = self.session(id),
-               let notice = flagOffCodexNotice(refusal, session: moved) ?? Self.flagOffOpencodeNotice(moved) {
+               let notice = flagOffCodexNotice(refusal, session: moved)
+                ?? Self.flagOffOpencodeNotice(moved, conversation: conversation) {
                 report(id, notice)
             }
         }
@@ -985,16 +1025,31 @@ final class RuntimeSwitchController {
 
     /// What the operator hears when the SDK runtime flag is off and an open
     /// OpenCode session moved to the terminal runtime (crow#2037): its
-    /// conversation didn't come along, and what starts its agent. Nil for a
-    /// closed one, which runs nothing anyway, for a Manager, which got its
-    /// terminal, and for any other session.
-    nonisolated static func flagOffOpencodeNotice(_ session: Session) -> String? {
-        guard session.agentKind == .openCode, session.agentRuntime == .terminal, !isClosed(session),
-              !session.isManager else { return nil }
-        let which = session.harnessConversationID.map { " \($0)" } ?? ""
+    /// `conversation` didn't come along, and what to do now. A Manager got its
+    /// terminal, on a new conversation; a review isn't sent to
+    /// `relaunch-agent`, where OpenCode would load the pull request's own
+    /// config (crow#2039). Nil for a closed session, which runs nothing
+    /// anyway, for a Manager that had no conversation, and for any other
+    /// session.
+    nonisolated static func flagOffOpencodeNotice(_ session: Session, conversation: String?) -> String? {
+        guard session.agentKind == .openCode, session.agentRuntime == .terminal, !isClosed(session) else { return nil }
+        let which = conversation.map { " \($0)" } ?? ""
+        let why = "its OpenCode conversation\(which) is in Crow's own OpenCode database, which a terminal OpenCode "
+            + "doesn't read"
+        if session.isManager {
+            guard conversation != nil else { return nil }
+            return "The SDK runtime is off, so Crow moved this Manager to the terminal runtime, but \(why), so the "
+                + "agent in its terminal starts a new conversation."
+        }
+        let next = switch session.kind {
+        case .review:
+            "Start the review again to finish it. A terminal OpenCode loads the pull request's own config, which the "
+                + "SDK runtime kept out."
+        case .job: "Run the job again to start it over."
+        default: "Run crow relaunch-agent --session \(session.id.uuidString) to start its agent on a new conversation."
+        }
         return "The SDK runtime is off, so Crow moved this session to the terminal runtime without opening a terminal: "
-            + "its OpenCode conversation\(which) is in Crow's own OpenCode database, which a terminal OpenCode doesn't "
-            + "read. Run crow relaunch-agent --session \(session.id.uuidString) to start its agent on a new conversation."
+            + "\(why). \(next)"
     }
 
     /// What a Codex Manager's notice says once it is on its terminal after
@@ -1190,6 +1245,8 @@ final class RuntimeSwitchController {
                 data.sessions[i].agentRuntime = session.agentRuntime
                 data.sessions[i].resumeByID = session.resumeByID
                 data.sessions[i].agentPermissionMode = session.agentPermissionMode
+                data.sessions[i].harnessConversationID = session.harnessConversationID
+                data.sessions[i].harnessConversationHistory = session.harnessConversationHistory
                 data.sessions[i].updatedAt = session.updatedAt
             }
         }

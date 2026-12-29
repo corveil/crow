@@ -372,6 +372,33 @@ import CrowPersistence
         #expect(got?["prompt_suggestions"] == .bool(true))
     }
 
+    /// Running OpenCode without asking (crow#2039) is off until its own param
+    /// says so, and each kind's is stored apart. A non-Bool writes nothing.
+    @Test @MainActor func setOpenCodeWithoutAskingPersistsAlone() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        var seed = AppConfig()
+        seed.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["job": .sdk])
+        seed.jobsAutoPermissionMode = true
+        try ConfigStore.saveConfig(seed, devRoot: devRoot)
+        let fresh = agents(await call("agents-get", devRoot: devRoot))?["sdk_runtime"]?.objectValue
+        #expect(fresh?["opencode_jobs_without_asking"] == .bool(false))
+        #expect(fresh?["opencode_managers_without_asking"] == .bool(false))
+
+        let on = await call("agents-set", ["opencode_managers_without_asking": .bool(true)], devRoot: devRoot)
+        #expect(on.error == nil)
+        #expect(agents(on)?["sdk_runtime"]?.objectValue?["opencode_managers_without_asking"] == .bool(true))
+        #expect(ConfigStore.loadConfig(devRoot: devRoot)?.sdkRuntime == SDKRuntimeSettings(
+            enabled: true, byKind: ["job": .sdk], openCodeManagersWithoutAsking: true))
+
+        let before = try Data(contentsOf: URL(fileURLWithPath: configPath(devRoot)))
+        let bad = await call("agents-set", [
+            "opencode_managers_without_asking": .bool(false), "opencode_jobs_without_asking": .string("yes"),
+        ], devRoot: devRoot)
+        #expect(bad.error?.code == RPCErrorCode.invalidParams)
+        #expect(try Data(contentsOf: URL(fileURLWithPath: configPath(devRoot))) == before)
+    }
+
     /// A bad SDK runtime param is rejected before `mutateConfig`, so config.json
     /// keeps its bytes and its mtime (no spurious "Config reloaded" push).
     @Test @MainActor func sdkRuntimeRejectionsLeaveConfigUntouched() async throws {

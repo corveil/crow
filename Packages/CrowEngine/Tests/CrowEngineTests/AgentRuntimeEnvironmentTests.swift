@@ -592,6 +592,51 @@ struct OpencodeRunnerEnvironmentTests {
         #expect(AgentRuntimeEnvironment.opencodeStartOptions(gateway: nil).keys.sorted() == ["exclude_env"])
     }
 
+    /// crow#2039: `review_isolation` for a review and nothing else, with a
+    /// gateway or without one, or with one Crow can't use.
+    @Test("A review's start options ask the runner to keep the clone's config out")
+    func reviewIsolation() {
+        for gateway in [nil, Self.gateway(), Self.gateway("not a url")] {
+            #expect(AgentRuntimeEnvironment.opencodeStartOptions(gateway: gateway, review: true)["review_isolation"]
+                == .bool(true))
+            #expect(AgentRuntimeEnvironment.opencodeStartOptions(gateway: gateway, review: false)["review_isolation"] == nil)
+        }
+    }
+
+    /// crow#2039: `auto` needs the operator's own choice, and then it is the
+    /// mode an OpenCode job or Manager starts in, whatever the auto settings say.
+    @Test("With the choice to run without asking, OpenCode has auto, says what it does, and starts in it")
+    func withoutAsking() {
+        #expect(AgentRuntimePermissionMode.modes(for: .openCode, withoutAsking: true) == AgentRuntimePermissionMode.all)
+        #expect(AgentRuntimePermissionMode.effective("auto", for: .openCode, withoutAsking: true) == "auto")
+        #expect(AgentComposerOptions.pickerModes(for: .openCode, withoutAsking: true).contains("auto"))
+        #expect(AgentComposerOptions.description(forMode: "auto", agent: .openCode).contains("no sandbox"))
+        #expect(!AgentComposerOptions.description(forMode: "auto", agent: .codex).contains("no sandbox"))
+
+        func manager(_ auto: Bool, _ unasked: Bool) -> String {
+            AgentRuntimePermissionMode.effective(
+                AgentRuntimePermissionMode.initial(
+                    for: .manager, coderViewAutoPermissionMode: true, managerAutoPermissionMode: auto,
+                    withoutAsking: unasked),
+                for: .openCode, withoutAsking: unasked)
+        }
+        func job(_ auto: Bool, _ unasked: Bool) -> String {
+            AgentRuntimePermissionMode.effective(
+                AgentRuntimePermissionMode.job(autoPermissionMode: auto, withoutAsking: unasked),
+                for: .openCode, withoutAsking: unasked)
+        }
+        for auto in [false, true] {
+            #expect(manager(auto, false) == "default" && manager(auto, true) == "auto")
+            #expect(job(auto, false) == "default" && job(auto, true) == "auto")
+        }
+
+        let modes = AgentRuntimePermissionMode.modes(for: .openCode)
+        let why = AgentRuntimePermissionMode.unknownMode(modes, asked: "auto", agent: .openCode)
+        #expect(why.contains("no sandbox") && why.contains("--opencode-managers-without-asking true"))
+        #expect(!AgentRuntimePermissionMode.unknownMode(modes, asked: "yolo", agent: .openCode).contains("sandbox"))
+        #expect(!AgentRuntimePermissionMode.unknownMode(modes, asked: "auto", agent: .codex).contains("sandbox"))
+    }
+
     @Test("Permission modes: every picker mode but auto, which runs as default; an effort is any variant's name")
     func modesAndEfforts() {
         let modes = AgentRuntimePermissionMode.modes(for: .openCode)
@@ -619,9 +664,15 @@ struct OpencodeRunnerEnvironmentTests {
             == "default")
         #expect(ChildSpawn.parentPermissionMode(Session(name: "p", agentKind: .codex, agentRuntime: .sdk), config: config)
             == "auto")
+        // crow#2039: a Manager's only once the operator lets it run unasked.
+        let manager = Session(name: "m", kind: .manager, agentKind: .openCode, agentRuntime: .sdk)
+        #expect(config.managerAutoPermissionMode)
+        #expect(ChildSpawn.parentPermissionMode(manager, config: config) == "default")
+        config.sdkRuntime.openCodeManagersWithoutAsking = true
+        #expect(ChildSpawn.parentPermissionMode(manager, config: config) == "auto")
     }
 
-    @Test("New's row for OpenCode: work on the SDK where it starts, reviews and Managers in a terminal, no Auto")
+    @Test("New's row for OpenCode: on the SDK where it starts, and Auto for a Manager only by the operator's choice")
     func startOptionsRow() {
         let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
         let host = AgentRuntimeStatus(
@@ -636,11 +687,25 @@ struct OpencodeRunnerEnvironmentTests {
         }
         let ready = row(host)
         #expect(ready["work_runtime"] == .string("sdk") && ready["sdk_problem"] == .null)
-        #expect(ready["manager_runtime"] == .string("terminal") && ready["review_runtime"] == .string("terminal"))
+        #expect(ready["manager_runtime"] == .string("sdk") && ready["review_runtime"] == .string("sdk"))
         #expect(ready["models"] == .array([]) && ready["effort_levels"] == .array([]))
-        let modes = (ready["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
-        #expect(modes.contains("plan") && modes.contains("default") && !modes.contains("auto"))
-        #expect(row(nil)["work_runtime"] == .string("terminal"))
+        func modes(_ row: [String: JSONValue], _ key: String) -> [String] {
+            (row[key]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        }
+        for key in ["permission_modes", "manager_permission_modes"] {
+            let listed = modes(ready, key)
+            #expect(listed.contains("plan") && listed.contains("default") && !listed.contains("auto"), "\(key)")
+        }
+        #expect(config.managerAutoPermissionMode && ready["manager_permission_mode"] == .string("default"))
+        config.sdkRuntime.openCodeManagersWithoutAsking = true
+        let unasked = row(host)
+        #expect(modes(unasked, "manager_permission_modes").contains("auto"))
+        #expect(!modes(unasked, "permission_modes").contains("auto"), "a work session and a review never")
+        #expect(unasked["manager_permission_mode"] == .string("auto"))
+        config.sdkRuntime.openCodeManagersWithoutAsking = false
+        for key in ["work_runtime", "manager_runtime", "review_runtime"] {
+            #expect(row(nil)[key] == .string("terminal"), "\(key)")
+        }
         #expect(row(nil)["sdk_problem"]?.stringValue?.contains("can't start opencode here") == true)
     }
 }

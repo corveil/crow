@@ -402,6 +402,10 @@ final class ManagerJobRunner {
         if onSDK, sdk() == nil {
             return .unavailable("The Manager runs on the SDK runtime, which this Crow process doesn't run")
         }
+        // One the crash limit stopped waits for the operator's message (crow#2037).
+        if onSDK, session.isAgentCrashStopped {
+            return .unavailable("The Manager's SDK runner kept failing, so Crow stopped it. Send it a message to start it again")
+        }
         var state = agentState(of: session)
         // No runner: the send starts one.
         if onSDK, state == .exited { state = .idle }

@@ -334,9 +334,20 @@ struct SDKSessionLaunchTests {
             sessionService: codexService, devRoot: try devRoot(on), sdkHost: { codexHost }) == .sdk)
         let cursor = await refusal(.string("sdk"), on, reviewAgent: .cursor)
         #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code, Codex and OpenCode only") == true)
-        // OpenCode reviews stay in a terminal (crow#2037).
+        // An OpenCode review (crow#2039) by the same rule as Codex's.
         let opencode = await refusal(.string("sdk"), on, reviewAgent: .openCode)
-        #expect(opencode?.message.contains("runs opencode for work sessions only") == true, "\(opencode?.message ?? "")")
+        #expect(opencode?.message.hasPrefix("The SDK runtime can't start opencode here") == true, "\(opencode?.message ?? "")")
+        let opencodeService = await MainActor.run { () -> SessionService in
+            let appState = AppState()
+            appState.agentsByKind = [SessionKind.review.rawValue: .openCode]
+            return SessionService(store: JSONStore.temporary(), appState: appState)
+        }
+        let opencodeHost = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "opencode"]),
+            node: ok, claude: ok, opencode: AgentRuntimeComponentStatus(found: true, version: "2.6.7", ok: true))
+        #expect(try await reviewRuntimeParam(
+            ["url": .string("https://github.com/acme/widgets/pull/7"), "runtime": .string("sdk")],
+            sessionService: opencodeService, devRoot: try devRoot(on), sdkHost: { opencodeHost }) == .sdk)
         for bad: JSONValue in [.string("tmux"), .string(""), .bool(true)] {
             let refused = await refusal(bad, on)
             #expect(refused?.code == RPCErrorCode.invalidParams, "\(bad)")

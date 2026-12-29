@@ -129,36 +129,38 @@ Legend: ✅ full · ⚠️ partial / faked / unverified · ❌ not supported.
 
 ## Running without a terminal (the SDK runtime)
 
-Claude Code and Codex run on the [SDK runtime](agent-runtime.md) as well as in a
-terminal. OpenCode does for work sessions, on OpenCode 2.6.7 or newer. The other
-four run in a terminal only. Studies in December 2026 asked
+Claude Code, Codex and OpenCode (2.6.7 or newer) run on the
+[SDK runtime](agent-runtime.md) as well as in a terminal. The other four run in a
+terminal only. Studies in December 2026 asked
 what each could run on instead, and
 [ADR 0050](adr/0050-terminal-only-agents-verdicts.md) records the verdicts. The
 work is epic [#2035](https://github.com/corveil/crow/issues/2035). OpenCode's
-runner came with [#2036](https://github.com/corveil/crow/issues/2036) and its
-work sessions with [#2037](https://github.com/corveil/crow/issues/2037); its
-reviews, jobs, Managers and switching are
-[#2039](https://github.com/corveil/crow/issues/2039).
+runner came with [#2036](https://github.com/corveil/crow/issues/2036), its work
+sessions with [#2037](https://github.com/corveil/crow/issues/2037), and its
+reviews, jobs and Managers with
+[#2039](https://github.com/corveil/crow/issues/2039). An OpenCode session doesn't
+switch between the runtimes.
 
 | | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
 |---|---|---|---|---|---|
-| **Runs in Crow** | Work sessions, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037)) | No | No | No | No |
+| **Runs in Crow** | Work sessions, reviews, jobs and Managers, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037), [#2039](https://github.com/corveil/crow/issues/2039)) | No | No | No | No |
 | **Verdict** | Move | Replaced by Grok Build | Move: the probe says go, with limits ([below](#grok-build-over-acp-probed-2026-12-29)) | Move, after a probe | Move, after a probe and Meta's terms |
 | **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | **Run** on 1.0.122 and 2.0.31 | Read, to 1.6.4 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
-| **Permission modes** | Plan, default, accept edits. No Auto: it has no sandbox and no reviewer | Not checked | Plan and default on both; accept edits on 2.x only. In default, some commands run unasked | Not checked | Not checked |
+| **Permission modes** | Plan, default, accept edits. It has no sandbox and no reviewer, so Auto only for jobs or Managers the operator [lets run without asking](agent-runtime.md#opencode-without-asking) | Not checked | Plan and default on both; accept edits on 2.x only. In default, some commands run unasked | Not checked | Not checked |
 | **Sign-in** | Its own, in Crow's database; the user's is never read ([Sign-in](agent-runtime.md#sign-in)) | Not checked | Its own: 1.x at xAI, 2.x through a cursor.com page | Not checked | Not checked |
+| **A review loads nothing from the clone** | Yes, checked at each start ([OpenCode reviews](agent-runtime.md#opencode-reviews)) | Not checked | An untrusted clone loaded nothing on either version. Not tried as a review | Not checked | Not checked |
 | **Approvals from outside** | Yes | Yes over ACP, no over its SDK | Yes | Yes | Yes |
-| **A message with a rejection** | Yes | No: ACP has no place for one | No. A rejection ends the turn, and the next message reaches the model right after it | No, the same | Not checked |
+| **A message with a rejection** | Yes | No: ACP has no place for one | No. A rejection ends the turn, and the next message reaches the model right after it | No: ACP has no place for one | Not checked |
 | **Questions** | Yes | No | Yes, vendor method, even to a client that offers ACP's forms | Yes | Yes |
-| **Crow's brief** | Yes, a session instruction entry | Not checked | Yes, in the vendor field `_meta.rules`. ACP's `systemPrompt` is not advertised, and a text block did not work | Not known, the same ([#2043](https://github.com/corveil/crow/issues/2043)) | Yes, `developerPrompt`; it replaces the user's own |
+| **Crow's brief** | Yes, a session instruction entry | Not checked | Yes, in the vendor field `_meta.rules`. ACP's `systemPrompt` is not advertised, and a text block did not work | Not known: ACP's `systemPrompt`, if the agent advertises it ([#2043](https://github.com/corveil/crow/issues/2043)) | Yes, `developerPrompt`; it replaces the user's own |
 | **Steer / queue** | Both; Crow holds the queue | Neither: a second prompt cancels the turn | Steer: yes, vendor method. Queue: not tried; Crow would hold it | Steer; Crow would hold the queue | Both |
 | **Interrupt, resume by id, model choice** | Yes | Yes | Yes, also after a kill and after an update from 1.x to 2.x | Yes | Yes |
 | **Usage** | Yes | No over ACP | Yes, per turn; none for a turn cut before a model call finished | Partly | Yes |
 | **Subagents** | Yes | Partly | Partly: start and finish, with no link to the tool call | Partly | Yes |
 | **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, but only through a relay in the runner: a command can read a key Grok holds | Possible, not ready | Probably, with an API key |
-| **Log upload** | No: OpenCode 2 changed its tables ([#2038](https://github.com/corveil/crow/issues/2038)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Probably | Yes |
+| **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Probably | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992), probe [#2040](https://github.com/corveil/crow/issues/2040) | [#1993](https://github.com/corveil/crow/issues/1993) | [#1994](https://github.com/corveil/crow/issues/1994) |
 
 For Antigravity and Muse Code, a "yes" here comes from the vendor's docs or

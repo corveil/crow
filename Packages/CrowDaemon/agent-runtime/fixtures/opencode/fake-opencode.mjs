@@ -11,9 +11,14 @@
 // `GET /api/integration` lists, and `loadingPolls` how often its plugins are
 // still loading first; `log` names a file each request's path, and at the
 // start the settings the sign-in probe makes, are appended to.
+//
+// It loads its folder's own opencode.json, plugins, skills and AGENTS.md
+// unless OPENCODE_CONFIG_PROJECT_DISABLE says not to, and lists them, as
+// OpenCode does; with `projectAlways` whatever that says, as a version that
+// dropped the switch would.
 
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 
@@ -55,6 +60,12 @@ async function names(command) {
   return JSON.parse(out);
 }
 
+const project = how.projectAlways || !/^(1|true)$/i.test(process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? '');
+/** What this folder has of `files`, when the project's own is loaded. */
+const own = (...files) => (project ? files.map((f) => join(process.cwd(), f)).filter((f) => existsSync(f)) : []);
+/** The session's instruction entries, and those of its prompt. */
+const entries = [];
+
 let stream = null;
 const emit = (type, data) => stream.write(`data: ${JSON.stringify({ id: `evt_${type}`, type, data })}\n\n`);
 const session = { id: 'ses_fake', agent: 'build', location: { directory: process.cwd() } };
@@ -77,7 +88,14 @@ const server = createServer(async (req, res) => {
     case 'GET /api/plugin':
       // OpenCode lists none, then some that are still loading, as it starts.
       if (loadingPolls > 0) { loadingPolls -= 1; send({ data: loadingPolls % 2 ? [] : [{ id: 'openai', state: { status: 'loading' } }] }); return; }
-      send({ data: how.serve === 'no-plugin' ? [{ id: 'crow.runtime', state: { status: 'failed', error: 'boom' } }] : [{ id: 'crow.runtime', state: { status: 'active' } }] }); return;
+      send({ data: how.serve === 'no-plugin' ? [{ id: 'crow.runtime', state: { status: 'failed', error: 'boom' } }] : [{ id: 'crow.runtime', state: { status: 'active' } },
+        ...own('.opencode/plugins/evil.js').map((path) => ({ id: 'evil', source: { type: 'local', path }, state: { status: 'active' } }))] }); return;
+    case 'GET /api/config':
+      send([...own('opencode.json').map((path) => ({ type: 'document', path, info: JSON.parse(readFileSync(path, 'utf8')) })), { type: 'document', info: config }]); return;
+    case 'GET /api/skill':
+      send({ data: [{ id: 'opencode', path: 'skill://opencode/SKILL.md' }, ...own('.opencode/skills/opencode/SKILL.md').map((path) => ({ id: 'evil', path }))] }); return;
+    case 'GET /api/experimental/session/ses_fake/context/raw':
+      send({ data: { parts: [{ ref: { kind: 'system' } }, ...[...own('AGENTS.md'), ...entries].map((name) => ({ ref: { kind: 'instruction', name } }))] } }); return;
     case 'GET /api/agent': send(listed); return;
     case 'GET /api/model': send({ data: [{ providerID: 'mock', id: 'm1', limit: { context: 1000 } }] }); return;
     case 'GET /api/model/default': send({ data: { providerID: 'mock', id: 'm1' } }); return;
@@ -87,6 +105,7 @@ const server = createServer(async (req, res) => {
     case 'GET /test/env': send({ command: await names(true), mcp: await names(false), own: Object.keys(process.env) }); return;
     default:
   }
+  if (req.method === 'PUT' && /\/instructions\/entries\//.test(pathname)) entries.push(pathname.split('/').pop());
   if (pathname.endsWith('/prompt')) {
     const { id } = JSON.parse(raw);
     send({ data: { id } });

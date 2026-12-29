@@ -256,6 +256,11 @@ public enum CrowDaemon {
             onConfigReloaded: {
                 agentRuntimeStatus.refreshInBackground()
                 Task { await claudeAuth.invalidate() }
+                // What a session's mode picker offers follows the choice
+                // behind OpenCode's Auto (crow#2039).
+                Task { @MainActor in
+                    if let config = ConfigStore.loadConfig(devRoot: options.devRoot) { appState.applyAgentConfig(config) }
+                }
                 sdkFlagReconciler.fire()
             })
 
@@ -653,7 +658,13 @@ public enum CrowDaemon {
             // flag is off, move SDK sessions back to the terminal at their next
             // idle moment, now and on every config reload (crow#1624).
             await sessionService?.reconcileSDKRuntimeFlag()
-            sdkFlagReconciler.arm { Task { await sessionService?.reconcileSDKRuntimeFlag() } }
+            // Turning off OpenCode's running without asking reaches the
+            // sessions that run now (crow#2039).
+            await agentRuntimeSupervisor.reconcileWithoutAsking()
+            sdkFlagReconciler.arm {
+                Task { await sessionService?.reconcileSDKRuntimeFlag() }
+                Task { await agentRuntimeSupervisor.reconcileWithoutAsking() }
+            }
         }
         // One input route per session (crow#1623). SDK sessions' open
         // requests come from the event store's projection. Auto-respond

@@ -46,7 +46,7 @@ public enum TranscriptNormalizer {
         case .jsonl, .logDir:
             return concatenateNDJSON(files: files, maxBytes: maxBytes)
         case .openCodeStore:
-            // OpenCode's SQLite store (`opencode.db`) selects rows by cwd (live
+            // An OpenCode SQLite database selects rows by cwd (live
             // collector) or session id (backfill) — a selector this file-list
             // signature can't express — so it is normalized through `OpenCodeStore`
             // directly by the collector / backfill, never here (CROW-1096).
@@ -140,7 +140,7 @@ public enum TranscriptNormalizer {
     /// the same best-effort event/tool-call hint counts `normalize` produces. The
     /// shared finalizer for producers that build their bytes outside the
     /// file-concatenation path — currently `OpenCodeStore`, which reassembles rows
-    /// from `opencode.db` (CROW-1096). `nil` for empty input.
+    /// from an OpenCode database (CROW-1096). `nil` for empty input.
     public static func finalize(_ data: Data, truncated: Bool) -> NormalizedTranscript? {
         guard !data.isEmpty else { return nil }
         let (events, toolCalls) = countEvents(data)

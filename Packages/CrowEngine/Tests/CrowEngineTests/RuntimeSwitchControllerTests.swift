@@ -1653,22 +1653,115 @@ struct RuntimeSwitchControllerTests {
         #expect(f.managed.isEmpty)
         #expect(note.contains("stays on the SDK runtime, stopped") && note.contains("Send it a message"))
 
-        await #expect(throws: (any Error).self) {
-            _ = try await f.service.setRuntime(sessionID: f.session.id, to: .terminal)
+    }
+
+    /// crow#2039: `set-runtime` refuses an OpenCode session of every kind that
+    /// switches, both ways, before anything stops or closes, and the error is
+    /// about OpenCode, not about an agent the SDK runtime doesn't run. `force`
+    /// doesn't change that.
+    @Test func anOpenCodeSessionDoesntSwitchEitherWay() async throws {
+        for kind in [SessionKind.work, .review, .manager] {
+            for (from, to) in [(AgentRuntime.sdk, AgentRuntime.terminal), (.terminal, .sdk)] {
+                let f = fixture(runtime: from, kind: kind, agent: .openCode, conversation: "ses_1")
+                defer { cleanUp(f) }
+                f.host.transcripts.insert("ses_1")
+                let error = await #expect(throws: RuntimeSwitchError.self) {
+                    _ = try await f.service.setRuntime(sessionID: f.session.id, to: to, force: true)
+                }
+                #expect(error == .opencodeNotSwitchable(name: "switchy"), "\(kind) to \(to)")
+                #expect(error?.localizedDescription.contains("Start a new session on the other runtime instead.") == true)
+                #expect(f.current.agentRuntime == from && f.current.harnessConversationID == "ses_1")
+                #expect(!f.log.all.contains { $0 == "open" || $0 == "start" || $0.hasPrefix("stop") }, "\(f.log.all)")
+            }
         }
-        #expect(f.current.agentRuntime == .sdk && f.managed.isEmpty)
+    }
+
+    /// crow#2039: an OpenCode review's crash loop never opens a terminal, where
+    /// OpenCode would load the pull request's own config, also when the runner
+    /// failed before the review had a conversation. A job's doesn't either.
+    @Test func anOpenCodeReviewOrJobNeverFallsBackToATerminal() throws {
+        for kind in [SessionKind.review, .job] {
+            for conversation in ["ses_1", nil] as [String?] {
+                let f = fixture(runtime: .sdk, kind: kind, agent: .openCode, conversation: conversation)
+                defer { cleanUp(f) }
+                let note = try #require(f.service.fallBackToTerminalRuntime(sessionID: f.session.id))
+                #expect(note.contains("stays on the SDK runtime, stopped"), "\(kind)")
+                #expect(f.current.agentRuntime == .sdk && f.stored?.agentRuntime == .sdk, "\(kind)")
+                #expect(f.managed.isEmpty && !f.log.all.contains("open"), "\(kind): \(f.log.all)")
+            }
+        }
+    }
+
+    /// crow#2039: an OpenCode Manager with a conversation stays on the SDK
+    /// after a crash loop, since no terminal can resume it.
+    @Test func anOpenCodeManagerWithAConversationStaysOnTheSDK() throws {
+        let f = fixture(runtime: .sdk, kind: .manager, agent: .openCode, conversation: "ses_1")
+        defer { cleanUp(f) }
+        let note = try #require(f.service.fallBackToTerminalRuntime(sessionID: f.session.id))
+        #expect(note.contains("stays on the SDK runtime, stopped"))
+        #expect(f.current.agentRuntime == .sdk && f.current.harnessConversationID == "ses_1")
+        #expect(!f.log.all.contains("open"))
+    }
+
+    /// crow#2039: with the SDK runtime off, an OpenCode Manager gets its
+    /// terminal on a new conversation. Its id is set aside, in the store too,
+    /// since `opencode --session` with it fails, and the notice names it.
+    @Test func flagOffGivesAnOpenCodeManagerATerminalOnANewConversation() async throws {
+        let f = fixture(runtime: .sdk, kind: .manager, agent: .openCode, conversation: "ses_1")
+        defer { cleanUp(f) }
+        f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
+        f.host.flag = false
+        await f.service.reconcileSDKRuntimeFlag()
+        #expect(f.current.agentRuntime == .terminal && f.log.all.contains("open"), "\(f.log.all)")
+        #expect(f.current.harnessConversationID == nil && f.stored?.harnessConversationID == nil)
+        #expect(f.stored?.harnessConversationHistory == f.current.harnessConversationHistory)
+        #expect(f.host.problems.count == 1)
+        let notice = try #require(f.host.problems.first?.1)
+        #expect(notice.contains("ses_1") && notice.contains("starts a new conversation"))
+        #expect(!notice.contains("without opening a terminal"))
+    }
+
+    /// crow#2039: a handoff keeps the id for its brief; the new agent drops it.
+    @Test func aHandoffOfAnOpenCodeManagerKeepsItsConversationForTheBrief() async throws {
+        let f = fixture(runtime: .sdk, kind: .manager, agent: .openCode, conversation: "ses_1")
+        defer { cleanUp(f) }
+        try await f.service.runtimeSwitch.leaveSDKForHandoff(sessionID: f.session.id)
+        #expect(f.current.agentRuntime == .terminal)
+        #expect(f.current.harnessConversationID == "ses_1")
+        #expect(!f.log.all.contains("open"))
+    }
+
+    /// crow#2039: what the notice tells a review and a job to do. Neither is
+    /// sent to `relaunch-agent`: a review's terminal would load the pull
+    /// request's config. A closed session hears nothing.
+    @Test func flagOffTellsAnOpenCodeReviewAndJobToStartAgain() async throws {
+        for (kind, says) in [(SessionKind.review, "Start the review again"), (.job, "Run the job again")] {
+            let f = fixture(runtime: .sdk, kind: kind, agent: .openCode, conversation: "ses_1")
+            defer { cleanUp(f) }
+            f.host.flag = false
+            await f.service.reconcileSDKRuntimeFlag()
+            #expect(f.current.agentRuntime == .terminal && f.managed.isEmpty, "\(kind)")
+            let notice = try #require(f.host.problems.first?.1, "\(kind)")
+            #expect(notice.contains(says) && notice.contains("ses_1"), "\(notice)")
+            #expect(!notice.contains("relaunch-agent"), "\(notice)")
+
+            var closed = f.current
+            closed.status = .completed
+            #expect(RuntimeSwitchController.flagOffOpencodeNotice(closed, conversation: "ses_1") == nil)
+        }
     }
 
     /// crow#2037 review: the primary Manager's agent can change to OpenCode
-    /// while its old runner is busy, and the SDK runtime runs no OpenCode
-    /// Manager. It gets its terminal, as one that changed to Cursor does: on
-    /// the SDK nothing could start it, and `set-runtime` refuses it.
-    @Test func anOpenCodeManagerTheSDKDoesntRunGoesToItsTerminal() async throws {
+    /// while its old runner is busy. With no conversation it has nothing to
+    /// lose, so it gets its terminal when its runner can't run, as one that
+    /// changed to Cursor does, and hears that it starts a new conversation.
+    @Test func anOpenCodeManagerWithNoConversationGoesToItsTerminal() async throws {
         for agent in [AgentKind.openCode, .cursor] {
             let f = fixture(runtime: .sdk, kind: .manager, agent: agent, conversation: nil)
             defer { cleanUp(f) }
             f.service.managerDevRoot = { f.root.appendingPathComponent("devroot").path }
-            #expect(f.service.fallBackToTerminalRuntime(sessionID: f.session.id) == nil, "\(agent)")
+            let note = f.service.fallBackToTerminalRuntime(sessionID: f.session.id)
+            #expect(agent == .openCode ? note?.contains("starts a new conversation") == true : note == nil, "\(agent)")
             #expect(f.current.agentRuntime == .terminal, "\(agent)")
             #expect(f.log.all.contains("open"), "\(agent): \(f.log.all)")
 
@@ -1716,7 +1809,9 @@ struct RuntimeSwitchControllerTests {
         }
         #expect(!row(.work, .cursor))
         #expect(!row(.manager, .cursor))
-        #expect(!row(.work, .openCode), "until crow#2039")
+        for kind in [SessionKind.work, .review, .job, .manager] {
+            #expect(!row(kind, .openCode), "its two runtimes keep separate databases (crow#2039)")
+        }
     }
 
     // MARK: - Reviews (crow#1635)

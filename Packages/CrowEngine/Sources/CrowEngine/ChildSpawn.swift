@@ -203,17 +203,28 @@ extension ChildSpawn {
     /// session that never started on it (a terminal session), the mode its
     /// launch used for its kind.
     public static func parentPermissionMode(_ parent: Session, config: AppConfig) -> String {
-        // An OpenCode parent asked for `auto` runs in `default` (crow#2037).
-        AgentRuntimePermissionMode.effective(askedPermissionMode(parent, config: config), for: parent.agentKind)
+        // An OpenCode parent asked for `auto` runs in `default`, unless the
+        // operator chose for its kind to run without asking (crow#2039).
+        AgentRuntimePermissionMode.effective(
+            askedPermissionMode(parent, config: config), for: parent.agentKind,
+            withoutAsking: runsWithoutAsking(parent, config: config))
+    }
+
+    private static func runsWithoutAsking(_ parent: Session, config: AppConfig) -> Bool {
+        parent.agentRuntime == .sdk && config.sdkRuntime.runsWithoutAsking(agent: parent.agentKind, kind: parent.kind)
     }
 
     private static func askedPermissionMode(_ parent: Session, config: AppConfig) -> String {
         if let mode = parent.agentPermissionMode { return mode }
-        if parent.kind == .job { return AgentRuntimePermissionMode.job(autoPermissionMode: config.jobsAutoPermissionMode) }
+        let withoutAsking = runsWithoutAsking(parent, config: config)
+        if parent.kind == .job {
+            return AgentRuntimePermissionMode.job(
+                autoPermissionMode: config.jobsAutoPermissionMode, withoutAsking: withoutAsking)
+        }
         return AgentRuntimePermissionMode.initial(
             for: parent.kind, coderViewAutoPermissionMode: config.coderViewAutoPermissionMode,
             reviewAutoPermissionMode: config.reviewAutoPermissionMode,
-            managerAutoPermissionMode: config.managerAutoPermissionMode)
+            managerAutoPermissionMode: config.managerAutoPermissionMode, withoutAsking: withoutAsking)
     }
 
     /// The model and effort the child inherits: the parent's, when the parent
