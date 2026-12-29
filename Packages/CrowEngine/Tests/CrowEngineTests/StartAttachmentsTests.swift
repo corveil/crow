@@ -82,4 +82,43 @@ struct StartAttachmentsTests {
         #expect(StartAttachments.prompt("Look", listing: []) == "Look")
         #expect(StartAttachments.prompt(nil, listing: []) == nil)
     }
+
+    // MARK: - A recording's transcript (crow#2069)
+
+    @Test func aTranscriptIsOneTimedLinePerThingSaid() {
+        #expect(StartTranscript.text([(0.4, "When I press Save"), (5.6, "  "), (65.2, " the page\n goes blank ")])
+            == "[0:00] When I press Save\n[1:05] the page goes blank")
+        #expect(StartTranscript.text([]).isEmpty)
+        #expect(StartTranscript.clock(600) == "10:00")
+        #expect(StartTranscript.clock(-1) == "0:00")
+        #expect(StartTranscript.clock(.nan) == "0:00")
+    }
+
+    @Test func theFirstMessageCarriesWhatWasSaid() throws {
+        let f = Fixture()
+        defer { f.remove() }
+        try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
+        let video = AgentRuntimeAttachment(path: "/t/clip.mp4", name: "clip.mp4")
+        let name = StartTranscript.fileName(forVideo: "clip.mp4")
+        let url = f.root.appendingPathComponent(name)
+        let transcript = AgentRuntimeAttachment(path: url.path, name: name)
+
+        // Gone, or empty: the message is the words you typed.
+        #expect(StartAttachments.prompt("Fix it", transcriptsOf: [video, transcript]) == "Fix it")
+        try Data().write(to: url)
+        #expect(StartAttachments.prompt("Fix it", transcriptsOf: [transcript]) == "Fix it")
+
+        try Data("[0:00] It breaks".utf8).write(to: url)
+        let text = StartAttachments.prompt("Fix it", transcriptsOf: [video, transcript])
+        #expect(text.hasPrefix("Fix it\n\nWhat I say in the attached recording clip.mp4,"))
+        #expect(text.hasSuffix("\n[0:00] It breaks"))
+        // A Manager's one text: what was said, then the paths. Also with no text.
+        let brief = try #require(StartAttachments.prompt(nil, listing: [video, transcript]))
+        #expect(brief.hasPrefix("What I say in"))
+        #expect(brief.hasSuffix("[0:00] It breaks\n\nAttached files:\n- /t/clip.mp4\n- \(url.path)"))
+
+        // Too long for a message: cut, and it says where the rest is.
+        try Data(String(repeating: "a", count: StartTranscript.maxMessageCharacters + 1).utf8).write(to: url)
+        #expect(StartAttachments.prompt("", transcriptsOf: [transcript]).hasSuffix("[The rest is in \(url.path)]"))
+    }
 }

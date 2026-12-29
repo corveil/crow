@@ -935,7 +935,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
     window.fetch = async (url, opts) => {
       const name = decodeURIComponent(opts.headers['X-Filename']);
       uploads.push({ url, name, type: opts.headers['Content-Type'], body: opts.body });
-      if (name === 'huge.mov') return { ok: false, status: 413, json: async () => ({}) };
+      if (name === 'huge.zip') return { ok: false, status: 413, json: async () => ({}) };
       return { ok: true, json: async () => ({ path: '/art/' + name }) };
     };
   };
@@ -952,23 +952,23 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
 
   okFetch();
   input.value = '';
-  pick(fileInput, [{ name: 'huge.mov', type: 'video/quicktime', size: 5 }, { name: 'ok.md', type: '', size: 3 }]);
+  pick(fileInput, [{ name: 'huge.zip', type: 'application/zip', size: 5 }, { name: 'ok.md', type: '', size: 3 }]);
   await flush();
   check('a 413 is named as over the cap, the rest of the pick still lands',
     input.value === '/art/ok.md ' && !!failAlert()
-    && /Couldn’t attach huge\.mov: over the 10 MB upload limit/.test(failAlert().textContent));
+    && /Couldn’t attach huge\.zip: over the 10 MB upload limit/.test(failAlert().textContent));
   check('…and the alert keeps focus (the composer does not take it back)',
     doc.activeElement === failAlert().querySelector('.text-prompt-btn.primary'));
   closeAlert();
 
   okFetch();
   input.value = '';
-  pick(fileInput, [{ name: 'big.mp4', type: 'video/mp4', size: 11 * 1024 * 1024 },
+  pick(fileInput, [{ name: 'big.zip', type: 'application/zip', size: 11 * 1024 * 1024 },
     { name: 'x.bin', type: '', size: 11 * 1024 * 1024 }]);
   await flush();
   check('a file over 10 MB is refused before it is sent', uploads.length === 0 && input.value === '');
   check('…and several failures share one alert', !!failAlert() && doc.querySelectorAll('.modal-dialog-backdrop').length === 1
-    && /Couldn’t attach 2 files: big\.mp4 \(over the 10 MB upload limit\); x\.bin/.test(failAlert().textContent));
+    && /Couldn’t attach 2 files: big\.zip \(over the 10 MB upload limit\); x\.bin/.test(failAlert().textContent));
   closeAlert();
 
   // HEIC → JPEG through a mocked canvas; everything else is left alone.

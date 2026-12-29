@@ -58,7 +58,7 @@ const uploads = [];
 window.fetch = async (url, opts) => {
   const name = decodeURIComponent(opts.headers['X-Filename']);
   uploads.push({ url, name });
-  if (name === 'huge.mov') return { ok: false, status: 413, json: async () => ({}) };
+  if (name === 'huge.zip') return { ok: false, status: 413, json: async () => ({}) };
   if (name === 'offline.txt') throw new Error('network');
   return { ok: true, json: async () => ({ path: '/art/' + name }) };
 };
@@ -151,7 +151,7 @@ const alertText = () => { const b = doc.querySelector('.modal-dialog-backdrop');
   {
     const calls = setup();
     pick(realGet('terminal-file-input'), [
-      { name: 'huge.mov', type: 'video/quicktime', size: 1 },
+      { name: 'huge.zip', type: 'application/zip', size: 1 },
       { name: 'ok.txt', type: 'text/plain', size: 1 },
       { name: 'offline.txt', type: 'text/plain', size: 1 },
     ]);
@@ -159,12 +159,12 @@ const alertText = () => { const b = doc.querySelector('.modal-dialog-backdrop');
     check('the good file is pasted', calls.includes('paste:/art/ok.txt '));
     check('…without focusing the terminal under the alert (keys would reach the PTY)', !calls.includes('focus'));
     check('one alert names both failures and why', doc.querySelectorAll('.modal-dialog-backdrop').length === 1
-      && alertText().includes('Couldn’t attach 2 files: huge.mov (over the 10 MB upload limit); offline.txt (network error).'));
+      && alertText().includes('Couldn’t attach 2 files: huge.zip (over the 10 MB upload limit); offline.txt (network error).'));
     const calls2 = setup();
-    pick(realGet('terminal-file-input'), [{ name: 'huge.mov', type: 'video/quicktime', size: 1 }]);
+    pick(realGet('terminal-file-input'), [{ name: 'huge.zip', type: 'application/zip', size: 1 }]);
     await flush();
     check('when every file fails nothing is pasted, the alert still shows',
-      calls2.length === 0 && alertText().includes('Couldn’t attach huge.mov: over the 10 MB upload limit.'));
+      calls2.length === 0 && alertText().includes('Couldn’t attach huge.zip: over the 10 MB upload limit.'));
   }
 
   console.log('\nA session switch mid-upload does not paste into the new session:');

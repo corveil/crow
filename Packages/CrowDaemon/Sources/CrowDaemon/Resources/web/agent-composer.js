@@ -1141,12 +1141,11 @@ async function agentComposerAddFiles(files) {
   const sessionId = state.sessionId;
   const held = agentComposerFor(sessionId);
   const failures = [];
-  const limit = typeof MAX_ARTIFACT_UPLOAD_BYTES === 'number' ? MAX_ARTIFACT_UPLOAD_BYTES : 10 * 1024 * 1024;
   await Promise.all(files.map(async (picked) => {
     const file = typeof convertHeicToJpeg === 'function' ? await convertHeicToJpeg(picked) : picked;
     const name = file.name || 'file';
-    if (typeof file.size === 'number' && file.size > limit) {
-      failures.push({ name, reason: 'over the 10 MB upload limit' });
+    if (typeof file.size === 'number' && file.size > artifactUploadLimit(name)) {
+      failures.push({ name, reason: overUploadLimitReason(name) });
       return;
     }
     const image = /^image\//i.test(file.type || '');
@@ -1167,7 +1166,7 @@ async function agentComposerAddFiles(files) {
         body: file,
         credentials: 'same-origin',
       });
-      if (!res.ok) throw new Error(typeof uploadFailureReason === 'function' ? uploadFailureReason(res.status) : 'HTTP ' + res.status);
+      if (!res.ok) throw new Error(typeof uploadFailureReason === 'function' ? uploadFailureReason(res.status, name) : 'HTTP ' + res.status);
       const data = await res.json();
       if (!data || !data.name) throw new Error('the server returned no name');
       entry.name = data.name;

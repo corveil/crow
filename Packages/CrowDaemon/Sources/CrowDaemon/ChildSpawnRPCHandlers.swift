@@ -142,7 +142,8 @@ func runSpawnChild(
     do {
         let attention = await MainActor.run { sessionService?.attention }
         _ = try await AgentRuntimeLaunch.start(
-            sessionID: spawned.sessionID, prompt: spawned.prompt, attachments: files, appState: appState, runtime: agentRuntime,
+            sessionID: spawned.sessionID, prompt: StartAttachments.prompt(spawned.prompt, transcriptsOf: files),
+            attachments: files, appState: appState, runtime: agentRuntime,
             ledger: launches, attention: attention)
         result["agent_started"] = .bool(true)
     } catch {

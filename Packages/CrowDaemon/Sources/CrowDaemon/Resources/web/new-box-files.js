@@ -10,8 +10,10 @@
 // The files belong to one start. They leave the box with its text, and come
 // back with it when the start is refused or put back.
 
-// `items`: { key, name, status: 'uploading' | 'ready', image, src }. `draft` is
-// made with the first file.
+// `items`: { key, name, status: 'recording' | 'uploading' | 'ready', image, src }.
+// A video (new-box-record.js) also has { video, seconds, stage, note, extras }:
+// its length, what is being made from it, why it has no transcript or stills,
+// and their stored names. `draft` is made with the first file.
 function newBoxNewFiles() {
   return { draft: null, items: [] };
 }
@@ -20,8 +22,13 @@ function newBoxFileCount(d) {
   return d.files ? d.files.items.length : 0;
 }
 
+function newBoxRecordingNow(d) {
+  return !!d.files && d.files.items.some((f) => f.status === 'recording');
+}
+
+// Something attached isn't ready to send.
 function newBoxFilesUploading(d) {
-  return !!d.files && d.files.items.some((f) => f.status === 'uploading');
+  return !!d.files && d.files.items.some((f) => f.status !== 'ready');
 }
 
 // "the attached file", "the 3 attached files".
@@ -32,8 +39,12 @@ function newBoxFilesText(d) {
 
 // What Start sends for them: { attachments } or {}.
 function newBoxFileParams(d) {
-  const names = d.files ? d.files.items.filter((f) => f.status === 'ready').map((f) => f.name) : [];
+  const names = d.files ? d.files.items.filter((f) => f.status === 'ready').flatMap((f) => [f.name].concat(f.extras || [])) : [];
   return names.length ? { attachments: { draft: d.files.draft, names } } : {};
+}
+
+function newBoxFileEntry(name, status) {
+  return { key: agentComposerNewId(), name, status, image: false, src: null, video: isVideoFileName(name) };
 }
 
 // Upload `files` and show each at once. `changed()` draws the box.
@@ -41,33 +52,41 @@ async function newBoxAddFiles(d, files, changed) {
   if (d.busy || !files.length) return;
   // The files of the start being written now: a later one has its own.
   const held = d.files;
-  held.draft = held.draft || agentComposerNewId();
-  const failures = [];
-  await Promise.all(files.map(async (picked) => {
-    const entry = {
-      key: agentComposerNewId(), name: picked.name || 'file', status: 'uploading', image: false, src: null,
-    };
+  const results = await Promise.all(files.map((picked) => {
+    const entry = newBoxFileEntry(picked.name || 'file', 'uploading');
     held.items.push(entry);
-    changed();
-    const { data, reason } = await uploadArtifact(held.draft, picked);
-    // Removed while it uploaded.
-    if (!held.items.includes(entry)) return;
-    if (data && data.name) {
-      entry.name = data.name;
-      entry.status = 'ready';
-      entry.image = /\.(png|jpe?g|gif|webp)$/i.test(data.name);
-      entry.src = data.url || null;
-    } else {
-      held.items = held.items.filter((f) => f !== entry);
-      failures.push({ name: entry.name, reason: reason || 'the server returned no name' });
-    }
-    changed();
+    return newBoxUploadFile(held, entry, picked, changed);
   }));
+  const failures = results.filter(Boolean);
   if (failures.length) reportUploadFailures(failures);
+}
+
+// Upload one file for its chip, `entry`. Answers { name, reason } when it
+// failed, and takes the chip away.
+async function newBoxUploadFile(held, entry, file, changed) {
+  held.draft = held.draft || agentComposerNewId();
+  changed();
+  const { data, reason } = await uploadArtifact(held.draft, file);
+  // Removed while it uploaded.
+  if (!held.items.includes(entry)) return null;
+  if (!data || !data.name) {
+    held.items = held.items.filter((f) => f !== entry);
+    changed();
+    return { name: entry.name, reason: reason || 'the server returned no name' };
+  }
+  entry.name = data.name;
+  entry.image = /\.(png|jpe?g|gif|webp)$/i.test(data.name);
+  entry.src = data.url || null;
+  // An agent can't watch a video: it gets what is said in it, and stills.
+  if (entry.video) await newBoxReadVideo(held, entry, file, changed);
+  entry.status = 'ready';
+  changed();
+  return null;
 }
 
 function newBoxRemoveFile(d, key) {
   if (d.busy) return;
+  newBoxRecordDiscard(key);
   d.files.items = d.files.items.filter((f) => f.key !== key);
 }
 
@@ -79,17 +98,22 @@ function newBoxFileLabel(f) {
 function newBoxRenderFiles(tray, d, changed) {
   const items = d.files.items;
   const busy = !!d.busy;
-  const sig = JSON.stringify([busy, items.map((f) => [f.key, f.status, f.name])]);
+  const sig = JSON.stringify([busy, items.map((f) => [f.key, f.status, f.name, f.stage, f.note, f.seconds, f.poster])]);
   if (tray.__sig === sig) return;
   tray.__sig = sig;
   tray.replaceChildren();
   tray.hidden = !items.length;
+  const notes = tray.parentNode.querySelector('.nb-video-note');
+  notes.textContent = items.map((f) => f.note).filter(Boolean).join(' ');
+  notes.hidden = !notes.textContent;
   for (const f of items) {
     const label = newBoxFileLabel(f);
     const chip = el('div', 'agent-attachment');
     chip.classList.toggle('uploading', f.status === 'uploading');
     chip.title = f.status === 'uploading' ? 'Uploading ' + label + '…' : label;
-    if (f.image && f.src) {
+    if (f.video) {
+      newBoxDrawVideoChip(chip, f, label);
+    } else if (f.image && f.src) {
       const img = document.createElement('img');
       img.className = 'agent-attachment-thumb';
       img.src = f.src;

@@ -703,9 +703,24 @@ function shellEscapePath(p) {
   return p.replace(/([\s'"\\$`&|;<>()*?!#~\[\]{}])/g, '\\$1');
 }
 
-// crowd's per-file cap (Artifacts.swift `maxUploadBytes`). Checked here too so a
-// phone doesn't spend minutes sending a video the server will refuse with 413.
+// crowd's per-file caps (Artifacts.swift `maxUploadBytes` and, for a video,
+// `maxVideoUploadBytes`). Checked here too so a phone doesn't spend minutes
+// sending a file the server will refuse with 413.
 const MAX_ARTIFACT_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_ARTIFACT_VIDEO_BYTES = 500 * 1024 * 1024;
+
+// A video by its name, as crowd tells one (`videoExtensions`).
+function isVideoFileName(name) {
+  return /\.(mp4|webm|mov)$/i.test(name || '');
+}
+
+function artifactUploadLimit(name) {
+  return isVideoFileName(name) ? MAX_ARTIFACT_VIDEO_BYTES : MAX_ARTIFACT_UPLOAD_BYTES;
+}
+
+function overUploadLimitReason(name) {
+  return 'over the ' + artifactUploadLimit(name) / (1024 * 1024) + ' MB upload limit';
+}
 
 // Upload each file to the session's artifacts dir and return the escaped host
 // paths, in order. Shared by the terminal drop and picker and the Chat composer
@@ -730,8 +745,8 @@ async function uploadFilesAsArtifacts(sid, files) {
 async function uploadArtifact(sid, picked) {
   const file = await convertHeicToJpeg(picked);
   const name = file.name || 'file';
-  if (typeof file.size === 'number' && file.size > MAX_ARTIFACT_UPLOAD_BYTES) {
-    return { name, reason: 'over the 10 MB upload limit' };
+  if (typeof file.size === 'number' && file.size > artifactUploadLimit(name)) {
+    return { name, reason: overUploadLimitReason(name) };
   }
   try {
     const res = await fetch('/artifacts/' + encodeURIComponent(sid), {
@@ -745,7 +760,7 @@ async function uploadArtifact(sid, picked) {
       body: file,
       credentials: 'same-origin',
     });
-    if (!res.ok) return { name, reason: uploadFailureReason(res.status) };
+    if (!res.ok) return { name, reason: uploadFailureReason(res.status, name) };
     return { name, data: await res.json() };
   } catch (_) {
     return { name, reason: 'network error' };
@@ -753,8 +768,8 @@ async function uploadArtifact(sid, picked) {
 }
 
 // Artifacts.swift's POST statuses, in words.
-function uploadFailureReason(status) {
-  if (status === 413) return 'over the 10 MB upload limit';
+function uploadFailureReason(status, name) {
+  if (status === 413) return overUploadLimitReason(name);
   if (status === 400) return 'empty, or a name the server refused';
   if (status === 401 || status === 403) return 'not allowed — sign in again';
   return 'upload failed (HTTP ' + status + ')';

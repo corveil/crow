@@ -17,7 +17,8 @@ import Foundation
 public struct StartAttachments: Equatable, Sendable {
     public static let paramKey = "attachments"
     /// The most files one start takes.
-    public static let maxFiles = 50
+    /// A video brings its transcript and stills along.
+    public static let maxFiles = 100
 
     public var draft: UUID
     public var names: [String]
@@ -93,14 +94,22 @@ public struct StartAttachments: Equatable, Sendable {
         }
     }
 
+    /// `prompt` with what was said in the attached recordings after it, so the
+    /// agent reads it without opening a file. The video itself is a path.
+    public static func prompt(_ prompt: String, transcriptsOf files: [AgentRuntimeAttachment]) -> String {
+        let texts = files.compactMap(StartTranscript.section(for:))
+        return ([prompt] + texts).filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+
     /// `prompt` with the files listed after it, for a Manager: its brief is
     /// one text (a terminal's launch argument, an SDK Manager's first
     /// message). The list reads as the runner's own does
     /// (`attachmentContent`, bridge.mjs).
     public static func prompt(_ prompt: String?, listing files: [AgentRuntimeAttachment]) -> String? {
         guard !files.isEmpty else { return prompt }
+        let prompt = Self.prompt(prompt ?? "", transcriptsOf: files)
         let list = (["Attached files:"] + files.map { "- \($0.path)" }).joined(separator: "\n")
-        guard let prompt, !prompt.isEmpty else { return list }
+        guard !prompt.isEmpty else { return list }
         return prompt + "\n\n" + list
     }
 }

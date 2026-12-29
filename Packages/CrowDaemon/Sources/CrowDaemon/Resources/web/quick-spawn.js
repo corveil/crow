@@ -410,9 +410,15 @@ function quickSpawnCard(hostOn) {
   const tray = el('div', 'agent-attachments nb-files');
   tray.hidden = true;
   box.appendChild(tray);
+  // What an attached video lacks (new-box-record.js).
+  const note = el('div', 'nb-video-note');
+  note.setAttribute('role', 'status');
+  note.hidden = true;
+  box.appendChild(note);
   const bar = el('div', 'qs-bar');
   bar.appendChild(newBoxAttachControl(quickSpawnAddFiles));
   bar.appendChild(dictationControl(d, quickSpawnRerender));
+  bar.appendChild(newBoxRecordControl(d));
   bar.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
   box.appendChild(bar);
   card.appendChild(box);
@@ -657,6 +663,9 @@ function quickSpawnUpdate(card) {
   newBoxRenderFiles(card.querySelector('.nb-files'), d, () => quickSpawnRerender());
   card.querySelector('.nb-attach').disabled = busy;
   dictationRender(card, d, quickSpawnRerender);
+  // One of them has the microphone at a time.
+  card.querySelector('.nb-record').disabled = busy || newBoxRecordOn() || dictationActive(d);
+  if (newBoxRecordOn()) card.querySelector('.nb-mic').disabled = true;
 
   // The Host select asks for the machines for this workspace: on every open,
   // and when the workspace changes. It follows whether this browser is local,
