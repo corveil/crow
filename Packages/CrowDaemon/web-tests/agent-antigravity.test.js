@@ -222,6 +222,14 @@ const cardOf = (T, req) => T.$('#agent-log .agent-approval[data-request="' + req
     check('its text shows', /WOKEN: the daemon ended\./.test(log) && /Self turn over\./.test(log));
     check('its end is a guess, and says so', notices(T).some((n) => /doesn't say when such a turn ends/.test(n)));
     check('a command left running is named', notices(T).some((n) => /left this running: sleep 4; echo daemon-end/.test(n)));
+    const tasks = events.filter((e) => e.type === 'task.updated').map((e) => e.payload);
+    const [daemon] = tasks.filter((t) => t.kind === 'shell' && t.status === 'running');
+    const [schedule] = tasks.filter((t) => t.kind === 'monitor' && t.status === 'running');
+    check('a daemon and a schedule are background work', !!daemon && !!schedule);
+    const chip = (view, task) => text(view.row(task));
+    const upTo = (task) => later(events.slice(0, events.findIndex((e) => e.type === 'task.updated' && e.payload.task_id === task.task_id) + 1));
+    check('a daemon that still runs reads so', /Running in background/.test(chip(await open(upTo(daemon)), daemon)));
+    check('and as ended once it has', !/Running in background/.test(chip(T, daemon)) && /Completed/.test(chip(T, daemon)));
     const at = events.findIndex((e) => e.type === 'turn.started' && /self1$/.test(e.payload.turn_id));
     const during = await open(later(events.slice(0, at + 2)));
     check('while it runs the session can be stopped', !during.doc.getElementById('agent-stop')

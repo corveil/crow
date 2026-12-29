@@ -1420,11 +1420,14 @@ struct AgentRuntimeSupervisorTests {
             return s.f.event("task.updated", payload)
         }
         // Claude Code's task ids, then the Codex runner's: a command or a
-        // subagent past its turn is a task named by its row (crow#1870).
+        // subagent past its turn is a task named by its row (crow#1870). Then
+        // a daemon and a schedule Antigravity left running (crow#2044).
         let codexItem = "item:codex:019f3b2a-0000-7000-8000-0000000000aa"
+        let antigravityItem = "item:antigravity:019f3b2a-0000-7000-8000-0000000000bb"
         for (id, kind) in [
             ("b1", "shell"), ("m1", "monitor"), ("k1", "subagent"),
             ("\(codexItem):call_dev", "shell"), ("\(codexItem):call_spawn#run2", "subagent"),
+            ("\(antigravityItem):daemon", "shell"), ("\(antigravityItem):schedule", "monitor"),
         ] {
             s.runner.emit(task(id, kind, "running"))
             #expect(await Self.eventually { s.info().liveTasks == [id] })

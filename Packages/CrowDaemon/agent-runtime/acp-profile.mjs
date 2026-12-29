@@ -80,7 +80,7 @@ const FLAGS = ['gateway', 'reviews', 'rejectionEndsTurn', 'promptsJoin', 'starts
  * @property {Function} [turnEnd]   `({lastChunk, declined}) => {failure} | {declined: true} | null`: how a turn that ended with `end_turn` really
  *   ended. `lastChunk` is the last update's text, when that was the main agent's text; `declined`: an approval was turned down, and nothing new came after it.
  * @property {boolean} [startsTurns]  The agent begins turns by itself, with no prompt, and doesn't say when one is over (acp-events.mjs).
- * @property {Function} [leftRunning]  `(call) => boolean`: this call goes on after its turn, and says later how it ended.
+ * @property {Function} [leftRunning]  `(call) => boolean`: this call goes on after its turn, and says later how it ended. It is a task until then, so the runner isn't stopped for being idle.
  * @property {Function} [steer]     `({sessionId, commandId, prompt}) => [method, params] | null`: put a message into the running turn. Its
  *   answer means the agent has it. Without one a steer waits its turn.
  * @property {boolean} [promptsJoin]  A prompt sent during a turn goes into it. The agent answers the earlier prompt then, and the work goes on

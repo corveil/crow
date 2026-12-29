@@ -15,6 +15,7 @@
 //   plan            a plan, then a tool call and text
 //   wait            runs until it is cancelled
 //   hang            runs, and ignores the cancel too
+//   serve           starts a command that goes on after the turn
 //   die             exits in the middle of the turn
 //   strange         updates and a request nobody knows, then text
 //   mode <id>       changes its own mode, then text
@@ -115,6 +116,10 @@ export function createMockAgent({ write, exit }, config = {}) {
       case 'wait': case 'hang':
         say(s, 'Working');
         return new Promise((resolve) => { running.resolve = resolve; running.ignoreCancel = word === 'hang'; if (running.cancelled && word === 'wait') resolve('cancelled'); });
+      case 'serve':
+        update(s, { sessionUpdate: 'tool_call', toolCallId: call.toolCallId, title: 'npm run dev', kind: 'execute', rawInput: { CommandLine: 'npm run dev -- --token abc', IsDaemon: true }, status: 'in_progress' });
+        say(s, 'Serving.');
+        return 'end_turn';
       case 'die':
         say(s, 'About to');
         update(s, { sessionUpdate: 'tool_call', ...call, status: 'in_progress' });

@@ -932,9 +932,9 @@ export function createAcpBridge(deps) {
 
   return {
     translator, handle, load, forceStop, setOptions, close, done, importHistory,
-    // ACP's version 1 names no background work, so there is none to stop.
-    stopTask: async (taskId) => ({ task_id: taskId, stopped: false, reason: 'unknown_task' }),
-    stopAllTasks: async () => [],
+    // ACP's version 1 has no way to stop work that outlived its turn. It ends with the process.
+    stopTask: async (taskId) => ({ task_id: taskId, stopped: false, reason: translator.liveTasks.some((t) => t.task_id === taskId) ? 'unsupported' : 'unknown_task' }),
+    stopAllTasks: async () => translator.liveTasks.map((t) => ({ task_id: t.task_id, stopped: false, reason: 'unsupported' })),
     optionsInEffect: async () => ({ model: current('model'), effort: current('effort') }),
     get pendingCount() { return pending.size; },
     get pendingRequestIds() { return Array.from(pending.keys()); },

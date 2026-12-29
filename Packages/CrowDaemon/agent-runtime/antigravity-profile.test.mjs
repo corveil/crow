@@ -5,8 +5,9 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,6 +50,7 @@ test('every recording: valid events, each turn over once, and nothing left open'
     assert.equal(new Set(started).size, started.length, file);
     assert.deepEqual(t.rows.filter((r) => !FINAL.includes(r.status)), [], file);
     assert.equal(t.bridge.pendingCount, 0, file);
+    assert.deepEqual(t.bridge.translator.liveTasks, [], file);
     assert.deepEqual(t.bridge.translator.held, { items: 0, coalescing: 0, streams: 0, requests: 0, children: 0, unclaimed: 0 }, file);
   }
 });
@@ -234,6 +236,53 @@ test('only a call that names its conversation is a subagent\'s', () => {
   assert.equal(profile.sessionOf({ sessionId: 's', update: { toolCallId: `${child}:call_1` } }), child);
   for (const toolCallId of [undefined, 7, 'call_1', child, `${child}:`, `x${child}:call_1`]) assert.equal(profile.sessionOf({ sessionId: 's', update: { toolCallId } }), null, String(toolCallId));
   assert.equal(profile.sessionOf({}), null);
+});
+
+// --- The runner's own process ---------------------------------------------------------------
+
+test('runner.mjs runs Antigravity: its process is on file while it has the conversation, and a daemon counts as live work', { timeout: 60_000 }, async (t) => {
+  // Short: a socket's path has a limit.
+  const dir = mkdtempSync(join(tmpdir(), 'cra-'));
+  const file = (name) => join(dir, name);
+  const mock = fileURLToPath(new URL('fixtures/acp/mock-agent.mjs', import.meta.url));
+  const modes = ['default', 'plan', 'accept-edits'].map((id) => ({ id, name: id }));
+  writeFileSync(file('agy'), `#!/bin/sh\nexec '${process.execPath}' '${mock}' '${JSON.stringify({ version: '1.6.5', modes })}' "$@"\n`);
+  chmodSync(file('agy'), 0o755);
+  writeFileSync(file('s.json'), JSON.stringify({ session_id: 's', runner_id: 'r1' }));
+  const runner = spawn(process.execPath, [fileURLToPath(new URL('runner.mjs', import.meta.url)), '--session', 's', '--socket', file('s.sock'), '--record', file('s.json')],
+    { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: dir } });
+  const exited = new Promise((resolve) => { runner.on('exit', resolve); });
+  t.after(() => { runner.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+  const soon = async (got, what) => { for (let i = 0; i < 1500; i += 1) { const v = got(); if (v) return v; await new Promise((r) => { setTimeout(r, 20); }); } throw new Error(`${what} didn't come`); };
+  await soon(() => existsSync(file('s.sock')), 'the socket');
+  const connect = () => {
+    const frames = [];
+    let rest = '';
+    const socket = createConnection(file('s.sock')).setEncoding('utf8').on('error', () => {});
+    socket.on('data', (d) => { const lines = (rest + d).split('\n'); rest = lines.pop(); frames.push(...lines.map((l) => JSON.parse(l))); });
+    const send = (frame) => socket.write(`${JSON.stringify(frame)}\n`);
+    send({ type: 'hello', protocol: 1, crowd_version: 't', ack_through: 0 });
+    return { frames, send, result: (id) => soon(() => frames.find((f) => f.type === 'result' && f.command_id === id), `the result of ${id}`) };
+  };
+  const c = connect();
+  c.send({ type: 'start', command_id: 'c1', options: { cwd: dir, harness: 'antigravity', binary: file('agy') } });
+  assert.equal((await c.result('c1')).ok, true, JSON.stringify(c.frames));
+  const { pid } = JSON.parse(readFileSync(file('s.agent'), 'utf8'));
+  assert.equal(process.kill(pid, 0), true);
+  c.send({ type: 'message', command_id: '00000000-0000-4000-8000-000000000001', text: 'serve' });
+  await soon(() => c.frames.some((f) => f.type === 'event' && f.event.type === 'turn.completed'), 'the turn\'s end');
+  // A crowd that connects now.
+  const later = connect();
+  const { live_tasks: live } = await soon(() => later.frames.find((f) => f.type === 'welcome'), 'the welcome');
+  assert.equal(live.length, 1);
+  later.send({ type: 'shutdown', command_id: 'c2', reason: 'stopped', when: 'now' });
+  const last = await soon(() => later.frames.filter((f) => f.type === 'event').map((f) => f.event).find((e) => e.type === 'session.ended'), 'the session\'s end');
+  const ends = later.frames.filter((f) => f.type === 'event' && f.event.type === 'task.updated').map((f) => f.event.payload);
+  assert.deepEqual([ends.at(-1).task_id, ends.at(-1).status, ends.at(-1).description], [live[0], 'interrupted', 'npm']);
+  later.send({ type: 'ack', through: last.runner_seq });
+  assert.equal(await exited, 0);
+  assert.equal(existsSync(file('s.agent')), false, 'it is gone, so nothing has the conversation');
+  assert.throws(() => process.kill(pid, 0));
 });
 
 // --- The sign-in probe --------------------------------------------------------------------

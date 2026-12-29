@@ -11,7 +11,7 @@ import { mkdtempSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { MAX_LEFT_RUNNING, SELF_TURN_CODE, SELF_TURN_QUIET_MS, SELF_TURN_STOPPED_MS, failureOf } from './acp-events.mjs';
+import { SELF_TURN_CODE, SELF_TURN_QUIET_MS, SELF_TURN_STOPPED_MS, failureOf } from './acp-events.mjs';
 import { createAgentOwner } from './agent-owner.mjs';
 import { RETIRED_EXIT_WAIT_MS } from './codex-bridge.mjs';
 import { INTERRUPT_TIMEOUT_MS } from './bridge.mjs';
@@ -341,7 +341,7 @@ test('one that fails says so, and one cut by a crash is interrupted', async () =
 
 // --- Calls that go on, and turns that ended otherwise --------------------------------
 
-test('a call that goes on after its turn is over, said, and says how it ended later', async () => {
+test('a call that goes on after its turn stays open as a task, is named, and says how it ended later', async () => {
   const t = await loaded({ config: { ignore: ['session/prompt'] } });
   t.send('serve');
   await until(() => t.bridge.translator.openTurnId);
@@ -351,27 +351,67 @@ test('a call that goes on after its turn is over, said, and says how it ended la
   t.agent.send({ id: t.agent.received.at(-1).id, result: { stopReason: 'end_turn' } });
   await t.ended(1);
   const status = (id) => t.rows.find((r) => r.item_id.endsWith(id)).status;
-  assert.deepEqual([status(':d'), status(':w')], ['completed', 'interrupted']);
+  const live = () => t.bridge.translator.liveTasks.map((x) => x.task_id.split(':').at(-1));
+  assert.deepEqual(live(), ['d'], 'crowd and the runner see that it still runs');
+  assert.deepEqual([status(':d'), status(':w')], ['running', 'interrupted']);
   assert.match(t.notices('left_running')[0].text, /Mock left this running: make d\. It can start a turn by itself/);
   await t.call('d', 'in_progress', daemon);
   await t.call('d', 'failed', { content: [{ type: 'content', content: { type: 'text', text: 'port in use' } }] });
   assert.equal(status(':d'), 'failed');
+  assert.deepEqual(live(), []);
+  assert.deepEqual(t.ofType('task.updated').map((x) => [x.kind, x.status, x.description, x.item_id === x.task_id, !!x.ended_at]), [['shell', 'running', 'serve', true, false], ['shell', 'failed', 'serve', true, true]]);
   assert.equal(t.rows.find((r) => r.item_id.endsWith(':d')).output_text, 'port in use');
   assert.equal(t.ofType('turn.started').length, 1, 'its end alone is no turn');
   assert.equal(t.bridge.translator.held.items, 0);
   valid(t);
 });
 
-test('of many such calls the oldest are forgotten, and a stop forgets them all', async () => {
+test('a stop ends each such call and its task, once', async () => {
   const t = await loaded({ config: { ignore: ['session/prompt'] } });
   t.send('serve');
   await until(() => t.bridge.translator.openTurnId);
-  for (let i = 0; i < MAX_LEFT_RUNNING + 5; i += 1) await t.call(`d${i}`, 'in_progress', { rawInput: { daemon: true } });
+  for (const id of ['a', 'b']) await t.call(id, 'in_progress', { rawInput: { daemon: true } });
   t.agent.send({ id: t.agent.received.at(-1).id, result: { stopReason: 'end_turn' } });
   await t.ended(1);
-  assert.equal(t.bridge.translator.held.items, MAX_LEFT_RUNNING);
+  const { translator } = t.bridge;
+  assert.deepEqual([translator.held.items, translator.liveTasks.length], [2, 2]);
+  for (let i = 0; i < 2; i += 1) await t.call('a', 'completed');
+  assert.equal(translator.liveTasks.length, 1);
   t.bridge.forceStop();
-  assert.equal(t.bridge.translator.held.items, 0);
+  assert.deepEqual([translator.held.items, translator.liveTasks], [0, []]);
+  assert.deepEqual(t.ofType('task.updated').map((x) => [x.task_id.slice(-2), x.status]), [[':a', 'running'], [':b', 'running'], [':a', 'completed'], [':b', 'interrupted']]);
+  assert.equal(t.ofType('turn.started').length, 1);
+  valid(t);
+});
+
+test('such a call that the process\'s end cuts was never left running, and only the client\'s own process can be', async () => {
+  const daemon = { rawInput: { command: 'serve', daemon: true } };
+  for (const end of [(t) => t.bridge.forceStop(), (t) => t.mock.last.end(1), (t) => t.bridge.close()]) {
+    const t = await loaded({ config: { ignore: ['session/prompt'] } });
+    t.send('serve');
+    await until(() => t.bridge.translator.openTurnId);
+    await t.call('d', 'in_progress', daemon);
+    end(t);
+    await until(() => t.statuses().length);
+    assert.equal(t.rows.find((r) => r.kind === 'tool_call').status, 'interrupted');
+    assert.deepEqual([t.notices('left_running').length, t.ofType('task.updated').length], [0, 0]);
+    valid(t);
+  }
+});
+
+test('Crow can\'t stop one alone, and says so; a wait of the agent\'s is a monitor', async () => {
+  const t = await loaded({ config: { ignore: ['session/prompt'] } });
+  t.send('serve');
+  await until(() => t.bridge.translator.openTurnId);
+  await t.call('s', 'in_progress', { name: 'schedule', kind: 'other', rawInput: { daemon: true, prompt: 'secret words' } });
+  t.agent.send({ id: t.agent.received.at(-1).id, result: { stopReason: 'end_turn' } });
+  await t.ended(1);
+  const [task] = t.bridge.translator.liveTasks;
+  assert.deepEqual([task.kind, task.description], ['monitor', 'schedule']);
+  assert.deepEqual(await t.bridge.stopTask(task.task_id), { task_id: task.task_id, stopped: false, reason: 'unsupported' });
+  assert.equal((await t.bridge.stopTask('x')).reason, 'unknown_task');
+  assert.deepEqual(await t.bridge.stopAllTasks(), [{ task_id: task.task_id, stopped: false, reason: 'unsupported' }]);
+  valid(t);
 });
 
 test('end_turn after a failure or a decline isn\'t a turn that went well', async () => {
