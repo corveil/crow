@@ -89,3 +89,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0050 | [The five terminal-only agents: four move to a runtime, and Grok Build replaces Cursor](./0050-terminal-only-agents-verdicts.md) | Accepted | 2026-12-27 |
 | 0051 | [An epic's cascade runs in a work session, and its tickets are its children](./0051-an-epics-cascade-runs-in-a-work-session.md) | Accepted | 2026-12-28 |
 | 0052 | [Speech is transcribed on the machine crowd runs on](./0052-dictation-is-transcribed-on-crowds-mac.md) | Accepted | 2026-12-29 |
+| 0053 | [crowd sends Web Push itself, to devices that turn it on](./0053-web-push-from-crowd.md) | Accepted | 2026-12-29 |

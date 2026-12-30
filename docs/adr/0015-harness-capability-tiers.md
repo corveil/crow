@@ -281,6 +281,11 @@ deliberate, documented gaps (full grid in the
 > follows a symlinked parent out of it, and re-checks every path. A failed or
 > incomplete strip now stops the review rather than letting it continue.
 
+> **Amendment (2026-12-29):** the Antigravity strip, and with it the
+> `ReviewCloneRestrip.paths` union, also removes `.agent/`, `_agents/` and
+> `_agent/`, the other names `agy` accepts for `.agents/`. The strip and the restore before
+> `git pull` share one list (`antigravityReviewCloneStripPaths`), as Codex's do.
+
 > **Amendment (2026-07-28, #902):** Antigravity's **review** gap — recorded as a
 > Tier-2 deferral (its `autoLaunchCommand(.review)` returned `nil`, so a review
 > session assigned to it never launched) — **closes**. Review now dispatches the

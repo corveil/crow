@@ -107,7 +107,7 @@ public enum SessionNeeds {
 
     /// A notification that only says the agent is at its prompt (Grok passes
     /// its own through): a finished turn, not a request.
-    nonisolated static func isIdleNotice(_ type: String) -> Bool { type.lowercased().contains("idle") }
+    public nonisolated static func isIdleNotice(_ type: String) -> Bool { type.lowercased().contains("idle") }
 
     /// The agent's last run failed. A usage limit isn't one: it ends by
     /// itself, and Crow sends what it held back then (CROW-1541).

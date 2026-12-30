@@ -33,6 +33,10 @@ struct ReviewCloneRestripTests {
         #expect(skill == template, "the two halves of crow-review-pr must stay byte-identical")
         #expect(skill.contains(ReviewCloneRestrip.cliCommand),
                 "SKILL.md lost the CROW-1492 daemon re-strip")
+        for path in ReviewCloneRestrip.paths {
+            #expect(skill.contains("`\(path)`") || skill.contains("`\(path)/`"),
+                    "SKILL.md doesn't name \(path), which the re-strip removes")
+        }
         #expect(skill.contains("CROW-960"))
         #expect(skill.contains("CROW-1492"))
         // CROW-1492: the agent's own sandboxed `rm` can't remove

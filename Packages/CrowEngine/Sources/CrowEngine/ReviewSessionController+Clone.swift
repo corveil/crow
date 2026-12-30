@@ -160,14 +160,14 @@ extension ReviewSessionController {
         // but a non-fast-forward merge that touches them refuses ("local changes
         // would be overwritten"); since the pull is `try?`-swallowed, that would
         // leave the clone at the stale head while `.crow-review-prompt.md` is
-        // rewritten with the current PR URL. Restore both stripped layers
-        // (`.agents/` **and** `.gemini/`, #902 review r7) first, for parity with the
+        // rewritten with the current PR URL. Restore every stripped layer
+        // first, from the strip's own list, for parity with the
         // `.codex`/`.cursor`/`.grok` arms and clean re-prep. This is re-prep
         // hygiene, NOT the security boundary: the load-bearing defense is the strip
         // in `prepareWorktreeForAgentLaunch`, which re-fires on every launch after
         // the SKILL's `gh pr checkout` may have restored a committed layer.
         if reviewAgentKind == .antigravity {
-            for path in [".agents", ".gemini"] {
+            for path in Self.antigravityReviewCloneStripPaths {
                 try await bestEffortGit("git", "-C", clonePath, "checkout", "--", path)
             }
         }

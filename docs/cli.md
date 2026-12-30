@@ -170,9 +170,13 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow new-terminal`](#crow-new-terminal) | Create a terminal tab inside Crow (tmux) |
 | [`crow notifications`](#crow-notifications) | Read and write notification settings |
 | [`crow notifications add-sound`](#crow-notifications-add-sound) | Add a custom notification sound |
+| [`crow notifications devices`](#crow-notifications-devices) | List the phones and browsers that get push notifications |
 | [`crow notifications get`](#crow-notifications-get) | Show notification settings |
+| [`crow notifications remove-device`](#crow-notifications-remove-device) | Stop push notifications to a device |
 | [`crow notifications remove-sound`](#crow-notifications-remove-sound) | Remove a custom notification sound |
 | [`crow notifications set`](#crow-notifications-set) | Change notification settings |
+| [`crow notifications set-device`](#crow-notifications-set-device) | Choose which notifications a device gets by push |
+| [`crow notifications test-push`](#crow-notifications-test-push) | Send a test push to one device, or to all |
 | [`crow open-in-vscode`](#crow-open-in-vscode) | Open the session's worktree in VS Code on the host |
 | [`crow open-terminal`](#crow-open-terminal) | Open a macOS Terminal.app window at the session's worktree (host GUI) |
 | [`crow page`](#crow-page) | Register and list the decision pages this machine published |
@@ -2986,12 +2990,12 @@ crow new-terminal --session <session> --cwd <cwd> [--name <name>] [--command <co
 Read and write notification settings.
 
 ```
-crow notifications <get|set|add-sound|remove-sound>
+crow notifications <get|set|add-sound|remove-sound|devices|set-device|remove-device|test-push>
 ```
 
 Notifications cascade: a notification fires only if globalMute is off, the matching global category toggle is on, AND the per-event toggle is on. Global flags apply to every event; the --event-* flags apply to the single event named by --event.
 
-Subcommands: [`get`](#crow-notifications-get), [`set`](#crow-notifications-set), [`add-sound`](#crow-notifications-add-sound), [`remove-sound`](#crow-notifications-remove-sound).
+Subcommands: [`get`](#crow-notifications-get), [`set`](#crow-notifications-set), [`add-sound`](#crow-notifications-add-sound), [`remove-sound`](#crow-notifications-remove-sound), [`devices`](#crow-notifications-devices), [`set-device`](#crow-notifications-set-device), [`remove-device`](#crow-notifications-remove-device), [`test-push`](#crow-notifications-test-push).
 
 ---
 
@@ -3012,6 +3016,18 @@ Copies a .wav, .mp3, or .aiff file into Crow's sound library (~/Library/Applicat
 
 ---
 
+## `crow notifications devices`
+
+List the phones and browsers that get push notifications.
+
+```
+crow notifications devices
+```
+
+Push reaches a device with Crow closed. It is turned on from the device itself: Settings → Notifications → Push. On an iPhone or iPad, add Crow to the Home Screen first and open it from there.
+
+---
+
 ## `crow notifications get`
 
 Show notification settings.
@@ -3025,6 +3041,20 @@ Lists the global toggles, every event's effective settings, the built-in sound n
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--event` | `<event>` | no | Restrict the event list to one event. Values: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `agentExited`, `agentRuntimeFallback`, `ciQueueDecision`, `reviewFailed`, `configReloaded`. |
+
+---
+
+## `crow notifications remove-device`
+
+Stop push notifications to a device.
+
+```
+crow notifications remove-device <id>
+```
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<id>` | yes | Device id, from `crow notifications devices` |
 
 ---
 
@@ -3073,6 +3103,39 @@ Spoken notifications: --voice-enabled turns on speech globally (off by default);
 | `--event-sound-name` | `<event-sound-name>` | no | Sound for this event (a built-in or custom sound name) |
 | `--event-voice-enabled`, `--no-event-voice-enabled` | — | no | Whether this event is spoken |
 | `--event-voice-template` | `<event-voice-template>` | no | What this event says, e.g. "{session} needs you"; "" resets to the default |
+
+---
+
+## `crow notifications set-device`
+
+Choose which notifications a device gets by push.
+
+```
+crow notifications set-device <id> --events <events>
+```
+
+needs_you sends only what waits on you. all adds finished turns, merges, branch updates and new workspaces. The settings of `crow notifications set` apply on top.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<id>` | yes | Device id, from `crow notifications devices` |
+| `--events` | `<events>` | yes | needs_you or all. Values: `needs_you`, `all`. |
+
+---
+
+## `crow notifications test-push`
+
+Send a test push to one device, or to all.
+
+```
+crow notifications test-push [--device <device>]
+```
+
+Sent whatever the notification settings say, also while muted.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--device` | `<device>` | no | Device id (default: every device) |
 
 ---
 
@@ -3925,7 +3988,7 @@ Remove PR-supplied harness config from a review session's clone.
 crow review restrip --session <session>
 ```
 
-Run right after `gh pr checkout` in a review session. Checkout restores the PR head's harness config (.cursor, .grok, .agents, .gemini, .muse, .codex, .mcp.json, .claude/settings.json, .claude/settings.local.json), and this removes it again (CROW-960).
+Run right after `gh pr checkout` in a review session. Checkout restores the PR head's harness config (.cursor, .grok, .agents, .agent, _agents, _agent, .gemini, .muse, .codex, .mcp.json, .claude/settings.json, .claude/settings.local.json), and this removes it again (CROW-960).
 
 The daemon does the removal, outside the agent's sandbox, because Claude Code's sandbox blocks writes to .claude/settings*.json. It acts only on the session's own clone under {devRoot}/crow-reviews/, and refuses any other kind of session. Working tree only: the files stay in git, so `git show HEAD:<path>` still shows them. It never deletes .claude/ itself.
 

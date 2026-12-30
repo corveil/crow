@@ -1103,6 +1103,31 @@ public enum CrowDaemon {
         // can take up to 20 s, and nothing at startup depends on the answer.
         agentRuntimeStatus.refreshInBackground()
 
+        // Push to phones and browsers with Crow closed (ADR 0053). Idle until a
+        // device turns it on.
+        let pushDevRoot = options.devRoot
+        let webPush = WebPushService(
+            settings: { ConfigStore.loadConfig(devRoot: pushDevRoot)?.notifications },
+            snapshot: { await MainActor.run { WebPushService.sessionStates(appState) } })
+        await eventHub.observeNotifications { event, key, title, body in
+            Task { await webPush.notify(event, key: key, title: title, body: body) }
+        }
+        _ = await eventHub.subscribe { frame in
+            guard frame == EventHub.changedFrame else { return }
+            Task { await webPush.noteChange() }
+        }
+        await MainActor.run {
+            tracker.onNewReviewRequests = { requests in
+                Task {
+                    for request in requests {
+                        await webPush.notify(
+                            .reviewRequested, key: request.id,
+                            title: "Review requested — \(request.repo)#\(request.prNumber)", body: request.title)
+                    }
+                }
+            }
+        }
+
         let commandRouter = makeCommandRouter(
             appState: appState, store: store, git: git, devRoot: options.devRoot,
             cockpit: cockpit, tracker: tracker,
@@ -1133,6 +1158,7 @@ public enum CrowDaemon {
             machineDispatch: machineDispatch,
             hostSampler: hostSampler,
             releases: releases,
+            webPush: webPush,
             fallback: engineFallback)
         dispatchRouter.router = commandRouter
         _ = machineDispatch.start()

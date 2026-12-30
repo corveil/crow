@@ -3176,6 +3176,41 @@ Delete a custom sound from the library by name. Events that still reference it k
 crow notifications remove-sound Office-Bell
 ```
 
+### `crow notifications devices`
+
+List the phones and browsers that get push notifications with Crow closed. Push is turned on from the device itself, in Settings → Notifications → Push ([setup](configuration.md#push-to-a-phone)), so there is no verb to add one.
+
+```bash
+crow notifications devices
+```
+
+`last_error` says why the last push failed. A device whose browser dropped its subscription disappears from the list. Addresses and keys are never printed.
+
+### `crow notifications set-device`
+
+Choose what a device gets: `needs_you` (the default) or `all`.
+
+```bash
+crow notifications set-device 3F2504E0-4F89-41D3-9A0C-0305E82C3301 --events all
+```
+
+### `crow notifications remove-device`
+
+Stop push to a device. Its browser unsubscribes the next time it opens Crow.
+
+```bash
+crow notifications remove-device 3F2504E0-4F89-41D3-9A0C-0305E82C3301
+```
+
+### `crow notifications test-push`
+
+Send a test push to one device, or to all without `--device`. It is sent while muted too, and tried once.
+
+```bash
+crow notifications test-push
+crow notifications test-push --device 3F2504E0-4F89-41D3-9A0C-0305E82C3301
+```
+
 ---
 
 ## Skin Commands
@@ -4089,7 +4124,7 @@ crow dispatch-log --limit 20 | jq '.entries[] | select(.status == "error")'
 
 ### `crow review restrip`
 
-Remove PR-supplied harness config from a review session's clone (CROW-1492). The review skill and the re-review prompt run it right after `gh pr checkout`, which restores the PR head's `.cursor/`, `.grok/`, `.agents/`, `.gemini/`, `.muse/`, `.codex/`, `.mcp.json`, `.claude/settings.json` and `.claude/settings.local.json` into the live session (CROW-960).
+Remove PR-supplied harness config from a review session's clone (CROW-1492). The review skill and the re-review prompt run it right after `gh pr checkout`, which restores the PR head's `.cursor/`, `.grok/`, `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.gemini/`, `.muse/`, `.codex/`, `.mcp.json`, `.claude/settings.json` and `.claude/settings.local.json` into the live session (CROW-960).
 
 ```bash
 crow review restrip --session "$CROW_SESSION_ID"

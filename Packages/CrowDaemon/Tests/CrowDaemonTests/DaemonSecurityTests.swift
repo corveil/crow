@@ -946,7 +946,9 @@ import CrowPersistence
                      "/config/web-password", "/config/manager-gateway",
                      "/sounds", "/sounds/chime.wav",
                      // The SDK session view's stylesheet (crow#1626).
-                     "/app.css", "/settings.css", "/agent-view.css"]
+                     "/app.css", "/settings.css", "/agent-view.css",
+                     // The push service worker (ADR 0053).
+                     "/sw.js"]
         // theme.js is the one client script the login page needs before sign-in
         // (CROW-1333: it paints the chosen skin), so it is exempt on purpose and
         // pinned in `exemptsLoginLogoutHealthBrandAndInstallAssets`. Every other

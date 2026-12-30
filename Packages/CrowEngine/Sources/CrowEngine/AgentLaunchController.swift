@@ -259,7 +259,8 @@ final class AgentLaunchController {
     ///     BEFORE any hook rewrite, so a hostile hook restored by the review
     ///     skill's `gh pr checkout` can't fire once the clone is (cascade-)trusted.
     ///     Gated to Grok + `.review` via `shouldStripGrokReviewClone`. Same for an
-    ///     Antigravity `.review` clone's `.agents/` (`shouldStripAntigravityReviewClone`,
+    ///     Antigravity `.review` clone's `.agents/` and its other config folders
+    ///     (`antigravityReviewCloneStripPaths`, `shouldStripAntigravityReviewClone`,
     ///     #902 review Red): `agy` runs committed `.agents/hooks.json` with **no**
     ///     approval gate, Crow seeds no Antigravity trust, and `agy`'s own
     ///     folder-trust prompt never shows on the review's `-p` launch

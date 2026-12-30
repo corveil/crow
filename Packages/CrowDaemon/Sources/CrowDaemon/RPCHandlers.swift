@@ -127,6 +127,9 @@ func makeCommandRouter(
     // `release-*` RPC answers with an application error, so a test router
     // stays off the operator's records. Production passes `.live`.
     releases: ReleaseRPC? = nil,
+    // Push to devices with Crow closed (ADR 0053). Nil, the default: every
+    // `push-*` RPC answers with an application error.
+    webPush: WebPushService? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // The machine picker (crow#1832): `machines-list`, `dispatch-send`, its own
@@ -243,6 +246,7 @@ func makeCommandRouter(
             sessionService: sessionService, notifyAgent: agentNotifier(autoRespond),
             sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
+    handlers.merge(makeWebPushHandlers(service: webPush)) { existing, _ in existing }
     handlers.merge(makeDispatchLogHandlers(log: dispatchLog)) { existing, _ in existing }
     // crow#1832: `create-manager` with `host` starts the Manager on the
     // machine it names or the picker chooses; without it, as before.

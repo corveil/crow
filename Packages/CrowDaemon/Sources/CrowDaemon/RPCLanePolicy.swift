@@ -212,6 +212,13 @@ enum RPCLanePolicy {
         "notifications-set": .fixed(.config),
         "notifications-add-sound": .fixed(.config),
         "notifications-remove-sound": .fixed(.config),
+        // Push devices (ADR 0053) are their own file, and `WebPushService` is an
+        // actor that saves each change before the next. A test waits on the
+        // push services, so nothing should queue behind it.
+        "push-device-add": .concurrent,
+        "push-device-set": .concurrent,
+        "push-device-remove": .concurrent,
+        "push-test": .concurrent,
         // Skin writes (CROW-1334) share the config lane: `default-*` and
         // `remove` write `webDefaultSkin`, and serializing the store writes with
         // them keeps a create racing a remove of the same id from interleaving.
