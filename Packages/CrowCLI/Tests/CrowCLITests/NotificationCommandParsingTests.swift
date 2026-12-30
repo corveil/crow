@@ -287,3 +287,23 @@ private func setParseError(_ args: [String]) -> String {
         _ = try NotificationsSet.parse(["--event-voice-template", "{session} done"])
     }
 }
+
+// MARK: - push devices (ADR 0053)
+
+@Test func notificationsPushVerbsParse() throws {
+    let id = UUID().uuidString
+    #expect(try Notifications.parseAsRoot(["devices"]) is NotificationsDevices)
+    #expect(try Notifications.parseAsRoot(["remove-device", id]) is NotificationsRemoveDevice)
+    let set = try NotificationsSetDevice.parse([id, "--events", "all"])
+    #expect(set.id == id)
+    #expect(set.events == .all)
+    #expect(try NotificationsTestPush.parse([]).device == nil)
+    #expect(try NotificationsTestPush.parse(["--device", id]).device == id)
+}
+
+@Test func notificationsPushVerbsRejectBadInput() {
+    #expect(throws: (any Error).self) { _ = try NotificationsSetDevice.parse([UUID().uuidString, "--events", "loud"]) }
+    #expect(throws: (any Error).self) { _ = try NotificationsSetDevice.parse([UUID().uuidString]) }
+    #expect(throws: (any Error).self) { _ = try NotificationsRemoveDevice.parse(["iPhone"]) }
+    #expect(throws: (any Error).self) { _ = try NotificationsTestPush.parse(["--device", "iPhone"]) }
+}

@@ -79,6 +79,7 @@ if (document.readyState === 'loading') {
 refreshSessions();
 refreshLive();
 loadUIConfig();
+pushUpkeep().catch(() => {}); // best-effort: the next load tries again
 refreshVersionUpdateBanner();
 // Fallback polls — the `changed` push (onServerChanged) drives the common case,
 // so these are relaxed. refreshLive stays brisk: runtime PR/RC state isn't

@@ -439,7 +439,7 @@ extension CrowDaemon {
         // enqueueReviewKickoff). Fires on every refresh so requests pending at
         // startup are picked up; deduped by a (request, headSHA) fingerprint plus
         // the persisted reviewSessionID, and serialized so a burst can't race
-        // duplicate clones. `onNewReviewRequests` is notification-only → dropped.
+        // duplicate clones. `onNewReviewRequests` is notification-only: web push takes it.
         //
         // Two kickoff conditions, ported from the legacy `AppDelegate` the
         // headless migration dropped (ADR 0008 / CROW-756): (A) no session yet →

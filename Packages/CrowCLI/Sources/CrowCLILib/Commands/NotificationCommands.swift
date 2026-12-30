@@ -9,6 +9,7 @@ import Foundation
 /// completion works — without the CLI keeping its own copy of the event list.
 /// (`scripts/check-notification-events.sh` already guards three mirrors of it.)
 extension NotificationEvent: @retroactive ExpressibleByArgument {}
+extension WebPushEvents: @retroactive ExpressibleByArgument {}
 
 /// Parent command for notification settings: `crow notifications <subcommand>`.
 ///
@@ -29,6 +30,8 @@ public struct Notifications: ParsableCommand {
         subcommands: [
             NotificationsGet.self, NotificationsSet.self,
             NotificationsAddSound.self, NotificationsRemoveSound.self,
+            NotificationsDevices.self, NotificationsSetDevice.self,
+            NotificationsRemoveDevice.self, NotificationsTestPush.self,
         ]
     )
 
@@ -268,5 +271,93 @@ public struct NotificationsRemoveSound: ParsableCommand {
             "name": .string(name.trimmingCharacters(in: .whitespacesAndNewlines)),
         ])
         printJSON(result)
+    }
+}
+
+public struct NotificationsDevices: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "devices",
+        abstract: "List the phones and browsers that get push notifications",
+        discussion: """
+        Push reaches a device with Crow closed. It is turned on from the device \
+        itself: Settings → Notifications → Push. On an iPhone or iPad, add Crow \
+        to the Home Screen first and open it from there.
+        """
+    )
+
+    public init() {}
+
+    public func run() throws {
+        printJSON(try rpc("push-device-list"))
+    }
+}
+
+public struct NotificationsSetDevice: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set-device",
+        abstract: "Choose which notifications a device gets by push",
+        discussion: """
+        needs_you sends only what waits on you. all adds finished turns, merges, \
+        branch updates and new workspaces. The settings of \
+        `crow notifications set` apply on top.
+        """
+    )
+
+    @Argument(help: "Device id, from `crow notifications devices`")
+    var id: String
+    @Option(name: .long, help: "needs_you or all")
+    var events: WebPushEvents
+
+    public init() {}
+
+    public func validate() throws { try validatePushDeviceID(id) }
+
+    public func run() throws {
+        printJSON(try rpc("push-device-set", params: [
+            "id": .string(id), "events": .string(events.rawValue),
+        ]))
+    }
+}
+
+public struct NotificationsRemoveDevice: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "remove-device",
+        abstract: "Stop push notifications to a device"
+    )
+
+    @Argument(help: "Device id, from `crow notifications devices`")
+    var id: String
+
+    public init() {}
+
+    public func validate() throws { try validatePushDeviceID(id) }
+
+    public func run() throws {
+        printJSON(try rpc("push-device-remove", params: ["id": .string(id)]))
+    }
+}
+
+public struct NotificationsTestPush: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "test-push",
+        abstract: "Send a test push to one device, or to all",
+        discussion: "Sent whatever the notification settings say, also while muted."
+    )
+
+    @Option(name: .long, help: "Device id (default: every device)")
+    var device: String?
+
+    public init() {}
+
+    public func validate() throws { if let device { try validatePushDeviceID(device) } }
+
+    public func run() throws {
+        printJSON(try rpc("push-test", params: device.map { ["id": .string($0)] } ?? [:]))
+    }
+}
+
+private func validatePushDeviceID(_ id: String) throws {
+    guard UUID(uuidString: id) != nil else {
+        throw ValidationError("'\(id)' is not a device id. List them with `crow notifications devices`.")
     }
 }
