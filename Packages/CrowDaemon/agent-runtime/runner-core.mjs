@@ -81,12 +81,12 @@
 //                → result {task_id, stopped, status?, reason?, error?}, or with
 //                `all` {all, stopped, tasks: [those]}: one task stopped, or
 //                every live non-ambient one, without stopping the session (crow#1697)
-//     set_options {command_id, options:{permission_mode?, model?, effort?, run_without_asking?}}
+//     set_options {command_id, options:{permission_mode?, model?, effort?, ultracode?, run_without_asking?}}
 //                (model or effort null: back to Claude Code's default. Codex takes
 //                them on its next turn: every `turn/start` carries them.
 //                run_without_asking is OpenCode's, as at the start: false takes a
 //                session in `auto` back to `default`)
-//     options    {command_id}   → result {models, model, effort, permission_mode, defaults: true}
+//     options    {command_id}   → result {models, model, effort, permission_mode, ultracode, defaults: true}
 //                (model and effort: the ones chosen, else the ones in effect;
 //                null when not known. `defaults` says this runner reads those)
 //                (only while Claude Code runs: a read never starts it. Codex lists
@@ -999,19 +999,28 @@ export function createRunner(deps) {
     if (o.permission_mode != null && !PERMISSION_MODES.includes(o.permission_mode)) {
       return fail('unknown permission_mode ' + o.permission_mode);
     }
-    if (own) return setOwnOptions(o);
+    if (o.ultracode != null && typeof o.ultracode !== 'boolean') return fail('options.ultracode must be true or false');
+    if (own) return o.ultracode == null ? setOwnOptions(o) : fail("options.ultracode is Claude Code's");
     if (o.effort != null && !EFFORT_LEVELS.includes(o.effort)) return fail('unknown effort ' + o.effort);
     const change = {};
     if (o.permission_mode) change.permission_mode = o.permission_mode;
     // A model or effort; null puts it back to Claude Code's default.
     if (o.model === null || (typeof o.model === 'string' && o.model)) change.model = o.model;
     if (o.effort === null || o.effort) change.effort = o.effort;
+    // Claude Code's own rule: the session's, never saved. So it lasts as long as this runner.
+    if (typeof o.ultracode === 'boolean') change.ultracode = o.ultracode;
     // For the next query (after a close or a crash) …
     if (change.permission_mode) queryOptions.permissionMode = change.permission_mode;
     for (const [key, value] of [['model', change.model], ['effort', change.effort]]) {
       if (!(key in change)) continue;
       if (value) queryOptions[key] = value;
       else delete queryOptions[key];
+    }
+    if ('ultracode' in change) {
+      const { ultracode: _, ...settings } = queryOptions.settings || {};
+      if (change.ultracode) settings.ultracode = true;
+      if (Object.keys(settings).length) queryOptions.settings = settings;
+      else delete queryOptions.settings;
     }
     // … and for the live one, now or once the turn ends. crowd keeps the
     // mode asked for from here on; it hears again only of another one.
@@ -1067,6 +1076,10 @@ export function createRunner(deps) {
     return applying.finally(() => { if (applyingOptions === applying) applyingOptions = null; });
   }
 
+  function ultracodeAsked() {
+    return !!(queryOptions.settings && queryOptions.settings.ultracode === true);
+  }
+
   /** Model first (it decides the effort levels and auto mode), then effort, then mode. */
   async function applyChange(change, { report = false } = {}) {
     const q = bridge && bridge.query;
@@ -1082,9 +1095,12 @@ export function createRunner(deps) {
       // model's default effort.
       if ('model' in change && typeof q.setModel === 'function') await q.setModel(change.model || undefined);
       modelChanged();
-      if ('effort' in change && typeof q.applyFlagSettings === 'function') {
-        await q.applyFlagSettings({ effortLevel: change.effort || null });
-      }
+      const flags = {};
+      if ('effort' in change) flags.effortLevel = change.effort || null;
+      if ('ultracode' in change) flags.ultracode = change.ultracode;
+      // Another effort level sent alone turns ultracode off: send both to keep it.
+      else if ('effort' in change && ultracodeAsked()) flags.ultracode = true;
+      if (Object.keys(flags).length && typeof q.applyFlagSettings === 'function') await q.applyFlagSettings(flags);
       if (change.permission_mode && typeof q.setPermissionMode === 'function') {
         const answer = await q.setPermissionMode(change.permission_mode);
         mode = answer && typeof answer.mode === 'string' ? answer.mode : change.permission_mode;
@@ -1148,6 +1164,9 @@ export function createRunner(deps) {
       model: queryOptions.model || ('model' in waits ? null : applied.model || bridge.translator.model) || null,
       effort: queryOptions.effort || ('model' in waits || 'effort' in waits ? null : applied.effort) || null,
       permission_mode: reportedMode || queryOptions.permissionMode,
+      // Null when this Claude Code doesn't say: nothing offers it then. A
+      // model without it, or workflows turned off, leaves it false.
+      ultracode: typeof applied.ultracode !== 'boolean' ? null : 'ultracode' in waits ? waits.ultracode : applied.ultracode,
       defaults: true,
     });
   }
@@ -1166,7 +1185,7 @@ export function createRunner(deps) {
   /** `readIdle`, once for a model and effort until it is `idleOptions` old. */
   function readIdleOnce() {
     if (closing) return Promise.reject(new Error('the runner is shutting down'));
-    const key = JSON.stringify([queryOptions.model || null, queryOptions.effort || null]);
+    const key = JSON.stringify([queryOptions.model || null, queryOptions.effort || null, ultracodeAsked()]);
     if (idleRead && idleRead.key === key && now() - idleRead.at < timeouts.idleOptions) return idleRead.promise;
     const read = { key, at: now(), promise: Promise.resolve().then(() => readIdle({ query: claudeQuery, options: queryOptions })) };
     idleRead = read;

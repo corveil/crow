@@ -1942,6 +1942,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             // Null puts the model or effort back to Claude Code's default.
             if let model = options.model { change["model"] = model.isEmpty ? .null : .string(model) }
             if let effort = options.effort { change["effort"] = effort.isEmpty ? .null : .string(effort) }
+            if let ultracode = options.ultracode { change["ultracode"] = .bool(ultracode) }
             let answer = try await command(id, "set_options", ["options": .object(change)], commandID: commandID)
             switch answer["applied"]?.stringValue {
             case "now": receipt.applied = .now
@@ -2004,7 +2005,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             models: (answer["models"]?.arrayValue ?? []).compactMap(AgentModelInfo.init(json:)),
             model: answer["model"]?.stringValue, effort: answer["effort"]?.stringValue,
             permissionMode: answer["permission_mode"]?.stringValue,
-            reportsDefaults: answer["defaults"]?.boolValue ?? false)
+            reportsDefaults: answer["defaults"]?.boolValue ?? false, ultracode: answer["ultracode"]?.boolValue)
         let agent = await sessions.session(id)?.agentKind ?? .claudeCode
         // An option changed, or the runner did, while this was read: what is
         // kept is newer (`noteOptions`).

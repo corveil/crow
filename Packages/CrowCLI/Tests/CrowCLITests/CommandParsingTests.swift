@@ -151,6 +151,7 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
         let cmd = try SetAgentOptions.parse(["--session", validUUID, "--effort", effort])
         #expect(cmd.params["effort"] == .string(effort))
     }
+    #expect(try SetAgentOptions.parse(["--session", validUUID, "--ultracode", "false"]).params["ultracode"] == .bool(false))
     #expect(SetAgentOptions.helpMessage(columns: 1000).contains("none, minimal, low, medium, high or xhigh"))
     #expect(throws: (any Error).self) { _ = try SetAgentOptions.parse(["--session", validUUID, "--effort", " "]) }
     #expect(throws: (any Error).self) { _ = try SetAgentOptions.parse(["--session", validUUID]) }

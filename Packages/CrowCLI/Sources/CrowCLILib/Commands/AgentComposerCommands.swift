@@ -127,7 +127,7 @@ public struct SetAgentOptions: ParsableCommand {
 
     public static let configuration = CommandConfiguration(
         commandName: "set-agent-options",
-        abstract: "Change an SDK session's model, effort or permission mode",
+        abstract: "Change an SDK session's model, effort, permission mode or ultracode",
         discussion: """
             The session keeps the change, so every later start, restart or recovery of its \
             runner uses it. The running agent gets it now when no turn runs ("applied": \
@@ -144,20 +144,24 @@ public struct SetAgentOptions: ParsableCommand {
             --effort default go back to Claude Code's default model and the model's default \
             effort. A new model keeps the session's effort only when its list shows the model \
             offers it; otherwise the effort goes back to the default and "note" says so. \
-            "permission_mode" in the output is the mode Claude Code reports.
+            "permission_mode" in the output is the mode Claude Code reports. \
+            --ultracode turns Claude Code's standing workflow orchestration on or off, which \
+            can use many more tokens. It needs the agent running, is not kept, and is off \
+            again once the session's runner stops.
             """)
     @Option(name: .long, help: "Session UUID") var session: String
     @Option(name: .long, help: "Model id (get-agent-options lists them), or default") var model: String?
     @Option(name: .long, help: "Effort: a level of the session's agent (above), or default") var effort: String?
     @Option(name: .customLong("permission-mode"), help: "default, acceptEdits or auto")
     var permissionMode: String?
+    @Option(name: .long, help: "true or false: Claude Code's ultracode, while its runner lasts") var ultracode: Bool?
 
     public init() {}
 
     public func validate() throws {
         try validateUUID(session, label: "session UUID")
-        if model == nil, effort == nil, permissionMode == nil {
-            throw ValidationError("Give at least one of --model, --effort or --permission-mode.")
+        if model == nil, effort == nil, permissionMode == nil, ultracode == nil {
+            throw ValidationError("Give at least one of --model, --effort, --permission-mode or --ultracode.")
         }
         if let model, model.trimmingCharacters(in: .whitespaces).isEmpty {
             throw ValidationError("--model must not be empty.")
@@ -177,6 +181,7 @@ public struct SetAgentOptions: ParsableCommand {
         if let model { params["model"] = .string(model) }
         if let effort { params["effort"] = .string(effort) }
         if let permissionMode { params["permission_mode"] = .string(permissionMode) }
+        if let ultracode { params["ultracode"] = .bool(ultracode) }
         return params
     }
 

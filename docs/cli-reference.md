@@ -2756,7 +2756,7 @@ crow get-agent-options --session <uuid>
 
 ### `crow set-agent-options`
 
-Change an SDK session's model, effort or permission mode. The session keeps the change, so every later start, restart or recovery of its runner uses it.
+Change an SDK session's model, effort, permission mode or ultracode. The session keeps the change (ultracode aside), so every later start, restart or recovery of its runner uses it.
 
 ```bash
 crow set-agent-options --session <uuid> --model opus --effort high
@@ -2765,9 +2765,10 @@ crow set-agent-options --session <uuid> --permission-mode acceptEdits
 crow set-agent-options --session <uuid> --model haiku
 # → {"applied": "now", "checked": true, "effort": null, "model": "haiku", "note": "Effort is back to the default: Haiku takes no effort level.", ...}
 crow set-agent-options --session <uuid> --model default --effort default
+crow set-agent-options --session <uuid> --ultracode true
 ```
 
-The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Claude Code's Auto on a model without it (Codex's takes any model), and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (Claude Code hasn't run since crowd started), the change is saved unchecked: `checked` is false and `warning` says so. A new model keeps the session's effort only when that list shows the model offers it; otherwise the effort goes back to the model's default (`effort` null) and `note` says why, so no later start runs a model with an effort it lacks. `default` goes back to Claude Code's default model (`--model default`) or the model's default effort (`--effort default`), and the session keeps none. Terminal sessions are refused.
+The running agent gets the change now when no turn runs (`applied: now`), or when the running turn ends (`after_turn`); with no runner it applies at the next start (`next_start`). `permission_mode` in the output is the mode Claude Code reports, which can differ from the one asked (a model without Auto mode, say). A model this session's Claude Code doesn't offer, an effort level the model doesn't support, Claude Code's Auto on a model without it (Codex's takes any model), and any other mode (`plan`, `bypassPermissions`) are refused. The model, the effort and Auto are checked against this session's own list, read from its runner when it runs. When that list isn't known (Claude Code hasn't run since crowd started), the change is saved unchecked: `checked` is false and `warning` says so. A new model keeps the session's effort only when that list shows the model offers it; otherwise the effort goes back to the model's default (`effort` null) and `note` says why, so no later start runs a model with an effort it lacks. `default` goes back to Claude Code's default model (`--model default`) or the model's default effort (`--effort default`), and the session keeps none. `--ultracode` turns Claude Code's standing workflow orchestration on or off, which can use many more tokens. It is the running agent's: refused when `get-agent-options` says `ultracode: null` (nothing running, another agent, or a Claude Code that doesn't report it), never kept on the session, and off again once the runner stops. Claude Code can leave it off, for a model without it say: `get-agent-options` has what is in effect. Terminal sessions are refused.
 
 | Arg / Flag          | Required | Description |
 | ------------------- | -------- | ----------- |
@@ -2775,8 +2776,9 @@ The running agent gets the change now when no turn runs (`applied: now`), or whe
 | `--model`           | no       | Model id, from `get-agent-options`, or `default` |
 | `--effort`          | no       | The session's agent's level, or `default`. Claude Code: `low`, `medium`, `high`, `xhigh`, `max`. Codex: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`. `crowd` checks it against the session's agent. |
 | `--permission-mode` | no       | `default`, `acceptEdits` or `auto` |
+| `--ultracode`       | no       | `true` or `false` |
 
-At least one of `--model`, `--effort` and `--permission-mode` is needed.
+At least one of `--model`, `--effort`, `--permission-mode` and `--ultracode` is needed.
 
 ---
 

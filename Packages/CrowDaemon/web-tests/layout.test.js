@@ -9,6 +9,7 @@ const { findChrome, launch } = require('./browser');
 //     inside a group, and nothing in the log covers its neighbor;
 //   - the message box stays at least 200 px wide during a question and an
 //     approval at 390 px, and every control stays on the screen;
+//   - the model switcher's menu keeps every control on the screen;
 //   - Fix Checks says on screen, not in the hidden terminal, that it was sent,
 //     is held, was refused or failed, with the reason;
 //   - the Scorecard's Pipeline and Evals cards (crow#1982), every table open,
@@ -268,6 +269,38 @@ async function composers(chrome, harness) {
       await page.close();
     }
   }
+}
+
+// The model switcher's menu, on its models and on another agent's tab.
+async function modelMenu(chrome, where, size) {
+  const page = await openSession(chrome, size, 'claude');
+  await page.run(async (id) => {
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const models = Array.from({ length: 14 }, (_, i) => ({ value: 'm' + i, display_name: 'A model with a rather long name ' + i, supported_effort_levels: levels }));
+    __server['get-agent-options'] = { model: 'm1', effort: 'xhigh', effort_levels: levels, ultracode: false, permission_mode: 'acceptEdits',
+      permission_modes: [{ value: 'acceptEdits', label: 'Auto-accept edits', description: 'Auto-approve edits, ask before other actions.' }], models };
+    __server['list-agents'] = { agents: ['claude-code', 'codex', 'opencode', 'grok', 'antigravity'].map((kind) => ({ kind, name: kind, available: true })) };
+    await agentComposerLoadOptions(id, true);
+    document.getElementById('agent-options').click();
+  }, SESSION);
+  await page.until('the rail', () => document.querySelectorAll('.agent-model-tab').length === 7);
+  await page.frames();
+  // Outside the list, which scrolls, every control is on screen and on top.
+  const hidden = () => [...document.querySelectorAll('#agent-pickers :is(button, select, input)')]
+    .filter((n) => !n.closest('.agent-model-list') && n.getClientRects().length).filter((n) => {
+      const r = n.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight || !top || !(n.contains(top) || top.contains(n));
+    }).map((n) => n.dataset.fk || n.id);
+  const lost = await page.run(hidden);
+  check(where + ': every control of the model menu is on screen', !lost.length, lost.join(', '));
+  const list = await page.run(() => { const l = document.querySelector('.agent-model-list'); return [l.clientHeight, l.scrollWidth - l.clientWidth]; });
+  check(where + ': its list shows three models or more, none wider than it', list[0] >= 3 * 34 && list[1] <= 0, list.join(' '));
+  await shot(page, 'model-menu-' + where);
+  await page.run(() => document.querySelector('[data-fk="tab:codex"]').click());
+  const lostToo = await page.run(hidden);
+  check(where + ': and so is every control of the handoff', !lostToo.length, lostToo.join(', '));
+  await page.close();
 }
 
 async function quickActions(chrome, where, size) {
@@ -731,6 +764,9 @@ async function releaseCards(chrome, where, size) {
     }
     console.log('The message box during a request:');
     for (const harness of ['claude', 'codex']) await composers(chrome, harness);
+    console.log('The model switcher:');
+    await modelMenu(chrome, 'desktop', DESKTOP);
+    await modelMenu(chrome, 'phone', PHONE);
     console.log('Quick actions:');
     await quickActions(chrome, 'desktop', DESKTOP);
     await quickActions(chrome, 'phone', PHONE);

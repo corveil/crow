@@ -22,8 +22,10 @@ const { loadClientSource, WEB } = require('./load-client');
 //     without it, a change goes through set-agent-options, Default model and
 //     Default effort send `default` (Claude Code's own `default` row is the
 //     only Default when it has one), crowd's note on a dropped effort shows,
-//     the options reload once Claude Code reports its model, the options
-//     button opens the sheet;
+//     the options reload once Claude Code reports its model;
+//   - the model switcher (agent-model-picker.js): its button's label, search,
+//     Show more, keys, stars, another agent's handoff tab, Ultracode as
+//     Claude Code reports it, and what closes it;
 //   - images: a pasted image uploads over /artifacts and shows a thumbnail
 //     with a remove button; Send carries its name; the user bubble shows it;
 //   - the context meter: "used / max", tones at 79 %, 80 % and 90 %, the
@@ -516,7 +518,20 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
 
   // -------------------------------------------------------------------------
   console.log('\nPickers:');
-  const labels3 = (T) => [...(T.$('agent-model') ? T.$('agent-model').options : [])].map((o) => o.textContent);
+  // The model switcher's rows, by its old pickers' names.
+  const LIST = { 'agent-model': '.agent-model-row', 'agent-effort': '.agent-effort-row' };
+  const rowsOf = (T, id) => [...T.doc.querySelectorAll(LIST[id] || '#' + id + ' option')];
+  const labelsOf = (T, id) => rowsOf(T, id).map((n) => (n.querySelector('.agent-model-name, span:not([aria-hidden])') || n).textContent);
+  const valuesOf = (T, id) => rowsOf(T, id).map((n) => (LIST[id] ? n.dataset.value : n.value));
+  const chosenOf = (T, id) => { const n = rowsOf(T, id).find((x) => x.getAttribute('aria-pressed') === 'true'); return n ? n.dataset.value : null; };
+  const pick = async (T, id, value) => { click(T, rowsOf(T, id).find((n) => n.dataset.value === value)); await settle(); };
+  const setMode = async (T, value) => {
+    T.$('agent-mode').value = value;
+    T.$('agent-mode').dispatchEvent(new T.window.Event('change'));
+    await settle();
+  };
+  const openMenu = async (T) => { click(T, T.$('agent-options')); await settle(); };
+  const labels3 = (T) => labelsOf(T, 'agent-model');
   {
     const T = load();
     const modes = [
@@ -562,63 +577,52 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     T.row().agent_runner = runner;
     T.agentComposerOnSessions();
     await settle();
-    const values = (id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.value);
-    const labels = (id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.textContent);
+    const values = (id) => valuesOf(T, id);
+    const labels = (id) => labelsOf(T, id);
+    check('closed, the menu is hidden', T.$('agent-pickers').hidden);
+    eq('and its button names the model and effort', T.$('agent-options').textContent, 'Opus High');
+    await openMenu(T);
     eq('models by display name, after Default', labels('agent-model'), ['Default model', 'Opus', 'Haiku']);
-    eq('the session\'s model chosen', T.$('agent-model').value, 'opus');
+    eq('the session\'s model chosen', chosenOf(T, 'agent-model'), 'opus');
     eq('effort: Default, then the model\'s levels only', values('agent-effort'), ['', 'low', 'medium', 'high', 'max']);
-    eq('effort chosen', T.$('agent-effort').value, 'high');
+    eq('effort chosen', chosenOf(T, 'agent-effort'), 'high');
     eq('modes: Supervised, Auto-accept edits, Auto', labels('agent-mode'), ['Supervised', 'Auto-accept edits', 'Auto']);
     eq('the mode\'s description', T.$('agent-mode').title, 'Ask before commands and file changes.');
 
-    T.$('agent-model').value = 'haiku';
-    T.$('agent-model').dispatchEvent(new T.window.Event('change'));
-    await settle();
+    await pick(T, 'agent-model', 'haiku');
     const set = T.called('set-agent-options')[0].params;
     check('a model change goes through set-agent-options', set.model === 'haiku' && UUID.test(set.command_id) && set.session_id === SDK_ID);
-    check('a model without effort levels hides the effort picker', !T.$('agent-effort'));
+    check('a model without effort levels hides the effort picker', !rowsOf(T, 'agent-effort').length);
     eq('and one without Auto hides Auto', values('agent-mode'), ['default', 'acceptEdits']);
     check('crowd\'s note on the effort it dropped shows', (T.$('agent-pickers').textContent || '').includes(dropped));
 
-    T.$('agent-mode').value = 'acceptEdits';
-    T.$('agent-mode').dispatchEvent(new T.window.Event('change'));
-    await settle();
+    await setMode(T, 'acceptEdits');
     eq('a mode change', T.called('set-agent-options')[1].params.permission_mode, 'acceptEdits');
     check('applied after the turn: says so', (T.$('agent-pickers').textContent || '').includes('Applies when this turn ends.'));
 
-    T.$('agent-model').value = 'opus';
-    T.$('agent-model').dispatchEvent(new T.window.Event('change'));
-    await settle();
+    await pick(T, 'agent-model', 'opus');
     eq('back on a model with Auto, Auto is offered again', values('agent-mode'), ['default', 'acceptEdits', 'auto']);
     const unchecked = 'Saved without checking: this session\'s Claude Code isn\'t running, so the models, effort levels and modes it offers aren\'t known yet.';
     const plain = T.server['set-agent-options'];
     T.server['set-agent-options'] = (p) => Object.assign(plain(p), { checked: false, warning: unchecked });
-    T.$('agent-effort').value = 'low';
-    T.$('agent-effort').dispatchEvent(new T.window.Event('change'));
-    await settle();
+    await pick(T, 'agent-effort', 'low');
     check('a change saved unchecked says so', (T.$('agent-pickers').textContent || '').includes(unchecked));
     T.server['set-agent-options'] = plain;
     check('and its effort levels', values('agent-effort').includes('max'));
 
     // Default puts each back: `default` goes to crowd.
-    T.$('agent-effort').value = '';
-    T.$('agent-effort').dispatchEvent(new T.window.Event('change'));
-    await settle();
+    await pick(T, 'agent-effort', '');
     eq('Default effort sends effort default', T.called('set-agent-options').at(-1).params.effort, 'default');
-    eq('and shows Default effort', T.$('agent-effort').value, '');
-    T.$('agent-model').value = '';
-    T.$('agent-model').dispatchEvent(new T.window.Event('change'));
-    await settle();
+    eq('and shows Default effort', chosenOf(T, 'agent-effort'), '');
+    await pick(T, 'agent-model', '');
     eq('Default model sends model default', T.called('set-agent-options').at(-1).params.model, 'default');
-    eq('and shows Default model', T.$('agent-model').value, '');
+    eq('and shows Default model', chosenOf(T, 'agent-model'), '');
 
     const optionsBtn = T.$('agent-options');
-    click(T, optionsBtn);
-    await settle();
-    check('the options button opens the sheet', T.$('agent-view').classList.contains('agent-sheet-open')
+    check('the menu stayed open through every pick', T.$('agent-view').classList.contains('agent-sheet-open')
       && optionsBtn.getAttribute('aria-expanded') === 'true');
     click(T, T.doc.querySelector('.agent-sheet-done'));
-    check('Done closes it', !T.$('agent-view').classList.contains('agent-sheet-open'));
+    check('Done closes it', !T.$('agent-view').classList.contains('agent-sheet-open') && T.$('agent-pickers').hidden);
 
     // The mode Claude Code reports shows, even one the picker doesn't offer.
     T.server['get-agent-options'] = () => ({ session_id: SDK_ID, model: null, effort: null, effort_levels: [],
@@ -626,8 +630,9 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     const T2 = load();
     T2.server['get-agent-options'] = T.server['get-agent-options'];
     await open(T2, []);
+    await openMenu(T2);
     eq('a reported mode outside the list shows as chosen', T2.$('agent-mode').value, 'plan');
-    check('without catalog the model picker is disabled', T2.$('agent-model').disabled);
+    check('without catalog the model picker is disabled', rowsOf(T2, 'agent-model')[0].disabled);
 
     // None chosen, and Claude Code's list names its default: that row is
     // Default, with no second one.
@@ -642,9 +647,10 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
       ],
     });
     await open(T3, []);
+    await openMenu(T3);
     eq('Claude Code\'s default row is the only Default', labels3(T3), ['Default (recommended)', 'Opus']);
-    eq('and is chosen', T3.$('agent-model').value, 'default');
-    eq('the default effort is chosen', T3.$('agent-effort').value, '');
+    eq('and is chosen', chosenOf(T3, 'agent-model'), 'default');
+    eq('the default effort is chosen', chosenOf(T3, 'agent-effort'), '');
 
     // What the default is: crowd names the model and effort in effect.
     const inEffect = (over) => Object.assign({
@@ -656,36 +662,30 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
         { value: 'sonnet', display_name: 'Sonnet', resolved_model: 'claude-sonnet-5-6', supported_effort_levels: ['low', 'high'], supports_auto_mode: true },
       ],
     }, over);
-    const labelsOf = (T, id) => [...(T.$(id) ? T.$(id).options : [])].map((o) => o.textContent);
     const T5 = load();
     let answer5 = inEffect();
     T5.server['get-agent-options'] = () => answer5;
     T5.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model && p.model !== 'default' ? p.model : null,
       effort: null, permission_mode: 'default', applied: 'after_turn' });
     await open(T5, []);
-    eq('Default says which model it is', labelsOf(T5, 'agent-model'), ['Default (Opus 5.6)', 'Sonnet']);
-    eq('and stays the choice', T5.$('agent-model').value, 'default');
-    eq('Default says which effort it is', labelsOf(T5, 'agent-effort'), ['Default (High)', 'Low', 'High', 'Extra high']);
-    eq('and stays the choice', T5.$('agent-effort').value, '');
-    T5.$('agent-mode').value = 'acceptEdits';
-    T5.$('agent-mode').dispatchEvent(new T5.window.Event('change'));
-    await settle();
+    await openMenu(T5);
+    eq('Default says which model it is', labelsOf(T5, 'agent-model'), ['Default (Opus 5.6)', 'Claude Sonnet 5.6']);
+    eq('and stays the choice', chosenOf(T5, 'agent-model'), 'default');
+    eq('Default says which effort it is', labelsOf(T5, 'agent-effort'), ['Default (High)', 'Low', 'High', 'Extra High']);
+    eq('and stays the choice', chosenOf(T5, 'agent-effort'), '');
+    await setMode(T5, 'acceptEdits');
     eq('a mode change keeps the default effort\'s name', labelsOf(T5, 'agent-effort')[0], 'Default (High)');
-    T5.$('agent-model').value = 'sonnet';
-    T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
-    await settle();
-    eq('with another model chosen, Default names none', labelsOf(T5, 'agent-model'), ['Default (recommended)', 'Sonnet']);
-    eq('the old model\'s default effort isn\'t taken for the new one\'s', labelsOf(T5, 'agent-effort')[0], 'Default effort');
+    await pick(T5, 'agent-model', 'sonnet');
+    eq('with another model chosen, Default names none', labelsOf(T5, 'agent-model'), ['Default (recommended)', 'Claude Sonnet 5.6']);
+    eq('the old model\'s default effort isn\'t taken for the new one\'s', labelsOf(T5, 'agent-effort')[0], 'Default');
     // Back to the default mid-turn: crowd can't name it until the turn ends.
-    T5.$('agent-model').value = 'default';
-    T5.$('agent-model').dispatchEvent(new T5.window.Event('change'));
-    await settle();
+    await pick(T5, 'agent-model', 'default');
     answer5 = inEffect({ model: null, effort: null });
     T5.row().agent_runner.turn_state = 'running';
     T5.agentComposerOnSessions();
     await settle();
     eq('a default not in effect yet is unnamed', labelsOf(T5, 'agent-model')[0], 'Default (recommended)');
-    eq('and keeps its effort picker', labelsOf(T5, 'agent-effort'), ['Default effort', 'Low', 'High', 'Extra high']);
+    eq('and keeps its effort picker', labelsOf(T5, 'agent-effort'), ['Default', 'Low', 'High', 'Extra High']);
     answer5 = inEffect();
     T5.row().agent_runner.turn_state = 'idle';
     T5.agentComposerOnSessions();
@@ -702,14 +702,16 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     const T6 = load();
     T6.server['get-agent-options'] = () => inEffect({ model: 'claude-haiku-4-5-20251001[1m]' });
     await open(T6, []);
+    await openMenu(T6);
     eq('the model in effect, not the default row\'s', labelsOf(T6, 'agent-model')[0], 'Default (Haiku 4.5 (1M))');
-    eq('nor its description', T6.$('agent-model').options[0].title, '');
+    eq('nor its description', rowsOf(T6, 'agent-model')[0].title, '');
 
     // Codex: no list of models, but the model and effort it loaded.
     const T7 = load();
     T7.server['get-agent-options'] = () => inEffect({ model: 'gpt-5.5', model_display_name: null, effort: 'medium',
       effort_levels: ['low', 'medium'], models: [], auto_per_model: false });
     await open(T7, []);
+    await openMenu(T7);
     eq('Codex: Default says which model it is', labelsOf(T7, 'agent-model'), ['Default (gpt-5.5)']);
     eq('Codex: and which effort', labelsOf(T7, 'agent-effort')[0], 'Default (Medium)');
 
@@ -728,12 +730,96 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     T4.server['set-agent-options'] = (p) => ({ session_id: SDK_ID, model: p.model || 'gpt-5.5', effort: null,
       permission_mode: p.permission_mode || 'default', applied: 'now' });
     await open(T4, []);
+    await openMenu(T4);
     const modes4 = () => [...(T4.$('agent-mode') ? T4.$('agent-mode').options : [])].map((o) => o.value);
     eq('Codex: Auto is offered on a model without supports_auto_mode', modes4(), ['default', 'acceptEdits', 'auto']);
-    T4.$('agent-model').value = 'gpt-5.5-mini';
-    T4.$('agent-model').dispatchEvent(new T4.window.Event('change'));
-    await settle();
+    await pick(T4, 'agent-model', 'gpt-5.5-mini');
     eq('Codex: a new model keeps Auto', modes4(), ['default', 'acceptEdits', 'auto']);
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nThe model switcher\'s menu:');
+  {
+    const T = load();
+    const levels = ['low', 'medium', 'high', 'xhigh', 'max'];
+    const model = (value, name, resolved) => ({ value, display_name: name, resolved_model: resolved, supported_effort_levels: levels, supports_auto_mode: true });
+    const options = {
+      session_id: SDK_ID, model: 'opus', model_default: false, effort: 'medium', effort_default: false, effort_levels: levels,
+      permission_mode: 'default', permission_modes: [{ value: 'default', label: 'Supervised' }], catalog: 'live', ultracode: false,
+      models: [model('default', 'Default (recommended)', 'claude-opus-5-6'), model('opus', 'Opus', 'claude-opus-5-6'),
+        model('sonnet', 'Sonnet', 'claude-sonnet-5-6'), model('haiku', 'Haiku', 'claude-haiku-5-5')]
+        .concat([1, 2, 3, 4, 5, 6].map((n) => model('m' + n, 'Old ' + n, ''))),
+    };
+    T.server['get-agent-options'] = () => Object.assign({}, options);
+    T.server['set-agent-options'] = (p) => {
+      if (p.model) options.model = p.model;
+      return { session_id: SDK_ID, model: options.model, effort: 'medium', permission_mode: 'default', applied: 'now' };
+    };
+    T.server['list-agents'] = () => ({ agents: [{ kind: 'claude-code', name: 'Claude Code', available: true },
+      { kind: 'codex', name: 'OpenAI Codex', available: true }, { kind: 'grok', name: 'Grok', available: false }] });
+    T.server['handoff-agent'] = () => ({});
+    await open(T, []);
+    const q = (sel) => T.doc.querySelector('#agent-pickers ' + sel);
+    const key = (node, init) => {
+      const e = new T.window.KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init));
+      node.dispatchEvent(e);
+      return e;
+    };
+    const type = (text) => { const s = T.$('agent-model-search'); s.value = text; s.dispatchEvent(new T.window.Event('input', { bubbles: true })); };
+    eq('the button names an alias by its version', T.$('agent-options').textContent, 'Opus 5.6 Medium');
+    await openMenu(T);
+    check('the search box has the focus', T.doc.activeElement === T.$('agent-model-search'));
+    eq('seven models, then Show more', [rowsOf(T, 'agent-model').length, !!q('.agent-model-more')], [7, true]);
+    click(T, q('.agent-model-more'));
+    eq('which lists the rest', [rowsOf(T, 'agent-model').length, !!q('.agent-model-more')], [10, false]);
+    type('son');
+    eq('typing filters', labelsOf(T, 'agent-model'), ['Claude Sonnet 5.6']);
+    const enter = key(T.$('agent-model-search'), { key: 'Enter' });
+    await settle();
+    eq('Enter picks the first match', T.called('set-agent-options').at(-1).params.model, 'sonnet');
+    check('and sends no message', enter.defaultPrevented && !T.called('send').length);
+    type('zzz');
+    check('no match says so', q('.agent-model-list').textContent === 'No models match.');
+    type('');
+    key(T.$('agent-model-search'), { key: '4', code: 'Digit4', metaKey: true });
+    await settle();
+    eq('⌘4 picks the fourth', T.called('set-agent-options').at(-1).params.model, 'haiku');
+
+    click(T, q('[data-fk="star:sonnet"]'));
+    click(T, q('[data-fk="tab:star"]'));
+    eq('a starred model is in the first tab', labelsOf(T, 'agent-model'), ['Claude Sonnet 5.6']);
+    click(T, q('[data-fk="star:sonnet"]'));
+    check('unstarred, it is gone', /Star a model/.test(q('.agent-model-list').textContent));
+
+    check('an agent that isn\'t installed can\'t be picked', q('[data-fk="tab:grok"]').disabled);
+    click(T, q('[data-fk="tab:codex"]'));
+    check('another agent\'s tab changes nothing by itself', !T.called('handoff-agent').length && !rowsOf(T, 'agent-model').length);
+    check('and says the conversation stays behind', /doesn’t get this conversation/.test(q('.agent-handoff-pane').textContent));
+
+    click(T, q('[data-fk="tab:claude-code"]'));
+    const asked = T.called('get-agent-options').length;
+    click(T, T.$('agent-ultracode'));
+    await settle();
+    eq('Ultracode is asked for', T.called('set-agent-options').at(-1).params.ultracode, true);
+    check('then read back', T.called('get-agent-options').length > asked);
+    check('Claude Code left it off: it shows off, and says why', T.$('agent-ultracode').getAttribute('aria-pressed') === 'false'
+      && /has Ultracode off/.test(q('.agent-picker-note').textContent));
+
+    click(T, q('[data-fk="tab:codex"]'));
+    click(T, q('.agent-handoff-go'));
+    await settle();
+    eq('its button hands off', T.called('handoff-agent').map((c) => c.params), [{ session_id: SDK_ID, agent_kind: 'codex' }]);
+    check('and closes the menu', T.$('agent-pickers').hidden);
+
+    await openMenu(T);
+    key(T.$('agent-model-search'), { key: 'Escape' });
+    check('Esc closes it, back on the button', T.$('agent-pickers').hidden && T.doc.activeElement === T.$('agent-options'));
+    await openMenu(T);
+    T.$('agent-log').dispatchEvent(new T.window.Event('pointerdown', { bubbles: true }));
+    check('so does a press outside', T.$('agent-pickers').hidden);
+    options.ultracode = null;
+    await openMenu(T);
+    check('no Ultracode where Claude Code doesn\'t report it', !T.$('agent-ultracode'));
   }
 
   // -------------------------------------------------------------------------
@@ -1097,8 +1183,8 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     const css = CSS;
     const phone = css.slice(css.indexOf('@media (max-width: 720px), (pointer: coarse)'));
     check('phone: Stop and Force stop are at least 44 px', /\.agent-stop, \.agent-force-stop \{ min-height: 44px; min-width: 44px/.test(phone));
-    check('phone: the pickers sit in a bottom sheet behind the options button',
-      /\.agent-pickers \{ display: none; \}/.test(phone) && phone.includes('#agent-view.agent-sheet-open .agent-pickers'));
+    check('phone: the pickers sit in a bottom sheet',
+      phone.includes('#agent-view.agent-sheet-open .agent-pickers'));
     check('phone: the meter is the ring alone', /\.agent-meter-label \{ display: none; \}/.test(phone));
     check('composer text is 16 px', /#agent-input \{[^}]*font-size: 16px/.test(css));
     check('a subagent\'s thread hides the queue, the stop banner, the tray and the pickers (crow#1629)',

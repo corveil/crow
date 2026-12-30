@@ -627,6 +627,26 @@ struct AgentComposerRPCTests {
         #expect(Set(result.keys) == ["session_id", "model", "effort", "permission_mode", "applied", "checked"])
     }
 
+    @Test("ultracode is offered and set only on a running agent that reports it, and never kept")
+    func ultracode() async throws {
+        let f = try Self.fixture()
+        var list = AgentComposerTests.catalog
+        list.reportsDefaults = true
+        f.runtime.catalogValue = list
+        f.runtime.attach(f.sdk.id, turn: "idle")
+        let on: [String: JSONValue] = ["ultracode": .bool(true)]
+        #expect(try await call(f, "get-agent-options")["ultracode"] == .null)
+        await expectError(f, "set-agent-options", on, containing: "can't change ultracode")
+        await expectError(f, "set-agent-options", ["ultracode": .string("yes")], containing: "true or false")
+
+        list.ultracode = false
+        f.runtime.catalogValue = list
+        #expect(try await call(f, "get-agent-options")["ultracode"] == .bool(false))
+        let set = try await call(f, "set-agent-options", on)
+        #expect(set["ultracode"] == .bool(true))
+        #expect(f.runtime.options.last == AgentRuntimeOptionsChange(ultracode: true))
+    }
+
     @Test("set-agent-options checks only against this session's own list; with none it saves and says so")
     func setOptionsUnchecked() async throws {
         let f = try Self.fixture()

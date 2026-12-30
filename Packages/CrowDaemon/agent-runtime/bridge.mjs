@@ -573,7 +573,8 @@ export function modelCatalog(init) {
  * `default` row can't say it, since it ignores a `model` in the settings.
  *
  * `getSettings` isn't in the SDK's types. Null when this SDK or Claude Code
- * lacks it, or it doesn't answer in time. Only these two values leave here:
+ * lacks it, or it doesn't answer in time. Only these values leave here, with
+ * `ultracode` when Claude Code reports it:
  * the rest of the answer is the merged settings, which can hold keys.
  */
 export async function appliedOptions(query, timeoutMs = APPLIED_TIMEOUT_MS) {
@@ -582,7 +583,9 @@ export async function appliedOptions(query, timeoutMs = APPLIED_TIMEOUT_MS) {
     const settings = await withTimeout(query.getSettings(), timeoutMs, 'settings');
     const applied = settings && settings.applied;
     if (!applied || typeof applied !== 'object') return null;
-    return { model: str(applied.model), effort: str(applied.effort) };
+    const out = { model: str(applied.model), effort: str(applied.effort) };
+    if (typeof applied.ultracode === 'boolean') out.ultracode = applied.ultracode;
+    return out;
   } catch (_) {
     return null;
   }
