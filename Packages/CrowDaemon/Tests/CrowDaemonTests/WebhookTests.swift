@@ -1,7 +1,7 @@
 import CrowCore
 import CrowGit
 import CrowIPC
-import CrowPersistence
+@testable import CrowPersistence
 import Foundation
 import Hummingbird
 import HummingbirdTesting
