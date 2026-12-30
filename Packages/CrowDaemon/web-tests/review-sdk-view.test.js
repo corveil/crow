@@ -135,6 +135,7 @@ function load() {
     if (method === 'list-reviews') return REVIEWS;
     if (method === 'list-terminals') return { terminals: [] };
     if (method === 'get-config') return { config: JSON.stringify({ sdkRuntime: { enabled: true } }) };
+    if (method === 'get-agent-options') return { model: null, effort: null, effort_levels: [], permission_mode: 'default', permission_modes: [], models: [] };
     return {};
   });
   T.sessions = [SDK_REVIEW, TERM_REVIEW];
@@ -187,9 +188,8 @@ function goToSession(T, prNumber) {
   check('the composer is there', !!T.doc.querySelector('#agent-view textarea'));
   const pickers = T.doc.querySelector('#agent-view .agent-pickers');
   const options = T.doc.querySelector('#agent-view .agent-options');
-  // `inline-block` in the stylesheet; it computes to `block` as a flex item.
-  check('the options button shows', !!options && T.window.getComputedStyle(options).display === 'block');
-  check('the pickers sit behind it', !!pickers && T.window.getComputedStyle(pickers).display === 'none');
+  check('the model switcher\'s button shows', !!options && !options.hidden && T.window.getComputedStyle(options).display !== 'none');
+  check('its menu is closed', !!pickers && T.window.getComputedStyle(pickers).display === 'none');
 
   console.log('\nThe way back to a terminal:');
   const header = T.doc.getElementById('detail-header');

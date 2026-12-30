@@ -109,7 +109,12 @@ func makeEngineAgentComposerHandlers(
             // Checked against the models this session's Claude Code offers,
             // read from its runner when it runs. Another session's list never
             // refuses: its Claude Code may offer other models.
-            let catalog = await sessionAgentCatalog(sessionID, runtime: runtime)
+            let catalog = await sessionAgentCatalog(sessionID, runtime: runtime, refresh: change.ultracode != nil)
+            if change.ultracode != nil,
+               !(runtime?.runnerInfo(session: sessionID).acceptsLiveOptions ?? false) || catalog?.ultracode == nil {
+                throw RPCError.applicationError(
+                    "This session can't change ultracode now: it needs a running Claude Code session whose version has it.")
+            }
             let setsModel = change.model.map { !$0.isEmpty } ?? false
             let setsEffort = change.effort.map { !$0.isEmpty } ?? false
             // Auto needs the list only where it depends on the model.
@@ -161,6 +166,7 @@ func makeEngineAgentComposerHandlers(
                 "applied": .string(receipt.applied.rawValue),
                 "checked": .bool(!unchecked),
             ]
+            if let ultracode = change.ultracode { out["ultracode"] = .bool(ultracode) }
             if unchecked { out["warning"] = .string(agentOptionsUncheckedWarning(agent: updated.agentKind)) }
             if let note { out["note"] = .string(note) }
             return out
@@ -176,6 +182,11 @@ func agentOptionsUncheckedWarning(agent: AgentKind) -> String {
         : AgentRuntimeEnvironment.relayAgentName(agent) ?? (agent == .antigravity ? "Antigravity" : agent.rawValue)
     return "Saved without checking: this session's \(name) isn't running, so the models, effort levels "
         + "and modes it offers aren't known yet."
+}
+
+private extension AgentRunnerInfo {
+    /// A runner that hears a change now.
+    var acceptsLiveOptions: Bool { state == .running && connected }
 }
 
 /// Why a model change put the session's effort back to the default.
@@ -279,10 +290,16 @@ func parseAgentOptionsChange(
         guard let s = try field(key) else { return nil }
         return s.lowercased() == AgentComposerOptions.defaultChoice ? "" : s
     }
+    func flag(_ key: String) throws -> Bool? {
+        guard let raw = params[key], raw != .null else { return nil }
+        guard let on = raw.boolValue else { throw RPCError.invalidParams("\(key) must be true or false") }
+        return on
+    }
     let change = AgentRuntimeOptionsChange(
-        permissionMode: try field("permission_mode"), model: try choice("model"), effort: try choice("effort"))
+        permissionMode: try field("permission_mode"), model: try choice("model"), effort: try choice("effort"),
+        ultracode: try flag("ultracode"))
     if change.isEmpty {
-        throw RPCError.invalidParams("Give at least one of model, effort or permission_mode.")
+        throw RPCError.invalidParams("Give at least one of model, effort, permission_mode or ultracode.")
     }
     let modes = AgentComposerOptions.pickerModes(for: agent, withoutAsking: withoutAsking)
     if let mode = change.permissionMode, !modes.contains(mode) {
@@ -404,6 +421,8 @@ func agentOptionsJSON(
         }),
         "models": .array((catalog?.models ?? []).map(\.json)),
         "catalog": .string(source),
+        // Null: not offered. It is the running agent's, never a kept choice.
+        "ultracode": (info.acceptsLiveOptions && source == "live" ? catalog?.ultracode : nil).map { .bool($0) } ?? .null,
         "context_window": window.map { .int($0) } ?? .null,
     ]
 }

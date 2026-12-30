@@ -93,14 +93,18 @@ public struct AgentRuntimeOptionsChange: Sendable, Equatable {
     public var model: String?
     /// `low` … `max` (crow#1631), applied with `applyFlagSettings({effortLevel})`.
     public var effort: String?
+    /// Claude Code's ultracode, on or off. The runner holds it and nothing
+    /// saves it, as Claude Code itself doesn't.
+    public var ultracode: Bool?
 
-    public init(permissionMode: String? = nil, model: String? = nil, effort: String? = nil) {
+    public init(permissionMode: String? = nil, model: String? = nil, effort: String? = nil, ultracode: Bool? = nil) {
+        self.ultracode = ultracode
         self.permissionMode = permissionMode
         self.model = model
         self.effort = effort
     }
 
-    public var isEmpty: Bool { permissionMode == nil && model == nil && effort == nil }
+    public var isEmpty: Bool { permissionMode == nil && model == nil && effort == nil && ultracode == nil }
 }
 
 /// What the runner did with an options change.
@@ -190,11 +194,15 @@ public struct AgentRuntimeCatalog: Sendable, Equatable {
     /// each time (``AgentRuntimeControl/refreshedCatalog(session:)``). False
     /// for a runner from an older bundle.
     public var reportsDefaults: Bool
+    /// Whether ultracode is on. Nil when the runner or its Claude Code
+    /// doesn't say, so it can't be set.
+    public var ultracode: Bool?
 
     public init(
         models: [AgentModelInfo], model: String? = nil, effort: String? = nil, permissionMode: String? = nil,
-        reportsDefaults: Bool = false
+        reportsDefaults: Bool = false, ultracode: Bool? = nil
     ) {
+        self.ultracode = ultracode
         self.reportsDefaults = reportsDefaults
         self.models = models
         self.model = model

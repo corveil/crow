@@ -17,9 +17,9 @@
 //   - The queue: crowd holds it (`agent_queue` on the session row), so every
 //     browser shows the same one and a reload keeps it. Send now, Edit in the
 //     composer, Remove from queue; "Queue paused" with Send next after a Stop.
-//   - Pickers: model, effort (the model's levels only) and permission mode,
-//     from `get-agent-options`; changes go through `set-agent-options`. On a
-//     phone they sit behind one options button, in a bottom sheet.
+//   - The model switcher (agent-model-picker.js): one button that names the
+//     model and effort, and the menu it opens. The options it shows are read
+//     and changed here, through `get-agent-options` and `set-agent-options`.
 //   - Attachments: paste, drop or attach; each file uploads to the session's
 //     artifact folder (`POST /artifacts/<session>`, never /rpc; HEIC becomes
 //     JPEG first) and shows as a thumbnail. Send carries the uploaded names.
@@ -42,7 +42,7 @@ const AGENT_METER_DANGER = 0.9;
 // are its models' variants, which mostly share these names; one that doesn't
 // shows as it is named.
 const AGENT_EFFORT_LABELS = {
-  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max',
+  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max',
 };
 
 // Per session, kept while another session is open: the files in the tray
@@ -242,7 +242,7 @@ function agentComposerRender() {
   agentComposerRenderStopBanner(state, phase);
   agentComposerRenderQueue(state, s);
   agentComposerRenderTray(state);
-  agentComposerRenderPickers(state);
+  agentModelPickerRender(state);
   agentComposerRenderMeter(state, s);
   agentComposerArmPhaseTimer(state, stop, phase);
   if (typeof agentSlashSync === 'function') agentSlashSync();
@@ -471,7 +471,8 @@ function agentComposerModelName(o) {
   if (name) return name;
   const row = (Array.isArray(o.models) ? o.models : [])
     .find((m) => m.value !== 'default' && (m.value === o.model || m.resolved_model === o.model));
-  return (row && row.display_name) || o.model;
+  // An alias (`opus`) by the model it runs now.
+  return (row && (agentComposerClaudeName(row.resolved_model || '') || row.display_name)) || o.model;
 }
 
 // A default is in effect that crowd couldn't name: a change to it waits for
@@ -481,118 +482,6 @@ function agentComposerDefaultUnnamed(o) {
   const levels = Array.isArray(o.effort_levels) ? o.effort_levels : [];
   return (agentComposerModelIsDefault(o) && !agentComposerModelName(o))
     || (agentComposerEffortIsDefault(o) && levels.length > 0 && !o.effort);
-}
-
-function agentComposerRenderPickers(state) {
-  const box = document.getElementById('agent-pickers');
-  if (!box) return;
-  const held = agentComposerFor(state.sessionId);
-  const o = held.options;
-  const sig = JSON.stringify([o, held.optionsNote, state.sheetOpen]);
-  if (state.sigs.pickers === sig) return;
-  state.sigs.pickers = sig;
-  const root = document.getElementById('agent-view');
-  if (root) root.classList.toggle('agent-sheet-open', !!state.sheetOpen);
-  const optionsBtn = document.getElementById('agent-options');
-  if (optionsBtn) optionsBtn.setAttribute('aria-expanded', state.sheetOpen ? 'true' : 'false');
-  box.textContent = '';
-  box.hidden = !o;
-  if (!o) return;
-
-  const sheetHead = el('div', 'agent-sheet-head');
-  sheetHead.appendChild(el('span', 'agent-sheet-title', 'Options'));
-  const done = el('button', 'agent-sheet-done', 'Done');
-  done.type = 'button';
-  done.onclick = () => agentComposerToggleSheet(false);
-  sheetHead.appendChild(done);
-  box.appendChild(sheetHead);
-
-  // Model, by display name.
-  const models = Array.isArray(o.models) ? o.models : [];
-  const model = document.createElement('select');
-  model.id = 'agent-model';
-  model.className = 'agent-picker';
-  model.setAttribute('aria-label', 'Model');
-  // None chosen: Default, and the model that is ("Default (Opus 5.6)").
-  const modelDefault = agentComposerModelIsDefault(o);
-  const modelName = agentComposerModelName(o);
-  const defaultLabel = modelDefault && modelName ? 'Default (' + modelName + ')' : '';
-  if (!models.length) {
-    model.appendChild(agentComposerOption(o.model || '',
-      defaultLabel || o.model_display_name || o.model || 'Default model'));
-    model.disabled = true;
-  } else {
-    // "Default" goes back to Claude Code's default model: its own `default`
-    // row when the list has one, else this.
-    const ownDefault = models.some((m) => m.value === 'default');
-    if (!ownDefault) model.appendChild(agentComposerOption('', defaultLabel || 'Default model'));
-    if (o.model && !modelDefault && !agentComposerModelInfo(o, o.model)) {
-      model.appendChild(agentComposerOption(o.model, o.model_display_name || o.model));
-    }
-    for (const m of models) {
-      const named = m.value === 'default' && defaultLabel;
-      // The row describes Claude Code's own default, which the operator's
-      // settings may replace with another model.
-      const description = named && m.resolved_model !== o.model ? '' : m.description;
-      model.appendChild(agentComposerOption(m.value, named || m.display_name || m.value, description));
-    }
-    const current = agentComposerModelInfo(o, o.model);
-    model.value = modelDefault ? (ownDefault ? 'default' : '') : (current ? current.value : (o.model || ''));
-  }
-  model.onchange = () => agentComposerSetOption({ model: model.value || 'default' });
-  box.appendChild(agentComposerLabelled('Model', model));
-
-  // Effort: the model's levels only; none, no picker.
-  const levels = Array.isArray(o.effort_levels) ? o.effort_levels : [];
-  if (levels.length) {
-    const effort = document.createElement('select');
-    effort.id = 'agent-effort';
-    effort.className = 'agent-picker';
-    effort.setAttribute('aria-label', 'Effort');
-    // Default goes back to the model's default, named when crowd knows it.
-    const effortDefault = agentComposerEffortIsDefault(o);
-    effort.appendChild(agentComposerOption('', effortDefault && o.effort
-      ? 'Default (' + (AGENT_EFFORT_LABELS[o.effort] || o.effort) + ')' : 'Default effort'));
-    for (const level of levels) effort.appendChild(agentComposerOption(level, AGENT_EFFORT_LABELS[level] || level));
-    effort.value = !effortDefault && levels.includes(o.effort) ? o.effort : '';
-    effort.onchange = () => agentComposerSetOption({ effort: effort.value || 'default' });
-    box.appendChild(agentComposerLabelled('Effort', effort));
-  }
-
-  // Permission mode: the ones crowd offers, and the one in effect.
-  const modes = Array.isArray(o.permission_modes) ? o.permission_modes : [];
-  const mode = document.createElement('select');
-  mode.id = 'agent-mode';
-  mode.className = 'agent-picker';
-  mode.setAttribute('aria-label', 'Permission mode');
-  if (o.permission_mode && !modes.some((m) => m.value === o.permission_mode)) {
-    const reported = agentComposerOption(o.permission_mode, o.permission_mode_label || o.permission_mode);
-    reported.disabled = true;
-    mode.appendChild(reported);
-  }
-  for (const m of modes) mode.appendChild(agentComposerOption(m.value, m.label || m.value, m.description));
-  mode.value = o.permission_mode || '';
-  const chosen = modes.find((m) => m.value === mode.value);
-  if (chosen && chosen.description) mode.title = chosen.description;
-  mode.onchange = () => agentComposerSetOption({ permission_mode: mode.value });
-  box.appendChild(agentComposerLabelled('Mode', mode));
-  if (chosen && chosen.description) box.appendChild(el('div', 'agent-picker-desc', chosen.description));
-  if (held.optionsNote) box.appendChild(el('div', 'agent-picker-note', held.optionsNote));
-}
-
-function agentComposerOption(value, label, description) {
-  const opt = document.createElement('option');
-  opt.value = value;
-  opt.textContent = label;
-  if (description) opt.title = description;
-  return opt;
-}
-
-function agentComposerLabelled(text, control) {
-  const wrap = el('label', 'agent-picker-field');
-  wrap.appendChild(el('span', 'agent-picker-label', text));
-  wrap.appendChild(control);
-  return wrap;
 }
 
 // 84000 → "84k", 1000000 → "1M", 1500 → "1.5k".
@@ -681,12 +570,8 @@ function agentComposerMount(root, form, input, send) {
   const tray = el('div', 'agent-attachments');
   tray.id = 'agent-attachments';
   tray.hidden = true;
-  const pickers = el('div', 'agent-pickers');
-  pickers.id = 'agent-pickers';
-  pickers.hidden = true;
   root.insertBefore(queue, form);
   root.insertBefore(banner, form);
-  root.insertBefore(pickers, form);
   root.insertBefore(tray, form);
 
   // Attach: a hidden file input behind a button, the way a phone adds one.
@@ -707,14 +592,6 @@ function agentComposerMount(root, form, input, send) {
   attach.setAttribute('aria-label', 'Attach images or files');
   attach.onclick = () => file.click();
 
-  const options = el('button', 'agent-composer-btn agent-options', '⚙');
-  options.type = 'button';
-  options.id = 'agent-options';
-  options.title = 'Model, effort and permission mode';
-  options.setAttribute('aria-label', 'Model, effort and permission mode');
-  options.setAttribute('aria-expanded', 'false');
-  options.onclick = () => agentComposerToggleSheet();
-
   const meter = el('button', 'agent-meter');
   meter.type = 'button';
   meter.id = 'agent-meter';
@@ -733,8 +610,8 @@ function agentComposerMount(root, form, input, send) {
 
   form.insertBefore(file, input);
   form.insertBefore(attach, input);
-  form.insertBefore(options, send);
   form.insertBefore(meter, send);
+  agentModelPickerMount(form, send);
   form.appendChild(stop);
   // The `/` menu (agent-slash.js): its keys are caught on the form, ahead of
   // the box's own.
@@ -778,9 +655,15 @@ function agentComposerMount(root, form, input, send) {
 function agentComposerToggleSheet(open) {
   const state = agentComposerOpenState;
   if (!state) return;
-  state.sheetOpen = typeof open === 'boolean' ? open : !state.sheetOpen;
-  if (state.sheetOpen) agentComposerLoadOptions(state.sessionId, true);
+  const next = typeof open === 'boolean' ? open : !state.sheetOpen;
+  if (next === state.sheetOpen) return;
+  state.sheetOpen = next;
+  if (next) {
+    agentModelPickerOpened(state);
+    agentComposerLoadOptions(state.sessionId, true);
+  }
   agentComposerRender();
+  if (next) agentModelPickerFocus();
 }
 
 function agentComposerClipboardFiles(data) {
@@ -1082,6 +965,7 @@ async function agentComposerSetOption(change) {
     held.options = Object.assign({}, held.options || o, { effort: reset ? null : change.effort, effort_default: reset });
   }
   if (change.permission_mode) held.options = Object.assign({}, held.options || o, { permission_mode: change.permission_mode });
+  if (change.ultracode != null) held.options = Object.assign({}, held.options || o, { ultracode: change.ultracode });
   held.optionsNote = null;
   agentComposerRender();
   try {
@@ -1104,6 +988,13 @@ async function agentComposerSetOption(change) {
       const notes = [result.note, result.warning, result.applied === 'after_turn' ? 'Applies when this turn ends.' : null]
         .filter(Boolean).map(String);
       held.optionsNote = notes.length ? notes.join(' ') : null;
+    }
+    // Claude Code decides whether ultracode is on: another model may lack it.
+    if (change.ultracode != null || (change.model && o.ultracode)) {
+      await agentComposerLoadOptions(sessionId, true);
+      if ((change.ultracode || o.ultracode) && change.ultracode !== false && held.options.ultracode === false) {
+        held.optionsNote = 'Claude Code has Ultracode off: this model or its settings don’t allow it.';
+      }
     }
   } catch (e) {
     agentComposerError('Couldn’t change the options: ' + ((e && e.message) || String(e)));

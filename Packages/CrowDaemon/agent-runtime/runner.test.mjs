@@ -998,6 +998,39 @@ test('set_options with a null model or effort goes back to Claude Code\'s defaul
   assert.equal(runner.queryOptions.model, 'haiku');
 });
 
+test('ultracode is a live flag that an effort change keeps, reported as Claude Code says it is', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  Object.assign(fake.state, { initResult: MODELS, applied: { model: 'claude-opus-5-6', effort: 'high' } });
+  const c = await idleRunner(env);
+  const calls = recordOptionCalls(fake.state.queries.at(-1));
+  let n = 0;
+  const set = (options) => command(runner, c, { type: 'set_options', command_id: 'u' + (++n), options });
+  const read = async () => (await command(runner, c, { type: 'options', command_id: 'r' + (++n) })).ultracode;
+  assert.equal(await read(), null, 'a Claude Code that does not report it');
+  assert.equal((await set({ ultracode: true })).applied, 'now');
+  assert.deepEqual(calls, [['applyFlagSettings', { ultracode: true }]]);
+  assert.deepEqual(runner.queryOptions.settings, { ultracode: true }, 'the next query starts with it');
+  fake.state.applied = { model: 'claude-opus-5-6', effort: 'high', ultracode: false };
+  assert.equal(await read(), false, 'asked for, but not in effect');
+  calls.length = 0;
+  await set({ effort: 'low' });
+  assert.deepEqual(calls, [['applyFlagSettings', { effortLevel: 'low', ultracode: true }]]);
+  await set({ ultracode: false });
+  assert.equal('settings' in runner.queryOptions, false);
+  assert.match((await set({ ultracode: 'yes' })).error, /true or false/);
+  // Mid-turn it waits, and shows as what the session will run with.
+  await command(runner, c, { type: 'message', command_id: uuid(2), text: 'again' });
+  await flush();
+  calls.length = 0;
+  assert.equal((await set({ ultracode: true })).applied, 'after_turn');
+  assert.deepEqual(calls, []);
+  assert.equal(await read(), true);
+  await fake.push(sdk.result());
+  await flush();
+  assert.deepEqual(calls, [['applyFlagSettings', { ultracode: true }]]);
+});
+
 test('set_options during a turn waits for the turn to end, then applies; a mode Claude Code answers differently is reported', async () => {
   const env = setup();
   const { runner, fake } = env;
@@ -1195,7 +1228,7 @@ test('the isolated read keeps the session\'s folder, settings, model and effort,
   const fake = scriptedQuery();
   Object.assign(fake.state, { initResult: MODELS, applied: { model: 'claude-opus-5-6', effort: 'low', ultracode: false } });
   assert.deepEqual(await readIdleOptions({ query: fake, options, hasManagedMcp: false }),
-    { init: MODELS, applied: { model: 'claude-opus-5-6', effort: 'low' } });
+    { init: MODELS, applied: { model: 'claude-opus-5-6', effort: 'low', ultracode: false } });
   assert.equal(fake.state.closed, true);
   assert.equal(fake.state.prompts.length, 0);
 });
