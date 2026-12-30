@@ -43,6 +43,8 @@ SIGN_SCRIPT="${BASH_SOURCE[0]}"
 SCRIPT_DIR="$(cd "$(dirname "$SIGN_SCRIPT")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 ENTITLEMENTS="${ENTITLEMENTS:-$ROOT_DIR/Crow.entitlements}"
+# Crow.app itself, whose window needs the microphone (crow#2068).
+APP_ENTITLEMENTS="${APP_ENTITLEMENTS:-$ROOT_DIR/Crow-app.entitlements}"
 
 CODESIGN_BIN="${CODESIGN_BIN:-codesign}"
 SECURITY_BIN="${SECURITY_BIN:-security}"
@@ -303,13 +305,17 @@ sign_app() {
     echo "ERROR: Crow.app not found at $app" >&2
     return 1
   fi
+  if [ ! -f "$APP_ENTITLEMENTS" ]; then
+    echo "ERROR: entitlements file not found at $APP_ENTITLEMENTS" >&2
+    return 1
+  fi
   echo "==> Signing $app"
   sign_tree "$app" "$identity"
   echo "    signing bundle $(codesign_identifier "$app")"
   "$CODESIGN_BIN" --force --options runtime --timestamp \
     --sign "$identity" \
     --keychain "$KEYCHAIN_PATH" \
-    --entitlements "$ENTITLEMENTS" \
+    --entitlements "$APP_ENTITLEMENTS" \
     --identifier "$(codesign_identifier "$app")" \
     "$app"
   "$CODESIGN_BIN" --verify --strict --verbose=2 "$app"
