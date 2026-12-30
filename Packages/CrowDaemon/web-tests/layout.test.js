@@ -454,7 +454,8 @@ async function newBox(chrome, where, size) {
     // The microphone (crow#2068): this server has no crowd to offer it.
     ['dictating', () => page.run(() => {
       dictationOffer = { available: true, needs_download: false };
-      quickSpawnDraft.dictation = { state: 'listening', started: Date.now() - 83000 };
+      quickSpawnDraft.dictation = { state: 'listening', started: Date.now() - 83000,
+        heard: 'The header overlaps the sidebar on my phone when I open the ticket board. '.repeat(6) };
       quickSpawnRerender();
     }), 'Listening'],
     ['dictation-failed', () => page.run(() => {

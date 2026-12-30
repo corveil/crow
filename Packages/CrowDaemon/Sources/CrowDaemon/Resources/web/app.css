@@ -2919,6 +2919,10 @@ select.text-prompt-input { cursor: pointer; }
 .nb-mic-time { font-size: 12px; font-variant-numeric: tabular-nums; animation: nb-mic-pulse 1.5s ease-in-out infinite; }
 @keyframes nb-mic-pulse { 50% { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { .nb-mic-time { animation: none; } }
+.nb-mic-heard {
+  max-height: calc(7.5em + 8px); overflow-y: auto; padding: 0 16px 8px; font-size: 15px; line-height: 1.5;
+  color: var(--text-secondary); font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .quick-spawn .nb-mic-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .quick-spawn .nb-mic-note[hidden] { display: none; }
 .quick-spawn .nb-record { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; color: var(--text-secondary); }
