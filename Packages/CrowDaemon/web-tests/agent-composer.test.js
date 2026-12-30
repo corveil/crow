@@ -55,7 +55,9 @@ const epilogue = `
   selectBoard: (key) => selectBoard(key),
   agentOpenThread: (id) => agentOpenThread(id),
   clearPageDataOnExpiry: () => clearPageDataOnExpiry(),
-  agentDrafts,
+  agentDrafts, agentQuestionDrafts,
+  agentQuestionStep: (n) => agentQuestionStep(n),
+  inboxCard: (e) => inboxCard(e),
   dictationStart: (d) => dictationStart(d),
   newBoxRecordStart: (d) => newBoxRecordStart(d),
   held: (id) => agentComposerFor(id),
@@ -1354,6 +1356,49 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     await settle();
     eq('and New has what it heard', T.newDraft.text, 'said');
     check('there were never two at once', most === 1);
+
+    // A question takes the box: its answer and the message each keep their own words.
+    await T.selectSession(SDK_ID); await settle();
+    const stream = () => T.streams[T.streams.length - 1];
+    const ask2 = { request_id: 'request:claude:q', kind: 'user_input', status: 'pending', tool_name: 'AskUserQuestion',
+      response_capability: { type: 'live', supports_feedback: false }, created_at: at(0), questions: [
+        { id: 'q1', question: 'Which color?', multi_select: false, options: [] },
+        { id: 'q2', question: 'Which size?', multi_select: false, options: [] }] };
+    const opened = { type: 'request.opened', session_seq: ++seq, payload: ask2 };
+    const typed = () => T.agentQuestionDrafts.get(ask2.request_id).typed;
+    replay(stream(), []); await settle();
+
+    await listen('my message', 2);
+    live(stream(), opened); T.flushFrames(); await settle();
+    eq('a question opens while you dictate a message: the box is its answer', input().value, '');
+    click(T, mic()); await settle();
+    eq('the words stay out of the answer', [input().value, typed().q1 || ''], ['', '']);
+    eq('and are in the message, at its caret', T.agentDrafts.get(SDK_ID), 'my said message');
+
+    await listen('dark blue', 4);
+    T.selectSession(OTHER);
+    check('leaving a question: off at once', on() === 0);
+    await settle();
+    eq('the words are in that question\'s answer, at its caret', typed().q1, 'dark said blue');
+    eq('and not in the message', T.agentDrafts.get(SDK_ID), 'my said message');
+    await T.selectSession(SDK_ID); replay(stream(), [opened]); T.flushFrames(); await settle();
+    eq('back, the box has the answer', input().value, 'dark said blue');
+
+    type(T, 'red');
+    await T.agentQuestionStep(1);
+    await listen('large', 5);
+    await T.agentQuestionStep(-1);
+    click(T, mic()); await settle();
+    eq('on to another question: each keeps its own', [input().value, typed().q1, typed().q2], ['red', 'red', 'large said']);
+
+    await listen('green', 5);
+    T.selectBoard('inbox');
+    const card = T.inboxCard({ session: T.row(), request: ask2, item: null });
+    T.doc.getElementById('board').replaceChildren(card);
+    await settle();
+    eq('the Inbox\'s field for that answer follows', card.querySelector('.inbox-other').value, 'green said');
+    await T.selectSession(OTHER); await settle();
+    type(T, '');
 
     await listen('secret', 6);
     T.clearPageDataOnExpiry(); await settle();

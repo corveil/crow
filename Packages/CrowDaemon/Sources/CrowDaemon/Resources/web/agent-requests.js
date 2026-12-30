@@ -1282,6 +1282,7 @@ function renderAgentComposerMode() {
   const req = state.request || null;
   const nowQuestion = state.mode === 'question' ? req.request_id : null;
   if (view && (was !== state.mode || wasQuestion !== nowQuestion)) {
+    dictationMark(agentComposerFor(view.sessionId));
     // Leaving a question: keep what was typed with it, bring the draft back.
     if (was === 'question' && wasQuestion) agentStashTyped(view, wasQuestion, input.value);
     if (state.mode === 'question') {
@@ -1337,6 +1338,25 @@ function agentLoadTyped(req, input) {
   const q = req.questions[draft.index];
   input.value = (q && draft.typed[q.id]) || '';
   if (typeof agentAutosize === 'function') agentAutosize(input);
+}
+
+// What the box holds in a question, as dictation.js takes it: the open
+// question's typed answer. Null when it holds the message. It still writes to
+// that answer once the box has moved on or the session is closed.
+function agentQuestionSlot(view) {
+  const req = view && view.composerMode === 'question' && view.requests.get(view.composerQuestion);
+  if (!req) return null;
+  const typed = agentQuestionDraft(req).typed;
+  const q = req.questions[agentQuestionDraft(req).index];
+  if (!q) return null;
+  return {
+    key: req.request_id + '/' + q.id,
+    get text() { return typed[q.id] || ''; },
+    set text(text) {
+      typed[q.id] = text;
+      inboxShowTyped(req.request_id, q.id, text);
+    },
+  };
 }
 
 // The composer's input event. In a question it is that question's answer,
@@ -1514,6 +1534,7 @@ async function agentQuestionStep(delta) {
   const draft = agentQuestionDraft(req);
   const q = req.questions[draft.index];
   draft.typed[q.id] = input.value;
+  dictationMark(agentComposerFor(view.sessionId));
   if (delta < 0) {
     if (draft.index === 0) return false;
     draft.index -= 1;

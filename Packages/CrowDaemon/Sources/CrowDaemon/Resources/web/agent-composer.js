@@ -75,6 +75,9 @@ function agentComposerFor(sessionId) {
       dictation: null,
       place: {
         shown, box: input, inline: true,
+        // A question's answer while the box takes one (agent-requests.js), else the message.
+        slot: () => (holds() && agentQuestionSlot(agentView)) || { key: 'message',
+          get text() { return held.text; }, set text(text) { held.text = text; } },
         focus() { const box = shown() && input(); if (box) box.focus({ preventScroll: true }); },
         changed() { if (holds()) renderAgentSendState(); },
       },

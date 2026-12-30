@@ -17,8 +17,12 @@
 //   box()      the text box that holds its text, on screen or not, or null
 //   focus()    puts the caret back in it
 //   changed()  draws it again
+//   slot()     what the box holds now, where that can change: { key, text }.
+//              Without it the box always holds the draft
 //   inline     it has no line of its own that says what is going on
 // One draft listens at a time, and leaving its page stops it (`dictationLeave`).
+// The words go where they were said for: a session's box turns from the message
+// to a question's answer and back, on screen or after you left it.
 // The draft holds one dictation at a time, `d.dictation`:
 //   { state, message, blob, ... }
 //   asking     the browser is asking for the microphone
@@ -83,7 +87,8 @@ function dictationRefusal(e) {
 }
 
 function dictationFail(d, message, blob) {
-  d.dictation = { state: 'failed', message, blob: blob || null };
+  const { slot = null, caret = null } = d.dictation || {};
+  d.dictation = { state: 'failed', message, blob: blob || null, slot, caret };
   d.place.changed();
 }
 
@@ -93,7 +98,7 @@ function dictationHush(which) {
   for (const d of dictationDrafts) {
     if (!dictationActive(d) || !which(d)) continue;
     const run = d.dictation;
-    run.caret = dictationCaret(d, run.caret);
+    dictationMark(d);
     if (run.state !== 'writing') dictationStop(d);
   }
 }
@@ -115,8 +120,9 @@ async function dictationStart(d) {
     return;
   }
   dictationDrafts.add(d);
-  const run = { state: 'asking', message: '', blob: null, stream: null, recorder: null, timer: null, abort: null, caret: null, live: null, heard: '' };
+  const run = { state: 'asking', message: '', blob: null, stream: null, recorder: null, timer: null, abort: null, caret: null, slot: dictationSlot(d), live: null, heard: '' };
   d.dictation = run;
+  dictationMark(d);
   d.place.changed();
   try {
     run.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -141,7 +147,7 @@ async function dictationStart(d) {
   run.state = 'listening';
   run.started = Date.now();
   run.timer = setInterval(() => {
-    run.caret = dictationCaret(d, run.caret);
+    dictationMark(d);
     // The microphone never stays on behind another page, however you left.
     if (!d.place.shown() || Date.now() - run.started >= DICTATION_MAX_MS) dictationStop(d);
     else d.place.changed();
@@ -209,7 +215,7 @@ function dictationStop(d) {
     d.dictation = null;
   } else if (run.state === 'listening') {
     run.state = 'writing';
-    run.caret = dictationCaret(d, run.caret);
+    dictationMark(d);
     clearInterval(run.timer);
     if (run.recorder.state !== 'inactive') run.recorder.stop();
     // Now, not once the recorder has handed over what it heard.
@@ -274,7 +280,7 @@ async function dictationWrite(d, run) {
     return;
   }
   d.dictation = null;
-  dictationInsert(d, text, run.caret);
+  dictationInsert(d, run, text);
   d.place.changed();
 }
 
@@ -294,16 +300,30 @@ async function dictationSamples(blob) {
   return out;
 }
 
-// Where the words go: the caret, or the end of a selection, so they never
-// replace it. `last` stands in while the box isn't on the page.
-function dictationCaret(d, last) {
-  const ta = d.place.box();
-  return ta ? ta.selectionEnd : last;
+function dictationSlot(d) {
+  return d.place.slot ? d.place.slot() : null;
 }
 
-function dictationInsert(d, words, caret) {
-  const ta = d.place.box();
-  const text = ta ? ta.value : d.text;
+// The box, while it holds what this dictation is for.
+function dictationBox(d, run) {
+  const now = dictationSlot(d);
+  return (now && now.key) === (run.slot && run.slot.key) ? d.place.box() : null;
+}
+
+// Keeps where the words go: the caret, or the end of a selection, so they never
+// replace it. It stands in once the box holds something else, so whatever
+// changes what the box holds calls this first.
+function dictationMark(d) {
+  const run = d.dictation;
+  const ta = run && dictationBox(d, run);
+  if (ta) run.caret = ta.selectionEnd;
+}
+
+function dictationInsert(d, run, words) {
+  const ta = dictationBox(d, run);
+  const held = run.slot || d;
+  const caret = run.caret;
+  const text = ta ? ta.value : held.text;
   const at = Math.min(ta ? ta.selectionEnd : caret == null ? text.length : caret, text.length);
   const before = text.slice(0, at);
   const after = text.slice(at);
@@ -312,7 +332,7 @@ function dictationInsert(d, words, caret) {
   const lead = spaced && before && !/[\s(\[{"'“‘]$/.test(before) ? ' ' : '';
   const tail = spaced && after && !/^[\s.,;:!?)\]}"'”’]/.test(after) ? ' ' : '';
   const next = before + lead + words + tail + after;
-  if (!ta) { d.text = next; return; }
+  if (!ta) { held.text = next; return; }
   ta.value = next;
   const end = at + lead.length + words.length;
   ta.setSelectionRange(end, end);
@@ -405,7 +425,7 @@ function dictationRender(card, d) {
   };
   if (failed.blob) {
     action('Try again', () => {
-      const retry = { state: 'writing', message: '', blob: failed.blob, stream: null, timer: null, caret: null };
+      const retry = { state: 'writing', message: '', blob: failed.blob, stream: null, timer: null, caret: failed.caret, slot: failed.slot };
       d.dictation = retry;
       dictationWrite(d, retry);
     });

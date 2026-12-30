@@ -890,6 +890,16 @@ function pickInboxOption(sessionId, requestId, questionId, label) {
   inboxChanged();
 }
 
+// An answer changed elsewhere (dictated in the session): its field here follows.
+function inboxShowTyped(requestId, questionId, text) {
+  const card = [...document.querySelectorAll('#board .inbox-card')].find((c) => c.dataset.request === requestId);
+  const block = card && [...card.querySelectorAll('.inbox-question')].find((b) => b.dataset.question === questionId);
+  const field = block && block.querySelector('.inbox-other');
+  if (!field || field.value === text) return;
+  field.value = text;
+  field.dispatchEvent(new Event('input'));
+}
+
 // Typing keeps the field (no redraw): it only updates the draft and, for a
 // single-select question, unmarks the pick a typed answer replaces.
 function typeInboxAnswer(req, q, input, list) {
