@@ -644,6 +644,59 @@ Each device gets **Only what needs me** (an agent waiting, a review request, cha
 
 `crowd` encrypts each push for the device and sends it to the browser maker's push service (Apple, Google, Mozilla or Microsoft), which can't read it. The devices are in `web-push.json` in Crow's Application Support folder, not in `config.json`. The Mac that runs `crowd` has to be awake and online. From the CLI: [`crow notifications devices`](cli-reference.md#crow-notifications-devices).
 
+### Webhooks
+
+`crowd` can post an agent's last reply to Slack, Discord or a bot each time the agent finishes a turn. The agent isn't told: `crowd` sends the message itself, and ignores what the webhook answers except for its status code.
+
+It is a [trial](trial-flags.md), off until you turn it on:
+
+```bash
+crow flag on session.webhooks
+crow webhook set team-slack          # asks for the address without showing it
+crow webhook test team-slack
+crow webhook route team-slack --default
+```
+
+Or use **Settings → Notifications → Webhooks**, and **Webhook…** in a session's menu.
+
+**Routes** say which webhook a session uses. The nearest one wins and replaces the wider ones: the session's, its repo's, its workspace's, then the default. The route `off` sends nothing, and `inherit` removes a route. A Manager follows only a route of its own. So one bot can get everything, with one repo or session sent elsewhere:
+
+```bash
+crow webhook route grok-bot --default
+crow webhook route team-slack --repo corveil/crow
+crow webhook route off --session a1b2c3d4-e5f6-7890-abcd-ef1234567890
+```
+
+A finished turn is the moment Crow shows the session as Done. An interrupted or failed turn sends nothing.
+
+The **format** follows the address: Slack's and Discord's webhooks get a chat message with the session's name, the reply and a link to its PR or ticket. Any other address gets JSON:
+
+```json
+{
+  "event": "session.done",
+  "delivery_id": "0F0C6D0E-7E0B-4B62-8E0E-0B7B6B0B5A11",
+  "occurred_at": "2026-12-29T21:06:17Z",
+  "session": {
+    "id": "A1B2C3D4-E5F6-7890-ABCD-EF1234567890",
+    "name": "crow-2069-record-screen",
+    "kind": "work",
+    "agent": "claude-code",
+    "workspace": "Corveil",
+    "repo": "corveil/crow",
+    "ticket_url": "https://github.com/corveil/crow/issues/2069",
+    "pr_url": "https://github.com/corveil/crow/pull/2072"
+  },
+  "response": "The recorder is in New. All tests pass.",
+  "response_truncated": false
+}
+```
+
+`response` is `null` when the agent's harness doesn't report its reply. A session without a workspace, repo, ticket or PR leaves that field out. A test has the event `test`. A failed delivery (no connection, 408, 429 or 5xx) is retried after 2, 10 and 60 seconds with the same `delivery_id`, which is also in the `X-Crow-Delivery` header. A restart of `crowd` drops waiting retries.
+
+The address must be `https://`, or `http://` to the same machine. Redirects aren't followed. Webhooks can only be added or changed on the machine that runs `crowd`. A signed-in browser elsewhere can choose routes, send a test, and remove one. Addresses and header values are in `webhooks.json` in Crow's Application Support folder, readable only by you, and Crow never shows them again. They aren't in `config.json`.
+
+An agent's reply can quote code or anything it read, and it leaves your machine this way.
+
 ## Directory Structure
 
 Crow expects repositories organized under workspace folders:

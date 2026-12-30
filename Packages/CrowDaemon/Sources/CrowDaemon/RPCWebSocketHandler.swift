@@ -517,6 +517,11 @@ enum RPCWebSocketHandler {
             // paths. The web Settings upload uses `POST /sounds` instead, which
             // carries bytes rather than a path.
             return "notifications-add-sound is local-only"
+        case "webhook-set":
+            // Takes a secret address and headers, and decides where crowd
+            // sends requests from (ADR 0054). Choosing among stored webhooks
+            // (`webhook-route`) stays open to a signed-in browser.
+            return "adding or changing a webhook is local-only"
         case "skin-add":
             // Reads a skin file from a path on the daemon host (CROW-1334), for
             // the same reason as `notifications-add-sound`. `skin-create` and the

@@ -534,6 +534,7 @@ async function refreshSessions() {
     if (typeof mergeTrainOnFlags === 'function') mergeTrainOnFlags(res.flags);
     // What the Manager pill opens, by `manager.openList` (manager-list.js).
     if (typeof managerListOnFlags === 'function') managerListOnFlags(res.flags);
+    if (typeof webhooksOnFlags === 'function') webhooksOnFlags(res.flags);
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
       const route = pendingRoute;

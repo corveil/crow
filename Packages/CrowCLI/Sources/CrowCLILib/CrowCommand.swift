@@ -74,6 +74,7 @@ public struct CrowCommand: ParsableCommand {
             WebDiag.self,
             Attribution.self,
             Notifications.self,
+            WebhookCommand.self,
             Skin.self,
             Page.self,
             Release.self,

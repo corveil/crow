@@ -1128,6 +1128,21 @@ public enum CrowDaemon {
             }
         }
 
+        // A finished session's reply, posted to a webhook (ADR 0054).
+        let webhooks = WebhookService(
+            isOn: { ConfigStore.loadConfig(devRoot: pushDevRoot).map { ExperimentFlags.isOn(.sessionWebhooks, in: $0) } ?? false },
+            describe: { await WebhookService.describe($0, appState: appState, devRoot: pushDevRoot) },
+            sdkReply: { id in
+                guard await MainActor.run(body: { appState.sessions.first { $0.id == id }?.agentRuntime == .sdk }),
+                      let snapshot = try? await agentEventStore.store.snapshot(session: id, itemLimit: 50) else { return nil }
+                return WebhookService.reply(in: snapshot)
+            })
+        await MainActor.run {
+            appState.onAgentDone = { id, response in
+                Task { await webhooks.sessionDone(id, response: response) }
+            }
+        }
+
         let commandRouter = makeCommandRouter(
             appState: appState, store: store, git: git, devRoot: options.devRoot,
             cockpit: cockpit, tracker: tracker,
@@ -1159,6 +1174,7 @@ public enum CrowDaemon {
             hostSampler: hostSampler,
             releases: releases,
             webPush: webPush,
+            webhooks: webhooks,
             fallback: engineFallback)
         dispatchRouter.router = commandRouter
         _ = machineDispatch.start()

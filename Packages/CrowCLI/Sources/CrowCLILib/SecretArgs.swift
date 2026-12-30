@@ -62,6 +62,16 @@ enum SecretArgs {
         return try confirmPassword(first, second)
     }
 
+    /// Ask once for a secret, not showing it: a webhook's address or a header.
+    static func prompted(_ prompt: String) throws -> String {
+        guard isatty(STDIN_FILENO) == 1 else {
+            throw ValidationError("No terminal attached: pipe the input and pass --stdin.")
+        }
+        let value = try promptSecret(prompt).trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty else { throw ValidationError("Nothing was entered.") }
+        return value
+    }
+
     /// Prompt on the terminal with echo disabled.
     private static func promptSecret(_ prompt: String) throws -> String {
         guard let raw = getpass(prompt) else {

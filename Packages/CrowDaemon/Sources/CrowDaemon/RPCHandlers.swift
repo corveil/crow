@@ -130,6 +130,9 @@ func makeCommandRouter(
     // Push to devices with Crow closed (ADR 0053). Nil, the default: every
     // `push-*` RPC answers with an application error.
     webPush: WebPushService? = nil,
+    // Webhooks for finished sessions (ADR 0054). Nil, the default: every
+    // `webhook-*` RPC answers with an application error.
+    webhooks: WebhookService? = nil,
     fallback: CommandRouter? = nil
 ) -> CommandRouter {
     // The machine picker (crow#1832): `machines-list`, `dispatch-send`, its own
@@ -247,6 +250,7 @@ func makeCommandRouter(
             sdkHost: { await agentRuntimeStatus?.status() })
     ) { existing, _ in existing }
     handlers.merge(makeWebPushHandlers(service: webPush)) { existing, _ in existing }
+    handlers.merge(makeWebhookHandlers(service: webhooks, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(makeDispatchLogHandlers(log: dispatchLog)) { existing, _ in existing }
     // crow#1832: `create-manager` with `host` starts the Manager on the
     // machine it names or the picker chooses; without it, as before.

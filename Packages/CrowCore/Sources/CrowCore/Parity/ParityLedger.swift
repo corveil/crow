@@ -182,6 +182,7 @@ public enum ParityLedger {
         "notifications-add-sound",
         "skin-add",
         "page-register",
+        "webhook-set",
         "aws-profile-set",
         "aws-profile-remove",
     ]
@@ -608,6 +609,13 @@ public enum ParityLedger {
         .write("push-device-set", cli: "notifications set-device"),
         .write("push-device-remove", cli: "notifications remove-device"),
         .write("push-test", cli: "notifications test-push"),
+        // A finished session's reply, posted to a webhook (ADR 0054). None is
+        // on MCP: a webhook is the operator's, and agents aren't told of it.
+        .read("webhook-list", cli: "webhook list"),
+        .write("webhook-set", cli: "webhook set"),
+        .write("webhook-remove", cli: "webhook remove"),
+        .write("webhook-route", cli: "webhook route"),
+        .write("webhook-test", cli: "webhook test"),
         // Web UI skins (CROW-1334). `export` is `skin-get` written to a file by
         // the CLI, so it has no RPC of its own.
         .read("skin-list", cli: "skin list"),

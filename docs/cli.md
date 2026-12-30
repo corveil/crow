@@ -308,6 +308,12 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow web-password clear`](#crow-web-password-clear) | Remove the web-access password |
 | [`crow web-password set`](#crow-web-password-set) | Set or change the web-access password |
 | [`crow web-password status`](#crow-web-password-status) | Report whether a web-access password is set |
+| [`crow webhook`](#crow-webhook) | Post an agent's last reply to Slack, Discord or a bot when it finishes |
+| [`crow webhook list`](#crow-webhook-list) | List the webhooks, their last delivery, and the routes |
+| [`crow webhook remove`](#crow-webhook-remove) | Remove a webhook |
+| [`crow webhook route`](#crow-webhook-route) | Choose the webhook for everything, a workspace, a repo or a session |
+| [`crow webhook set`](#crow-webhook-set) | Add a webhook, or replace the one with this name |
+| [`crow webhook test`](#crow-webhook-test) | Send a sample message to a webhook |
 | [`crow work-on-issue`](#crow-work-on-issue) | Start a session on a ticket |
 | [`crow workspace`](#crow-workspace) | Manage workspaces (Settings → Workspaces) |
 | [`crow workspace add`](#crow-workspace-add) | Create a workspace |
@@ -5322,6 +5328,111 @@ Report whether a web-access password is set.
 ```
 crow web-password status
 ```
+
+---
+
+## `crow webhook`
+
+Post an agent's last reply to Slack, Discord or a bot when it finishes.
+
+```
+crow webhook <list|set|remove|route|test>
+```
+
+crowd sends it, and the agent isn't told. It needs the trial session.webhooks (`crow flag on session.webhooks`).
+
+`set` stores a webhook under a name. `route` says which one is used: by default, for a workspace, for a repo, or for one session. The nearest route wins and replaces the wider ones. A Manager follows only a route of its own.
+
+Subcommands: [`list`](#crow-webhook-list), [`set`](#crow-webhook-set), [`remove`](#crow-webhook-remove), [`route`](#crow-webhook-route), [`test`](#crow-webhook-test).
+
+---
+
+## `crow webhook list`
+
+List the webhooks, their last delivery, and the routes.
+
+```
+crow webhook list [--session <session>]
+```
+
+Addresses and header values are never printed.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--session` | `<session>` | no | Also say where this session's reply goes, and which route decided |
+
+---
+
+## `crow webhook remove`
+
+Remove a webhook.
+
+```
+crow webhook remove <name>
+```
+
+Refused while a route uses it: its sessions would go to a wider route unnoticed.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<name>` | yes | The webhook's name |
+
+---
+
+## `crow webhook route`
+
+Choose the webhook for everything, a workspace, a repo or a session.
+
+```
+crow webhook route <to> [--default] [--workspace <workspace>] [--repo <repo>] [--session <session>]
+```
+
+Give a webhook's name, off to send nothing, or inherit to drop the route and follow the next wider one: session, repo, workspace, default.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<to>` | yes | A webhook's name, off or inherit |
+| `--default` | — | no | Every session no other route covers |
+| `--workspace` | `<workspace>` | no | A workspace, by name or UUID |
+| `--repo` | `<repo>` | no | A repo, as owner/repo |
+| `--session` | `<session>` | no | One session, by UUID |
+
+---
+
+## `crow webhook set`
+
+Add a webhook, or replace the one with this name.
+
+```
+crow webhook set <name> [--format <format>] [--header <header> ...] [--stdin]
+```
+
+Run it yourself, not through an agent: the address is a secret. It is asked for without showing it, and so is the value of each --header. With --stdin the first line is the address, and each further line a header as 'Name: value'.
+
+The address is https://, or http:// to this machine. Replacing a webhook replaces its headers too, and keeps its routes.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<name>` | yes | A name for it: letters, digits, - and _ |
+| `--format` | `<format>` | no | auto (by the address), json, slack or discord. Default: `auto`. |
+| `--header` | `<header>` _(repeatable)_ | no | Name of a header to send, such as Authorization (repeatable) |
+| `--stdin` | — | no | Read the address and headers from stdin |
+
+---
+
+## `crow webhook test`
+
+Send a sample message to a webhook.
+
+```
+crow webhook test <name>
+```
+
+It is sent with the trial off too, and tried once.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| _(positional)_ | `<name>` | yes | The webhook's name |
 
 ---
 

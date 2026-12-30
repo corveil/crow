@@ -267,6 +267,11 @@ public final class RuntimeSessionStatusPublisher {
         persistIfChanged(id, before: before, after: hook.persistedSnapshot)
 
         if published != previous { broadcast.poke() }
+        // Webhooks (ADR 0054). Only out of a turn: a runner that comes back
+        // reads `done` again for the run it finished before.
+        if published.activity == .done, before.activityState == .working || before.activityState == .waiting {
+            appState.onAgentDone?(id, nil)
+        }
         scheduleWake(id, at: [published.holdingWorkingUntil, published.usageLimitResetsAt].compactMap { $0 }.min())
     }
 
