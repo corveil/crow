@@ -410,6 +410,15 @@
 /* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
    indicator's inset is under the keyboard, not under the box. */
 #agent-view.composer-keyboard .agent-composer { padding-bottom: 8px; }
+/* A phone's keyboard leaves too little room (composerCrowded): the box and the
+   conversation get all of it until the keyboard goes. */
+#app.composer-crowded #detail-header,
+#app.composer-crowded #detail-release,
+#app.composer-crowded #detail-artifacts,
+#app.composer-crowded #detail-recordings,
+#app.composer-crowded #back-to-sidebar { display: none; }
+/* On its side there is room for one line of text over the buttons. */
+@media (max-height: 430px) { #app.composer-crowded :is(#agent-input, #chat-input) { min-height: 48px; } }
 /* ---- Suggested next message (crow#1734, agent-suggestion.js) ----
    Grayed out in the empty box, in place of its placeholder; a touch screen
    also gets a chip above the box that puts it in. */

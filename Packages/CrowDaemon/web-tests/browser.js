@@ -136,7 +136,8 @@ async function launch(chrome) {
     const { sessionId } = await call('Target.attachToTarget', { targetId, flatten: true });
     const send = (method, params) => call(method, params, sessionId);
     await send('Page.enable');
-    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 2, mobile: touch });
+    const resize = (w, h) => send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: touch });
+    await resize(width, height);
     if (touch) await send('Emulation.setTouchEmulationEnabled', { enabled: true });
     await send('Page.addScriptToEvaluateOnNewDocument', { source: '(' + installFakeSocket + ')()' });
 
@@ -168,7 +169,7 @@ async function launch(chrome) {
     };
     await send('Page.navigate', { url: 'http://127.0.0.1:' + server.address().port + '/' });
     await until('the client to load', () => document.readyState === 'complete' && typeof selectSession === 'function');
-    return { run, until, frames, screenshot, close: () => call('Target.closeTarget', { targetId }) };
+    return { run, until, frames, resize, screenshot, close: () => call('Target.closeTarget', { targetId }) };
   }
 
   // Chrome's helper processes outlive its main one and still write to the

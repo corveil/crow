@@ -18,7 +18,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //   3. with a box focused and a keyboard up, the view ends at the visible
 //      area's bottom and the window stays at scrollTo(0, 0); one write per
 //      frame; released when the keyboard goes or focus leaves; inert on the
-//      desktop and for fields outside the two views;
+//      desktop and for fields outside the views (the board pane, which is
+//      sized too, is in layout.test.js: it needs a real layout);
 //   4. Enter sends on a desktop and on an iPad with a hardware keyboard, is a
 //      newline with an on-screen keyboard and on Android; Shift+Enter never
 //      sends;
@@ -416,7 +417,7 @@ function enter(window, target, init) {
     const pans = W.pageScrolls.length;
     W.pan(120);
     W.flush();
-    eq('a field outside the two views: nothing sized, nothing pinned',
+    eq('a field outside the views: nothing sized, nothing pinned',
       [W.$('chat-view').style.maxHeight, view.style.maxHeight, W.pageScrolls.length - pans], ['', '', 0]);
   }
   {

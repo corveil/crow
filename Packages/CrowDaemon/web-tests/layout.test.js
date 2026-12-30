@@ -499,6 +499,146 @@ async function newBox(chrome, where, size) {
   await page.close();
 }
 
+// Headless Chrome has no on-screen keyboard, so a fake visualViewport shrinks
+// as iOS's does, leaving the layout alone.
+const fakeKeyboard = (page) => page.run(() => {
+  const vv = new EventTarget();
+  Object.assign(vv, { height: innerHeight, width: innerWidth, offsetTop: 0, offsetLeft: 0, scale: 1 });
+  Object.defineProperty(window, 'visualViewport', { configurable: true, value: vv });
+  composerViewport.vv = null;
+  composerViewportInit();
+});
+async function keyboardUp(page, px) {
+  await page.run((h) => { visualViewport.height = innerHeight - h; visualViewport.dispatchEvent(new Event('resize')); }, px);
+  await page.frames();
+}
+// Safari's own bars take some of an iPhone's screen, and its keyboard has one.
+const SAFARI = { width: 390, height: 664, touch: true };
+const LANDSCAPE = { width: PHONE.height, height: PHONE.width, touch: true };
+
+// A session with its header and an Artifacts strip, being typed in.
+async function sessionKeyboard(chrome, where, size, keyboard, extra) {
+  const page = await openSession(chrome, size, 'claude', extra);
+  await fakeKeyboard(page);
+  await page.run(() => {
+    const strip = document.getElementById('detail-artifacts');
+    strip.className = 'has-artifacts';
+    strip.innerHTML = '<div class="artifacts-header">Artifacts</div><div class="artifacts-strip"><div style="height:56px">x</div></div>';
+    document.getElementById('agent-input').focus();
+  });
+  await keyboardUp(page, keyboard);
+  const at = () => page.run(() => {
+    const r = document.getElementById('agent-input').getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, box: document.querySelector('#agent-view .compose-box').getBoundingClientRect().bottom,
+      end: visualViewport.height, header: document.getElementById('detail-header').offsetHeight };
+  });
+  let s = await at();
+  check(where + ': the message box is above the keyboard', s.bottom > s.top && s.top >= 0 && s.bottom <= s.end, JSON.stringify(s));
+  check(where + ': …and so are its buttons', s.box <= s.end, JSON.stringify(s));
+  await shot(page, where.replace(/\W+/g, '-') + '-session-keyboard');
+  await keyboardUp(page, 0);
+  s = await at();
+  check(where + ': …and the header is back once the keyboard goes', s.header > 0, JSON.stringify(s));
+  await page.close();
+}
+
+// Chrome on Android shrinks the page itself for its keyboard, so here the page
+// is resized, also turned while the keyboard is up.
+async function sessionAndroid(chrome) {
+  const page = await openSession(chrome, SAFARI, 'claude');
+  await page.run(() => {
+    const strip = document.getElementById('detail-artifacts');
+    strip.className = 'has-artifacts';
+    strip.innerHTML = '<div style="height:81px">x</div>';
+    document.getElementById('agent-input').focus();
+  });
+  const at = async (width, height) => {
+    await page.resize(width, height);
+    await page.until('the new size', (w, h) => innerWidth === w && innerHeight === h, width, height);
+    await page.frames();
+    return page.run(() => {
+      const r = document.getElementById('agent-input').getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, end: innerHeight, header: document.getElementById('detail-header').offsetHeight };
+    });
+  };
+  const typing = async (what, width, height) => {
+    const s = await at(width, height);
+    check('phone, Android: the message box is above the keyboard' + what, s.header === 0 && s.top >= 0 && s.bottom <= s.end, JSON.stringify(s));
+  };
+  const whole = async (what, width, height) => {
+    const s = await at(width, height);
+    check('phone, Android: the header is back once the keyboard goes' + what, s.header > 0, JSON.stringify(s));
+  };
+  await typing('', 390, 284);
+  await typing(', turned on its side', 844, 150);
+  await typing(', as a bar above it goes', 844, 190);
+  await typing(', turned back', 390, 284);
+  await whole('', 390, 664);
+  await typing(', up again', 390, 284);
+  await typing(', turned again', 844, 150);
+  await whole(', on its side', 844, 340);
+  await page.close();
+}
+
+// The terminal's prompt is its last row, so all of its host has to show.
+async function terminalKeyboard(chrome, where, size, keyboard) {
+  const page = await openSession(chrome, size, 'claude');
+  await fakeKeyboard(page);
+  await page.run(() => {
+    document.getElementById('app').classList.remove('agent-active');
+    const strip = document.getElementById('detail-artifacts');
+    strip.className = 'has-artifacts';
+    strip.innerHTML = '<div style="height:81px">x</div>';
+    ensureTerminal();
+    // Its own addon listens to the real visualViewport, from before the fake.
+    term.loadAddon(new CrowViewportAddon.CrowViewportAddon({ onResize: fitTerminal }));
+    term.focus();
+  });
+  await page.frames();
+  await keyboardUp(page, keyboard);
+  await page.frames();
+  const s = await page.run(() => {
+    const r = document.getElementById('terminal').getBoundingClientRect();
+    return { top: r.top, bottom: r.bottom, end: visualViewport.height, focus: document.activeElement.className };
+  });
+  check(where + ': the terminal ends at the keyboard, with room to read', s.bottom <= s.end + 1 && s.bottom - s.top > 100, JSON.stringify(s));
+  await shot(page, where + '-terminal-keyboard');
+  await page.close();
+}
+
+// New with a phone's keyboard up.
+async function newBoxKeyboard(chrome, where, size, keyboard) {
+  const page = await chrome.open(size);
+  await fakeKeyboard(page);
+  await page.run(() => {
+    window.__server['workspace-list'] = { workspaces: [{ id: 'w1', name: 'Acme Industries' }] };
+    window.__server['defaults-get'] = { defaults: { manager_workspace: 'Acme Industries' } };
+    window.__server['workspace-repos'] = { path: '/work', repos: [{ name: 'site' }] };
+    document.querySelector('.nav-plus').click();
+  });
+  await page.until('the box', () => document.querySelectorAll('.qs-repo option').length >= 2);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const seen = () => page.run(() => {
+    const at = (s) => { const r = document.querySelector(s).getBoundingClientRect(); return [Math.round(r.top), Math.round(r.bottom)]; };
+    const board = document.getElementById('board');
+    return { text: at('.qs-prompt'), box: at('.qs-box'), end: visualViewport.height, scroll: board.scrollTop, max: board.style.maxHeight };
+  });
+  await page.run(() => document.querySelector('.qs-prompt').focus());
+  await keyboardUp(page, keyboard);
+  let s = await seen();
+  check(where + ': New, the text box is above the keyboard', s.text[0] >= 0 && s.text[1] <= s.end, JSON.stringify(s));
+  if (s.box[1] - s.box[0] < s.end - 16) check(where + ': …and so is the rest of its box', s.box[0] >= 0 && s.box[1] <= s.end, JSON.stringify(s));
+  await shot(page, where + '-new-keyboard');
+  await page.run(() => { document.getElementById('board').scrollTop = 0; visualViewport.dispatchEvent(new Event('scroll')); });
+  await page.frames();
+  s = await seen();
+  check(where + ': …and scrolling away from it isn\'t undone', s.scroll === 0, JSON.stringify(s));
+  await keyboardUp(page, 0);
+  s = await seen();
+  check(where + ': …and the page is whole again once the keyboard goes', s.max === '', JSON.stringify(s));
+  await page.close();
+}
+
 // The CI chip (crow#2007) in the header and on the sidebar row: every state on
 // screen and clear of its neighbours, in the light and dark skins.
 const CI_CHIPS = [
@@ -882,6 +1022,19 @@ async function settings(chrome) {
     console.log('New:');
     await newBox(chrome, 'desktop', DESKTOP);
     await newBox(chrome, 'phone', PHONE);
+    console.log('With the on-screen keyboard:');
+    await Promise.all([
+      newBoxKeyboard(chrome, 'phone', SAFARI, 380),
+      newBoxKeyboard(chrome, 'phone-landscape', LANDSCAPE, 200),
+      sessionKeyboard(chrome, 'phone', SAFARI, 380, []),
+      sessionKeyboard(chrome, 'phone, approval', SAFARI, 380, approval('claude')),
+      // A tall phone, where the header all but fits.
+      sessionKeyboard(chrome, 'tall phone, approval', PHONE, 332, approval('claude')),
+      sessionKeyboard(chrome, 'phone, question', SAFARI, 380, [question('claude', QUESTIONS)]),
+      sessionKeyboard(chrome, 'phone-landscape', LANDSCAPE, 200, []),
+      sessionAndroid(chrome),
+      terminalKeyboard(chrome, 'phone', SAFARI, 380),
+    ]);
     console.log('The release card:');
     await releaseCards(chrome, 'desktop', DESKTOP);
     await releaseCards(chrome, 'phone', PHONE);
