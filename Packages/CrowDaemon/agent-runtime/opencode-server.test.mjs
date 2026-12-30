@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
-import { createOpencodeBridge, opencodeStartProblem } from './opencode-bridge.mjs';
+import { REMOVED_TOOLS, createOpencodeBridge, opencodeStartProblem } from './opencode-bridge.mjs';
 import { CROW_PLUGIN_ENV, CROW_PLUGIN_SOURCE } from './opencode-plugin.mjs';
 import { gatewayKey, readGatewayModels, relayProxyExemption, startGatewayRelay } from './opencode-relay.mjs';
 import {
@@ -170,7 +170,7 @@ test('a review\'s server has project config off, and no config by a path that wo
 });
 
 test('what an agent\'s own rules deny stays denied, and a removed tool neither shows nor runs', async () => {
-  const { hooks, removed, matches } = await pluginHooks({ tools: ['opencode_worktree_remove'] },
+  const { hooks, removed, matches } = await pluginHooks({ tools: [...REMOVED_TOOLS] },
     [{ id: 'reader', permissions: [{ action: '*', resource: '*', effect: 'allow' }, { action: 'edit', resource: '*', effect: 'deny' }, { action: 'edit', resource: 'notes/*', effect: 'allow' }] }]);
   const ask = async (action, resources, agent = 'reader', effect = 'allow') => { const e = { action, resources, agent, effect }; await hooks['permission.evaluate'](e); return e.effect; };
   assert.equal(await ask('edit', ['src/a.ts']), 'deny');
@@ -178,8 +178,8 @@ test('what an agent\'s own rules deny stays denied, and a removed tool neither s
   assert.equal(await ask('edit', ['notes/a.md', 'src/a.ts']), 'deny');
   assert.equal(await ask('shell', ['ls'], 'reader', 'ask'), 'ask');
   assert.equal(await ask('edit', ['x'], 'unknown', 'ask'), 'ask');
-  assert.deepEqual(removed, ['opencode_worktree_remove']);
-  assert.throws(() => hooks['tool.execute.before']({ tool: 'opencode_worktree_remove' }), /doesn't offer/);
+  assert.deepEqual(removed, ['opencode_worktree_create', 'opencode_worktree_remove']);
+  for (const tool of removed) assert.throws(() => hooks['tool.execute.before']({ tool }), /doesn't offer/, tool);
   hooks['tool.execute.before']({ tool: 'edit' });
   assert.ok(matches('git status', 'git status *') && matches('git status -s', 'git status *') && !matches('git stash', 'git status *'));
 });

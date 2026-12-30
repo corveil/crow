@@ -7,11 +7,11 @@ import assert from 'node:assert/strict';
 import { readdirSync } from 'node:fs';
 import { GATEWAY_KEY_ENV } from './codex-bridge.mjs';
 import {
-  BRIEF_ENTRY, DELIVERY_CHECK_MS, DELIVERY_GRACE_MS, GATEWAY_PROVIDER, RETIRED_EXIT_WAIT_MS, REVIEW_CONFIG, createOpencodeBridge, gatewayProvider, modelRef, opencodeMode, opencodeRules,
+  BRIEF_ENTRY, DENIED_ACTIONS, DELIVERY_CHECK_MS, DELIVERY_GRACE_MS, GATEWAY_PROVIDER, RETIRED_EXIT_WAIT_MS, REVIEW_CONFIG, createOpencodeBridge, gatewayProvider, modelRef, opencodeMode, opencodeRules,
   opencodeStartProblem,
 } from './opencode-bridge.mjs';
 import { backgroundResultText, classifyOpencodeError, createOpencodeTranslator, mcpToolOf, opencodeTool, stepTokens } from './opencode-events.mjs';
-import { CROW_PLUGIN_ID, CROW_PLUGIN_SOURCE } from './opencode-plugin.mjs';
+import { CROW_PLUGIN_ENV, CROW_PLUGIN_ID, CROW_PLUGIN_SOURCE } from './opencode-plugin.mjs';
 import { DECLINE_MESSAGE, QUESTION_DECLINE_MESSAGE, describeForm, describePermission, sessionRules } from './opencode-requests.mjs';
 import { OpencodeServerError } from './opencode-server.mjs';
 import { OPENCODE_BRIEF } from './question-brief.mjs';
@@ -178,6 +178,15 @@ test('ADR 0050\'s mode table', () => {
     for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_session_prompt', 'opencode_worktree_create', 'automation_create', 'generate_video']) assert.equal(decide(rules, never), 'deny', `${mode}: ${never}`);
     assert.equal(decide(rules, 'some_new_tool'), mode === 'dontAsk' ? 'deny' : 'ask');
   }
+});
+
+test('the worktree tools that ask as an edit are taken away in every mode, resumed or not (crow#2085)', async () => {
+  for (const options of [{}, { permissionMode: 'plan' }, { permissionMode: 'acceptEdits' }, { permissionMode: 'auto', runWithoutAsking: true }, { resume: ROOT }]) {
+    const r = await rig({ options }).load();
+    assert.deepEqual(JSON.parse(r.spawns[0].env[CROW_PLUGIN_ENV]).tools, ['opencode_worktree_create', 'opencode_worktree_remove'], JSON.stringify(options));
+  }
+  // Before 2.7.0 the first asks under its own name, and the rule for that stays.
+  assert.ok(DENIED_ACTIONS.includes('opencode_worktree_create'));
 });
 
 test('a user\'s MCP server named like OpenCode\'s own tools asks as any other, and takes a grant', () => {
@@ -1146,13 +1155,14 @@ test('an MCP server that didn\'t start is said once, and again only after it had
 });
 
 test('an MCP server whose tools could have the names of OpenCode\'s own is said once', async () => {
-  const data = ['browser', 'automation', 'opencode.session', 'linear'].map((name) => ({ name, status: { status: 'connected' } }));
+  const data = ['browser', 'automation', 'opencode.session', 'opencode', 'linear'].map((name) => ({ name, status: { status: 'connected' } }));
   const r = await rig({ on: { 'GET /api/mcp': () => ({ data }) } }).load();
   r.server.emit('mcp.status.changed', { server: 'automation' });
   await settle();
   const said = r.of('notice').filter((n) => n.code === 'mcp_server_name');
-  assert.deepEqual(said.map((n) => n.data.server), ['automation', 'opencode.session']);
+  assert.deepEqual(said.map((n) => n.data.server), ['automation', 'opencode.session', 'opencode']);
   assert.match(said[0].text, /automation.*create, update.*rename/i);
+  assert.equal(said[2].text.match(/worktree_create/g).length, 1);
 });
 
 // --- The translator --------------------------------------------------------------------------------
