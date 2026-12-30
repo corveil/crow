@@ -148,10 +148,14 @@ public struct WebhookSession: Sendable, Equatable {
     }
 }
 
-/// One finished turn, as a webhook gets it.
+/// One finished turn, or something that began to wait on the operator, as a
+/// webhook gets it.
 public struct WebhookMessage: Sendable, Equatable {
     public enum Event: String, Sendable {
         case done = "session.done"
+        /// The session began to wait on the operator: a question, an approval,
+        /// an approved PR on Ask me (``SessionNeedKind``).
+        case needsYou = "session.needs_you"
         case test
     }
 
@@ -168,13 +172,19 @@ public struct WebhookMessage: Sendable, Equatable {
     public var session: WebhookSession
     /// The agent's last message. Nil when its harness doesn't report it.
     public var response: String?
+    /// What it newly waits on the operator for. Only with ``Event/needsYou``.
+    public var needs: [SessionNeed]
 
-    public init(id: UUID = UUID(), event: Event = .done, at: Date, session: WebhookSession, response: String?) {
+    public init(
+        id: UUID = UUID(), event: Event = .done, at: Date, session: WebhookSession, response: String?,
+        needs: [SessionNeed] = []
+    ) {
         self.id = id
         self.event = event
         self.at = at
         self.session = session
         self.response = response
+        self.needs = needs
     }
 
     public func body(_ format: WebhookFormat) throws -> Data {
@@ -194,13 +204,18 @@ public struct WebhookMessage: Sendable, Equatable {
             var id, name, kind, agent: String
             var workspace, repo, ticket_url, pr_url: String?
         }
+        struct Need: Encodable {
+            var kind, message: String
+            var since: String?
+        }
         var event, delivery_id, occurred_at: String
         var session: Session
+        var needs: [Need]?
         var response: String?
         var response_truncated: Bool
 
         enum CodingKeys: String, CodingKey {
-            case event, delivery_id, occurred_at, session, response, response_truncated
+            case event, delivery_id, occurred_at, session, needs, response, response_truncated
         }
 
         // `response` is always there: null says the harness gave none.
@@ -210,6 +225,7 @@ public struct WebhookMessage: Sendable, Equatable {
             try c.encode(delivery_id, forKey: .delivery_id)
             try c.encode(occurred_at, forKey: .occurred_at)
             try c.encode(session, forKey: .session)
+            try c.encodeIfPresent(needs, forKey: .needs)
             try c.encode(response, forKey: .response)
             try c.encode(response_truncated, forKey: .response_truncated)
         }
@@ -223,6 +239,9 @@ public struct WebhookMessage: Sendable, Equatable {
             session: .init(
                 id: session.id.uuidString, name: session.name, kind: session.kind, agent: session.agent,
                 workspace: session.workspace, repo: session.repo, ticket_url: session.ticketURL, pr_url: session.prURL),
+            needs: event == .needsYou ? needs.map {
+                .init(kind: $0.kind.rawValue, message: $0.message, since: $0.since.map(SharedISO8601.plain.string(from:)))
+            } : nil,
             response: clipped, response_truncated: clipped != response)
     }
 
@@ -237,7 +256,7 @@ public struct WebhookMessage: Sendable, Equatable {
                 .replacingOccurrences(of: ">", with: "&gt;")
         }
         var lines = ["*\(escaped(headline))*"]
-        if let response { lines.append(escaped(Self.clip(response, to: Self.maxSlackResponse))) }
+        if let text = chatText { lines.append(escaped(Self.clip(text, to: Self.maxSlackResponse))) }
         lines += links.map(escaped)
         return lines.joined(separator: "\n")
     }
@@ -254,11 +273,22 @@ public struct WebhookMessage: Sendable, Equatable {
         let tail = links.joined(separator: "\n")
         let room = Self.maxDiscordContent - head.utf16.count - tail.utf16.count - 2
         guard room > 0 else { return Self.clip(head, to: Self.maxDiscordContent) }
-        return [head, response.map { Self.clip($0, to: room) }, tail.isEmpty ? nil : tail]
+        return [head, chatText.map { Self.clip($0, to: room) }, tail.isEmpty ? nil : tail]
             .compactMap { $0 }.joined(separator: "\n")
     }
 
-    private var headline: String { event == .test ? "Crow webhook test" : "\(session.name) is done" }
+    private var headline: String {
+        switch event {
+        case .done: "\(session.name) is done"
+        case .needsYou: "\(session.name) needs you"
+        case .test: "Crow webhook test"
+        }
+    }
+
+    /// The reply, or what the session waits for.
+    private var chatText: String? {
+        event == .needsYou ? needs.map(\.message).joined(separator: "\n") : response
+    }
 
     private var links: [String] { [session.prURL ?? session.ticketURL].compactMap { $0 } }
 

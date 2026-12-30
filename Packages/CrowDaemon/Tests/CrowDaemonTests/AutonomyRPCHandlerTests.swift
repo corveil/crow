@@ -185,4 +185,29 @@ struct AutonomyRPCHandlerTests {
         CrowDaemon.wireTrackerAutomations(tracker: bare, appState: AppState(), devRoot: dir.path)
         #expect(bare.onAutonomySeed == nil)
     }
+
+    /// MCP's `set_merge_setting` goes through the same setter behind the MCP
+    /// guard, so a stdio caller inside the session can't loosen its own.
+    @Test func anMCPCallerSetsItBehindTheGuard() async throws {
+        let f = try fixture(setting: .ask)
+        func call(_ mode: String, _ caller: MCPCaller) async throws -> [String: JSONValue] {
+            try await f.handlers["set-autonomy"]!([
+                "session_id": .string(f.session.id.uuidString), "autonomy": .string(mode),
+                MCPWriteOrigin.paramKey: MCPWriteOrigin(caller: caller, tool: "set_merge_setting").json,
+            ])
+        }
+        let token = MCPCaller(kind: .token, credentialID: UUID(), tokenID: UUID(), label: "bot", tokenPrefix: "AbCd1234")
+        let body = try await call("ship", token)
+        #expect(body["autonomy"] == .string("ship"))
+        #expect(body["previous_autonomy"] == .string("ask"))
+        #expect(body["pr_url"] == .null)
+        #expect(f.stored == .ship)
+        let own = MCPCaller.stdio(session: f.session.id)
+        _ = try await call("hold", own)
+        await #expect(throws: (any Error).self) { _ = try await call("ship", own) }
+        #expect(f.stored == .hold)
+        f.appState.sessions[0].mcpWritesBlocked = true
+        await #expect(throws: (any Error).self) { _ = try await call("ship", token) }
+        #expect(f.stored == .hold)
+    }
 }

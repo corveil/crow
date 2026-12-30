@@ -388,11 +388,12 @@ public struct SetLocked: ParsableCommand {
 public struct SetMCPWritesBlocked: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "set-mcp-writes-blocked",
-        abstract: "Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, start_work, explore_todo, ticket_todo) for a session",
+        abstract: "Block/allow MCP writes (send_prompt, answer_question, set_session_status, retry_auto_merge, set_merge_setting, start_work, explore_todo, ticket_todo) for a session",
         discussion: """
         With true, no MCP client can type into the session or change its \
-        status: send_prompt and answer_question (sessions:prompt) and \
-        set_session_status and retry_auto_merge (sessions:status) refuse it. On the primary \
+        status or merge setting: send_prompt and answer_question \
+        (sessions:prompt), set_session_status and retry_auto_merge \
+        (sessions:status) and set_merge_setting (sessions:merge) refuse it. On the primary \
         Manager, start_work (sessions:spawn) refuses too, though \
         nothing is typed there: that is how you turn it off. On a Manager a Scratch item is linked to, \
         explore_todo and ticket_todo (sessions:spawn) refuse to point it at a \

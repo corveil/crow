@@ -372,3 +372,69 @@ extension EngineMCPGuard {
         }
     }
 }
+
+// MARK: - set_merge_setting
+
+extension EngineMCPGuard {
+    /// `set-autonomy` in its MCP mode (`set_merge_setting`, `sessions:merge`).
+    ///
+    /// One audit line either way, ``admit``'s checks with the scope's own rate
+    /// limit, only open sessions, and never the primary Manager. Another
+    /// Manager passes: it has a setting while a PR is linked (crow#2089), and
+    /// `apply`, the RPC's ordinary body, refuses one without, and a review.
+    ///
+    /// `apply` gets the calling session, which only a stdio caller has, so a
+    /// session can't loosen its own setting this way either. It comes from the
+    /// transport: a `from_session` param is never read.
+    public nonisolated static func setMergeSetting(
+        origin: MCPWriteOrigin,
+        params: [String: JSONValue],
+        appState: AppState,
+        limiter: MCPRateLimiter = .shared,
+        apply: @Sendable (_ session: UUID, _ to: SessionAutonomy, _ caller: UUID?) async throws -> [String: JSONValue]
+    ) async throws -> [String: JSONValue] {
+        let sessionID = (params["session_id"]?.stringValue).flatMap(UUID.init(uuidString:))
+        let rawSetting = params["autonomy"]?.stringValue
+        var extra: [(String, String)] = [("rpc", "set-autonomy"), ("setting", rawSetting ?? "-")]
+        do {
+            guard let sessionID else { throw RPCError.invalidParams("session_id required") }
+            guard let setting = rawSetting.flatMap(SessionAutonomy.init(rawValue:)) else {
+                throw RPCError.invalidParams("setting must be ship, ask or hold")
+            }
+            let (prURL, asked) = try await MainActor.run { () throws -> (String?, Bool) in
+                let session = try admit(
+                    origin: origin, scope: .sessionsMerge, sessionID: sessionID,
+                    appState: appState, limiter: limiter)
+                try refuseClosedOrPrimary(session, tool: "set_merge_setting")
+                let prURL = appState.links(for: sessionID).first { $0.linkType == .pr }?.url
+                if let wanted = params["pr_url"]?.stringValue, !samePR(wanted, prURL) {
+                    throw Refusal(message: prURL.map { "This session's PR is \($0), not \(wanted). Nothing changed." }
+                        ?? "This session has no PR linked, so it isn't \(wanted). Nothing changed.")
+                }
+                return (prURL, appState.mergeAsks[sessionID].map { $0.prURL == prURL } ?? false)
+            }
+            if let prURL { extra.append(("url", prURL)) }
+            var result = try await apply(sessionID, setting, origin.caller.sessionID)
+            result["pr_url"] = prURL.map { .string($0) } ?? .null
+            result["answered_merge_ask"] = .bool(asked && setting != .ask)
+            if let before = result["previous_autonomy"]?.stringValue { extra.append(("was", before)) }
+            audit(origin, sessionID: sessionID, text: nil, outcome: "applied", extra: extra)
+            return result
+        } catch {
+            audit(origin, sessionID: sessionID, text: nil, outcome: refusedOutcome(error), extra: extra)
+            throw error
+        }
+    }
+
+    /// Whether two URLs name one PR: case, a trailing `/`, a tab such as
+    /// `/files`, a query and a fragment don't count.
+    nonisolated static func samePR(_ a: String, _ b: String?) -> Bool {
+        func key(_ raw: String) -> String {
+            if let url = try? MCPSpawnURL.parse(raw, expecting: .pullRequest) { return url.canonical.lowercased() }
+            var text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            while text.hasSuffix("/") { text.removeLast() }
+            return text
+        }
+        return b.map { key(a) == key($0) } ?? false
+    }
+}

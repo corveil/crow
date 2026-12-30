@@ -373,9 +373,11 @@ public final class MCPRateLimiter: @unchecked Sendable {
     /// `sessions:spawn`: 3 calls an hour per grant, whichever of its tools
     /// (CROW-1563; `explore_todo` and `ticket_todo` too, #1496, and `spawn_child`,
     /// crow#1823). A spawn has no target session to count against.
+    /// `sessions:merge` has `sessions:prompt`'s limits: each call may write a
+    /// label on the PR and gives the agent a message.
     public static func policy(for scope: MCPScope) -> Policy? {
         switch scope {
-        case .sessionsPrompt:
+        case .sessionsPrompt, .sessionsMerge:
             return Policy(
                 perCredential: Limit(count: 30, window: 3600, label: "30 per hour per grant"),
                 perTargetSession: Limit(count: 6, window: 60, label: "6 per minute per session"))

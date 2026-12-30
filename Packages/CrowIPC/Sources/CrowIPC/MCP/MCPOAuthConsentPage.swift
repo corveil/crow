@@ -40,6 +40,10 @@ public enum MCPOAuthConsentPage {
                 + "a review of a pull request in repos your workspaces track, Explore or Ticket "
                 + "on a Scratch item, or a session's child that owns one PR. Each runs with your "
                 + "permissions, like a prompt. Crow marks and logs each start and allows 3 an hour"
+        case .sessionsMerge:
+            return "Set who merges a session's pull request: Ship, Ask me or Hold. Ship lets Crow merge it "
+                + "without asking you, once its review and checks pass, and a merge can't be undone. "
+                + "Crow logs each change and limits how many it takes"
         }
     }
 
@@ -110,7 +114,8 @@ public enum MCPOAuthConsentPage {
             </form>
             <p class="hint">The read scopes cannot change Crow. A box under "Allow it to change" grants only
             what it says, and only if you tick it: <code>sessions:prompt</code> lets the app type into your
-            sessions' agents, <code>sessions:spawn</code> lets it start new ones, and
+            sessions' agents, <code>sessions:spawn</code> lets it start new ones,
+            <code>sessions:merge</code> lets it set a session's pull request to Ship, and
             <code>sessions:status</code> lets it park a session, send it to review, or retry a stuck auto-merge.
             Nothing here can complete or delete a session, or change settings. Revoke access any time with
             <code>crow mcp token revoke</code> or Settings → Web access.</p>

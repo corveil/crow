@@ -96,4 +96,24 @@ import Testing
         #expect(text.utf16.count <= 2000)
         #expect(text.contains("…\nhttps://example.com/pull/2"))
     }
+
+    @Test func aNeedSaysWhatItWaitsFor() throws {
+        let s = session()
+        let message = WebhookMessage(
+            event: .needsYou, at: Date(timeIntervalSince1970: 0), session: s, response: nil,
+            needs: [
+                SessionNeed(.mergeAsk, message: "PR #2 is approved <!here>.", since: Date(timeIntervalSince1970: 0)),
+                SessionNeed(.question, message: "Which one?"),
+            ])
+        let body = try object(message, .json)
+        #expect(body["event"] as? String == "session.needs_you")
+        let needs = try #require(body["needs"] as? [[String: Any]])
+        #expect(needs.map { $0["kind"] as? String } == ["merge_ask", "question"])
+        #expect(needs[0]["since"] as? String == "1970-01-01T00:00:00Z")
+        let slack = try #require(try object(message, .slack)["text"] as? String)
+        #expect(slack.hasPrefix("*fix &lt;b&gt; &amp; co needs you*\nPR #2 is approved &lt;!here&gt;.\nWhich one?"))
+        #expect((try object(message, .discord)["content"] as? String)?.contains("Which one?") == true)
+        let done = try object(WebhookMessage(at: Date(), session: s, response: "x"), .json)
+        #expect(done["needs"] == nil, "only on session.needs_you")
+    }
 }

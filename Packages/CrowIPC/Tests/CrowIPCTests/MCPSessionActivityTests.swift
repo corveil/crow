@@ -63,6 +63,73 @@ struct MCPSessionActivityTests {
         MCPToolCatalog.sessionActivity(from: rpc, turns: turns)
     }
 
+    // MARK: - full_reply
+
+    private func reply(_ events: [JSONValue], offset: Int = 0) -> JSONValue? {
+        MCPToolCatalog.sessionActivity(from: Self.rpc(events), turns: 1, replyOffset: offset)["last_reply"]
+    }
+
+    @Test("full_reply returns the latest message whole, joined over the events it came in")
+    func fullReply() throws {
+        let long = String(repeating: "a", count: 5_000)
+        let events = [
+            Self.event("assistant", "Earlier."), Self.event("user", "Go on"),
+            Self.event("assistant", long, ts: "t1"), Self.event("assistant", "Done.", ts: "t2"),
+            Self.event("tool_use", "ls", tool: "Bash"),
+        ]
+        let out = try #require(reply(events)?.objectValue)
+        #expect(out["text"] == .string(long + "\n\nDone."))
+        #expect(out["ts"] == .string("t2"))
+        #expect(out["total_chars"] == .int(5_007))
+        #expect(out["next_offset"] == .null)
+        #expect(activity(Self.rpc(events))["last_reply"] == nil, "only when asked for")
+        #expect(reply([Self.event("user", "hi")]) == .null)
+    }
+
+    @Test("A very long reply comes in pages that join up")
+    func fullReplyPages() throws {
+        let text = (0..<9_000).map { "\($0) é" }.joined(separator: " ")
+        var whole = "", offset = 0, pages = 0
+        while true {
+            let page = try #require(reply([Self.event("assistant", text)], offset: offset)?.objectValue)
+            let part = try #require(page["text"]?.stringValue)
+            #expect(part.count <= MCPToolCatalog.maxActivityReplyChars)
+            whole += part
+            pages += 1
+            guard let next = page["next_offset"]?.intValue else { break }
+            offset = next
+        }
+        #expect(pages > 1)
+        #expect(whole == text)
+        let past = try #require(reply([Self.event("assistant", "Short")], offset: 99)?.objectValue)
+        #expect(past["text"] == .string(""))
+        #expect(past["next_offset"] == .null)
+    }
+
+    @Test("A key is redacted also where two pages meet")
+    func fullReplyRedacts() throws {
+        let key = "sk-citadel-TESTTESTTESTTESTTESTTEST"
+        let text = String(repeating: "a", count: MCPToolCatalog.maxActivityReplyChars - 12) + " " + key + " end"
+        for offset in [0, MCPToolCatalog.maxActivityReplyChars] {
+            let page = try #require(reply([Self.event("assistant", text)], offset: offset)?.objectValue?["text"]?.stringValue)
+            #expect(!page.contains("sk-citadel") && !page.contains("TESTTEST"), "\(page.suffix(60))")
+        }
+    }
+
+    @Test("full_reply and reply_offset are checked")
+    func fullReplyArguments() throws {
+        #expect(try MCPToolCatalog.activityReplyOffset([:]) == nil)
+        #expect(try MCPToolCatalog.activityReplyOffset(["full_reply": .bool(false)]) == nil)
+        #expect(try MCPToolCatalog.activityReplyOffset(["full_reply": .bool(true)]) == 0)
+        #expect(try MCPToolCatalog.activityReplyOffset(["full_reply": .bool(true), "reply_offset": .int(7)]) == 7)
+        for bad: [String: JSONValue] in [
+            ["full_reply": .string("yes")], ["reply_offset": .int(7)],
+            ["full_reply": .bool(true), "reply_offset": .int(-1)],
+        ] {
+            #expect(throws: MCPToolInputError.self) { _ = try MCPToolCatalog.activityReplyOffset(bad) }
+        }
+    }
+
     // MARK: - SDK-runtime sessions (#1621)
 
     /// What the transcript RPC adds for an SDK session.

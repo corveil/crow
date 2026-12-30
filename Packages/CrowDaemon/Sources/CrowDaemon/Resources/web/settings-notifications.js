@@ -606,7 +606,7 @@
     }
     draw().catch((e) => { status.textContent = 'Webhooks are unavailable: ' + ((e && e.message) || e); });
     return S.field('Webhooks', box,
-      'When an agent finishes, Crow posts its last reply to Slack, Discord or a bot. The agent isn\'t told. The nearest choice wins: a session\'s (in its menu), its repo\'s, its workspace\'s, then the default. A webhook can be added only on the machine running Crow.');
+      'When an agent finishes, Crow posts its last reply to Slack, Discord or a bot. It also says when a session needs you. The agent isn\'t told. The nearest choice wins: a session\'s (in its menu), its repo\'s, its workspace\'s, then the default. A webhook can be added only on the machine running Crow.');
   }
 
   // eventSettings may be a Swift enum-keyed dict (encoded as [k, v, k, v, ...])

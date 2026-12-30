@@ -121,7 +121,8 @@
         + 'the stdio transport: no URL and no token.\n\nIf you are Claude Code, run:\n  ' + claudeAdd
         + '\n\nOtherwise, add this server to your MCP client configuration:\n' + snippet
         + '\n\n`crow mcp serve` serves the read scopes by default. sessions:prompt and '
-        + 'sessions:spawn, which reach running agents, are served only when named with --scope.'
+        + 'sessions:spawn, which reach running agents, and sessions:merge, which can lead to a merge, '
+        + 'are served only when named with --scope.'
         + '\n\nReload your MCP servers if your client needs that, then call Crow\'s list_sessions '
         + 'tool and show me how many sessions it returned.\n\nDocs: ' + DOCS_URL + '#local-client-stdio',
       docs: DOCS_URL + '#local-client-stdio',
@@ -397,8 +398,9 @@
       'MCP for off-box clients at POST /mcp. Every scope reads except todos:write, which '
       + 'only adds Scratch items, sessions:status, which moves work sessions between active, paused '
       + 'and in review and retries a stuck auto-merge, sessions:prompt, which types into running agents (and on SDK sessions '
-      + 'approves their tool calls one at a time), and sessions:spawn, '
-      + 'which starts new ones: mint those two with `crow mcp token mint`, and they must expire. '
+      + 'approves their tool calls one at a time), sessions:spawn, '
+      + 'which starts new ones, and sessions:merge, which sets a session’s PR to Ship, Ask me or Hold: '
+      + 'mint those three with `crow mcp token mint`, and they must expire. '
       + 'transcripts:read reads what session agents said and did '
       + '(it can include file contents), so the "all" presets leave it out; pick it by name. '
       + 'Local clients need no token — '

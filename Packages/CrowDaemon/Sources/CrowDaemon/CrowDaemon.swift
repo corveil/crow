@@ -1128,7 +1128,8 @@ public enum CrowDaemon {
             }
         }
 
-        // A finished session's reply, posted to a webhook (ADR 0054).
+        // A finished session's reply, and what a session begins to wait on the
+        // operator for, posted to a webhook (ADR 0054).
         let webhooks = WebhookService(
             isOn: { ConfigStore.loadConfig(devRoot: pushDevRoot).map { ExperimentFlags.isOn(.sessionWebhooks, in: $0) } ?? false },
             describe: { await WebhookService.describe($0, appState: appState, devRoot: pushDevRoot) },
@@ -1136,7 +1137,15 @@ public enum CrowDaemon {
                 guard await MainActor.run(body: { appState.sessions.first { $0.id == id }?.agentRuntime == .sdk }),
                       let snapshot = try? await agentEventStore.store.snapshot(session: id, itemLimit: 50) else { return nil }
                 return WebhookService.reply(in: snapshot)
+            },
+            needs: {
+                let config = ConfigStore.loadConfig(devRoot: pushDevRoot)
+                return await MainActor.run { WebhookService.currentNeeds(appState, config: config) }
             })
+        _ = await eventHub.subscribe { frame in
+            guard frame == EventHub.changedFrame else { return }
+            Task { await webhooks.noteChange() }
+        }
         await MainActor.run {
             appState.onAgentDone = { id, response in
                 Task { await webhooks.sessionDone(id, response: response) }

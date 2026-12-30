@@ -21,6 +21,7 @@ import FoundationNetworking
         private var _now = Date(timeIntervalSince1970: 1_000_000)
         private var _sessions: [UUID: WebhookSession] = [:]
         private var _reply: String?
+        private var _needs: [UUID: [String: SessionNeed]] = [:]
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("webhooks-\(UUID().uuidString)").appendingPathComponent("webhooks.json")
 
@@ -29,6 +30,9 @@ import FoundationNetworking
         var on: Bool { get { lock.withLock { _on } } set { lock.withLock { _on = newValue } } }
         var now: Date { get { lock.withLock { _now } } set { lock.withLock { _now = newValue } } }
         var reply: String? { get { lock.withLock { _reply } } set { lock.withLock { _reply = newValue } } }
+        var needs: [UUID: [String: SessionNeed]] {
+            get { lock.withLock { _needs } } set { lock.withLock { _needs = newValue } }
+        }
 
         func session(_ kind: String = "work") -> UUID {
             let id = UUID()
@@ -48,7 +52,7 @@ import FoundationNetworking
         func service() -> WebhookService {
             WebhookService(
                 store: WebhookStore(url: file), isOn: { self.on }, describe: { self.find($0) },
-                sdkReply: { _ in self.reply }, transport: self, now: { self.now }, sleep: { _ in }, log: { _ in })
+                sdkReply: { _ in self.reply }, needs: { self.needs }, transport: self, now: { self.now }, sleep: { _ in }, log: { _ in })
         }
         func text(_ index: Int) -> String { String(decoding: requests[index].httpBody ?? Data(), as: UTF8.self) }
         deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
@@ -190,6 +194,97 @@ import FoundationNetworking
         }
         #expect(await got.bodies.count == 1)
         #expect(await got.bodies.first?.contains(#""response":"All done.""#) == true)
+    }
+
+    // MARK: - session.needs_you
+
+    private func needs(_ kinds: SessionNeedKind...) -> [String: SessionNeed] {
+        Dictionary(uniqueKeysWithValues: kinds.map { ($0.rawValue, SessionNeed($0, message: "Waits: \($0.rawValue).")) })
+    }
+
+    /// A service with a default route, past its first looks.
+    private func settled(_ world: World) async throws -> WebhookService {
+        let service = world.service()
+        _ = try await service.set(name: "bot", url: "https://bot.example/h", format: nil, headers: [:])
+        try await service.route(.default, to: "bot")
+        await service.look()
+        world.now += WebhookService.prSettleTime
+        return service
+    }
+
+    @Test func aNewNeedIsSentOnce() async throws {
+        let world = World(), id = world.session(), service = try await settled(world)
+        world.needs = [id: needs(.question)]
+        await service.noteChange()
+        await service.noteChange()
+        #expect(world.requests.count == 1)
+        #expect(world.text(0).contains(#""event":"session.needs_you""#))
+        #expect(world.text(0).contains(#""kind":"question""#))
+        world.needs = [id: needs(.question, .mergeAsk)]
+        await service.noteChange()
+        #expect(world.requests.count == 2)
+        #expect(!world.text(1).contains("question"), "only what is new")
+        world.needs = [:]
+        await service.noteChange()
+        world.needs = [id: needs(.question)]
+        await service.noteChange()
+        #expect(world.requests.count == 3, "it came back")
+        // A Manager follows only its own route.
+        world.needs[world.session("manager")] = needs(.question)
+        await service.noteChange()
+        #expect(world.requests.count == 3)
+    }
+
+    @Test func whatWaitedBeforeCrowdStartedIsNotNews() async throws {
+        let world = World(), id = world.session(), service = world.service()
+        _ = try await service.set(name: "bot", url: "https://bot.example/h", format: nil, headers: [:])
+        try await service.route(.default, to: "bot")
+        await service.noteChange()
+        world.needs = [id: needs(.approval)]
+        await service.noteChange()
+        world.now += WebhookService.settleTime
+        await service.noteChange()
+        #expect(world.requests.isEmpty)
+        // crowd learns about PRs from its first polls, which come later.
+        world.needs = [id: needs(.approval, .mergeAsk)]
+        await service.noteChange()
+        #expect(world.requests.isEmpty)
+        world.needs = [id: needs(.approval, .mergeAsk, .question)]
+        await service.noteChange()
+        #expect(world.requests.count == 1)
+    }
+
+    @Test func turningItOnStartsFromNow() async throws {
+        let world = World(), id = world.session(), service = try await settled(world)
+        world.on = false
+        world.needs = [id: needs(.question)]
+        await service.noteChange()
+        world.on = true
+        await service.noteChange()
+        #expect(world.requests.isEmpty)
+        world.needs = [id: needs(.approval)]
+        await service.noteChange()
+        #expect(world.requests.count == 1)
+    }
+
+    @Test @MainActor func aSnoozedSessionHasNoNeedsAndASecondSDKRequestIsNew() {
+        let first = Date(timeIntervalSince1970: 1), second = Date(timeIntervalSince1970: 2)
+        func key(_ since: Date, _ runtime: AgentRuntime) -> String {
+            WebhookService.needKey(SessionNeed(.approval, message: "m", since: since), runtime: runtime)
+        }
+        #expect(key(first, .sdk) != key(second, .sdk))
+        #expect(key(first, .terminal) == key(second, .terminal))
+
+        let pr = "https://github.com/acme/api/pull/7"
+        var session = Session(name: "work", mergeSetting: StoredMergeSetting(mode: .ask, source: .set))
+        let appState = AppState()
+        appState.sessions = [session]
+        appState.links[session.id] = [SessionLink(sessionID: session.id, label: "PR", url: pr, linkType: .pr)]
+        appState.mergeAsks[session.id] = MergeAsk(message: "Approved.", prURL: pr, prNumber: 7, since: first)
+        #expect(WebhookService.currentNeeds(appState, config: nil)[session.id]?.values.contains { $0.kind == .mergeAsk } == true)
+        session.snoozedUntil = .distantFuture
+        appState.sessions = [session]
+        #expect(WebhookService.currentNeeds(appState, config: nil)[session.id] == nil)
     }
 
     // MARK: - RPC

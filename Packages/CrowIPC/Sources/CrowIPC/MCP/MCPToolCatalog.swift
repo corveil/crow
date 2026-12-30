@@ -99,7 +99,8 @@ public struct MCPToolInputError: Error {
 /// turn under the same scope (crow#1623); `set_session_status`, which moves a work
 /// session along the board under `sessions:status` (CROW-1564), and
 /// `retry_auto_merge`, which clears the auto-merge watcher's latches on a
-/// stuck PR under the same scope (CROW-1793); and
+/// stuck PR under the same scope (CROW-1793); `set_merge_setting`, which sets
+/// a session's PR to Ship, Ask me or Hold under `sessions:merge`; and
 /// `create_manager`, `start_work` and `start_review`, which start a new agent
 /// under `sessions:spawn` (CROW-1563), as do `explore_todo` and `ticket_todo`
 /// on a Scratch item (#1496) and `spawn_child`, a session's child that owns
@@ -129,6 +130,8 @@ public enum MCPToolCatalog {
         createManager, startWork, startReview, exploreTodo, ticketTodo,
         // crow#1823, sessions:spawn. Defined in MCPSpawnChild.swift.
         spawnChild,
+        // sessions:merge. Defined in MCPMergeSetting.swift.
+        setMergeSetting,
     ]
 
     /// The tools a caller holding `scopes` may see and call.

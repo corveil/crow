@@ -127,6 +127,13 @@ struct MCPCommandParsingTests {
         #expect(command is MCPTokenMint)
     }
 
+    @Test("--no-expiry is refused with sessions:merge too")
+    func noExpiryRefusesMerge() {
+        expectRejected([
+            "mcp", "token", "mint", "--name", "shipper", "--scope", "sessions:merge", "--no-expiry",
+        ])
+    }
+
     @Test("--no-expiry is refused with sessions:spawn too (CROW-1563)")
     func noExpiryRefusesSpawn() throws {
         expectRejected([
