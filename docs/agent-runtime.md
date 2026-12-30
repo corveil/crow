@@ -647,7 +647,7 @@ Each SDK runner and its `claude` process hold about 350 MB for as long as the se
 - **Moving an OpenCode session between the runtimes.** It is [refused](#opencode), since the two keep their conversations in separate databases. Moving a Grok Build or an Antigravity session is refused too, for now.
 - **Grok Build and Antigravity reviews, job runs and Managers.** They run in a terminal.
 - **Antigravity through a gateway.** It needs a relay that speaks Gemini's format, and a gateway that takes it.
-- **Other agents.** The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only. Muse Code is planned, and Grok Build is to replace Cursor ([ADR 0050](adr/0050-terminal-only-agents-verdicts.md), [crow#2035](https://github.com/corveil/crow/issues/2035)).
+- **Other agents.** The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only. Muse Code is a [no for now](agent-harness-matrix.md#muse-code-no-for-now-2026-12-29), and Grok Build is to replace Cursor ([ADR 0050](adr/0050-terminal-only-agents-verdicts.md), [crow#2035](https://github.com/corveil/crow/issues/2035)).
 - **Signing Codex, OpenCode, Grok Build or Antigravity in from Crow.** Codex signs in with `codex login`, Grok Build with `grok login`, Antigravity with `agy login`, and Crow's OpenCode with the command Crow shows: Crow shows the state and never starts a sign-in.
 - **Rewind.** A Codex thread can't be rolled back from Crow ([crow#1637](https://github.com/corveil/crow/issues/1637)).
 - **Auto-compact.** Crow's opt-in compaction before the prompt cache expires ([context-compaction.md](context-compaction.md)) skips SDK sessions.

@@ -148,7 +148,7 @@ An OpenCode, Grok Build or Antigravity session doesn't switch between the runtim
 | | OpenCode | Cursor | Grok Build | Antigravity | Muse Code |
 |---|---|---|---|---|---|
 | **Runs in Crow** | Work sessions, reviews, jobs and Managers, on 2.6.7 or newer ([#2037](https://github.com/corveil/crow/issues/2037), [#2039](https://github.com/corveil/crow/issues/2039)) | No | Work sessions, on 1.0.122 or newer 1.x, and 2.0.31 or newer ([#2042](https://github.com/corveil/crow/issues/2042)) | Work sessions, on 1.6.1 or newer, not in a workspace with a gateway ([#2044](https://github.com/corveil/crow/issues/2044)) | No |
-| **Verdict** | Move | Replaced by Grok Build | Move: the probe says go, with limits ([below](#grok-build-over-acp-probed-2026-12-29)) | Move: the probe says go, with limits ([below](#antigravity-over-acp-probed-2026-12-29)) | Move, after a probe and Meta's terms |
+| **Verdict** | Move | Replaced by Grok Build | Move: the probe says go, with limits ([below](#grok-build-over-acp-probed-2026-12-29)) | Move: the probe says go, with limits ([below](#antigravity-over-acp-probed-2026-12-29)) | **No for now:** the probe wasn't run ([below](#muse-code-no-for-now-2026-12-29)) |
 | **Through** | Its own server, `opencode serve --stdio` | — (`cursor-agent acp` is the fallback) | ACP v1, `grok agent stdio` | ACP v1, `agy acp` | Its own protocol, `muse serve` |
 | **How we know** | Run on 2.6.7, with a mock model | ACP run on 2026.10.01; its SDK read | **Run** on 1.0.122 and 2.0.31 | **Run** on 1.6.1 and 1.6.5 | Read, SDK 1.5.5 |
 | **Text and tool rows** | Yes | Yes | Yes | Yes | Yes |
@@ -163,13 +163,13 @@ An OpenCode, Grok Build or Antigravity session doesn't switch between the runtim
 | **Interrupt, resume by id, model choice** | Yes | Yes | Yes, also after a kill and after an update from 1.x to 2.x | Yes, also after a kill. A resume forgets the mode, model and effort, so Crow sends them again | Yes |
 | **Usage** | Yes | No over ACP | Yes, per turn; none for a turn cut before a model call finished | Yes, per turn, without subagents; none for a failed turn or one `agy` starts by itself | Yes |
 | **Subagents** | Yes | Partly | Yes: the subagent's own rows arrive, under its own session id. 2.x links them to the tool call from the start, 1.x only at the end ([below](#grok-build-over-acp-probed-2026-12-29)) | Partly: only a subagent's tool calls that needed approval arrive | Yes |
-| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, through a relay in the runner, since a command can read a key Grok holds. Refused when a Grok config of the user's names an address of its own | **No: refused, with the reason.** It would need a relay in the runner that speaks Gemini's format, since a command can read a key `agy` holds | Probably, with an API key |
+| **Workspace gateway** | Yes, through a relay in the runner: OpenCode never holds the key | No | Yes, through a relay in the runner, since a command can read a key Grok holds. Refused when a Grok config of the user's names an address of its own | **No: refused, with the reason.** It would need a relay in the runner that speaks Gemini's format, since a command can read a key `agy` holds | Not settled: probably with an API key, but Meta's terms may ask for its written permission ([below](#muse-code-no-for-now-2026-12-29)) |
 | **Log upload** | Yes, from Crow's database ([OpenCode's databases](session-log-collector.md#opencodes-databases)) | With a small change | 1.x yes. 2.x **no**: it saves sessions in SQLite, elsewhere | Yes: the runner's conversation id is recorded, as hooks do for a terminal. Not a subagent's own transcript | Yes |
 | **Study** | [#1990](https://github.com/corveil/crow/issues/1990) | [#1991](https://github.com/corveil/crow/issues/1991) | [#1992](https://github.com/corveil/crow/issues/1992), probe [#2040](https://github.com/corveil/crow/issues/2040) | [#1993](https://github.com/corveil/crow/issues/1993), probe [#2043](https://github.com/corveil/crow/issues/2043) | [#1994](https://github.com/corveil/crow/issues/1994) |
 
 For Muse Code, a "yes" here comes from the vendor's docs or source. Nobody has
-run it for Crow this way. Its probe replaces the column with what was seen, as
-Grok Build's and Antigravity's did.
+run it for Crow this way, and its probe was called off. A later probe would
+replace the column with what it saw, as Grok Build's and Antigravity's did.
 
 ### Grok Build on the SDK runtime
 
@@ -314,6 +314,27 @@ What an Antigravity work session does and doesn't do is in
 **Not checked:** a real gateway (it was a stand-in), its `openai` format (`agy` asks at `/v1/chat/completions`, and the stand-in didn't answer), an HTTP MCP server from the client (a stdio one works), `agy acp --process-per-session`, a paid plan, a real quota limit, an image with a real model, and the brief on `session/load`.
 
 **Seen but not recorded:** the signed-in runs, with the counts for the brief; the list of what asks in each mode; Auto; saved rules; the hooks; what `agy` leaves running when it is stopped; the terminal beside ACP; log sync; the untrusted clone; changing the model and effort; images and MCP servers; and the signed-out refusal.
+
+### Muse Code: no for now, 2026-12-29
+
+**No, by the operator's decision** ([#2045](https://github.com/corveil/crow/issues/2045)). The probe wasn't run, so its runner ([#2046](https://github.com/corveil/crow/issues/2046)) doesn't start. Muse Code keeps its terminal adapter as it is. This says nothing against `muse serve`: on paper it covers nearly all of what Crow needs ([#1994](https://github.com/corveil/crow/issues/1994)).
+
+**Why:**
+
+- **It couldn't be run.** Muse's installer and Meta's models are on `meta.ai`, which policy blocks on the Mac the probe was to run on. Nothing was installed or signed in to.
+- **Meta hasn't said that another app may drive Muse on a person's own subscription.** The question is [meta-models/muse-code-sdk#167](https://github.com/meta-models/muse-code-sdk/issues/167), open since 2026-12-16 with no reply on 2026-12-29. A [similar one](https://github.com/meta-models/muse-code-sdk/issues/8) from September got an answer on cancelling turns only.
+
+**What Meta's pages say.** These are excerpts from a web search on 2026-12-29. The pages themselves weren't opened, so read them in full before relying on this.
+
+| Page | Excerpt | What it could mean for Crow |
+|---|---|---|
+| [Model API terms](https://dev.meta.ai/legal/terms-of-service), section 3.2 | A subscription's credential "may not be used to access the Services outside the coding harness" | Crow would start Meta's own `muse serve`, which may count as inside the harness. Meta hasn't said |
+| [Subscriptions](https://dev.meta.ai/docs/muse-code/subscriptions) | A plan "works only through the Muse Code CLI while signed in with your Meta Model API account" | The same question |
+| The same terms, on third parties | Access through a "model aggregator, API gateway, proxy, or similar offering" needs Meta's written authorization | A Corveil gateway for Muse may need it, also with an API key |
+
+**Not checked,** all of it from #2045's list: the permission profiles and `auto`, an approval, a question's countdown, a steer, an interrupt, `developerPrompt` across a compaction and a resume, a message with a rejection, a resume after a kill, a gateway and whether commands see its key, the transcript's path and `workspace_root`, and the SDK on Node 18.14 (its `package.json` asks for 20 or newer). **There is no version floor:** #1994's suggestion of 1.5.0 was never run.
+
+**What would reopen it:** someone wants Muse in Crow, and a machine where policy allows `meta.ai`. The operator said how the probe should sign in if it does run: a throwaway home folder, a fake key with a scripted local model for most checks, and a pay-as-you-go API key for the few that need a real model. That leaves the subscription question open, so a runner that uses a person's subscription still needs Meta's answer, or the operator's decision to go on without it.
 
 ## Notes per dimension
 
@@ -2124,5 +2145,5 @@ against current upstream CLIs.
 | **SDK path.** Grok Build's ACP server doesn't advertise `systemPrompt`, so Crow's brief would go in the vendor field `_meta.rules`; and Crow's log sync can't find 2.x transcripts | Grok Build **1.0.122** and **2.0.31** (run) | [Grok Build over ACP](#grok-build-over-acp-probed-2026-12-29); #2041, #2042 | 2026-12-29 (#2040). Look again on each version bump: if `initialize` lists `sessionCapabilities.systemPrompt`, use that instead |
 | **SDK path.** Antigravity's ACP server doesn't advertise `sessionCapabilities.systemPrompt`, so Crow's brief would go in the vendor field `_meta.antigravity.systemPrompt.append`. Nothing on the wire says that a turn it started itself has ended | `agy` **1.6.1** and **1.6.5** (run) | [Antigravity over ACP](#antigravity-over-acp-probed-2026-12-29) | 2026-12-29 (#2043). Look again on each version bump: if `initialize` lists `sessionCapabilities.systemPrompt`, use that instead |
 | **SDK path.** OpenCode needs a database of Crow's own: on a shared one, its background service runs a turn twice | OpenCode **2.6.7** (run); [anomalyco/opencode#51213](https://github.com/anomalyco/opencode/issues/51213) | ADR 0050, decision 5; #2036 | 2026-12-27: still open. When it is fixed, sharing the user's database and sign-in becomes possible |
-| **SDK path.** Meta hasn't said whether another app may drive Muse Code on a person's own subscription | [meta-models/muse-code-sdk#167](https://github.com/meta-models/muse-code-sdk/issues/167) | ADR 0050, decision 1; #2045 | 2026-12-27: open, no reply |
+| **SDK path.** Meta hasn't said whether another app may drive Muse Code on a person's own subscription | [meta-models/muse-code-sdk#167](https://github.com/meta-models/muse-code-sdk/issues/167) | ADR 0050, decision 1; #2045 | 2026-12-29: open, no reply. The runner is a [no for now](#muse-code-no-for-now-2026-12-29) |
 | **SDK path.** Cursor became Grok Build on 2026-11-30, and its terminal agent moved into the `grok` CLI | Vendor's announcement; the old CLI still ships as `2026.12.23`, with no end date found | ADR 0050, decision 1; #2047 | 2026-12-26 (#1991) |

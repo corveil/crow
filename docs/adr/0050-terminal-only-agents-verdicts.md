@@ -33,10 +33,11 @@ The work is epic [#2035](https://github.com/corveil/crow/issues/2035). It is fil
 | 1 | OpenCode | **Move** | Its own server | Nothing |
 | 2 | Grok Build | **Move** | The shared ACP client, as its first agent | A live probe ([#2040](https://github.com/corveil/crow/issues/2040)) |
 | 3 | Antigravity | **Move** | The same client | A live probe ([#2043](https://github.com/corveil/crow/issues/2043)), and the client working with Grok Build |
-| 4 | Muse Code | **Move** | Its own protocol | A live probe and Meta's terms ([#2045](https://github.com/corveil/crow/issues/2045)) |
+| 4 | Muse Code | **Move** (since 2026-12-29: **no for now**, see below) | Its own protocol | A live probe and Meta's terms ([#2045](https://github.com/corveil/crow/issues/2045)) |
 | 5 | Cursor | **Drop, once replaced** | Grok Build takes its place | A working Grok Build runner, a check that no other Crow user depends on Cursor, and a separate yes from the operator ([#2047](https://github.com/corveil/crow/issues/2047)) |
 
 - **A probe comes before each runner that was only read about.** If it fails, that agent goes back to the operator and its runner doesn't start.
+  - *Muse Code ([#2045](https://github.com/corveil/crow/issues/2045), 2026-12-29):* the operator decided **no for now**, so its runner ([#2046](https://github.com/corveil/crow/issues/2046)) doesn't start. The probe wasn't run: policy blocks `meta.ai` on the Mac it was to run on, and Meta still hasn't said whether another app may drive Muse on a person's subscription. Muse Code stays in the terminal. Decision 3 still names the protocol to use if this is reopened ([details](../agent-harness-matrix.md#muse-code-no-for-now-2026-12-29)).
 - **Installing or signing in to an agent's CLI needs the operator's yes each time.** These verdicts don't cover it.
 - **Cursor's terminal adapter stays as it is until then.** If Grok Build doesn't fit, `cursor-agent acp` is a fallback that would need a new decision.
 
@@ -110,7 +111,7 @@ The study left these open and recommended an answer to each. The operator's appr
 
 Removing the terminal is a separate decision, which the operator has put off. When it comes up, these stand in the way:
 
-1. **These five agents,** until each has moved or gone.
+1. **These five agents,** until each has moved or gone. With Muse Code a no for now, it is one that stays.
 2. **The default.** The SDK runtime is experimental and off unless turned on.
 3. **The fallback.** A runner that keeps failing, and turning the SDK runtime off, both move a session to a terminal. So does handing an SDK session to another agent.
 4. **Signing in.** Codex, and the agents here, sign in with a command run in a terminal. It needn't be one of Crow's.
@@ -132,7 +133,7 @@ The check sees what OpenCode reports. That the nested files stay out rests on a 
 
 ## Consequences
 
-- **Crow goes from two runners to five:** Claude Code, Codex, OpenCode, ACP and Muse Code. Each follows an outside project that changes often.
+- **Crow goes from two runners to five:** Claude Code, Codex, OpenCode, ACP and Muse Code. Each follows an outside project that changes often. (Four while Muse Code is a no.)
 - **The size is estimated, not measured.** Codex's runner is about 5,700 lines without tests. The studies expect about half of that for OpenCode, 1,000 to 1,500 lines for Grok Build on top of the shared client, about 3,000 for Muse Code, and a small part of the total for Antigravity. They disagree on the shared client with its first agent: a third to a half of Codex in one, about all of it in another.
 - **Parts of this may not hold.** Three of the four agents that move were only read about. The probes are there to find that out before their runners are written.
 - **People who use Cursor will have to switch** to the `grok` CLI. Whether their old conversations carry over isn't known, and the Grok Build probe checks it.
