@@ -50,7 +50,7 @@ const { loadClientSource } = require('./load-client');
 //   - in a session's composer, ⌘/Ctrl+Enter still queues.
 const epilogue = `
 ;globalThis.__t = {
-  render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
+  render(list){ sessions = list; sessionsLoaded = true; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
   loadUIConfig(){ return loadUIConfig(); },
   get board(){ return selectedBoard; },

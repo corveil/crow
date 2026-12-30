@@ -25,7 +25,6 @@ const epilogue = `
   get sessions(){ return sessions; },
   set sessions(v){ sessions = v; sessionsLoaded = true; },
   set live(v){ liveById = v; },
-  set selectionMode(v){ selectionMode = v; },
   set rpc(v){ rpc = v; },
 };
 `;
@@ -161,14 +160,6 @@ function stubRPC(row, hold) {
     check('the header opens the same menu', menuItems().length === 3);
     window.document.querySelector('.merge-setting-menu').remove();
     node.remove();
-
-    T.selectionMode = true;
-    const picking = T.row(row());
-    window.document.body.appendChild(picking);
-    click(picking.querySelector('.merge-setting'));
-    check('in select mode a tap on it ticks the row instead', menuItems().length === 0);
-    T.selectionMode = false;
-    picking.remove();
   }
 
   console.log('\nAn approved Ask me PR:');

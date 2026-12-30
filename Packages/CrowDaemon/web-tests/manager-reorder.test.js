@@ -9,7 +9,6 @@ const epilogue = `
 ;globalThis.__t = {
   setSessions(v){ sessions = v; lastSidebarSig = null; },
   setLoaded(){ sessionsLoaded = true; },
-  set selectionMode(v){ selectionMode = v; lastSidebarSig = null; },
   renderSidebar(){ return renderSidebar(); },
   reorderExtraManagers(list, movingId, beforeId){ return reorderExtraManagers(list, movingId, beforeId); },
   applyExtraManagerOrder(list, ids){ return applyExtraManagerOrder(list, ids); },
@@ -134,13 +133,6 @@ async function main() {
     window.document.querySelector('#sidebar .nav-pill[data-session-id]').dataset.sessionId === PRIMARY);
   check('a single extra Manager has no grip',
     window.document.querySelectorAll('.mgr-grip').length === 0);
-
-  T.selectionMode = true;
-  T.setSessions([mgr('A', 'Alpha', false), mgr('P', 'Primary', true), mgr('B', 'Beta', false)]);
-  T.renderSidebar();
-  check('selection mode does not offer the grip',
-    window.document.querySelectorAll('.mgr-grip').length === 0);
-  T.selectionMode = false;
 
   T.setSessions([mgr('B', 'Beta', false), mgr('P', 'Primary', true), mgr('A', 'Alpha', false)]);
   T.renderSidebar();

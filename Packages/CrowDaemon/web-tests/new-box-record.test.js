@@ -14,7 +14,7 @@ const { loadClientSource } = require('./load-client');
 //   - a transcript or a still's upload that never ends doesn't hold Start.
 const epilogue = `
 ;globalThis.__t = {
-  render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
+  render(list){ sessions = list; sessionsLoaded = true; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
   get draft(){ return quickSpawnDraft; },
   get pending(){ return quickSpawnPending; },

@@ -23,8 +23,6 @@ const epilogue = `
   set debug(v){ uiConfig.debugMode = v; },
   foldSection(title, v){ setSectionFolded(title, v); },
   foldNested(id, v){ setNestedCollapsed(id, v); },
-  set selecting(v){ selectionMode = v; if (!v) selectedSessionIDs.clear(); },
-  select(id){ selectedSessionIDs.add(id); },
   set selectedId(v){ selectedId = v; },
   set live(v){ liveById = v; },
   signature: (s) => sessionRowSignature(s),
@@ -286,31 +284,6 @@ console.log('a folded heading over working agents (crow#1858):');
   check('…and the kept toggle still unfolds it', head() === h && t.getAttribute('aria-expanded') === 'true'
     && !pill() && rowIds().includes('w1'));
   fold(false);
-}
-
-console.log('crow#1858 selection mode:');
-{
-  let list = fleet();
-  T.render(list);
-  T.selecting = true;
-  T.force();
-  const before = rowMap();
-  check('selection mode renders selecting rows', rows().every((r) => r.classList.contains('selecting')));
-  check('the bulk bar shows', !!sidebar.querySelector('.bulk-bar'));
-  T.select('w1');
-  T.repaint(list);
-  const after = rowMap();
-  check('selecting one row marks it in place, its box checked', after.get('w1') === before.get('w1')
-    && after.get('w1').classList.contains('multi-selected') && after.get('w1').querySelector('.row-check').checked);
-  after.get('w1').querySelector('.row-check').click();
-  T.repaint(list);
-  check('a click on the box clears it', rowMap().get('w1') === before.get('w1')
-    && !rowMap().get('w1').classList.contains('multi-selected') && !rowMap().get('w1').querySelector('.row-check').checked);
-  check('the unselected rows keep their nodes', ['w2', 'w3', 't1', 'p1'].every((id) => after.get(id) === before.get(id)));
-  T.selecting = false;
-  T.repaint(list);
-  check('leaving selection mode rebuilds the rows plain', rows().every((r) => !r.classList.contains('selecting')
-    && r !== before.get(r.dataset.sessionId) && !r.querySelector('.row-check')));
 }
 
 console.log('crow#1898 a changed row is updated in place:');

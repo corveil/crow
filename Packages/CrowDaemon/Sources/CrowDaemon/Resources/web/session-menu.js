@@ -194,7 +194,7 @@ function sessionStateItems(s) {
 }
 
 // Delete is for a finished session, and for a Manager, which never finishes.
-// Finish an open one first; the sidebar's select mode deletes any.
+// Finish an open one first.
 function canDeleteSession(s) { return s.kind === 'manager' || isTerminal(s); }
 
 function sessionMenuItems(s) {

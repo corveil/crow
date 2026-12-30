@@ -632,38 +632,6 @@ import Testing
             "the board-empty-hint CSS rule is dead once the hint is gone")
     }
 
-    /// CROW-917: the Select-sessions toggle lives in the far-right icon column
-    /// (`sidebarIconColumn`, stacked under gear/+), NOT in the left stack
-    /// (`sidebarLeftStack`, which holds the Tickets card + nav rows). Pin the
-    /// placement so the toggle can't drift into the left stack, and keep the
-    /// now-dead `.tk-tool.nav-selecting` rule out of app.css — only `.nav-select`
-    /// and `.action-btn` ever take `nav-selecting`. (Supersedes CROW-913's
-    /// nav-row-vs-tools-stack pinning, which this PR reverses.)
-    @Test func selectToggleLivesInIconColumnNotTheLeftStack() throws {
-        let js = try Self.webClientJS()
-        // Anchor on the behaviour (selectionMode), not the icon name: a Select
-        // toggle re-added to the left stack with any glyph should still fail.
-        #expect(
-            try !Self.stripComments(String(Self.functionBody("sidebarLeftStack", in: js)))
-                .contains("selectionMode"),
-            "the Select toggle's selection logic must not live in the left sidebar stack (CROW-917)")
-        let iconCol = try Self.functionBody("sidebarIconColumn", in: js)
-        #expect(
-            iconCol.contains("'nav-select'") && iconCol.contains("selectionMode"),
-            "sidebarIconColumn must render the Select toggle (its selectionMode logic) in the icon column")
-        let css = try Self.webAsset("app.css")
-        #expect(
-            !css.contains(".tk-tool.nav-selecting"),
-            "the .tk-tool.nav-selecting rule is dead once Select leaves the tools stack")
-        // `.nav-select` alone is a substring of `.nav-selecting` (app.css's
-        // `.action-btn.nav-selecting`), so anchor to the rule opening AND the
-        // compound form — the latter is what keeps the active toggle red over
-        // `:hover`, so it's the part most worth freezing (review).
-        #expect(
-            css.contains(".nav-select {") && css.contains(".nav-select.nav-selecting"),
-            "the relocated Select toggle needs its .nav-select styles")
-    }
-
     /// CROW-1237: Scratch is a nav pill, two to a row with the others, not a
     /// fourth pill on one line and not a Tickets-style card stacked under
     /// Tickets. The Grid pill is gone (crow#1857).
@@ -740,7 +708,7 @@ import Testing
     /// — both pinned as whole-rule text below, so a revert to `flex: 1 1 0` or a dropped
     /// `justify-content` is caught, not just a changed floor value. Separately, relocating
     /// the new-manager `"+"` into that column (out of the nav rows) is half CROW-917's
-    /// purpose, yet the Select pin above only anchors on `.nav-select`.
+    /// purpose.
     @Test func iconColumnHasWcagFloorAndHoldsTheNewManagerButton() throws {
         // stripComments the CSS: the floor value + `flex: 0 0 auto` are also named in the
         // rules' doc comments, so a whole-file `contains` would false-pass off the prose

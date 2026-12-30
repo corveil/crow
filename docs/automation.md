@@ -10,7 +10,7 @@ A fully automated ticket walks through these stages:
 2. **Workspace** — a git worktree is created, ticket metadata is captured, and the issue is moved to "In Progress" on the project board. For **GitHub** this is a Projects v2 status mutation; for **Jira** it transitions the work item to the status `jiraStatusMap` maps `In Progress` → (see [Jira status transitions](#jira-status-transitions)).
 3. **Session** — Claude Code launches in plan mode with the issue context. Worker sessions inherit the configured permission mode; the Manager terminal can launch with `--permission-mode auto` (#189).
 4. **PR open** — when Claude pushes the branch and you open a PR, Crow auto-suggests opening one if you forget (#213).
-5. **Review** — repos that opt in get a review session auto-started when the PR turns reviewable (#209). The review board lets you batch-start, bulk-delete, and filter sessions (#207, #210, #212, #220, #226, #231).
+5. **Review** — repos that opt in get a review session auto-started when the PR turns reviewable (#209). The review board lets you batch-start and filter sessions (#207, #212, #220, #226, #231).
 6. **Status response** — Crow can prompt Claude to fix changes-requested reviews and failing CI runs without you typing anything (#214).
 7. **Completion** — the session moves to Completed when its ticket closes or, if it has no ticket, when its PR merges or closes (#1815). Both need positive evidence, not mere absence from the open-issue list (#182): a ticketed session with a PR link completes once that PR is MERGED/CLOSED and the ticket is no longer open, and one without a PR once its ticket is in the recently-closed set. The ticket may be `set-ticket` **or** an `add-link --type ticket` row (CROW-1244). A session with neither a ticket nor a PR stays open. Session analytics are emitted via Claude Code's OpenTelemetry pipeline (#137).
 
@@ -708,7 +708,7 @@ The Inbox also has items that are no session: a dispatch run waiting for approva
   | **Working** | A turn is running, with its time so far, or its subagents still are. |
 
   Terminal rows get **Needs you** from a permission prompt or question, and **Working** from their hooks, timed from the last prompt. Their other states (Finished, Waiting, Agent exited, the usage limit) show as a badge. **Merge blocked**, **Rebase stuck**, **Second PR** and **Release needs you** are badges too.
-- **Finishing and setting aside.** The header and the row's menu have the same two actions: **Finish** moves the session to Done, and asks whether to close its issue too when it has an open one; **Snooze…** moves it to Later. **Reopen** and **Unsnooze** undo them. **Delete** is for a finished session, or for any with the sidebar's select mode. **Rename** is in the menu, so it works on a phone.
+- **Finishing and setting aside.** The header and the row's menu have the same two actions: **Finish** moves the session to Done, and asks whether to close its issue too when it has an open one; **Snooze…** moves it to Later. **Reopen** and **Unsnooze** undo them. **Delete** is for a finished session, so finish an open one first. **Rename** is in the menu, so it works on a phone.
 - **Copying a session's ID.** Right-click its row (on a phone, long-press it or tap its ⋯) and pick **Copy session ID**. It is the UUID that `crow` commands take as `--session`.
 
 ## Nested sessions
