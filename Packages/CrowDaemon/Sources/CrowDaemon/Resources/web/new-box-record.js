@@ -64,6 +64,7 @@ function newBoxRecordControl(draft) {
 
 async function newBoxRecordStart(d) {
   if (d.busy || newBoxRecordOn() || dictationActive(d)) return;
+  dictationHush((other) => other !== d);
   newBoxRecordAsking = true;
   d.place.changed();
   const held = d.files;

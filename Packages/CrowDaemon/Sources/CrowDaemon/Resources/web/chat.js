@@ -159,6 +159,7 @@ function applyChatView() {
   const app = document.getElementById('app');
   const on = chatViewShown() && !!selectedId && !selectedBoard;
   app.classList.toggle('chat-active', on);
+  dictationLeave();
   if (!on) {
     stopChatPoll();
     stopChatSpeech();
@@ -193,6 +194,9 @@ function applyChatView() {
     }
   }
   if (switched || entering) {
+    // Words may have come while the box was hidden, where it can't be measured.
+    const input = document.getElementById('chat-input');
+    if (input) autosizeChatInput(input);
     chatState.wantFocus = true;
     maybeFocusChatInput(chatState);
     if (!dictationOffer) dictationCheck(() => renderChatComposer());
@@ -362,17 +366,20 @@ function chatDictation() {
   if (!id) return null;
   let d = chatDictations.get(id);
   if (!d) {
-    const box = () => (d.place.shown() ? document.getElementById('chat-input') : null);
+    // The box keeps this session's text while Chat is behind another page.
+    const holds = () => !!chatState && chatState.sessionId === id;
+    const box = () => (holds() ? document.getElementById('chat-input') : null);
     d = {
       get text() { return chatDrafts.get(id) || ''; },
       set text(text) { chatDrafts.set(id, text); },
       get busy() { return !chatCanAttach(); },
       dictation: null,
       place: {
-        shown: () => chatViewShown() && !!chatState && chatState.sessionId === id,
+        shown: () => holds() && chatViewShown() && selectedId === id && !selectedBoard
+          && !(typeof agentViewOpen === 'function' && agentViewOpen()),
         box, inline: true,
-        focus() { const input = box(); if (input) input.focus({ preventScroll: true }); },
-        changed() { if (d.place.shown()) renderChatComposer(); },
+        focus() { const input = d.place.shown() && box(); if (input) input.focus({ preventScroll: true }); },
+        changed() { if (holds()) renderChatComposer(); },
       },
     };
     chatDictations.set(id, d);

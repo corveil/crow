@@ -60,9 +60,11 @@ let agentComposerOpenState = null;
 function agentComposerFor(sessionId) {
   let held = agentComposerBySession.get(sessionId);
   if (!held) {
-    const shown = () => !!agentComposerOpenState && agentComposerOpenState.sessionId === sessionId
+    // The box has this session's text, also behind a subagent's thread.
+    const holds = () => !!agentComposerOpenState && agentComposerOpenState.sessionId === sessionId;
+    const shown = () => holds() && agentViewOpen() && selectedId === sessionId && !selectedBoard
       && !(typeof agentThreadShown === 'function' && agentThreadShown());
-    const input = () => (shown() ? document.getElementById('agent-input') : null);
+    const input = () => (holds() ? document.getElementById('agent-input') : null);
     held = {
       files: { draft: sessionId, items: [] },
       get attachments() { return this.files.items; },
@@ -73,8 +75,8 @@ function agentComposerFor(sessionId) {
       dictation: null,
       place: {
         shown, box: input, inline: true,
-        focus() { const box = input(); if (box) box.focus({ preventScroll: true }); },
-        changed() { if (shown()) renderAgentSendState(); },
+        focus() { const box = shown() && input(); if (box) box.focus({ preventScroll: true }); },
+        changed() { if (holds()) renderAgentSendState(); },
       },
       options: null, optionsSig: null, optionsLoading: false, optionsNote: null,
     };

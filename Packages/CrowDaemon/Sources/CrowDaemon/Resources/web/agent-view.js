@@ -325,6 +325,7 @@ function applyAgentView() {
   if (typeof cancelChatFollow === 'function') cancelChatFollow();
   if (typeof closeChatMenu === 'function') closeChatMenu();
   app.classList.add('agent-active');
+  dictationLeave();
   ensureAgentDom();
   if (!agentView || agentView.sessionId !== selectedId) openAgentSession(selectedId);
   syncAgentThread();
@@ -337,6 +338,7 @@ function leaveAgentView() {
   const app = document.getElementById('app');
   const was = !!app && app.classList.contains('agent-active');
   if (app) app.classList.remove('agent-active');
+  dictationLeave();
   closeAgentSession();
   // The terminal was display:none while this view was up — refit it.
   if (was && typeof fitTerminal === 'function') setTimeout(fitTerminal, 30);
@@ -955,6 +957,8 @@ function syncAgentThread() {
   view.threadScroll.set(view.thread || '', { top: log ? log.scrollTop : 0, stuck: view.stuck });
   if (!view.thread) view.mainNodes = view.nodes;
   view.thread = next;
+  // A subagent's thread has no message box.
+  dictationLeave();
   view.nodes = (!next && view.mainNodes) || new Map();
   if (!next) view.mainNodes = null;
   const back = view.threadScroll.get(next || '');
@@ -964,6 +968,9 @@ function syncAgentThread() {
     // A thread swaps the log's content in one go, not a frame later.
     renderAgentView();
   }
+  // Words may have come while the box was hidden, where it can't be measured.
+  const input = document.getElementById('agent-input');
+  if (!next && input) agentAutosize(input);
 }
 
 // Opens a thread (null: the main one) as a new history entry, so Back

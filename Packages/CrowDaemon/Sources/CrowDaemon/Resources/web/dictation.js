@@ -9,10 +9,11 @@
 // A draft `d` is what one box is for: `text`, `busy`, and `place`, where it is
 // drawn:
 //   shown()    its page is open
-//   box()      its text box, or null while it isn't on the page
+//   box()      the text box that holds its text, on screen or not, or null
 //   focus()    puts the caret back in it
 //   changed()  draws it again
 //   inline     it has no line of its own that says what is going on
+// One draft listens at a time, and leaving its page stops it (`dictationLeave`).
 // The draft holds one dictation at a time, `d.dictation`:
 //   { state, message, blob, ... }
 //   asking     the browser is asking for the microphone
@@ -30,7 +31,7 @@ const DICTATION_WAIT_MS = 3 * 60 * 1000;
 // crowd's `GET /dictation`, or null until it answers. The button is hidden
 // while there is none, and where that machine can't transcribe.
 let dictationOffer = null;
-// Every draft dictated into, for Esc.
+// Every draft dictated into: for Esc, and so that only one listens.
 const dictationDrafts = new Set();
 
 function dictationURL() {
@@ -81,8 +82,27 @@ function dictationFail(d, message, blob) {
   d.place.changed();
 }
 
+// Lets go of the microphone for the drafts `which` picks. What they heard is
+// still written down, each into its own draft; words already on their way stay so.
+function dictationHush(which) {
+  for (const d of dictationDrafts) {
+    if (!dictationActive(d) || !which(d)) continue;
+    const run = d.dictation;
+    run.caret = dictationCaret(d, run.caret);
+    if (run.state !== 'writing') dictationStop(d);
+  }
+}
+
+// Called by everything that changes what is on screen, once that is decided and
+// before a box is emptied or given another session's text: the caret is in it.
+function dictationLeave() {
+  dictationHush((d) => !d.place.shown());
+}
+
 async function dictationStart(d) {
-  if (d.busy || dictationActive(d) || (d.dictation && d.dictation.blob)) return;
+  // One of them has the microphone at a time: a recording, or one draft.
+  if (d.busy || newBoxRecordOn() || dictationActive(d) || (d.dictation && d.dictation.blob)) return;
+  dictationHush((other) => other !== d);
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
     dictationFail(d, window.isSecureContext === false
       ? 'The browser gives no microphone to a page opened over plain http. Open Crow on localhost or over https to dictate.'
@@ -117,7 +137,7 @@ async function dictationStart(d) {
   run.started = Date.now();
   run.timer = setInterval(() => {
     run.caret = dictationCaret(d, run.caret);
-    // The microphone never stays on behind another page.
+    // The microphone never stays on behind another page, however you left.
     if (!d.place.shown() || Date.now() - run.started >= DICTATION_MAX_MS) dictationStop(d);
     else d.place.changed();
   }, 1000);
@@ -135,6 +155,8 @@ function dictationStop(d) {
     run.caret = dictationCaret(d, run.caret);
     clearInterval(run.timer);
     if (run.recorder.state !== 'inactive') run.recorder.stop();
+    // Now, not once the recorder has handed over what it heard.
+    dictationRelease(run);
   } else if (run.abort) {
     run.abort.abort();
   }

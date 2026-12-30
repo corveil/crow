@@ -53,6 +53,8 @@ function clearPageDataOnExpiry() {
   // Don't keep reading a reply aloud behind the expiry scrim (#1488).
   if (typeof stopChatSpeech === 'function') stopChatSpeech();
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
+  // What was being said goes with the rest.
+  if (typeof dictationDrafts !== 'undefined') dictationDrafts.forEach(dictationDrop);
   if (typeof chatState !== 'undefined') chatState = null;
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
   if (typeof clearReleaseData === 'function') clearReleaseData(); // crow#2017
@@ -1317,6 +1319,7 @@ function showEmptyDetail(msg, opts) {
   const o = opts || {};
   selectedId = null;
   selectedBoard = null;
+  dictationLeave();
   if (typeof stopChatSpeech === 'function') stopChatSpeech(); // #1488
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626

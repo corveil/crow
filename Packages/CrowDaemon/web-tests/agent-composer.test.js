@@ -26,6 +26,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //   - the model switcher (agent-model-picker.js): its button's label, search,
 //     Show more, keys, stars, another agent's handoff tab, Ultracode as
 //     Claude Code reports it, and what closes it;
+//   - dictation: the words, what waits for them, one microphone at a time, and
+//     every way out of the box letting go of it at once;
 //   - images: a pasted image uploads over /artifacts and shows a thumbnail
 //     with a remove button; Send carries its name; the user bubble shows it;
 //   - the context meter: "used / max", tones at 79 %, 80 % and 90 %, the
@@ -50,6 +52,14 @@ const { loadClientSource, WEB } = require('./load-client');
 const epilogue = `
 ;globalThis.__t = {
   selectSession: (id, o) => selectSession(id, o),
+  selectBoard: (key) => selectBoard(key),
+  agentOpenThread: (id) => agentOpenThread(id),
+  clearPageDataOnExpiry: () => clearPageDataOnExpiry(),
+  agentDrafts,
+  dictationStart: (d) => dictationStart(d),
+  newBoxRecordStart: (d) => newBoxRecordStart(d),
+  held: (id) => agentComposerFor(id),
+  get newDraft() { return quickSpawnDraft; },
   sendAgentMessage: (o) => sendAgentMessage(o),
   agentComposerRender: () => agentComposerRender(),
   agentPickerIcon: (kind) => agentPickerIcon(kind),
@@ -1257,6 +1267,92 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     click(T, send); await settle();
     eq('the message has the video and its transcript', lastSend(T).attachments, ['screen-recording.mp4', 'talk.txt']);
     check('and the tray empties', T.$('agent-attachments').hidden);
+  }
+
+  console.log('\nOne microphone at a time, and leaving the box lets go of it:');
+  {
+    const OTHER = 'sess-two';
+    const T = load();
+    const w = T.window;
+    T.sessions.push(Object.assign(sdkRow(), { id: OTHER, name: 'sdk-two' }));
+    const mics = [];
+    const on = () => mics.filter((m) => m.on).length;
+    let most = 0;
+    let ask = async () => {};
+    Object.defineProperty(w.navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: async () => {
+        await ask();
+        const t = { on: true, stop() { this.on = false; } };
+        mics.push(t);
+        most = Math.max(most, on());
+        return { getTracks: () => [t], getAudioTracks: () => [t] };
+      },
+      getDisplayMedia: async () => { throw Object.assign(new Error('closed'), { name: 'NotAllowedError' }); },
+    } });
+    // What it heard comes a moment after stop, as in a browser.
+    w.MediaRecorder = function () {
+      this.state = 'inactive';
+      this.start = () => { this.state = 'recording'; };
+      this.stop = () => { this.state = 'inactive'; setImmediate(() => { this.ondataavailable({ data: new w.Blob(['x']) }); this.onstop(); }); };
+    };
+    w.Blob.prototype.arrayBuffer = async () => new ArrayBuffer(1);
+    w.OfflineAudioContext = function () { this.decodeAudioData = async () => ({ length: 1, numberOfChannels: 1, getChannelData: () => Float32Array.of(0.5) }); };
+    const uploads = w.fetch;
+    w.fetch = async (url, init) => (/^\/dictation/.test(url)
+      ? { ok: true, status: 200, json: async () => (init.method ? { text: 'said' } : { available: true }) } : uploads(url, init));
+    await open(T);
+    const mic = () => T.doc.querySelector('#agent-composer .nb-mic');
+    const input = () => T.$('agent-input');
+    const listen = async (text, caret) => {
+      type(T, text);
+      input().setSelectionRange(caret, caret);
+      click(T, mic()); await settle();
+      if (on() !== 1) check('it listens', false);
+    };
+
+    // No clock runs here (setInterval does nothing): only leaving can stop it.
+    await listen('one two', 3);
+    T.selectSession(OTHER);
+    check('another session: off at once', on() === 0);
+    click(T, mic()); await settle();
+    check('its box can listen right away', on() === 1 && mic().classList.contains('nb-mic-on'));
+    eq('the words are in the draft they were said into, at its caret', T.agentDrafts.get(SDK_ID), 'one said two');
+    eq('and not in the box you went to', input().value, '');
+    T.selectBoard('tickets');
+    check('a board: off at once', on() === 0);
+    await settle();
+    await T.selectSession(SDK_ID); await settle();
+    eq('back, the box has them', input().value, 'one said two');
+
+    await listen('ab', 1);
+    T.agentOpenThread('task-1');
+    check('a subagent\'s thread: off at once', on() === 0);
+    await settle();
+    T.agentOpenThread(null); await settle();
+    eq('and the words are in the box behind it', input().value, 'a said b');
+
+    let allow;
+    ask = () => new Promise((r) => { allow = r; });
+    type(T, '');
+    click(T, mic()); await settle();
+    T.selectSession(OTHER); await settle();
+    allow(); await settle();
+    check('left while the browser asks: a late yes is let go', on() === 0 && !T.held(SDK_ID).dictation);
+    ask = async () => {};
+
+    await listen('', 0);
+    T.dictationStart(T.newDraft); await settle();
+    check('a second box listening stops the first', on() === 1 && !T.held(OTHER).dictation && T.newDraft.dictation.state === 'listening');
+    eq('which keeps its words', input().value, 'said');
+    T.newBoxRecordStart(T.held(OTHER));
+    check('so does a screen recording', on() === 0);
+    await settle();
+    eq('and New has what it heard', T.newDraft.text, 'said');
+    check('there were never two at once', most === 1);
+
+    await listen('secret', 6);
+    T.clearPageDataOnExpiry(); await settle();
+    check('signed out: off, and nothing is written down', on() === 0 && !T.held(OTHER).dictation && !/said/.test(T.agentDrafts.get(OTHER)));
   }
 
   console.log('\nPhone layout and isolation:');
