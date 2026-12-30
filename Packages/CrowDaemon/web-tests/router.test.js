@@ -5,7 +5,7 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 
 // CROW-936 behaviour test: hash-based URL routing. Runs the REAL app.js under
 // jsdom and drives the router against mocks — same loader shape as
-// sidebar-select.test.js / board.test.js.
+// sidebar-icon-column.test.js / board.test.js.
 //
 // The point of this suite is the two things that are easy to get wrong and
 // impossible to see in a string guard:

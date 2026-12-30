@@ -15,7 +15,7 @@ const { loadClientSource } = require('./load-client');
 //     changes nothing else.
 const epilogue = `
 ;globalThis.__t = {
-  render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
+  render(list){ sessions = list; sessionsLoaded = true; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
   get draft(){ return quickSpawnDraft; },
   get pending(){ return quickSpawnPending; },

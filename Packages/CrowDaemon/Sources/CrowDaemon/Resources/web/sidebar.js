@@ -92,10 +92,6 @@ function persistSidebarCache() {
 let ticketFilter = 'Backlog'; // pipeline segment ('All' or a status rawValue); default to Backlog so the Tickets view opens on the intake queue (CROW-795). 'All' stays a selectable tab.
 let ticketSearch = ''; // #714: case-insensitive substring on ticket text, composed with ticketFilter
 let reviewSearch = ''; // #714: case-insensitive substring across review text
-// Session multi-select (#5): toggled by the sidebar checkmark button; holds the
-// ids of sessions ticked for a bulk action (delete).
-let selectionMode = false;
-const selectedSessionIDs = new Set();
 // Ticket-board multi-select (CROW-660): mirrors the native TicketBoardView
 // multi-select. Toggled by the board's Select button; holds the urls of tickets
 // ticked for the batch "Start Working (N)" action.
@@ -619,9 +615,9 @@ function sidebarBrandmark() {
 }
 
 // The sidebar is reconciled in place, not torn down (crow#1858). Each piece of
-// it (the brand mark, the top stack, the bulk bar, each divider, each session
-// row, the footer) is a keyed node with its own signature, built from only
-// what that piece draws. A render draws the pieces whose signature changed (a
+// it (the brand mark, the top stack, each divider, each session row, the
+// footer) is a keyed node with its own signature, built from only what that
+// piece draws. A render draws the pieces whose signature changed (a
 // session row into the node it has, crow#1898; any other as a new node), moves
 // the ones whose place changed, removes the ones that left, and leaves
 // every other node alone, so a pulsing dot keeps its phase while another
@@ -674,7 +670,6 @@ function sidebarSignature() {
     typeof mergeTrainOffered === 'function' ? mergeTrainOffered() : false,
     // The ↻ spins off this, and the local half isn't in `boardData` (CROW-771).
     ticketsRefreshing(),
-    selectionMode,
     !!uiConfig.debugMode,
   ]);
 }
@@ -718,7 +713,6 @@ function sidebarPlan(now) {
     top.appendChild(sidebarIconColumn());
     return top;
   });
-  if (selectionMode) add('bulk', String(selectedSessionIDs.size), bulkActionBar);
 
   // Cold start only: structured skeleton rows so the left pane isn't blank
   // while list-sessions is in flight. A cached empty workspace keeps the
@@ -738,7 +732,7 @@ function sidebarPlan(now) {
   // One that needs you is under Needs you, a snoozed one under Later, and one
   // that another session started under that session, where it can't be dragged.
   const managers = managersOnTop(sessions);
-  const drag = !selectionMode && managers.length > 1;
+  const drag = managers.length > 1;
 
   // The sessions nested under `parent`: the line that counts and folds them,
   // then their rows (only the open session's while the line is folded).
@@ -999,7 +993,7 @@ function attachExtraManagerDrag(row, session) {
 }
 
 function startManagerDrag(e, session, row) {
-  if (selectionMode || managerDrag) return;
+  if (managerDrag) return;
   if (e.button != null && e.button !== 0) return;
   e.preventDefault();
   e.stopPropagation();
@@ -1149,14 +1143,6 @@ function skeletonRow(i) {
   return row;
 }
 
-// ---- Multi-select (#5 / CROW-593) ----------------------------------------
-
-function toggleSelect(id) {
-  if (selectedSessionIDs.has(id)) selectedSessionIDs.delete(id);
-  else selectedSessionIDs.add(id);
-  renderSidebar();
-}
-
 // What each section holds, for its heading's tooltip.
 const SECTION_WHAT = {
   [NEEDS_TITLE]: 'what waits on you',
@@ -1204,49 +1190,6 @@ function foldableHeader({ title, count, collapsed, pill, what, cls, onToggle }) 
   return head;
 }
 
-// "N selected" + cancel + bulk-delete, mirroring the desktop bulkActionBar.
-function bulkActionBar() {
-  const bar = el('div', 'bulk-bar');
-  bar.appendChild(el('span', 'bulk-count', selectedSessionIDs.size + ' selected'));
-  bar.appendChild(el('div', 'bulk-spacer'));
-  const cancel = el('button', 'bulk-x', '✕');
-  cancel.title = 'Cancel selection';
-  cancel.onclick = () => { selectionMode = false; selectedSessionIDs.clear(); renderSidebar(); };
-  bar.appendChild(cancel);
-  if (selectedSessionIDs.size) {
-    const del = el('button', 'bulk-delete');
-    del.appendChild(icon('trash', 12));
-    del.appendChild(el('span', null, '(' + selectedSessionIDs.size + ')'));
-    del.title = 'Delete selected sessions';
-    del.onclick = () => bulkDeleteSelected();
-    bar.appendChild(del);
-  }
-  return bar;
-}
-
-async function bulkDeleteSelected() {
-  const ids = [...selectedSessionIDs];
-  if (!ids.length) return;
-  if (!await confirmModal('Delete ' + ids.length + ' session' + (ids.length === 1 ? '' : 's')
-    + '? This removes their worktrees and terminals.', { okLabel: 'Delete', danger: true })) return;
-  let failed = 0;
-  for (const id of ids) {
-    try {
-      await rpc('delete-session', { session_id: id });
-      sessions = withoutSession(sessions, id);
-      selectedSessionIDs.delete(id);
-    } catch (_) { failed++; }
-  }
-  if (selectedId && !sessions.some((x) => x.id === selectedId)) {
-    // `replace` for the same reason as deleteSession — nothing to go back to.
-    navigate({ view: 'home' }, { replace: true });
-    showHome();
-  }
-  selectionMode = false;
-  renderSidebar();
-  if (failed) alertModal(failed + ' session(s) could not be deleted.');
-}
-
 // Small inline-SVG icons (monochrome, inherit currentColor so they take each
 // button's/cell's color) — the web analog of the desktop's SF Symbols.
 const ICONS = {
@@ -1263,7 +1206,6 @@ const ICONS = {
   flag: '<path d="M4 2.5v11"/><path d="M4 3.5h7.5L9.8 6 11.5 8.5H4"/>',
   bolt: '<path d="M9 2 3.5 9H7l-1 5 6.5-7.5H8.5z"/>',
   checkCircle: '<circle cx="8" cy="8" r="5.8"/><path d="M5.6 8.2 7.3 9.9 10.6 6.2"/>',
-  checkSquare: '<rect x="2.5" y="2.5" width="11" height="11" rx="2"/><path d="M5.5 8.2 7.2 9.9 10.6 6"/>',
   close: '<path d="M4 4l8 8M12 4l-8 8"/>',
   // The CI chip (crow#2007): waiting, in the queue, and the ci:full suite's
   // three states. Passed is checkCircle.
@@ -1309,8 +1251,7 @@ function icon(name, size) {
 
 // Drop any session/board selection and show #detail-empty carrying `msg`.
 // One implementation behind three callers that used to open-code it: the
-// router's home and not-found states, and the post-delete cleanup that
-// deleteSession and bulkDeleteSelected each had their own near-identical copy of.
+// router's home and not-found states, and deleteSession's cleanup.
 //
 // Removing `has-selection` is what reveals #detail-empty and hides the terminal
 // (`#app:not(.has-selection) #terminal-wrap { visibility: hidden }`, app.css) —

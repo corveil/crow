@@ -365,11 +365,9 @@ function childChip(v) {
 }
 
 // One handler for every chip and "+N", so a node the row keeps across polls
-// does what it now shows. In the sidebar's select mode the click is the
-// row's: it ticks the parent.
+// does what it now shows.
 function onChildChipClick(e) {
   const node = e.currentTarget;
-  if (selectionMode && node.closest('.session-row')) return;
   e.stopPropagation();
   if (node.dataset.childId) { selectSession(node.dataset.childId); return; }
   if (node.dataset.parentId) showChildrenMenu(node);
@@ -715,7 +713,7 @@ function sessionRowSignature(s) {
       : 0,
     subagents,
     recordingRowView(s), contextBadgeView(s), roundsBadgeText(s),
-    selectionMode, selectionMode && selectedSessionIDs.has(s.id), !selectionMode && s.id === selectedId,
+    s.id === selectedId,
     !!uiConfig.hideSessionDetails, !!uiConfig.debugMode,
     // The snooze's wake time (its text moves with the day) and the Woke pill
     // (crow#1828).
@@ -729,7 +727,7 @@ function sessionRowSignature(s) {
 // is unchanged is updated in place (updateSessionRow); another shape is a new
 // node.
 function sessionRowShape(drag) {
-  return (selectionMode ? 'select' : 'open') + (drag ? '|drag' : '');
+  return drag ? 'drag' : 'plain';
 }
 
 // Draw a changed session into the row it already has (crow#1898): the row, and
@@ -756,19 +754,14 @@ const ROW_KIND_ICON = {
 };
 
 function sessionRow(s) {
-  const multiSel = selectionMode && selectedSessionIDs.has(s.id);
-  const row = el('div', 'session-row status-accent'
-    + (!selectionMode && s.id === selectedId ? ' selected' : '')
-    + (selectionMode ? ' selecting' : '')
-    + (multiSel ? ' multi-selected' : ''));
+  const row = el('div', 'session-row status-accent' + (s.id === selectedId ? ' selected' : ''));
   row.dataset.sessionId = s.id;
-  row.onclick = selectionMode ? (() => toggleSelect(s.id)) : (() => selectSession(s.id));
+  row.onclick = () => selectSession(s.id);
   row.oncontextmenu = (e) => showSessionMenu(e, latestSession(s));
   // Touch devices have no right-click: a long-press opens the same menu at the
   // finger, the standard mobile equivalent (rename/delete were unreachable on
   // mobile otherwise — CROW-593).
   attachLongPress(row, (x, y) => {
-    if (selectionMode) return;
     showSessionMenu({ preventDefault() {}, clientX: x, clientY: y }, latestSession(s));
   });
   // An open SDK session's row is drawn from its pill (#1627): the dot takes
@@ -793,23 +786,8 @@ function sessionRow(s) {
   row.style.borderLeftColor = accent;
   // Full-card background tint by state, matching the desktop rowBackgroundColor
   // (orange tint on attention, green tint when done). Left unset when the row is
-  // selected (single or multi) so the selected background wins (CROW-593).
-  if (!multiSel && !(s.id === selectedId && !selectionMode)) {
-    row.style.background = wash;
-  }
-
-  // In multi-select mode a checkbox leads the row; the rest of the content is
-  // wrapped so the checkbox sits left of the stacked body (#5 / CROW-593).
-  let content = row;
-  if (selectionMode) {
-    const cb = el('input', 'row-check');
-    cb.type = 'checkbox';
-    cb.checked = multiSel;
-    cb.onclick = (e) => { e.stopPropagation(); toggleSelect(s.id); };
-    row.appendChild(cb);
-    content = el('div', 'row-body');
-    row.appendChild(content);
-  }
+  // selected so the selected background wins (CROW-593).
+  if (s.id !== selectedId) row.style.background = wash;
 
   const top = el('div', 'row-top');
   const lead = el('div', 'row-lead');
@@ -850,19 +828,19 @@ function sessionRow(s) {
   dot.style.color = ind.color; // drives the glow ring (box-shadow: currentColor)
   trail.appendChild(dot);
   top.appendChild(trail);
-  content.appendChild(top);
+  row.appendChild(top);
 
   if (!uiConfig.hideSessionDetails) {
-    if (s.ticket_title) content.appendChild(el('div', 'subtle', s.ticket_title));
-    if (s.repo) content.appendChild(el('div', 'meta', s.repo + (s.branch ? ' · ' + s.branch : '')));
+    if (s.ticket_title) row.appendChild(el('div', 'subtle', s.ticket_title));
+    if (s.repo) row.appendChild(el('div', 'meta', s.repo + (s.branch ? ' · ' + s.branch : '')));
     // Ticket/review label pills — native `SessionRow` showed these below the
     // repo line, capped at 2, behind the same hideSessionDetails gate (CROW-773).
-    if (s.labels && s.labels.length) content.appendChild(labelPills(s.labels, 2));
+    if (s.labels && s.labels.length) row.appendChild(labelPills(s.labels, 2));
   }
   const review = reviewLineText(s);
-  if (review) content.appendChild(el('div', 'meta row-review-line', review));
+  if (review) row.appendChild(el('div', 'meta row-review-line', review));
   const recDetail = recordingDetail(s);
-  if (recDetail) content.appendChild(recDetail);
+  if (recDetail) row.appendChild(recDetail);
 
   const badges = el('div', 'row-badges');
   // Woke from its snooze, until it's opened; or, under Later, when it comes
@@ -1001,24 +979,21 @@ function sessionRow(s) {
   if (background.length) badges.appendChild(backgroundWorkBadge(background));
   const subagents = sdk && !exited && !background.length ? Number(s.running_subagents) || 0 : 0;
   if (subagents > 0) badges.appendChild(subagentBadge(subagents));
-  if (badges.children.length) content.appendChild(badges);
+  if (badges.children.length) row.appendChild(badges);
 
   // Visible actions affordance (tap = same menu as right-click / long-press).
   // The row reserves a right gutter (.session-row padding-right) so this sits in
-  // the bottom-right corner clear of the status dot, incl. single-line manager
-  // cards. Omitted in multi-select mode, where the checkbox is the action.
-  if (!selectionMode) {
-    const kebab = el('button', 'row-kebab', '⋮');
-    kebab.type = 'button';
-    kebab.title = 'Actions';
-    kebab.setAttribute('aria-label', 'Session actions');
-    kebab.onclick = (e) => {
-      e.stopPropagation();
-      const r = e.currentTarget.getBoundingClientRect();
-      showSessionMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom }, latestSession(s));
-    };
-    row.appendChild(kebab);
-  }
+  // the bottom-right corner clear of the status dot, incl. single-line manager cards.
+  const kebab = el('button', 'row-kebab', '⋮');
+  kebab.type = 'button';
+  kebab.title = 'Actions';
+  kebab.setAttribute('aria-label', 'Session actions');
+  kebab.onclick = (e) => {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    showSessionMenu({ preventDefault() {}, clientX: r.right, clientY: r.bottom }, latestSession(s));
+  };
+  row.appendChild(kebab);
   return row;
 }
 

@@ -37,7 +37,6 @@ const epilogue = `
   // crow#1830: a parent's children.
   renderHeader(s){ return renderHeader(s); },
   childChipsView(s){ return childChipsView(s); },
-  set selectionMode(v){ selectionMode = v; },
   CHILD_CHIP_LIMIT,
   __doc(){ return document; },
 };
@@ -906,12 +905,6 @@ console.log('\nPR rounds badge (crow#1911):');
   T.stub({ selectSession: (id) => { opened.push(id); } });
   chips[1].click();
   check('clicking a chip opens its child, and only its child', opened.join(' ') === 'c-failing');
-  opened = [];
-  T.selectionMode = true;
-  const selecting = T.sessionRow(PARENT);
-  chipsOf(selecting)[1].click();
-  T.selectionMode = false;
-  check('in select mode a chip click is the row\'s, not the child\'s', !opened.includes('c-failing'));
 
   // Past four, the rest fold into "+N", whose menu lists them.
   const many = [1, 2, 3, 4, 5, 6].map((i) => ({ id: 'k' + i, name: 'kid-' + i, status: 'active',

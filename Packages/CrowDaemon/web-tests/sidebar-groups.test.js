@@ -10,13 +10,10 @@ const { withNeeds, withNeedsAll } = require('./needs-fixture');
 const epilogue = `
 ;globalThis.__t = {
   groupSessions(list, now){ return groupSessions(list, now); },
-  // crow#1813: drive the real renderSidebar for the "No sessions" and
-  // multi-select checks.
-  render(list, { selecting = false } = {}){
-    sessions = list; sessionsLoaded = true; selectionMode = selecting;
-    selectedSessionIDs.clear(); lastSidebarSig = null; renderSidebar();
+  // crow#1813: drive the real renderSidebar for the "No sessions" checks.
+  render(list){
+    sessions = list; sessionsLoaded = true; lastSidebarSig = null; renderSidebar();
   },
-  get selectedSessionIDs(){ return selectedSessionIDs; },
   // crow#1819: what runs, first under Working.
   track(list, now){ trackWorkingHolds(list, now); },
   isRunning(s, now){ return isRunning(s, now); },
@@ -970,15 +967,13 @@ const groupsAt = (list, now) => {
     check('deleting the parent puts its children back as rows', outline() === 'D:Working | R:c | R:x' && rowOf('x') === row);
   }
 
-  console.log('\ncrow#1984 multi-select, and what is left of groups and Settle');
+  console.log('\ncrow#1984 no multi-select, and what is left of groups and Settle');
   {
-    T.render(family(), { selecting: true });
+    T.render(family());
     const headings = [...sidebarEl.querySelectorAll('.divider, .nested-heading')];
-    check('in selection mode a heading has its fold toggle and no select-all', headings.length === 2
+    check('a heading has its fold toggle and no select-all', headings.length === 2
       && headings.every((h) => h.querySelectorAll('button').length === 1));
-    const child = [...sidebarEl.querySelectorAll('.session-row')].find((n) => n.querySelector('.name').textContent === 'c1');
-    child.onclick();
-    check('a click on a row still ticks it alone', [...T.selectedSessionIDs].join() === 'c1');
+    check('and no row has a checkbox', !sidebarEl.querySelector('.row-check'));
     check('allIds has the nested sessions', T.groupSessions(family())[0].allIds.length === 5);
 
     const labels = T.menuLabels(term('a', under('p')));

@@ -231,7 +231,6 @@ The review board triages PRs queued for AI review:
 - **Exclude list** — repos in `defaults.excludeReviewRepos` are filtered from the board, badge counts, and notifications. Wildcards supported.
 - **Auto-start** — per-workspace toggle that auto-creates a review session when a PR becomes reviewable.
 - **PR link reconciliation** — sessions whose hook events missed a PR open are reconciled against `gh pr list` on the next polling cycle.
-- **Bulk delete** — selection mode that removes multiple sessions at once.
 - **Multi-select + batch Start Review** — kick off several reviews in one action.
 - **Filtering** — inline filter on the tickets list, mirrored across the review board.
 - **Quick action buttons on the session detail header** — open PR, finish, snooze, copy branch.

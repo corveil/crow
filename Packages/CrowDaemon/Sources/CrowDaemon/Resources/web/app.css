@@ -114,8 +114,7 @@ body {
   border: 1px solid var(--border-subtle); border-radius: 8px; padding: 0 6px;
 }
 .shelf-toggle .sdk-pill { flex: 0 1 auto; min-width: 0; font-size: 10px; letter-spacing: 0; text-transform: none; }
-.session-row.selecting { display: flex; align-items: flex-start; gap: 8px; }
-/* Circular multi-select checkboxes (sidebar) — native input kept for
+/* Circular multi-select checkboxes (Ticket and Review boards) — native input kept for
    keyboard/a11y; appearance stripped so the control reads as a circle (CROW-614). */
 .row-check {
   appearance: none;
@@ -144,8 +143,6 @@ body {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-.row-body { flex: 1 1 auto; min-width: 0; }
-.session-row.multi-selected { border-color: var(--accent); background: var(--accent-soft); }
 .bulk-bar {
   display: flex; align-items: center; gap: 8px; margin: 6px 2px;
   padding: 6px 8px; background: var(--bg-surface);
@@ -153,17 +150,6 @@ body {
 }
 .bulk-count { font-size: 12px; font-weight: 600; color: var(--text-secondary); }
 .bulk-spacer { flex: 1 1 auto; }
-.bulk-x {
-  background: none; border: none; color: var(--text-muted);
-  cursor: pointer; font-size: 13px; padding: 2px 5px;
-}
-.bulk-x:hover { color: var(--text-primary); }
-.bulk-delete {
-  display: inline-flex; align-items: center; gap: 4px;
-  background: var(--red-fill); border: none; color: var(--on-red); cursor: pointer;
-  border-radius: 6px; padding: 4px 9px; font-size: 11px; font-weight: 600;
-}
-.bulk-delete:hover { filter: brightness(1.08); }
 
 /* Sessions under the one that started them (crow#1984): a quiet line below the
    parent's row with their count, then their rows, indented. On a folded line,
@@ -199,7 +185,7 @@ body {
    right padding. Instead short (single-line) cards get a little min-height so the
    bottom-right .row-kebab drops below the first line, and only the lower content
    lines reserve a right gutter to clear it (CROW-593). */
-.session-row:not(.selecting) { min-height: 46px; box-sizing: border-box; }
+.session-row { min-height: 46px; box-sizing: border-box; }
 .session-row .subtle,
 .session-row .meta,
 .session-row .row-badges { padding-right: 24px; }
@@ -939,7 +925,7 @@ body.update-banner-visible #back-to-sidebar {
 /* A review that already has a session can't be started again — dim it while
    selecting so the missing checkbox reads as intentional (CROW-865). */
 .board-card.not-selectable { opacity: 0.5; }
-/* Active Select toggle on a board button reads red, matching .nav-selecting. */
+/* Active Select toggle on a board button reads red. */
 .action-btn.nav-selecting { color: var(--red); border-color: var(--red); }
 .card-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .repo-tag { color: var(--text-muted); font-size: 11px; }
@@ -1377,17 +1363,6 @@ button.scratch-link:hover { border-color: var(--blue); }
   background: var(--bg-surface); border: 1px solid var(--accent-line); color: var(--accent-muted); font-size: 15px; font-weight: 700;
 }
 .nav-plus:hover { color: var(--accent); border-color: var(--border-strong); }
-
-/* Select-sessions toggle (CROW-913 → far-right icon column, CROW-917): sized/coloured
-   like .nav-plus; reads red while a selection is active, matching .nav-selecting elsewhere.
-   In .sidebar-right it sits in the centered, fixed-size icon stack (CROW-922). */
-.nav-select {
-  flex: 0 0 auto; width: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 6px; cursor: pointer;
-  background: var(--bg-surface); border: 1px solid var(--accent-line); color: var(--accent-muted);
-}
-.nav-select:hover { color: var(--accent); border-color: var(--border-strong); }
-.nav-select.nav-selecting { color: var(--red); border-color: var(--red); }
 
 /* ---- Session row: status-hued left accent, lead/trail split, glowing dot, RC glyph ---- */
 .session-row.status-accent { border-left-width: 3px; padding-left: 8px; }
@@ -1913,7 +1888,7 @@ select.text-prompt-input { cursor: pointer; }
    reclaim its reserved row space) on devices with a precise pointer (CROW-593). */
 @media (hover: hover) and (pointer: fine) {
   .row-kebab { display: none; }
-  .session-row:not(.selecting) { min-height: 0; }
+  .session-row { min-height: 0; }
   .session-row .subtle,
   .session-row .meta,
   .session-row .row-badges { padding-right: 0; }

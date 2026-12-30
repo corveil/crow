@@ -282,8 +282,7 @@ debug mode, and in debug mode a drawn recording field updates its one row; a
 real change (a rename) draws only that row; a reorder moves nodes
 without rebuilding them; a removed row leaves while the rest stay; a section
 change lands the row in its new section; the Working shelf (crow#1819) keeps
-its rows on a tick and rebuilds only its header when a row leaves; selecting a
-row marks it in place, and leaving selection mode rebuilds the rows; a
+its rows on a tick and rebuilds only its header when a row leaves; a
 forced rebuild rebuilds every row, keeps the one brand mark and counts one
 render; and the skeleton cold start gives way to rows on load, keeping the
 brand mark and the one footer as the last child.

@@ -30,7 +30,7 @@ const { loadClientSource } = require('./load-client');
 //     keeps the text.
 const epilogue = `
 ;globalThis.__t = {
-  render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
+  render(list){ sessions = list; sessionsLoaded = true; lastSidebarSig = null; renderSidebar(); },
   set rpc(v){ rpc = v; },
   set picker(v){ machinesPickerOn = v; quickSpawnRerender(); },
   get picker(){ return machinesPickerOn; },

@@ -99,11 +99,9 @@ function mergeAskControl(s) {
   return wrap;
 }
 
-// One handler for the word and the two answers. In the sidebar's select mode
-// the click is the row's: it ticks the session.
+// One handler for the word and the two answers.
 function onMergeSettingClick(e) {
   const node = e.currentTarget;
-  if (selectionMode && node.closest('.session-row')) return;
   e.stopPropagation();
   const id = node.dataset.mergeSession;
   if (node.dataset.mergeSetting) { setMergeSetting(id, node.dataset.mergeSetting); return; }

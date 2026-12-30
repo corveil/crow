@@ -271,9 +271,8 @@ async function logOutOfWebSession() {
 }
 
 // Far-right sidebar column (CROW-917): the global icon buttons stacked
-// vertically — Settings gear, "+" new-session, and the
-// Select-sessions toggle. Fixed-size and centered as a block in the column
-// (CROW-922), not stretched to divide its height.
+// vertically — Settings gear and "+" new-session. Fixed-size and centered as a
+// block in the column (CROW-922), not stretched to divide its height.
 function sidebarIconColumn() {
   const col = el('div', 'sidebar-right');
   const gear = el('button', 'tk-tool');
@@ -298,15 +297,6 @@ function sidebarIconColumn() {
   // also runs onclick.
   attachLongPress(plus, () => openNewBox({ manager: true }));
   col.appendChild(plus);
-
-  // Select-sessions toggle (CROW-913 → moved into this column, CROW-917): toggles
-  // selectionMode, clears the selection on cancel, reads red (.nav-selecting) active.
-  const sel = el('button', 'nav-select' + (selectionMode ? ' nav-selecting' : ''));
-  sel.title = selectionMode ? 'Cancel selection' : 'Select sessions';
-  sel.setAttribute('aria-label', sel.title);
-  sel.appendChild(icon(selectionMode ? 'close' : 'checkSquare', 14));
-  sel.onclick = () => { selectionMode = !selectionMode; if (!selectionMode) selectedSessionIDs.clear(); renderSidebar(); };
-  col.appendChild(sel);
 
   return col;
 }

@@ -316,7 +316,6 @@ Crow can drive a ticket from assignment to merged with minimal manual steps. Tog
 ### Review Board
 
 - Multi-select with batch Start Review
-- Bulk delete sessions
 - Filter projects out via `excludeReviewRepos`
 - Quick action buttons on the session detail header (open PR, mark in review, copy branch)
 - Move completed sessions back to active
