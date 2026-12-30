@@ -20,6 +20,9 @@ const NEW_BOX_RECORD_TYPES = ['video/mp4;codecs=avc1.640033,mp4a.40.2', 'video/m
 const NEW_BOX_MAX_STILLS = 12;
 const NEW_BOX_STILL_EDGE = 1568;  // the most a model reads of an image's long side
 const NEW_BOX_STILL_WAIT_MS = 10000;
+// Long enough for two hours of speech (five minutes of it take about 12 s), or
+// a model's first download.
+const NEW_BOX_READ_WAIT_MS = 5 * 60 * 1000;
 
 // The recording now on: { recorder, tracks, held, entry, parts, bytes, started,
 // timer, discard }, or null. One at a time, and it outlives the card, which is
@@ -234,41 +237,52 @@ function newBoxRecordDrawBar() {
 // What an agent gets from a video
 // ---------------------------------------------------------------------------
 
-// Its transcript and stills, uploaded beside it. Never throws.
+// Its transcript and stills, uploaded beside it. Never throws, and ends by
+// NEW_BOX_READ_WAIT_MS: Start waits for it.
 async function newBoxReadVideo(held, entry, file, changed) {
   entry.extras = [];
   entry.stage = 'Transcribing…';
   changed();
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(), NEW_BOX_READ_WAIT_MS);
+  // Side by side, so a transcript that never comes doesn't cost the stills.
   const [transcript, stills] = await Promise.all([
-    newBoxTranscript(held.draft, entry.name),
-    newBoxStills(file, entry.seconds).catch((e) => ({ files: [], reason: (e && e.message) || 'unknown error' })),
+    newBoxTranscript(held.draft, entry.name, late.signal),
+    newBoxSendStills(held.draft, file, entry.seconds, late.signal),
   ]);
+  clearTimeout(timer);
   if (!entry.seconds && stills.seconds) entry.seconds = Math.round(stills.seconds);
   const missing = [];
   if (transcript.name) entry.extras.push(transcript.name);
   else missing.push('No transcript. ' + transcript.reason);
-  let sent = 0;
-  // In order, so the agent sees them in time's order.
-  for (const still of await Promise.all(stills.files.map((f) => uploadArtifact(held.draft, f)))) {
-    if (!still.data || !still.data.name) continue;
-    entry.extras.push(still.data.name);
-    if (!sent++) entry.poster = still.data.url || null;
-  }
-  if (!sent) missing.push('No stills. ' + (stills.reason ? 'The browser couldn’t read the video: ' + stills.reason + '.' : 'They couldn’t be uploaded.'));
+  entry.extras.push(...stills.sent.map((s) => s.name));
+  if (stills.sent.length) entry.poster = stills.sent[0].url || null;
+  else missing.push('No stills. ' + (stills.reason ? 'The browser couldn’t read the video: ' + stills.reason + '.' : 'They couldn’t be uploaded.'));
   entry.note = missing.join(' ');
   entry.stage = '';
 }
 
-async function newBoxTranscript(draft, name) {
+async function newBoxTranscript(draft, name, signal) {
   try {
     const res = await fetch('/artifacts/' + encodeURIComponent(draft) + '/' + encodeURIComponent(name)
-      + '/transcript?lang=' + encodeURIComponent(navigator.language || 'en-US'), { method: 'POST', credentials: 'same-origin' });
+      + '/transcript?lang=' + encodeURIComponent(navigator.language || 'en-US'), { method: 'POST', credentials: 'same-origin', signal });
     if (!res.ok) return { reason: 'crowd answered HTTP ' + res.status + '.' };
     const data = await res.json();
     return data && data.name ? { name: data.name } : { reason: (data && data.reason) || 'crowd gave no reason.' };
   } catch (_) {
-    return { reason: 'The network failed.' };
+    return { reason: signal.aborted
+      ? 'crowd took too long. If it is downloading a speech model, that goes on without this page.'
+      : 'The network failed.' };
   }
+}
+
+// Take the stills and upload them: { sent, seconds, reason }, with `sent` as
+// crowd stored them, in time's order.
+async function newBoxSendStills(draft, file, known, signal) {
+  const { files, seconds, reason } = await newBoxStills(file, known)
+    .catch((e) => ({ files: [], seconds: 0, reason: (e && e.message) || 'unknown error' }));
+  const answers = await Promise.all(files.map((f) => uploadArtifact(draft, f, signal)));
+  return { sent: answers.map((a) => a.data).filter((data) => data && data.name), seconds, reason };
 }
 
 // The times to take stills at: every five seconds, spread out to at most

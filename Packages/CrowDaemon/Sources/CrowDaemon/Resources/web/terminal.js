@@ -741,8 +741,8 @@ async function uploadFilesAsArtifacts(sid, files) {
 
 // Upload one file to the artifacts dir of `sid`, a session's id or New's draft
 // id (new-box-files.js). Never throws: { name, data } with crowd's answer
-// (`name`, `path`, `url`), or { name, reason }.
-async function uploadArtifact(sid, picked) {
+// (`name`, `path`, `url`), or { name, reason }. `signal` can end it early.
+async function uploadArtifact(sid, picked, signal) {
   const file = await convertHeicToJpeg(picked);
   const name = file.name || 'file';
   if (typeof file.size === 'number' && file.size > artifactUploadLimit(name)) {
@@ -759,6 +759,7 @@ async function uploadArtifact(sid, picked) {
       },
       body: file,
       credentials: 'same-origin',
+      signal,
     });
     if (!res.ok) return { name, reason: uploadFailureReason(res.status, name) };
     return { name, data: await res.json() };

@@ -10,7 +10,8 @@ const { loadClientSource } = require('./load-client');
 //     transcript and stills;
 //   - it stops at the limit, when sharing ends, and when the box is given
 //     another start's files;
-//   - a refusal, a discard, no transcript, no stills and a failed upload.
+//   - a refusal, a discard, no transcript, no stills and a failed upload;
+//   - a transcript or a still's upload that never ends doesn't hold Start.
 const epilogue = `
 ;globalThis.__t = {
   render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
@@ -46,7 +47,9 @@ window.WebSocket = function () {
 };
 window.TextEncoder = require('util').TextEncoder;
 window.setInterval = () => 0;
-window.setTimeout = () => 0;
+// The five-minute deadline is kept, for the test to run.
+let deadline = null;
+window.setTimeout = (fn, ms) => { if (ms === 5 * 60 * 1000) deadline = fn; return 0; };
 window.clearTimeout = () => {};
 window.requestAnimationFrame = () => 0;
 window.matchMedia = () => ({ matches: false, addListener() {}, addEventListener() {} });
@@ -97,18 +100,24 @@ let now = 1000000;
 window.Date.now = () => now;
 
 const uploads = [];
+// As a real fetch: a request that hangs ends when its signal does.
+function orAborted(wait, signal) {
+  return Promise.race([wait, new Promise((_, reject) => {
+    if (signal) signal.addEventListener('abort', () => reject(new Error('aborted')));
+  })]);
+}
 let holdUpload = null;
 let uploadStatus = 200;
 window.fetch = async (url, opts) => {
   if (/\/transcript\?/.test(url)) {
     transcripts.push(url);
-    if (holdTranscript) await holdTranscript;
+    if (holdTranscript) await orAborted(holdTranscript, opts.signal);
     return transcriptAnswer;
   }
   if (!String(url).startsWith('/artifacts/')) return { ok: true, status: 200, json: async () => ({}) };
   const original = decodeURIComponent(opts.headers['X-Filename']);
   uploads.push({ url, name: original });
-  if (holdUpload) await holdUpload;
+  if (holdUpload && holdUpload.for.test(original)) await orAborted(holdUpload.until, opts.signal);
   if (uploadStatus !== 200) return { ok: false, status: uploadStatus };
   const name = 'drop-0a1b2c3d-' + original;
   return { ok: true, status: 200, json: async () => ({ name, path: '/t/' + name, url: url + '/' + name }) };
@@ -262,6 +271,39 @@ const refusal = (name) => Object.assign(new Error('no'), { name });
   enter();
   await drainAll();
   check('as its path', last('spawn-child').attachments.names.join() === 'drop-0a1b2c3d-phone.mov');
+  T.render([]);
+  await openNew();
+  const never = new Promise(() => {});
+  videoPlays = true;
+  holdTranscript = never;
+  drag('drop', board, [file('long.mp4', 'video/mp4')]);
+  await drainAll();
+  type('Look at this too');
+  check('a transcript that hangs holds Start', board.querySelector('.qs-send').disabled && /Transcribing/.test(chips()[0].textContent));
+  deadline();
+  await drainAll();
+  check('until the deadline: then it says so, and Start is free', !board.querySelector('.qs-send').disabled
+    && /^No transcript\. crowd took too long\./.test(note()));
+  enter();
+  await drainAll();
+  check('and the stills still go', last('spawn-child').attachments.names.join()
+    === ['long.mp4', 'still-at-0m02s.jpg', 'still-at-0m06s.jpg', 'still-at-0m10s.jpg'].map((n) => 'drop-0a1b2c3d-' + n).join());
+  holdTranscript = null;
+  transcriptAnswer = { ok: true, status: 200, json: async () => ({ name: 'talk.transcript.txt', lines: 2 }) };
+  holdUpload = { for: /^still-/, until: never };
+  T.render([]);
+  await openNew();
+  drag('drop', board, [file('slow.mp4', 'video/mp4')]);
+  await drainAll();
+  type('And this');
+  const waited = board.querySelector('.qs-send').disabled;
+  deadline();
+  await drainAll();
+  check('nor do stills whose upload hangs', waited && !board.querySelector('.qs-send').disabled
+    && note() === 'No stills. They couldn’t be uploaded.');
+  enter();
+  await drainAll();
+  holdUpload = null;
   T.render([]);
   await openNew();
   uploadStatus = 413;
