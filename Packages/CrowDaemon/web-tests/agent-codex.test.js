@@ -448,7 +448,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     // No feedback: the composer keeps sending messages (queued, with the request open).
     eq('no decline-with-feedback when the request takes none', T.doc.getElementById('agent-input').placeholder, 'Message the agent…');
     T.type('use the cached copy');
-    eq('Send queues instead of declining', T.doc.getElementById('agent-send').textContent, 'Queue');
+    eq('Send queues instead of declining', T.doc.getElementById('agent-send').getAttribute('aria-label'), 'Queue message');
     const inbox = T.doc.createElement('div');
     T.inboxApprovalBody(inbox, T.sessions[0], req, T.agentView.items.get(req.item_id), 'codex', new Map());
     eq('the Inbox card leads with the same command', text(inbox.querySelector('.agent-request-code')), 'git push origin HEAD');
@@ -1211,7 +1211,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const T = await open(withCapabilities(events.slice(0, upto + 1), { turns: { supports_active_steering: false } }));
     T.type('also run the linter');
     const send = T.doc.getElementById('agent-send');
-    eq('without active steering, Send queues', [send.textContent, send.getAttribute('aria-label')], ['Queue', 'Queue message']);
+    eq('without active steering, Send queues', send.getAttribute('aria-label'), 'Queue message');
     T.click(send);
     await settle();
     const sent = T.called('send').pop();
@@ -1235,7 +1235,7 @@ const ev = (session, type, payload) => ({ v: 1, session_id: session, session_seq
     const upto = events.findIndex((e) => e.type === 'turn.started');
     const T = await open(events.slice(0, upto + 1));
     T.type('also run the linter');
-    eq('with Codex\'s own capabilities it steers', T.doc.getElementById('agent-send').textContent, 'Steer');
+    eq('with Codex\'s own capabilities it steers', T.doc.getElementById('agent-send').getAttribute('aria-label'), 'Steer message');
     check('and attaches images', !T.doc.getElementById('agent-attach').hidden);
     const T2 = await open(withCapabilities(events.slice(0, upto + 1), { input: { images_as_content_blocks: false } }));
     check('without images as content, no attach button', T2.doc.getElementById('agent-attach').hidden);

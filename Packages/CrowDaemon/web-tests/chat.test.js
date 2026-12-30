@@ -31,7 +31,7 @@ const epilogue = `
   get chatState(){ return chatState; },
   selectBoard, showEmptyDetail, clearPageDataOnExpiry,
   applyChatView, setChatViewActive, chatHeaderMeter, chatToggleControl, onChatConfigLoaded,
-  insertChatText, chatDrafts,
+  insertChatText, chatDrafts, chatDictation,
   chatQuestionDrafts, chatQuestionSending, chatQuestionSent, chatQuestionHold, chatFollowHold,
   set chatViewFlag(v){ uiConfig.chatViewEnabled = v; },
   set rpc(v){ rpc = v; },
@@ -896,7 +896,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
 
   // Session switched mid-upload: the path goes to the uploading session's draft.
   let release;
-  window.fetch = () => new Promise((r) => { release = () => r({ ok: true, json: async () => ({ path: '/art/late.png' }) }); });
+  window.fetch = (url) => /^\/dictation/.test(url) ? Promise.reject(new Error('none')) : new Promise((r) => { release = () => r({ ok: true, json: async () => ({ path: '/art/late.png' }) }); });
   input.value = 'mine';
   dropOn(view, [png]);
   await flush();
@@ -907,6 +907,110 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   check('a mid-upload switch does not insert into the other session', input.value === '');
   check('…the path lands in the uploading session\'s draft', T.chatDrafts.get('FD-2') === 'mine /art/late.png ');
 
+  // ---- Dictation (dictation.js) ----
+  console.log('dictation in the composer');
+  {
+    const mics = [];
+    const on = () => mics.filter((m) => m.on).length;
+    const said = [];
+    Object.defineProperty(window.navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: async () => {
+      const t = { on: true, stop() { this.on = false; } };
+      mics.push(t);
+      return { getTracks: () => [t] };
+    } } });
+    window.MediaRecorder = function () {
+      this.state = 'inactive';
+      this.start = () => { this.state = 'recording'; };
+      this.stop = () => { this.state = 'inactive'; setImmediate(() => { this.ondataavailable({ data: new window.Blob(['x']) }); this.onstop(); }); };
+    };
+    window.Blob.prototype.arrayBuffer = async () => new ArrayBuffer(1);
+    window.OfflineAudioContext = function () {
+      this.decodeAudioData = async () => ({ length: 1, numberOfChannels: 1, getChannelData: () => Float32Array.of(0.5) });
+    };
+    // crowd answers when `said` is released.
+    window.fetch = async (url, init) => ({ ok: true, status: 200, json: async () => {
+      if (!/^\/dictation/.test(url)) return {};
+      if (!init.method) return { available: true };
+      await new Promise((r) => said.push(r));
+      return { text: 'the header overlaps' };
+    } });
+    const settle = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r)); };
+    const sent = [];
+    T.rpc = async (method, params) => { if (method === 'send') sent.push(params); return {}; };
+    const show = async (id) => {
+      T.selectedId = id;
+      T.applyChatView();
+      T.applyChatPage(T.chatState, { supported: true, reset: true, cursor: 1, path: '/' + id, terminal_id: 'T-' + id,
+        agent_kind: 'claude-code', events: [] });
+      await settle();
+    };
+    const type = (text, caret) => {
+      input.value = text;
+      input.setSelectionRange(caret, caret);
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    const mic = () => doc.querySelector('#chat-composer .nb-mic');
+    const send = doc.getElementById('chat-send');
+
+    await show('DI-1');
+    check('the microphone shows where crowd can transcribe', !mic().hidden && !mic().disabled);
+    type('Fix it. Then test', 7);
+    mic().click(); await settle();
+    check('it listens, and Send waits', on() === 1 && mic().classList.contains('nb-mic-on') && send.disabled);
+    const heard = () => doc.querySelector('#chat-composer .compose-box .nb-mic-heard');
+    T.chatDictation().dictation.heard = 'the head';
+    T.chatDictation().place.changed();
+    check('the words so far show under the text, outside it', !heard().hidden && heard().textContent === 'the head'
+      && input.value === 'Fix it. Then test');
+    await T.sendChatMessage();
+    mic().click(); await settle();
+    check('Send still waits for the words', on() === 0 && send.disabled && said.length === 1);
+    await T.sendChatMessage();
+    check('Enter sends nothing meanwhile', sent.length === 0 && input.value === 'Fix it. Then test');
+    said.pop()(); await settle();
+    check('the words land at the caret', input.value === 'Fix it. the header overlaps Then test' && !send.disabled && heard().hidden);
+    await T.sendChatMessage();
+    check('and Send sends them', sent.length === 1 && sent[0].session_id === 'DI-1'
+      && sent[0].text === 'Fix it. the header overlaps Then test\n');
+
+    type('one two', 3);
+    mic().click(); await settle();
+    const switched = show('DI-2');
+    check('switching sessions lets go of the microphone at once', on() === 0);
+    await switched;
+    type('mine', 4);
+    check('the other box can be dictated into and sent', !mic().disabled && !mic().classList.contains('nb-mic-on') && !send.disabled);
+    said.pop()(); await settle();
+    check('the words are not in the other session\'s box', input.value === 'mine');
+    check('…they are in the draft they were said into, at its caret', T.chatDrafts.get('DI-1') === 'one the header overlaps two');
+    await show('DI-1');
+    check('…and in its box when you come back', input.value === 'one the header overlaps two');
+
+    // Chat stays loaded behind a board and the terminal: the box is only hidden.
+    type('', 0);
+    mic().click(); await settle();
+    T.selectBoard('tickets');
+    check('a board lets go of it at once', on() === 0);
+    await settle();
+    said.pop()(); await settle();
+    T.selectedBoard = null;
+    await show('DI-1');
+    check('…and the words are in the box', input.value === 'the header overlaps');
+    type('', 0);
+    mic().click(); await settle();
+    T.setChatViewActive(false);
+    T.applyChatView();
+    check('so does the terminal', on() === 0);
+    await settle();
+    said.pop()(); await settle();
+    T.setChatViewActive(true);
+    T.applyChatView(); await settle();
+    check('…and the words are in the box', input.value === 'the header overlaps');
+    type('', 0);
+    delete window.MediaRecorder;
+    window.fetch = () => Promise.reject(new Error('none'));
+  }
+
   // ---- Attach button (CROW-1587) ----
   console.log('attach button in the composer (CROW-1587)');
   T.selectedId = 'FP-1';
@@ -916,7 +1020,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   const attachBtn = doc.getElementById('chat-attach');
   const fileInput = doc.getElementById('chat-file-input');
   const sendBtn = doc.getElementById('chat-send');
-  check('an attach button sits right before Send', !!attachBtn && attachBtn.nextElementSibling === sendBtn
+  check('an attach button sits in the box with Send', !!attachBtn && attachBtn.closest('.compose-box').contains(sendBtn)
     && attachBtn.type === 'button' && attachBtn.getAttribute('aria-label') === 'Attach files');
   check('…backed by a hidden multi-file input', !!fileInput && fileInput.type === 'file' && fileInput.multiple
     && fileInput.classList.contains('file-picker-input'));

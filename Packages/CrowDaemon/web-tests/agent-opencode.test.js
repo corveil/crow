@@ -298,15 +298,15 @@ const cardOf = (T, req) => T.$('#agent-log .agent-approval[data-request="' + req
       const input = T.doc.getElementById('agent-input');
       input.value = 'also check the docs';
       input.dispatchEvent(new T.doc.defaultView.Event('input', { bubbles: true }));
-      return T.doc.getElementById('agent-send').textContent;
+      return T.doc.getElementById('agent-send').getAttribute('aria-label');
     };
-    eq('it can steer: Send says so mid-turn', await send(running), 'Steer');
+    eq('it can steer: Send says so mid-turn', await send(running), 'Steer message');
     eq('a set without steering hides it', await send(running.map((e) => {
       if (e.type !== 'session.started') return e;
       const capabilities = JSON.parse(JSON.stringify(e.payload.capabilities));
       capabilities.turns.supports_active_steering = false;
       return { ...e, payload: { ...e.payload, capabilities } };
-    })), 'Queue');
+    })), 'Queue message');
     const T = await open(golden('opencode-command'));
     check('no Tasks panel', !T.$('#agent-tasks') || T.$('#agent-tasks').hidden);
     const other = load('a0000000-0000-4000-8000-000000000001');

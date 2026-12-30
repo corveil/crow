@@ -612,6 +612,7 @@ async function selectSession(id, opts) {
   // over from the session we just left.
   showSelectedSessionStrips(previousId);
   selectedBoard = null;
+  dictationLeave();
   const app = document.getElementById('app');
   app.classList.add('has-selection');
   app.classList.remove('board-active', 'mobile-show-sidebar', 'route-missing'); // leave board, reveal terminal on mobile

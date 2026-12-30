@@ -1151,7 +1151,7 @@ function ensureAgentRequestDom() {
     prev.hidden = true;
     prev.onclick = (e) => { e.preventDefault(); agentQuestionStep(-1); };
     const send = document.getElementById('agent-send');
-    form.insertBefore(prev, send || null);
+    send.parentNode.insertBefore(prev, send);
   }
   return { bar, panel, prev };
 }
@@ -1282,6 +1282,7 @@ function renderAgentComposerMode() {
   const req = state.request || null;
   const nowQuestion = state.mode === 'question' ? req.request_id : null;
   if (view && (was !== state.mode || wasQuestion !== nowQuestion)) {
+    dictationMark(agentComposerFor(view.sessionId));
     // Leaving a question: keep what was typed with it, bring the draft back.
     if (was === 'question' && wasQuestion) agentStashTyped(view, wasQuestion, input.value);
     if (state.mode === 'question') {
@@ -1295,7 +1296,7 @@ function renderAgentComposerMode() {
     view.composerQuestion = nowQuestion;
   }
   let placeholder = AGENT_PLACEHOLDER;
-  let label = 'Send';
+  let label = '';
   let showPrev = false;
   let blocked = false;
   if (state.mode === 'approval') {
@@ -1314,7 +1315,9 @@ function renderAgentComposerMode() {
   }
   input.placeholder = placeholder;
   input.setAttribute('aria-label', state.mode === 'message' ? 'Message the agent' : placeholder);
-  if (send.textContent !== label) send.textContent = label;
+  // A question's button is in words. A message's is agent-composer.js's.
+  if (label) composerFace(send, null, label);
+  else if (state.mode === 'approval') composerFace(send, 'send', 'Send feedback', placeholder);
   send.disabled = !view || !!view.sending || blocked;
   if (prev) { prev.hidden = !showPrev; prev.disabled = blocked; }
   // Stop, steer or queue and the rest (agent-composer.js, crow#1631). In a
@@ -1335,6 +1338,25 @@ function agentLoadTyped(req, input) {
   const q = req.questions[draft.index];
   input.value = (q && draft.typed[q.id]) || '';
   if (typeof agentAutosize === 'function') agentAutosize(input);
+}
+
+// What the box holds in a question, as dictation.js takes it: the open
+// question's typed answer. Null when it holds the message. It still writes to
+// that answer once the box has moved on or the session is closed.
+function agentQuestionSlot(view) {
+  const req = view && view.composerMode === 'question' && view.requests.get(view.composerQuestion);
+  if (!req) return null;
+  const typed = agentQuestionDraft(req).typed;
+  const q = req.questions[agentQuestionDraft(req).index];
+  if (!q) return null;
+  return {
+    key: req.request_id + '/' + q.id,
+    get text() { return typed[q.id] || ''; },
+    set text(text) {
+      typed[q.id] = text;
+      inboxShowTyped(req.request_id, q.id, text);
+    },
+  };
 }
 
 // The composer's input event. In a question it is that question's answer,
@@ -1365,8 +1387,6 @@ function agentRequestsClosed(view) {
     const node = document.getElementById(id);
     if (node) { node.hidden = true; node.textContent = ''; node.__sig = ''; }
   }
-  const send = document.getElementById('agent-send');
-  if (send) send.textContent = 'Send';
   const prev = document.getElementById('agent-prev');
   if (prev) prev.hidden = true;
   if (input) { input.placeholder = AGENT_PLACEHOLDER; input.setAttribute('aria-label', 'Message the agent'); }
@@ -1514,6 +1534,7 @@ async function agentQuestionStep(delta) {
   const draft = agentQuestionDraft(req);
   const q = req.questions[draft.index];
   draft.typed[q.id] = input.value;
+  dictationMark(agentComposerFor(view.sessionId));
   if (delta < 0) {
     if (draft.index === 0) return false;
     draft.index -= 1;

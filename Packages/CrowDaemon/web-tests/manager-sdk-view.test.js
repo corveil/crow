@@ -178,7 +178,7 @@ function display(T, id) {
     check('the composer is there', !!input);
     check('its text is 16px, so iOS does not zoom', T.window.getComputedStyle(input).fontSize === '16px');
     const send = T.doc.querySelector('.agent-send');
-    check('Send is finger-sized', !!send && T.window.getComputedStyle(send).minHeight === '44px');
+    check('Send is finger-sized', !!send && T.window.getComputedStyle(send).height === '44px');
     input.value = 'What is in flight?';
     await T.sendAgentMessage();
     const sends = T.called('send');

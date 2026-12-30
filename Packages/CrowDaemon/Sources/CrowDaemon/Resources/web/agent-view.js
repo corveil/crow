@@ -325,6 +325,7 @@ function applyAgentView() {
   if (typeof cancelChatFollow === 'function') cancelChatFollow();
   if (typeof closeChatMenu === 'function') closeChatMenu();
   app.classList.add('agent-active');
+  dictationLeave();
   ensureAgentDom();
   if (!agentView || agentView.sessionId !== selectedId) openAgentSession(selectedId);
   syncAgentThread();
@@ -337,6 +338,7 @@ function leaveAgentView() {
   const app = document.getElementById('app');
   const was = !!app && app.classList.contains('agent-active');
   if (app) app.classList.remove('agent-active');
+  dictationLeave();
   closeAgentSession();
   // The terminal was display:none while this view was up — refit it.
   if (was && typeof fitTerminal === 'function') setTimeout(fitTerminal, 30);
@@ -955,6 +957,8 @@ function syncAgentThread() {
   view.threadScroll.set(view.thread || '', { top: log ? log.scrollTop : 0, stuck: view.stuck });
   if (!view.thread) view.mainNodes = view.nodes;
   view.thread = next;
+  // A subagent's thread has no message box.
+  dictationLeave();
   view.nodes = (!next && view.mainNodes) || new Map();
   if (!next) view.mainNodes = null;
   const back = view.threadScroll.get(next || '');
@@ -964,6 +968,9 @@ function syncAgentThread() {
     // A thread swaps the log's content in one go, not a frame later.
     renderAgentView();
   }
+  // Words may have come while the box was hidden, where it can't be measured.
+  const input = document.getElementById('agent-input');
+  if (!next && input) agentAutosize(input);
 }
 
 // Opens a thread (null: the main one) as a new history entry, so Back
@@ -1266,14 +1273,12 @@ function ensureAgentDom() {
       sendAgentMessage();
     }
   });
-  const send = el('button', 'agent-send', 'Send');
+  const send = el('button', 'compose-send agent-send');
   send.type = 'submit';
   send.id = 'agent-send';
-  form.appendChild(input);
-  form.appendChild(send);
   form.onsubmit = (e) => { e.preventDefault(); sendAgentMessage(); };
   root.appendChild(form);
-  if (typeof agentComposerMount === 'function') agentComposerMount(root, form, input, send);
+  agentComposerMount(root, form, input, send);
   if (typeof agentSuggestionMount === 'function') agentSuggestionMount(root, form, input);
   return root;
 }
@@ -1301,6 +1306,8 @@ async function sendAgentMessage(opts) {
   const view = agentView;
   const input = document.getElementById('agent-input');
   if (!view || !input || view.sending) return false;
+  // What was said isn't in the box yet, whatever the box is for now.
+  if (dictationActive(agentComposerFor(view.sessionId))) return false;
   // A pending approval takes the text as decline feedback, and a question
   // as its answer (agent-requests.js).
   const routed = typeof agentComposerRoute === 'function' ? agentComposerRoute(view, input) : null;

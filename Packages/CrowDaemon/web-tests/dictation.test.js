@@ -58,7 +58,7 @@ let timerId = 0;
 window.setInterval = (fn, ms) => { timers.push({ id: ++timerId, fn, ms, every: true }); return timerId; };
 window.setTimeout = (fn, ms) => { timers.push({ id: ++timerId, fn, ms }); return timerId; };
 window.clearInterval = window.clearTimeout = (id) => { timers = timers.filter((t) => t.id !== id); };
-const ticking = () => timers.filter((t) => t.every && String(t.fn).includes('dictationCaret'));
+const ticking = () => timers.filter((t) => t.every && String(t.fn).includes('dictationMark'));
 function tick(ms) { clock += ms; for (const t of ticking()) t.fn(); }
 function expire() { for (const t of timers.filter((x) => x.ms === 180000)) t.fn(); }
 window.requestAnimationFrame = () => 0;

@@ -10,6 +10,7 @@ function selectBoard(key) {
   navigate({ view: 'board', board: key });
   selectedBoard = key;
   selectedId = null;
+  dictationLeave();
   // Leaving Chat for a board: stop a reply being read aloud (#1488).
   if (typeof stopChatSpeech === 'function') stopChatSpeech();
   // …and drop any Chat Follow switch still waiting (#1507).
