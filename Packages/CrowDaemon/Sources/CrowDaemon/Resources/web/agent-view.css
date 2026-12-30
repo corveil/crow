@@ -1195,7 +1195,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .agent-sheet-head { display: none; }
 .agent-model-icon { display: inline-flex; width: 16px; height: 16px; flex-shrink: 0; }
 .agent-model-icon svg { width: 100%; height: 100%; display: block; }
-.agent-model-icon.is-claude { color: #D97757; }
+.agent-model-icon.is-claude { color: var(--orange); }
 .agent-model-icon.is-letter {
   align-items: center; justify-content: center; border-radius: 5px; background: var(--badge-wash);
   font-size: 11px; font-weight: 700; line-height: 1;
