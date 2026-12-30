@@ -632,6 +632,18 @@ Three things to know before hand-editing:
 
 Every other key you leave out — of `notifications` or of an individual event entry — falls back to its documented default rather than failing the load, so a partial hand edit won't break config parsing.
 
+### Push to a phone
+
+Sounds and system notifications need an open Crow page. Push reaches a phone or browser with Crow closed.
+
+1. Open Crow over HTTPS. Put a proxy such as `tailscale serve` in front of `crowd` and set a web password first (see the [README](../README.md)).
+2. On an iPhone or iPad (iOS 16.4 or newer), tap **Share → Add to Home Screen** and open Crow from there. Safari has no push for a normal tab.
+3. In **Settings → Notifications → Push**, choose **Turn on for this device** and allow notifications. **Test** sends one.
+
+Each device gets **Only what needs me** (an agent waiting, a review request, changes requested, failing checks, a blocked merge or rebase) or **Everything** (also finished turns, merges, branch updates and new workspaces). `globalMute`, `systemNotificationsEnabled`, and an event's `enabled` and `systemNotificationEnabled` apply to push as well. `soundEnabled` doesn't: the device decides how a push sounds.
+
+`crowd` encrypts each push for the device and sends it to the browser maker's push service (Apple, Google, Mozilla or Microsoft), which can't read it. The devices are in `web-push.json` in Crow's Application Support folder, not in `config.json`. The Mac that runs `crowd` has to be awake and online. From the CLI: [`crow notifications devices`](cli-reference.md#crow-notifications-devices).
+
 ## Directory Structure
 
 Crow expects repositories organized under workspace folders:

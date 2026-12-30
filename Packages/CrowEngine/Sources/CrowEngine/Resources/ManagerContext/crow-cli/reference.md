@@ -483,7 +483,13 @@ crow notifications set --event <name> [--event-voice-enabled|--no-event-voice-en
                        [--event-voice-template "{session} needs you"]
 crow notifications add-sound <path> [--name NAME]      → {"sound":{name,file,url},"saved":true}
 crow notifications remove-sound <name>                 → {"removed":true,"name":"..."}
+crow notifications devices                             → {"public_key","this_device":null,"devices":[{id,name,events,service,created_at,last_sent_at,last_error}]}
+crow notifications set-device <id> --events needs_you|all → {"device":{...},"saved":true}
+crow notifications remove-device <id>                  → {"removed":true,"id":"..."}
+crow notifications test-push [--device <id>]           → {"sent":true|false,"devices":[...]}
 ```
+
+Push devices are phones and browsers that get notifications with Crow closed (web push). A device turns itself on in Settings → Notifications → Push; no verb can. `needs_you` leaves out finished turns, merges, branch updates and new workspaces. `test-push` is sent while muted too; `sent` is false when any device failed, with the reason in its `last_error`.
 
 Events: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `configReloaded`. Sounds: the 14 built-ins listed under `available_sounds`, plus any custom files in `~/Library/Application Support/crow/sounds/` (`.wav` / `.mp3` / `.aiff`, 2 MB cap). `--event-sound-name` accepts either, case-insensitively. `add-sound` is local-only (it copies a host path); Settings → Notifications uploads via HTTP instead. Removing a custom sound keeps the name in config; playback falls back to a default if the file is gone.
 

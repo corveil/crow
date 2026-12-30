@@ -397,6 +397,7 @@
     body.appendChild(S.toggleField('Enable sound', n, 'soundEnabled'));
     body.appendChild(S.toggleField('Enable system notifications', n, 'systemNotificationsEnabled'));
     body.appendChild(browserNotifRow());
+    body.appendChild(pushSection());
     body.appendChild(customSoundLibrary());
     voiceGlobalSection(body, n);
 
@@ -443,6 +444,71 @@
     wrap.appendChild(status);
     return S.field('Browser notifications', wrap,
       'Grant the browser permission to show desktop popups when a session finishes or needs attention. Also applies inside the Tauri desktop app.');
+  }
+
+  // Push (push.js, ADR 0053). It saves at once, apart from the form: it is
+  // about this device, not config.json.
+  function pushSection() {
+    const box = el('div', 'st-push');
+    const status = el('div', 'st-help', 'Loading…');
+    const rows = el('div');
+    box.appendChild(rows);
+    box.appendChild(status);
+    const button = (label, run) => {
+      const b = el('button', 'action-btn', label);
+      b.type = 'button';
+      b.onclick = async () => {
+        b.disabled = true;
+        status.textContent = '';
+        try { await run(); } catch (e) { status.textContent = (e && e.message) || String(e); }
+        b.disabled = false;
+      };
+      return b;
+    };
+    async function draw() {
+      const state = await pushState();
+      const unavailable = pushUnavailable();
+      rows.textContent = '';
+      if (!state.this_device && !unavailable) {
+        const row = el('div', 'st-sound-row');
+        row.appendChild(button('Turn on for this device', async () => { await pushEnable(state.public_key); await draw(); }));
+        rows.appendChild(row);
+      }
+      for (const d of state.devices) {
+        const mine = d.id === state.this_device;
+        const row = el('div', 'st-sound-row st-push-device');
+        row.appendChild(el('span', 'st-push-name', d.name + (mine ? ' (this device)' : '')));
+        const pick = el('select', 'st-select');
+        pick.setAttribute('aria-label', 'What ' + d.name + ' gets');
+        for (const [value, label] of [['needs_you', 'Only what needs me'], ['all', 'Everything']]) {
+          const o = el('option', null, label);
+          o.value = value;
+          pick.appendChild(o);
+        }
+        pick.value = d.events;
+        pick.onchange = async () => {
+          try { await rpc('push-device-set', { id: d.id, events: pick.value }); } catch (e) {
+            pick.value = d.events;
+            status.textContent = (e && e.message) || String(e);
+          }
+        };
+        row.appendChild(pick);
+        row.appendChild(button('Test', async () => {
+          const sent = (await rpc('push-test', { id: d.id })).devices[0];
+          status.textContent = sent.last_error ? 'Not sent: ' + sent.last_error : 'Sent to ' + d.name + '.';
+        }));
+        row.appendChild(button(mine ? 'Turn off' : 'Remove', async () => {
+          if (mine) await pushDisable(d.id); else await rpc('push-device-remove', { id: d.id });
+          await draw();
+        }));
+        rows.appendChild(row);
+        if (d.last_error) rows.appendChild(el('div', 'st-help', 'Last push failed: ' + d.last_error));
+      }
+      status.textContent = unavailable || '';
+    }
+    draw().catch((e) => { status.textContent = 'Push is unavailable: ' + ((e && e.message) || e); });
+    return S.field('Push', box,
+      'Notifications on a phone or browser with Crow closed. "Only what needs me" leaves out finished turns, merges and branch updates. Muting, and each event\'s System notification switch below, apply here too.');
   }
 
   // eventSettings may be a Swift enum-keyed dict (encoded as [k, v, k, v, ...])

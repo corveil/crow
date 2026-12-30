@@ -345,6 +345,7 @@ Crow can drive a ticket from assignment to merged with minimal manual steps. Tog
 - Events for task complete, agent waiting, review requested, changes requested and CI failing, plus the automation events Crow emits when it acts on your behalf (auto-created workspace, auto-merge enabled or blocked, branch rebased, rebase conflicts or stuck) and a config reload. `crow notifications get` lists them all
 - Cascading control: a master mute, global sound / system-notification toggles, then per-event toggles and a sound picked from 14 built-in sounds
 - Manage from Settings → Notifications or from the CLI with `crow notifications get|set` — both write the same config, and an open browser tab picks up a CLI change within a couple of seconds
+- Push to a phone with Crow closed: turn it on from the phone, in Settings → Notifications → Push. It needs HTTPS, and on an iPhone or iPad Crow on the Home Screen. See [docs/configuration.md](docs/configuration.md#push-to-a-phone)
 
 ### Orphan Recovery
 

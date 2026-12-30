@@ -441,6 +441,8 @@ struct ParityGateTests {
         "claude-auth-login-code",
         "claude-auth-login-start",
         "claude-auth-logout",
+        // ADR 0053: only a browser can make the push subscription this carries.
+        "push-device-add",
         // crow#2016: the operator's yes to reading a release's version URL. An
         // agent writes the recipe the address is in, so it gets no verb.
         "release-version-url-allow",

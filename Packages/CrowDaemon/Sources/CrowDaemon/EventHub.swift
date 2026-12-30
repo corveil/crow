@@ -18,7 +18,16 @@ actor EventHub {
     /// to correlate), so broadcasting is safe even to older web builds.
     static let changedFrame = #"{"jsonrpc":"2.0","method":"changed"}"#
 
+    typealias NotificationObserver =
+        @Sendable (_ event: NotificationEvent, _ key: String, _ title: String, _ body: String) -> Void
+
     private var subscribers: [UUID: @Sendable (String) -> Void] = [:]
+    private var notificationObserver: NotificationObserver?
+
+    /// Hear every automation notification as it is broadcast (web push, ADR 0053).
+    func observeNotifications(_ observer: @escaping NotificationObserver) {
+        notificationObserver = observer
+    }
 
     /// Register a connection's outbound continuation. Returns a token to pass to
     /// `unsubscribe` when the socket closes. The hub does not own the stream's
@@ -56,6 +65,7 @@ actor EventHub {
         body: String
     ) {
         broadcast(Self.notifyFrame(event: event, key: key, title: title, body: body))
+        notificationObserver?(event, key, title, body)
     }
 
     /// Current subscriber count — for tests/diagnostics.

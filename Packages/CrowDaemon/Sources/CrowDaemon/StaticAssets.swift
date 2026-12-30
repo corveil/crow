@@ -20,7 +20,7 @@ enum StaticAssets {
     /// catch-all. Settings tab bodies load before the Settings shell;
     /// `settings.js` is last. `session-modals.js` precedes sidebar callers.
     static let uiJavaScriptFiles = [
-        "theme.js", "rpc.js", "motion.js", "web-diag.js", "notifications.js", "session-modals.js",
+        "theme.js", "rpc.js", "motion.js", "web-diag.js", "notifications.js", "push.js", "session-modals.js",
         "brand-points.js", "brand-particles.js", "dom-morph.js", "session-needs.js", "sidebar.js", "sidebar-chrome.js",
         "machine-picker.js",
         "pr-glyphs.js", "recording-glyphs.js", "session-row.js", "session-menu.js", "merge-setting.js",
@@ -72,6 +72,9 @@ enum StaticAssets {
             let file = name
             router.get("/\(file)") { req, _ in webResponse(file, webDir: webDir, request: req) }
         }
+        // The push service worker (ADR 0053), registered by push.js. At the
+        // root because a worker's path is the widest scope it can have.
+        router.get("/sw.js") { req, _ in webResponse("sw.js", webDir: webDir, request: req) }
         // markdown-it 14.1.1 (MIT), vendored for the Chat view and the SDK
         // session view. Not in `uiJavaScriptFiles` — `chat.js` and
         // `agent-timeline.js` load it on first use, so the terminal view never

@@ -597,6 +597,17 @@ public enum ParityLedger {
         .write("notifications-set", cli: "notifications set"),
         .write("notifications-add-sound", cli: "notifications add-sound"),
         .write("notifications-remove-sound", cli: "notifications remove-sound"),
+        // Push to devices with Crow closed (ADR 0053).
+        .read("push-device-list", cli: "notifications devices"),
+        .write("push-device-add", noCLI: """
+            A subscription is made by the browser it is for, after its own \
+            permission prompt: there is nothing to pass from a shell. \
+            `notifications devices`, `set-device`, `remove-device` and \
+            `test-push` cover the rest.
+            """),
+        .write("push-device-set", cli: "notifications set-device"),
+        .write("push-device-remove", cli: "notifications remove-device"),
+        .write("push-test", cli: "notifications test-push"),
         // Web UI skins (CROW-1334). `export` is `skin-get` written to a file by
         // the CLI, so it has no RPC of its own.
         .read("skin-list", cli: "skin list"),
