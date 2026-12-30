@@ -184,8 +184,8 @@ What a Grok Build work session does and doesn't do is in
   - **"Always approve" in the user's config** made both run a command unasked. With `yoloMode: false` and `autoMode: false` in `_meta`, both asked.
   - **An image in a steer, an MCP server's form, a resume and a change of effort** worked on both.
   - **Behind the gateway,** no request went past the relay. That took more than the flag: 1.0.122 asked `api.x.ai` once until `GROK_XAI_API_BASE_URL` was set as well, 2.0.31 asks for a model by the relay's id and not its name, and a signed-in 1.0.122 sends its sign-in, not the token, to a model's address. With a proxy set and no `NO_PROXY`, both sent requests for the relay to the proxy, and 1.0.122 couldn't start, until the runner exempted the relay's address.
-  - **With a real model on 1.0.122** (`grok-4.7`, signed in, no gateway), run by hand the same day: the real brief was followed in 27 of 27 questions, 9 each before a compaction, after it, and after a resume. Without the brief, 0 of 18 ([counts and method](https://github.com/corveil/crow/issues/2042#issuecomment-8208386690)).
   - **Not run:** a real gateway, and 2.x signed in through this code (the probe below ran 2.x signed in on a relay).
+- **Run by hand through the same code on 1.0.122, with a real model (2026-12-29):** `grok-4.7`, signed in, no gateway. Crow's own brief was followed in 27 of 27 questions, 9 each before `/compact`, after it, and after a resume. Without the brief, 0 of 18 ([counts and method](https://github.com/corveil/crow/issues/2042#issuecomment-8208386690)). A compaction that Grok starts by itself wasn't tried.
 - **The gateway's models** reach Grok under ids of Crow's own (`crow-corveil/<model>`), each with an address and a token of the relay's. Grok may save that list, token included, in `~/.grok/models_cache.json`. The token is dead once the session's relay closes.
 
 ### Antigravity on the SDK runtime
@@ -207,7 +207,7 @@ What an Antigravity work session does and doesn't do is in
 
 **Go, with named limits** ([#2040](https://github.com/corveil/crow/issues/2040)). `grok agent stdio` was run on **1.0.122** and **2.0.31**, the newest of each that day. Both answer ACP version 1 and were built from the same commit (`6601fc1d2a9d`). Those two are the version floor: 1.0.122 for 1.x, and 2.0.31 for 2.x.
 
-**How it was run.** Each version had its own `HOME`, and most checks used a scripted model on loopback, signed out. 2.0.31 was also run signed in, with `grok-4.7`. 1.0.122 wasn't in this probe: its device sign-in never completed, though the operator approved the code twice. The browser sign-in, `grok login --oauth`, worked later that day, and a real model on 1.x was then [checked for the brief only](#grok-build-on-the-sdk-runtime). The recordings are in [`fixtures/grok/`](../Packages/CrowDaemon/agent-runtime/fixtures/grok/README.md).
+**How it was run.** Each version had its own `HOME`, and most checks used a scripted model on loopback, signed out. 2.0.31 was also run signed in, with `grok-4.7`. 1.0.122 wasn't run signed in during this probe: its device sign-in never completed, though the operator approved the code twice. The browser sign-in, `grok login --oauth`, worked later that day, and a real model on 1.x was then [checked for the brief only](#grok-build-on-the-sdk-runtime). The recordings are in [`fixtures/grok/`](../Packages/CrowDaemon/agent-runtime/fixtures/grok/README.md).
 
 | Check | 1.0.122 | 2.0.31 |
 |---|---|---|
