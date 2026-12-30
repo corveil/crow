@@ -66,7 +66,7 @@ setup.sh runtime choice / SDK launch via start-agent (#1622)|skills/crow-workspa
 setup.sh runtime choice, release template (crow#2044)|skills/crow-workspace Resources/crow-workspace-setup.sh.template|SETUP_SH="$PWD/Resources/crow-workspace-setup.sh.template" bash skills/crow-workspace/setup_runtime_test.sh
 setup.sh set-ticket / worktree launch gate (CROW-1166 / CROW-1218)|skills/crow-workspace|bash skills/crow-workspace/setup_session_test.sh
 setup.sh worktree-path placement (CROW-1396)|skills/crow-workspace|bash skills/crow-workspace/setup_worktree_path_test.sh
-macos-sign-notarize helpers (CROW-1150)|scripts/macos-sign-notarize.sh scripts/macos-sign-notarize_test.sh Crow.entitlements|bash scripts/macos-sign-notarize_test.sh
+macos-sign-notarize helpers (CROW-1150)|scripts/macos-sign-notarize.sh scripts/macos-sign-notarize_test.sh Crow.entitlements Crow-app.entitlements|bash scripts/macos-sign-notarize_test.sh
 desktop sidecar helpers (CROW-1189)|scripts/prepare-desktop-sidecar.sh scripts/prepare-desktop-sidecar_test.sh|bash scripts/prepare-desktop-sidecar_test.sh
 package-release helpers (CROW-1192)|scripts/package-release.sh scripts/package-release_test.sh scripts/macos-sign-notarize.sh|bash scripts/package-release_test.sh
 swift-pkg shared build folder / coverage exports|scripts/swift-pkg.sh scripts/swift-pkg_test.sh|bash scripts/swift-pkg_test.sh

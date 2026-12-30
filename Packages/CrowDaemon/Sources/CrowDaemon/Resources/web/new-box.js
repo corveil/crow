@@ -165,6 +165,8 @@ function newBoxChoiceHeld(d, mode) {
 // not until crowd answers, nor is a Jira key's address, nor what the agent you
 // picked takes.
 function newBoxPlan(d) {
+  const dictating = dictationPlan(d);
+  if (dictating) return dictating;
   const mode = newBoxMode(d);
   const p = newBoxPreview(d);
   const answer = (p && p.answer) || {};

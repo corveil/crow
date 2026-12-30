@@ -72,6 +72,7 @@ const quickSpawnDraft = {
   host: null,
   text: '',
   files: newBoxNewFiles(), // what is attached (new-box-files.js)
+  dictation: null,        // what the microphone is doing (dictation.js)
   error: '',              // crowd's refusal, or what is missing
   errorManager: null,     // { id, name }: the Manager finishing a failed setup
   loadError: '',
@@ -186,6 +187,7 @@ function openQuickSpawnDraft(restore) {
   if (typeof closeContextMenu === 'function') closeContextMenu();
   const d = quickSpawnDraft;
   if (restore) {
+    dictationDrop(d);
     d.text = restore.prompt;
     d.files = restore.files || newBoxNewFiles();
     d.workspace = restore.workspace;
@@ -211,11 +213,14 @@ async function openNewBox(opts) {
   const d = quickSpawnDraft;
   const s = opts || {};
   if (d.busy) { openQuickSpawnDraft(); return; }
-  if (s.text != null && d.text.trim() && d.text !== s.text) {
+  if (s.text != null && (dictationActive(d) || (d.text.trim() && d.text !== s.text))) {
     const ok = await confirmModal('Replace the text in New?', { title: 'New', okLabel: 'Replace' });
     if (!ok) return;
   }
-  if (s.text != null) d.text = s.text;
+  if (s.text != null) {
+    dictationDrop(d);
+    d.text = s.text;
+  }
   if (s.manager) d.manager = true;
   else if (s.manager === false && !d.text.trim()) d.manager = false;
   if (s.manager || s.text != null) {
@@ -256,6 +261,8 @@ function quickSpawnSamePlace(p) {
 
 // A start went through: the next box is a fresh one, with a repo again.
 function quickSpawnClear(d) {
+  // Speech still on its way is for the next box, not the start that left.
+  if (!dictationActive(d)) d.dictation = null;
   d.text = '';
   d.files = newBoxNewFiles();
   d.manager = false;
@@ -282,6 +289,7 @@ async function refreshQuickSpawnDraft() {
   const d = quickSpawnDraft;
   const gen = ++quickSpawnLoadGen;
   quickSpawnLoadOptions();
+  dictationCheck(quickSpawnRerender);
   try {
     const [w, dflt] = await Promise.all([rpc('workspace-list'), rpc('defaults-get')]);
     if (gen !== quickSpawnLoadGen) return;
@@ -404,9 +412,11 @@ function quickSpawnCard(hostOn) {
   box.appendChild(tray);
   const bar = el('div', 'qs-bar');
   bar.appendChild(newBoxAttachControl(quickSpawnAddFiles));
+  bar.appendChild(dictationControl(d, quickSpawnRerender));
   bar.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
   box.appendChild(bar);
   card.appendChild(box);
+  card.appendChild(dictationNote());
   // Read out as it changes: it is what the box will do.
   const plan = el('div', 'nb-plan');
   plan.setAttribute('role', 'status');
@@ -646,6 +656,7 @@ function quickSpawnUpdate(card) {
   ta.readOnly = busy;
   newBoxRenderFiles(card.querySelector('.nb-files'), d, () => quickSpawnRerender());
   card.querySelector('.nb-attach').disabled = busy;
+  dictationRender(card, d, quickSpawnRerender);
 
   // The Host select asks for the machines for this workspace: on every open,
   // and when the workspace changes. It follows whether this browser is local,
@@ -1068,7 +1079,7 @@ function quickSpawnLate(pending, result, err) {
     return;
   }
   if (pending.draftNote && d.error === pending.draftNote) d.error = '';
-  const open = !pending.background && quickSpawnOnDraft() && !d.busy && !d.text.trim() && !newBoxFileCount(d);
+  const open = !pending.background && quickSpawnOnDraft() && !d.busy && !d.text.trim() && !newBoxFileCount(d) && !d.dictation;
   quickSpawnStarted(pending, result, open);
 }
 
@@ -1082,7 +1093,7 @@ function quickSpawnRefused(pending, message, manager) {
   // to: it takes it back, and the choice with it.
   const cleared = pending.background && pending.mode === 'manager' && !d.text.trim() && !d.manager
     && quickSpawnSameName(d.workspace, pending.workspace);
-  const free = !d.busy && (!newBoxFileCount(d) || d.files === pending.files) && (!d.text.trim() || d.text === pending.prompt) && (cleared || quickSpawnSamePlace(pending));
+  const free = !d.busy && !d.dictation && (!newBoxFileCount(d) || d.files === pending.files) && (!d.text.trim() || d.text === pending.prompt) && (cleared || quickSpawnSamePlace(pending));
   if (free) {
     d.text = pending.prompt;
     d.files = pending.files;
@@ -1321,7 +1332,7 @@ async function quickSpawnReopen(p) {
   const d = quickSpawnDraft;
   if (d.busy) { openQuickSpawnDraft(); return; }
   const unknown = p.state === 'unknown';
-  const replaces = (d.text.trim() && d.text !== p.prompt) || (newBoxFileCount(d) > 0 && d.files !== p.files);
+  const replaces = dictationActive(d) || (d.text.trim() && d.text !== p.prompt) || (newBoxFileCount(d) > 0 && d.files !== p.files);
   if (unknown || replaces) {
     const ok = await confirmModal(
       (unknown

@@ -381,7 +381,7 @@ jobs:
 
       - uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: "16"
+          xcode-version: "26"
 
       # Restore only, as in the Linux job above.
       - name: Restore SwiftPM cache
