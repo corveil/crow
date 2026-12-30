@@ -426,6 +426,13 @@
 /* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
    indicator's inset is under the keyboard, not under the box. */
 #agent-view.composer-keyboard .agent-composer { padding-bottom: 8px; }
+/* A phone's keyboard leaves too little room (composerCrowded): the box and the
+   conversation get all of it until the keyboard goes. */
+#app.composer-crowded #detail-header,
+#app.composer-crowded #detail-release,
+#app.composer-crowded #detail-artifacts,
+#app.composer-crowded #detail-recordings,
+#app.composer-crowded #back-to-sidebar { display: none; }
 .agent-send {
   font: inherit; font-size: 14px; font-weight: 600;
   background: var(--accent-fill); color: var(--on-accent);

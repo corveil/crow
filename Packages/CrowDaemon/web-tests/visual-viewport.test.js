@@ -310,6 +310,24 @@ function makeWorld({
   check('asked the page to scroll to origin', w.pageScrolls.length >= 1);
 }
 
+// …but not while another field is being typed in: behind a dialog or Settings
+// the terminal is still subscribed, and iOS's pan is what shows that field.
+{
+  console.log('another field\'s pan is left alone');
+  const w = makeWorld();
+  w.activate();
+  const other = w.window.document.createElement('textarea');
+  w.window.document.body.appendChild(other);
+  other.focus();
+  w.vv.height = 400;
+  w.vv.offsetTop = 50;
+  w.emit();
+  check('the pan that shows the field stays', w.vv.offsetTop === 50 && w.pageScrolls.length === 0);
+  other.blur();
+  w.emit('scroll');
+  check('pinned again once it loses focus', w.vv.offsetTop === 0);
+}
+
 // ---- 8. A host with no layout box is never sized ---------------------------
 {
   console.log('hidden host (board open over the terminal)');

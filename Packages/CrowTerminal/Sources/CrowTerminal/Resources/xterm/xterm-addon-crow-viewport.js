@@ -391,11 +391,22 @@
     return !b || b.viewportY >= b.baseY;
   };
 
+  // Is something other than the terminal being typed in? The terminal stays
+  // subscribed behind a dialog or Settings, and there iOS's pan is what keeps
+  // the field above the keyboard: pinning it back hid what was being typed.
+  CrowViewportAddon.prototype._otherFieldFocused = function () {
+    var ae = global.document && global.document.activeElement;
+    if (!ae || ae === (this._term && this._term.textarea)) {
+      return false;
+    }
+    return ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || !!ae.isContentEditable;
+  };
+
   // CROW-1263: Chrome iOS pans visualViewport.offsetTop to keep the helper
   // above Autofill + iPadOS accessory bars. The shared `pinViewport` (above)
   // scrolls it back; this instance only knows whether it is subscribed.
   CrowViewportAddon.prototype._pinViewport = function () {
-    if (!this._vv) {
+    if (!this._vv || this._otherFieldFocused()) {
       return false;
     }
     return pinViewport(global, this._vv);
