@@ -407,8 +407,9 @@ async function newBox(chrome, where, size) {
       message: 'fatal: a branch named feature/warehouse-inventory-api-1042-counts-go-negative already exists',
       fallback_manager: { id: 'm1', name: 'setup warehouse-inventory-api-1042' } };
     document.querySelector('.nav-plus').click();
-  }, [agent('claude-code', 'Claude Code', ['opus', 'sonnet']), agent('codex', 'Codex', ['gpt-5.5-codex'])]);
-  await page.until('the box', () => quickSpawnDraft.options && quickSpawnDraft.options.agents.length === 2
+  }, [agent('claude-code', 'Claude Code', ['opus', 'sonnet']), agent('codex', 'Codex', ['gpt-5.5-codex']),
+    agent('opencode', 'OpenCode', []), agent('grok', 'Grok Build', []), agent('antigravity', 'Antigravity', [])]);
+  await page.until('the box', () => quickSpawnDraft.options && quickSpawnDraft.options.agents.length === 5
     && document.querySelectorAll('.qs-repo option').length >= 3);
   // The phone's sidebar slides away over the box.
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -470,6 +471,9 @@ async function newBox(chrome, where, size) {
       await page.frames();
       const lost = await page.run(hiddenInMenu, 'nb-agent-pickers');
       check(where + ': every control of New\'s model menu is on screen', !lost.length, lost.join(', '));
+      const spill = await page.run(() => document.querySelector('#nb-agent-pickers .agent-model-add').getBoundingClientRect().bottom
+        - document.querySelector('#nb-agent-pickers .agent-model-rail').getBoundingClientRect().bottom);
+      check(where + ': and its rail holds every agent', spill <= 0, String(spill));
       const list = await page.run(() => document.querySelector('#nb-agent-pickers .agent-model-list').clientHeight);
       check(where + ': and its list shows three models or more', list >= 3 * 34, String(list));
       await shot(page, where + '-new-model-menu');

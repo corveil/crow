@@ -564,8 +564,13 @@ function newBoxPlacePicker(p) {
   const at = p.button.getBoundingClientRect();
   const over = at.top - 14;
   const under = window.innerHeight - at.bottom - 14;
-  const up = under - rest < 260 && over > under;
-  set('--nb-room', Math.max(150, (up ? over : under) - rest));
+  // What the rail needs (app.css), so its last tab stays in it.
+  const rail = p.box.querySelectorAll('.agent-model-tab').length * 34 + 10;
+  const up = under - rest < rail && over > under;
+  const room = Math.max(150, (up ? over : under) - rest);
+  set('--nb-room', room);
+  // Shorter than that, the rail scrolls, which cuts off its tabs' tips.
+  p.box.classList.toggle('nb-short', room < rail);
   p.box.style.setProperty('--nb-top', up ? 'auto' : Math.round(at.bottom + 6) + 'px');
   p.box.style.setProperty('--nb-bottom', up ? Math.round(window.innerHeight - at.top + 6) + 'px' : 'auto');
   set('--nb-left', Math.max(8, Math.min(at.left, window.innerWidth - p.box.offsetWidth - 8)));

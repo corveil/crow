@@ -2955,6 +2955,9 @@ select.text-prompt-input { cursor: pointer; }
   width: min(560px, calc(100vw - 16px));
 }
 .nb-options .agent-model-main { height: min(346px, var(--nb-room, 346px)); }
+.nb-options .agent-model-rail { gap: 2px; }
+.nb-options .agent-pickers .agent-model-tab { height: 32px; }
+.nb-options .nb-short .agent-model-rail { overflow-y: auto; }
 .nb-options .agent-picker-desc { display: block; flex-basis: 100%; color: var(--text-muted); }
 /* Each select says its own name (aria-label) and shows its value. */
 .qs-bar .qs-pickers .qs-label { display: none; }
@@ -3013,6 +3016,7 @@ select.text-prompt-input { cursor: pointer; }
     width: auto; font-size: 15px; padding-bottom: env(safe-area-inset-bottom);
     border-width: 1px 0 0; border-radius: 14px 14px 0 0;
   }
+  .nb-options .agent-pickers .agent-model-tab { height: 44px; }
   .nb-options .agent-model-main { height: min(440px, 60vh, var(--nb-sheet-room, 440px)); }
   .quick-spawn .nb-attach, .quick-spawn .nb-record { min-width: 44px; }
   .quick-spawn .qs-actions { flex-wrap: wrap; }
