@@ -37,6 +37,7 @@ extension AgentRuntimeContractTests {
         #expect(validator.errors(try Self.json(Self.fixture("capabilities-codex")), against: "capabilities").isEmpty)
         #expect(validator.errors(try Self.json(Self.fixture("capabilities-opencode")), against: "capabilities").isEmpty)
         #expect(validator.errors(try Self.json(Self.fixture("capabilities-grok")), against: "capabilities").isEmpty)
+        #expect(validator.errors(try Self.json(Self.fixture("capabilities-antigravity")), against: "capabilities").isEmpty)
         #expect(validator.errors(try Self.json(Self.fixture("status-row")), against: "session_status").isEmpty)
     }
 

@@ -69,6 +69,27 @@ test('a message runs, the agent\'s own mode change is told once, and its crash e
   assert.deepEqual([end.type, end.payload.reason], ['session.ended', 'crashed']);
 });
 
+test('a command left running keeps an idle runner: it stops once that ended, and the turn it may wake had its chance', async () => {
+  const r = rig({}, mockProfile({ startsTurns: true, leftRunning: (call) => !!call.rawInput.IsDaemon }));
+  await r.send('start', start());
+  const turns = (n) => until(() => r.events().filter((e) => e.type === 'turn.completed').length === n);
+  await r.send('message', { text: 'serve' });
+  await turns(1);
+  const [task] = r.events().filter((e) => e.type === 'task.updated').map((e) => e.payload);
+  assert.equal(task.status, 'running');
+  // What a crowd that connects now is told.
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  assert.deepEqual(r.frames.filter((f) => f.type === 'welcome').at(-1).live_tasks, [task.task_id]);
+  assert.equal((await r.send('shutdown', { reason: 'upgrade', when: 'idle' })).ok, true);
+  r.clock.advance(3_600_000);
+  await quiet();
+  assert.equal(r.mock.last.ended, false, 'an hour later it still runs');
+  r.mock.last.agent.update('s1', { sessionUpdate: 'tool_call_update', toolCallId: task.item_id.split(':').at(-1), status: 'completed' });
+  await until(() => r.events().filter((e) => e.type === 'task.updated').length === 2);
+  assert.equal(r.mock.last.ended, false);
+  await until(() => { r.clock.advance(1000); return r.mock.last.ended; });
+});
+
 test('a start that can\'t work fails with its reason, and leaves no agent', async () => {
   const old = rig({ protocolVersion: 2 });
   const refused = await old.send('start', start());

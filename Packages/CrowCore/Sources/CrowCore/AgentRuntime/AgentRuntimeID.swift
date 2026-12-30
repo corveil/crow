@@ -71,6 +71,11 @@ import Foundation
 /// | a turn's task list | `item:grok:<session id>:<turn's id>#todo_list` |
 /// | user message Crow sent | `item:grok:<session id>:<command id>` |
 /// | request | `request:grok:<session id>:<process start>-<JSON-RPC id>` |
+///
+/// Antigravity's (crow#2044) are the same with `antigravity` for `grok`, and
+/// two more. A turn it began by itself is
+/// `turn:antigravity:<process start>-self<n>`, and a subagent whose own call
+/// isn't known gets a row under `item:antigravity:<session id>:<its id>#subagent`.
 public enum AgentRuntimeID {
     /// The item of a tool call (its native id is the tool use id) or of a
     /// user message (its native id is the message's uuid).

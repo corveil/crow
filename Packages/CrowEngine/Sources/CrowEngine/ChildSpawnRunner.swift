@@ -357,6 +357,14 @@ public struct ChildSpawnRunner: Sendable {
         }
     }
 
+    /// The workspace's gateway must be one the agent can go through (crow#2044):
+    /// refused here, before the child has a worktree.
+    private func checkRoute(_ choice: AgentStartChoice, workspace: WorkspaceInfo) throws {
+        guard let why = AgentRuntimeEnvironment.noRouteRefusal(
+            for: workspace.gateway, agent: choice.agent ?? .claudeCode) else { return }
+        throw ChildSpawnRefusal("agent", why)
+    }
+
     /// The workspace: the one named, else the parent's (its worktree's
     /// folder, or an extra Manager's tag), else for a PR the first workspace
     /// tracking its repo.
@@ -425,6 +433,7 @@ public struct ChildSpawnRunner: Sendable {
             throw ChildSpawnRefusal("bad_request", "repo must be a repository folder name such as crow, or owner/repo.")
         }
         let workspace = try resolveWorkspace(request, parent: parent, snapshot: snapshot)
+        try checkRoute(request.choice, workspace: workspace)
         let lookedFor = "\(workspaceDir(workspace))/\(folder)"
         let clones = io.listClones(workspaceDir(workspace)).filter {
             if case .unreadable = $0.found { return false }
@@ -525,6 +534,7 @@ public struct ChildSpawnRunner: Sendable {
             throw ChildSpawnRefusal("pr_url", error.message)
         }
         let workspace = try resolveWorkspace(request, parent: parent, snapshot: snapshot, prRepo: parsed.repo)
+        try checkRoute(request.choice, workspace: workspace)
         let slug = parsed.repo.lowercased()
         guard let clone = io.listClones(workspaceDir(workspace)).first(where: {
             $0.remote?.host == "github.com" && $0.remote?.slug == slug

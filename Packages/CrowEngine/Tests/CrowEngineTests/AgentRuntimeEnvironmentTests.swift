@@ -1,3 +1,4 @@
+import CrowAntigravity
 import CrowClaude
 import CrowCodex
 import CrowCore
@@ -913,6 +914,158 @@ struct GrokRuntimeLaunchTests {
         // Its runner takes no plugin of Crow's, whether or not one is installed.
         let options = service.agentRuntimeStartOptions(sessionID: session.id)
         #expect(options["skills_plugin"] == nil && options["exclude_env"] != nil)
+    }
+}
+
+/// crow#2044: what an Antigravity session's runner gets from crowd.
+@Suite("Antigravity runner environment, gateway refusal and options (crow#2044)")
+struct AntigravityRunnerEnvironmentTests {
+    private static let key = "sk-citadel-TESTTESTTEST"
+
+    @Test("Its environment has Crow's session variables, the user's own HOME, and no gateway variable or telemetry")
+    func environment() {
+        let session = Session(name: "a", kind: .work, agentKind: .antigravity, agentRuntime: .sdk)
+        let base = [
+            "PATH": "/usr/bin", "HOME": "/Users/op", "ANTHROPIC_BASE_URL": "https://corveil.io",
+            "ANTHROPIC_CUSTOM_HEADERS": "x-citadel-api-key: \(Self.key)", CodexGatewayArgs.keyEnvVar: Self.key,
+        ]
+        let env = AgentRuntimeEnvironment.build(
+            session: session, match: nil, workspaces: [], telemetryPort: 4318, base: base, home: "/Users/op",
+            readFile: { _ in nil })
+        #expect(env["CROW_SESSION_ID"] == session.id.uuidString && env["HOME"] == "/Users/op")
+        #expect(!env.values.contains { $0.contains(Self.key) })
+        #expect(env["ANTHROPIC_BASE_URL"] == nil && env["CLAUDE_CODE_ENTRYPOINT"] == nil)
+        #expect(!env.keys.contains { $0.hasPrefix("OTEL_") })
+        #expect(AgentRuntimeEnvironment.antigravityStartOptions() == [
+            "exclude_env": .array([.string("CROW_CORVEIL_GATEWAY_KEY")]),
+        ])
+    }
+
+    @Test("Any gateway refuses Antigravity, with a reason that holds no key; it never refuses another agent")
+    func gatewayRefusal() throws {
+        func refusal(_ gateway: WorkspaceGateway?, _ agent: AgentKind = .antigravity) -> String? {
+            AgentRuntimeEnvironment.noRouteRefusal(for: gateway, agent: agent)
+        }
+        #expect(refusal(nil) == nil)
+        #expect(refusal(WorkspaceGateway(baseURL: "", customHeaders: [:])) == nil)
+        for gateway in [
+            WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: ["x-citadel-api-key": Self.key]),
+            WorkspaceGateway(baseURL: "https://corveil.io", customHeaders: [:]),
+            WorkspaceGateway(baseURL: "not a url", customHeaders: ["X-Other": Self.key]),
+        ] {
+            let why = try #require(refusal(gateway))
+            #expect(why.contains("Antigravity") && why.contains("gateway") && !why.contains(Self.key), "\(why)")
+            for agent in [AgentKind.claudeCode, .codex, .openCode, .grok] {
+                #expect(refusal(gateway, agent) == nil, "\(agent)")
+            }
+        }
+    }
+
+    @Test("Permission modes: Supervised, Auto-accept edits and Plan; any other runs as default")
+    func modesAndEfforts() {
+        #expect(AgentRuntimePermissionMode.modes(for: .antigravity) == ["default", "acceptEdits", "plan"])
+        // Without asking is OpenCode's choice: it doesn't give Antigravity Auto.
+        #expect(!AgentRuntimePermissionMode.modes(for: .antigravity, withoutAsking: true).contains("auto"))
+        for mode in ["auto", "dontAsk"] {
+            #expect(AgentRuntimePermissionMode.effective(mode, for: .antigravity) == "default", "\(mode)")
+        }
+        for mode in ["default", "acceptEdits", "plan"] {
+            #expect(AgentRuntimePermissionMode.effective(mode, for: .antigravity) == mode)
+        }
+        #expect(!AgentComposerOptions.pickerModes(for: .antigravity).contains("auto"))
+        #expect(Set(AgentStartChoice.startModes(for: .antigravity)) == ["plan", "default", "acceptEdits"])
+        #expect(AgentComposerOptions.description(forMode: "plan", agent: .antigravity).contains("Asks before any change"))
+        #expect(AgentComposerOptions.description(forMode: "plan", agent: .claudeCode).contains("changes nothing"))
+        #expect(AgentComposerOptions.effortLevels(for: .antigravity).isEmpty)
+        #expect(AgentComposerOptions.effortProblem("high", agent: .antigravity) == nil)
+        for bad in ["", "two words", "-x", "a\nb"] {
+            #expect(AgentComposerOptions.effortProblem(bad, agent: .antigravity)?.contains("Antigravity") == true, "\(bad)")
+        }
+        #expect(throws: AgentStartChoice.Invalid.self) {
+            try AgentStartChoice(permissionMode: "auto").check(agent: .antigravity, runtime: .sdk)
+        }
+        #expect(agentOptionsUncheckedWarning(agent: .antigravity).contains("Antigravity isn't running"))
+    }
+
+    @Test("An Antigravity parent asked for auto passes on default on the SDK runtime, and auto from a terminal, which has it")
+    func parentMode() {
+        var config = AppConfig()
+        config.coderViewAutoPermissionMode = true
+        func mode(_ runtime: AgentRuntime) -> String {
+            ChildSpawn.parentPermissionMode(
+                Session(name: "p", agentKind: .antigravity, agentRuntime: runtime), config: config)
+        }
+        #expect(mode(.sdk) == "default" && mode(.terminal) == "auto")
+    }
+
+    @Test("New's row for Antigravity: a work session on the SDK where it starts, every other kind in a terminal")
+    func startOptionsRow() {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "antigravity"]),
+            node: ok, claude: ok, antigravity: ok)
+        var config = AppConfig()
+        config.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk, "manager": .sdk, "review": .sdk])
+        #expect(StartOptions.agents.contains(.antigravity))
+        func row(_ host: AgentRuntimeStatus?) -> [String: JSONValue] {
+            StartOptions.row(.antigravity, name: "Antigravity", available: true, config: config, host: host, catalog: nil)
+                .objectValue ?? [:]
+        }
+        let ready = row(host)
+        #expect(ready["work_runtime"] == .string("sdk") && ready["sdk_problem"] == .null)
+        #expect(ready["manager_runtime"] == .string("terminal") && ready["review_runtime"] == .string("terminal"))
+        let modes = (ready["permission_modes"]?.arrayValue ?? []).compactMap { $0.objectValue?["value"]?.stringValue }
+        #expect(Set(modes) == ["plan", "default", "acceptEdits"])
+        #expect(row(nil)["work_runtime"] == .string("terminal"))
+        #expect(row(nil)["sdk_problem"]?.stringValue?.contains("can't start antigravity here") == true)
+    }
+}
+
+/// crow#2044: an SDK Antigravity session's worktree loses Crow's terminal
+/// hooks, so its state is reported once. The live gate writes
+/// `~/.gemini/config/mcp_config.json`, so it is replaced (ADR 0012).
+@Suite("Antigravity runner launch preparation (crow#2044)")
+@MainActor
+struct AntigravityRuntimeLaunchTests {
+    @Test("Crow's hook group is removed and the user's hooks stay, also in a file that doesn't parse")
+    func preparation() throws {
+        AgentRegistry.shared.register(AntigravityAgent())
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("crow-antigravity-launch-\(UUID().uuidString)")
+        let hooks = folder.appendingPathComponent(".agents/hooks.json")
+        try FileManager.default.createDirectory(
+            at: hooks.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try #"{"mine": {"Stop": [{"type": "command", "command": "say done"}]}}"#
+            .write(to: hooks, atomically: true, encoding: .utf8)
+        let session = Session(name: "a", kind: .work, agentKind: .antigravity, agentRuntime: .sdk)
+        try AntigravityHookConfigWriter().writeHookConfig(
+            worktreePath: folder.path, sessionID: session.id, crowPath: "/opt/crow/bin/crow")
+        #expect(try String(contentsOf: hooks, encoding: .utf8).contains("hook-event"))
+
+        let appState = AppState()
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [SessionWorktree(
+            sessionID: session.id, repoName: "repo", repoPath: folder.path, worktreePath: folder.path,
+            branch: "feature/x")]
+        let service = SessionService(
+            store: JSONStore(directory: folder.appendingPathComponent("store", isDirectory: true)), appState: appState)
+        var gated: [String] = []
+        service.antigravityRuntimeLaunchGate = { gated.append($1) }
+
+        // Twice, as a restart prepares it again.
+        for _ in 0..<2 {
+            #expect(service.prepareAgentRuntimeLaunch(sessionID: session.id) == folder.path)
+            let left = try String(contentsOf: hooks, encoding: .utf8)
+            #expect(left.contains("say done") && !left.contains("hook-event"), "\(left)")
+        }
+        try "{ torn".write(to: hooks, atomically: true, encoding: .utf8)
+        #expect(service.prepareAgentRuntimeLaunch(sessionID: session.id) == folder.path)
+        #expect(try String(contentsOf: hooks, encoding: .utf8) == "{ torn")
+        #expect(gated == [folder.path, folder.path, folder.path])
+
+        // Its runner takes no plugin of Crow's, whether or not one is installed.
+        #expect(service.agentRuntimeStartOptions(sessionID: session.id) == AgentRuntimeEnvironment.antigravityStartOptions())
     }
 }
 

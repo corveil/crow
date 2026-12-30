@@ -1796,31 +1796,33 @@ struct RuntimeSwitchControllerTests {
         }
     }
 
-    /// crow#2042: Crow can't carry a Grok Build conversation to a terminal
-    /// yet. A crash loop leaves the session on the SDK, stopped; `set-runtime`
+    /// crow#2042, crow#2044: Crow can't carry a Grok Build or an Antigravity
+    /// conversation to a terminal yet. A crash loop leaves the session on the SDK, stopped; `set-runtime`
     /// refuses it both ways; and with the SDK runtime off it moves stopped,
     /// and the operator hears that the conversation doesn't come along.
-    @Test func aGrokSessionStaysOnItsRuntime() async throws {
-        let crashed = fixture(runtime: .sdk, agent: .grok, conversation: "g-1")
+    @Test(arguments: [(AgentKind.grok, "a Grok Build"), (.antigravity, "an Antigravity")])
+    func aGrokOrAntigravitySessionStaysOnItsRuntime(_ agent: AgentKind, named: String) async throws {
+        let crashed = fixture(runtime: .sdk, agent: agent, conversation: "g-1")
         defer { cleanUp(crashed) }
         let note = try #require(crashed.service.fallBackToTerminalRuntime(sessionID: crashed.session.id))
         #expect(note.contains("stays on the SDK runtime, stopped") && note.contains("Send it a message"))
+        #expect(note.contains("continue \(named) conversation"), "\(note)")
         #expect(crashed.current.agentRuntime == .sdk && crashed.current.harnessConversationID == "g-1")
         #expect(crashed.managed.isEmpty)
 
         for (from, to) in [(AgentRuntime.sdk, AgentRuntime.terminal), (.terminal, .sdk)] {
-            let f = fixture(runtime: from, agent: .grok, conversation: "g-1")
+            let f = fixture(runtime: from, agent: agent, conversation: "g-1")
             defer { cleanUp(f) }
             f.host.transcripts.insert("g-1")
             let error = await #expect(throws: RuntimeSwitchError.self) {
                 _ = try await f.service.setRuntime(sessionID: f.session.id, to: to, force: true)
             }
-            #expect(error == .agentNotSwitchable(name: "switchy", agent: "grok"))
+            #expect(error == .agentNotSwitchable(name: "switchy", agent: agent.rawValue))
             #expect(f.current.agentRuntime == from && f.current.harnessConversationID == "g-1")
         }
 
         for conversation in ["g-1", nil] as [String?] {
-            let f = fixture(runtime: .sdk, agent: .grok, conversation: conversation)
+            let f = fixture(runtime: .sdk, agent: agent, conversation: conversation)
             defer { cleanUp(f) }
             f.host.flag = false
             await f.service.reconcileSDKRuntimeFlag()
@@ -1831,12 +1833,12 @@ struct RuntimeSwitchControllerTests {
             #expect(notice.contains("on a new conversation"))
         }
 
-        // The SDK runtime runs no Grok Manager, so one gets its terminal. Only
-        // the choice is checked: that terminal's launch writes folder trust to
-        // the real `~/.grok` (ADR 0012).
-        #expect(RuntimeSwitchController.grokStaysAfterCrashes(crashed.current))
-        #expect(!RuntimeSwitchController.grokStaysAfterCrashes(Session(name: "Manager 2", kind: .manager, agentKind: .grok)))
-        #expect(!RuntimeSwitchController.grokStaysAfterCrashes(Session(name: "w", kind: .work, agentKind: .cursor)))
+        // The SDK runtime runs no Manager on either, so one gets its terminal.
+        // Only the choice is checked: that terminal's launch writes to the real
+        // `~/.grok` or `~/.gemini` (ADR 0012).
+        #expect(RuntimeSwitchController.staysAfterCrashes(crashed.current).map(named.hasSuffix) == true)
+        #expect(RuntimeSwitchController.staysAfterCrashes(Session(name: "Manager 2", kind: .manager, agentKind: agent)) == nil)
+        #expect(RuntimeSwitchController.staysAfterCrashes(Session(name: "w", kind: .work, agentKind: .cursor)) == nil)
     }
 
     /// The pill follows `runtimeSwitchable` (crow#1873): Codex work sessions,
@@ -1855,6 +1857,7 @@ struct RuntimeSwitchControllerTests {
         for kind in [SessionKind.work, .review, .job, .manager] {
             #expect(!row(kind, .openCode), "its two runtimes keep separate databases (crow#2039)")
             #expect(!row(kind, .grok), "not yet (crow#2042)")
+            #expect(!row(kind, .antigravity), "not yet (crow#2044)")
         }
     }
 

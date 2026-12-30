@@ -39,8 +39,8 @@ import Foundation
 // recorded passes. On the SDK the runner reads the thread's earlier turns
 // back from Codex when crowd's store has none (`import_history`).
 // OpenCode sessions don't switch (crow#2039): each runtime keeps its
-// conversations in a database of its own. Grok Build sessions don't either
-// yet (crow#2042).
+// conversations in a database of its own. Grok Build and Antigravity
+// sessions don't either yet (crow#2042, crow#2044).
 
 /// Why a runtime switch was refused or failed. A refusal changes nothing.
 public enum RuntimeSwitchError: Error, LocalizedError, Equatable, RPCErrorCoded {
@@ -376,7 +376,8 @@ final class RuntimeSwitchController {
     /// still runs, which runs the same turn twice (anomalyco/opencode#51213).
     /// ``RuntimeSwitchError/opencodeNotSwitchable(name:)`` says so.
     /// Not Grok Build yet (crow#2042): two Groks on one conversation corrupt
-    /// it (crow#2040), and nothing here checks for the other one.
+    /// it (crow#2040), and nothing here checks for the other one. The same for
+    /// Antigravity (crow#2044), which has no lock on a conversation (crow#2043).
     nonisolated static let switchableAgents: Set<AgentKind> = [.claudeCode, .codex]
 
     /// Whether a switch runs for the session now.
@@ -877,8 +878,8 @@ final class RuntimeSwitchController {
     /// conversation yet (a new one, or a primary whose agent just changed to
     /// OpenCode) goes to a terminal, since it has nothing to lose there.
     ///
-    /// A Grok Build work session stays as well (crow#2042): a terminal Grok
-    /// starts a new conversation, and it doesn't switch back.
+    /// A Grok Build (crow#2042) or Antigravity (crow#2044) work session stays as
+    /// well: its terminal starts a new conversation, and it doesn't switch back.
     @discardableResult
     func fallBackToTerminal(sessionID: UUID) -> String? {
         guard let session = session(sessionID) else { return nil }
@@ -888,9 +889,9 @@ final class RuntimeSwitchController {
             return "A terminal OpenCode can't resume this conversation, which is in Crow's own OpenCode database, so "
                 + "the session stays on the SDK runtime, stopped. Send it a message to start it again."
         }
-        if Self.grokStaysAfterCrashes(session) {
-            CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback skipped, a terminal Grok Build wouldn't resume it")
-            return "Crow can't continue a Grok Build conversation in a terminal yet, so the session stays on the SDK "
+        if let agent = Self.staysAfterCrashes(session) {
+            CrowLog.info("[RuntimeSwitch] session \(sessionID.uuidString): fallback skipped, a terminal \(agent) wouldn't resume it")
+            return "Crow can't continue \(agent == "Antigravity" ? "an" : "a") \(agent) conversation in a terminal yet, so the session stays on the SDK "
                 + "runtime, stopped. Send it a message to start it again."
         }
         let open = Self.switchableKinds.contains(session.kind) && !Self.isClosed(session)
@@ -1003,7 +1004,8 @@ final class RuntimeSwitchController {
             // back, so they hear why and what to run; a Codex Manager's
             // operator hears when its terminal doesn't continue it. An
             // OpenCode session's operator hears that no terminal can
-            // (crow#2037), and a Grok Build one's that Crow can't yet (crow#2042).
+            // (crow#2037), and a Grok Build or Antigravity one's that Crow
+            // can't yet (crow#2042, crow#2044).
             CrowLog.info("[RuntimeSwitch] session \(id.uuidString): the SDK runtime flag is off and "
                 + "\(error.localizedDescription) Moving it to the terminal runtime, stopped.")
             // Read before the move, which sets a Manager's aside.
@@ -1012,7 +1014,7 @@ final class RuntimeSwitchController {
             if let refusal = error as? RuntimeSwitchError, let moved = self.session(id),
                let notice = flagOffCodexNotice(refusal, session: moved)
                 ?? Self.flagOffOpencodeNotice(moved, conversation: conversation)
-                ?? Self.flagOffGrokNotice(moved, conversation: conversation) {
+                ?? Self.flagOffStayingNotice(moved, conversation: conversation) {
                 report(id, notice)
             }
         }
@@ -1065,22 +1067,31 @@ final class RuntimeSwitchController {
             + "\(why). \(next)"
     }
 
-    /// Whether a crash loop leaves `session` on the SDK runtime because it runs
-    /// Grok Build there (crow#2042). False for a kind the SDK runtime doesn't
-    /// run on Grok: the primary Manager's agent can change to Grok Build while
-    /// its old runner is busy, and then it gets its terminal.
-    nonisolated static func grokStaysAfterCrashes(_ session: Session) -> Bool {
-        session.agentKind == .grok && SDKRuntimeSettings.supports(agent: .grok, kind: session.kind)
+    /// The agents whose conversation Crow can't continue in a terminal yet
+    /// (Grok Build, crow#2042, and Antigravity, crow#2044), by name.
+    nonisolated private static func stayingAgentName(_ session: Session) -> String? {
+        switch session.agentKind {
+        case .grok, .antigravity: CrowAttribution.agentDisplayName(for: session.agentKind)
+        default: nil
+        }
     }
 
-    /// The same for an open Grok Build work session (crow#2042), the only kind
-    /// the SDK runtime runs on Grok. Nil for a closed one and any other.
-    nonisolated static func flagOffGrokNotice(_ session: Session, conversation: String?) -> String? {
-        guard session.agentKind == .grok, session.kind == .work, session.agentRuntime == .terminal,
+    /// The agent's name when a crash loop leaves `session` on the SDK runtime
+    /// because it runs one of those there. Nil for a kind the SDK runtime
+    /// doesn't run on it: the primary Manager's agent can change to Grok Build
+    /// while its old runner is busy, and then it gets its terminal.
+    nonisolated static func staysAfterCrashes(_ session: Session) -> String? {
+        SDKRuntimeSettings.supports(agent: session.agentKind, kind: session.kind) ? stayingAgentName(session) : nil
+    }
+
+    /// The same for an open work session on one of those agents, the only kind
+    /// the SDK runtime runs on them. Nil for a closed one and any other.
+    nonisolated static func flagOffStayingNotice(_ session: Session, conversation: String?) -> String? {
+        guard let agent = stayingAgentName(session), session.kind == .work, session.agentRuntime == .terminal,
               !isClosed(session) else { return nil }
         let which = conversation.map { " \($0)" } ?? ""
         return "The SDK runtime is off, so Crow moved this session to the terminal runtime without opening a terminal: "
-            + "Crow can't continue its Grok Build conversation\(which) in a terminal yet. "
+            + "Crow can't continue its \(agent) conversation\(which) in a terminal yet. "
             + "Run crow relaunch-agent --session \(session.id.uuidString) to start its agent on a new conversation."
     }
 

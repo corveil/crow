@@ -205,10 +205,10 @@ extension ChildSpawn {
     public static func parentPermissionMode(_ parent: Session, config: AppConfig) -> String {
         // An OpenCode parent asked for `auto` runs in `default`, unless the
         // operator chose for its kind to run without asking (crow#2039). Grok
-        // Build has an auto mode in a terminal, and none on the SDK runtime
-        // (crow#2042).
+        // Build and Antigravity have an auto mode in a terminal, and none on
+        // the SDK runtime (crow#2042, crow#2044).
         let asked = askedPermissionMode(parent, config: config)
-        if parent.agentKind == .grok, parent.agentRuntime != .sdk { return asked }
+        if parent.agentKind == .grok || parent.agentKind == .antigravity, parent.agentRuntime != .sdk { return asked }
         return AgentRuntimePermissionMode.effective(
             asked, for: parent.agentKind,
             withoutAsking: runsWithoutAsking(parent, config: config))

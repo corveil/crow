@@ -24,6 +24,9 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     /// (`GROK_VERSION_FLOORS` in `grok-versions.mjs`, crow#2042). Nil in a
     /// bundle built before it.
     var grokMin: [String]?
+    /// The oldest Antigravity its runner drives (`ANTIGRAVITY_VERSION_FLOOR` in
+    /// `antigravity-versions.mjs`, crow#2044). Nil in a bundle built before it.
+    var antigravityMin: String?
     /// The harnesses its runner starts, as `agent-runner.mjs --check` lists
     /// them (crow#1872). Nil in a bundle built before it: Claude only.
     var harnesses: [String]?
@@ -31,7 +34,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     init(
         protocolVersion: Int, sdkVersion: String, claudeCodeVersion: String, nodeMin: String,
         runnerProtocol: Int? = nil, codexMin: String? = nil, opencodeMin: String? = nil,
-        grokMin: [String]? = nil, harnesses: [String]? = nil
+        grokMin: [String]? = nil, antigravityMin: String? = nil, harnesses: [String]? = nil
     ) {
         self.protocolVersion = protocolVersion
         self.sdkVersion = sdkVersion
@@ -41,6 +44,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         self.codexMin = codexMin
         self.opencodeMin = opencodeMin
         self.grokMin = grokMin
+        self.antigravityMin = antigravityMin
         self.harnesses = harnesses
     }
 
@@ -53,6 +57,7 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
         case codexMin = "codex_min"
         case opencodeMin = "opencode_min"
         case grokMin = "grok_min"
+        case antigravityMin = "antigravity_min"
         case harnesses
     }
 
@@ -70,6 +75,13 @@ struct AgentRuntimeVersions: Codable, Sendable, Equatable {
     var opencodeFloor: AgentRuntimeVersion {
         guard let raw = opencodeMin, let bundled = AgentRuntimeVersion(raw),
               bundled > AgentRuntimeHost.opencodeMinimum else { return AgentRuntimeHost.opencodeMinimum }
+        return bundled
+    }
+
+    /// The oldest Antigravity the host check accepts, as ``opencodeFloor``.
+    var antigravityFloor: AgentRuntimeVersion {
+        guard let raw = antigravityMin, let bundled = AgentRuntimeVersion(raw),
+              bundled > AgentRuntimeHost.antigravityMinimum else { return AgentRuntimeHost.antigravityMinimum }
         return bundled
     }
 
@@ -169,7 +181,8 @@ struct AgentRuntimeBundle: Sendable, Equatable {
             return AgentRuntimeBundleStatus(
                 present: true, protocolVersion: v.protocolVersion, sdkVersion: v.sdkVersion,
                 claudeCodeVersion: v.claudeCodeVersion, nodeMin: v.nodeMin, codexMin: v.codexMin,
-                opencodeMin: v.opencodeMin, grokMin: v.grokMin, harnesses: v.harnesses, problem: bundle.problem)
+                opencodeMin: v.opencodeMin, grokMin: v.grokMin, antigravityMin: v.antigravityMin,
+                harnesses: v.harnesses, problem: bundle.problem)
         case .failure(let error):
             return AgentRuntimeBundleStatus(present: false, problem: error.description)
         }

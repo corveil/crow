@@ -1821,12 +1821,15 @@ import Testing
     #expect(SDKRuntimeSettings.Refusal.flagOff.localizedDescription
         == "The SDK runtime is off: crow agents set --sdk-runtime true")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgent(cursor).localizedDescription
-        == "The SDK runtime runs Claude Code, Codex, OpenCode and Grok Build only; this session's agent is cursor.")
+        == "The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only; this session's agent is cursor.")
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(codex, .review).localizedDescription
         == "The SDK runtime runs codex for job, manager, review, work only in this release, not review sessions.")
     // Grok Build runs work sessions only (crow#2042).
     #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(.grok, .review).localizedDescription
         == "The SDK runtime runs grok for work sessions only in this release, not review sessions.")
+    // And so does Antigravity (crow#2044).
+    #expect(SDKRuntimeSettings.Refusal.unsupportedAgentKind(.antigravity, .review).localizedDescription
+        == "The SDK runtime runs antigravity for work sessions only in this release, not review sessions.")
 }
 
 /// crow#1875 review round 3: the log line for a default the host check holds
@@ -1857,7 +1860,7 @@ import Testing
             #expect(SDKRuntimeSettings.refusal(agent: agent, kind: kind) == nil)
         }
     }
-    for raw in ["cursor", "muse", "antigravity"] {
+    for raw in ["cursor", "muse"] {
         let agent = AgentKind(rawValue: raw)
         #expect(!SDKRuntimeSettings.supports(agent: agent, kind: .work))
         #expect(SDKRuntimeSettings.refusal(agent: agent, kind: .work) == .unsupportedAgent(agent))
@@ -1867,6 +1870,7 @@ import Testing
     #expect(AgentRuntimeHarness(agent: .codex) == .codex)
     #expect(AgentRuntimeHarness(agent: .openCode) == .opencode)
     #expect(AgentRuntimeHarness(agent: .grok) == .grok)
+    #expect(AgentRuntimeHarness(agent: .antigravity) == .antigravity)
 }
 
 /// crow#2042: Grok Build runs work sessions on the SDK, where this host can
@@ -1910,6 +1914,51 @@ import Testing
         }
         let words = refusal?.localizedDescription ?? ""
         #expect(words.hasPrefix("The SDK runtime can't start grok here: "), "\(words)")
+        #expect(words.contains(why), "\(words)")
+    }
+}
+
+/// crow#2044: Antigravity runs work sessions on the SDK, where this host can
+/// start it, and nothing else. Every other kind stays in a terminal by
+/// default, and an explicit `sdk` for it is refused with the reason.
+@Test func sdkRuntimeRunsAntigravityForWorkSessionsOnly() throws {
+    let kinds = Dictionary(uniqueKeysWithValues: SDKRuntimeSettings.supportedKinds.map { ($0.rawValue, AgentRuntime.sdk) })
+    let on = SDKRuntimeSettings(enabled: true, byKind: kinds)
+    let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+    func host(_ antigravity: AgentRuntimeComponentStatus, runs: [String]? = ["claude", "antigravity"]) -> AgentRuntimeStatus {
+        AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: runs),
+            node: ok, claude: ok, antigravity: antigravity)
+    }
+    #expect(SDKRuntimeSettings.needsHostCheck(agent: .antigravity))
+    #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .antigravity, host: host(ok)) == .sdk)
+    #expect(try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .antigravity, host: host(ok)) == .sdk)
+    #expect(throws: SDKRuntimeSettings.Refusal.flagOff) {
+        try SDKRuntimeSettings(enabled: false).newSessionRuntime(
+            requested: .sdk, kind: .work, agent: .antigravity, host: host(ok))
+    }
+    for kind in SDKRuntimeSettings.supportedKinds where kind != .work {
+        #expect(!SDKRuntimeSettings.supports(agent: .antigravity, kind: kind))
+        #expect(try on.newSessionRuntime(requested: nil, kind: kind, agent: .antigravity, host: host(ok)) == .terminal)
+        #expect(throws: SDKRuntimeSettings.Refusal.unsupportedAgentKind(.antigravity, kind)) {
+            try on.newSessionRuntime(requested: .sdk, kind: kind, agent: .antigravity, host: host(ok))
+        }
+    }
+
+    // An `agy` below its floor, a runner that doesn't start it, and no check yet.
+    let old = AgentRuntimeHost.checkAntigravity(path: "/opt/agy", output: "1.6.0\n")
+    let held: [(AgentRuntimeStatus?, String)] = [
+        (host(old), "Antigravity 1.6.0 is older than 1.6.1"),
+        (host(ok, runs: ["claude"]), "This Crow's SDK runtime runner can't start antigravity"),
+        (nil, "this Crow hasn't checked its host yet"),
+    ]
+    for (status, why) in held {
+        #expect(try on.newSessionRuntime(requested: nil, kind: .work, agent: .antigravity, host: status) == .terminal)
+        let refusal = #expect(throws: SDKRuntimeSettings.Refusal.self) {
+            try on.newSessionRuntime(requested: .sdk, kind: .work, agent: .antigravity, host: status)
+        }
+        let words = refusal?.localizedDescription ?? ""
+        #expect(words.hasPrefix("The SDK runtime can't start antigravity here: "), "\(words)")
         #expect(words.contains(why), "\(words)")
     }
 }

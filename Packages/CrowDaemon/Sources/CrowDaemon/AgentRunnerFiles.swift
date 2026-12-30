@@ -14,6 +14,7 @@ import Foundation
 //     <uuid>.json      the runner record; crowd creates it with O_EXCL
 //     <uuid>.journal   events the runner sent and crowd hasn't acked
 //     <uuid>.log       the runner's log: its own lines, its stdout and stderr
+//     <uuid>.agent     Antigravity only: the pid and start time of its process
 //     bundles/<v>/     the runner bundle each live record runs from
 //
 // Tests point `AgentRunnerDirectory` at a temp dir; nothing here assumes the
@@ -44,6 +45,8 @@ struct AgentRunnerRecord: Codable, Equatable, Sendable {
     var opencodeVersion: String? = nil
     /// The `grok` version a Grok Build runner starts (crow#2042).
     var grokVersion: String? = nil
+    /// The `agy` version an Antigravity runner starts (crow#2044).
+    var antigravityVersion: String? = nil
     /// The harness the runner runs (crow#2037). Nil in a record an older crowd
     /// wrote, which ran Codex when it names a `codex` and Claude Code otherwise.
     var harness: String? = nil
@@ -62,6 +65,7 @@ struct AgentRunnerRecord: Codable, Equatable, Sendable {
         case codexVersion = "codex_version"
         case opencodeVersion = "opencode_version"
         case grokVersion = "grok_version"
+        case antigravityVersion = "antigravity_version"
         case harness
         case createdAt = "created_at"
     }
@@ -128,6 +132,9 @@ struct AgentRunnerDirectory: Sendable {
     func recordPath(_ session: UUID) -> String { file(session, "json") }
     func journalPath(_ session: UUID) -> String { file(session, "journal") }
     func logPath(_ session: UUID) -> String { file(session, "log") }
+    /// An Antigravity runner's: which `agy` has the conversation (crow#2044,
+    /// `agent-owner.mjs`). It outlives the runner, whose next one reads it.
+    func agentOwnerPath(_ session: UUID) -> String { file(session, "agent") }
 
     /// Named by `uuidString`, the form the runner gets as `--session` and
     /// finds in the record's `session_id`.
@@ -240,6 +247,8 @@ struct AgentRunnerDirectory: Sendable {
     func removeLog(_ session: UUID) {
         unlink(logPath(session))
         unlink(logPath(session) + ".1")
+        unlink(agentOwnerPath(session))
+        unlink(agentOwnerPath(session) + ".tmp")
     }
 
     // MARK: Logs

@@ -314,6 +314,7 @@ public struct StartWorkRunner: Sendable {
         let found = try await locate(parsed, request: request)
         let placement = found.placement
         try checkPin(request, workspace: placement.workspace)
+        try checkRoute(request, workspace: placement.workspace)
         do {
             var plan = try await prepare(request, placement: placement, clones: found.clones)
             plan.clonedPath = found.clonedPath
@@ -327,7 +328,7 @@ public struct StartWorkRunner: Sendable {
     }
 
     /// The agents `setup.sh` launches: the ones its `--agent-kind` takes.
-    static let agentKinds: [AgentKind] = [.claudeCode, .cursor, .codex, .openCode, .grok, .muse]
+    static let agentKinds: [AgentKind] = [.claudeCode, .cursor, .codex, .openCode, .grok, .antigravity, .muse]
 
     /// The step of a start whose agent, model, effort or permission mode the
     /// session can't take.
@@ -343,17 +344,41 @@ public struct StartWorkRunner: Sendable {
         } catch {
             throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
         }
-        guard request.choice.setsRuntimeOptions else { return }
         let agent = request.choice.agent ?? config.agentKind(for: .work)
-        let host = config.sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agent)
-            ? await sdkHost() : nil
+        guard request.choice.setsRuntimeOptions || agent == .antigravity else { return }
         do {
-            let runtime = try config.sdkRuntime.newSessionRuntime(
-                requested: request.runtime.flatMap { AgentRuntime(rawValue: $0) }, kind: .work, agent: agent, host: host)
+            let runtime = try await runtime(request, agent: agent)
+            // `setup.sh` has no terminal launch for it.
+            if agent == .antigravity, runtime == .terminal {
+                throw StartWorkFailure(
+                    Self.optionsStep,
+                    "Crow starts Antigravity on a ticket only on the SDK runtime, and this session would run in a "
+                        + "terminal. Turn the SDK runtime on for work sessions (crow agents set --sdk-runtime true "
+                        + "--work-runtime sdk), pass --runtime sdk to see what holds it back, or use another agent.")
+            }
             try request.choice.check(agent: agent, runtime: runtime)
+        } catch let failure as StartWorkFailure {
+            throw failure
         } catch {
             throw StartWorkFailure(Self.optionsStep, error.localizedDescription)
         }
+    }
+
+    private func runtime(_ request: StartWorkRequest, agent: AgentKind) async throws -> AgentRuntime {
+        let host = config.sdkRuntime.enabled && SDKRuntimeSettings.needsHostCheck(agent: agent)
+            ? await sdkHost() : nil
+        return try config.sdkRuntime.newSessionRuntime(
+            requested: request.runtime.flatMap { AgentRuntime(rawValue: $0) }, kind: .work, agent: agent, host: host)
+    }
+
+    /// Refuses an agent the workspace's gateway can't route (crow#2044), also
+    /// while there is nothing to clean up: before a missing repo is cloned, and
+    /// again for the workspace a clone was found in. The start itself refuses
+    /// it too.
+    private func checkRoute(_ request: StartWorkRequest, workspace: WorkspaceInfo) throws {
+        let agent = request.choice.agent ?? config.agentKind(for: .work)
+        guard let why = AgentRuntimeEnvironment.noRouteRefusal(for: workspace.gateway, agent: agent) else { return }
+        throw StartWorkFailure(Self.optionsStep, why)
     }
 
     private func checkPin(_ request: StartWorkRequest, workspace: WorkspaceInfo) throws {
@@ -448,6 +473,7 @@ public struct StartWorkRunner: Sendable {
         // 2. Clone it, where exactly one workspace claims it.
         guard let claimant else { throw refusal }
         try checkPin(request, workspace: claimant)
+        try checkRoute(request, workspace: claimant)
         func refuse(_ step: String, _ message: String) -> StartWorkFailure {
             StartWorkFailure(step, message, workspace: claimant.name)
         }

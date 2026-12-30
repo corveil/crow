@@ -23,7 +23,8 @@
 // Codex's sign-in and usage, from a `codex app-server` of its own
 // (codex-account.mjs, crow#1875). crowd's host check runs it. `--opencode-account
 // <opencode>` does the same for Crow's OpenCode (opencode-account.mjs, crow#2037),
-// and `--grok-account <grok>` for Grok Build (grok-account.mjs, crow#2042).
+// `--grok-account <grok>` for Grok Build (grok-account.mjs, crow#2042), and
+// `--antigravity-account <agy>` for Antigravity (antigravity-account.mjs, crow#2044).
 //
 // A harness's SDK is loaded when crowd's `start` names that harness, never
 // before (crow#1868): the Agent SDK is Claude's, and a runner that runs
@@ -79,6 +80,7 @@ const { values: args } = parseArgs({
     'codex-account': { type: 'string' },
     'opencode-account': { type: 'string' },
     'grok-account': { type: 'string' },
+    'antigravity-account': { type: 'string' },
   },
 });
 
@@ -118,6 +120,19 @@ const harnesses = {
       createBridge: (bridgeDeps) => createAcpBridge({ ...bridgeDeps, profile: grokProfile }),
     };
   },
+  // Antigravity drives its own `agy acp` (crow#2044). `agy` has no lock on a
+  // conversation, so a file beside the runner's record names its process.
+  antigravity: async () => {
+    const [{ acpStartProblem, createAcpBridge }, { antigravityProfile }, { createAgentOwner }] = await Promise.all([
+      import('./acp-bridge.mjs'), import('./antigravity-profile.mjs'), import('./agent-owner.mjs'),
+    ]);
+    return {
+      startProblem: (options, env) => acpStartProblem(antigravityProfile, options, env),
+      createBridge: (bridgeDeps) => createAcpBridge({
+        ...bridgeDeps, profile: antigravityProfile, owner: createAgentOwner({ file: path.join(dir, `${args.session}.agent`), log }),
+      }),
+    };
+  },
 };
 
 if (args.check) {
@@ -150,6 +165,13 @@ if (args['opencode-account'] != null) {
 if (args['grok-account'] != null) {
   const { probeGrokAccount } = await import('./grok-account.mjs');
   const answer = await probeGrokAccount({ binary: args['grok-account'], env: process.env });
+  await new Promise((resolve) => process.stdout.write(JSON.stringify(answer) + '\n', resolve));
+  process.exit(0);
+}
+
+if (args['antigravity-account'] != null) {
+  const { probeAntigravityAccount } = await import('./antigravity-account.mjs');
+  const answer = await probeAntigravityAccount({ binary: args['antigravity-account'], env: process.env });
   await new Promise((resolve) => process.stdout.write(JSON.stringify(answer) + '\n', resolve));
   process.exit(0);
 }

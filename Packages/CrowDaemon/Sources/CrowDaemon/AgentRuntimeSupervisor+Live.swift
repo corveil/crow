@@ -1,3 +1,4 @@
+import CrowAntigravity
 import CrowClaude
 import CrowCodex
 import CrowCore
@@ -100,6 +101,14 @@ extension AgentRuntimeSupervisor.Sessions {
                 // The same write a SessionStart hook makes (`hook-event`), for
                 // a runner of the agent the session runs now (crow#1875).
                 await MainActor.run {
+                    // Log sync finds Antigravity's transcripts by this map alone
+                    // (crow#2044): its own hooks, which fill it for a terminal
+                    // session, are off here. Also for a conversation the
+                    // session has already, whose map may be gone.
+                    if harness == .antigravity, let worktree = appState.primaryWorktree(for: id) {
+                        AntigravityConversationMap.record(
+                            conversationID: conversation, worktreePath: worktree.worktreePath)
+                    }
                     guard let idx = appState.sessions.firstIndex(where: { $0.id == id }),
                           appState.sessions[idx].recordHarnessConversationID(conversation, from: harness) else { return }
                     let updated = appState.sessions[idx]
@@ -222,7 +231,8 @@ extension AgentRuntimeSupervisor.Sessions {
 
 extension AgentRuntimeSupervisor {
     /// Node, the harness's binary (Claude Code's, Codex's (crow#1872),
-    /// OpenCode's (crow#2037) or Grok Build's (crow#2042)) and the bundle, once the host check passes for
+    /// OpenCode's (crow#2037), Grok Build's (crow#2042) or Antigravity's
+    /// (crow#2044)) and the bundle, once the host check passes for
     /// that harness. A refusal names what is missing. A harness this crowd
     /// doesn't know is refused, never started as Claude Code.
     static func liveTools(
@@ -270,6 +280,13 @@ extension AgentRuntimeSupervisor {
             return .success(Tools(
                 nodePath: node, binaryPath: grok, bundle: bundle,
                 nodeVersion: status.node.version, binaryVersion: status.grok.version, harness: .grok))
+        case .antigravity:
+            guard let agy = AntigravityAgent().launchBinary() else {
+                return .failure(.refused("No agy for the SDK runtime to start."))
+            }
+            return .success(Tools(
+                nodePath: node, binaryPath: agy, bundle: bundle,
+                nodeVersion: status.node.version, binaryVersion: status.antigravity.version, harness: .antigravity))
         case .unknown(let name):
             return .failure(.refused("The SDK runtime doesn't run \(name)."))
         case .claude:

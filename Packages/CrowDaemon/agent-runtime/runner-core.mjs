@@ -56,6 +56,12 @@
 //                `default` or `plan`: another mode asked for runs as `default`, and a
 //                `permission_mode` notice says so. review_isolation is refused. The start
 //                can take minutes: Grok Build 2.x is slow to come up on a busy machine)
+//                (antigravity, crow#2044, over ACP: resume is Antigravity's conversation
+//                id; model is one `agy` lists; exclude_env and mcp_servers as Grok's. It
+//                runs in `default`, `plan` or `acceptEdits`: another mode asked for runs
+//                as `default`, with the same notice. gateway and review_isolation are
+//                refused. A start waits up to 7 s for an earlier `agy` process of this
+//                session to end, then fails and says so)
 //                (skills_plugin: the absolute folder of the plugin that holds Crow's
 //                skills for a work, review or job session; crow#1989. Claude loads it
 //                as a local plugin, Codex as an extra skills root, OpenCode as a skills
@@ -124,7 +130,7 @@ export const RUNNER_PROTOCOL_VERSION = 1;
 export const DEFAULT_HARNESS = 'claude';
 
 /** What the notices call each harness. */
-const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', grok: 'Grok Build' };
+const HARNESS_NAMES = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', grok: 'Grok Build', antigravity: 'Antigravity' };
 
 /** The permission modes a session may run in. `bypassPermissions` is not one:
  *  Crow never launches Claude Code that way. */

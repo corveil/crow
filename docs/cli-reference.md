@@ -85,7 +85,7 @@ crow new-session --name "feature-name" --request-key "$(uuidgen)"
 
 Returns `{"session_id": "<uuid>", "name": "...", "agent_kind": "...", "agent_runtime": "terminal"|"sdk"}`. The `isExplore` tag is what the board/sidebar "Exploring" badge reads. `setup.sh --explore` passes this flag.
 
-**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code`, `codex` (crow#1872), `opencode` (crow#2037) or `grok` (crow#2042), and, for all but Claude Code, this host can start it on the SDK (`harnesses.codex`, `harnesses.opencode`, `harnesses.grok` in [`crow agents runtime-status`](#crow-agents-runtime-status): the runner starts it and the host's binary passes); otherwise `terminal`. So a configured default never fails a create, and never puts a Codex session on a runtime that can't start it (a Codex work session switches runtimes once its thread exists, crow#1874, but one whose runner never started has no thread to move): with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)) or the host's `codex` is missing or too old, it falls back to `terminal`. A Claude Code session isn't held back by the host check: its start says what the host lacks. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is none of the four ("The SDK runtime runs Claude Code, Codex, OpenCode and Grok Build only"), for Codex, OpenCode or Grok Build when its `harnesses` entry is false, with the host check's reason ("The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both).
+**The runtime.** An explicit `--runtime` wins. Without one, a work session gets `sdk` only when the SDK runtime is on (`crow agents set --sdk-runtime true`), its work runtime is `sdk` (`--work-runtime sdk`), the session's agent is `claude-code`, `codex` (crow#1872), `opencode` (crow#2037), `grok` (crow#2042) or `antigravity` (crow#2044), and, for all but Claude Code, this host can start it on the SDK (its entry in `harnesses` in [`crow agents runtime-status`](#crow-agents-runtime-status): the runner starts it and the host's binary passes); otherwise `terminal`. So a configured default never fails a create, and never puts a Codex session on a runtime that can't start it (a Codex work session switches runtimes once its thread exists, crow#1874, but one whose runner never started has no thread to move): with another agent, or with Codex while the runner starts Claude Code only (until [crow#1870](https://github.com/corveil/crow/issues/1870)) or the host's `codex` is missing or too old, it falls back to `terminal`. A Claude Code session isn't held back by the host check: its start says what the host lacks. An explicit `--runtime sdk` is refused, and no session is created, when the SDK runtime is off ("The SDK runtime is off: crow agents set --sdk-runtime true"), when the agent is none of the five ("The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only"), for all but Claude Code when its `harnesses` entry is false, with the host check's reason ("The SDK runtime can't start codex here: This Crow's SDK runtime runner can't start codex (it runs claude). Create the session with --runtime terminal."), or for a Manager (`new-session` creates work sessions only; a Manager on the SDK comes from [`crow create-manager --runtime sdk`](#crow-create-manager)). Creating a session starts nothing: an SDK session's agent starts with [`crow start-agent`](#crow-start-agent), a terminal session's with a managed terminal (`setup.sh` does both, except that it starts Antigravity on the SDK runtime only).
 
 **Repeating it safely** (crow#1935). When crowd doesn't answer (no connection, a timeout, or a connection closed before the reply), `new-session` exits `75`, and the session may or may not exist. Run it again with the same `--request-key`: a session already created with that key is returned as it is, whatever the other flags say, and otherwise one is created. Only the key is matched, never the name. The key is stored with the session, so this also holds after crowd restarts. A refusal from crowd never exits `75`. `setup.sh` generates a key for each run and does this once by itself, after waiting up to about a minute for crowd to answer `crow find-session --request-key`. A crowd from before the key ignores it, so against one that refuses that lookup `setup.sh` doesn't repeat the request; with a `crow` CLI from before it, `setup.sh` creates the session without a key and never repeats it.
 
@@ -1526,16 +1526,17 @@ Notes:
 
 ### `crow agents runtime-status`
 
-Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code, Codex, OpenCode and Grok Build. For a Codex it can start, also whether Codex is signed in and how much of its plan is used ([crow#1875](https://github.com/corveil/crow/issues/1875)); for an OpenCode it can start, whether Crow's OpenCode is signed in ([crow#2037](https://github.com/corveil/crow/issues/2037)); for a Grok Build it can start, whether that is ([crow#2042](https://github.com/corveil/crow/issues/2042)). Read-only.
+Whether this host can run the Agent SDK runtime ([#1615](https://github.com/corveil/crow/issues/1615)): the bundle `crowd` ships, and the host's Node, Claude Code, Codex, OpenCode, Grok Build and Antigravity. For a Codex it can start, also whether Codex is signed in and how much of its plan is used ([crow#1875](https://github.com/corveil/crow/issues/1875)); for an OpenCode it can start, whether Crow's OpenCode is signed in ([crow#2037](https://github.com/corveil/crow/issues/2037)); for a Grok Build or an Antigravity it can start, whether that is ([crow#2042](https://github.com/corveil/crow/issues/2042), [crow#2044](https://github.com/corveil/crow/issues/2044)). Read-only.
 
 ```bash
 crow agents runtime-status
-crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, codex: .codex.ok, opencode: .opencode.ok, grok: .grok.ok, ready}'
+crow agents runtime-status --refresh | jq '{node: .node.ok, claude: .claude.ok, codex: .codex.ok, opencode: .opencode.ok, grok: .grok.ok, antigravity: .antigravity.ok, ready}'
 crow agents runtime-status | jq '.harnesses'
 crow agents runtime-status | jq '.bundle'
 crow agents runtime-status | jq '.codex_account | {state, method, plan_type, usage: [.usage[] | {window, used_percent}]}'
 crow agents runtime-status | jq -r '.opencode_account | .state, .sign_in_command'
 crow agents runtime-status | jq -r '.grok | .version, .problem'
+crow agents runtime-status | jq -r '.antigravity_account | .state, .sign_in_command'
 ```
 
 | Flag        | Required | Description                                                  |
@@ -1553,7 +1554,8 @@ crow agents runtime-status | jq -r '.grok | .version, .problem'
     "codex_min": "0.171.0",
     "opencode_min": "2.6.7",
     "grok_min": ["1.0.122", "2.0.31"],
-    "harnesses": ["claude", "codex", "opencode", "grok"],
+    "antigravity_min": "1.6.1",
+    "harnesses": ["claude", "codex", "opencode", "grok", "antigravity"],
     "problem": null
   },
   "node": { "found": true, "version": "v22.11.0", "ok": true, "warning": null, "problem": null },
@@ -1561,8 +1563,9 @@ crow agents runtime-status | jq -r '.grok | .version, .problem'
   "codex": { "found": false, "version": null, "ok": false, "warning": null, "problem": "Codex (`codex`) was not found. …" },
   "opencode": { "found": true, "version": "2.6.7", "ok": true, "warning": null, "problem": null },
   "grok": { "found": true, "version": "2.0.31", "ok": true, "warning": null, "problem": null },
+  "antigravity": { "found": true, "version": "1.6.5", "ok": true, "warning": null, "problem": null },
   "ready": true,
-  "harnesses": { "claude": true, "codex": false, "opencode": true, "grok": true },
+  "harnesses": { "claude": true, "codex": false, "opencode": true, "grok": true, "antigravity": true },
   "codex_account": null,
   "opencode_account": {
     "state": "signed_in",
@@ -1579,6 +1582,12 @@ crow agents runtime-status | jq -r '.grok | .version, .problem'
     "sign_in_command": "grok login",
     "problem": null,
     "checked_at": "2026-12-28T10:00:04Z"
+  },
+  "antigravity_account": {
+    "state": "signed_in",
+    "sign_in_command": "agy login",
+    "problem": null,
+    "checked_at": "2026-12-28T10:00:02Z"
   }
 }
 ```
@@ -1609,14 +1618,16 @@ Notes:
 - **`codex`** is the Codex agent's own binary (`defaults.binaries` applies), run as `codex --version` (20 s limit). Older than 0.171.0, or than `bundle.codex_min` when that is newer, is a `problem` and `ok: false` (crow#1872, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md)). `bundle.codex_min` is the floor of the runner's Codex client, null in a bundle built before it.
 - **`opencode`** is the OpenCode agent's own binary (`defaults.binaries` applies), run as `opencode --version` (20 s limit). Older than 2.6.7, or than `bundle.opencode_min` when that is newer, is a `problem` and `ok: false` (crow#2037, [ADR 0050](adr/0050-terminal-only-agents-verdicts.md)).
 - **`grok`** is the Grok Build agent's own binary (`defaults.binaries` applies), run as `grok --version` (20 s limit). Each major version has its own floor: 1.0.122 for 1.x and 2.0.31 for 2.x, or `bundle.grok_min`'s when that is newer. Older is a `problem` and `ok: false`; a newer major passes (crow#2042).
+- **`antigravity`** is the Antigravity agent's own binary (`defaults.binaries` applies), run as `agy --version` (20 s limit). Older than 1.6.1, or than `bundle.antigravity_min` when that is newer, is a `problem` and `ok: false` (crow#2044).
 - **`bundle.harnesses`** is what the bundle's runner starts, as `agent-runner.mjs --check` listed it when the bundle was built (crow#1872). `null` from a bundle built before it, whose runner starts `claude` only.
-- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and at least one of `claude`, `codex`, `opencode` and `grok` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A session's start is refused while its agent's entry is false. A harness found but unable to run while another one runs is a warning in the log line, not a problem.
+- **`ready`** is true when the bundle is present and speaks this `crowd`'s protocol, `node` is `ok`, and at least one of `claude`, `codex`, `opencode`, `grok` and `antigravity` is `ok` and in `bundle.harnesses`. **`harnesses`** says which agent's sessions this host can start: the binary is `ok` and the runner starts it. A session's start is refused while its agent's entry is false. A harness found but unable to run while another one runs is a warning in the log line, not a problem.
 - **`codex_account`** is Codex's sign-in (crow#1875, [ADR 0042](adr/0042-codex-on-the-sdk-runtime.md) decision 8), asked only of a Codex in `harnesses`, else null. The bundle's runner starts a `codex app-server` of its own and asks Codex's `account/read`, then, for a ChatGPT sign-in, `account/rateLimits/read` (15 s limit in all). It runs after the host check, never inside it: a session's start never waits on it, and only this verb does (up to the check's 20 s plus those 15 s; the CLI and the web wait 60 s). Until it answers, a new check carries the last answer. Crow never reads Codex's credential files, never signs it in, and never returns the email. `state` is `signed_in`, `signed_out` (the configured provider needs an OpenAI sign-in and has none) or `not_required` (it takes its own key); null with a `problem` when Codex couldn't be asked. `method` is Codex's own word for the sign-in (`chatgpt`, `apiKey`). Signed out is a warning, not a problem: run `codex login` in a terminal, then `--refresh`.
 - **`codex_account.usage`** is the plan's windows, `five_hour` and `seven_day` first: the check's read, kept current by every Codex SDK session's rate-limit updates, each window its newest (`observed_at`). `status` is `rejected` while a window is at its limit, until `resets_at`. A window whose `resets_at` has passed is left out until its next reading: its number is from before the reset. Empty on an API key or signed out.
 - Versions only, never paths, like `agents list`.
 - **`opencode_account`** is whether Crow's OpenCode is signed in (crow#2037), asked only of an OpenCode in `harnesses`, else null. Crow's OpenCode keeps its sign-ins in a database of its own, so yours don't count, and Crow never reads or copies them. The bundle's runner starts an `opencode serve` of its own there, without your OpenCode config, and asks which providers it is connected to (15 s limit, beside Codex's check and like it after the host check). `state` is `signed_in` (a sign-in is stored there), `environment` (none is, but a provider's key is in the environment) or `signed_out`; null with a `problem` when it couldn't be asked. `providers` has each one's name, its `source` (`stored` or `environment`) and the environment `variable`'s name, never a key. `sign_in_command` is what to run in a terminal to sign in. Signed out is a warning, not a problem: a workspace with a gateway, or a provider whose key is in your OpenCode config, needs no sign-in. Without either, and with no model chosen, a session runs on a free model OpenCode hosts, and a warning in the session says so.
 - **`grok_account`** is whether Grok Build is signed in (crow#2042), asked only of a Grok Build in `harnesses`, else null. The bundle's runner starts a `grok agent stdio`, reads the names of the ways to sign in that it lists, and ends it (35 s limit, beside the other two checks). `state` is `signed_in`, `environment` (no stored sign-in, but an API key) or `signed_out`; null with a `problem` when it couldn't be asked. Never a token, a key or an account's name. Signed out is a warning, not a problem: a workspace with a gateway, or a model in your Grok config with its own key, needs no sign-in.
-- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …". A Codex it can start gets a line of its own for its sign-in, once the probe answers: `Codex sign-in: signed in (chatgpt).`, or a `WARNING:` line that says to run `codex login`. So does an OpenCode it can start: `Crow's OpenCode sign-in: signed in (2 providers).`, or a `WARNING:` line with the command to run. And so does a Grok Build it can start: `Grok Build sign-in: signed in.`
+- **`antigravity_account`** is whether Antigravity is signed in (crow#2044), asked only of an Antigravity in `harnesses`, else null. The bundle's runner runs `agy login --status` and reads its exit code (25 s limit, beside the other checks). `state` is `signed_in` or `signed_out`; null with a `problem` when it couldn't be asked. Never a token or an account's name. Signed out is a warning, not a problem: an API key of your own needs no sign-in.
+- `crowd` checks at startup (off the startup path; it never blocks or fails it) and again when `config.json` changes, then answers from that cache. It logs one line per distinct result: "Agent SDK runtime ready: …" or "WARNING: Agent SDK runtime not ready: …". A Codex it can start gets a line of its own for its sign-in, once the probe answers: `Codex sign-in: signed in (chatgpt).`, or a `WARNING:` line that says to run `codex login`. So does an OpenCode it can start: `Crow's OpenCode sign-in: signed in (2 providers).`, or a `WARNING:` line with the command to run. And so do a Grok Build and an Antigravity it can start: `Grok Build sign-in: signed in.`, `Antigravity sign-in: signed in.`
 
 ### `crow agents auth-status`
 
@@ -3873,7 +3884,7 @@ crow start-preview --url "https://github.com/corveil/crow/pull/2012" | jq '{kind
 
 ### `crow start-options`
 
-List the agents New offers, Claude Code, Codex, OpenCode and Grok Build, and what each takes ([crow#1988](https://github.com/corveil/crow/issues/1988)).
+List the agents New offers, Claude Code, Codex, OpenCode, Grok Build and Antigravity, and what each takes ([crow#1988](https://github.com/corveil/crow/issues/1988)).
 
 ```bash
 crow start-options
@@ -3988,7 +3999,7 @@ crow spawn-child --host "Mac mini" --workspace Corveil --repo crow --task "Bump 
 | `--base-branch` | no       | With `--task`: the branch to start from, which must exist on `origin`. Default: the repo's default branch |
 | `--no-notify`   | no       | Send the parent no [child notices](automation.md#child-notices) about this child. Default: notices on |
 | `--host`        | no       | For a session with no parent: the machine it runs on, `this`, another machine's label or id, or `auto` (the `machines.picker` trial). Needs `--workspace`, `--repo` and `--task` |
-| `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the child's agent runs](#the-agent-a-session-starts-with): Claude Code, Codex, OpenCode or Grok Build. Not with another machine as `--host` |
+| `--agent`, `--model`, `--effort`, `--permission-mode` | no | [How the child's agent runs](#the-agent-a-session-starts-with): Claude Code, Codex, OpenCode, Grok Build or Antigravity. Not with another machine as `--host` |
 
 **`--task`** makes `{devRoot}/{workspace}/{repo}-{slug}` on `feature/{slug}`, the slug made from the task as `start-work` makes one from a title, with `-2`, `-3` … when the folder, the branch or the session name is taken. The repo must be cloned in the workspace folder; otherwise it is refused, naming the path it looked for. The PR the child opens is linked to it by its branch. The first message asks the child to write that PR's body itself, not with `gh pr create --fill`, giving the task (or a summary of it) and how it verified the change: with no ticket, the body is the PR's only why ([ADR 0039](adr/0039-a-thread-needs-no-ticket.md) rule 5).
 

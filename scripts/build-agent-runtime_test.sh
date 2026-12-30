@@ -116,6 +116,12 @@ printf "export const GROK_VERSION_FLOORS = ['1.2'];\n" > "$TMP/pkg/grok-versions
 check_rc "a Grok Build floor that isn't X.Y.Z fails" 1 agent_runtime_grok_min "$TMP/pkg"
 check "the real grok-versions.mjs" '["1.0.122","2.0.31"]' \
   "$(agent_runtime_grok_min "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
+printf "export const ANTIGRAVITY_VERSION_FLOOR = '1.2.3';\n" > "$TMP/pkg/antigravity-versions.mjs"
+check "reads ANTIGRAVITY_VERSION_FLOOR from antigravity-versions.mjs" "1.2.3" "$(agent_runtime_antigravity_min "$TMP/pkg")"
+printf "export const ANTIGRAVITY_VERSION_FLOOR = '1.2';\n" > "$TMP/pkg/antigravity-versions.mjs"
+check_rc "an Antigravity floor that isn't X.Y.Z fails" 1 agent_runtime_antigravity_min "$TMP/pkg"
+check "the real antigravity-versions.mjs" "1.6.1" \
+  "$(agent_runtime_antigravity_min "$SCRIPT_DIR/../Packages/CrowDaemon/agent-runtime")"
 
 echo "agent_runtime_smoke"
 # Fixture bundles: each prints what a built agent-runtime.mjs might.

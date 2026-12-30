@@ -99,21 +99,21 @@ public struct StartOptionsCommand: ParsableCommand {
         commandName: "start-options",
         abstract: "List the agents a session can start with, and their models, efforts and modes",
         discussion: """
-        One row per agent New offers (Claude Code, Codex, OpenCode and Grok Build): whether it is \
+        One row per agent New offers (Claude Code, Codex, OpenCode, Grok Build and Antigravity): whether it is \
         installed (available), the runtime a work session, a Manager and a \
         review would get, sdk_problem when this host can't start it on the SDK \
         runtime, and its models, effort_levels and permission_modes. The models \
         are the ones a running session last reported. manager_permission_modes and \
         manager_permission_mode are the modes a Manager on that agent takes and the \
         one it starts in: OpenCode's have auto only while the operator lets its \
-        Managers run without asking, and Grok Build has only plan and default. defaults names the agent \
+        Managers run without asking, Grok Build has only plan and default, and Antigravity has no auto. defaults names the agent \
         and mode each kind of session starts with.
         """)
 
     public init() {}
 
     public func run() throws {
-        // The first call may wait for crowd's check of the Codex, OpenCode and Grok binaries.
+        // The first call may wait for crowd's check of the Codex, OpenCode, Grok and Antigravity binaries.
         printJSON(try rpc("start-options", timeoutSeconds: 60))
     }
 }

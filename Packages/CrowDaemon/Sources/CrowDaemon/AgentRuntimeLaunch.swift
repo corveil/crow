@@ -32,7 +32,16 @@ enum AgentRuntimeLaunch {
     /// over a minute to load a session, and the supervisor waits that out
     /// (`AgentRuntimeSupervisor.Timing.grokStart`). The clients wait longer
     /// still (`crow start-agent`, `crow send` and the web UI's table).
-    static func limit(for agent: AgentKind) -> Duration { agent == .grok ? .seconds(160) : limit }
+    ///
+    /// Antigravity's is a little longer too (crow#2044): its runner first waits
+    /// for an earlier `agy` of the session to end.
+    static func limit(for agent: AgentKind) -> Duration {
+        switch agent {
+        case .grok: .seconds(160)
+        case .antigravity: .seconds(75)
+        default: limit
+        }
+    }
 
     /// The steps the call waits on, named in a timeout.
     enum Step: String, Sendable {
