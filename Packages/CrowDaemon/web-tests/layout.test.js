@@ -19,7 +19,9 @@ const { findChrome, launch } = require('./browser');
 //     and none covering another;
 //   - the release card (crow#2017) stays on screen while an SDK session's log
 //     scrolls and above a terminal, fits both widths, leaves the session most
-//     of the screen, and can be read in both themes and worked by keyboard.
+//     of the screen, and can be read in both themes and worked by keyboard;
+//   - Settings slides in when it opens and then holds still: a click in its
+//     menu moves neither the window nor the menu.
 //
 // Needs a Chrome. Without one it is skipped, except in CI, where that fails.
 // CROW_WEB_TEST_SHOTS=<dir> also saves a screenshot of each state.
@@ -764,6 +766,66 @@ async function releaseCards(chrome, where, size) {
   await page.close();
 }
 
+// ---------------------------------------------------------------------------
+// Settings holds still once open: render() rebuilds its nodes on every click.
+// ---------------------------------------------------------------------------
+async function settings(chrome) {
+  // Short enough that the menu and the sections scroll.
+  const page = await chrome.open({ width: 1280, height: 400 });
+  await page.run(async () => {
+    window.__server['get-config'] = { config: '{}', dev_root: '/work' };
+    await window.openSettings('general');
+  });
+  const first = await page.run(() => document.querySelector('.settings-modal').getAnimations().length);
+  check('Settings slides in when it opens', first === 1, first + ' animations');
+  await page.run(() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {}))).then(() => true));
+
+  const moved = await page.run(() => {
+    const at = () => { const r = document.querySelector('.settings-modal').getBoundingClientRect(); return [r.left, r.top, r.width, r.height].join(); };
+    const rail = () => document.querySelector('.settings-rail');
+    const still = at();
+    rail().scrollTop = 40;
+    const out = rail().scrollTop === 40 ? [] : ['the menu does not scroll, so this proves nothing'];
+    for (const tab of [...document.querySelectorAll('.settings-rail-item')].map((i) => i.dataset.tab).reverse()) {
+      document.querySelector('.settings-rail-item[data-tab="' + tab + '"]').click();
+      if (window.settingsActiveTab() !== tab) out.push(tab + ': did not open');
+      if (at() !== still) out.push(tab + ': the window went from ' + still + ' to ' + at());
+      if (document.querySelector('.settings-modal').getAnimations().length) out.push(tab + ': the window slides in again');
+      if (rail().scrollTop !== 40) out.push(tab + ': the menu scrolled to ' + rail().scrollTop);
+    }
+    return out;
+  });
+  check('a click in the menu moves neither the window nor the menu', moved.length === 0, moved.join('\n       '));
+
+  const scroll = await page.run(() => {
+    const body = () => document.querySelector('.settings-body');
+    window.setSettingsTab('notifications');
+    body().scrollTop = 60;
+    window.setSettingsTab('notifications');
+    const same = body().scrollTop;
+    window.setSettingsTab('general');
+    return [same, body().scrollTop];
+  });
+  check('a redrawn section keeps its place, and another one starts at its top', scroll.join() === '60,0', scroll.join());
+
+  const editor = await page.run(async () => {
+    const press = (sel, text) => [...document.querySelectorAll(sel + ' button')].find((b) => text.test(b.textContent)).click();
+    const count = () => {
+      const o = document.querySelector('.settings-subform-overlay');
+      return o.getAnimations().length + o.querySelector('.settings-modal').getAnimations().length;
+    };
+    window.setSettingsTab('jobs');
+    press('.settings-body', /add job|new job/i);
+    const opened = count();
+    await Promise.all(document.getAnimations().map((a) => a.finished.catch(() => {})));
+    press('.settings-subform-overlay', /add prompt/i);
+    return [opened, count()];
+  });
+  check('the job editor slides in once, not again when it redraws', editor.join() === '2,0', editor.join());
+  await shot(page, 'desktop-settings-editor');
+  await page.close();
+}
+
 (async () => {
   const bin = findChrome();
   if (!bin) {
@@ -805,6 +867,8 @@ async function releaseCards(chrome, where, size) {
     console.log('The CI chip:');
     await ciChips(chrome, 'desktop', DESKTOP);
     await ciChips(chrome, 'phone', PHONE);
+    console.log('Settings:');
+    await settings(chrome);
   } finally {
     await chrome.close();
   }
