@@ -48,12 +48,15 @@ BASE_BRANCH=""
 # How the agent runs (#1622): --runtime terminal|sdk, or empty for the
 # configured default. SESSION_RUNTIME is what crowd resolved for the session.
 # SDK_AGENT_KIND is the agent an explicit --runtime sdk runs (crow#1872:
-# claude-code, codex, opencode or grok), resolved at parse_args; SESSION_AGENT_KIND
-# is the agent crowd gave the session.
+# claude-code, codex, opencode, grok or antigravity), resolved at parse_args;
+# SESSION_AGENT_KIND is the agent crowd gave the session.
 RUNTIME=""
 SESSION_RUNTIME=""
 SDK_AGENT_KIND=""
 SESSION_AGENT_KIND=""
+# This script has no terminal launch for Antigravity (crow#2044).
+ANTIGRAVITY_SDK_OFF="Antigravity starts on the SDK runtime only, and that is off: turn it on for work sessions (crow agents set --sdk-runtime true --work-runtime sdk)"
+ANTIGRAVITY_NEEDS_SDK="Antigravity starts on the SDK runtime only: pass --runtime sdk, or make it the default for work sessions (crow agents set --sdk-runtime true --work-runtime sdk)"
 # An SDK session's model, effort and permission mode (crow#1988), passed to
 # `crow new-session`, which checks them. Empty: the session's defaults.
 MODEL=""
@@ -649,7 +652,8 @@ Optional:
   --pr-url <url>             Existing PR URL
   --pr-branch <branch>       Existing PR branch name
   --prompt-content <path>    Path to LLM-written prompt file
-  --agent-kind <kind>        Coding agent: claude-code | cursor | codex | opencode | grok | muse.
+  --agent-kind <kind>        Coding agent: claude-code | cursor | codex | opencode | grok | antigravity | muse.
+                             antigravity runs on the SDK runtime only (--runtime sdk).
                              Defaults to agentsByKind["work"] then
                              defaultAgentKind from {devRoot}/.claude/config.json
                              (final fallback: claude-code).
@@ -658,8 +662,8 @@ Optional:
                              honored when the resolved agent is claude-code.
   --runtime <terminal|sdk>   How the agent runs. sdk starts the agent on the
                              Agent SDK runtime (no terminal); it needs the SDK
-                             runtime on and claude-code, codex, opencode or grok, and takes
-                             no --agent-binary / --claude-binary. Defaults to the
+                             runtime on and claude-code, codex, opencode, grok or
+                             antigravity, and takes no --agent-binary / --claude-binary. Defaults to the
                              configured runtime for work sessions.
   --model <model>            The SDK session's model.
   --effort <level>           The SDK session's effort level.
@@ -763,15 +767,15 @@ parse_args() {
   # Validate --agent-kind early so bad values fail fast rather than at launch.
   if [[ -n "$AGENT_KIND" ]]; then
     case "$AGENT_KIND" in
-      claude-code|cursor|codex|opencode|grok|muse) ;;
-      *) die "parse_args" "Unknown --agent-kind: $AGENT_KIND (expected claude-code | cursor | codex | opencode | grok | muse)" ;;
+      claude-code|cursor|codex|opencode|grok|antigravity|muse) ;;
+      *) die "parse_args" "Unknown --agent-kind: $AGENT_KIND (expected claude-code | cursor | codex | opencode | grok | antigravity | muse)" ;;
     esac
   fi
 
   # --runtime (#1622). sdk is refused here, before anything is created, unless
-  # the agent is Claude Code, Codex (crow#1872), OpenCode (crow#2037) or Grok
-  # Build (crow#2042): the agent kind is resolved now (flag, then config), not at
-  # launch. The SDK runner's binary comes from Crow's config, so a binary
+  # the agent is Claude Code, Codex (crow#1872), OpenCode (crow#2037), Grok Build
+  # (crow#2042) or Antigravity (crow#2044): the agent kind is resolved now (flag,
+  # then config), not at launch. The SDK runner's binary comes from Crow's config, so a binary
   # override has nothing to apply to.
   if [[ -n "$RUNTIME" ]]; then
     case "$RUNTIME" in
@@ -779,12 +783,17 @@ parse_args() {
       *) die "parse_args" "Unknown --runtime: $RUNTIME (expected terminal | sdk)" ;;
     esac
   fi
+  if [[ "$RUNTIME" == "terminal" ]]; then
+    local terminal_kind="$AGENT_KIND"
+    [[ -n "$terminal_kind" ]] || terminal_kind=$(read_agent_kind_from_config "work")
+    [[ "$terminal_kind" != "antigravity" ]] || die "parse_args" "$ANTIGRAVITY_NEEDS_SDK"
+  fi
   if [[ "$RUNTIME" == "sdk" ]]; then
     local sdk_kind="$AGENT_KIND"
     [[ -n "$sdk_kind" ]] || sdk_kind=$(read_agent_kind_from_config "work")
     case "$sdk_kind" in
-      claude-code|codex|opencode|grok) SDK_AGENT_KIND="$sdk_kind" ;;
-      *) die "parse_args" "--runtime sdk runs Claude Code, Codex, OpenCode and Grok Build only; the agent kind is $sdk_kind" ;;
+      claude-code|codex|opencode|grok|antigravity) SDK_AGENT_KIND="$sdk_kind" ;;
+      *) die "parse_args" "--runtime sdk runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only; the agent kind is $sdk_kind" ;;
     esac
     if [[ -n "$AGENT_BINARY" || -n "$CLAUDE_BINARY" ]]; then
       die "parse_args" "--runtime sdk takes no --agent-binary or --claude-binary: the SDK runtime's agent binary comes from Crow's config (defaults.binaries)"
@@ -1023,6 +1032,54 @@ preflight() {
   log "Resolved crow binary: $CROW_BIN"
   if ! command -v git >/dev/null 2>&1; then
     die "preflight" "git binary not found in PATH"
+  fi
+}
+
+# Whether `key` is true in the JSON object `object` of a `crow` answer on stdin:
+# true, false, or nothing when the answer doesn't say.
+json_flag_in() { # json_flag_in <object> <key>
+  tr -d '\n' | sed 's/[[:space:]]*:[[:space:]]*/:/g' | grep -oE "\"$1\":\{[^}]*\}" | head -1 \
+    | grep -oE "\"$2\":(true|false)" | head -1 | cut -d: -f2
+}
+
+# Refuse an Antigravity start that can't work while there is nothing to clean up
+# (crow#2044), as `crow start-work` does. This script has no terminal launch for
+# it, and Crow has no gateway route for it. Without this, new-session or
+# launch_agent refuses it once the worktree is there, and launch_agent once the
+# session is there too and the ticket has moved. The answers are crowd's. One it
+# doesn't give (an older crowd) refuses nothing here: those two steps still do.
+check_antigravity() {
+  [[ "$SKIP_LAUNCH" != "true" ]] || return 0
+  local kind="$AGENT_KIND"
+  if [[ -n "$SESSION_ID" ]]; then
+    resolve_session_runtime || return 0
+    [[ "$SESSION_RUNTIME" != "sdk" ]] || kind="$SESSION_AGENT_KIND"
+  fi
+  [[ -n "$kind" ]] || kind=$(read_agent_kind_from_config "work")
+  [[ "$kind" == "antigravity" ]] || return 0
+
+  local answer
+  if answer=$("$CROW_BIN" gateway get --workspace "$WORKSPACE" 2>/dev/null) \
+      && grep -qE '"gateway_set"[[:space:]]*:[[:space:]]*true' <<< "$answer"; then
+    die "check_antigravity" "Workspace $WORKSPACE sends agents through a gateway, and Crow can't send Antigravity through one yet. Use another agent, or a workspace without a gateway."
+  fi
+  if [[ -n "$SESSION_ID" ]]; then
+    [[ "$SESSION_RUNTIME" == "sdk" ]] || die "check_antigravity" "$ANTIGRAVITY_NEEDS_SDK"
+    return 0
+  fi
+
+  # An explicit --runtime sdk needs the SDK runtime on. Without one it must also be the default for work sessions.
+  answer=$("$CROW_BIN" agents list 2>/dev/null) || answer=""
+  answer=$(tr -d '\n' <<< "$answer" | sed 's/[[:space:]]*:[[:space:]]*/:/g')
+  if [[ "$answer" == *'"sdk_runtime":{'* ]]; then
+    answer="${answer#*\"sdk_runtime\":}"
+    [[ "$answer" != *'"enabled":false'* ]] || die "check_antigravity" "$ANTIGRAVITY_SDK_OFF"
+    if [[ -z "$RUNTIME" ]] && grep -oE '"effective":\{[^}]*\}' <<< "$answer" | grep -q '"work":"terminal"'; then
+      die "check_antigravity" "$ANTIGRAVITY_NEEDS_SDK"
+    fi
+  fi
+  if [[ "$("$CROW_BIN" agents runtime-status 2>/dev/null | json_flag_in harnesses antigravity)" == "false" ]]; then
+    die "check_antigravity" "This host can't start Antigravity on the SDK runtime. crow agents runtime-status says why."
   fi
 }
 
@@ -1403,7 +1460,8 @@ create_session() {
     # The runtime and the agent (#1622). crowd resolves the session's runtime
     # from these: an explicit --runtime wins, else the configured default,
     # which only applies to an agent the SDK runs (Claude Code, and Codex,
-    # OpenCode and Grok Build where this host can start them), so it must see the real harness.
+    # OpenCode, Grok Build and Antigravity where this host can start them), so it
+    # must see the real harness.
     if [[ "$RUNTIME" == "sdk" ]]; then
       ns_args+=(--runtime sdk --agent "${SDK_AGENT_KIND:-claude-code}")
     else
@@ -2415,7 +2473,8 @@ launch_muse() {
 # route and key itself; a refusal names what is missing (the host's codex, or
 # a runner build that can't start Codex). OpenCode (crow#2037) and Grok Build
 # (crow#2042) get their gateway the same way, and no hooks: their runner reports
-# the session's state.
+# the session's state. So does Antigravity's (crow#2044), which crowd refuses in
+# a workspace with a gateway.
 launch_sdk() {
   local prompt_path="$1"
   local label
@@ -2574,7 +2633,8 @@ launch_agent() {
     opencode)    launch_opencode "$prompt_path" "$override_bin" ;;
     grok)        launch_grok "$prompt_path" "$override_bin" ;;
     muse)        launch_muse "$prompt_path" "$override_bin" ;;
-    *) die "launch_agent" "Unknown agent kind: $kind (expected claude-code | cursor | codex | opencode | grok | muse)" ;;
+    antigravity) die "launch_agent" "$ANTIGRAVITY_NEEDS_SDK" ;;
+    *) die "launch_agent" "Unknown agent kind: $kind (expected claude-code | cursor | codex | opencode | grok | antigravity | muse)" ;;
   esac
 }
 
@@ -2609,6 +2669,7 @@ main() {
   preflight
 
   validate_worktree_path
+  check_antigravity
   setup_worktree
   create_session
   write_settings_local

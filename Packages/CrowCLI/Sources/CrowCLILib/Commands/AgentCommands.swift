@@ -87,17 +87,19 @@ public struct AgentsList: ParsableCommand {
 public struct AgentsRuntimeStatus: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "runtime-status",
-        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code, Codex, OpenCode and Grok Build",
+        abstract: "Show whether this host can run the Agent SDK runtime: the bundle, Node, Claude Code, Codex, OpenCode, Grok Build and Antigravity",
         discussion: """
         `bundle` is the Agent SDK runtime crowd ships: whether it is present, \
         its protocol, the SDK and Claude Code versions it was built with, and \
-        the oldest Codex and OpenCode it accepts (`codex_min`, `opencode_min`), \
+        the oldest Codex, OpenCode and Antigravity it accepts (`codex_min`, \
+        `opencode_min`, `antigravity_min`), \
         and the oldest Grok Build of each major version (`grok_min`). \
-        `node`, `claude`, `codex`, `opencode` and `grok` are what crowd found on this host (versions only, never \
+        `node`, `claude`, `codex`, `opencode`, `grok` and `antigravity` are what crowd found on this host (versions only, never \
         paths). `harnesses` says which agents this host can start on it, and \
         `ready` is true when the bundle and Node can run at least one. Node \
         must be 18.14.0 or newer, Codex 0.171.0 or newer, OpenCode 2.6.7 or \
-        newer, and Grok Build 1.0.122 or a newer 1.x, or 2.0.31 or a newer 2.x. A Claude Code older than the SDK's version is a warning, not a failure.
+        newer, Grok Build 1.0.122 or a newer 1.x, or 2.0.31 or a newer 2.x, and \
+        Antigravity 1.6.1 or newer. A Claude Code older than the SDK's version is a warning, not a failure.
 
         `codex_account` is Codex's sign-in (signed_in, signed_out or \
         not_required) and its 5-hour and weekly usage, asked of Codex itself \
@@ -117,10 +119,14 @@ public struct AgentsRuntimeStatus: ParsableCommand {
         itself which sign-ins it has; it never reads or copies its credential \
         file. Signed out, run `grok login`.
 
+        `antigravity_account` is Antigravity's sign-in: signed_in or \
+        signed_out, which Crow asks with `agy login --status`; it never reads \
+        its token. Signed out, run `agy login`.
+
         crowd checks at startup and when config.json changes, and answers from \
         that cache. --refresh checks again now (the `--version` of `claude`, \
-        `codex`, `opencode` and `grok` can take up to 20 seconds, and the \
-        sign-ins up to 15 more, or 35 with Grok Build). Whether a session can start never \
+        `codex`, `opencode`, `grok` and `agy` can take up to 20 seconds, and the \
+        sign-ins up to 15 more, 25 with Antigravity or 35 with Grok Build). Whether a session can start never \
         waits on a sign-in.
         """
     )
@@ -132,9 +138,9 @@ public struct AgentsRuntimeStatus: ParsableCommand {
 
     public func run() throws {
         let params: [String: JSONValue] = refresh ? ["refresh": .bool(true)] : [:]
-        // node --version (5 s), and claude, codex, opencode and grok --version
-        // (20 s each) run in parallel, then the sign-in probes (15 s,
-        // Grok Build's 35 s, in parallel too).
+        // node --version (5 s), and claude, codex, opencode, grok and agy
+        // --version (20 s each) run in parallel, then the sign-in probes (15 s,
+        // Antigravity's 25 s, Grok Build's 35 s, in parallel too).
         printJSON(try rpc("agent-runtime-status", params: params, timeoutSeconds: 60))
     }
 }
@@ -191,7 +197,7 @@ public struct AgentsSet: ParsableCommand {
         (the primary Manager, when it is first created, included) get. Coding \
         sessions, reviews, scheduled jobs and Managers can run on the SDK in \
         this release with Claude Code, Codex or OpenCode, and coding sessions \
-        with Grok Build too (all but Claude Code where `crow agents \
+        with Grok Build or Antigravity too (all but Claude Code where `crow agents \
         runtime-status` says this host can start them); \
         anything else stays in a terminal. --sdk-continue-after-restart true|false decides whether, \
         after an SDK session's runner exits mid-turn and Crow resumes the \

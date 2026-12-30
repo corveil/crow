@@ -343,6 +343,7 @@
     renderCodexCard(body);
     renderOpencodeCard(body);
     renderGrokCard(body);
+    renderAntigravityCard(body);
     renderAwsCard(body);
     renderReleaseUrlsCard(body);
     body.appendChild(S.group('Corveil'));
@@ -1332,6 +1333,7 @@
   let codexCard = null;          // the mounted card, replaced on every repaint
   let opencodeCard = null;       // OpenCode's, drawn from the same answer (crow#2037)
   let grokCard = null;           // Grok Build's, likewise (crow#2042)
+  let antigravityCard = null;    // Antigravity's, likewise (crow#2044)
 
   function renderCodexCard(body) {
     if (!claudeCardVisible()) { codexCard = null; return; }
@@ -1340,7 +1342,7 @@
     loadCodexStatus(false);
   }
 
-  // Mounted after Codex's card, whose read fills all three.
+  // Mounted after Codex's card, whose read fills all four.
   function renderOpencodeCard(body) {
     if (!claudeCardVisible()) { opencodeCard = null; return; }
     opencodeCard = buildOpencodeCard();
@@ -1351,6 +1353,12 @@
     if (!claudeCardVisible()) { grokCard = null; return; }
     grokCard = buildGrokCard();
     body.appendChild(grokCard);
+  }
+
+  function renderAntigravityCard(body) {
+    if (!claudeCardVisible()) { antigravityCard = null; return; }
+    antigravityCard = buildAntigravityCard();
+    body.appendChild(antigravityCard);
   }
 
   // The cards show one `agent-runtime-status` answer, so all repaint.
@@ -1369,6 +1377,11 @@
       const next = buildGrokCard();
       grokCard.replaceWith(next);
       grokCard = next;
+    }
+    if (antigravityCard && antigravityCard.isConnected) {
+      const next = buildAntigravityCard();
+      antigravityCard.replaceWith(next);
+      antigravityCard = next;
     }
   }
 
@@ -1558,6 +1571,50 @@
       row.appendChild(el('code', 'st-opencode-command', String(acct.sign_in_command || 'grok login')));
       row.appendChild(el('div', 'st-claude-note',
         'A workspace with a gateway, or a model in your Grok config with its own key, needs no sign-in.'));
+    }
+    if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
+    return row;
+  }
+
+  // ---- Antigravity (crow#2044) ---------------------------------------------
+  //
+  // Sessions run as the user's own Antigravity sign-in. crowd's host check asks
+  // `agy login --status`; Crow never reads its token and never signs it in.
+  function buildAntigravityCard() {
+    const card = el('div', 'st-claude st-antigravity');
+    card.appendChild(S.group('Antigravity'));
+    card.appendChild(el('div', 'st-help',
+      "The sign-in Agent SDK sessions use: your own Antigravity's. Crow asks Antigravity itself; it never asks for or "
+      + "reads its token, and never signs it in. A workspace with a gateway can't run Antigravity on the Agent SDK yet."));
+    fillHostAccountCard(card, 'Antigravity', antigravityAccountRow, codexStatus && codexStatus.antigravity_account);
+    return card;
+  }
+
+  function antigravityAccountRow(st) {
+    const row = el('div', 'st-claude-account');
+    const acct = st.antigravity_account;
+    const head = el('div', 'st-claude-head');
+    head.appendChild(el('span', 'st-claude-dot' + (acct && acct.state === 'signed_in' ? ' on' : '')));
+    head.appendChild(el('span', 'st-claude-name', 'Antigravity'));
+    const states = { signed_in: 'Signed in', signed_out: 'Not signed in' };
+    head.appendChild(el('span', 'st-claude-state', acct ? states[acct.state] || 'Unknown' : 'Not checked'));
+    row.appendChild(head);
+
+    const a = st.antigravity || {};
+    if (!acct) {
+      // Asked only of an Antigravity the SDK runtime can start here.
+      const why = a.problem || (a.found ? "The SDK runtime can't start this Antigravity here." : null);
+      row.appendChild(el('div', 'st-claude-note', why
+        ? why + ' Crow asks for the sign-in once it can.'
+        : 'Antigravity (`agy`) was not found on the machine running crowd.'));
+      return row;
+    }
+    if (a.version) row.appendChild(el('div', 'st-claude-sub', 'Version ' + a.version));
+    if (acct.state === 'signed_out') {
+      row.appendChild(el('div', 'st-claude-note',
+        'To sign in, run this in a terminal on the machine running crowd, then Recheck:'));
+      row.appendChild(el('code', 'st-opencode-command', String(acct.sign_in_command || 'agy login')));
+      row.appendChild(el('div', 'st-claude-note', 'An API key of your own needs no sign-in.'));
     }
     if (acct.problem) row.appendChild(el('div', 'st-claude-problem', String(acct.problem)));
     return row;

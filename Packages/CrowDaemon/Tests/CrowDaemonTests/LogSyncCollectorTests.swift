@@ -629,6 +629,8 @@ import SQLite3
                 default: return sources[worktree] ?? []
                 }
             },
+            // Not the shared registry: other suites register agents in it.
+            harnessKinds: { [.claudeCode] },
             locateConversation: { _, _, _ in nil },
             log: LogSyncLog(sink: { lines.append($0) }),
             skipBoard: skipBoard)

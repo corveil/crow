@@ -147,7 +147,7 @@ public enum AgentRuntimeEnvironment {
     ) -> [String: String] {
         switch session.agentKind {
         case .codex: return codexProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
-        case .openCode, .grok: return relayProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
+        case .openCode, .grok, .antigravity: return relayProcessEnvironment(sessionID: session.id, base: base, devRoot: devRoot)
         default: break
         }
         let account = account(for: session.kind, match: match, workspaces: workspaces, loginEnv: base, home: home)
@@ -261,13 +261,14 @@ public enum AgentRuntimeEnvironment {
 
     // MARK: - A runner that relays to the gateway: OpenCode (crow#2037), Grok Build (crow#2042)
 
-    /// The environment of an OpenCode or a Grok Build session's runner: as
+    /// The environment of an OpenCode, a Grok Build or an Antigravity session's runner: as
     /// ``codexProcessEnvironment(sessionID:base:devRoot:)``, and like it with
     /// no gateway variable, Claude's or Crow's, until
     /// ``applyCodexGateway(_:key:sessionID:crowVersion:)`` puts Crow's in for a
     /// session its gateway routes. The runner points OpenCode at Crow's
     /// database and folder itself (`opencodeServerEnv`), so nothing here
-    /// names them; Grok Build runs on the user's own `GROK_HOME`.
+    /// names them; Grok Build runs on the user's own `GROK_HOME`, and
+    /// Antigravity on their own `~/.gemini`, with no relay (crow#2044).
     public static func relayProcessEnvironment(
         sessionID: UUID, base: [String: String], devRoot: String? = nil
     ) -> [String: String] {
@@ -327,6 +328,23 @@ public enum AgentRuntimeEnvironment {
             guard (environment[CodexGatewayArgs.keyEnvVar] ?? "").isEmpty else { return nil }
             return "Crow couldn't read its workspace's gateway key, and doesn't send \(agent) past the gateway."
         }
+    }
+
+    /// Why `agent` can't run in a workspace with this gateway at all, nil when
+    /// it can or there is none (crow#2044). Antigravity takes only a gateway
+    /// that speaks Gemini's format, which Crow has no relay for, and a command
+    /// `agy` runs can read a key `agy` was given (crow#2043). It is refused
+    /// rather than sent past the gateway.
+    public static func noRouteRefusal(for gateway: WorkspaceGateway?, agent: AgentKind) -> String? {
+        guard agent == .antigravity, let gateway, !gateway.isEmpty else { return nil }
+        return "Its workspace sends agents through a gateway. Crow can't send Antigravity through one yet, and doesn't "
+            + "send it past the gateway. Use another agent, or a workspace without a gateway."
+    }
+
+    /// An Antigravity runner's own `start` options (crow#2044): `exclude_env`,
+    /// as Codex's. It runs no review, and never gets a gateway.
+    public static func antigravityStartOptions() -> [String: JSONValue] {
+        ["exclude_env": .array(codexSecretVariables.map { .string($0) })]
     }
 
     /// An OpenCode runner's own `start` options for its workspace's `gateway`:

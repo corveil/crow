@@ -91,6 +91,12 @@ import Testing
         "grok-2x-rejection",
         "grok-2x-subagent",
         "grok-2x-turn",
+        // Antigravity's, from recordings of 1.6.5 (crow#2044).
+        "antigravity-failed-turn",
+        "antigravity-rejection",
+        "antigravity-self-started",
+        "antigravity-subagent",
+        "antigravity-turn",
         // Claude Code's suggested next message after each turn (crow#1734).
         // Last: the projection tests play every scenario in one session and
         // want it to end on a completed turn.
@@ -98,10 +104,11 @@ import Testing
     ]
 
     /// The harness whose ids a scenario's events carry: `codex-*` are Codex's,
-    /// `opencode-*` OpenCode's and `grok-*` Grok Build's.
+    /// `opencode-*` OpenCode's, `grok-*` Grok Build's and `antigravity-*` Antigravity's.
     static func harness(of scenario: String) -> AgentRuntimeHarness {
         if scenario.hasPrefix("codex-") { return .codex }
         if scenario.hasPrefix("grok-") { return .grok }
+        if scenario.hasPrefix("antigravity-") { return .antigravity }
         return scenario.hasPrefix("opencode-") ? .opencode : .claude
     }
 
@@ -145,6 +152,7 @@ import Testing
             .filter { $0.hasSuffix(".json") }
         let expected = Self.scenarios.map { "\($0).json" }
             + ["capabilities-claude.json", "capabilities-codex.json", "capabilities-opencode.json", "capabilities-grok.json",
+               "capabilities-antigravity.json",
                "status-row.json", "schema.json"]
         #expect(Set(names) == Set(expected))
     }
@@ -636,11 +644,27 @@ import Testing
         #expect(AgentRuntimeCapabilities.grok == claudes)
     }
 
+    @Test func antigravityCapabilitiesEqualTheFixture() throws {
+        let data = try Self.fixture("capabilities-antigravity")
+        #expect(try JSONDecoder().decode(AgentRuntimeCapabilities.self, from: data) == .antigravity)
+        #expect(try Self.json(JSONEncoder().encode(AgentRuntimeCapabilities.antigravity)) == Self.json(data))
+        // Claude's, less what `agy` doesn't send (crow#2044).
+        var claudes = AgentRuntimeCapabilities.claude
+        claudes.turns.terminalStatusQuality = .weak
+        claudes.streaming.streamsReasoning = false
+        claudes.planning.emitsTodoList = false
+        claudes.planning.emitsProposedPlan = false
+        claudes.subagents.emitsSubagentLifecycle = false
+        claudes.components = .init(supported: false)
+        #expect(AgentRuntimeCapabilities.antigravity == claudes)
+    }
+
     @Test func everyKnownHarnessHasACapabilitySet() {
         #expect(AgentRuntimeCapabilities.known(for: .claude) == .claude)
         #expect(AgentRuntimeCapabilities.known(for: .codex) == .codex)
         #expect(AgentRuntimeCapabilities.known(for: .opencode) == .opencode)
         #expect(AgentRuntimeCapabilities.known(for: .grok) == .grok)
+        #expect(AgentRuntimeCapabilities.known(for: .antigravity) == .antigravity)
         for harness in AgentRuntimeHarness.knownCases {
             #expect(AgentRuntimeCapabilities.known(for: harness) != nil, "\(harness.rawValue) has no set")
         }

@@ -1000,7 +1000,7 @@ struct AgentRuntimeSupervisorTests {
         let supervisor = f.supervisor()
         #expect(await refusal(terminal.id, supervisor)?.contains("terminal runtime") == true)
         // An agent the runtime runs only (crow#1872).
-        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code, Codex, OpenCode and Grok Build only") == true)
+        #expect(await refusal(cursor.id, supervisor)?.contains("Claude Code, Codex, OpenCode, Grok Build and Antigravity only") == true)
         // crow#1685: archived says so, and how to bring it back.
         #expect(await refusal(archived.id, supervisor)
             == AgentInputError.archivedMessage(name: archived.name, id: archived.id))
@@ -1420,11 +1420,14 @@ struct AgentRuntimeSupervisorTests {
             return s.f.event("task.updated", payload)
         }
         // Claude Code's task ids, then the Codex runner's: a command or a
-        // subagent past its turn is a task named by its row (crow#1870).
+        // subagent past its turn is a task named by its row (crow#1870). Then
+        // a daemon and a schedule Antigravity left running (crow#2044).
         let codexItem = "item:codex:019f3b2a-0000-7000-8000-0000000000aa"
+        let antigravityItem = "item:antigravity:019f3b2a-0000-7000-8000-0000000000bb"
         for (id, kind) in [
             ("b1", "shell"), ("m1", "monitor"), ("k1", "subagent"),
             ("\(codexItem):call_dev", "shell"), ("\(codexItem):call_spawn#run2", "subagent"),
+            ("\(antigravityItem):daemon", "shell"), ("\(antigravityItem):schedule", "monitor"),
         ] {
             s.runner.emit(task(id, kind, "running"))
             #expect(await Self.eventually { s.info().liveTasks == [id] })
@@ -3088,7 +3091,7 @@ struct AgentRuntimeSupervisorTests {
     /// third crash stops it, and only a start from outside runs it again.
     @Test("a crash loop that leaves the session on the SDK ends: recovery doesn't start it again", arguments: [
         (AgentKind.openCode, SessionKind.work, TimeInterval(1)), (.openCode, .work, 200), (.claudeCode, .review, 1),
-        (.grok, .work, 1),
+        (.grok, .work, 1), (.antigravity, .work, 1),
     ])
     func crashLoopOnTheSDKEnds(agent: AgentKind, kind: SessionKind, apart: TimeInterval) async throws {
         let f = try Fixture()
@@ -3101,7 +3104,7 @@ struct AgentRuntimeSupervisorTests {
         }
         f.world.configure = { [f] runner in
             clock.advance(apart)
-            runner.harnesses = ["claude", "codex", "opencode", "grok"]
+            runner.harnesses = ["claude", "codex", "opencode", "grok", "antigravity"]
             runner.crashAfterStart = 1 << 8
             runner.emit(f.event("turn.started", ["turn_id": .string("turn:\(runner.runnerID)"), "status": .string("running")]))
         }
@@ -3115,6 +3118,11 @@ struct AgentRuntimeSupervisorTests {
             tools.binaryPath = "/fake/grok"
             tools.binaryVersion = "2.0.31"
             tools.harness = .grok
+        }
+        if agent == .antigravity {
+            tools.binaryPath = "/fake/antigravity"
+            tools.binaryVersion = "1.6.5"
+            tools.harness = .antigravity
         }
         let store = try AgentEventStore.inMemory(now: { clock.now })
         let supervisor = f.supervisor(
@@ -3147,7 +3155,7 @@ struct AgentRuntimeSupervisorTests {
         #expect(f.sessions.read { $0.sessions[session.id]?.isAgentCrashStopped } == true, "Crow's messages wait on this")
 
         // The operator's message starts it, on the same conversation.
-        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode", "grok"] }
+        f.world.configure = { $0.harnesses = ["claude", "codex", "opencode", "grok", "antigravity"] }
         #expect(try await supervisor.start(session: session.id).state == .running)
         #expect(f.world.read { $0.runners.last }?.frames("start").first?["options"]?.objectValue?["resume"] == .string("conv-1"))
         #expect(f.sessions.read { $0.sessions[session.id]?.agentCrashStoppedAt } == nil, "it runs: Crow's messages go again")
@@ -3515,6 +3523,29 @@ struct AgentRuntimeSupervisorTests {
         #expect(AgentRuntimeVersion(String(match.1)) == AgentRuntimeHost.opencodeMinimum)
     }
 
+    /// The same for Antigravity (crow#2044). Its runner's `start` can first
+    /// wait for an earlier `agy`, then load the conversation, and crowd has to
+    /// wait longer than both.
+    @Test("crowd's Antigravity floor is the runner's ANTIGRAVITY_VERSION_FLOOR, and it waits longer than a start may take")
+    func antigravityFloorAndStartWait() throws {
+        func number(_ file: String, _ name: String) throws -> Int {
+            let source = try String(contentsOf: Self.agentRuntimeDir.appendingPathComponent(file), encoding: .utf8)
+            let match = try #require(source.firstMatch(of: try Regex("export const \(name) = ([0-9_]+);")))
+            return try #require(Int(String(match[1].substring ?? "").filter { $0 != "_" }))
+        }
+        let versions = try String(
+            contentsOf: Self.agentRuntimeDir.appendingPathComponent("antigravity-versions.mjs"), encoding: .utf8)
+        let floor = try #require(versions.firstMatch(of: /export const ANTIGRAVITY_VERSION_FLOOR = '(\d+\.\d+\.\d+)';/))
+        #expect(AgentRuntimeVersion(String(floor.1)) == AgentRuntimeHost.antigravityMinimum)
+
+        let timing = AgentRuntimeSupervisor.Timing()
+        let wait = try number("agent-owner.mjs", "OWNER_EXIT_WAIT_MS") + number("codex-bridge.mjs", "LOAD_TIMEOUT_MS")
+        #expect(timing.antigravityStart > .milliseconds(wait))
+        #expect(AgentRuntimeLaunch.limit(for: .antigravity) >= timing.startConnect + timing.antigravityStart)
+        let probe = try number("antigravity-account.mjs", "ANTIGRAVITY_PROBE_TIMEOUT_MS")
+        #expect(AgentRuntimeHost.antigravityAccountTimeout > .milliseconds(probe))
+    }
+
     /// The same for Grok Build (crow#2042), one floor per major.
     @Test("crowd's Grok Build floors are the runner's GROK_VERSION_FLOORS, and it waits longer than Grok may take to load")
     func grokFloorsAreTheRunners() throws {
@@ -3714,8 +3745,8 @@ struct AgentRuntimeSupervisorTests {
         defer { f.cleanUp() }
         let supervisor = codexSupervisor(f)
         let cases: [(Session, String)] = [
-            (f.sessions.add(agent: .cursor), "Claude Code, Codex, OpenCode and Grok Build only"),
-            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code, Codex, OpenCode and Grok Build only"),
+            (f.sessions.add(agent: .cursor), "Claude Code, Codex, OpenCode, Grok Build and Antigravity only"),
+            (f.sessions.add(kind: .review, agent: .cursor), "Claude Code, Codex, OpenCode, Grok Build and Antigravity only"),
         ]
         for (session, expected) in cases {
             do {
@@ -3883,6 +3914,102 @@ struct AgentRuntimeSupervisorTests {
             ])
             #expect(try await starting.value.state == .running)
         }
+    }
+
+    // MARK: - Antigravity (crow#2044)
+
+    @Test("an Antigravity work session starts its runner with harness antigravity, its binary, its mode and its session id")
+    func antigravityStartOptions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "antigravity"] }
+        let session = f.sessions.add(agent: .antigravity, conversation: "a-1", model: "gemini-3-pro", effort: "high")
+        f.sessions.update { $0.startOptions[session.id] = ["binary": .string("/elsewhere")] }
+        _ = try await grokSupervisor(f, harness: .antigravity).start(session: session.id)
+
+        let options = try #require(starts(f).first)
+        #expect(Set(options.keys) == [
+            "cwd", "harness", "binary", "permission_mode", "resume", "model", "effort", "import_history",
+        ])
+        #expect(options["harness"] == .string("antigravity") && options["binary"] == .string("/fake/antigravity"))
+        #expect(options["resume"] == .string("a-1") && options["permission_mode"] == .string("plan"))
+        #expect(options["model"] == .string("gemini-3-pro") && options["effort"] == .string("high"))
+        let record = try #require(f.directory.readRecord(session.id))
+        #expect(record.antigravityVersion == "2.0.31" && record.harness == "antigravity")
+        #expect(record.claudeVersion == nil && record.grokVersion == nil)
+        #expect(AgentRuntimeSupervisor.harness(of: record) == .antigravity)
+    }
+
+    @Test("an Antigravity session whose workspace has a gateway is refused with the reason before anything starts")
+    func antigravityRefusesAGateway() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "antigravity"] }
+        let gateway = WorkspaceGateway(
+            baseURL: "https://corveil.io", customHeaders: ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"])
+        let why = try #require(AgentRuntimeEnvironment.noRouteRefusal(for: gateway, agent: .antigravity))
+        #expect(!why.contains("TESTTESTTEST"))
+        var port = f.sessions.port
+        port.startRefusal = { _, _ in why }
+        var tools = f.tools
+        tools.harness = .antigravity
+        let supervisor = AgentRuntimeSupervisor(
+            directory: f.directory, host: FakeHost(world: f.world), sink: f.sink, sessions: port,
+            tools: { [tools] _ in .success(tools) }, timing: Fixture.timing, crowdVersion: "test", log: { _ in })
+        let error = await #expect(throws: AgentRuntimeError.self) {
+            _ = try await supervisor.start(session: f.sessions.add(agent: .antigravity).id)
+        }
+        #expect(error?.localizedDescription.contains(why) == true, "\(error?.localizedDescription ?? "")")
+        #expect(f.world.read { $0.launches.isEmpty })
+    }
+
+    @Test("an Antigravity session's `auto` from Settings goes to the runner; by hand it is refused, and accept edits is taken")
+    func antigravityModes() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "antigravity"] }
+        f.sessions.update { $0.coderAuto = true }
+        let session = f.sessions.add(agent: .antigravity)
+        let supervisor = grokSupervisor(f, harness: .antigravity)
+        _ = try await supervisor.start(session: session.id)
+        #expect(starts(f).first?["permission_mode"] == .string("auto"))
+        #expect(starts(f).first?["run_without_asking"] == nil)
+        #expect(f.sessions.read { $0.modes[session.id] } == nil, "auto isn't stored")
+        await #expect(throws: AgentRuntimeError.self) {
+            try await supervisor.setOptions(
+                session: session.id, options: .init(permissionMode: "auto"), commandID: UUID().uuidString)
+        }
+        _ = try await supervisor.setOptions(
+            session: session.id, options: .init(permissionMode: "acceptEdits"), commandID: UUID().uuidString)
+        #expect(f.sessions.read { $0.modes[session.id] } == "acceptEdits")
+    }
+
+    @Test("an Antigravity review, job or Manager is refused before anything starts, also with a runner that would take it")
+    func antigravityRunsWorkSessionsOnly() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        f.world.configure = { $0.harnesses = ["claude", "antigravity"] }
+        let supervisor = grokSupervisor(f, harness: .antigravity)
+        for kind in [SessionKind.review, .job, .manager] {
+            let error = await #expect(throws: AgentRuntimeError.self) {
+                _ = try await supervisor.start(session: f.sessions.add(kind: kind, agent: .antigravity).id)
+            }
+            #expect(error?.localizedDescription.contains("runs antigravity for work sessions only") == true, "\(kind)")
+        }
+        #expect(f.world.read { $0.launches.isEmpty })
+        #expect(AgentRuntimeSupervisor.reviewOptionsRefusal(.antigravity, options: ["review_isolation": .bool(true)]) != nil)
+    }
+
+    @Test("the file that names an Antigravity session's process goes when the session's log does")
+    func antigravityOwnerFileIsRemoved() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        try f.directory.ensure()
+        let id = UUID()
+        let path = f.directory.agentOwnerPath(id)
+        for file in [path, path + ".tmp"] { #expect(FileManager.default.createFile(atPath: file, contents: Data("{}".utf8))) }
+        f.directory.removeLog(id)
+        #expect(!FileManager.default.fileExists(atPath: path) && !FileManager.default.fileExists(atPath: path + ".tmp"))
     }
 
     // MARK: - OpenCode (crow#2037)

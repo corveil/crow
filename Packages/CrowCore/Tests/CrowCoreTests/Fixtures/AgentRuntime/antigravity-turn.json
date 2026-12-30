@@ -1,0 +1,1734 @@
+[
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 1,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "session.started",
+    "payload": {
+      "conversation_id": "54d87136-902b-4859-8903-8e8eff5676dc",
+      "harness": "antigravity",
+      "capabilities": {
+        "turns": {
+          "supports_interrupt": true,
+          "supports_active_steering": true,
+          "supports_queued_messages": true,
+          "terminal_status_quality": "weak"
+        },
+        "streaming": {
+          "streams_assistant_text": true,
+          "streams_reasoning": false
+        },
+        "tools": {
+          "exposes_tool_item_ids": true,
+          "emits_tool_started": true,
+          "emits_tool_completed": true,
+          "emits_tool_output": true
+        },
+        "approvals": {
+          "supports_command_approval": true,
+          "supports_file_read_approval": true,
+          "supports_file_change_approval": true,
+          "approval_callbacks_are_live_only": true
+        },
+        "planning": {
+          "emits_todo_list": false,
+          "supports_structured_questions": true,
+          "emits_proposed_plan": false
+        },
+        "subagents": {
+          "supports_subagents": true,
+          "emits_subagent_lifecycle": false
+        },
+        "input": {
+          "images_as_content_blocks": true
+        },
+        "checkpointing": {
+          "supported": false
+        },
+        "components": {
+          "supported": false
+        }
+      },
+      "model": "gemini-4-neon",
+      "permission_mode": "default",
+      "cwd": "/scratch/work/turn",
+      "harness_version": "1.6.5"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 2,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000001",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "run python",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 3,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 4,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 0,
+        "window_tokens": 1048576
+      },
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 5,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "usage.updated",
+    "payload": {
+      "context": {
+        "used_tokens": 1025,
+        "window_tokens": 1048576
+      },
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 6,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-1#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "I will run it."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 7,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-1#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "I will run it.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 8,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:90fd4c3b-d46a-4ff4-8b81-1bfc302a050c",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(41+1)\"",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 9,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:90fd4c3b-d46a-4ff4-8b81-1bfc302a050c",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(41+1)\"",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 10,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-1",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "command",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:90fd4c3b-d46a-4ff4-8b81-1bfc302a050c",
+      "tool_name": "run_command",
+      "reason": "Command: python3 -c \"print(41+1)\"\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "command": "python3 -c \"print(41+1)\"",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 11,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-1",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "command",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:90fd4c3b-d46a-4ff4-8b81-1bfc302a050c",
+      "tool_name": "run_command",
+      "reason": "Command: python3 -c \"print(41+1)\"\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "command": "python3 -c \"print(41+1)\"",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "decision": "accept"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 12,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:90fd4c3b-d46a-4ff4-8b81-1bfc302a050c",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(41+1)\"",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 13,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:90fd4c3b-d46a-4ff4-8b81-1bfc302a050c",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(41+1)\"",
+        "description": "Test command"
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "42\n",
+      "is_error": false,
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 14,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-3#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "stream": "text",
+      "text": "\n\nIt printed 42."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 15,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-3#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "\n\nIt printed 42.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 16,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000001",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 2000,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 200,
+        "reasoning_output_tokens": 10
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 17,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000002",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "edit files",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 18,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000002"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 19,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Content": "alpha\nbeta\n",
+        "Overwrite": true,
+        "file_path": "/scratch/work/turn/new.txt"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 20,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Content": "alpha\nbeta\n",
+        "Overwrite": true,
+        "file_path": "/scratch/work/turn/new.txt",
+        "kind": "add"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/scratch/work/turn/new.txt",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 2,
+            "lines": [
+              "+alpha",
+              "+beta"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 21,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Content": "alpha\nbeta\n",
+        "Overwrite": true,
+        "file_path": "/scratch/work/turn/new.txt",
+        "kind": "add"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/scratch/work/turn/new.txt",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 2,
+            "lines": [
+              "+alpha",
+              "+beta"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 22,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-2",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "file_change",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "tool_name": "write_file",
+      "reason": "File new.txt\nFile: /scratch/work/turn/new.txt\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 23,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-2",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "file_change",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "tool_name": "write_file",
+      "reason": "File new.txt\nFile: /scratch/work/turn/new.txt\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "decision": "accept"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 24,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Content": "alpha\nbeta\n",
+        "Overwrite": true,
+        "file_path": "/scratch/work/turn/new.txt",
+        "kind": "add"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/scratch/work/turn/new.txt",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 2,
+            "lines": [
+              "+alpha",
+              "+beta"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 25,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:df212e2a-39e5-46b4-8d92-88d4810d45b8",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "write_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Content": "alpha\nbeta\n",
+        "Overwrite": true,
+        "file_path": "/scratch/work/turn/new.txt",
+        "kind": "add"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "create",
+        "file_path": "/scratch/work/turn/new.txt",
+        "hunks": [
+          {
+            "old_start": 0,
+            "old_lines": 0,
+            "new_start": 1,
+            "new_lines": 2,
+            "lines": [
+              "+alpha",
+              "+beta"
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 26,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "edit_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Replacement": "two",
+        "Target": "one",
+        "file_path": "/scratch/work/turn/a.txt"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 27,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "edit_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Replacement": "two",
+        "Target": "one",
+        "file_path": "/scratch/work/turn/a.txt",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/work/turn/a.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-one",
+              "+two"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 28,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "edit_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Replacement": "two",
+        "Target": "one",
+        "file_path": "/scratch/work/turn/a.txt",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/work/turn/a.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-one",
+              "+two"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 29,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-3",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "file_change",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "tool_name": "edit_file",
+      "reason": "File a.txt\nFile: /scratch/work/turn/a.txt\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 30,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-3",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "file_change",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "tool_name": "edit_file",
+      "reason": "File a.txt\nFile: /scratch/work/turn/a.txt\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "decision": "accept"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 31,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "edit_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Replacement": "two",
+        "Target": "one",
+        "file_path": "/scratch/work/turn/a.txt",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/work/turn/a.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-one",
+              "+two"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 32,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:839e7749-bbb6-4645-ac0b-fd44f2b442d9",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "edit_file",
+      "tool_kind": "file_change",
+      "input": {
+        "Replacement": "two",
+        "Target": "one",
+        "file_path": "/scratch/work/turn/a.txt",
+        "kind": "update"
+      },
+      "result": {
+        "type": "file_change",
+        "change": "update",
+        "file_path": "/scratch/work/turn/a.txt",
+        "hunks": [
+          {
+            "old_start": 1,
+            "old_lines": 1,
+            "new_start": 1,
+            "new_lines": 1,
+            "lines": [
+              "-one",
+              "+two"
+            ]
+          }
+        ]
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 33,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-9#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "stream": "text",
+      "text": "Edited."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 34,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-9#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Edited.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 35,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000002",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 3000,
+        "output_tokens": 75,
+        "cache_read_input_tokens": 300,
+        "reasoning_output_tokens": 15
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 36,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000003",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "ask me",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 37,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000003"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 38,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:18aa7f9c-de10-4e46-9b2e-957032324a2b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "ask_question",
+      "tool_kind": "other",
+      "input": {
+        "questions": [
+          {
+            "options": [
+              "Red",
+              "Blue"
+            ],
+            "question": "Which colour?"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 39,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:18aa7f9c-de10-4e46-9b2e-957032324a2b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "ask_question",
+      "tool_kind": "other",
+      "input": {
+        "questions": [
+          {
+            "options": [
+              "Red",
+              "Blue"
+            ],
+            "question": "Which colour?"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 40,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-4",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "user_input",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:18aa7f9c-de10-4e46-9b2e-957032324a2b",
+      "tool_name": "question",
+      "questions": [
+        {
+          "id": "q1",
+          "question": "The agent has a question.\n\nWhich colour?",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "Red"
+            },
+            {
+              "label": "Blue"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 41,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-4",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "user_input",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:18aa7f9c-de10-4e46-9b2e-957032324a2b",
+      "tool_name": "question",
+      "questions": [
+        {
+          "id": "q1",
+          "question": "The agent has a question.\n\nWhich colour?",
+          "multi_select": false,
+          "options": [
+            {
+              "label": "Red"
+            },
+            {
+              "label": "Blue"
+            }
+          ]
+        }
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "answers": {
+        "q1": [
+          "Blue"
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 42,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:18aa7f9c-de10-4e46-9b2e-957032324a2b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "ask_question",
+      "tool_kind": "other",
+      "input": {
+        "questions": [
+          {
+            "options": [
+              "Red",
+              "Blue"
+            ],
+            "question": "Which colour?"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 43,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:18aa7f9c-de10-4e46-9b2e-957032324a2b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "ask_question",
+      "tool_kind": "other",
+      "input": {
+        "questions": [
+          {
+            "options": [
+              "Red",
+              "Blue"
+            ],
+            "question": "Which colour?"
+          }
+        ]
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "",
+      "is_error": false
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 44,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-13#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "stream": "text",
+      "text": "Blue it is."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 45,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-13#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Blue it is.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 46,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000003",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 2000,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 200,
+        "reasoning_output_tokens": 10
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 47,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000004",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "run slow",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 48,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000004"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 49,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:e258e5e7-7490-4f7b-a938-7d315e349998",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "sleep 3; echo slept",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 50,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:e258e5e7-7490-4f7b-a938-7d315e349998",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "sleep 3; echo slept",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 51,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-5",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "command",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:e258e5e7-7490-4f7b-a938-7d315e349998",
+      "tool_name": "run_command",
+      "reason": "Command: sleep 3; echo slept\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "command": "sleep 3; echo slept",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 52,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-5",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "command",
+      "status": "resolved",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:e258e5e7-7490-4f7b-a938-7d315e349998",
+      "tool_name": "run_command",
+      "reason": "Command: sleep 3; echo slept\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "command": "sleep 3; echo slept",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z",
+      "decision": "accept"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 53,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:e258e5e7-7490-4f7b-a938-7d315e349998",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "sleep 3; echo slept",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 54,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000005",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "user_message",
+      "status": "pending",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "STEER: also mention cats",
+      "delivery": "steer"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 55,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000005",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "STEER: also mention cats",
+      "delivery": "steer",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 56,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:e258e5e7-7490-4f7b-a938-7d315e349998",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "tool_call",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "sleep 3; echo slept",
+        "description": "Test command"
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "slept\n",
+      "is_error": false,
+      "result": {
+        "type": "command",
+        "exit_code": 0
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 57,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-18#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "stream": "text",
+      "text": "Saw the steer."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 58,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-18#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Saw the steer.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 59,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000004",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 2000,
+        "output_tokens": 50,
+        "cache_read_input_tokens": 200,
+        "reasoning_output_tokens": 10
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 60,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000006",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "talk long",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 61,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000006"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 62,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-20#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "stream": "text",
+      "text": "w0 w1 w2 w3 w4 "
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 63,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-20#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "kind": "assistant_message",
+      "status": "interrupted",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "w0 w1 w2 w3 w4 ",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 64,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000006",
+      "status": "interrupted",
+      "usage": {
+        "total_input_tokens": 1000,
+        "output_tokens": 25,
+        "cache_read_input_tokens": 100,
+        "reasoning_output_tokens": 5
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 65,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000007",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "run then cancel",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 66,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000007"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 67,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:9e3c5e90-dbf8-4e23-a581-510b1858e99b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "tool_call",
+      "status": "running",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(1)\"",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 68,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:9e3c5e90-dbf8-4e23-a581-510b1858e99b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "tool_call",
+      "status": "waiting",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(1)\"",
+        "description": "Test command"
+      }
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 69,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.opened",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-6",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "command",
+      "status": "pending",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:9e3c5e90-dbf8-4e23-a581-510b1858e99b",
+      "tool_name": "run_command",
+      "reason": "Command: python3 -c \"print(1)\"\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "command": "python3 -c \"print(1)\"",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ]
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 70,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "request.resolved",
+    "payload": {
+      "request_id": "request:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:mxf3311c-6",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "command",
+      "status": "cancelled",
+      "response_capability": {
+        "type": "live",
+        "supports_feedback": false
+      },
+      "created_at": "2026-12-08T19:20:00.000Z",
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:9e3c5e90-dbf8-4e23-a581-510b1858e99b",
+      "tool_name": "run_command",
+      "reason": "Command: python3 -c \"print(1)\"\nDeclining ends Antigravity's turn. It reads your next message as the reason.",
+      "command": "python3 -c \"print(1)\"",
+      "offered_decisions": [
+        "accept",
+        "decline",
+        "cancel"
+      ],
+      "resolved_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 71,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:9e3c5e90-dbf8-4e23-a581-510b1858e99b",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "kind": "tool_call",
+      "status": "cancelled",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "tool_name": "run_command",
+      "tool_kind": "command",
+      "input": {
+        "WaitMsBeforeAsync": 8000,
+        "command": "python3 -c \"print(1)\"",
+        "description": "Test command"
+      },
+      "completed_at": "2026-12-08T19:20:00.000Z",
+      "output_text": "",
+      "is_error": true
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 72,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000007",
+      "status": "interrupted",
+      "usage": {
+        "total_input_tokens": 1000,
+        "output_tokens": 25,
+        "cache_read_input_tokens": 100,
+        "reasoning_output_tokens": 5
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 73,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000008",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000008",
+      "kind": "user_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "still there?",
+      "delivery": "start",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 74,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.started",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000008",
+      "status": "running",
+      "user_item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:00000000-0000-4000-8000-000000000008"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 75,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.delta",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-25#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000008",
+      "stream": "text",
+      "text": "Still here."
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 76,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "item.upserted",
+    "payload": {
+      "item_id": "item:antigravity:54d87136-902b-4859-8903-8e8eff5676dc:step-25#text",
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000008",
+      "kind": "assistant_message",
+      "status": "completed",
+      "started_at": "2026-12-08T19:20:00.000Z",
+      "text": "Still here.",
+      "completed_at": "2026-12-08T19:20:00.000Z"
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 77,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "turn.completed",
+    "payload": {
+      "turn_id": "turn:antigravity:00000000-0000-4000-8000-000000000008",
+      "status": "completed",
+      "usage": {
+        "total_input_tokens": 1000,
+        "output_tokens": 25,
+        "cache_read_input_tokens": 100,
+        "reasoning_output_tokens": 5
+      },
+      "duration_ms": 0
+    }
+  },
+  {
+    "v": 1,
+    "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
+    "runner_seq": 78,
+    "at": "2026-12-08T19:20:00.000Z",
+    "type": "notice",
+    "payload": {
+      "level": "error",
+      "code": "agent_exited",
+      "text": "Antigravity stopped unexpectedly: Antigravity exited with code 0"
+    }
+  }
+]

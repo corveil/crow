@@ -38,7 +38,10 @@ extension SessionService {
     /// An OpenCode session (crow#2037) gets the launch gate and loses Crow's
     /// terminal plugin (``prepareOpencodeRuntimeLaunch(_:path:)``). A Grok
     /// Build one (crow#2042) gets the launch gate, and loses Crow's terminal
-    /// hooks and any gateway block (``prepareGrokRuntimeLaunch(_:path:)``).
+    /// hooks and any gateway block (``prepareGrokRuntimeLaunch(_:path:)``). An
+    /// Antigravity one (crow#2044) gets the launch gate and Crow's Jira MCP
+    /// mirror, and loses Crow's terminal hooks
+    /// (``prepareAntigravityRuntimeLaunch(_:path:)``).
     @discardableResult
     public func prepareAgentRuntimeLaunch(sessionID: UUID) -> String? {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
@@ -55,6 +58,10 @@ extension SessionService {
         }
         if session.agentKind == .grok {
             prepareGrokRuntimeLaunch(session, path: path)
+            return path
+        }
+        if session.agentKind == .antigravity {
+            prepareAntigravityRuntimeLaunch(session, path: path)
             return path
         }
         let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
@@ -185,6 +192,28 @@ extension SessionService {
         ClaudeHookConfigWriter.writeGatewayEnv(dirPath: path, resolved: nil, toolEnvScriptPath: toolEnvScriptPath)
     }
 
+    /// An SDK Antigravity session's worktree (crow#2044): what a terminal
+    /// launch does, the launch gate and the mirror of the user's Jira MCP server
+    /// in Antigravity's own config, but without Crow's hooks. The `crow` group a
+    /// terminal launch left in the worktree's `.agents/hooks.json` is removed:
+    /// the runner reports the session's state, and the hooks would report it
+    /// again. The user's own hooks stay.
+    ///
+    /// ⚠️ The mirror writes `~/.gemini/config/mcp_config.json`: tests replace
+    /// both with ``antigravityRuntimeLaunchGate``.
+    func prepareAntigravityRuntimeLaunch(_ session: Session, path: String) {
+        if let gate = antigravityRuntimeLaunchGate {
+            gate(session, path)
+        } else {
+            let crowPath = ClaudeHookConfigWriter.resolveCrowBinary(devRoot: ConfigStore.loadDevRoot())
+            AgentLaunchController.prepareWorktreeForAgentLaunch(
+                agentKind: .antigravity, sessionKind: session.kind, sessionID: session.id, worktreePath: path,
+                ownership: AgentLaunchController.HookOwnership.snapshot(appState, crowPath: crowPath))
+            syncAntigravityMCPBridge()
+        }
+        AgentRegistry.shared.agent(for: .antigravity)?.hookConfigWriter.removeHookConfig(worktreePath: path)
+    }
+
     /// The extra `start` options a session's runner gets. Every work, review
     /// and job session gets `skills_plugin`, the folder of Crow's session
     /// skills (``SessionSkills``, crow#1989), when it is installed. It is
@@ -195,15 +224,16 @@ extension SessionService {
     /// from config only: no header is resolved), and for a Codex review
     /// `review_isolation` (crow#1875); an OpenCode session's `exclude_env` and
     /// `gateway` (crow#2037), and `review_isolation` for a review (crow#2039); a
-    /// Grok Build session's `exclude_env` and `gateway` (crow#2042), with no
-    /// `skills_plugin`, which its runner doesn't take; nothing for any other session. A Codex
+    /// Grok Build session's `exclude_env` and `gateway` (crow#2042), and an
+    /// Antigravity session's `exclude_env` (crow#2044), both with no
+    /// `skills_plugin`, which their runner doesn't take; nothing for any other session. A Codex
     /// session's gateway is the one its terminal launch would route through
     /// (``codexCandidateGateway(for:)``): a Manager's by the Manager rule
     /// (CROW-1478), any other session's by its workspace.
     public func agentRuntimeStartOptions(sessionID: UUID) -> [String: JSONValue] {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return [:] }
         var options = harnessStartOptions(session)
-        if !session.isManager, session.agentKind != .grok, let plugin = SessionSkills.installedPlugin(devRoot: managerDevRoot()) {
+        if !session.isManager, ![.grok, .antigravity].contains(session.agentKind), let plugin = SessionSkills.installedPlugin(devRoot: managerDevRoot()) {
             options["skills_plugin"] = .string(plugin)
         }
         return options
@@ -221,6 +251,7 @@ extension SessionService {
         if session.agentKind == .grok {
             return AgentRuntimeEnvironment.grokStartOptions(gateway: codexCandidateGateway(for: session))
         }
+        if session.agentKind == .antigravity { return AgentRuntimeEnvironment.antigravityStartOptions() }
         guard session.kind == .review else { return [:] }
         // The `crow` a terminal launch writes into its hooks (tests inject one).
         return ReviewSDKLaunch.startOptions(sessionID: session.id, crowPath: handoffCrowBinary())
@@ -293,14 +324,19 @@ extension SessionService {
             &env, key: CodexGatewayArgs.resolveKey(gateway) ?? "", sessionID: sessionID)
     }
 
-    /// Why an OpenCode or Grok Build session can't go through its workspace's gateway with
+    /// Why an OpenCode, Grok Build or Antigravity session can't go through its workspace's gateway with
     /// the environment ``applyRelayRunnerGateway(_:sessionID:)`` made, nil
     /// when it can or has none to go through (crow#2037, ADR 0050): the
     /// gateway takes no key Crow knows, or the key couldn't be read. The start
-    /// is refused with it. Nil for any other agent.
+    /// is refused with it. An Antigravity session is refused for having a
+    /// gateway at all (crow#2044,
+    /// ``AgentRuntimeEnvironment/noRouteRefusal(for:agent:)``). Nil for any other agent.
     public func relayGatewayRefusal(sessionID: UUID, environment: [String: String]) -> String? {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let agent = AgentRuntimeEnvironment.relayAgentName(session.agentKind) else { return nil }
+        guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
+        guard let agent = AgentRuntimeEnvironment.relayAgentName(session.agentKind) else {
+            guard session.agentKind == .antigravity else { return nil }
+            return AgentRuntimeEnvironment.noRouteRefusal(for: codexCandidateGateway(for: session), agent: .antigravity)
+        }
         return AgentRuntimeEnvironment.relayRefusal(
             for: codexCandidateGateway(for: session), agent: agent, environment: environment)
     }

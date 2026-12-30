@@ -514,7 +514,7 @@ function newBoxSyncOptions(box, d) {
     .concat(o.efforts.map((v) => ({ value: v, label: newBoxEffortLabel(v) }))), o.sdk ? o.effort : null,
   off || !o.efforts.length);
   const own = d.options && d.options.defaults && d.options.defaults[o.kind];
-  // OpenCode and Grok Build have no Auto of their own: a session whose settings ask for it
+  // OpenCode, Grok Build and Antigravity have no Auto of their own: a session whose settings ask for it
   // starts in Ask. A Manager's row says which mode one of its agent starts in.
   const manager = o.kind === 'manager' ? o.row : null;
   const rowModes = (manager && manager.manager_permission_modes) || (o.row && o.row.permission_modes) || [];

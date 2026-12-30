@@ -406,6 +406,46 @@ extension AgentRuntimeCapabilities {
         components: Components(supported: false)
     )
 
+    /// Antigravity on Crow's SDK runtime, through an `agy acp` of the session's
+    /// own, over the Agent Client Protocol (crow#2044, ADR 0050). Its goldens
+    /// (`antigravity-*.json`) come from recordings of a real one. On, as for
+    /// OpenCode, and also file-read approvals.
+    ///
+    /// Off: reasoning and the task list, which `agy` doesn't send; a
+    /// subagent's end, which it doesn't report; plan cards (crow#1639),
+    /// checkpoints (crow#1637), and components. A turn's end is `weak`: `agy`
+    /// starts turns by itself and doesn't say when one is over.
+    public static let antigravity = AgentRuntimeCapabilities(
+        turns: Turns(
+            supportsInterrupt: true,
+            supportsActiveSteering: true,
+            supportsQueuedMessages: true,
+            terminalStatusQuality: .weak
+        ),
+        streaming: Streaming(streamsAssistantText: true, streamsReasoning: false),
+        tools: Tools(
+            exposesToolItemIds: true,
+            emitsToolStarted: true,
+            emitsToolCompleted: true,
+            emitsToolOutput: true
+        ),
+        approvals: Approvals(
+            supportsCommandApproval: true,
+            supportsFileReadApproval: true,
+            supportsFileChangeApproval: true,
+            approvalCallbacksAreLiveOnly: true
+        ),
+        planning: Planning(
+            emitsTodoList: false,
+            supportsStructuredQuestions: true,
+            emitsProposedPlan: false
+        ),
+        subagents: Subagents(supportsSubagents: true, emitsSubagentLifecycle: false),
+        input: Input(imagesAsContentBlocks: true),
+        checkpointing: Checkpointing(supported: false),
+        components: Components(supported: false)
+    )
+
     /// This build's set for a known harness, or nil for one it doesn't know.
     /// What a runner sends in `session.started` wins over it: the set here is
     /// what this build's runner sends.
@@ -415,6 +455,7 @@ extension AgentRuntimeCapabilities {
         case .codex: .codex
         case .opencode: .opencode
         case .grok: .grok
+        case .antigravity: .antigravity
         case .unknown: nil
         }
     }

@@ -38,13 +38,27 @@
 //   {type: 'notice', level, code, text, data?}
 //   {type: 'context', used, window?}                tokens in the context now
 //   {type: 'turn_ended', status}                    how a replayed turn ended (acp-history.mjs)
+//
+// **Turns the agent starts by itself** (a profile's `startsTurns`): after a
+// background command ends, or on a schedule. ACP has no message for one, and
+// no end: what comes is text and calls with no prompt open. So the first of
+// those opens a turn that no message began, and the turn ends once the agent
+// has been quiet for SELF_TURN_QUIET_MS with nothing running and nothing
+// asked. That is a guess, and a notice in the turn says so. If the agent goes
+// on after that, another turn opens. A message sent into such a turn makes it
+// an ordinary one, which its answer ends.
+//
+// **Work that goes on after its turn** (a profile's `leftRunning`) is a task
+// (`task.updated`), as it is for the other agents: crowd and the runner stop
+// no agent for being idle while it has one. The call's row stays open too. Both
+// end when the agent says how the call ended, or with the process.
 
 import { isAbsolute, join } from 'node:path';
 import { AUTH_REQUIRED, rpcErrorText } from './acp-client.mjs';
 import { imageRefs } from './image-files.mjs';
 import {
   COALESCE_MS, CONTRACT_VERSION, MAX_TOOL_INPUT_BYTES, MAX_TOOL_ITEM_BYTES, MAX_TOOL_OUTPUT_TEXT_BYTES, MAX_TOOL_RESULT_BYTES,
-  capOutputText, capToolInput, capToolResult, oneLine, redactSecrets, wireBytes,
+  capOutputText, capToolInput, capToolResult, commandProgram, oneLine, redactSecrets, wireBytes,
 } from './runtime-events.mjs';
 import { textDiffHunks } from './text-diff.mjs';
 
@@ -54,10 +68,16 @@ export const MAX_HELD_EVENTS = 256;
 export const LEFT_OUT_CODE = 'subagent_rows_left_out';
 /** Sessions kept: subagents, and sessions nothing has claimed. The oldest go first. */
 export const MAX_KEPT_SESSIONS = 64;
+/** A turn the agent started by itself is over after this long without a word, a running call or an open request. */
+export const SELF_TURN_QUIET_MS = 30_000;
+/** The same once there is a sign that it ended: it failed, or the operator interrupted it or turned an approval down. */
+export const SELF_TURN_STOPPED_MS = 2_000;
+export const SELF_TURN_CODE = 'turn_end_unknown';
 /** Ended rows and seen event ids remembered, so that a repeat changes nothing. */
 export const MAX_REMEMBERED = 4096;
 
 const FINAL_ITEM = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+const TASK_STATUS = { completed: 'completed', failed: 'failed', interrupted: 'interrupted', cancelled: 'stopped' };
 const TOOL_KINDS = {
   read: 'file_read', edit: 'file_change', delete: 'file_change', move: 'file_change', search: 'search', execute: 'command', fetch: 'web',
 };
@@ -164,6 +184,7 @@ function sharedFailure(profile, error) {
  * @param {Function} [deps.onCompacted]        `() => void`.
  * @param {Function} [deps.onMode]             `(modeId) => void`: the agent changed its mode, or confirms a change.
  * @param {Function} [deps.onConfigOptions]    `(list) => void`.
+ * @param {Function} [deps.onSelfTurnEnded]    `() => void`: a turn the agent started by itself is over.
  * @param {Function} [deps.log]
  * @param {Function} [deps.saveImage]          `({data}) => ref | null`: keeps an image the agent read (image-files.mjs).
  * @param {boolean} [deps.imported]            Replayed turns: each opens at its final status and carries `imported`, and no text is streamed.
@@ -171,7 +192,7 @@ function sharedFailure(profile, error) {
 export function createAcpTranslator(deps) {
   const {
     sessionId, profile, emit, clock = realClock, limits = {}, onRequestCancelled = () => {}, onCompacted = () => {}, onMode = () => {},
-    onConfigOptions = () => {}, log = () => {}, saveImage = () => null, imported = false,
+    onConfigOptions = () => {}, onSelfTurnEnded = () => {}, log = () => {}, saveImage = () => null, imported = false,
   } = deps;
   const { name: agentName } = profile;
   const ids = acpIds(profile.id);
@@ -191,7 +212,10 @@ export function createAcpTranslator(deps) {
   let lastContext = null;
   /** What the session cost so far, in dollars. ACP gives only the sum. Null: not known. */
   let cost = null;
-  /** The open turn: {id, native, blocks, message, startedMs, items, costBefore, interruptRequested, declined, status}. */
+  /**
+   * The open turn: {id, native, blocks, message, startedMs, items, costBefore, interruptRequested, declined, status, usage, lastChunk, declinedLast,
+   * self: {timer, lastMs} for one the agent started by itself}.
+   */
   let turn = null;
   let last = null;
   /** item id → {snap, meta, emitted}, for rows that can still change. */
@@ -213,6 +237,10 @@ export function createAcpTranslator(deps) {
   const requests = new Map();
   const usedRequests = new Set();
   let requestStart = '';
+  let selfTurns = 0;
+  /** item id → its task, for each call that went on after its turn and still runs. */
+  const tasks = new Map();
+  let gone = false;
 
   function remember(set, id) {
     set.add(id);
@@ -351,6 +379,7 @@ export function createAcpTranslator(deps) {
     // The same message goes on after a call.
     if (FINAL_ITEM.has(rec.snap.status) && turn) Object.assign(rec.snap, { status: 'running', completed_at: undefined });
     rec.snap.text = (rec.snap.text || '') + text;
+    if (turn) { turn.declinedLast = false; turn.lastChunk = kind === 'text' && !ctx.child ? text : ''; }
     let c = coalescing.get(itemId);
     if (!c) { c = { stream: kind === 'text' ? 'text' : 'thinking', buffer: '', timer: null }; coalescing.set(itemId, c); }
     c.buffer += text;
@@ -369,7 +398,10 @@ export function createAcpTranslator(deps) {
     const ends = update.status === 'completed' || update.status === 'failed';
     // A repeat, or an update that was overtaken: the call has ended.
     if (known && FINAL_ITEM.has(known.snap.status) && (created || (update.status && !ends))) return known;
-    if (!known) endStream(ctx.session);
+    if (!known) {
+      endStream(ctx.session);
+      if (turn) { turn.declinedLast = false; turn.lastChunk = ''; }
+    }
     const rec = row(ctx, itemId, 'tool_call');
     const call = rec.meta.call || (rec.meta.call = { _meta: {} });
     for (const [key, value] of Object.entries(update)) {
@@ -393,7 +425,7 @@ export function createAcpTranslator(deps) {
     return { output_text: out.text, output_truncated: out.truncated || undefined };
   }
 
-  /** A call and its other files end, and the subagent it started with it. What it printed goes out now. */
+  /** A call and its other files end, and the subagent and the task it started with it. What it printed goes out now. */
   function endCall(rec, wanted) {
     let status = wanted;
     const { exitCode } = rec.meta;
@@ -401,8 +433,8 @@ export function createAcpTranslator(deps) {
     if (status === 'completed' && exitCode) status = 'failed';
     if (status === 'failed' && rec.meta.declined) status = 'cancelled';
     else if (status === 'failed' && own && turn && turn.interruptRequested) status = 'interrupted';
-    // One still waiting for its answer never ran.
-    if (status === 'interrupted' && rec.snap.status === 'waiting') status = 'cancelled';
+    // One still waiting for its answer never ran, also when its end comes twice.
+    if (status === 'interrupted' && ['waiting', 'cancelled'].includes(rec.snap.status)) status = 'cancelled';
     const files = filesOf(rec);
     const changes = outputOf(rec);
     if (status !== 'interrupted') changes.is_error = status !== 'completed';
@@ -418,6 +450,7 @@ export function createAcpTranslator(deps) {
     }
     for (const child of children.values()) if (child.itemId === rec.snap.item_id) endChild(child, status === 'completed' ? 'completed' : 'interrupted');
     finish(rec, status, changes);
+    endTask(rec.snap.item_id, TASK_STATUS[status]);
     for (const r of files) if (!FINAL_ITEM.has(r.snap.status)) finish(r, status, status === 'interrupted' ? {} : { is_error: status !== 'completed' });
   }
 
@@ -494,10 +527,21 @@ export function createAcpTranslator(deps) {
     for (const [update, params] of child.held.splice(0)) apply(child.session, update, params);
   }
 
-  /** The one call that can have started it: a subagent's, running, with no session of its own yet. */
+  /** The one call that can have started it: a subagent's, running, with no session of its own yet. For an agent whose calls return at once, one that is over too. */
   function onlyCall(child) {
-    const calls = Array.from(items.values()).filter((r) => r.snap.tool_kind === 'task' && r.meta.session === child.parent && !r.meta.child && !FINAL_ITEM.has(r.snap.status));
+    const calls = Array.from(items.values()).filter((r) => r.snap.tool_kind === 'task' && r.meta.session === child.parent && !r.meta.child
+      && (profile.subagentCallsReturn ? r.snap.status !== 'cancelled' && turn && r.snap.turn_id === turn.id : !FINAL_ITEM.has(r.snap.status)));
     return calls.length === 1 ? calls[0].snap.item_id : null;
+  }
+
+  /** Nothing will say which call started this subagent, so its rows go under one of its own: never under a call that may not be its. */
+  function ownCall(child) {
+    const itemId = ids.item(child.session, 'subagent');
+    const rec = row(contextOf(root), itemId, 'tool_call');
+    rec.meta.child = child.session;
+    put(rec, { tool_name: 'subagent', tool_kind: 'task', input: { description: `A subagent. ${agentName} doesn't say which call started it.` } });
+    finish(rec, 'completed', { is_error: false });
+    return itemId;
   }
 
   function endChild(child, status) {
@@ -518,7 +562,7 @@ export function createAcpTranslator(deps) {
         const fresh = !children.has(f.session);
         const child = childOf(f.session, str(f.parent) || (said !== f.session ? said : ''));
         if (child.itemId) return;
-        const call = str(f.call) ? ids.item(child.parent, f.call) : fresh ? onlyCall(child) : null;
+        const call = str(f.call) ? ids.item(child.parent, f.call) : !fresh ? null : onlyCall(child) || (profile.subagentCallsReturn && turn ? ownCall(child) : null);
         if (call) link(child, call);
         return;
       }
@@ -557,9 +601,12 @@ export function createAcpTranslator(deps) {
       if (seenEvents.has(eventId)) return;
       remember(seenEvents, eventId);
     }
+    const update = method === 'session/update' && isRecord(p.update) && str(p.sessionId) ? p.update : null;
+    const session = update && ((profile.sessionOf && str(profile.sessionOf(p))) || p.sessionId);
+    if (update && startsWork(session, update)) openSelfTurn();
     for (const f of (profile.read && profile.read(method, p)) || []) fact(f, p);
-    if (method !== 'session/update' || !isRecord(p.update) || !str(p.sessionId)) return;
-    apply(p.sessionId, p.update, p);
+    if (update) apply(session, update, p);
+    if (update && turn && turn.self) watchSelfTurn();
   }
 
   function apply(session, update, params) {
@@ -620,10 +667,12 @@ export function createAcpTranslator(deps) {
   // --- Turns ---
 
   function openTurn(message, native, status = 'running') {
+    if (turn && turn.self) endSelfTurn(false);
     const id = ids.turn(native);
     for (const session of Array.from(streams.keys())) endStream(session);
     turn = {
       id, native, blocks: 0, message, startedMs: clock.now(), items: new Set(), costBefore: cost, interruptRequested: false, declined: false, status,
+      usage: null, lastChunk: '', declinedLast: false, self: null,
     };
     last = turn;
     const payload = { turn_id: id, status };
@@ -639,9 +688,112 @@ export function createAcpTranslator(deps) {
     stamp('turn.started', payload);
   }
 
+  /** One of these comes with no prompt open: the agent began something. More of a row that is over, or how a call that went on ended, isn't that. */
+  function startsWork(session, update) {
+    if (turn || imported || !profile.startsTurns || !root) return false;
+    const kind = { agent_message_chunk: 'text', agent_thought_chunk: 'reasoning' }[update.sessionUpdate];
+    if (kind) {
+      const mid = str(profile.messageId ? profile.messageId(update) : update.messageId);
+      return !!contentText(update.content) && !(mid && ended.has(ids.message(session, mid, kind)));
+    }
+    if (update.sessionUpdate !== 'tool_call' && update.sessionUpdate !== 'tool_call_update') return false;
+    const itemId = str(update.toolCallId) && ids.item(session, update.toolCallId);
+    return !!itemId && !items.has(itemId) && !ended.has(itemId);
+  }
+
+  function openSelfTurn() {
+    selfTurns += 1;
+    openTurn(null, `${requestStart}-self${selfTurns}`);
+    turn.self = { timer: null, lastMs: clock.now() };
+    watchSelfTurn();
+  }
+
+  /** What the profile makes of an `end_turn`, or of an agent that went quiet. */
+  function endingOf() { return (turn && profile.turnEnd && profile.turnEnd({ lastChunk: turn.lastChunk, declined: turn.declinedLast })) || {}; }
+
+  function watchSelfTurn() {
+    const { self } = turn;
+    self.lastMs = clock.now();
+    waitForQuiet();
+  }
+
+  function waitForQuiet() {
+    const { self, interruptRequested } = turn;
+    if (self.timer) clock.clearTimeout(self.timer);
+    const ending = endingOf();
+    const stopped = interruptRequested || ending.failure || ending.declined;
+    self.timer = clock.setTimeout(() => { self.timer = null; if (turn && turn.self === self) selfTurnQuiet(); }, stopped ? SELF_TURN_STOPPED_MS : SELF_TURN_QUIET_MS);
+  }
+
+  function selfTurnQuiet() {
+    const running = Array.from(turn.items).some((id) => { const r = items.get(id); return r && r.snap.kind === 'tool_call' && !FINAL_ITEM.has(r.snap.status) && !goesOn(r); });
+    if (requests.size || running) { waitForQuiet(); return; }
+    endSelfTurn();
+    onSelfTurnEnded();
+  }
+
+  /** @param {boolean} [quiet]  It ends because nothing came. Else because a message has to have its own turn. */
+  function endSelfTurn(quiet = true) {
+    if (turn.interruptRequested) { closeTurn('interrupted'); return; }
+    if (endedOtherwise(endingOf())) return;
+    notice('info', SELF_TURN_CODE, `${agentName} started this turn by itself, and doesn't say when such a turn ends. ${quiet ? `It has been quiet for ${Math.round(SELF_TURN_QUIET_MS / 1000)} s with nothing running` : 'A message came'}, so Crow shows it as ended. It may still be working.`);
+    closeTurn('completed');
+  }
+
+  /** A message goes into the turn the agent started by itself. The turn is the message's from here on, and its answer ends it. */
+  function adoptTurn(message) {
+    if (turn.self.timer) clock.clearTimeout(turn.self.timer);
+    turn.self = null;
+    Object.assign(turn, { interruptRequested: false, declined: false, declinedLast: false, lastChunk: '' });
+    joined(message);
+  }
+
+  /** The turn didn't end the way its stop reason says. */
+  function endedOtherwise({ failure, declined }, usage) {
+    if (failure) { closeTurn('failed', failure, usage); return true; }
+    if (!declined) return false;
+    declineEndedTurn();
+    closeTurn('interrupted', undefined, usage);
+    return true;
+  }
+
+  function declineEndedTurn() {
+    notice('info', 'turn_ended_by_decline', `${agentName} ends its turn when you decline. It reads your next message as the reason.`);
+  }
+
+  /** The call is one that goes on after its turn, and runs now. Nothing does once the process is gone, or in a replay. */
+  function goesOn(rec) { return !!(!gone && !imported && profile.leftRunning && rec.meta.call && rec.snap.status === 'running' && profile.leftRunning(rec.meta.call)); }
+
+  /** The turn ends and the call doesn't. */
+  function leaveRunning(rec) {
+    notice('info', 'left_running', `${agentName} left this running: ${oneLine(str(rec.meta.call.title) || rec.snap.tool_name, 200)}. It can start a turn by itself when that ends.`);
+    startTask(rec);
+  }
+
+  /** A command is a `shell` task. Anything else waits for its time, as a Monitor does, so the session doesn't read as working beside it. */
+  function startTask({ snap }) {
+    const command = snap.tool_kind === 'command';
+    const task = {
+      task_id: snap.item_id, kind: command ? 'shell' : 'monitor', status: 'running',
+      // Never a full command line (the contract's rule): a command is its program.
+      description: command ? commandProgram(str(snap.input && snap.input.command)) || 'a command' : oneLine(snap.tool_name, 200),
+      item_id: snap.item_id, started_at: snap.started_at, is_backgrounded: true,
+    };
+    tasks.set(snap.item_id, task);
+    stamp('task.updated', task);
+  }
+
+  function endTask(itemId, status) {
+    const task = tasks.get(itemId);
+    if (!task) return;
+    tasks.delete(itemId);
+    stamp('task.updated', { ...task, status, ended_at: nowIso() });
+  }
+
   function closeTurn(status, failure, usage) {
     if (!turn) return;
     const t = turn;
+    if (t.self && t.self.timer) clock.clearTimeout(t.self.timer);
     for (const session of Array.from(streams.keys())) endStream(session, status === 'completed' ? 'completed' : 'interrupted');
     flushAll();
     // Nothing the turn asked can be answered now.
@@ -649,11 +801,11 @@ export function createAcpTranslator(deps) {
     for (const id of t.items) {
       const rec = items.get(id);
       if (!rec || FINAL_ITEM.has(rec.snap.status) || rec.snap.kind === 'user_message' || rec.snap.kind === 'todo_list') continue;
-      if (rec.meta.call) endCall(rec, 'interrupted'); else finish(rec, status === 'completed' ? 'completed' : 'interrupted');
+      if (goesOn(rec)) leaveRunning(rec); else if (rec.meta.call) endCall(rec, 'interrupted'); else finish(rec, status === 'completed' ? 'completed' : 'interrupted');
     }
     dropUnplaced();
-    const u = { ...NO_USAGE, ...usage };
-    const payload = { turn_id: t.id, status, usage: { total_input_tokens: count(u.input), output_tokens: count(u.output) }, duration_ms: Math.max(0, Math.round(clock.now() - t.startedMs)) };
+    const u = addUsage(t.usage, usage);
+    const payload = { turn_id: t.id, status, usage: { total_input_tokens: count(u.input), output_tokens: count(u.output) }, duration_ms: Math.max(0, Math.round((t.self ? t.self.lastMs : clock.now()) - t.startedMs)) };
     if (count(u.read)) payload.usage.cache_read_input_tokens = count(u.read);
     if (count(u.write)) payload.usage.cache_creation_input_tokens = count(u.write);
     if (count(u.reasoning)) payload.usage.reasoning_output_tokens = count(u.reasoning);
@@ -665,17 +817,28 @@ export function createAcpTranslator(deps) {
     for (const id of t.items) { const rec = items.get(id); if (rec) { if (rec.snap.kind === 'todo_list') { items.delete(id); remember(ended, id); } else settle(rec); } }
   }
 
+  function usageOf(answer) { return profile.usage ? profile.usage(answer) || undefined : undefined; }
+
+  function addUsage(a, b) {
+    const sum = { ...NO_USAGE };
+    for (const key of Object.keys(sum)) sum[key] = count(a && a[key]) + count(b && b[key]);
+    return sum;
+  }
+
+  /** A prompt was answered, and the turn goes on under one sent into it. */
+  function partAnswered(answer) { if (turn) turn.usage = addUsage(turn.usage, usageOf(answer)); }
+
   /** The prompt was answered: the turn is over, as the agent's stop reason says. */
   function promptAnswered(answer) {
     if (!turn) return;
-    const usage = profile.usage ? profile.usage(answer) || undefined : undefined;
+    const usage = usageOf(answer);
     const reason = isRecord(answer) ? answer.stopReason : undefined;
     const stopped = (code, message) => closeTurn('failed', { class: 'unknown', message, code }, usage);
     switch (reason) {
-      case 'end_turn': closeTurn('completed', undefined, usage); return;
+      case 'end_turn': if (!endedOtherwise(endingOf(), usage)) closeTurn('completed', undefined, usage); return;
       case 'cancelled':
         if (turn.declined && !turn.interruptRequested) {
-          notice('info', 'turn_ended_by_decline', `${agentName} ends its turn when you decline. It reads your next message as the reason.`);
+          declineEndedTurn();
         } else if (!turn.interruptRequested) notice('warning', 'turn_interrupted', `${agentName} stopped the turn.`);
         closeTurn('interrupted', undefined, usage);
         return;
@@ -705,8 +868,9 @@ export function createAcpTranslator(deps) {
     // A session made now has cost nothing. A resumed one's sum is known once the agent names it.
     cost = fresh ? 0 : cost;
     unclaimed.delete(root);
-    // JSON-RPC ids start again with each process.
+    // JSON-RPC ids start again with each process, and so do the turns it starts by itself.
     requestStart = clock.now().toString(36);
+    selfTurns = 0;
     const payload = { conversation_id: root, harness: profile.id, capabilities: steerable ? profile.capabilities : unsteerable(profile.capabilities) };
     if (model) payload.model = model;
     if (permissionMode) payload.permission_mode = permissionMode;
@@ -775,7 +939,9 @@ export function createAcpTranslator(deps) {
 
   /** The process is gone. The open turn was cut, so it ends `interrupted`; the bridge says why. */
   function agentGone() {
+    gone = true;
     closeTurn('interrupted');
+    gone = false;
     for (const id of Array.from(requests.keys())) cancelRequest(id);
     for (const rec of Array.from(items.values())) {
       if (rec.snap.kind === 'user_message') continue;
@@ -792,6 +958,8 @@ export function createAcpTranslator(deps) {
 
   /** The agent asks (acp-requests.mjs). The call it is about waits, and `request.opened` goes out. */
   function requestOpened(desc) {
+    // It asks with no prompt open, so it is at work.
+    if (!turn && profile.startsTurns && root && !imported) openSelfTurn();
     const session = contextOf(desc.session) ? desc.session : null;
     // What it is about to do, for the operator to read before they answer.
     const ctx = session ? contextOf(session) : null;
@@ -828,7 +996,8 @@ export function createAcpTranslator(deps) {
     Object.assign(entry.req, { status, resolved_at: nowIso() }, decision && { decision }, feedback && { feedback }, answers && { answers });
     stamp('request.resolved', { ...entry.req });
     const declined = status === 'resolved' && (decision === 'decline' || decision === 'cancel');
-    if (declined && turn) turn.declined = true;
+    if (declined && turn) { turn.declined = true; turn.declinedLast = !entry.req.questions; }
+    if (turn && turn.self) watchSelfTurn();
     const rec = entry.itemId ? items.get(entry.itemId) : null;
     if (!rec || rec.snap.status !== 'waiting') return true;
     if (declined) rec.meta.declined = true;
@@ -844,23 +1013,25 @@ export function createAcpTranslator(deps) {
   }
 
   return {
-    event, sessionStarted, steeringOff, userMessage, openTurn, closeTurn, promptAnswered, promptFailed, turnStartFailed, messageCancelled, joined, requeued,
+    event, sessionStarted, steeringOff, userMessage, openTurn, closeTurn, promptAnswered, promptFailed, turnStartFailed, messageCancelled, joined, requeued, partAnswered, adoptTurn,
     agentGone, notice, flushAll, requestOpened, requestResolved, cancelRequest,
     /** The operator asked to interrupt the open turn. */
-    interruptRequested() { if (turn) turn.interruptRequested = true; },
+    interruptRequested() { if (!turn) return; turn.interruptRequested = true; if (turn.self) waitForQuiet(); },
     /** What is known of a call, for a request about it: its updates added up. */
     callOf(session, callId) { const rec = items.get(ids.item(session, callId)); return rec ? rec.meta.call || null : null; },
     request(requestId) { const entry = requests.get(requestId); return entry ? { ...entry.req } : null; },
     sessionEnded(reason, exitCode) { stamp('session.ended', Number.isInteger(exitCode) ? { reason, exit_code: exitCode } : { reason }); },
     get openTurnId() { return turn ? turn.id : null; },
+    /** The open turn is one the agent started by itself. */
+    get selfTurnOpen() { return !!(turn && turn.self); },
     get interruptRequestedNow() { return !!(turn && turn.interruptRequested); },
     get pendingRequestIds() { return Array.from(requests.keys()); },
     get conversationId() { return root; },
     get model() { return model; },
     get permissionMode() { return permissionMode; },
     get hasStarted() { return lastStarted !== null; },
-    /** ACP's version 1 names no background work, so none is tracked. */
-    get liveTasks() { return []; },
+    /** Calls that went on after their turn and still run. ACP's version 1 names no other background work. */
+    get liveTasks() { return Array.from(tasks.values()); },
     get waitingMessages() { return 0; },
     /** What the translator still holds, for leak tests. */
     get held() {

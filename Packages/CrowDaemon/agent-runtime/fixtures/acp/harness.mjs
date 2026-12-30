@@ -6,11 +6,13 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { setImmediate as tick } from 'node:timers/promises';
 import { createAcpClient } from '../../acp-client.mjs';
 import { createAcpBridge } from '../../acp-bridge.mjs';
+import { SELF_TURN_QUIET_MS } from '../../acp-events.mjs';
 import { SESSION_ID, fakeClock, schemaErrors } from '../harness.mjs';
 import { mockSpawn } from './mock-agent.mjs';
 import { mockProfile } from './profiles.mjs';
 
 export const RECORDINGS = new URL('../grok/recordings/', import.meta.url);
+export const ANTIGRAVITY_RECORDINGS = new URL('../antigravity/recordings/', import.meta.url);
 
 /** A UUID the tests name by a number. */
 export const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -82,13 +84,13 @@ export function startBridge({ profile = mockProfile(), config = {}, options = {}
 
 // --- Recordings ----------------------------------------------------------------------
 
-export function recordings() {
-  return readdirSync(RECORDINGS).flatMap((version) => readdirSync(new URL(`${version}/`, RECORDINGS))
+export function recordings(from = RECORDINGS) {
+  return readdirSync(from).flatMap((version) => readdirSync(new URL(`${version}/`, from))
     .filter((f) => f.endsWith('.ndjson')).map((f) => ({ version, scenario: f.replace('.ndjson', ''), file: `${version}/${f}` })));
 }
 
-export function readRecording(file) {
-  return readFileSync(new URL(file, RECORDINGS), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+export function readRecording(file, from = RECORDINGS) {
+  return readFileSync(new URL(file, from), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 }
 
 /**
@@ -138,15 +140,21 @@ export function replayAgent(lines, { twice = false } = {}) {
 function answerLike(recorded, request) {
   const outcome = recorded.result && recorded.result.outcome;
   if (outcome === 'accepted') return { answers: Object.fromEntries(request.questions.map((q) => [q.id, [recorded.result.answers[q.question]].flat()])) };
+  const { action, content } = recorded.result || {};
+  if (action === 'accept') {
+    // ACP's own form. The recorded values number the choices, and `<field>_other` has the operator's own words.
+    const given = (q) => [content[q.id] || []].flat().map((n) => q.options[Number(n) - 1].label);
+    return { answers: Object.fromEntries(request.questions.map((q) => [q.id, [...given(q), ...[content[`${q.id}_other`] || []].flat()]])) };
+  }
   const option = outcome && outcome.optionId;
-  if (/reject/.test(option || '')) return { decision: 'decline' };
+  if (/reject|^deny$/.test(option || '')) return { decision: 'decline' };
   if (/session/.test(option || '')) return { decision: 'accept_for_session' };
   return { decision: option ? 'accept' : 'decline' };
 }
 
 /** Run a recording through a bridge, doing what its client did. */
-export async function playRecording(file, { profile, twice = false, options = {} }) {
-  const lines = readRecording(file);
+export async function playRecording(file, { profile, from = RECORDINGS, twice = false, options = {} }) {
+  const lines = readRecording(file, from);
   const opens = lines.find((l) => l.type === 'expect_outbound' && /^session\/(new|load|resume)$/.test(l.frame.method));
   const resume = opens.frame.params.sessionId || null;
   const t = startBridge({ profile, make: replayAgent(lines, { twice }), options: { cwd: opens.frame.params.cwd, resume, importHistory: opens.frame.method === 'session/load', ...options } });
@@ -156,9 +164,12 @@ export async function playRecording(file, { profile, twice = false, options = {}
     const f = t.agent.next();
     if (!f) break;
     if (f.method === 'session/prompt') {
+      // The recording's client waited after a turn the agent started by itself. So does the operator here.
+      if (t.bridge.translator.selfTurnOpen) { t.clock.advance(SELF_TURN_QUIET_MS); await quiet(); }
       const text = f.params.prompt.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
       const images = f.params.prompt.filter((b) => b.type === 'image').map((b) => ({ type: 'image', source: { type: 'base64', media_type: b.mimeType, data: b.data } }));
-      t.send(undefined, { content: [{ type: 'text', text }, ...images] });
+      const steers = profile.promptsJoin && t.bridge.translator.openTurnId;
+      t.send(undefined, { content: [{ type: 'text', text }, ...images], ...(steers ? { mode: 'steer' } : {}) });
     } else if (f.method === 'session/cancel') {
       await until(() => t.bridge.translator.openTurnId, 'a turn to cancel');
       t.bridge.handle({ op: 'interrupt' });
@@ -187,4 +198,10 @@ async function waitForRequest(t, answered) {
 export const GROK_GOLDENS = Object.freeze({
   'grok-1x-subagent': '1.0.122/subagent.ndjson', 'grok-1x-turn': '1.0.122/turn.ndjson', 'grok-2x-edits': '2.0.31/edits-for-session.ndjson',
   'grok-2x-rejection': '2.0.31/rejection.ndjson', 'grok-2x-subagent': '2.0.31/subagent.ndjson', 'grok-2x-turn': '2.0.31/turn.ndjson',
+});
+
+/** Antigravity's (`antigravity-*.json`), the same way. */
+export const ANTIGRAVITY_GOLDENS = Object.freeze({
+  'antigravity-failed-turn': '1.6.5/failed-requests.ndjson', 'antigravity-rejection': '1.6.5/rejection.ndjson', 'antigravity-self-started': '1.6.5/self-started.ndjson',
+  'antigravity-subagent': '1.6.5/subagent-tools.ndjson', 'antigravity-turn': '1.6.5/turn.ndjson',
 });

@@ -9,6 +9,7 @@ Golden data for the SDK runtime's event contract ([ADR 0035](../../../../../../d
 | `capabilities-codex.json` | `AgentRuntimeCapabilities.codex` (crow#1868): Claude's set without file-read approvals or components. |
 | `capabilities-opencode.json` | `AgentRuntimeCapabilities.opencode` (crow#2036): Claude's set without the task list or components. |
 | `capabilities-grok.json` | `AgentRuntimeCapabilities.grok` (crow#2042). |
+| `capabilities-antigravity.json` | `AgentRuntimeCapabilities.antigravity` (crow#2044). |
 | `status-row.json` | One `AgentSessionStatus` row, with the harness and capabilities of its latest `session.started`. |
 | everything else | One scenario each: an array of events in order, as a producer emits them. |
 
@@ -31,6 +32,8 @@ The `opencode-*.json` files (crow#2036) are OpenCode 2's turns: `opencode-plain-
 
 The `grok-*.json` files (crow#2042) are Grok Build's turns on 1.0.122 (`1x`) and 2.0.31 (`2x`), from the recordings in `Packages/CrowDaemon/agent-runtime/fixtures/grok/`: a turn with approvals, a question, a steer and an interrupt; a subagent; two edits under one session approval; and a rejection, which ends the turn. `node scripts/write-grok-runner-goldens.mjs` writes them.
 
+The `antigravity-*.json` files (crow#2044) are Antigravity's turns on 1.6.5, from the recordings in `Packages/CrowDaemon/agent-runtime/fixtures/antigravity/`: `antigravity-turn` (an approval, two edits, a question, a steer and interrupts), `antigravity-subagent` (its calls that asked, under its own), `antigravity-rejection` (which ends the turn), `antigravity-failed-turn` (an HTTP error Antigravity sends as text, before an ordinary end) and `antigravity-self-started` (a daemon and a schedule left running as tasks, and the turns it began by itself, closed after a quiet time with a `turn_end_unknown` notice). `node scripts/write-antigravity-runner-goldens.mjs` writes them.
+
 In `thinking-and-bash.json`, one model message holds a thinking block (`#0`), a text block (`#1`) and the Bash tool use (block 2): a block index counts every block of the message, never a position within one record.
 
-Optional fields are left out, never `null`. Ids follow `AgentRuntimeID`. The files other than `codex-*.json`, `opencode-*.json` and `grok-*.json` are edited by hand: when the contract changes, change the Swift types, `schema.json` and the fixtures in the same commit.
+Optional fields are left out, never `null`. Ids follow `AgentRuntimeID`. The files other than `codex-*.json`, `opencode-*.json`, `grok-*.json` and `antigravity-*.json` are edited by hand: when the contract changes, change the Swift types, `schema.json` and the fixtures in the same commit.

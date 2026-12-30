@@ -107,7 +107,7 @@ struct StartWorkRepoCloneTests {
     /// An agent no one has, one that isn't installed, and one `setup.sh`
     /// doesn't launch are refused the same way, never swapped for the
     /// configured one. An installed one goes on to `setup.sh`.
-    @Test(arguments: [("cluade-code", "Use one of: claude-code."), ("codex", "isn't installed"), ("antigravity", "Use one of")])
+    @Test(arguments: [("cluade-code", "Use one of: antigravity, claude-code."), ("codex", "isn't installed"), ("antigravity", "only on the SDK runtime")])
     func anAgentThisCantStartIsRefusedBeforeAnythingIsMade(kind: String, says: String) async {
         let world = World()
         let registry = AgentRegistry()
@@ -158,6 +158,61 @@ struct StartWorkRepoCloneTests {
         let right = await runner.run(StartWorkRequest(url: Self.url, choice: AgentStartChoice(effort: "high")))
         #expect(right["status"] == .string("ok"))
         #expect(StartWorkRunnerTests.value(world.fake.call(0), "--effort") == "high")
+    }
+
+    /// crow#2044: `setup.sh` starts Antigravity on the SDK runtime only, and
+    /// no gateway takes it. Each is refused with nothing made, and the same
+    /// ticket starts once neither holds.
+    @Test func antigravityStartsOnTheSDKRuntimeAndPastNoGateway() async {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let ready = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "antigravity"]),
+            node: ok, claude: ok, antigravity: ok)
+        let world = World()
+        let registry = AgentRegistry()
+        registry.registerKnown(ClaudeCodeAgent(), available: true)
+        registry.registerKnown(AntigravityAgent(), available: true)
+        func start(
+            sdk: Bool = true, host: AgentRuntimeStatus?, gateway: WorkspaceGateway? = nil, runtime: String? = nil,
+            configured: Bool = false
+        ) async -> [String: JSONValue] {
+            var workspace = Self.claims
+            workspace.gateway = gateway
+            var config = AppConfig()
+            config.workspaces = [workspace]
+            config.sdkRuntime = SDKRuntimeSettings(enabled: sdk, byKind: [SessionKind.work.rawValue: .sdk])
+            if configured { config.agentsByKind[SessionKind.work.rawValue] = .antigravity }
+            let runner = StartWorkRunner(
+                devRoot: "/dev", config: config, io: world.io, claims: StartWorkClaims(), sdkHost: { host },
+                agents: registry)
+            let choice = configured ? AgentStartChoice() : AgentStartChoice(agent: .antigravity)
+            return await runner.run(StartWorkRequest(url: Self.url, runtime: runtime, choice: choice))
+        }
+        let gateway = WorkspaceGateway(
+            baseURL: "https://gw.example", customHeaders: ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"])
+        // Chosen in New, or the workspace's agent for work sessions.
+        for configured in [false, true] {
+            let terminalOnly = "only on the SDK runtime"
+            for (result, says) in [
+                (await start(sdk: false, host: ready, configured: configured), terminalOnly),
+                (await start(host: nil, configured: configured), terminalOnly),
+                (await start(host: ready, runtime: "terminal", configured: configured), terminalOnly),
+                (await start(host: nil, runtime: "sdk", configured: configured), "can't start antigravity here"),
+                (await start(host: ready, gateway: gateway, configured: configured), "through a gateway"),
+            ] {
+                #expect(result["step"] == .string("agent_options"), "\(result)")
+                #expect(result["message"]?.stringValue?.contains(says) == true, "\(result)")
+                #expect(result["message"]?.stringValue?.contains("TESTTEST") == false)
+            }
+        }
+        #expect(world.fake.with { world.fake.setupCalls.isEmpty })
+        // The repo has no clone here, and a refusal makes none.
+        #expect(world.cloned.isEmpty)
+
+        let started = await start(host: ready)
+        #expect(started["status"] == .string("ok"))
+        #expect(world.cloned.count == 1)
+        #expect(StartWorkRunnerTests.value(world.fake.call(0), "--agent-kind") == "antigravity")
     }
 
     @Test func aClonedRepoAsksGitHubNothing() async {

@@ -113,15 +113,51 @@ export function describePermission(profile, params, known = null) {
   };
 }
 
+/**
+ * The form without the fields that only take the operator's own words
+ * (`ownWordsField`), and which field each of those belongs to.
+ */
+function withoutOwnWords(profile, schema) {
+  const props = isRecord(schema.properties) ? schema.properties : {};
+  const wordsFor = new Map();
+  for (const key of profile.ownWordsField ? Object.keys(props) : []) {
+    const own = profile.ownWordsField(key, props);
+    if (own && own !== key && isRecord(props[own])) wordsFor.set(key, own);
+  }
+  if (!wordsFor.size) return { shown: schema, wordsFor };
+  const hidden = new Set(wordsFor.values());
+  return { shown: { ...schema, properties: Object.fromEntries(Object.entries(props).filter(([key]) => !hidden.has(key))) }, wordsFor };
+}
+
+/** The answers with the operator's own words moved to the field that takes them. */
+function placeOwnWords(questions, wordsFor, given) {
+  const out = { ...given };
+  for (const q of questions) {
+    const own = wordsFor.get(q.id);
+    if (!own) continue;
+    // `picked` trims what was answered.
+    const labels = q.options.map((o) => o.label.trim());
+    const values = picked(given[q.id]);
+    const known = values.filter((v) => labels.includes(v));
+    const words = values.filter((v) => !labels.includes(v));
+    if (!words.length) continue;
+    out[own] = words.join('\n');
+    if (known.length) out[q.id] = known; else delete out[q.id];
+  }
+  return out;
+}
+
 /** A form to fill in, or null for a kind of question Crow can't ask (a page to open). */
 export function describeElicitation(profile, params) {
   const schema = params.requestedSchema;
   if (params.mode !== 'form' || !isRecord(schema)) return null;
-  const all = formQuestions(schema);
+  const { shown, wordsFor } = withoutOwnWords(profile, schema);
+  const all = formQuestions(shown);
   const required = Array.isArray(schema.required) ? schema.required : [];
   const message = str(params.message).trim() || str(schema.description);
   // A question card wants an answer to each, and a form's card shows which can be left out.
-  const asQuestions = all.length > 0 && (all.length === 1 || all.every((q) => required.includes(q.id)));
+  // A field with one for the operator's own words beside it is a question, whatever the form says it needs.
+  const asQuestions = all.length > 0 && (all.length === 1 || all.every((q) => required.includes(q.id) || wordsFor.has(q.id)));
   const base = { session: str(params.sessionId), callId: str(params.toolCallId) || undefined };
   const turnedDown = (decision) => ({ result: { action: decision }, decision, ...(decision === 'cancel' ? { interrupt: true } : {}) });
   if (asQuestions) {
@@ -139,8 +175,11 @@ export function describeElicitation(profile, params) {
           if (!picked(v).length) return { error: `unanswered: ${q.question}` };
           given[q.id] = v;
         }
-        const out = formContent(schema, given);
-        return out.error ? out : { result: { action: 'accept', content: out.content }, answers: out.contract };
+        const out = formContent(schema, placeOwnWords(questions, wordsFor, given));
+        if (out.error) return out;
+        // What the operator said is under the question they were asked.
+        const said = wordsFor.size ? Object.fromEntries(questions.map((q) => [q.id, picked(given[q.id])])) : out.contract;
+        return { result: { action: 'accept', content: out.content }, answers: said };
       },
     };
   }
@@ -161,10 +200,13 @@ export function describeElicitation(profile, params) {
 export function describeAcpRequest(profile, method, params, { callOf = () => null } = {}) {
   const p = isRecord(params) ? params : {};
   let desc = null;
+  const session = (profile.requestSession && str(profile.requestSession(p))) || str(p.sessionId);
   if (method === PERMISSION_METHOD) {
-    const session = (profile.requestSession && str(profile.requestSession(p))) || str(p.sessionId);
     desc = { ...describePermission(profile, p, isRecord(p.toolCall) ? callOf(session, str(p.toolCall.toolCallId)) : null), session };
-  } else if (method === ELICITATION_METHOD) desc = describeElicitation(profile, p);
+  } else if (method === ELICITATION_METHOD) {
+    desc = describeElicitation(profile, p);
+    if (desc) desc = { ...desc, session };
+  }
   else if (Object.hasOwn(profile.requests, method)) desc = profile.requests[method](p);
   return desc && { session: str(p.sessionId), supportsFeedback: false, ...desc };
 }

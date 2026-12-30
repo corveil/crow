@@ -11,9 +11,14 @@
 //   deadline. An interrupt is `session/cancel`: the agent then answers the
 //   prompt, and one that doesn't is left to Force stop.
 // - **The queue is the runner's.** ACP has none, and says nothing of a second
-//   prompt while one runs. A steer goes in only through a profile's `steer`;
-//   else it waits its turn. An agent that doesn't know that request keeps the
-//   session: steering is off for it from then on, and `session.started` says so.
+//   prompt while one runs. A steer goes in only through a profile's `steer`,
+//   or as a prompt of its own for an agent that takes one into its turn
+//   (`promptsJoin`); else it waits its turn. An agent that doesn't know the
+//   `steer` request keeps the session: steering is off for it from then on,
+//   and `session.started` says so.
+// - **An agent can start a turn by itself** (`startsTurns`): acp-events.mjs
+//   opens and ends it. Until then the session is at work: messages wait, or
+//   go into it.
 // - **A resumed session is opened without its replay** (`session/resume`), or
 //   the replay is dropped (`session/load`). A conversation that can't be
 //   opened fails the load; a new one never takes its place.
@@ -24,7 +29,8 @@
 //   again after a compaction. The view shows only the operator's words.
 // - **Mode, model and effort** are sent when they change, and are in place
 //   before each turn: a turn never starts in a mode that allows more than the
-//   operator chose, as far as the agent has said which it is in.
+//   operator chose, as far as the agent has said which it is in. A message that
+//   takes over a turn the agent started by itself is one of these.
 // - **Signing in is the operator's.** The bridge never calls `authenticate`.
 
 import { setImmediate as tick } from 'node:timers/promises';
@@ -108,13 +114,14 @@ function choicesOf(option) {
  * @param {string}  [deps.crowVersion]
  * @param {object}  [deps.clock]
  * @param {Function} [deps.log]
+ * @param {object}  [deps.owner]      agent-owner.mjs, for a profile with `oneProcess`: the process an earlier runner may have left behind.
  * @param {Function} [deps.spawnAgent]  acp-client.mjs `spawnAcpAgent`, for tests to replace.
  */
 export function createAcpBridge(deps) {
   const {
     profile, sessionId, emit, options, env = process.env, onFatal = () => {}, onPermissionMode = () => {}, crowVersion = null, clock = realClock,
     log = () => {}, files = undefined, limits = undefined, loadTimeoutMs = profile.loadTimeoutMs || LOAD_TIMEOUT_MS,
-    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, spawnAgent = spawnAcpAgent,
+    interruptTimeoutMs = INTERRUPT_TIMEOUT_MS, spawnAgent = spawnAcpAgent, owner = null,
   } = deps;
   const { name } = profile;
   const { cwd } = options;
@@ -164,6 +171,10 @@ export function createAcpBridge(deps) {
   let inFlight = null;
   const queue = [];
   const steers = [];
+  /** Messages whose prompt the agent hasn't answered. More than one, for an agent that takes prompts into its turn: the last answer ends it. */
+  const asked = new Set();
+  /** Processes Crow ended that may still be running. */
+  const leaving = new Set();
   let settling = 0;
   let sentSeq = 0;
   /** request id → {desc, answer(result)} */
@@ -187,6 +198,7 @@ export function createAcpBridge(deps) {
     onCompacted: () => { briefDue = briefIsText; },
     onMode: (id) => agentMode(id),
     onConfigOptions: (list) => readConfig(list),
+    onSelfTurnEnded: () => turnOver(null),
     onRequestCancelled: (requestId) => {
       const entry = pending.get(requestId);
       if (!entry) return;
@@ -209,9 +221,11 @@ export function createAcpBridge(deps) {
   /** End `c` now, and have the next load wait for its exit: two processes never run one session. */
   function retire(c, reason) {
     expectedEnds.add(c);
+    leaving.add(c);
+    c.exited.then(() => leaving.delete(c));
     c.retire(reason);
     const wait = new Promise((resolve) => {
-      const timer = clock.setTimeout(() => { log(`acp: the ${reason} ${name} hasn't exited; loading anyway`); resolve(); }, RETIRED_EXIT_WAIT_MS);
+      const timer = clock.setTimeout(() => { log(`acp: the ${reason} ${name} hasn't exited${profile.oneProcess ? '' : '; loading anyway'}`); resolve(); }, RETIRED_EXIT_WAIT_MS);
       c.exited.then(() => { clock.clearTimeout(timer); resolve(); });
     });
     retiredExit = wait;
@@ -237,6 +251,11 @@ export function createAcpBridge(deps) {
   async function loadOnce() {
     if (stopping) throw new Error('the runner is stopping');
     if (mode === null) throw new Error(`${name} has no plan mode`);
+    // Each would keep a history of its own, and one side's would be lost.
+    if (profile.oneProcess && (leaving.size || (owner && !(await owner.gone())))) {
+      throw new Error(`an earlier ${name} process of this session is still running, and two of them must not run one conversation. Send your message again once it is gone.`);
+    }
+    if (stopping) throw new Error('the runner is stopping');
     const started = clock.now();
     const left = () => Math.max(1, loadTimeoutMs - (clock.now() - started));
     let timer = null;
@@ -273,6 +292,11 @@ export function createAcpBridge(deps) {
       loadingClient = c;
       loadingSession = null;
       ownChange = true;
+      if (owner && c.child && c.child.pid) {
+        const { pid } = c.child;
+        c.exited.then(() => owner.release(pid));
+        await step(owner.claim(pid));
+      }
       const answer = await step(c.initialize({
         clientInfo: { name: 'crow', title: 'Crow', version: crowVersion || '0' }, clientCapabilities: CLIENT_CAPABILITIES, timeoutMs: left(),
       }));
@@ -363,7 +387,7 @@ export function createAcpBridge(deps) {
     inFlight = null;
     if (sending && !sending.turnId) startFailed(sending, reason);
     translator.agentGone();
-    for (const m of [...steers.splice(0), ...queue.splice(0)]) translator.messageCancelled(m);
+    for (const m of [...takeUnjoined(), ...steers.splice(0), ...queue.splice(0)]) translator.messageCancelled(m);
     translator.notice('error', 'agent_exited', `${name} stopped unexpectedly: ${reason}`, { turnId: null });
     onFatal(reason);
   }
@@ -588,7 +612,8 @@ export function createAcpBridge(deps) {
         interruptPending = null;
         message.settled = true;
         translator.messageCancelled(message);
-        turnOver(message);
+        // A turn the agent started, which the interrupt was for too, ends in its own time.
+        if (translator.selfTurnOpen) inFlight = null; else turnOver(message);
         return;
       }
       if (c !== client) throw new Error(`${name} was stopped before the turn started`);
@@ -608,20 +633,55 @@ export function createAcpBridge(deps) {
     briefDue = false;
     message.prompt = null;
     ownChange = false;
-    translator.openTurn(message, message.commandId);
-    c.request('session/prompt', { sessionId: conversation, prompt: blocks }, { timeoutMs: null }).then((answer) => {
-      if (c !== client || inFlight !== message) return;
+    // The agent began a turn by itself while this message was on its way: it goes into that one.
+    if (translator.selfTurnOpen) translator.adoptTurn(message); else translator.openTurn(message, message.commandId);
+    ask(c, message, blocks).then(({ answer, error }) => {
       // A refused prompt, and what came with it, is left out of the conversation.
-      if (withBrief && isRecord(answer) && answer.stopReason === 'refusal') briefDue = true;
-      translator.promptAnswered(answer);
-      turnOver(message);
-    }, (e) => {
-      // The process ended: `terminated`, a force stop or a close has dealt with the turn.
-      if (c !== client || inFlight !== message) return;
-      if (withBrief) briefDue = true;
-      translator.promptFailed(e);
-      turnOver(message);
+      if (withBrief && (error || (isRecord(answer) && answer.stopReason === 'refusal'))) briefDue = true;
     });
+  }
+
+  /** Send one prompt, and read its answer. The promise resolves only while the turn is still this process's. */
+  function ask(c, message, blocks) {
+    asked.add(message);
+    return new Promise((resolve) => {
+      const answered = (said) => {
+        // The process ended: `terminated`, a force stop or a close has dealt with the turn.
+        if (c !== client || !asked.delete(message)) return;
+        resolve(said);
+        if (asked.size) goesOnUnder(message, said); else endTurn(message, said);
+      };
+      c.request('session/prompt', { sessionId: conversation, prompt: blocks }, { timeoutMs: null })
+        .then((answer) => answered({ answer }), (error) => answered({ error }));
+    });
+  }
+
+  /** The turn's last prompt was answered. */
+  function endTurn(message, { answer, error }) {
+    translator.joined(message);
+    if (error) translator.promptFailed(error); else translator.promptAnswered(answer);
+    turnOver(inFlight);
+  }
+
+  /** A prompt was answered while another is open: the agent took that one into the turn, and the work goes on under it. */
+  function goesOnUnder(message, { answer, error }) {
+    if (error) {
+      log(`acp: ${name} refused a prompt of a turn that goes on: ${why(error)}`);
+      // A steer the agent didn't take. It isn't lost.
+      if (!message.turnId) { waitAgain(message); return; }
+      translator.notice('warning', 'prompt_failed', `${name} gave an error for an earlier message of this turn, and goes on with the later one: ${why(error)}`);
+    } else {
+      translator.partAnswered(answer);
+      translator.joined(message);
+    }
+    translator.joined(asked.values().next().value);
+  }
+
+  /** Messages sent into a turn that is gone, which the agent never took. */
+  function takeUnjoined() {
+    const left = [...asked].filter((m) => !m.turnId);
+    asked.clear();
+    return left;
   }
 
   function turnOver(message) {
@@ -669,14 +729,16 @@ export function createAcpBridge(deps) {
     if (seen.size > 4096) seen.delete(seen.values().next().value);
     const blocks = parsed.blocks.map((b) => (b.type === 'image' ? { type: 'image', mimeType: b.source.media_type, data: b.source.data } : { type: 'text', text: b.text }));
     // A steer goes into the running turn. With none to steer, or no way to, it waits, as a queued message does.
-    const steering = delivery === 'steer' && client && translator.openTurnId && !translator.interruptRequestedNow && profile.steer && !steerless
-      ? profile.steer({ sessionId: conversation, commandId: id, prompt: blocks }) : null;
+    const running = delivery === 'steer' && client && translator.openTurnId && !translator.interruptRequestedNow;
+    const joins = running && profile.promptsJoin && (inFlight ? !!inFlight.turnId : translator.selfTurnOpen) && (promptCaps.image === true || !parsed.images.length);
+    const steering = running && profile.steer && !steerless ? profile.steer({ sessionId: conversation, commandId: id, prompt: blocks }) : null;
     const wait = !!steering || busyNow() || queue.length > 0;
-    const message = translator.userMessage({ commandId: id, text: parsed.text, images: parsed.images, delivery: steering ? 'steer' : wait ? 'queue' : 'start', wait });
+    const message = translator.userMessage({ commandId: id, text: parsed.text, images: parsed.images, delivery: steering || joins ? 'steer' : wait ? 'queue' : 'start', wait });
     message.prompt = blocks;
     sentSeq += 1;
     message.seq = sentSeq;
     if (steering) steerTurn(message, steering);
+    else if (joins) joinTurn(message);
     else if (wait) queue.push(message);
     else run(message);
     for (const note of attached ? attached.notes : []) {
@@ -686,6 +748,11 @@ export function createAcpBridge(deps) {
   }
 
   // --- Steers ---
+
+  /** Send the message into the running turn as a prompt of its own. It takes over one the agent started by itself, so what the operator chose comes first. */
+  function joinTurn(message) {
+    if (inFlight) ask(client, message, message.prompt); else run(message);
+  }
 
   function steerTurn(message, [method, params]) {
     const c = client;
@@ -742,14 +809,15 @@ export function createAcpBridge(deps) {
   // --- Interrupt -------------------------------------------------------------------
 
   function onInterrupt() {
+    // A message on its way: it never runs.
+    if (inFlight && !inFlight.turnId && !inFlight.settled) interruptPending = inFlight;
     if (translator.openTurnId && client) {
       translator.interruptRequested();
       client.notify('session/cancel', { sessionId: conversation });
       // ACP wants each open request answered `cancelled`.
       for (const requestId of Array.from(pending.keys())) translator.cancelRequest(requestId);
       escalate(translator.openTurnId);
-    // On its way: it never runs.
-    } else if (inFlight && !inFlight.turnId && !inFlight.settled) interruptPending = inFlight;
+    }
     return null;
   }
 
@@ -810,8 +878,10 @@ export function createAcpBridge(deps) {
     if (translator.hasStarted) importing = false;
     translator.interruptRequested();
     if (sending) startFailed(sending, `${name} was force stopped before the turn started`);
+    const unjoined = takeUnjoined();
     translator.agentGone();
     pending.clear();
+    for (const m of unjoined) if (m !== sending) waitAgain(m);
     settleSteers();
     if (loading) loading.then(pump, pump); else pump();
     return !!c;
@@ -844,7 +914,7 @@ export function createAcpBridge(deps) {
     if (sending) { sending.settled = true; translator.messageCancelled(sending); }
     translator.agentGone();
     pending.clear();
-    for (const m of [...steers.splice(0), ...queue.splice(0)]) translator.messageCancelled(m);
+    for (const m of [...takeUnjoined(), ...steers.splice(0), ...queue.splice(0)]) translator.messageCancelled(m);
     if (c) expectedEnds.add(c);
     const ended = c ? c.close({ graceMs: ACP_CLOSE_GRACE_MS }).then(() => {}, () => {}) : Promise.resolve();
     closing = Promise.all([ended, retiredExit]).then(() => {});
@@ -863,13 +933,13 @@ export function createAcpBridge(deps) {
 
   return {
     translator, handle, load, forceStop, setOptions, close, done, importHistory,
-    // ACP's version 1 names no background work, so there is none to stop.
-    stopTask: async (taskId) => ({ task_id: taskId, stopped: false, reason: 'unknown_task' }),
-    stopAllTasks: async () => [],
+    // ACP's version 1 has no way to stop work that outlived its turn. It ends with the process.
+    stopTask: async (taskId) => ({ task_id: taskId, stopped: false, reason: translator.liveTasks.some((t) => t.task_id === taskId) ? 'unsupported' : 'unknown_task' }),
+    stopAllTasks: async () => translator.liveTasks.map((t) => ({ task_id: t.task_id, stopped: false, reason: 'unsupported' })),
     optionsInEffect: async () => ({ model: current('model'), effort: current('effort') }),
     get pendingCount() { return pending.size; },
     get pendingRequestIds() { return Array.from(pending.keys()); },
-    get waitingMessages() { return queue.length + steers.length + settling + (inFlight && !inFlight.turnId ? 1 : 0); },
+    get waitingMessages() { return queue.length + steers.length + settling + [...asked].filter((m) => m !== inFlight && !m.turnId).length + (inFlight && !inFlight.turnId ? 1 : 0); },
     get starting() { return !!(inFlight && !inFlight.turnId && !inFlight.settled); },
     get conversationId() { return conversation; },
     get model() { return current('model'); },

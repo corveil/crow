@@ -1,3 +1,4 @@
+import CrowAntigravity
 import CrowClaude
 import CrowCodex
 import CrowCore
@@ -72,7 +73,7 @@ struct SDKSessionLaunchTests {
     /// `codexVersion` (nil: not installed). Runs nothing.
     private static func hostCheck(
         runs: [String]? = ["claude", "codex"], codexVersion: String? = "0.171.0", opencodeVersion: String? = nil,
-        grokVersion: String? = nil
+        grokVersion: String? = nil, antigravityVersion: String? = nil
     ) -> AgentRuntimeStatusService {
         let bundle = AgentRuntimeBundle(
             directory: URL(fileURLWithPath: "/crowd/agent-runtime"),
@@ -90,11 +91,13 @@ struct SDKSessionLaunchTests {
                 case "codex": return "codex-cli \(codexVersion ?? "")\n"
                 case "opencode": return "opencode v\(opencodeVersion ?? "")\n"
                 case "grok": return "grok \(grokVersion ?? "")\n"
+                case "agy": return "\(antigravityVersion ?? "")\n"
                 default: return "2.1.348 (Claude Code)\n"
                 }
             },
             findOpencode: { opencodeVersion == nil ? nil : "/usr/local/bin/opencode" },
-            findGrok: { grokVersion == nil ? nil : "/usr/local/bin/grok" }), log: { _ in })
+            findGrok: { grokVersion == nil ? nil : "/usr/local/bin/grok" },
+            findAntigravity: { antigravityVersion == nil ? nil : "/usr/local/bin/agy" }), log: { _ in })
     }
 
     @Test("an explicit runtime wins, and the result and the stored session carry it")
@@ -193,7 +196,7 @@ struct SDKSessionLaunchTests {
     func refusedOtherAgent() async throws {
         let h = try await harness(Self.on, defaultAgent: .cursor)
         let response = await h.create(["runtime": .string("sdk")])
-        #expect(response.error?.message.hasPrefix("The SDK runtime runs Claude Code, Codex, OpenCode and Grok Build only") == true)
+        #expect(response.error?.message.hasPrefix("The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only") == true)
         #expect(await h.sessions.isEmpty)
         #expect(h.stored.isEmpty)
     }
@@ -313,6 +316,46 @@ struct SDKSessionLaunchTests {
         }
     }
 
+    /// crow#2044: `crow new-session --runtime sdk --agent antigravity` on the
+    /// two versions the probe passed, the SDK default, and a host that can't
+    /// start it.
+    @Test("Antigravity: sdk where this host starts it, else refused with the reason, or a terminal by default")
+    func antigravityWorkSession() async throws {
+        AgentRegistry.shared.register(AntigravityAgent())
+        let runs = ["claude", "codex", "opencode", "grok", "antigravity"]
+        let explicit: [String: JSONValue] = ["runtime": .string("sdk"), "agent_kind": .string("antigravity")]
+        for version in ["1.6.1", "1.6.5"] {
+            for params in [explicit, ["agent_kind": .string("antigravity")]] {
+                let h = try await harness(Self.on, hostCheck: Self.hostCheck(runs: runs, antigravityVersion: version))
+                let made = await h.create(params)
+                #expect(made.error == nil, "\(made.error?.message ?? "")")
+                let stored = try #require(h.stored.first)
+                #expect(stored.agentKind == .antigravity && stored.agentRuntime == .sdk)
+            }
+        }
+        let auto = try await harness(Self.on, hostCheck: Self.hostCheck(runs: runs, antigravityVersion: "1.6.5"))
+        let refusedMode = await auto.create(explicit.merging(["permission_mode": .string("auto")]) { a, _ in a })
+        #expect(
+            refusedMode.error?.message.contains("Use one of: plan, default, acceptEdits.") == true,
+            "\(refusedMode.error?.message ?? "")")
+        #expect(auto.stored.isEmpty)
+
+        let cases: [(AgentRuntimeStatusService, String)] = [
+            (Self.hostCheck(antigravityVersion: "1.6.5"), "runner can't start antigravity (it runs claude, codex)"),
+            (Self.hostCheck(runs: runs, antigravityVersion: "1.6.0"), "Antigravity 1.6.0 is older than 1.6.1"),
+            (Self.hostCheck(runs: runs), "Antigravity (`agy`) was not found"),
+        ]
+        for (check, why) in cases {
+            let h = try await harness(Self.on, hostCheck: check)
+            let refused = await h.create(explicit)
+            #expect(refused.error?.message.hasPrefix("The SDK runtime can't start antigravity here: ") == true)
+            #expect(refused.error?.message.contains(why) == true, "\(refused.error?.message ?? "")")
+            #expect(h.stored.isEmpty)
+            let kept = await h.create(["agent_kind": .string("antigravity")])
+            #expect(kept.result?["agent_runtime"] == .string("terminal"), "\(why)")
+        }
+    }
+
     // MARK: - start-review --runtime (crow#1635)
 
     /// The `start-review` / `batch-start-review` `runtime` param, checked
@@ -375,7 +418,7 @@ struct SDKSessionLaunchTests {
             ["url": .string("https://github.com/acme/widgets/pull/7"), "runtime": .string("sdk")],
             sessionService: codexService, devRoot: try devRoot(on), sdkHost: { codexHost }) == .sdk)
         let cursor = await refusal(.string("sdk"), on, reviewAgent: .cursor)
-        #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code, Codex, OpenCode and Grok Build only") == true)
+        #expect(cursor?.message.hasPrefix("The SDK runtime runs Claude Code, Codex, OpenCode, Grok Build and Antigravity only") == true)
         // An OpenCode review (crow#2039) by the same rule as Codex's.
         let opencode = await refusal(.string("sdk"), on, reviewAgent: .openCode)
         #expect(opencode?.message.hasPrefix("The SDK runtime can't start opencode here") == true, "\(opencode?.message ?? "")")

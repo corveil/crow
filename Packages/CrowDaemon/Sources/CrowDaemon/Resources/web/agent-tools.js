@@ -63,9 +63,9 @@
 // before crow#1873, and a call stored without `tool_kind` takes its name's
 // kind (runtime-events.mjs toolKind). Codex's reads the items its runner
 // maps from `codex app-server` (codex-events.mjs), and OpenCode's the calls
-// its runner maps from OpenCode's server (opencode-events.mjs). Grok Build,
-// whose calls come over ACP already in the contract's fields (acp-events.mjs,
-// crow#2042), and a harness this build doesn't know get the generic reader:
+// its runner maps from OpenCode's server (opencode-events.mjs). Grok Build
+// and Antigravity, whose calls come over ACP already in the contract's fields
+// (acp-events.mjs, crow#2042, crow#2044), and a harness this build doesn't know get the generic reader:
 // those fields, by kind.
 
 // The row each contract kind draws as.

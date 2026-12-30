@@ -412,6 +412,42 @@ final class ChildSpawnRunnerTests {
         #expect(spawned.result["agent_kind"] == .string("codex"))
     }
 
+    /// crow#2044: Antigravity starts where this host runs it, and is refused
+    /// in a workspace with a gateway before the child has a worktree or a
+    /// session: for a task and for a PR.
+    @Test func antigravityIsStartedExceptBehindAGateway() async throws {
+        let ok = AgentRuntimeComponentStatus(found: true, version: "1", ok: true)
+        let host = AgentRuntimeStatus(
+            bundle: AgentRuntimeBundleStatus(present: true, protocolVersion: 1, harnesses: ["claude", "antigravity"]),
+            node: ok, claude: ok, antigravity: ok)
+        var routed = config()
+        routed.workspaces[0].gateway = WorkspaceGateway(
+            baseURL: "https://gw.example", customHeaders: ["x-citadel-api-key": "sk-citadel-TESTTESTTEST"])
+        try await pushBranch("feature/pr-7")
+        prs[7] = pr(7, head: "feature/pr-7")
+        let before = try await git(["worktree", "list"], clone)
+        for work in [
+            ChildSpawnRequest.Work.task(repo: "widgets", text: "Split it"),
+            .pr(url: "https://github.com/acme/widgets/pull/7"),
+        ] {
+            var request = ChildSpawnRequest(parentSessionID: nil, workspace: "Corveil", work: work)
+            request.choice = AgentStartChoice(agent: .antigravity)
+            let refusal = await #expect(throws: ChildSpawnRefusal.self) {
+                _ = try await runner(routed, host: host).run(request, appState: appState, store: store)
+            }
+            #expect(refusal?.code == "agent" && refusal?.message.contains("through a gateway") == true)
+            #expect(refusal?.message.contains("TESTTEST") == false)
+        }
+        #expect(appState.sessions.isEmpty)
+        #expect(try await git(["worktree", "list"], clone) == before)
+
+        var request = topLevelTask()
+        request.choice = AgentStartChoice(agent: .antigravity)
+        let spawned = try await runner(config(), host: host).run(request, appState: appState, store: store)
+        let session = try #require(appState.sessions.first { $0.id == spawned.sessionID })
+        #expect(session.agentKind == .antigravity && session.agentRuntime == .sdk)
+    }
+
     /// Refused before anything is created: a Codex this host can't start, an
     /// effort there is none of, and more autonomy than the parent has.
     @Test func aChoiceItCantUseIsRefused() async throws {
