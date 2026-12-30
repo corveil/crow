@@ -172,6 +172,8 @@
 .settings-body {
   flex: 1;
   overflow-y: auto;
+  /* Same content width whether or not this section scrolls. */
+  scrollbar-gutter: stable;
   padding: 16px 18px;
 }
 
