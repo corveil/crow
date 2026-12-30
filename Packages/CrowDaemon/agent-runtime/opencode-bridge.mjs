@@ -79,9 +79,9 @@ export const REMOVED_TOOLS = Object.freeze(['opencode_worktree_remove']);
  *
  * `execute` also has OpenCode's only page fetch since 2.7.0, which dropped
  * `webfetch`, and stays denied all the same (crow#2086, tried on 2.7.0):
- * running a script asks nothing. With OpenCode's release flags what a script
- * calls does ask, but the user's own config can turn on experimental ones whose
- * calls don't (`llm()`, publishing an artifact). And with `execute` offered,
+ * running a script asks nothing. With OpenCode's release flags its calls ask as
+ * the tools themselves do, but the user's own config can turn on experimental
+ * ones whose calls don't (`llm()`, a local artifact). And with `execute` offered,
  * MCP tools are only listed inside scripts, so they lose their own rows and names.
  * `opencode_api` is what a script needs to call OpenCode's own server: a second
  * guard, since `auto` would allow it.
