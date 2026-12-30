@@ -14,7 +14,7 @@ Where a reply should go differs. One bot may get everything, while one repo or o
 
 `crowd` posts the agent's last reply when the agent finishes a turn.
 
-- **Done is a finished turn,** the moment Crow shows the session as Done. Not a merged PR, and not a session set to completed. An interrupted or failed turn sends nothing.
+- **Done is a finished turn,** the moment Crow shows the session as Done. Not a merged PR, and not a session set to completed. An interrupted or failed turn sends nothing, unless its harness reports it as a finished one, as OpenCode's terminal sessions do.
 - **It starts from the finish event, not from polling.** For a terminal session that is its `Stop` hook, whose payload has the reply (`last_assistant_message`). For an SDK session it is the change to Done, and the reply is read from the event store. If a harness doesn't report the reply, the message is sent with `response: null`.
 - **Webhooks have names, and routes choose one.** A route is the default, or is for a workspace, a repo or a session. The nearest one wins and replaces the wider ones, so a finished turn goes to at most one webhook. `off` is a route too: it silences a repo under a default.
 - **A Manager follows only its own route.** It finishes a turn at every message the operator sends, so a default meant for work sessions would post each of its replies.

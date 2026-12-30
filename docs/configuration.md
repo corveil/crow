@@ -667,7 +667,7 @@ crow webhook route team-slack --repo corveil/crow
 crow webhook route off --session a1b2c3d4-e5f6-7890-abcd-ef1234567890
 ```
 
-A finished turn is the moment Crow shows the session as Done. An interrupted or failed turn sends nothing.
+A finished turn is the moment Crow shows the session as Done. An interrupted or failed turn sends nothing, unless its harness reports it as a finished one, as OpenCode's terminal sessions do.
 
 The **format** follows the address: Slack's and Discord's webhooks get a chat message with the session's name, the reply and a link to its PR or ticket. Any other address gets JSON:
 
