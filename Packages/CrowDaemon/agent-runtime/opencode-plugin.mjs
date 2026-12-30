@@ -21,9 +21,10 @@
 //   request of a session (its turns, its subagents', titles, compaction) goes
 //   through `model.request`, which refuses any provider but the gateway's and
 //   sets the address to the runner's relay.
-// - **Take away tools a permission rule can't name.** `opencode_worktree_remove`
-//   deletes a worktree under the `edit` permission, so accepting edits would
-//   let the agent delete one, Crow's own included.
+// - **Take away tools a permission rule can't name.** `opencode_worktree_remove`,
+//   and `opencode_worktree_create` since 2.7.0, ask under the `edit` permission,
+//   so accepting edits would let the agent delete a worktree, Crow's own
+//   included, or make one Crow doesn't know about.
 // - **Keep a reviewed clone's nested instructions out** (crow#2039). OpenCode
 //   adds the AGENTS.md or CLAUDE.md beside a file the agent reads to the
 //   conversation, also with project config off, and no setting stops it. What

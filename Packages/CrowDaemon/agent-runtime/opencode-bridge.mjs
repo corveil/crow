@@ -69,8 +69,12 @@ export const MAX_FORM_FEEDBACK_URL_CHARS = 12_000;
 /** What `mcpConfig` hands on. A server that needs more is refused, not started without it. */
 const MCP_FIELDS = new Set(['command', 'args', 'env', 'cwd', 'url', 'http_headers', 'enabled']);
 
-/** Tools no rule can name on their own: the plugin removes them (opencode-plugin.mjs). */
-export const REMOVED_TOOLS = Object.freeze(['opencode_worktree_remove']);
+/**
+ * Tools no rule can name on their own, since they ask under `edit`: the plugin
+ * removes them (opencode-plugin.mjs). `opencode_worktree_create` does since
+ * 2.7.0 (crow#2085); its rule in DENIED_ACTIONS is for what came before.
+ */
+export const REMOVED_TOOLS = Object.freeze(['opencode_worktree_create', 'opencode_worktree_remove']);
 /**
  * Tools a Crow session doesn't have: OpenCode's own sessions, worktrees and
  * automations (Crow keeps those), the code runner whose calls ask for nothing,
@@ -97,7 +101,7 @@ const HOSTED_PROVIDER = 'opencode';
 /** Reading and asking, which every mode allows. */
 const ALLOWED_ACTIONS = ['read', 'glob', 'grep', 'skill', 'subagent', 'question', 'todowrite', 'opencode_models', 'opencode_list_mcp_resources'];
 /** Names a rule decides for OpenCode's own tool, which an MCP server's tool could have too. */
-const OWN_TOOLS = [...DENIED_ACTIONS, ...REMOVED_TOOLS, ...ALLOWED_ACTIONS];
+const OWN_TOOLS = [...new Set([...DENIED_ACTIONS, ...REMOVED_TOOLS, ...ALLOWED_ACTIONS])];
 
 const realClock = { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => clearTimeout(h) };
 
