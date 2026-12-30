@@ -47,13 +47,15 @@ public struct MCPServe: ParsableCommand {
         `POST /mcp` with a token from `crow mcp token mint` instead.
 
         The surface is identical either way: eleven read tools over twelve \
-        read RPCs, plus thirteen writes. list_pages and get_page \
+        read RPCs, plus fourteen writes. list_pages and get_page \
         (sessions:read) list the decision pages and what waits on each. \
         add_todo (todos:write) adds a Scratch item and nothing else. \
         set_session_status (sessions:status) sets a work session to active, \
         paused or inReview, and can move its ticket to In Review; it refuses \
         completed, archived and Manager sessions. retry_auto_merge \
         (sessions:status) has the auto-merge watcher look again at a stuck PR. \
+        set_merge_setting (sessions:merge) sets a session's PR to Ship, Ask me \
+        or Hold, as `crow set-autonomy` does. \
         send_prompt, answer_question, approve_request and interrupt_session \
         (sessions:prompt) reach a running session's agent, behind crowd's MCP \
         write guards: a [via MCP: …] marker on the text, a crowd.log audit \
@@ -64,12 +66,12 @@ public struct MCPServe: ParsableCommand {
         and start_review also have a URL rule: only issues and pull requests \
         in repositories a workspace tracks. explore_todo and ticket_todo take \
         a Scratch item's id and open a Manager on it. spawn_child \
-        (sessions:spawn) starts a session's child that owns one PR. \
+        (sessions:spawn) starts a work session with no ticket that owns one PR. \
         get_session_activity reads agent transcripts and needs \
         transcripts:read, which no other scope implies. This command cannot \
         delete, complete or archive sessions, or touch config.
 
-        sessions:prompt and sessions:spawn are not served by default: a stdio \
+        sessions:prompt, sessions:spawn and sessions:merge are not served by default: a stdio \
         client is an LLM application that may be reading untrusted mail or web \
         pages when it decides to call a tool. Name them with --scope to serve \
         them.
@@ -340,7 +342,9 @@ public struct MCPTokenMint: ParsableCommand {
         agent runs with your permissions, so a token carrying either must \
         expire, and --no-expiry refuses it. sessions:status lets the holder move \
         work sessions between active, paused and inReview, move a ticket to \
-        In Review on its board, and retry a stuck auto-merge. transcripts:read lets the holder read what \
+        In Review on its board, and retry a stuck auto-merge. sessions:merge lets \
+        it set a session's PR to Ship, which can end in a merge, so it must \
+        expire too. transcripts:read lets the holder read what \
         session agents said and did, which can include file contents and pasted \
         text; name it only for a client that needs it.
 

@@ -127,7 +127,7 @@ extension ExperimentSpec {
     public static let sessionWebhooks = ExperimentSpec(
         key: "session.webhooks",
         summary: "When an agent finishes, crowd posts its last reply to the webhook chosen for the session, its repo, "
-            + "its workspace or everything (Slack, Discord or any bot). The agent is never told.",
+            + "its workspace or everything (Slack, Discord or any bot), and says when a session needs you. The agent is never told.",
         owner: "dgershman",
         metric: "Of the finished turns sent to a webhook, the share acted on from the chat they landed in rather "
             + "than muted or ignored (target: most), and deliveries that failed (target: none).",

@@ -646,7 +646,7 @@ Each device gets **Only what needs me** (an agent waiting, a review request, cha
 
 ### Webhooks
 
-`crowd` can post an agent's last reply to Slack, Discord or a bot each time the agent finishes a turn. The agent isn't told: `crowd` sends the message itself, and ignores what the webhook answers except for its status code.
+`crowd` can post an agent's last reply to Slack, Discord or a bot each time the agent finishes a turn, and say so when a session begins to wait on you. The agent isn't told: `crowd` sends the message itself, and ignores what the webhook answers except for its status code.
 
 It is a [trial](trial-flags.md), off until you turn it on:
 
@@ -691,7 +691,17 @@ The **format** follows the address: Slack's and Discord's webhooks get a chat me
 }
 ```
 
-`response` is `null` when the agent's harness doesn't report its reply. A session without a workspace, repo, ticket or PR leaves that field out. A test has the event `test`. A failed delivery (no connection, 408, 429 or 5xx) is retried after 2, 10 and 60 seconds with the same `delivery_id`, which is also in the `X-Crow-Delivery` header. A restart of `crowd` drops waiting retries.
+When a session begins to wait on you, the event is `session.needs_you`. It has the same fields, `response` is `null`, and `needs` lists what is new:
+
+```json
+"needs": [
+  { "kind": "merge_ask", "message": "PR #2072 is approved. Ship it or hold it?", "since": "2026-12-29T21:06:17Z" }
+]
+```
+
+`kind` is one of the [`needs_you`](automation.md#the-sidebars-four-sections) kinds, such as `question`, `approval`, `merge_ask` or `run_failed`. Each is sent once, when it appears. A snoozed session sends none, and what already waited when `crowd` started isn't sent. An agent that ends its turn with a question can send both events.
+
+In `session.done`, `response` is `null` when the agent's harness doesn't report its reply. A session without a workspace, repo, ticket or PR leaves that field out. A test has the event `test`. A failed delivery (no connection, 408, 429 or 5xx) is retried after 2, 10 and 60 seconds with the same `delivery_id`, which is also in the `X-Crow-Delivery` header. A restart of `crowd` drops waiting retries.
 
 The address must be `https://`, or `http://` to the same machine. Redirects aren't followed. Webhooks can only be added or changed on the machine that runs `crowd`. A signed-in browser elsewhere can choose routes, send a test, and remove one. Addresses and header values are in `webhooks.json` in Crow's Application Support folder, readable only by you, and Crow never shows them again. They aren't in `config.json`.
 

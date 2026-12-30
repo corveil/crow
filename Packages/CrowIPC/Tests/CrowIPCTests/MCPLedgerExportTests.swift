@@ -181,6 +181,9 @@ struct MCPLedgerExportTests {
                 // crow#1823: spawn_child, under sessions:spawn (ADR 0019's
                 // "child sessions over MCP" amendment).
                 "spawn-child",
+                // set_merge_setting, under sessions:merge (ADR 0019's "the
+                // merge setting over MCP" amendment).
+                "set-autonomy",
             ])
     }
 
@@ -210,16 +213,20 @@ struct MCPLedgerExportTests {
         // re-runs the watcher's own gates, with set_session_status's guards.
         // `spawn-child` is `sessions:spawn` too (crow#1823): it starts a
         // session's ticketless child, behind the same guards, the task marked
-        // and a pull request URL held to the spawn URL rules.
+        // and a pull request URL held to the spawn URL rules. `set-autonomy`
+        // has `sessions:merge` to itself: Ship can end in a merge, so no older
+        // grant gains it.
         let writes = Set(ParityLedger.rpcMethods.filter { $0.mcp.isExported && $0.isWrite }.map(\.method))
         #expect(writes == [
             "todo-add", "answer-question", "approve", "interrupt", "send", "set-status", "mark-in-review",
             "retry-auto-merge",
             "create-manager", "work-on-issue", "start-review",
             "todo-explore", "todo-ticket", "spawn-child",
+            "set-autonomy",
         ])
         let writeScopes = Set(MCPScope.allCases.filter(\.isWrite))
-        #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn])
+        #expect(writeScopes == [.todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn, .sessionsMerge])
+        #expect(ParityLedger.rpcMethods.filter { $0.mcp == .write(scope: .sessionsMerge) }.map(\.method) == ["set-autonomy"])
         let spawn = Set(ParityLedger.rpcMethods.filter { $0.mcp == .write(scope: .sessionsSpawn) }.map(\.method))
         #expect(spawn == ["create-manager", "work-on-issue", "start-review", "todo-explore", "todo-ticket", "spawn-child"])
         #expect(!MCPToolCatalog.exportedMethods.contains("batch-work-on-issues"))

@@ -597,6 +597,22 @@ struct MCPOAuthTests {
         #expect(try MCPOAuth.parseScope("sessions:read sessions:prompt").get() == [.sessionsRead, .sessionsPrompt])
     }
 
+    @Test("sessions:merge is under Allow it to change, never pre-ticked, and says it can merge")
+    func consentNeverPreTicksMerge() throws {
+        for requested: Set<MCPScope> in [[], [.sessionsMerge], MCPScope.all] {
+            let request = MCPOAuth.AuthorizationRequest(
+                client: client, redirectURI: client.redirectURIs[0], state: nil, codeChallenge: challenge,
+                requestedScopes: requested, resource: resource)
+            let html = MCPOAuthConsentPage.consent(request: request, consentID: "x")
+            #expect(html.contains(#"value="sessions:merge">"#))
+            #expect(!html.contains(#"value="sessions:merge" checked"#))
+            let writeStart = try #require(html.range(of: "Allow it to change"))
+            let row = try #require(html.range(of: #"value="sessions:merge""#))
+            #expect(row.lowerBound > writeStart.upperBound)
+            #expect(html[row.lowerBound...].contains("merge"))
+        }
+    }
+
     @Test("sessions:status is under Allow it to change, never pre-ticked, says it can move the ticket, and is in scopes_supported (CROW-1564)")
     func consentNeverPreTicksStatus() throws {
         for requested: Set<MCPScope> in [[], [.sessionsStatus], [.sessionsRead, .sessionsStatus], MCPScope.all] {

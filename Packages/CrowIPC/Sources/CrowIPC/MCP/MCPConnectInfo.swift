@@ -176,7 +176,7 @@ public enum MCPConnectInfo {
             Otherwise, add this server to your MCP client configuration:
             \(snippet)
 
-            `crow mcp serve` serves the read scopes by default. sessions:prompt and sessions:spawn, which reach running agents, are served only when named with --scope.
+            `crow mcp serve` serves the read scopes by default. sessions:prompt and sessions:spawn, which reach running agents, and sessions:merge, which can lead to a merge, are served only when named with --scope.
 
             Reload your MCP servers if your client needs that, then call Crow's list_sessions tool and show me how many sessions it returned.
 

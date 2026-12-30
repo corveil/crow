@@ -6,11 +6,14 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Posts a session's last reply to a webhook when its agent finishes (ADR 0054).
+/// Posts a session's last reply to a webhook when its agent finishes, and what
+/// it waits for when it begins to need the operator (ADR 0054).
 ///
 /// - **When.** Each finished turn, from `AppState.onAgentDone`: the agent's own
-///   finish event, not a poll, so a quick next turn can't hide one.
-/// - **Where.** One webhook per turn, chosen by ``WebhookRoutes``.
+///   finish event, not a poll, so a quick next turn can't hide one. And each
+///   new entry of the session's `needs_you`, from crowd's own state as it
+///   changes (``noteChange()``).
+/// - **Where.** One webhook per message, chosen by ``WebhookRoutes``.
 /// - **Not to the agent.** crowd sends it. No prompt, hook output, environment
 ///   variable or session record mentions it, and what the webhook answers is
 ///   read for its status code only.
@@ -31,12 +34,22 @@ actor WebhookService {
     static let retryDelays: [Duration] = [.seconds(2), .seconds(10), .seconds(60)]
     /// The same reply of one session within this is one finish, heard twice.
     static let dedupWindow: TimeInterval = 2
+    /// Two changes this close are one look.
+    static let debounce: Duration = .milliseconds(500)
+    /// crowd's first looks only set the baseline, as for push: sessions, hook
+    /// states and SDK runners load over the first seconds, and none is news.
+    static let settleTime: TimeInterval = 30
+    /// The same for what comes from a PR, which crowd first knows after its
+    /// first polls.
+    static let prSettleTime: TimeInterval = 180
 
     private let store: WebhookStore
     private let isOn: @Sendable () -> Bool
     private let describe: @Sendable (UUID) async -> WebhookSession?
     private let sdkReply: @Sendable (UUID) async -> String?
+    private let needs: @Sendable () async -> [UUID: [String: SessionNeed]]
     private let transport: any MachineHeartbeatTransport
+    private let startedAt: Date
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (Duration) async -> Void
     private let log: @Sendable (String) -> Void
@@ -44,16 +57,22 @@ actor WebhookService {
     private var contents: WebhookStore.Contents
     private var deliveries: [String: Delivery] = [:]
     private var lastDone: [UUID: (at: Date, response: String?)] = [:]
+    /// Each session's needs at the last look, by ``needKey(_:runtime:)``.
+    private var seenNeeds: [UUID: Set<String>]?
+    private var lookPending = false
 
     /// - Parameters:
     ///   - isOn: the `session.webhooks` trial flag, read at each finished turn.
     ///   - describe: what the message says of a session; nil once it is gone.
     ///   - sdkReply: an SDK session's last reply; nil for a terminal session.
+    ///   - needs: what each session waits on the operator for now, by a key
+    ///     that tells one need from the next (``currentNeeds(_:config:)``).
     init(
         store: WebhookStore = WebhookStore(),
         isOn: @escaping @Sendable () -> Bool,
         describe: @escaping @Sendable (UUID) async -> WebhookSession?,
         sdkReply: @escaping @Sendable (UUID) async -> String? = { _ in nil },
+        needs: @escaping @Sendable () async -> [UUID: [String: SessionNeed]] = { [:] },
         transport: any MachineHeartbeatTransport = WebhookTransport(),
         now: @escaping @Sendable () -> Date = { Date() },
         sleep: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
@@ -63,10 +82,12 @@ actor WebhookService {
         self.isOn = isOn
         self.describe = describe
         self.sdkReply = sdkReply
+        self.needs = needs
         self.transport = transport
         self.now = now
         self.sleep = sleep
         self.log = log
+        startedAt = now()
         contents = store.load(log: log)
     }
 
@@ -202,6 +223,68 @@ actor WebhookService {
         _ = await send(WebhookMessage(at: time, session: session, response: response), to: webhook)
     }
 
+    // MARK: - Waiting on the operator
+
+    /// Something may have changed (an `EventHub` `changed` frame).
+    func noteChange() async {
+        guard !contents.webhooks.isEmpty, isOn() else {
+            // The next webhook starts from a fresh baseline.
+            seenNeeds = nil
+            return
+        }
+        guard !lookPending else { return }
+        lookPending = true
+        await sleep(Self.debounce)
+        lookPending = false
+        await look()
+    }
+
+    /// Send each session's needs that weren't there at the last look, as one
+    /// message a session. One that went away and came back is new again.
+    func look() async {
+        let current = await needs()
+        let previous = seenNeeds
+        seenNeeds = current.mapValues { Set($0.keys) }
+        let age = now().timeIntervalSince(startedAt)
+        guard let previous, age >= Self.settleTime else { return }
+        var messages: [(WebhookMessage, Webhook)] = []
+        for (id, all) in current {
+            let fresh = all.filter { key, need in
+                previous[id]?.contains(key) != true && (age >= Self.prSettleTime || !Self.comesFromPR(need.kind))
+            }.values.sorted { $0.kind.rawValue < $1.kind.rawValue }
+            guard !fresh.isEmpty, let session = await describe(id),
+                  let name = contents.routes.choice(for: session).webhook,
+                  let webhook = contents.webhooks.first(where: { $0.name == name }) else { continue }
+            messages.append((
+                WebhookMessage(event: .needsYou, at: now(), session: session, response: nil, needs: fresh), webhook))
+        }
+        // Together, so one webhook's retries don't hold up another session's.
+        await withTaskGroup(of: Void.self) { group in
+            for (message, webhook) in messages {
+                group.addTask { _ = await self.send(message, to: webhook) }
+            }
+        }
+    }
+
+    static func comesFromPR(_ kind: SessionNeedKind) -> Bool {
+        switch kind {
+        case .mergeAsk, .mergeBlocked, .rebaseStuck, .reviewStopped, .secondPR, .reviewFailed: true
+        case .question, .approval, .plan, .attention, .runFailed, .agentExited, .release: false
+        }
+    }
+
+    /// What tells a need from the next one of its kind. An SDK request has a
+    /// time of its own, so a second approval right after the first counts. A
+    /// terminal agent can report one request twice, a moment apart, so its time
+    /// says nothing.
+    static func needKey(_ need: SessionNeed, runtime: AgentRuntime) -> String {
+        var parts = [need.kind.rawValue] + need.ids
+        if runtime == .sdk, [.question, .approval, .plan].contains(need.kind), let since = need.since {
+            parts.append(String(since.timeIntervalSince1970))
+        }
+        return parts.joined(separator: "|")
+    }
+
     private func send(_ message: WebhookMessage, to webhook: Webhook, retrying: Bool = true) async -> Delivery {
         var attempt = 0
         while true {
@@ -272,6 +355,20 @@ struct WebhookTransport: MachineHeartbeatTransport {
 // MARK: - Live lookups
 
 extension WebhookService {
+    /// Every session's `needs_you`, as the sidebar has it. A snoozed session
+    /// has none: it was set aside with them, and wakes for a new one.
+    @MainActor
+    static func currentNeeds(_ appState: AppState, config: AppConfig?) -> [UUID: [String: SessionNeed]] {
+        var out: [UUID: [String: SessionNeed]] = [:]
+        for session in appState.sessions {
+            let needs = SessionNeeds.needs(for: session, appState: appState, config: config)
+            guard SessionState.of(session, needs: needs) == .needsYou else { continue }
+            out[session.id] = Dictionary(
+                needs.map { (needKey($0, runtime: session.agentRuntime), $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        return out
+    }
+
     /// What a message says of a session, and what its route is chosen by.
     static func describe(_ id: UUID, appState: AppState, devRoot: String) async -> WebhookSession? {
         let config = ConfigStore.loadConfig(devRoot: devRoot)

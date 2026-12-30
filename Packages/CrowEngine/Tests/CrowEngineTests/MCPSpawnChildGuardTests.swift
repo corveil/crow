@@ -46,6 +46,18 @@ struct MCPSpawnChildGuardTests {
         #expect(result["marked_as"] != nil)
     }
 
+    /// A token or a connector starts a top-level session: it names a workspace
+    /// and no parent.
+    @Test func aCallerWithNoParentStartsATopLevelSession() async throws {
+        let spawned = Spawned()
+        _ = try await run([
+            "task": .string("Bump the SDK"), "repo": .string("crow"), "workspace": .string("corveil"),
+        ], spawned: spawned)
+        let request = try #require(spawned.requests.first)
+        #expect(request.parentSessionID == nil)
+        #expect(request.workspace == "corveil")
+    }
+
     /// crow#1988: how much a child may do unasked isn't an MCP caller's to say.
     @Test func theAgentAndItsOptionsAreRefused() async throws {
         for key in ["agent_kind", "model", "effort", "permission_mode"] {

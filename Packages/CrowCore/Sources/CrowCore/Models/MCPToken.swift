@@ -4,11 +4,12 @@ import Foundation
 ///
 /// Deliberately coarse and deliberately short. Four scopes read: sessions, the
 /// ticket/review boards, the Scratch list, and what agents said and did
-/// (`transcripts:read`, CROW-1559). Three scopes write: `todos:write`, which
+/// (`transcripts:read`, CROW-1559). Five scopes write: `todos:write`, which
 /// adds a Scratch item and nothing else (CROW-1491); `sessions:prompt`, which
 /// types into an agent that is already running (CROW-1562); `sessions:status`,
-/// which moves a session along the board (CROW-1564); and `sessions:spawn`,
-/// which starts a new agent (CROW-1563), each under its ADR 0019 amendment.
+/// which moves a session along the board (CROW-1564); `sessions:spawn`,
+/// which starts a new agent (CROW-1563); and `sessions:merge`, which sets who
+/// merges a session's PR, each under its ADR 0019 amendment.
 /// There is no `sessions:write`, no `todos:dispatch` and no
 /// `admin` — not "not yet implemented" but *not defined*, so a token cannot name
 /// a capability the server might later grow into. Adding a scope, and above all
@@ -92,6 +93,16 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     /// harder, marks and logs the caller's prompt, and takes only issue and
     /// pull request URLs a configured workspace already tracks.
     case sessionsSpawn = "sessions:spawn"
+    /// Set who merges a session's PR, Ship, Ask me or Hold: `set_merge_setting`
+    /// (ADR 0019 "the merge setting over MCP").
+    ///
+    /// Its own scope because Ship can end in a merge, which can't be undone.
+    /// `sessions:status` stays the scope for tidying the board, and a grant
+    /// approved for that never gains this. Crow's merge gate still decides
+    /// whether a Ship PR merges. It follows the credential rules of the scopes
+    /// that reach an agent (never pre-ticked, ``requiresExpiry``, not served by
+    /// default over stdio), and has a rate limit and an audit line.
+    case sessionsMerge = "sessions:merge"
 
     /// Whether holding this scope lets a caller change Crow. The consent page
     /// never pre-ticks a write scope, and `MCPLedgerExportTests` requires a write
@@ -99,21 +110,22 @@ public enum MCPScope: String, Codable, Sendable, Equatable, CaseIterable, Compar
     public var isWrite: Bool {
         switch self {
         case .sessionsRead, .boardRead, .todosRead, .transcriptsRead: false
-        case .todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn: true
+        case .todosWrite, .sessionsPrompt, .sessionsStatus, .sessionsSpawn, .sessionsMerge: true
         }
     }
 
     /// Whether a token carrying this scope must expire: `crow mcp token mint
     /// --no-expiry` (and the Settings "Never expires" choice) refuse it. True
-    /// for the scopes that reach an agent (ADR 0019, CROW-1561 decision 1). A
-    /// minted token is a string pasted into another service; one that reaches
-    /// an agent gets the expiry an OAuth grant already has.
+    /// for the scopes that reach an agent (ADR 0019, CROW-1561 decision 1) and
+    /// for the one that can lead to a merge. A minted token is a string pasted
+    /// into another service; one that can do either gets the expiry an OAuth
+    /// grant already has.
     public var requiresExpiry: Bool {
-        self == .sessionsPrompt || self == .sessionsSpawn
+        self == .sessionsPrompt || self == .sessionsSpawn || self == .sessionsMerge
     }
 
     /// Whether `crow mcp serve` serves this scope when no `--scope` is given.
-    /// False for the scopes that reach an agent (ADR 0019, CROW-1561 decision
+    /// False for the scopes that must expire (ADR 0019, CROW-1561 decision
     /// 2): a stdio client is an LLM application that may be reading untrusted
     /// mail or web pages when it decides to call a tool, so the default is what
     /// a casually configured client gets, and naming the scope costs one flag.

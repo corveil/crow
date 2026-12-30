@@ -125,10 +125,10 @@ struct MCPTokenRecordTests {
         #expect(MCPScope.sessionsPrompt.requiresExpiry)
         #expect(!MCPScope.sessionsPrompt.servedByDefaultOverStdio)
         #expect(!MCPScope.stdioDefault.contains(.sessionsPrompt))
-        // Every scope that doesn't reach an agent keeps its CROW-1491
+        // Every scope that neither reaches an agent nor can merge keeps its CROW-1491
         // behavior: served by default, mintable without an expiry.
-        #expect(MCPScope.stdioDefault == MCPScope.all.subtracting([.sessionsPrompt, .sessionsSpawn]))
-        for scope in MCPScope.allCases where scope != .sessionsPrompt && scope != .sessionsSpawn {
+        #expect(MCPScope.stdioDefault == MCPScope.all.subtracting([.sessionsPrompt, .sessionsSpawn, .sessionsMerge]))
+        for scope in MCPScope.allCases where ![.sessionsPrompt, .sessionsSpawn, .sessionsMerge].contains(scope) {
             #expect(!scope.requiresExpiry)
         }
     }
@@ -155,6 +155,15 @@ struct MCPTokenRecordTests {
         #expect(MCPScope.sessionsSpawn.requiresExpiry)
         #expect(!MCPScope.sessionsSpawn.servedByDefaultOverStdio)
         #expect(!MCPScope.stdioDefault.contains(.sessionsSpawn))
+    }
+
+    @Test("sessions:merge carries the same credential rules as sessions:prompt")
+    func sessionsMergeGuards() {
+        #expect(MCPScope.parse("sessions:merge") == .sessionsMerge)
+        #expect(MCPScope.sessionsMerge.isWrite)
+        #expect(MCPScope.sessionsMerge.requiresExplicitConsent)
+        #expect(MCPScope.sessionsMerge.requiresExpiry)
+        #expect(!MCPScope.sessionsMerge.servedByDefaultOverStdio)
     }
 
     @Test("A stored token keeps exactly its scopes: none gains transcripts:read")

@@ -302,9 +302,10 @@ public enum ParityLedger {
         // crow#1817, crow#1977: the one merge gate the watcher, Merge PR and
         // the CI queue share (read-only), the session's merge setting (Ship,
         // Ask me or Hold), and the pushback mechanics (the PR becomes a draft
-        // titled `WIP: …`). Not exported over MCP.
+        // titled `WIP: …`). MCP `set_merge_setting` is the setting alone, under
+        // a scope of its own: Ship can end in a merge.
         .read("merge-gate", cli: "merge-gate"),
-        .write("set-autonomy", cli: "set-autonomy"),
+        .write("set-autonomy", cli: "set-autonomy", mcp: .write(scope: .sessionsMerge)),
         .write("mark-wip", cli: "mark-wip"),
         // crow#1828: hide a session until a time, or until something newer than
         // the snooze needs the operator, and end a snooze early. Not exported

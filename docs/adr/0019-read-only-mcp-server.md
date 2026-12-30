@@ -1,6 +1,6 @@
 # 0019 — MCP is a third client, not a mirror of the RPC surface
 
-- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval. Amendment crow#1823 (`spawn_child` under `sessions:spawn`) proposed, awaiting approval. Since crow#1988 ([ADR 0048](./0048-one-new-box-and-one-path-for-ticket-links.md)), `start_work` types nothing into the primary Manager: `crowd` sets the session up. Its opt-out on the primary still applies.
+- **Status:** Accepted. Amended by CROW-1465 (OAuth). Amendment CROW-1491 (`todos:write`) proposed, awaiting approval by @dhilgaertner. Amendment CROW-1561 (session writes) accepted: @dhilgaertner's approval of #1566 adopted every recommendation in it; `sessions:prompt` is implemented by CROW-1562, `sessions:spawn` by CROW-1563, and decision 4(b) (`explore_todo` and `ticket_todo` under `sessions:spawn`, no `todos:dispatch` scope) by #1496. Amendment crow#1623 (approvals and interrupts on SDK sessions under `sessions:prompt`) proposed, awaiting approval. Amendment crow#1792 (multi-line `send_prompt` text) proposed, awaiting approval. Amendment crow#1823 (`spawn_child` under `sessions:spawn`) proposed, awaiting approval. Amendment "the merge setting over MCP" (`set_merge_setting` under a new `sessions:merge`) proposed, awaiting approval. Since crow#1988 ([ADR 0048](./0048-one-new-box-and-one-path-for-ticket-links.md)), `start_work` types nothing into the primary Manager: `crowd` sets the session up. Its opt-out on the primary still applies.
 - **Date:** 2026-08-13
 - **Deciders:** @dhilgaertner
 
@@ -808,6 +808,49 @@ Moving to it later touches a new `MCPScope` case, `spawn-child`'s ledger row, th
 consent page and `exportedWritesArePinned`. (c) would leave a remote orchestrator
 that holds `sessions:spawn` unable to keep one PR per session.
 
+## Amendment: the merge setting over MCP
+
+**Status of this amendment:** proposed, awaiting approval. The pull request that adds this
+section implements option (a) below.
+
+**What it adds.** One tool under a new write scope, `sessions:merge`:
+
+| Tool | Over | What a holder reaches |
+| --- | --- | --- |
+| `set_merge_setting` | `set-autonomy` | Ship, Ask me or Hold on one session's PR, which is also the answer to its `merge_ask` |
+
+The operator told an agent outside Crow "ship it when it's ready". It could see the
+approved PR and the `merge_ask`, and could do nothing: a person had to open Crow and click.
+
+**What widens.** Until now a person's Ship came first, and MCP could at most retry it
+(CROW-1793). With this, a holder can make that choice, so a wrong or tricked caller can
+get a PR merged that nobody wanted merged yet. A merge can't be undone.
+
+**Bounds.** Ship asks Crow to merge once the PR passes. Every gate of the auto-merge
+watcher and the merge train still runs, the approval of the head commit among them, and no
+argument loosens one. `pr_url` pins the call to a PR, so a session that has moved on to
+another is refused. The guards of decision 3 that fit:
+
+- **3a.** One audit line per call, with the setting, the one before it and the PR.
+- **3c.** `sessions:prompt`'s limits: 30 an hour per grant, 6 a minute into one session.
+- **3d.** The session's `mcpWritesBlocked` refuses it.
+- **Decision 2's credential rules:** never ticked for you, a minted token must expire, and
+  `crow mcp serve` serves the scope only when named.
+- A session still can't loosen its own setting (crow#1817). Over stdio the caller is the
+  session `crow mcp serve` runs in, as the transport gives it, never an argument.
+- The primary Manager, reviews and closed sessions are refused. Another Manager passes only
+  with a PR linked (crow#2089).
+
+3b and 3e don't apply: the call carries no text of the caller's.
+
+**Options.** (a) a new scope, `sessions:merge`; (b) under `sessions:status`; (c) not over
+MCP.
+
+**As implemented: (a).** CROW-1793 put its retry under `sessions:status` because the retry
+carries out a choice a person already made. This makes the choice. Under (b) every existing
+`sessions:status` grant would gain it at the release, with nobody asked again, and a grant
+meant for tidying the board could merge. `retry_auto_merge` stays where it is.
+
 ## Alternatives considered
 
 **One MCP tool per RPC method.** Mechanical, always current, no catalog to maintain.
@@ -848,7 +891,8 @@ web requests are refused.
   `sessions:spawn` by [#1563](https://github.com/corveil/crow/issues/1563), decision 4(b)
   by [#1496](https://github.com/corveil/crow/issues/1496)), and
   [#1793](https://github.com/corveil/crow/issues/1793) (`retry_auto_merge`, proposed) and
-  [#1823](https://github.com/corveil/crow/issues/1823) (`spawn_child`, proposed)
+  [#1823](https://github.com/corveil/crow/issues/1823) (`spawn_child`, proposed). The merge
+  setting's amendment (proposed) has no ticket; its pull request has the case for it
 - Related ADRs: [0002](./0002-unix-socket-cli-architecture.md) (the Unix socket and
   its trust model), [0007](./0007-linux-ci-swift.md) (why the export gate lives in
   `CrowIPC`), [0009](./0009-crowd-sole-authority-clients-only.md) (crowd is the sole

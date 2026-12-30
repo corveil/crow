@@ -93,6 +93,9 @@ struct MCPSpawnChildTests {
         #expect(tool.scope == .sessionsSpawn)
         #expect(tool.backingMethods == ["spawn-child"])
         #expect(!tool.description.contains("trial"))
+        // It is also how a client starts a session with no ticket and no parent.
+        #expect(tool.title == "Start a work session with no ticket")
+        #expect(tool.description.contains("Without one it is a top-level"))
         #expect(tool.description.contains("shared with every sessions:spawn tool"))
         let properties = tool.inputSchema.objectValue?["properties"]?.objectValue
         #expect(Set(properties.map { Array($0.keys) } ?? []) == [

@@ -130,8 +130,8 @@ function prUrlForSession(s) {
 }
 
 // The per-session MCP opt-out (CROW-1562): with this set, no MCP client can
-// type into the session (sessions:prompt) or change its status
-// (sessions:status, CROW-1564). Only here and `crow set-mcp-writes-blocked`
+// type into the session (sessions:prompt), change its status
+// (sessions:status, CROW-1564) or its merge setting (sessions:merge). Only here and `crow set-mcp-writes-blocked`
 // change it; no MCP tool can.
 function mcpWritesMenuItem(s) {
   const blocked = !!s.mcp_writes_blocked;

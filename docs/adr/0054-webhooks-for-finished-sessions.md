@@ -1,6 +1,6 @@
 # 0054 — crowd posts an agent's last reply to a webhook, and the agent isn't told
 
-- **Status:** Accepted
+- **Status:** Accepted. Amendment "a session that needs you" proposed, awaiting approval
 - **Date:** 2026-12-29
 - **Deciders:** @dgershman
 
@@ -31,6 +31,18 @@ Where a reply should go differs. One bot may get everything, while one repo or o
 - A failed delivery is retried three times over about a minute, in memory. A restart of `crowd` in that minute loses it.
 - "The agent isn't told" is not "the agent can't find out". Agents run as the operator's user, so one that goes looking can read `webhooks.json` or run `crow webhook list`, as with gateway keys.
 - A harness whose `Stop` hook doesn't fire sends nothing.
+
+## Amendment: a session that needs you
+
+**Status of this amendment:** proposed, awaiting approval.
+
+An agent outside Crow that works for the operator had to poll to notice a question, an approval or a merge that waits. So `crowd` also posts `session.needs_you` when a session begins to wait on the operator.
+
+- **What counts is `needs_you`,** the list the sidebar and the Inbox already show ([the four sections](../automation.md#the-sidebars-four-sections)). Nothing is worked out a second time.
+- **Each reason is sent once, when it appears.** One that goes away and comes back is new. A snoozed session sends nothing.
+- **It starts from `crowd`'s own state as it changes,** not from a hook, because most reasons have none. Two changes within half a second count as one, so a terminal agent's second question right after its first can be missed.
+- **What waited before `crowd` started is not news.** The first 30 seconds set the baseline, and the first three minutes for reasons that come from a PR.
+- **The same route and the same flag.** A receiver that wants one kind reads `event`.
 
 ## Alternatives considered
 

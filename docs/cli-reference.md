@@ -307,7 +307,7 @@ crow set-pinned --session <uuid> true   # deprecated alias, still accepted
 
 ### `crow set-mcp-writes-blocked`
 
-Block MCP clients from writing to a session (CROW-1562). With `true`, the MCP tools `send_prompt` and `answer_question` (scope `sessions:prompt`) and `set_session_status` and `retry_auto_merge` (scope `sessions:status`, CROW-1564, CROW-1793) refuse the session, whatever grant calls them. On the primary Manager, `start_work` (scope `sessions:spawn`, CROW-1563) refuses too, though nothing is typed there: that is how you turn it off; on a Manager a Scratch item is linked to, `explore_todo` and `ticket_todo` (scope `sessions:spawn`, #1496) refuse to point it at a new brief. Use it to keep a sensitive session out of reach without revoking a connector. No MCP tool can change it; the web UI's **Block MCP writes** / **Allow MCP writes** session-menu item is the other way to set it. It is independent of `set-locked`, which only exempts a session from cleanup.
+Block MCP clients from writing to a session (CROW-1562). With `true`, the MCP tools `send_prompt` and `answer_question` (scope `sessions:prompt`) `set_session_status` and `retry_auto_merge` (scope `sessions:status`, CROW-1564, CROW-1793) and `set_merge_setting` (scope `sessions:merge`) refuse the session, whatever grant calls them. On the primary Manager, `start_work` (scope `sessions:spawn`, CROW-1563) refuses too, though nothing is typed there: that is how you turn it off; on a Manager a Scratch item is linked to, `explore_todo` and `ticket_todo` (scope `sessions:spawn`, #1496) refuse to point it at a new brief. Use it to keep a sensitive session out of reach without revoking a connector. No MCP tool can change it; the web UI's **Block MCP writes** / **Allow MCP writes** session-menu item is the other way to set it. It is independent of `set-locked`, which only exempts a session from cleanup.
 
 ```bash
 crow set-mcp-writes-blocked --session <uuid> true
@@ -3217,7 +3217,7 @@ crow notifications test-push --device 3F2504E0-4F89-41D3-9A0C-0305E82C3301
 
 ## Webhook Commands
 
-Post an agent's last reply to Slack, Discord or a bot when it finishes a turn (ADR 0054). `crowd` sends it, and the agent isn't told. Nothing is sent until the trial is on: `crow flag on session.webhooks`. What is sent, and how routes work: [configuration](configuration.md#webhooks).
+Post an agent's last reply to Slack, Discord or a bot when it finishes a turn, and say when a session begins to wait on you (ADR 0054). `crowd` sends it, and the agent isn't told. Nothing is sent until the trial is on: `crow flag on session.webhooks`. What is sent, and how routes work: [configuration](configuration.md#webhooks).
 
 ### `crow webhook set`
 
@@ -4589,7 +4589,7 @@ Returns a per-session `results` list (each `uploaded` / `already` / `skipped` / 
 
 ## MCP Commands
 
-Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus thirteen writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `retry_auto_merge` (same scope) does what `crow retry-auto-merge` does for a session `list_stuck_sessions` reports as `auto_merge_stuck`; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and `spawn_child` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `spawn_child` is [`crow spawn-child`](#crow-spawn-child). `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
+Crow serves an MCP surface so agent clients that speak MCP — Cowork, a Grok bot, Claude's connectors — can read the board without a Crow-launched session. Eleven read tools over twelve read RPCs, plus fourteen writes. `list_pages` and `get_page` (scope `sessions:read`) list the decision pages and what waits on each. The writes: `add_todo` (scope `todos:write`) adds a Scratch item and nothing else; `set_session_status` (scope `sessions:status`) sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket to In Review, and refuses `completed`, `archived` and Manager sessions; `retry_auto_merge` (same scope) does what `crow retry-auto-merge` does for a session `list_stuck_sessions` reports as `auto_merge_stuck`; `set_merge_setting` (scope `sessions:merge`) is [`crow set-autonomy`](#the-merge-setting-crow-merge-gate-crow-set-autonomy-crow-mark-wip) and so answers a `merge_ask`; `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` (scope `sessions:prompt`) reach a running session's agent, behind crowd's MCP write guards (a remote marker, an audit line, rate limits, the session's opt-out and an agent-in-pane check, or an attached runner for an SDK session); and `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and `spawn_child` (scope `sessions:spawn`) start a new agent, behind the same guards. `start_work` and `start_review` also have a URL rule (only issues and pull requests in repositories a workspace tracks, rebuilt from their parts); `explore_todo` and `ticket_todo` take a Scratch item's id and are Explore and Ticket on it. `spawn_child` is [`crow spawn-child`](#crow-spawn-child). `get_session_activity` reads agent transcripts and needs `transcripts:read`, which no other scope implies. There is no session deletion, no completing or archiving, and no config access. See [MCP](mcp.md) for client setup and the full tool list.
 
 Not sure which to use? `crow mcp connect` lists every case with its URL, config snippet and setup prompt.
 
@@ -4620,7 +4620,7 @@ crow mcp serve --scope sessions:read --scope sessions:spawn                     
 
 | Flag      | Required | Description                                                    |
 | --------- | -------- | -------------------------------------------------------------- |
-| `--scope` | no       | Serve these scopes' tools (repeatable). Defaults to every scope but `sessions:prompt` and `sessions:spawn`, `todos:write` and `sessions:status` included. Those two are served only when named. |
+| `--scope` | no       | Serve these scopes' tools (repeatable). Defaults to every scope but `sessions:prompt`, `sessions:spawn` and `sessions:merge`, `todos:write` and `sessions:status` included. Those three are served only when named. |
 
 No token is needed: a caller that can run this could already run every other `crow` verb, so a token would gate nothing. Unlike every other verb, **stdout carries framed JSON-RPC** rather than one JSON object — it is a transport, not a query. Diagnostics go to stderr.
 
@@ -4675,9 +4675,9 @@ crow mcp token mint --name starter --scope sessions:read --scope sessions:spawn 
 | Flag           | Required | Description                                                          |
 | -------------- | -------- | -------------------------------------------------------------------- |
 | `--name`       | yes      | A label for the token, e.g. `grok-bot`                                |
-| `--scope`      | yes      | `sessions:read`, `board:read`, `todos:read`, `todos:write`, `transcripts:read`, `sessions:prompt`, `sessions:status` or `sessions:spawn` (repeatable; at least one). `todos:write`, `sessions:prompt`, `sessions:status` and `sessions:spawn` are the write scopes. |
+| `--scope`      | yes      | `sessions:read`, `board:read`, `todos:read`, `todos:write`, `transcripts:read`, `sessions:prompt`, `sessions:status`, `sessions:spawn` or `sessions:merge` (repeatable; at least one). `todos:write`, `sessions:prompt`, `sessions:status`, `sessions:spawn` and `sessions:merge` are the write scopes. |
 | `--expires-in` | no       | Lifetime: `30s`, `45m`, `12h`, `90d`, `2w`. Defaults to `90d`.        |
-| `--no-expiry`  | no       | Mint a token that never expires (mutually exclusive with the above). Refused with `sessions:prompt` or `sessions:spawn`: a token that reaches an agent must expire. |
+| `--no-expiry`  | no       | Mint a token that never expires (mutually exclusive with the above). Refused with `sessions:prompt`, `sessions:spawn` or `sessions:merge`: a token that reaches an agent, or can lead to a merge, must expire. |
 
 The token is printed **once** and stored only as a SHA-256 hash, so it cannot be recovered — losing it means minting another and revoking the old one. A bare `--expires-in 90` is rejected rather than guessed: seconds and days differ by seven orders of magnitude in what a leaked token buys.
 

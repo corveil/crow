@@ -15,9 +15,11 @@ import Foundation
 extension MCPToolCatalog {
     static let spawnChild = MCPTool(
         name: "spawn_child",
-        title: "Start a child session that owns one PR",
+        title: "Start a work session with no ticket",
         description: """
-            Start a ticketless child work session that owns one pull request. \
+            Start a work session on a repo from a task, with no ticket: it owns \
+            one pull request. A parent is optional. Without one it is a top-level \
+            session, so name its workspace; with one it is that session's child. \
             Crow's automation watches one PR per session, so when work needs a \
             second PR, hand it to a child instead of opening it in the same \
             session. Pass repo and task for new work: the child gets a worktree \
@@ -27,7 +29,8 @@ extension MCPToolCatalog {
             in a repository a workspace tracks, not from a fork and not already \
             another live session's PR: the child checks out its branch, holds it \
             as its PR, and is told to keep it green and answer reviews. The \
-            parent is parent_session_id, or the session this server runs in. \
+            parent is parent_session_id, or the session this server runs in, or \
+            none for a token or connector that names none. \
             The child runs Claude Code on Crow's SDK runtime with the parent's \
             model and effort. Crow tells the parent with a message when the \
             child's run ends, its PR merges or closes, or it needs a person; \
@@ -60,7 +63,7 @@ extension MCPToolCatalog {
                 "workspace": .object([
                     "type": .string("string"),
                     "maxLength": .int(MCPSpawnGuard.maxWorkspaceLength),
-                    "description": .string("Workspace name. Omitted: the parent's."),
+                    "description": .string("Workspace name. Omitted: the parent's. Needed for a task with no parent."),
                 ]),
                 "name": .object([
                     "type": .string("string"),
@@ -74,7 +77,7 @@ extension MCPToolCatalog {
                 ]),
                 "parent_session_id": .object([
                     "type": .string("string"),
-                    "description": .string("The parent session's UUID. Omitted: the session this server runs in, if any."),
+                    "description": .string("The parent session's UUID. Omitted: the session this server runs in, or none, which starts a top-level session."),
                 ]),
                 "notify": .object([
                     "type": .string("boolean"),

@@ -7,8 +7,9 @@ agent session. It reads by default,
 and writes only behind named write scopes: `add_todo` behind `todos:write`,
 `send_prompt`, `answer_question`, `approve_request` and `interrupt_session` behind
 `sessions:prompt`, `set_session_status` and `retry_auto_merge`
-behind `sessions:status`, and `create_manager`, `start_work`, `start_review`,
-`explore_todo`, `ticket_todo` and `spawn_child` behind `sessions:spawn`.
+behind `sessions:status`, `set_merge_setting` behind `sessions:merge`, and
+`create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and
+`spawn_child` behind `sessions:spawn`.
 
 > **Scope.** This page is about `crowd` *serving* MCP. It is a different axis from
 > Crow *provisioning* MCP servers into coding agents, which Crow deliberately does
@@ -78,11 +79,11 @@ the Funnel URL for the connector.
 ## What it can and cannot do
 
 **Read-only by default, and structurally so.** The tool catalog is a closed allowlist
-of twenty-four tools: eleven read tools over twelve read RPC methods, plus thirteen writes:
+of twenty-five tools: eleven read tools over twelve read RPC methods, plus fourteen writes:
 `add_todo` over `todo-add`, `send_prompt` over `send`, `answer_question` over
 `answer-question`, `approve_request` over `approve`, `interrupt_session` over
 `interrupt`, `set_session_status` over `set-status` and `mark-in-review`,
-`retry_auto_merge` over `retry-auto-merge`,
+`retry_auto_merge` over `retry-auto-merge`, `set_merge_setting` over `set-autonomy`,
 `create_manager` over `create-manager`, `start_work` over `work-on-issue`,
 `start_review` over `start-review`, `explore_todo` over `todo-explore`,
 `ticket_todo` over `todo-ticket`, and `spawn_child` over `spawn-child`. There is no passthrough tool and no way to name an RPC method from the
@@ -109,8 +110,8 @@ first prompt from a valid token. Who gets the scope does.
 
 **Starting an agent is the other one.** `create_manager` starts a new Manager briefed
 with the caller's prompt, `start_work` sets up a work session on an issue, `start_review` starts a review of a pull request, `explore_todo` and
-`ticket_todo` open a Manager on a Scratch item, and `spawn_child` starts a session's
-child that owns one PR. Each new agent runs
+`ticket_todo` open a Manager on a Scratch item, and `spawn_child` starts a work
+session with no ticket that owns one PR. Each new agent runs
 with your permissions, and each is a session you didn't start. `sessions:spawn` has
 the same credential rules as `sessions:prompt`, a tighter rate limit, and URL rules of
 its own: see [`sessions:spawn`](#sessionsspawn-create_manager-start_work-start_review-explore_todo-ticket_todo-and-spawn_child).
@@ -122,6 +123,11 @@ consent page never ticks for you. It can't complete, archive or delete a session
 touch a Manager. Under the same scope, `retry_auto_merge` has Crow's auto-merge
 watcher look again at a PR `list_stuck_sessions` reports as `auto_merge_stuck`, once
 its blocker is fixed; see [`sessions:status`](#sessionsstatus-set_session_status-and-retry_auto_merge) below.
+
+**Setting who merges a PR can end in a merge.** `set_merge_setting` sets a session's PR
+to Ship, Ask me or Hold, which is also how to answer a pending `merge_ask`. It has a
+scope to itself, `sessions:merge`, that no older token or grant gains: see
+[`sessions:merge`](#sessionsmerge-set_merge_setting).
 
 Nothing here can delete a session, complete or archive one, or write config.
 That is deliberate and enforced by a build gate (`MCPLedgerExportTests`), not by
@@ -156,6 +162,7 @@ an app you approved with the web password.
 | `transcripts:read` | `get_session_activity` — what a session's agent said and did |
 | `sessions:prompt` | `send_prompt`, `answer_question`, `approve_request`, `interrupt_session` — prompt, answer or stop a running agent |
 | `sessions:status` | `set_session_status` — move a work session between active, paused and in review; `retry_auto_merge` — retry a stuck auto-merge |
+| `sessions:merge` | `set_merge_setting` — set a session's PR to Ship, Ask me or Hold. Ship can end in a merge |
 | `sessions:spawn` | `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo`, `spawn_child` — start a new agent |
 
 There is no `sessions:write`, no `todos:dispatch`, and no `admin` —
@@ -164,10 +171,10 @@ server might later grow into. Explore and Ticket on a Scratch item, which a
 `todos:dispatch` scope was once proposed for, are `sessions:spawn` tools ([ADR 0019,
 decision 4](adr/0019-read-only-mcp-server.md#4-how-1496-todosdispatch-relates)).
 
-`crow mcp serve` serves every scope but `sessions:prompt` and `sessions:spawn` by
-default, `todos:write` and `sessions:status` included: a caller who can run it can
+`crow mcp serve` serves every scope but `sessions:prompt`, `sessions:spawn` and
+`sessions:merge` by default, `todos:write` and `sessions:status` included: a caller who can run it can
 already run `crow todo add` and `crow set-status`. Pass `--scope` to narrow it, or to
-add `sessions:prompt` or `sessions:spawn`. A minted token or an OAuth grant gets a write
+add one of those three. A minted token or an OAuth grant gets a write
 scope only when you name it or tick it.
 
 `transcripts:read` is a read scope, but it reads **content**, not metadata: the
@@ -215,12 +222,13 @@ deny-after-call would still teach the model that they do.
 | `interrupt_session` | `sessions:prompt` | Stops an SDK session's running turn |
 | `set_session_status` | `sessions:status` | Sets a work session to `active`, `paused` or `inReview`, optionally moving its ticket |
 | `retry_auto_merge` | `sessions:status` | Clears the auto-merge watcher's latches on a session's PR and re-evaluates it |
+| `set_merge_setting` | `sessions:merge` | Sets a session's PR to Ship, Ask me or Hold, and so answers a `merge_ask` |
 | `create_manager` | `sessions:spawn` | Starts a new Manager with the caller's prompt and returns its id |
 | `start_work` | `sessions:spawn` | Starts a work (or explore) session on an issue |
 | `start_review` | `sessions:spawn` | Starts a review session on a GitHub pull request and returns its id |
 | `explore_todo` | `sessions:spawn` | Opens a Manager that explores a Scratch item, or points the item's running Manager at a new brief |
 | `ticket_todo` | `sessions:spawn` | Opens a Manager that runs `/crow-diagnose` on a Scratch item and links what it files |
-| `spawn_child` | `sessions:spawn` | Starts a ticketless child session that owns one PR and returns its id |
+| `spawn_child` | `sessions:spawn` | Starts a work session with no ticket, from a task and a repo, that owns one PR, and returns its id. A parent is optional |
 
 `list_stuck_sessions` is the one worth knowing about. It joins two payloads that are
 disjoint on their own — `list-sessions` carries the agent's activity and pending
@@ -252,7 +260,8 @@ the snooze fields `snoozed_until`, `snoozed_at`, `snooze_wake_on`, `last_snooze_
 [merge setting](automation.md#the-merge-setting): `autonomy` (`ship`, `ask` or `hold`),
 `autonomy_source`, and `merge_ask` (`{message, since, pr_url, pr_number}` while an approved PR
 on Ask me waits for a person, or `null`), which `list_stuck_sessions` reports as
-`waiting_on_input`. No MCP tool changes the setting. There is no MCP tool
+`waiting_on_input`. [`set_merge_setting`](#sessionsmerge-set_merge_setting) changes the
+setting. There is no MCP tool
 to snooze a session. An SDK-runtime
 session's row also has `pending_request`, `doing_now`, `running_subagents`,
 `background_tasks`, `last_error_class`, `working_since`, `latest_run_completed_at`
@@ -290,6 +299,14 @@ spaces, so it takes the rest of its line with it. Other URLs are kept whole.
 `list_tickets` drops the issue `body`, the only unbounded field in that payload; one
 long issue would otherwise crowd the rest of the board out of the model's context.
 Open the row's `url` for the full text.
+
+### Hearing that a session finished
+
+MCP has no way for Crow to call a client, so a client either polls or is told another way.
+Crow's [webhooks](configuration.md#webhooks) (a trial) post `session.done` with the agent's
+whole last reply when it finishes a turn, and `session.needs_you` when a session begins to
+wait on you: a question, an approval, an approved PR on Ask me. Each has the session's id,
+which every tool here takes. You set one up in Crow; no MCP tool can.
 
 ### Decision pages: `list_pages` and `get_page`
 
@@ -418,6 +435,8 @@ unknown workspace or agent, no workspace resolving — comes back as a tool resu
 | --- | --- | --- |
 | `session_id` | string | Required. The session UUID from `list_sessions`. |
 | `turns` | integer | How many of the latest events to return in `recent`. 1–50, default 10. |
+| `full_reply` | boolean | Also return `last_reply`, the agent's latest message uncut. Default `false`. |
+| `reply_offset` | integer | With `full_reply`: start this many characters in, the previous call's `next_offset`. Default 0. |
 
 It calls `get-session-transcript`, the RPC the web Chat view tails, with no cursor.
 That reads only the last 2 MiB of the transcript, so a long session costs the same as
@@ -430,6 +449,7 @@ a short one, and the answer is bounded whatever the file holds. It returns:
 | `recent` | The last `turns` events: `kind` (`user`, `assistant`, `tool_call`, `tool_result`, `turn_end`, `notice`), `text`, and `tool_name`, `tool_id`, `is_error`, `ts` where they apply |
 | `current_tool` | `{tool_name, tool_id, input, started_at}` of the latest tool call with no result yet, or `null` |
 | `pending_question` | `{tool_id, questions, asked_at}` of an `AskUserQuestion` waiting for an answer, or `null`. `questions` has the shape and option order the Chat view answers against |
+| `last_reply` | Only with `full_reply`: `{text, ts, total_chars, offset, next_offset}` of the agent's latest message, or `null` when the window has none. Up to 20,000 characters a call. When `next_offset` isn't `null`, call again with it as `reply_offset`; if `ts` changed in between, a newer message took its place, so start over |
 | `history_truncated` | `true` when the transcript is longer than the window, so older events are not in it |
 
 For an SDK-runtime session (#1621), the runtime knows what the agent is doing and what
@@ -575,7 +595,7 @@ a blocked one.
 | Marker | Caller text reaches the agent behind `[via MCP: <label> <id>] `. The label is the token's name or the OAuth client's name with control characters and brackets removed, capped at 32 characters. The id is the first 8 characters of the grant's (or minted token's) id. `crow mcp serve` marks `[via MCP: stdio] `. For `send_prompt` it starts the pasted text, so a prompt never starts with `!` (bash mode) or `/` (a slash command). For `answer_question` it starts each free-text `other`, and, if the picker can't be driven, the whole fallback message. For `approve_request` it starts the decline `message`. Option indices carry no text. The marker is a label, not authentication: anyone typing locally can forge it. |
 | Audit | One `crowd.log` line per call that reaches crowd, tagged `[MCP write]`: tool, outcome (`delivered` or `refused: <why>`), session, transport, the grant or token id, the access token's id, the label, the token prefix, and the text's length and SHA-256. Never the text itself, which is in the agent's transcript. |
 | Rate limit | 30 calls an hour per grant, and 6 a minute per grant into one session, counted in memory and reset when `crowd` restarts. The bucket is the credential you approved (the OAuth grant, or the minted token), not the access token, which an OAuth refresh replaces hourly. Every call that reaches crowd counts, refused or not, including one that names a session that doesn't exist. Over the limit the tool error names it: `Rate limit reached for sessions:prompt: 6 per minute per session. Try again in 42s.` stdio is not limited. |
-| Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP writes** in the web UI's session menu, makes all four tools refuse that session (and `set_session_status` and `retry_auto_merge` too). Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
+| Opt-out | `crow set-mcp-writes-blocked --session <uuid> true`, or **Block MCP writes** in the web UI's session menu, makes all four tools refuse that session (and `set_session_status`, `retry_auto_merge` and `set_merge_setting` too). Only those two can change it; no MCP scope can. It is separate from `set-locked`. |
 | Agent in pane | As above. |
 
 A minted token carrying `sessions:prompt` must expire: `crow mcp token mint
@@ -650,6 +670,41 @@ It refuses every Manager session (for a Manager's own PR, run `crow retry-auto-m
 review sessions (the watcher never merges for them), a session with no linked PR, a
 session you blocked from MCP writes, and a PR Crow is mid-attempt on or already
 retrying. The audit line is `set_session_status`'s, with `rpc` and `dispatch` fields.
+
+## `sessions:merge`: `set_merge_setting`
+
+Sets a session's [merge setting](automation.md#the-merge-setting), as `crow
+set-autonomy` and the session's menu do. It is for "ship it when it's ready", said to an
+agent outside Crow. The spec is [ADR 0019's amendment](adr/0019-read-only-mcp-server.md#amendment-the-merge-setting-over-mcp).
+
+| Argument | |
+| --- | --- |
+| `session_id` | Required. The session's UUID. |
+| `setting` | Required. `ship`: Crow merges the PR once its review and checks pass. `ask`: Crow asks you once it is approved. `hold`: Crow leaves it alone. |
+| `pr_url` | Optional. The pull request you mean. The call is refused when the session's PR is another one. |
+
+A `merge_ask` on a session's row means its approved PR waits for you: `ship` or `hold`
+answers it. It returns `{session_id, autonomy, autonomy_source, previous_autonomy, pr_url,
+answered_merge_ask, merge_ask, seed_delivery, warning?}`. `answered_merge_ask` is `true`
+when a question was waiting and this answered it. Crow tells the session's agent about
+its new setting, and `seed_delivery` says how that went. A `warning` means the setting is
+stored but the PR may not follow it yet, for example because its label couldn't be
+changed.
+
+`ship` skips no check. The PR still needs what [auto-merge](automation.md#auto-merge)
+needs, and the auto-merge watcher or the merge train has to be on.
+
+It works for work and job sessions, and for a Manager with a PR linked. It refuses the
+primary Manager, a Manager with no PR, review sessions, completed and archived sessions,
+and a session you blocked from MCP writes. A session's own agent, over `crow mcp serve`,
+can only tighten its own setting.
+
+A merge can't be undone, so the credential rules are `sessions:prompt`'s: never ticked
+for you, a minted token must expire, and `crow mcp serve` serves it only when named. So
+are the limits: 30 calls an hour per grant and 6 a minute into one session. Every call
+that reaches crowd writes an `[MCP write]` line with the setting, the one before it and
+the PR's URL. No older token or grant gains the scope: mint a new token, or reconnect the
+app and tick it.
 
 ## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and `spawn_child`
 
@@ -754,12 +809,16 @@ and `send_prompt`.
 
 ### `spawn_child`
 
+Starts a work session that has no ticket and owns one pull request. From a client outside
+Crow, pass `workspace`, `repo` and `task` and no parent: it is a top-level session, and it
+starts coding right away.
+
 | Argument | |
 | --- | --- |
 | `task` | The child's first message: what to do. Goes with `repo`. Checked like `create_manager`'s prompt. |
 | `repo` | The workspace repo the child works in, by folder name or `owner/repo`. Goes with `task`. |
 | `pr_url` | Instead of `task`: an open GitHub pull request, `https://github.com/<owner>/<repo>/pull/<n>`, for the child to own. |
-| `workspace` | Optional. Default: the parent's. |
+| `workspace` | Default: the parent's. Required with `task` when there is no parent. |
 | `name` | Optional. The sidebar name. Default: the worktree folder's. |
 | `base_branch` | Optional, with `task`. The branch to start from. Default: the repo's default branch. |
 | `parent_session_id` | Optional. The parent. Default: over `crow mcp serve`, the Crow session it runs in; a token or OAuth caller that names none starts a top-level session. |
@@ -834,7 +893,7 @@ Narrow it if the client only needs one half:
 { "command": "crow", "args": ["mcp", "serve", "--scope", "board:read"] }
 ```
 
-`sessions:prompt` and `sessions:spawn` are served only when named. Name every scope
+`sessions:prompt`, `sessions:spawn` and `sessions:merge` are served only when named. Name every scope
 the client should get, since naming any replaces the default set:
 
 ```json
@@ -1158,8 +1217,8 @@ What happens when you add the connector:
    app's name, the host it will send you back to (`claude.ai`), and a checkbox per
    scope. The read scopes the app asked for are ticked, except `transcripts:read`,
    which is listed with them but never ticked for you; `todos:write`,
-   `sessions:prompt`, `sessions:status` and `sessions:spawn` sit under **Allow it to
-   change** and are never ticked for you either, even when the app asks for them.
+   `sessions:prompt`, `sessions:status`, `sessions:spawn` and `sessions:merge` sit under
+   **Allow it to change** and are never ticked for you either, even when the app asks for them.
    **You approve with Crow's web password.**
 4. Claude exchanges the code (PKCE `S256` is mandatory) at `/oauth/token` and gets a
    one-hour access token and a refresh token, which rotates every time it is used.
@@ -1242,7 +1301,8 @@ If you ticked `todos:write`, "add 'retry flaky upload' to Crow Scratch" calls
 with option 1" calls `get_session_activity` and then `answer_question`, and "tell
 crow-1559 to run the tests and report" calls `send_prompt`. With `sessions:status`,
 "pause crow-1559" calls `set_session_status`, and "I fixed the conflicts on
-crow-1559, try the merge again" calls `retry_auto_merge`. With `sessions:spawn`, "start a Crow Manager to look into the flaky upload test" calls `create_manager`,
+crow-1559, try the merge again" calls `retry_auto_merge`. With `sessions:merge`, "ship
+crow-1559 when it's ready" calls `set_merge_setting`. With `sessions:spawn`, "start a Crow Manager to look into the flaky upload test" calls `create_manager`,
 "start work on corveil/crow#1600" calls `start_work`, and "review corveil/crow#1601"
 calls `start_review`.
 
