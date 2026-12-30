@@ -6,7 +6,8 @@ import Foundation
 /// shared by `list-sessions` and `get-session`.
 @MainActor
 public enum SessionAutonomyJSON {
-    /// - `autonomy`: `ship`, `ask` or `hold`; null for a Manager or a review.
+    /// - `autonomy`: `ship`, `ask` or `hold`; null for a review, and for a
+    ///   Manager with no PR linked.
     /// - `autonomy_source`: who chose it: `set`, `label`, `workspace` or
     ///   `default`.
     /// - `merge_ask`: see ``mergeAsk(for:appState:setting:)``.

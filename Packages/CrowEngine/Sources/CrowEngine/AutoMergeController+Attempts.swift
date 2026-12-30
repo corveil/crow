@@ -18,9 +18,12 @@ extension AutoMergeController {
     /// `codeProvider ?? provider ?? .github` convention (ADR 0005) so a
     /// Jira/Corveil-tasked GitHub-code session routes to GitHub rather than its
     /// task provider (CROW-532). `nil` only for a task-only resolution with no
-    /// code surface — callers must bow out.
+    /// code surface — callers must bow out. A Manager's follows its PR link
+    /// (``AutoRespondCoordinator/managerCodeProvider(for:links:)``).
     func codeBackend(for session: Session) -> CodeBackend? {
-        owner.mergeIO.codeBackend(session.codeProvider ?? session.provider ?? .github)
+        owner.mergeIO.codeBackend(
+            AutoRespondCoordinator.managerCodeProvider(for: session, links: appState.links(for: session.id))
+                ?? session.codeProvider ?? session.provider ?? .github)
     }
 
     /// Merge the PR (squash, delete branch), once `evaluateAutoMerge` has

@@ -2,9 +2,10 @@ import Foundation
 
 /// Who merges a session's PR: the one merge setting per PR (crow#1977).
 ///
-/// Every work session has one, stored on it (``Session/mergeSetting``). crowd
-/// enforces it; the agent only decides what counts as pushback. The
-/// `crow:merge` label on the PR mirrors it: on for ``ship``, off otherwise.
+/// Every work session has one, stored on it (``Session/mergeSetting``), and so
+/// has a Manager while a PR is linked to it (crow#2089). crowd enforces it; the
+/// agent only decides what counts as pushback. The `crow:merge` label on the PR
+/// mirrors it: on for ``ship``, off otherwise.
 ///
 /// It replaced crow#1817's full-send and full-stop modes, the label as a rule
 /// of its own, and the CI queue's separate list. The type and the verb
@@ -90,9 +91,28 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
         }
     }
 
-    /// Whether sessions of `kind` have a merge setting. Managers and review
-    /// sessions don't: neither has a PR of its own to merge.
-    public static func applies(to kind: SessionKind) -> Bool { kind != .manager && kind != .review }
+    /// Whether `session` has a merge setting. A review session never does: its
+    /// PR is someone else's. A Manager does while it has a PR link (crow#2089):
+    /// it is that PR's session then, and without one there is nothing to merge.
+    public static func applies(to session: Session, links: [SessionLink]) -> Bool {
+        switch session.kind {
+        case .review: return false
+        case .manager: return links.contains { $0.linkType == .pr }
+        case .work, .job: return true
+        }
+    }
+
+    /// The setting stored for `session`, when it counts for the PR it links
+    /// now. A Manager outlives its PRs, so what was chosen for one says
+    /// nothing about the next: a Manager's setting counts only for the PR
+    /// crowd stored it for.
+    public static func stored(for session: Session, links: [SessionLink]) -> StoredMergeSetting? {
+        guard applies(to: session, links: links), let stored = session.mergeSetting else { return nil }
+        guard session.isManager else { return stored }
+        guard let url = links.first(where: { $0.linkType == .pr })?.url,
+              stored.label?.prURL.caseInsensitiveCompare(url) == .orderedSame else { return nil }
+        return stored
+    }
 
     /// The setting a session starts with, before anyone chose and with no
     /// `crow:merge` on its PR. In order:
@@ -115,11 +135,14 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
     /// ``WorkspaceInfo/fullSendRepos``. `repoNames` are its worktrees' repo
     /// names, for a session with no PR yet, and `workspaceNames` the folders
     /// they sit in: see ``AppConfig/defaultsToShip(repoSlugs:repoNames:workspaceNames:)``.
+    ///
+    /// A Manager starts as Ask me whatever its workspace says (crow#2089):
+    /// those defaults are for the sessions that were started to make a PR.
     public static func startingSetting(
         session: Session, links: [SessionLink], repoNames: [String], workspaceNames: [String] = [],
         config: AppConfig?
     ) -> Resolution {
-        guard let config else { return Resolution(mode: .ask, source: .default) }
+        guard !session.isManager, let config else { return Resolution(mode: .ask, source: .default) }
         let hasTicket = session.effectiveTicketURL(from: links) != nil
         let prSlugs = links.filter { $0.linkType == .pr }.compactMap { prRepoSlug(fromURL: $0.url) }
         return startingSetting(
@@ -130,15 +153,15 @@ public enum SessionAutonomy: String, Codable, Sendable, CaseIterable {
     }
 
     /// The setting in force for a session: the stored one, else the one it
-    /// starts with. Nil for a Manager or a review session. crowd stores the
-    /// starting one when it first sees the PR, so a later change to a default
-    /// doesn't move a PR that is already open.
+    /// starts with. Nil for a review session, and for a Manager with no PR
+    /// linked. crowd stores the starting one when it first sees the PR, so a
+    /// later change to a default doesn't move a PR that is already open.
     public static func resolve(
         session: Session, links: [SessionLink], repoNames: [String], workspaceNames: [String] = [],
         config: AppConfig?
     ) -> Resolution? {
-        guard applies(to: session.kind) else { return nil }
-        if let stored = session.mergeSetting { return Resolution(mode: stored.mode, source: stored.source) }
+        guard applies(to: session, links: links) else { return nil }
+        if let stored = stored(for: session, links: links) { return Resolution(mode: stored.mode, source: stored.source) }
         return startingSetting(
             session: session, links: links, repoNames: repoNames, workspaceNames: workspaceNames, config: config)
     }

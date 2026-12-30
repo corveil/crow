@@ -143,7 +143,7 @@ extension IssueTracker {
         guard let (_, repo, number) = actingTrain(forPR: prURL) else { return nil }
         // The setting is the PR's: a review session's click counts for the
         // session that wrote it, when that is here.
-        let target = workSession(linkingPR: prURL) ?? appState.sessions.first { $0.id == sessionID }
+        let target = owningSession(linkingPR: prURL) ?? appState.sessions.first { $0.id == sessionID }
         guard let target else { return .failed(reason: "the session is gone") }
 
         let facts = MergeGateFacts(snapshot)

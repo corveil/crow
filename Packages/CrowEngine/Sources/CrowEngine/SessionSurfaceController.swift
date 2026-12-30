@@ -965,7 +965,7 @@ final class SessionSurfaceController {
                 agentKind: session?.agentKind,
                 agentSurface: terminal.isAgentSurface(session: session),
                 usesAlternateScreen: AgentRegistry.shared.usesAlternateScreen(for: session?.agentKind),
-                extraEnv: Self.artifactsEnv(sessionID: terminal.sessionID, devRoot: owner.managerDevRoot())
+                extraEnv: owner.terminalEnv(terminal, session: session)
             )
             var updated = terminal
             updated.tmuxBinding = binding

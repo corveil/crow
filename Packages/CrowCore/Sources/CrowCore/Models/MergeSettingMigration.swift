@@ -20,7 +20,9 @@ public enum MergeSettingMigration {
     public static func migrate(
         _ session: inout Session, links: [SessionLink], worktrees: [SessionWorktree], config: AppConfig?
     ) -> Bool {
-        guard SessionAutonomy.applies(to: session.kind), session.mergeSetting == nil, let config,
+        // A Manager had no mode to move (crow#2089).
+        guard !session.isManager, SessionAutonomy.applies(to: session, links: links),
+              session.mergeSetting == nil, let config,
               ExperimentFlags.isOn(retiredFlag, session: session, in: config),
               session.effectiveTicketURL(from: links) == nil else { return false }
         let start = SessionAutonomy.startingSetting(

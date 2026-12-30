@@ -155,11 +155,12 @@ extension AutoMergeController {
         } ?? false
         let labeled = Self.hasAutoMergeLabel(pr: pr)
         guard let sync = Self.syncLabel(
-            sharing: sessions.map { ($0.mergeSetting, owner.startingMergeSetting(for: $0)) },
+            sharing: sessions.map { (owner.storedMergeSetting(for: $0), owner.startingMergeSetting(for: $0)) },
             prURL: link.url, labeled: labeled, settling: settling) else { return nil }
         for other in sessions {
-            if let before = other.mergeSetting?.mode, before != sync.setting.mode {
-                let why = other.mergeSetting?.labelSeen(onPR: link.url) == !labeled
+            let stored = owner.storedMergeSetting(for: other)
+            if let before = stored?.mode, before != sync.setting.mode {
+                let why = stored?.labelSeen(onPR: link.url) == !labeled
                     ? "crow:merge was \(sync.setting.mode == .ship ? "added" : "removed") on GitHub"
                     : "takes the setting its PR has in another session"
                 CrowLog.automation(
@@ -328,7 +329,8 @@ extension AutoMergeController {
                 owner.pendingMergeLabelSessions.remove(id)
             }
             appState.prStatus[id]?.hasMergeLabel = present
-            if var setting = appState.sessions.first(where: { $0.id == id })?.mergeSetting {
+            if var setting = appState.sessions.first(where: { $0.id == id })
+                .flatMap({ owner.storedMergeSetting(for: $0) }) {
                 setting.label = .init(prURL: prURL, present: present)
                 owner.storeMergeSetting(sessionID: id, setting)
             }

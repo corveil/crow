@@ -281,6 +281,12 @@ public final class AutoRespondCoordinator {
                 CrowLog.info("[AutoRespond] Skipping \(t.kind.rawValue) for session \(t.sessionID.uuidString): review session")
                 continue
             }
+            // crow#2089: Crow never prompts a Manager about its PR by itself.
+            // The operator does, with the header's buttons.
+            if appState.isManagerSession(t.sessionID) {
+                CrowLog.info("[AutoRespond] Skipping \(t.kind.rawValue) for session \(t.sessionID.uuidString): Manager")
+                continue
+            }
             switch t.kind {
             case .changesRequested where cfg.respondToChangesRequested:
                 dispatch(t)
@@ -388,7 +394,7 @@ public final class AutoRespondCoordinator {
         }
 
         // crow#1623: an SDK session has no terminal to check.
-        let route = inputRoute(sessionID)
+        let route = operatorRoute(sessionID)
         var terminal: SessionTerminal?
         switch route {
         case .unavailable(let why):
@@ -399,6 +405,13 @@ public final class AutoRespondCoordinator {
         case .terminal(let managed):
             guard delivery.canSend(managed) else {
                 CrowLog.info("[QuickAction] Skipping \(action.rawValue) for session \(sessionID.uuidString): terminal surface not initialized")
+                return .surfaceNotReady
+            }
+            // The exit monitor, which releases what is held for an exited
+            // agent, doesn't watch a Manager's pane, so refuse instead.
+            if session?.isManager == true, let command = delivery.paneCommand(managed),
+               AgentReadiness.paneIsShell(command) {
+                CrowLog.info("[QuickAction] Skipping \(action.rawValue) for Manager \(sessionID.uuidString): its pane is at a shell")
                 return .surfaceNotReady
             }
             terminal = managed
@@ -512,7 +525,8 @@ public final class AutoRespondCoordinator {
     /// take it. A held seed goes out once it can, and ``onPromptDelivered``
     /// reports it under ``QuickActionPrompts/autonomySeedPromptKey(mode:)``.
     /// Asking again while that mode's seed waits sends nothing more. Never
-    /// sent to a Manager or a review session, which have no merge setting.
+    /// sent to a review session, which has no merge setting, or to a Manager,
+    /// which Crow sends no prompts about its PR (crow#2089).
     @discardableResult
     public func dispatchAutonomySeed(sessionID: UUID, mode: SessionAutonomy) -> QuickActionDispatchResult {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
@@ -668,7 +682,8 @@ public final class AutoRespondCoordinator {
               let index = queue.firstIndex(where: { reason == nil || $0.reason == reason }) else { return false }
         let next = queue[index]
         let terminal: SessionTerminal
-        switch inputRoute(sessionID) {
+        // Only a click's prompt is ever held for a Manager.
+        switch operatorRoute(sessionID) {
         case .runtime:
             // crow#1623: one at a time, as a queued message, once nothing holds it.
             if let hold = delivery.runtimeHold(sessionID) {
@@ -835,6 +850,31 @@ public final class AutoRespondCoordinator {
         return .terminal(managed)
     }
 
+    /// The way in for a prompt the operator asked for with a click. As
+    /// ``inputRoute(_:)``, plus a terminal Manager's agent pane (crow#2089),
+    /// which isn't a managed terminal (ADR 0013), so nothing Crow sends by
+    /// itself reaches it.
+    func operatorRoute(_ sessionID: UUID) -> AgentInputRoute {
+        let route = inputRoute(sessionID)
+        guard case .unavailable = route, let session = appState.sessions.first(where: { $0.id == sessionID }),
+              Self.hasOperatorPane(session, appState: appState),
+              let pane = AgentStateReport.agentTerminal(for: session, appState: appState) else { return route }
+        return .terminal(pane)
+    }
+
+    /// Whether `session` is a terminal Manager with an agent pane.
+    static func hasOperatorPane(_ session: Session, appState: AppState) -> Bool {
+        session.isManager && session.agentRuntime == .terminal
+            && AgentStateReport.agentTerminal(for: session, appState: appState) != nil
+    }
+
+    /// Whether the header's quick actions have an agent to go to: the web's
+    /// `can_dispatch`.
+    public static func canDispatchQuickActions(_ session: Session, appState: AppState) -> Bool {
+        session.agentRuntime == .sdk || appState.terminals(for: session.id).contains { $0.isManaged }
+            || hasOperatorPane(session, appState: appState)
+    }
+
     /// Send `prompt` to an SDK session as a queued message, or hold it.
     /// Returns nil when it went out now, or why it is held: the runner isn't
     /// attached, the agent waits on a request, it is at its usage limit, or
@@ -956,7 +996,8 @@ public final class AutoRespondCoordinator {
     /// `.github` always yields a non-nil backend.
     func resolveCodeBackend(forSessionID sessionID: UUID) -> CodeBackend {
         let session = appState.sessions.first(where: { $0.id == sessionID })
-        if let backend = providerManager.codeBackend(for: Self.codeProvider(for: session)) {
+        if let backend = providerManager.codeBackend(
+            for: Self.codeProvider(for: session, links: appState.links(for: sessionID))) {
             return backend
         }
         // Corveil (or unknown) has no code surface — fall back to gh tooling.

@@ -188,7 +188,7 @@ extension AutoMergeController {
         // A Ship PR the fetch found always leaves a verdict here, and one
         // crowd hasn't polled yet has no setting to name.
         if current == nil, let session = appState.sessions.first(where: { $0.id == sessionID }),
-           session.mergeSetting != nil, let mode = owner.autonomy(for: session)?.mode, mode != .ship {
+           owner.storedMergeSetting(for: session) != nil, let mode = owner.autonomy(for: session)?.mode, mode != .ship {
             return "This PR is set to \(mode.displayName), so Crow won't merge it. Set it to Ship first."
         }
         if let current, current.reason == AutoMergeSkipReason.settingNotApplied.rawValue { return current.message }
@@ -206,16 +206,14 @@ extension IssueTracker {
     /// re-evaluate it now (CROW-1793). For a PR `list_stuck_sessions` reports
     /// as `auto_merge_stuck` once its blocker is fixed.
     ///
-    /// Throws `SessionActionError` for a missing session, a Manager or review
-    /// session (the watcher never merges for those), a session with no PR
-    /// link, or an attempt already running on the PR.
+    /// Throws `SessionActionError` for a missing session, a review session (the
+    /// watcher never merges for those), a session or Manager with no PR link,
+    /// or an attempt already running on the PR.
     public func retryAutoMerge(sessionID: UUID) async throws -> AutoMergeRetryResult {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
-        guard !session.isManager else {
-            throw SessionActionError.managerSession("retry-auto-merge")
-        }
+        try requirePRIfManager(session, verb: "retry-auto-merge")
         guard session.kind != .review else {
             throw SessionActionError.reviewSession("retry-auto-merge")
         }

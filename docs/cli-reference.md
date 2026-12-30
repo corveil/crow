@@ -334,7 +334,7 @@ Preconditions are enforced server-side, because the browser enforces them by hid
 | `crow set-session-active` | Session status → `active`    | — |
 | `crow mark-issue-done`    | Closes the linked issue on the provider, then completes the session | A linked ticket + a resolvable provider |
 | `crow add-merge-label`    | Sets the session's PR to Ship, which puts `crow:merge` on it unless it has `ci:full`: the same as `crow set-autonomy … ship` (warns when that won't lead to a merge) | A linked PR + a backend supporting merge labels |
-| `crow retry-auto-merge`   | Clears what the auto-merge watcher remembers about the session's PR and re-evaluates it now | A linked PR; not a Manager or review session |
+| `crow retry-auto-merge`   | Clears what the auto-merge watcher remembers about the session's PR and re-evaluates it now | A linked PR; not a review session |
 
 The three provider-side verbs report real outcomes: an unmet precondition (no ticket, no PR, no provider, provider lacks the capability, unparseable repo slug) **and** a failed provider call both exit non-zero with the reason. They never print a success receipt for an action that didn't happen — and when an action *did* happen but can't have its intended effect, the receipt carries a `warning` rather than a bare all-clear.
 
@@ -373,7 +373,7 @@ The three status verbs return `{"session_id": "…", "status": "…"}`; `mark-is
 }
 ```
 
-`retry-auto-merge` is for a PR the watcher gave up on (CROW-1793). The watcher remembers, in memory until `crowd` restarts, that it can't merge a PR: a merge that failed three times, no `Crow-Session` trailer, an `update-branch` it already ran at this commit. `list_stuck_sessions` over MCP reports those as `auto_merge_stuck`. A retry also tries again at once when Crow couldn't put the merge setting in force on GitHub (`setting-not-applied`). Once you've fixed the blocker, `retry-auto-merge` clears those latches for the session's PR and re-evaluates it at once, on a fresh fetch, with every gate applied again. It never changes the merge setting and never merges something the watcher wouldn't. It exits non-zero for a Manager or review session, a session without a linked PR, and while Crow is mid-attempt on the PR or another retry of it runs (try again in a few seconds). While it fetches, the PR stays held, so a board poll in that window skips it and the retry's own evaluation is the next to judge it.
+`retry-auto-merge` is for a PR the watcher gave up on (CROW-1793). The watcher remembers, in memory until `crowd` restarts, that it can't merge a PR: a merge that failed three times, no `Crow-Session` trailer, an `update-branch` it already ran at this commit. `list_stuck_sessions` over MCP reports those as `auto_merge_stuck`. A retry also tries again at once when Crow couldn't put the merge setting in force on GitHub (`setting-not-applied`). Once you've fixed the blocker, `retry-auto-merge` clears those latches for the session's PR and re-evaluates it at once, on a fresh fetch, with every gate applied again. It never changes the merge setting and never merges something the watcher wouldn't. It exits non-zero for a review session, a session or Manager without a linked PR, and while Crow is mid-attempt on the PR or another retry of it runs (try again in a few seconds). While it fetches, the PR stays held, so a board poll in that window skips it and the retry's own evaluation is the next to judge it.
 
 ```bash
 crow retry-auto-merge --session <uuid>
@@ -392,7 +392,7 @@ crow retry-auto-merge --session <uuid>
 
 `cleared` lists what was reset (`permanent-skip:<reason>`, `in-flight`, `update-branch-attempted`, `update-branch-failures`; empty when nothing was latched). `dispatch` is the attempt the re-evaluation started: `none`, `updateBranch` or `directMerge`. `previous_state` and `auto_merge_state` are the watcher's verdict before and after, each omitted when there is none. A `warning` means nothing will merge the PR: the watcher is off, or the same block came back.
 
-Manager sessions are rejected by all five — they stay always-active and never move through the review/complete lifecycle, matching the web UI, which never offers these actions for a Manager.
+Manager sessions are rejected by the four that move a session or its ticket: they stay always-active and never move through the review/complete lifecycle, matching the web UI, which never offers these actions for a Manager. `add-merge-label` and `retry-auto-merge` act on a PR, so they work for a Manager that has one linked, and are refused for one that doesn't.
 
 **`complete-session` and `set-session-active` write Crow's own session status.** To move the *provider's* board for those, use [`crow transition-ticket`](#crow-transition-ticket). `mark-in-review` and `mark-issue-done` move the board themselves.
 
@@ -413,7 +413,7 @@ crow merge-gate --pr https://github.com/acme/api/pull/42
 crow mark-wip --session <uuid>
 ```
 
-`set-autonomy` writes the setting and brings the PR into line at once: `crow:merge` goes on for Ship (except while the PR has `ci:full`, when [the label would run its suite again](automation.md#the-merge-setting)) and off otherwise, and moving to Hold also takes `ci:full` off. `clear` goes back to the setting the session starts with. The older words still work: `send` and `full-send` mean Ship, `stop` and `full-stop` mean Hold. It refuses Managers and review sessions. Run inside a session (`$CROW_SESSION_ID` set), it can only tighten that session's own setting (Ship, then Ask me, then Hold): loosening it is the operator's call, from the web UI or a Manager. The CLI sends `$CROW_SESSION_ID` as `from_session`, and crowd trusts it, so this keeps an agent from following an instruction to switch, not one set on getting round it.
+`set-autonomy` writes the setting and brings the PR into line at once: `crow:merge` goes on for Ship (except while the PR has `ci:full`, when [the label would run its suite again](automation.md#the-merge-setting)) and off otherwise, and moving to Hold also takes `ci:full` off. `clear` goes back to the setting the session starts with. The older words still work: `send` and `full-send` mean Ship, `stop` and `full-stop` mean Hold. It refuses review sessions, and a Manager with no PR linked; a Manager's PR [always starts as Ask me](automation.md#the-merge-setting). Run inside a session (`$CROW_SESSION_ID` set), it can only tighten that session's own setting (Ship, then Ask me, then Hold): loosening it is the operator's call, from the web UI or a Manager. The CLI sends `$CROW_SESSION_ID` as `from_session`, and crowd trusts it, so this keeps an agent from following an instruction to switch, not one set on getting round it.
 
 It returns the setting in force and, in `seed`, what the setting means for the session's agent. crowd gives that to the agent itself, so nobody needs to pass `seed` on. `seed_delivery` says what became of it: `sent`, `held` (until the agent can take it), `pending` (no agent to take it yet; a later poll sends it), or `given` (the agent already has it). A `warning` says what couldn't be done, such as a label GitHub refused, or that Ship won't lead to a merge:
 
@@ -457,7 +457,7 @@ It returns the setting in force and, in `seed`, what the setting means for the s
 
 `get-session`, `list-sessions` and MCP's `list_sessions` carry:
 
-- `autonomy`: `ship`, `ask` or `hold`; null for a Manager or a review.
+- `autonomy`: `ship`, `ask` or `hold`; null for a review, and for a Manager with no PR linked.
 - `autonomy_source`: `set` (someone chose it), `label` (`crow:merge` was on the PR, or a person added or removed it), `workspace` (its workspace's default) or `default`.
 - `merge_ask`: `{message, since, pr_url, pr_number}` while a PR on Ask me waits for your choice, or null.
 

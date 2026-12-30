@@ -105,15 +105,15 @@ import CrowProvider
         }
     }
 
-    @Test func addMergeLabelRejectsManagerSession() async {
-        let (_, tracker, session) = seed(
-            kind: .manager, provider: .github,
-            links: [SessionLink(
-                sessionID: UUID(), label: "PR",
-                url: "https://github.com/corveil/crow/pull/868", linkType: .pr)])
-        await #expect(throws: SessionActionError.managerSession("add-merge-label")) {
+    /// crow#2089: the message says what is missing, and how to add it.
+    @Test func addMergeLabelRejectsAManagerWithNoPR() async {
+        let (_, tracker, session) = seed(kind: .manager, provider: .github)
+        await #expect(throws: SessionActionError.managerHasNoPR("add-merge-label")) {
             try await tracker.addMergeLabel(sessionID: session.id)
         }
+        let message = SessionActionError.managerHasNoPR("set-autonomy").errorDescription ?? ""
+        #expect(message.contains("this Manager has no PR linked"))
+        #expect(message.contains("crow add-link --type pr"))
     }
 
     /// A PR URL with no parseable owner/repo slug can't be labeled — the old

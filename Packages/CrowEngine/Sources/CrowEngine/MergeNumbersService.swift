@@ -151,7 +151,7 @@ public final class MergeNumbersService {
         var held: [String: Set<Int>] = [:]
         var unknown: [String: Set<Int>] = [:]
         for session in appState.sessions
-        where session.kind == .work && session.status != .completed && session.status != .archived {
+        where (session.kind == .work || session.isManager) && session.status != .completed && session.status != .archived {
             let status = appState.prStatus[session.id]
             if status?.isOpen == false { continue }
             let links = appState.links(for: session.id)

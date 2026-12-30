@@ -1121,7 +1121,7 @@ public final class IssueTracker {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
-        guard !session.isManager else { throw SessionActionError.managerSession(verb) }
+        try requirePRIfManager(session, verb: verb)
         guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
         let current = autonomy(for: session)?.mode
         let sharing = sessionsSharingPR(of: session)

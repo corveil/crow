@@ -351,7 +351,7 @@ extension EngineMCPGuard {
         do {
             guard let sessionID else { throw RPCError.invalidParams("session_id required") }
             if sessionID == AppState.managerSessionID {
-                throw Refusal(message: "retry_auto_merge can't target the primary Manager: Managers have no PR.")
+                throw Refusal(message: "retry_auto_merge can't target the primary Manager: over MCP it is for work sessions.")
             }
             try await MainActor.run {
                 let session = try admit(
@@ -359,7 +359,7 @@ extension EngineMCPGuard {
                     appState: appState, limiter: limiter)
                 if session.isManager {
                     throw Refusal(message:
-                        "retry_auto_merge can't target a Manager session (\(session.name)): Managers have no PR.")
+                        "retry_auto_merge can't target a Manager session (\(session.name)): over MCP it is for work sessions.")
                 }
             }
             let result = try await apply(sessionID)

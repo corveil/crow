@@ -122,11 +122,11 @@ final class AutoReReviewController {
         return nil
     }
 
-    /// Sessions eligible to have their PR re-requested. Same exclusions as
-    /// auto-rebase: the Manager owns no PR, and a review session's linked PR
-    /// belongs to somebody else.
+    /// Sessions eligible to have their PR re-requested: all but a review
+    /// session, whose linked PR belongs to somebody else. A Manager's PR counts
+    /// (crow#2089): this asks the reviewers, never the Manager.
     nonisolated static func sessionEligibleForAutoReReview(_ session: Session) -> Bool {
-        session.id != AppState.managerSessionID && session.kind != .review
+        session.kind != .review
     }
 
     /// Re-request review on PRs whose CHANGES_REQUESTED findings have been

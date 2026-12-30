@@ -3883,7 +3883,7 @@ crow retry-auto-merge --session <session>
 
 Crow's auto-merge watcher stops trying a PR it can't merge (a failed merge, no Crow-Session trailer, an update-branch that already ran at this commit) and remembers that until crowd restarts. Once the blocker is fixed, this clears what the watcher remembers about the PR and re-evaluates it now, on a fresh fetch, with every merge gate applied again.
 
-The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for Manager and review sessions, sessions without a linked PR, and while an attempt is running on the PR.
+The response lists what was cleared (`cleared`), the attempt the re-evaluation started (`dispatch`: none, updateBranch or directMerge), and the verdict before and after (`previous_state`, `auto_merge_state`). A `warning` means nothing will merge the PR: the watcher is off, or the same block came back. Refused for review sessions, sessions and Managers without a linked PR, and while an attempt is running on the PR.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
@@ -4096,7 +4096,9 @@ ask (Ask me): Crow never merges it on its own. Once it is approved, the session 
 
 hold: Crow leaves the PR alone: no merge, no branch update for being behind, no full test suite (ci:full comes off), and no place in the CI queue. You can still press Merge PR.
 
-clear: back to the setting the session starts with. That is ask, unless the workspace sets another (crow workspace edit --default-merge), or lists the repo with --ship-repo and the session has no ticket.
+clear: back to the setting the session starts with. That is ask, unless the workspace sets another (crow workspace edit --default-merge), or lists the repo with --ship-repo and the session has no ticket. A Manager's PR always starts as ask.
+
+A Manager has a setting while it has a PR linked (crow add-link --type pr); without one it is refused. Review sessions have none.
 
 The older words still work: send and full-send mean ship, stop and full-stop mean hold.
 

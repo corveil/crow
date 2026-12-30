@@ -8,7 +8,7 @@ import Foundation
 ///
 /// Each maps 1:1 onto the RPC method of the same name, so the CLI and the
 /// browser drive a session through its lifecycle by exactly the same path.
-/// Preconditions (linked ticket, linked PR, not a Manager) are enforced
+/// Preconditions (linked ticket, linked PR, not a Manager without a PR) are enforced
 /// server-side — the browser hides the menu items instead, which a CLI can't do.
 ///
 /// `complete-session` / `set-session-active` write session status only. To move
@@ -158,9 +158,9 @@ public struct RetryAutoMerge: ParsableCommand {
         re-evaluation started (`dispatch`: none, updateBranch or \
         directMerge), and the verdict before and after (`previous_state`, \
         `auto_merge_state`). A `warning` means nothing will merge the PR: the \
-        watcher is off, or the same block came back. Refused for Manager and \
-        review sessions, sessions without a linked PR, and while an attempt is \
-        running on the PR.
+        watcher is off, or the same block came back. Refused for review \
+        sessions, sessions and Managers without a linked PR, and while an \
+        attempt is running on the PR.
         """
     )
 

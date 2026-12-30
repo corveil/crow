@@ -127,6 +127,34 @@ struct ManagerColdStartCommandTests {
         store.data.terminals.first(where: { $0.id == terminalID })?.command
     }
 
+    /// crow#2089: a Claude Manager's launch puts its commit trailer in its own
+    /// settings file, beside what the operator keeps there.
+    @Test func aClaudeManagersLaunchWritesItsCommitTrailer() throws {
+        Self.registerAgents()
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("crow-2089-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let storeDir = root.appendingPathComponent("store")
+        let cwd = root.appendingPathComponent("devroot")
+        try FileManager.default.createDirectory(
+            at: cwd.appendingPathComponent(".claude"), withIntermediateDirectories: true)
+        let settingsURL = cwd.appendingPathComponent(".claude/settings.local.json")
+        try Data(#"{"permissions":{"allow":["Bash(ls:*)"]}}"#.utf8).write(to: settingsURL)
+        let manager = Session(
+            id: AppState.managerSessionID, name: "Manager", kind: .manager, agentKind: .claudeCode)
+        let terminal = SessionTerminal(sessionID: manager.id, name: "Manager", cwd: cwd.path, command: "claude")
+        JSONStore(directory: storeDir).mutate { data in
+            data.sessions = [manager]
+            data.terminals = [terminal]
+        }
+        _ = coldStart(storeDir: storeDir, managerKind: .claudeCode, realLaunchWrites: true)
+        let settings = try #require(
+            try JSONSerialization.jsonObject(with: Data(contentsOf: settingsURL)) as? [String: Any])
+        let attribution = try #require(settings["attribution"] as? [String: Any])
+        #expect((attribution["commit"] as? String)?.contains("Crow-Session: \(manager.id.uuidString)") == true)
+        #expect(settings["permissions"] != nil && settings["hooks"] != nil)
+    }
+
     @Test func coldStartRebuildsStaleManagerCommandsAcrossTwoDaemonStarts() throws {
         Self.registerAgents()
         let root = URL(fileURLWithPath: NSTemporaryDirectory())

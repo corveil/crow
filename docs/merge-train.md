@@ -47,7 +47,7 @@ In a repo with the CI Gate convention the full suite runs only once a PR has `ci
 
 The open PRs set to Ship ([the merge setting](automation.md#the-merge-setting)). Approved ones come first, then the oldest. PRs on Ask me or Hold aren't on it.
 
-- **Where it acts**, these are the PRs the auto-merge watcher would merge: of any work or job session, also a finished one or one [snoozed with no end time](automation.md#snooze), and only with a commit that carries the `Crow-Session` trailer of a session here. The train doesn't update or merge a PR without one, or add or remove its `ci:full`, unless you press **Merge PR** on it.
+- **Where it acts**, these are the PRs the auto-merge watcher would merge: of any work or job session, or of a Manager, also a finished one or one [snoozed with no end time](automation.md#snooze), and only with a commit that carries the `Crow-Session` trailer of a session here. The train doesn't update or merge a PR without one, or add or remove its `ci:full`, unless you press **Merge PR** on it.
 - **Where it only plans**, those of `active` and `inReview` work sessions, each on its session's branch, and not of one snoozed with no end time.
 
 Where the base branch requires up-to-date branches, one PR has the **turn**, and only it is updated and tested. It goes to a PR that can merge as it is, then to one whose suite has passed or is running on its current commit, then to the first in order. Where the base doesn't require that, there are no turns: nothing is updated, and each PR goes as soon as it can. A rule that can't be read counts as required.

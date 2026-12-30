@@ -646,10 +646,10 @@ It merges nothing the watcher wouldn't. The PR must still be set to Ship and car
 again on fresh PR data. It doesn't touch a PR whose auto-merge GitHub already
 accepted.
 
-It refuses every Manager session, review sessions (the watcher never merges for
-them), a session with no linked PR, a session you blocked from MCP writes, and a PR
-Crow is mid-attempt on or already retrying. The audit line is `set_session_status`'s, with `rpc` and
-`dispatch` fields.
+It refuses every Manager session (for a Manager's own PR, run `crow retry-auto-merge`),
+review sessions (the watcher never merges for them), a session with no linked PR, a
+session you blocked from MCP writes, and a PR Crow is mid-attempt on or already
+retrying. The audit line is `set_session_status`'s, with `rpc` and `dispatch` fields.
 
 ## `sessions:spawn`: `create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo` and `spawn_child`
 

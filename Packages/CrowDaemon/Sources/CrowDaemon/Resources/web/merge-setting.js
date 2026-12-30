@@ -6,7 +6,7 @@
 //   Hold     Crow leaves it alone.
 //
 // `list-sessions` rows carry it: `autonomy` (`ship`, `ask` or `hold`; null for
-// a Manager or a review), `autonomy_source` (who chose it), and `merge_ask`
+// a review, and for a Manager with no PR linked, crow#2089), `autonomy_source` (who chose it), and `merge_ask`
 // while an Ask me PR is approved and waits for the operator to choose.
 //
 // One word, on the sidebar row (once the session has an open PR) and in the
@@ -33,7 +33,7 @@ const MERGE_SETTING_SOURCE = {
 const mergeSettingBusy = new Map();
 
 function mergeSettingOf(s) {
-  if (!s || s.kind === 'manager' || s.kind === 'review') return null;
+  if (!s || s.kind === 'review') return null;
   const setting = mergeSettingBusy.get(s.id) || s.autonomy;
   return MERGE_SETTINGS.includes(setting) ? setting : null;
 }

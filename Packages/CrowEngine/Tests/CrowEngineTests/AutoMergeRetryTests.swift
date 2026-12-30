@@ -129,15 +129,15 @@ struct AutoMergeRetryTests {
         #expect(tracker.autoMergeInFlight.contains(Self.prURL), "a running attempt keeps its marker")
     }
 
-    @Test("refused for an unknown session, a Manager, a review session, and a session with no PR")
+    @Test("refused for an unknown session, a review session, and a session or Manager with no PR")
     func preconditions() async {
         let (tracker, _, _) = makeTracker()
         await #expect(throws: SessionActionError.sessionNotFound) {
             _ = try await tracker.retryAutoMerge(sessionID: UUID())
         }
 
-        let (managerTracker, manager, _) = makeTracker(kind: .manager)
-        await #expect(throws: SessionActionError.managerSession("retry-auto-merge")) {
+        let (managerTracker, manager, _) = makeTracker(kind: .manager, prURL: nil)
+        await #expect(throws: SessionActionError.managerHasNoPR("retry-auto-merge")) {
             _ = try await managerTracker.retryAutoMerge(sessionID: manager.id)
         }
 

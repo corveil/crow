@@ -39,12 +39,12 @@ public enum SelfReviewKickoff {
     ///     That query lists only PRs the `gh` viewer wrote, which is what
     ///     makes this a *self*-review. Never pass the stale-PR query's records
     ///     here: those include other people's PRs.
-    ///   - workSessionPRURLs: the `.pr` links of live work sessions. A PR you
+    ///   - workSessionPRURLs: the `.pr` links of live work sessions and Managers. A PR you
     ///     opened outside Crow is not reviewed.
     ///   - selfReviews: the repo opt-in, `AppConfig.selfReviews(repoSlug:)`.
     ///
     /// A PR qualifies when it is open, not a draft, on GitHub, has a known
-    /// head, belongs to a live work session, sits in an opted-in repo, and
+    /// head, belongs to a live work session or a Manager, sits in an opted-in repo, and
     /// its head has no `crow/review` verdict yet. A `passing` or `failing`
     /// status means this head was already reviewed: skipping it keeps a daemon
     /// restart, which forgets the queue's in-memory dedup, from reviewing it
@@ -70,12 +70,13 @@ public enum SelfReviewKickoff {
     }
 
     /// The `.pr` link URLs of the sessions whose PRs may be self-reviewed:
-    /// live work sessions. Review, job and Manager sessions don't count, and
-    /// neither do completed or archived ones.
+    /// live work sessions, and Managers with one linked (crow#2089), since a
+    /// Manager's PR merges through the same gate. Review and job sessions don't
+    /// count, and neither do completed or archived ones.
     public static func workSessionPRURLs(sessions: [Session], links: (UUID) -> [SessionLink]) -> Set<String> {
         var urls: Set<String> = []
         for session in sessions
-        where session.kind == .work
+        where (session.kind == .work || session.isManager)
             && session.status != .completed && session.status != .archived {
             for link in links(session.id) where link.linkType == .pr {
                 urls.insert(link.url)

@@ -128,6 +128,33 @@ struct LiveSessionSnapshotTests {
         #expect(managerSnap.prStatus == nil)
     }
 
+    /// crow#2089: a Manager's PR shows like a work session's, with the buttons
+    /// that send its agent a prompt while it has a pane, and Merge PR.
+    @Test @MainActor func aManagersPRRidesOnItsRow() throws {
+        AgentRegistry.shared.register(ClaudeCodeAgent())
+        let manager = Session(name: "__TEST__PRManager", kind: .manager, agentKind: .claudeCode)
+        let paneless = Session(name: "__TEST__PanelessManager", kind: .manager, agentKind: .claudeCode)
+        let appState = AppState()
+        appState.sessions = [manager, paneless]
+        for session in appState.sessions {
+            appState.links[session.id] = [SessionLink(
+                sessionID: session.id, label: "PR #9", url: "https://github.com/acme/api/pull/9", linkType: .pr)]
+            appState.prStatus[session.id] = PRStatus(checksPass: .passing, isOpen: true)
+        }
+        // As crowd makes one: not a managed terminal (ADR 0013).
+        appState.terminals[manager.id] = [
+            SessionTerminal(sessionID: manager.id, name: "Manager 2", cwd: "/tmp", command: "claude")]
+        appState.autoMergeState[manager.id] = AutoMergeState(
+            phase: .blocked, reason: "no-crow-session-trailer", message: "No trailer.", permanent: true)
+        let snaps = snapshotLiveSessions(from: appState)
+        let snap = try #require(snaps.first)
+        #expect(snap.prLink?.url == "https://github.com/acme/api/pull/9")
+        #expect(snap.prStatus?.checksPass == .passing)
+        #expect(snap.autoMerge?.reason == "no-crow-session-trailer")
+        #expect(snap.canDispatch && snap.canDirectMerge)
+        #expect(!snaps[1].canDispatch && snaps[1].canDirectMerge)
+    }
+
     /// crow#1911: the PR's rounds ride on its work and review rows, and a
     /// count that isn't recorded has no key.
     @Test @MainActor func prRoundsRideOnWorkAndReviewSessions() {

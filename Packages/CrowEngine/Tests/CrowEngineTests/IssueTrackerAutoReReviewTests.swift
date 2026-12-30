@@ -183,9 +183,11 @@ struct IssueTrackerAutoReReviewTests {
     }
 
     @Test
-    func sessionEligibilityExcludesManagerAndReviewSessions() {
+    func sessionEligibilityExcludesReviewSessionsOnly() {
         #expect(IssueTracker.sessionEligibleForAutoReReview(Session(name: "work", kind: .work)))
         #expect(!IssueTracker.sessionEligibleForAutoReReview(Session(name: "review", kind: .review)))
+        // Its PR's reviewers are asked, the Manager isn't (crow#2089).
+        #expect(IssueTracker.sessionEligibleForAutoReReview(Session(name: "Manager 2", kind: .manager)))
     }
 
     // MARK: - Round key

@@ -479,7 +479,7 @@ The settings behind **Settings → Automation**, editable there or from the CLI 
 | `reviewAutoPermissionMode`                   | `true`  | Newly launched review sessions                                    |
 | `coderViewAutoPermissionMode`                | `false` | Newly launched work coder views                                   |
 | `jobsAutoPermissionMode`                     | `true`  | The next scheduled job run (Settings renders it on the Jobs tab) |
-| `attributionTrailers`                        | `true`  | Newly created worktrees (installs the commit-trailer hook)       |
+| `attributionTrailers`                        | `true`  | Newly created worktrees (installs the commit-trailer hook), and each Manager at its next launch |
 | `attributionModel`                           | `true`  | The next `crow attribution` call (adds `· <model>` to Crow footers) |
 | `autoCreateWatcherEnabled`                   | `false` | The `crow:auto` / `crow:explore` issue watcher                    |
 | `autoMergeWatcherEnabled`                    | `false` | Whether Crow merges PRs set to Ship (once the merge gate passes)  |
