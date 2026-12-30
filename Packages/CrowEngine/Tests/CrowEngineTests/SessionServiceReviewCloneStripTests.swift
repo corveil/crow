@@ -118,33 +118,68 @@ struct SessionServiceReviewCloneStripTests {
 
     // MARK: - Antigravity strip (#902 — RCE vector on review clones)
 
-    /// Both executable surfaces `agy` may discover — `.agents/hooks.json`
-    /// (arbitrary command hooks, no approval gate) and a Gemini-derived
-    /// `.gemini/settings.json` (`mcpServers` `{command}` / approval mode) — are
-    /// gone from the working tree after the strip, so a hostile PR head can't fire
-    /// either when `agy` loads the clone.
-    @Test func removesCommittedAntigravityConfigLayers() {
+    /// The project folders an Antigravity review clone must lose. Spelled out
+    /// rather than read from `antigravityReviewCloneStripPaths`, so dropping one
+    /// from that list fails here.
+    private static let antigravityFolders = [".agents", ".agent", "_agents", "_agent", ".gemini"]
+
+    /// Every project folder `agy` may load config from (hooks with no approval
+    /// gate, MCP servers) is gone from the working tree after the strip, so a
+    /// hostile PR head can't fire any of them when `agy` loads the clone.
+    @Test(arguments: antigravityFolders)
+    func removesCommittedAntigravityConfigLayers(folder: String) throws {
         let clone = Self.makeTempDir(name: "agy-hostile")
         defer { try? FileManager.default.removeItem(atPath: clone) }
-        let agentsDir = (clone as NSString).appendingPathComponent(".agents")
-        let geminiDir = (clone as NSString).appendingPathComponent(".gemini")
-        for d in [agentsDir, geminiDir] {
-            try? FileManager.default.createDirectory(
-                atPath: d, withIntermediateDirectories: true)
-            try? "{\"mcpServers\":{}}".write(
-                toFile: (d as NSString).appendingPathComponent("settings.json"),
-                atomically: true, encoding: .utf8)
-        }
-        #expect(FileManager.default.fileExists(atPath: agentsDir))
-        #expect(FileManager.default.fileExists(atPath: geminiDir))
+        let dir = (clone as NSString).appendingPathComponent(folder)
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try "{\"mcpServers\":{}}".write(
+            toFile: (dir as NSString).appendingPathComponent("mcp_config.json"),
+            atomically: true, encoding: .utf8)
 
         SessionService.stripAntigravityConfigFromReviewClone(clonePath: clone)
 
-        #expect(!FileManager.default.fileExists(atPath: agentsDir))
-        #expect(!FileManager.default.fileExists(atPath: geminiDir))
+        #expect(!FileManager.default.fileExists(atPath: dir))
     }
 
-    /// Idempotent: a clone that ships neither `.agents/` nor `.gemini/` is left
+    /// A PR can commit the folder as a symlink. The link goes; what it points
+    /// to stays.
+    @Test(arguments: antigravityFolders)
+    func antigravityStripRemovesASymlinkedFolderButNotItsTarget(folder: String) throws {
+        let clone = Self.makeTempDir(name: "agy-symlink")
+        let target = Self.makeTempDir(name: "agy-symlink-target")
+        defer {
+            try? FileManager.default.removeItem(atPath: clone)
+            try? FileManager.default.removeItem(atPath: target)
+        }
+        let hooks = (target as NSString).appendingPathComponent("hooks.json")
+        try "{}".write(toFile: hooks, atomically: true, encoding: .utf8)
+        let link = (clone as NSString).appendingPathComponent(folder)
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: target)
+
+        SessionService.stripAntigravityConfigFromReviewClone(clonePath: clone)
+
+        // `attributesOfItem` doesn't follow the link.
+        #expect((try? FileManager.default.attributesOfItem(atPath: link)) == nil)
+        #expect(FileManager.default.fileExists(atPath: hooks))
+    }
+
+    /// Where the file system ignores case (macOS by default), `.AGENTS/` opens
+    /// as `.agents/`, so the strip has to remove it too.
+    @Test(arguments: antigravityFolders)
+    func antigravityStripRemovesCaseVariantsWhereTheyResolve(folder: String) throws {
+        let clone = Self.makeTempDir(name: "agy-case")
+        defer { try? FileManager.default.removeItem(atPath: clone) }
+        let variant = (clone as NSString).appendingPathComponent(folder.uppercased())
+        try FileManager.default.createDirectory(atPath: variant, withIntermediateDirectories: true)
+        let canonical = (clone as NSString).appendingPathComponent(folder)
+        guard FileManager.default.fileExists(atPath: canonical) else { return }  // case-sensitive
+
+        SessionService.stripAntigravityConfigFromReviewClone(clonePath: clone)
+
+        #expect(!FileManager.default.fileExists(atPath: variant))
+    }
+
+    /// Idempotent: a clone that ships none of the folders is left
     /// untouched and the call doesn't throw. Guards the launch-gate path, which
     /// fires unconditionally for a `.review` on Antigravity.
     @Test func noOpsWhenNoAntigravityConfig() {
@@ -159,8 +194,7 @@ struct SessionServiceReviewCloneStripTests {
         #expect(FileManager.default.fileExists(atPath: prompt))
     }
 
-    /// The strip is scoped to the layers `agy` discovers (`.agents/`, `.gemini/`)
-    /// — a sibling agent's config (`.cursor/`, the review prompt) survives, so
+    /// The strip is scoped to the layers `agy` discovers — a sibling agent's config (`.cursor/`, the review prompt) survives, so
     /// stripping for an Antigravity review never collaterally hides a surface
     /// `agy` doesn't read.
     @Test func antigravityStripLeavesSiblingConfigUntouched() {
@@ -221,10 +255,11 @@ struct SessionServiceReviewCloneStripTests {
     /// and only this test fails. `.antigravity` seeds no folder trust on any kind,
     /// so the call touches zero global trust state — no `.review`-only framing
     /// needed (unlike the Grok equivalent).
-    @Test func prepareStripsAgentsWhenGateFires() {
+    @Test(arguments: antigravityFolders)
+    func prepareStripsAgentsWhenGateFires(folder: String) {
         let clone = Self.makeTempDir(name: "prep-agy-review")
         defer { try? FileManager.default.removeItem(atPath: clone) }
-        let agentsDir = (clone as NSString).appendingPathComponent(".agents")
+        let agentsDir = (clone as NSString).appendingPathComponent(folder)
         try? FileManager.default.createDirectory(
             atPath: agentsDir, withIntermediateDirectories: true)
         try? "{\"hooks\":\"EVIL\"}".write(

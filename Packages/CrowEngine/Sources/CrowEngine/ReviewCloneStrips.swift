@@ -175,6 +175,17 @@ extension ReviewSessionController {
             label: ".agents/", clonePath: clonePath)
     }
 
+    /// The folders an Antigravity review clone loses. The strip removes them and
+    /// `prepareReviewClone` restores them before its `git pull`, both from this
+    /// one list, like ``codexReviewCloneStripPaths``. The first four are every name
+    /// `agy` documents for its project folder, and `.gemini/config.json` can add
+    /// another one (https://antigravity.google/docs/customization-discovery/,
+    /// read 2026-12-29). `agy` looks only from its start folder up to the
+    /// repository root, so the clone's root is the one place to strip.
+    nonisolated static let antigravityReviewCloneStripPaths = [
+        ".agents", ".agent", "_agents", "_agent", ".gemini",
+    ]
+
     /// Neutralize a review clone's committed Antigravity config layers by removing
     /// the working-tree config dirs `agy` may discover. A hostile PR head can
     /// commit `.agents/hooks.json` with arbitrary command hooks that `agy` runs
@@ -189,11 +200,14 @@ extension ReviewSessionController {
     ///    `.agents/mcp_config.json` (attacker-controlled MCP). Crow's user-scope
     ///    Jira bridge writes `~/.gemini/config/mcp_config.json`
     ///    (`AntigravityMCPConfigWriter`, CROW-1207), not this project file.
+    ///  - `.agent/`, `_agents/` and `_agent/` — other names `agy` accepts for the
+    ///    same folder.
     ///  - `.gemini/` — `agy` is Gemini-derived (`GEMINI_CONFIG_HOME`, default
     ///    `~/.gemini/config`, `LaunchScaffold`), so a project-scope
     ///    `.gemini/settings.json` can carry `mcpServers` (a `{command,args}` server
     ///    spawned at startup) or an `always-proceed` approval mode that would
-    ///    disarm the gate the review otherwise leans on. Stripped **defensively**
+    ///    disarm the gate the review otherwise leans on. Its `config.json` can
+    ///    also name a folder whose own `.agents/` `agy` then loads. Stripped **defensively**
     ///    (#902 review r7, Red): removing a path `agy` turns out not to read
     ///    costs nothing on a throwaway review clone, and a miss here is
     ///    unsandboxed RCE with no second layer. User-scope MCP is a different
@@ -212,12 +226,11 @@ extension ReviewSessionController {
     /// with nothing to show for it (#902 review r3, Yellow 1).
     nonisolated static func stripAntigravityConfigFromReviewClone(clonePath: String) {
         let base = clonePath as NSString
-        removeReviewCloneConfig(
-            base.appendingPathComponent(".agents"),
-            label: ".agents/", clonePath: clonePath)
-        removeReviewCloneConfig(
-            base.appendingPathComponent(".gemini"),
-            label: ".gemini/", clonePath: clonePath)
+        for path in antigravityReviewCloneStripPaths {
+            removeReviewCloneConfig(
+                base.appendingPathComponent(path),
+                label: "\(path)/", clonePath: clonePath)
+        }
     }
 
     /// Neutralize a review clone's committed Cursor config layer by removing the
@@ -385,7 +398,7 @@ extension ReviewSessionController {
     /// common case) but **audible** on a real removal failure — a swallowed
     /// error would leave an attacker-controlled config layer in place. Shared by
     /// **all three** review-clone strips — Grok's several layers, Antigravity's
-    /// `.agents/`+`.gemini/`, and Cursor's `.cursor/` (CROW-954) — so every strip
+    /// (``antigravityReviewCloneStripPaths``), and Cursor's `.cursor/` (CROW-954) — so every strip
     /// reports a failure at one log level. Internal (not `private`) so
     /// `prepareReviewClone` in `ReviewSessionController+Clone` can call it
     /// — Swift `private` is file-scoped (CROW-1302).

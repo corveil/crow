@@ -27,8 +27,9 @@ public struct ReviewRestrip: ParsableCommand {
         abstract: "Remove PR-supplied harness config from a review session's clone",
         discussion: """
             Run right after `gh pr checkout` in a review session. Checkout restores \
-            the PR head's harness config (.cursor, .grok, .agents, .gemini, .muse, \
-            .codex, .mcp.json, .claude/settings.json, .claude/settings.local.json), \
+            the PR head's harness config (.cursor, .grok, .agents, .agent, _agents, \
+            _agent, .gemini, .muse, .codex, .mcp.json, .claude/settings.json, \
+            .claude/settings.local.json), \
             and this removes it again (CROW-960).
 
             The daemon does the removal, outside the agent's sandbox, because \
