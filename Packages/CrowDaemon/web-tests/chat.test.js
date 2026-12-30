@@ -31,7 +31,7 @@ const epilogue = `
   get chatState(){ return chatState; },
   selectBoard, showEmptyDetail, clearPageDataOnExpiry,
   applyChatView, setChatViewActive, chatHeaderMeter, chatToggleControl, onChatConfigLoaded,
-  insertChatText, chatDrafts,
+  insertChatText, chatDrafts, chatDictation,
   chatQuestionDrafts, chatQuestionSending, chatQuestionSent, chatQuestionHold, chatFollowHold,
   set chatViewFlag(v){ uiConfig.chatViewEnabled = v; },
   set rpc(v){ rpc = v; },
@@ -957,13 +957,18 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
     type('Fix it. Then test', 7);
     mic().click(); await settle();
     check('it listens, and Send waits', on() === 1 && mic().classList.contains('nb-mic-on') && send.disabled);
+    const heard = () => doc.querySelector('#chat-composer .compose-box .nb-mic-heard');
+    T.chatDictation().dictation.heard = 'the head';
+    T.chatDictation().place.changed();
+    check('the words so far show under the text, outside it', !heard().hidden && heard().textContent === 'the head'
+      && input.value === 'Fix it. Then test');
     await T.sendChatMessage();
     mic().click(); await settle();
     check('Send still waits for the words', on() === 0 && send.disabled && said.length === 1);
     await T.sendChatMessage();
     check('Enter sends nothing meanwhile', sent.length === 0 && input.value === 'Fix it. Then test');
     said.pop()(); await settle();
-    check('the words land at the caret', input.value === 'Fix it. the header overlaps Then test' && !send.disabled);
+    check('the words land at the caret', input.value === 'Fix it. the header overlaps Then test' && !send.disabled && heard().hidden);
     await T.sendChatMessage();
     check('and Send sends them', sent.length === 1 && sent[0].session_id === 'DI-1'
       && sent[0].text === 'Fix it. the header overlaps Then test\n');

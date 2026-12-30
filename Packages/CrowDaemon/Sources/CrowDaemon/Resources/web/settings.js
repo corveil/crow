@@ -254,7 +254,26 @@
 
   // ---- shell --------------------------------------------------------------
 
+  // What the last render() drew, so the next one can tell a rebuild from an
+  // opening: the section, and the editor stacked on top (null when none).
+  let drawnTab = null;
+  let drawnSubForm = null;
+
   function render() {
+    // A new window node replays the slide-in, so replacing it made Settings jump
+    // on every click in the rail. A window that is already open keeps its node
+    // and gets new contents, which start where the old ones were scrolled to.
+    const redraw = !!backdrop;
+    const scrollOf = (sel) => {
+      const n = redraw && backdrop.querySelector(sel);
+      return n ? n.scrollTop : 0;
+    };
+    const railScroll = scrollOf('.settings-rail');
+    const bodyScroll = drawnTab === activeTab ? scrollOf('.settings-main > .settings-body') : 0;
+    const sameSubForm = redraw && !!subForm && drawnSubForm === subForm;
+    const subFormScroll = sameSubForm ? scrollOf('.settings-subform-overlay .settings-body') : 0;
+    drawnTab = activeTab;
+    drawnSubForm = subForm;
     if (!backdrop) {
       backdrop = el('div', 'settings-backdrop');
       backdrop.onclick = (ev) => { if (ev.target === backdrop) closeSettings(); };
@@ -269,9 +288,11 @@
       document.addEventListener('keydown', escHandler);
       document.body.appendChild(backdrop);
     }
-    backdrop.innerHTML = '';
-
-    const modal = el('div', 'settings-modal settings-modal-rail');
+    let overlay = backdrop.querySelector('.settings-subform-overlay');
+    if (overlay && !sameSubForm) { overlay.remove(); overlay = null; }
+    const modal = backdrop.querySelector('.settings-modal-rail')
+      || el('div', 'settings-modal settings-modal-rail');
+    modal.replaceChildren();
     const head = el('div', 'settings-head');
     head.appendChild(el('div', 'settings-title', 'Settings'));
     const close = el('button', 'settings-close', '×');
@@ -347,13 +368,20 @@
     foot.appendChild(saveBtn);
     modal.appendChild(foot);
 
-    backdrop.appendChild(modal);
+    if (!modal.parentNode) backdrop.appendChild(modal);
 
     // Job/workspace editors open as a stacked child modal on top of the main
     // settings modal, instead of replacing its content in place (#7 / CROW-593).
-    if (subForm) backdrop.appendChild(renderSubFormOverlay());
+    if (subForm) {
+      const fresh = renderSubFormOverlay();
+      if (overlay) overlay.firstChild.replaceChildren(...fresh.firstChild.childNodes);
+      else { overlay = fresh; backdrop.appendChild(overlay); }
+      overlay.querySelector('.settings-body').scrollTop = subFormScroll;
+    }
 
     applySearch();
+    rail.scrollTop = railScroll;
+    body.scrollTop = bodyScroll;
     // render() rebuilt the box; keep typing where it was.
     if (searchHadFocus) {
       search.focus();

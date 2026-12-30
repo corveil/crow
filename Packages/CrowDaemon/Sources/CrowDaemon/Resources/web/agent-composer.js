@@ -621,6 +621,7 @@ function agentComposerMount(root, form, input, send) {
   root.insertBefore(dictationNote(), form);
   // The one message box (composer-box.js).
   const { box, bar, end } = composerBox(input);
+  box.insertBefore(dictationHeard(), bar);
   box.insertBefore(tray, bar);
   box.insertBefore(videoNote, bar);
   form.appendChild(box);

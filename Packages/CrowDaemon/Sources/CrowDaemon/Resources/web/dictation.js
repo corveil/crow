@@ -6,6 +6,11 @@
 // 16 kHz samples and goes to crowd (`POST /dictation`), which transcribes it on
 // its own machine and keeps nothing. The words land at the caret.
 //
+// While you talk, the samples also go to crowd as they come (`/dictation/live`),
+// and the words it hears so far show under the text. That is only a preview:
+// what lands in the text comes from the whole recording, so a browser or a
+// connection that can't do it live loses nothing else.
+//
 // A draft `d` is what one box is for: `text`, `busy`, and `place`, where it is
 // drawn:
 //   shown()    its page is open
@@ -110,7 +115,7 @@ async function dictationStart(d) {
     return;
   }
   dictationDrafts.add(d);
-  const run = { state: 'asking', message: '', blob: null, stream: null, recorder: null, timer: null, abort: null, caret: null };
+  const run = { state: 'asking', message: '', blob: null, stream: null, recorder: null, timer: null, abort: null, caret: null, live: null, heard: '' };
   d.dictation = run;
   d.place.changed();
   try {
@@ -142,6 +147,58 @@ async function dictationStart(d) {
     else d.place.changed();
   }, 1000);
   d.place.changed();
+  dictationLive(d, run);
+}
+
+// The words so far, in `run.heard`. Every failure in here is silent.
+async function dictationLive(d, run) {
+  // The first use of a language downloads its model; that waits for the stop.
+  if (typeof AudioWorkletNode === 'undefined' || (dictationOffer && dictationOffer.needs_download)) return;
+  const live = run.live = { context: null, socket: null };
+  try {
+    const context = live.context = new AudioContext();
+    await context.audioWorklet.addModule('/dictation-worklet.js');
+    // Stopped while it loaded.
+    if (run.live !== live) return;
+    const socket = live.socket = new WebSocket(wsURL('/dictation/live?locale=' + encodeURIComponent(navigator.language || '')));
+    // What is said before the socket opens.
+    let early = [];
+    socket.onopen = () => { for (const samples of early) socket.send(samples); early = null; };
+    socket.onmessage = (e) => {
+      if (run.live !== live) return;
+      let text;
+      try { text = JSON.parse(e.data).text; } catch (_) { return; }
+      if (typeof text !== 'string' || text === run.heard) return;
+      run.heard = text;
+      if (d.dictation === run) d.place.changed();
+    };
+    // Hung up by crowd: words that no longer follow you would mislead.
+    socket.onclose = () => {
+      if (run.live !== live) return;
+      dictationLiveEnd(run);
+      run.heard = '';
+      if (d.dictation === run) d.place.changed();
+    };
+    const node = new AudioWorkletNode(context, 'dictation-samples');
+    node.port.onmessage = (e) => {
+      if (early) early.push(e.data);
+      else if (socket.readyState === 1) socket.send(e.data);
+    };
+    context.createMediaStreamSource(run.stream).connect(node);
+    // Browsers run only what leads to the output. The node plays nothing.
+    node.connect(context.destination);
+    if (context.state === 'suspended') await context.resume();
+  } catch (_) {
+    if (run.live === live) dictationLiveEnd(run);
+  }
+}
+
+function dictationLiveEnd(run) {
+  const live = run.live;
+  run.live = null;
+  if (!live) return;
+  if (live.socket) live.socket.close();
+  if (live.context) live.context.close().catch(() => {});
 }
 
 // The button or Esc: stop asking, stop listening, or stop waiting for crowd.
@@ -174,6 +231,7 @@ function dictationDrop(d) {
 
 function dictationRelease(run) {
   clearInterval(run.timer);
+  dictationLiveEnd(run);
   if (run.stream) for (const track of run.stream.getTracks()) track.stop();
 }
 
@@ -283,6 +341,14 @@ function dictationControl(draft) {
   return button;
 }
 
+// The words heard so far, under the text they will go into. Not a live region:
+// a screen reader would talk over whoever is dictating.
+function dictationHeard() {
+  const heard = el('div', 'nb-mic-heard');
+  heard.hidden = true;
+  return heard;
+}
+
 // Why it failed, with what can be done about it.
 function dictationNote() {
   const note = el('div', 'nb-mic-note');
@@ -313,6 +379,15 @@ function dictationRender(card, d) {
     : !d.place.inline ? '' : state === 'asking' ? 'Allow the microphone…' : state === 'writing' ? 'Writing…' : '';
   const timeEl = button.querySelector('.nb-mic-time');
   if (timeEl.textContent !== time) timeEl.textContent = time;
+
+  const heard = card.querySelector('.nb-mic-heard');
+  const words = dictationActive(d) ? run.heard || '' : '';
+  heard.hidden = !words;
+  if (heard.textContent !== words) {
+    heard.textContent = words;
+    // The newest words stay in view.
+    heard.scrollTop = heard.scrollHeight;
+  }
 
   const note = card.querySelector('.nb-mic-note');
   const failed = state === 'failed' ? run : null;

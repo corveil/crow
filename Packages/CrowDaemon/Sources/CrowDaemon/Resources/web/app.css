@@ -2931,6 +2931,13 @@ select.text-prompt-input { cursor: pointer; }
 .nb-mic-time { font-size: 12px; font-variant-numeric: tabular-nums; animation: nb-mic-pulse 1.5s ease-in-out infinite; }
 @keyframes nb-mic-pulse { 50% { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { .nb-mic-time { animation: none; } }
+.nb-mic-heard {
+  max-height: calc(7.5em + 8px); overflow-y: auto; padding: 0 16px 8px; font-size: 15px; line-height: 1.5;
+  color: var(--text-secondary); font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* A session's log needs the room more. */
+#agent-view .nb-mic-heard, #chat-view .nb-mic-heard { max-height: calc(3em + 8px); }
+#detail-release.has-release ~ #agent-view .nb-mic-heard { max-height: calc(1.5em + 8px); }
 .nb-mic-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nb-mic-note[hidden] { display: none; }
 /* A video attached to New: its first still, its length, and a press plays it. */

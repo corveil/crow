@@ -291,6 +291,7 @@ function ensureChatDom() {
   form.appendChild(menu);
   // The one message box (composer-box.js).
   const { box, bar, end } = composerBox(input);
+  box.insertBefore(dictationHeard(), bar);
   for (const tool of [filePicker, attach, dictationControl(chatDictation)]) bar.insertBefore(tool, end);
   end.appendChild(send);
   form.appendChild(box);

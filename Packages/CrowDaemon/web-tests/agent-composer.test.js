@@ -1312,7 +1312,12 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
 
     // No clock runs here (setInterval does nothing): only leaving can stop it.
     await listen('one two', 3);
+    const heard = () => T.doc.querySelector('#agent-composer .compose-box .nb-mic-heard');
+    T.held(SDK_ID).dictation.heard = 'sa';
+    T.held(SDK_ID).place.changed();
+    check('the words so far show under the text, outside it', !heard().hidden && heard().textContent === 'sa' && input().value === 'one two');
     T.selectSession(OTHER);
+    check('and not in another session\'s box', heard().hidden);
     check('another session: off at once', on() === 0);
     click(T, mic()); await settle();
     check('its box can listen right away', on() === 1 && mic().classList.contains('nb-mic-on'));

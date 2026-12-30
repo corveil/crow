@@ -414,6 +414,7 @@ function quickSpawnCard(hostOn) {
   const ta = el('textarea', 'text-prompt-input qs-prompt');
   const { box, bar, end } = composerBox(ta);
   box.classList.add('qs-box');
+  box.insertBefore(dictationHeard(), bar);
   const tray = el('div', 'agent-attachments nb-files');
   tray.hidden = true;
   box.insertBefore(tray, bar);

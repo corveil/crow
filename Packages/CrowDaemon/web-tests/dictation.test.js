@@ -10,7 +10,9 @@ const { loadClientSource } = require('./load-client');
 //   - every way out lets go of the microphone: stop, cancel, another page, the
 //     time limit, a refused recorder;
 //   - a refused microphone says how to allow it; a failed transcription keeps
-//     the recording to try again.
+//     the recording to try again;
+//   - the words crowd hears show while you talk, and a live preview that fails
+//     changes nothing else.
 const epilogue = `
 ;globalThis.__t = {
   render(list){ sessions = list; sessionsLoaded = true; selectionMode = false; lastSidebarSig = null; renderSidebar(); },
@@ -33,7 +35,18 @@ const dom = new JSDOM(
    <header id="detail-header"></header><div id="tabbar"></div><div id="board"></div></body></html>`,
   { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
 const { window } = dom;
-window.WebSocket = function () {
+// `/dictation/live`, and the audio graph that feeds it.
+const lives = [];
+const nodes = [];
+let contexts = 0;  // dictation's, not the notification sound's
+let workletFails = false;
+window.WebSocket = function (url) {
+  if (String(url).includes('/dictation/live')) {
+    Object.assign(this, { url, readyState: 0, sent: [], closed: false,
+      send(x) { this.sent.push(x); }, close() { this.closed = true; this.readyState = 3; } });
+    lives.push(this);
+    return this;
+  }
   return { send() {}, close() {}, set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {} };
 };
 window.TextEncoder = require('util').TextEncoder;
@@ -92,6 +105,14 @@ window.OfflineAudioContext = function (channels, length, rate) {
     return { length: 3, numberOfChannels: 2, getChannelData: (i) => c[i] };
   };
 };
+
+window.AudioContext = function () {
+  this.state = 'running';
+  this.audioWorklet = { addModule: async () => { contexts++; if (workletFails) throw new Error('no worklet'); } };
+  this.createMediaStreamSource = () => ({ connect() {} });
+  this.close = async () => { contexts--; };
+};
+window.AudioWorkletNode = function () { this.port = {}; this.connect = () => {}; nodes.push(this); };
 
 const posts = [];
 let offer = { available: true, needs_download: false };
@@ -201,6 +222,69 @@ async function openNew() { T.open(); await drain(); }
   type('ab', 1);
   await press(); await press();
   check('Japanese gets no spaces', ta().value === 'a修正してくださいb');
+
+  console.log('\nWords while you talk');
+  const heard = () => ($('.nb-mic-heard').hidden ? '' : $('.nb-mic-heard').textContent);
+  const say = (s, text) => s.onmessage({ data: JSON.stringify({ text }) });
+  answer = () => new Promise((r) => { release = () => r({ status: 200, body: { text: 'The header.' } }); });
+  type('Fix');
+  await press();
+  let socket = lives[lives.length - 1];
+  const hear = (x) => nodes[nodes.length - 1].port.onmessage({ data: x });
+  hear('a');
+  socket.readyState = 1; socket.onopen();
+  hear('b');
+  check('samples go to crowd as they come, also from before it answered', socket.sent.join() === 'a,b'
+    && socket.url === 'ws://localhost/dictation/live?locale=en-US');
+  check('nothing shows before the first word', heard() === '');
+  say(socket, 'the');
+  check('the words show as they are heard', heard() === 'the');
+  say(socket, 'the header');
+  check('and are corrected in place, outside the text', heard() === 'the header' && ta().value === 'Fix');
+  await press();
+  check('stopping closes the live side, and the words stay until the text has them',
+    socket.closed && contexts === 0 && heard() === 'the header');
+  release(); await drain();
+  check('then the whole recording’s words replace them', heard() === '' && ta().value === 'Fix The header.');
+  answer = async () => ({ status: 200, body: { text: 'words' } });
+  type('');
+  await press();
+  socket = lives[lives.length - 1];
+  say(socket, 'half a');
+  socket.onclose();
+  check('a crowd that hangs up leaves no stale words, and still listens', heard() === '' && contexts === 0
+    && live() === 1 && plan().startsWith('Listening'));
+  await press();
+  check('and the words still land', ta().value === 'words');
+  workletFails = true;
+  type('');
+  await press(); await press();
+  check('as they do where the browser can’t', ta().value === 'words' && contexts === 0);
+  workletFails = false;
+  const opened = lives.length;
+  offer = { available: true, needs_download: true };
+  T.leave(); await openNew();
+  type('');
+  await press(); await press();
+  check('a model still to download waits for the stop', lives.length === opened && ta().value === 'words');
+  offer = { available: true, needs_download: false };
+  T.leave(); await openNew();
+
+  // The audio-thread half, at a microphone's usual 48 kHz.
+  let Processor;
+  const out = [];
+  vm.runInNewContext(require('fs').readFileSync(
+    require('path').join(__dirname, '../Sources/CrowDaemon/Resources/web/dictation-worklet.js'), 'utf8'), {
+    sampleRate: 48000,
+    AudioWorkletProcessor: class { constructor() { this.port = { postMessage: (b) => out.push(new Int16Array(b)) }; } },
+    registerProcessor: (_, c) => { Processor = c; },
+  });
+  const processor = new Processor();
+  // Two channels that average to 0.5, for just over 0.2 s.
+  for (let i = 0; i < 76; i++) processor.process([[new Float32Array(128).fill(1), new Float32Array(128)]]);
+  check('0.2 s of 48 kHz stereo is 3200 mono samples', out.length === 1 && out[0].length === 3200
+    && out[0].every((x) => x === 16383));
+  check('no input is no trouble', processor.process([[]]) === true);
 
   console.log('\nLetting go of the microphone');
   answer = async () => ({ status: 200, body: { text: 'words' } });
