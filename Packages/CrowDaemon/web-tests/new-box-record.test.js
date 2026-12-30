@@ -81,11 +81,15 @@ window.MediaRecorder = class {
   stop() { this.state = 'inactive'; if (!this.empty) this.data(); this.onstop(); }
 };
 window.MediaRecorder.isTypeSupported = (t) => /^video\/mp4/.test(t);
-// A <video> that loads and seeks, and a canvas that makes a JPEG.
+// A <video> that loads and seeks, and a canvas that makes a JPEG. As in a
+// browser, it loads only what crowd's Content-Security-Policy allows.
 let videoPlays = true;
+const policy = /^\s*"media-src ([^"]*)",$/m.exec(require('fs').readFileSync(
+  require('path').join(__dirname, '../Sources/CrowDaemon/StaticAssets.swift'), 'utf8'))[1].split(' ');
+const allowed = (url) => policy.includes(url.startsWith('blob:') ? 'blob:' : "'self'");
 const HV = window.HTMLVideoElement.prototype;
 Object.defineProperties(HV, {
-  src: { configurable: true, set() { setImmediate(() => this.dispatchEvent(new window.Event(videoPlays ? 'loadeddata' : 'error'))); } },
+  src: { configurable: true, set(url) { setImmediate(() => this.dispatchEvent(new window.Event(videoPlays && allowed(url) ? 'loadeddata' : 'error'))); } },
   currentTime: { configurable: true, set() { setImmediate(() => this.dispatchEvent(new window.Event('seeked'))); } },
   duration: { configurable: true, get: () => 12 }, videoWidth: { configurable: true, get: () => 3136 }, videoHeight: { configurable: true, get: () => 1960 },
 });
