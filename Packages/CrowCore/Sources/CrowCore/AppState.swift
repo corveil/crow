@@ -566,6 +566,12 @@ public final class AppState {
     /// Called when user clicks "Start Review" for multiple selected PR review requests (batch mode).
     public var onBatchStartReview: (([String]) -> Void)?  // receives array of PR URLs
 
+    /// Called when a session's agent finishes its turn (ADR 0054), with its
+    /// last message when the finish hook carried one. An SDK session's is nil:
+    /// its reply is in the event store.
+    @ObservationIgnored
+    public var onAgentDone: ((_ sessionID: UUID, _ response: String?) -> Void)?
+
     /// Called to launch the coding agent in a terminal that just became ready.
     public var onLaunchAgent: ((UUID) -> Void)?  // receives terminal ID
 

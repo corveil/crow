@@ -109,7 +109,7 @@ public enum StartWorkCloneScan {
         return .clone(realPath(clone))
     }
 
-    static func origin(ofClone clone: String) -> StartWorkRemote? {
+    public static func origin(ofClone clone: String) -> StartWorkRemote? {
         (try? String(contentsOfFile: "\(clone)/.git/config", encoding: .utf8))
             .flatMap(StartWorkRemote.originURL(fromGitConfig:))
             .flatMap(StartWorkRemote.parse)

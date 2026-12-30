@@ -471,6 +471,12 @@ func makeEngineHookHandlers(
                         state.lastToolActivity = activity
                     }
                     state.applyTurnEnd(transition)
+                    // Webhooks (ADR 0054). `Stop` only: a resume and a
+                    // subagent's end reach `.done` too, and finish no turn.
+                    if eventName == "Stop", sessionIsLive, transition.newActivityState == .done {
+                        capturedAppState.onAgentDone?(
+                            sessionID, payload["last_assistant_message"]?.stringValue)
+                    }
                 }
 
                 // Trigger notification/sound for this event

@@ -231,6 +231,8 @@ function sessionMenuItems(s) {
   // Every session gets the MCP opt-out (CROW-1562), the primary Manager too:
   // send_prompt never reaches it, but answer_question can.
   items.push(mcpWritesMenuItem(s));
+  const webhook = webhookMenuItem(s);
+  if (webhook) items.push(webhook);
   // Mid-session agent switch when credits run out (CROW-627, CROW-1283). The
   // primary Manager stays on Settings + restart, so it never gets this item.
   if (!(manager && s.is_primary_manager)) {

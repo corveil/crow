@@ -1,0 +1,45 @@
+# 0054 — crowd posts an agent's last reply to a webhook, and the agent isn't told
+
+- **Status:** Accepted
+- **Date:** 2026-12-29
+- **Deciders:** @dgershman
+
+## Context
+
+The operator wants a finished session to notify something outside Crow: a Slack channel, Discord, a bot. Asking the agent to do it is unreliable, because it may forget, and it puts the address, which is a secret, in the agent's context.
+
+Where a reply should go differs. One bot may get everything, while one repo or one session goes somewhere else.
+
+## Decision
+
+`crowd` posts the agent's last reply when the agent finishes a turn.
+
+- **Done is a finished turn,** the moment Crow shows the session as Done. Not a merged PR, and not a session set to completed. An interrupted or failed turn sends nothing, unless its harness reports it as a finished one, as OpenCode's terminal sessions do.
+- **It starts from the finish event, not from polling.** For a terminal session that is its `Stop` hook, whose payload has the reply (`last_assistant_message`). For an SDK session it is the change to Done, and the reply is read from the event store. If a harness doesn't report the reply, the message is sent with `response: null`.
+- **Webhooks have names, and routes choose one.** A route is the default, or is for a workspace, a repo or a session. The nearest one wins and replaces the wider ones, so a finished turn goes to at most one webhook. `off` is a route too: it silences a repo under a default.
+- **A Manager follows only its own route.** It finishes a turn at every message the operator sends, so a default meant for work sessions would post each of its replies.
+- **The agent isn't told.** Nothing about webhooks is in a prompt, the environment, a hook's output, the session's record, `config.json` or an MCP tool. What the webhook answers is read for its status code only, so it can't reach the agent either.
+- **Addresses and header values live in `webhooks.json`,** readable only by the user. No reply returns them: the host and the header names are what a client sees.
+- **Only the machine itself can add or change a webhook.** `webhook-set` is local-only, because it takes a secret and decides where `crowd` sends requests. A signed-in browser elsewhere can choose routes among the stored ones.
+- **Addresses are `https://`,** or `http://` to this machine. Redirects aren't followed: one would hand the reply and the headers to an address nobody entered.
+- **It is a trial flag,** `session.webhooks`, off until its owner turns it on. Webhooks and routes can be set up and tested while it is off.
+
+## Consequences
+
+- Any receiver works through the JSON format. Slack's and Discord's own webhooks work without one in between.
+- An agent's reply leaves the machine. It can hold code or a secret the agent printed.
+- A failed delivery is retried three times over about a minute, in memory. A restart of `crowd` in that minute loses it.
+- "The agent isn't told" is not "the agent can't find out". Agents run as the operator's user, so one that goes looking can read `webhooks.json` or run `crow webhook list`, as with gateway keys.
+- A harness whose `Stop` hook doesn't fire sends nothing.
+
+## Alternatives considered
+
+- **Telling the agent to call the webhook.** Not reliable, and the address would be in its context.
+- **A hook in each worktree's settings.** The agent can read and edit those, and each harness needs its own.
+- **Every matching route sends.** Pinning a session to another webhook would then need a second step to silence the default, which is the case the operator described.
+- **Routes in `config.json`.** Every settings client reads that file whole, and a Settings save rewrites it.
+
+## References
+
+- Related ADRs: [0016](./0016-cli-control-plane-parity.md), [0053](./0053-web-push-from-crowd.md)
+- Code: `Packages/CrowDaemon/Sources/CrowDaemon/WebhookService.swift`, `WebhookStore.swift`, `WebhookRPCHandlers.swift`, `Resources/web/webhooks.js`; `Packages/CrowCore/Sources/CrowCore/Models/SessionWebhook.swift`; `AppState.onAgentDone`

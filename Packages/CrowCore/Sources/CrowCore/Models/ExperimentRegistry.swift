@@ -119,6 +119,20 @@ extension ExperimentSpec {
             + "failed (target: never).",
         scope: .global,
         issue: 1805)
+
+    /// Post a session's last reply to a webhook when its agent finishes (ADR
+    /// 0054). Read by crowd at each finished turn: off, nothing is sent, and
+    /// the webhooks and routes can still be set up. Global: one session is
+    /// silenced with the route `off`, not with the flag.
+    public static let sessionWebhooks = ExperimentSpec(
+        key: "session.webhooks",
+        summary: "When an agent finishes, crowd posts its last reply to the webhook chosen for the session, its repo, "
+            + "its workspace or everything (Slack, Discord or any bot). The agent is never told.",
+        owner: "dgershman",
+        metric: "Of the finished turns sent to a webhook, the share acted on from the chat they landed in rather "
+            + "than muted or ignored (target: most), and deliveries that failed (target: none).",
+        scope: .global,
+        issue: 2079)
 }
 
 /// Every trial flag this build of Crow knows (crow#1810).
@@ -131,7 +145,7 @@ public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
         .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
-        .mergeTrainShadow, .releaseApprovals, .managerOpenList,
+        .mergeTrainShadow, .releaseApprovals, .managerOpenList, .sessionWebhooks,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it

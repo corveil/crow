@@ -3215,6 +3215,67 @@ crow notifications test-push --device 3F2504E0-4F89-41D3-9A0C-0305E82C3301
 
 ---
 
+## Webhook Commands
+
+Post an agent's last reply to Slack, Discord or a bot when it finishes a turn (ADR 0054). `crowd` sends it, and the agent isn't told. Nothing is sent until the trial is on: `crow flag on session.webhooks`. What is sent, and how routes work: [configuration](configuration.md#webhooks).
+
+### `crow webhook set`
+
+Add a webhook, or replace the one with this name. Its routes stay, its headers are replaced. Local-only.
+
+```bash
+crow webhook set team-slack                                # asks for the address, hidden
+crow webhook set grok-bot --header Authorization           # also asks for the header's value
+crow webhook set grok-bot --stdin < ~/private/grok-bot.txt # line 1: address; then "Name: value" lines
+```
+
+There is no flag for the address or a header's value: the shell history would keep it. Run this yourself rather than through an agent, or it lands in the agent's context.
+
+| Flag       | Required | Description                                                     |
+| ---------- | -------- | --------------------------------------------------------------- |
+| `--format` | no       | `auto` (default, by the address), `json`, `slack` or `discord` |
+| `--header` | no       | Name of a header to send. Repeatable                            |
+| `--stdin`  | no       | Read the address and headers from stdin                         |
+
+### `crow webhook route`
+
+Choose the webhook for the default, a workspace, a repo or a session. Give a webhook's name, `off` to send nothing, or `inherit` to remove the route. The nearest route wins and replaces the wider ones.
+
+```bash
+crow webhook route grok-bot --default
+crow webhook route team-slack --workspace Corveil
+crow webhook route off --repo corveil/crow
+crow webhook route team-slack --session a1b2c3d4-e5f6-7890-abcd-ef1234567890
+crow webhook route inherit --session a1b2c3d4-e5f6-7890-abcd-ef1234567890
+```
+
+### `crow webhook list`
+
+The webhooks, how each one's last delivery went, and the routes. With `--session`, `resolved` says where that session's reply goes and which route decided. Addresses and header values are never printed.
+
+```bash
+crow webhook list
+crow webhook list --session a1b2c3d4-e5f6-7890-abcd-ef1234567890
+```
+
+### `crow webhook test`
+
+Send a sample message, tried once. It works with the trial off.
+
+```bash
+crow webhook test team-slack
+```
+
+### `crow webhook remove`
+
+Remove a webhook. Refused while a route uses it.
+
+```bash
+crow webhook remove team-slack
+```
+
+---
+
 ## Skin Commands
 
 Web UI skins (CROW-1334) — the palettes Settings → General offers. Built-ins ship with `crowd`; custom skins are JSON files in `~/Library/Application Support/crow/skins/` in the same format (see [`docs/web-skins.md`](web-skins.md)). Every write reaches open browsers within ~10 seconds, without a `crowd` restart. Validation errors (unknown token, a non-color where a color is required, `var()` in a `--term-*` token) block a write; contrast problems only warn — they come back under `warnings` with the measured ratio and are echoed to stderr.

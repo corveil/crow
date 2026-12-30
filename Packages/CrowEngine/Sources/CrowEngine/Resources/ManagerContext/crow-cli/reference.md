@@ -491,6 +491,16 @@ crow notifications test-push [--device <id>]           → {"sent":true|false,"d
 
 Push devices are phones and browsers that get notifications with Crow closed (web push). A device turns itself on in Settings → Notifications → Push; no verb can. `needs_you` leaves out finished turns, merges, branch updates and new workspaces. `test-push` is sent while muted too; `sent` is false when any device failed, with the reason in its `last_error`.
 
+```
+crow webhook list [--session <uuid>]                   → {"enabled","webhooks":[{name,host,format,headers,created_at,last_sent_at,last_error}],"routes":{default,workspaces,repos,sessions},"resolved":{webhook,from}}
+crow webhook set <name> [--format auto|json|slack|discord] [--header NAME]… [--stdin] → {"webhook":{...},"saved":true}   (local-only; the operator runs it)
+crow webhook route <name|off|inherit> --default | --workspace <name> | --repo <owner/repo> | --session <uuid> → {"saved":true,"to":"..."}
+crow webhook test <name>                               → {"sent":true|false,"name","error"}
+crow webhook remove <name>                             → {"removed":true,"name":"..."}   (refused while a route uses it)
+```
+
+Webhooks: crowd posts a session's last reply to Slack, Discord or a bot when its agent finishes a turn, while the trial `session.webhooks` is on. The nearest route wins: session, repo, workspace, default. A Manager follows only its own. An address is a secret: never ask the operator for one or run `set` for them, tell them to run `crow webhook set <name>` or use Settings → Notifications → Webhooks. Then `route` and `test` are yours to run when they ask.
+
 Events: `taskComplete`, `agentWaiting`, `reviewRequested`, `changesRequested`, `checksFailing`, `autoWorkspaceCreated`, `autoMergeEnabled`, `autoMergeBlocked`, `autoRebasePushed`, `autoRebaseConflicts`, `autoRebaseStuck`, `claudeOutsideReadsBlocked`, `configReloaded`. Sounds: the 14 built-ins listed under `available_sounds`, plus any custom files in `~/Library/Application Support/crow/sounds/` (`.wav` / `.mp3` / `.aiff`, 2 MB cap). `--event-sound-name` accepts either, case-insensitively. `add-sound` is local-only (it copies a host path); Settings → Notifications uploads via HTTP instead. Removing a custom sound keeps the name in config; playback falls back to a default if the file is gone.
 
 Spoken notifications are a third category beside sound and system notifications, off by default (`--voice-enabled`). The client speaks each event's template through the Web Speech API; placeholders are `{session}`, `{repo}`, `{pr}`, `{event}`, `{title}`, `{body}`. `""` for `--voice-name` / `--event-voice-template` resets to the default. When an event speaks, the voice replaces its chime unless `--chime-before-voice`.

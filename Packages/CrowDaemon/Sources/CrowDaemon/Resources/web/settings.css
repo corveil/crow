@@ -264,6 +264,9 @@
 .st-sound-row { display: flex; gap: 8px; align-items: center; }
 .st-sound-row .st-select { flex: 1; }
 .st-push-device { flex-wrap: wrap; margin-top: 8px; }
+.webhook-dialog { display: grid; gap: 12px; }
+.st-webhook-add { display: grid; gap: 8px; margin-top: 12px; }
+.st-webhook-add button { justify-self: start; }
 .st-push-name { flex: 1 0 100%; overflow-wrap: anywhere; }
 .st-sound-row .st-input { flex: 1; min-width: 0; }
 .st-sound-row .st-range { flex: 1; min-width: 0; max-width: 280px; accent-color: var(--accent); }

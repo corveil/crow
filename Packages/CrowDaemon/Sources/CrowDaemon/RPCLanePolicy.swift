@@ -219,6 +219,11 @@ enum RPCLanePolicy {
         "push-device-set": .concurrent,
         "push-device-remove": .concurrent,
         "push-test": .concurrent,
+        // Webhooks (ADR 0054): the same, with `WebhookService`.
+        "webhook-set": .concurrent,
+        "webhook-remove": .concurrent,
+        "webhook-route": .concurrent,
+        "webhook-test": .concurrent,
         // Skin writes (CROW-1334) share the config lane: `default-*` and
         // `remove` write `webDefaultSkin`, and serializing the store writes with
         // them keeps a create racing a remove of the same id from interleaving.

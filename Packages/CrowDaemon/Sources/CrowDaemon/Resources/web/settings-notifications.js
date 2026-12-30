@@ -398,6 +398,7 @@
     body.appendChild(S.toggleField('Enable system notifications', n, 'systemNotificationsEnabled'));
     body.appendChild(browserNotifRow());
     body.appendChild(pushSection());
+    body.appendChild(webhookSection());
     body.appendChild(customSoundLibrary());
     voiceGlobalSection(body, n);
 
@@ -509,6 +510,103 @@
     draw().catch((e) => { status.textContent = 'Push is unavailable: ' + ((e && e.message) || e); });
     return S.field('Push', box,
       'Notifications on a phone or browser with Crow closed. "Only what needs me" leaves out finished turns, merges and branch updates. Muting, and each event\'s System notification switch below, apply here too.');
+  }
+
+  // Webhooks (webhooks.js, ADR 0054). Saved at once, apart from the form: they
+  // are not in config.json, which this page is sent whole.
+  function webhookSection() {
+    const box = el('div', 'st-webhooks');
+    const rows = el('div');
+    const status = el('div', 'st-help', 'Loading…');
+    box.append(rows, status);
+    // Runs a change, then draws what crowd has. A refused one draws nothing,
+    // so what was typed stays; a refused select goes back.
+    const act = async (run, refused = () => {}) => {
+      status.textContent = '';
+      try {
+        const said = await run();
+        await draw();
+        status.textContent = said || '';
+      } catch (e) {
+        refused();
+        status.textContent = (e && e.message) || String(e);
+      }
+    };
+    const button = (label, run) => {
+      const b = el('button', 'action-btn', label);
+      b.type = 'button';
+      b.onclick = async () => { b.disabled = true; await act(run); b.disabled = false; };
+      return b;
+    };
+    const input = (placeholder, secret) => {
+      const i = el('input', 'st-input');
+      i.type = secret ? 'password' : 'text';
+      i.placeholder = placeholder;
+      i.setAttribute('aria-label', placeholder);
+      i.autocomplete = secret ? 'new-password' : 'off';
+      return i;
+    };
+    const route = (state, name, value, inherit, label, target) => {
+      const row = el('div', 'st-sound-row st-push-device');
+      row.appendChild(el('span', 'st-push-name', name));
+      const pick = webhookSelect(state.webhooks, value, inherit, label);
+      pick.onchange = () => act(async () => { await rpc('webhook-route', { ...target, to: pick.value }); },
+        () => { pick.value = value || 'inherit'; });
+      row.appendChild(pick);
+      return row;
+    };
+    async function draw() {
+      const state = await rpc('webhook-list');
+      rows.textContent = '';
+      if (!state.enabled) {
+        rows.appendChild(el('div', 'st-help', 'Nothing is sent until you turn on session.webhooks in Experimental → Trials.'));
+      }
+      for (const w of state.webhooks) {
+        const row = el('div', 'st-sound-row st-push-device');
+        row.appendChild(el('span', 'st-push-name', w.name + ' · ' + w.host + ' · ' + w.format));
+        row.appendChild(button('Test', async () => {
+          const sent = await rpc('webhook-test', { name: w.name });
+          return sent.sent ? 'Sent to ' + w.name + '.' : 'Not sent: ' + sent.error;
+        }));
+        row.appendChild(button('Remove', async () => { await rpc('webhook-remove', { name: w.name }); }));
+        rows.appendChild(row);
+        if (w.last_error) rows.appendChild(el('div', 'st-help', 'Last delivery failed: ' + w.last_error));
+      }
+      if (state.webhooks.length) {
+        rows.appendChild(route(state, 'Default', state.routes.default, 'None', 'Default webhook', { default: true }));
+        for (const w of S.cfg.workspaces || []) {
+          rows.appendChild(route(state, 'Workspace ' + w.name, state.routes.workspaces[w.name], 'Follow the default',
+            'Webhook for workspace ' + w.name, { workspace: w.name }));
+        }
+        for (const repo of Object.keys(state.routes.repos).sort()) {
+          rows.appendChild(route(state, repo, state.routes.repos[repo], 'Follow its workspace', 'Webhook for ' + repo, { repo }));
+        }
+        const add = el('div', 'st-sound-row st-push-device');
+        const repo = input('owner/repo');
+        const pick = webhookSelect(state.webhooks, state.webhooks[0].name, 'Follow its workspace', 'Webhook for the new repo');
+        add.append(repo, pick, button('Add repo', async () => {
+          await rpc('webhook-route', { repo: repo.value.trim(), to: pick.value });
+        }));
+        rows.appendChild(add);
+      }
+      const form = el('div', 'st-webhook-add');
+      const name = input('Name, such as team-slack');
+      const url = input('Webhook address', true);
+      const header = input('Header name, if it needs one');
+      const value = input('Header value', true);
+      form.append(name, url, header, value, button('Save webhook', async () => {
+        await rpc('webhook-set', {
+          name: name.value.trim(), url: url.value.trim(),
+          headers: header.value.trim() ? { [header.value.trim()]: value.value.trim() } : {},
+        });
+        return 'Saved. Choose where it is used above.';
+      }));
+      rows.appendChild(form);
+      status.textContent = '';
+    }
+    draw().catch((e) => { status.textContent = 'Webhooks are unavailable: ' + ((e && e.message) || e); });
+    return S.field('Webhooks', box,
+      'When an agent finishes, Crow posts its last reply to Slack, Discord or a bot. The agent isn\'t told. The nearest choice wins: a session\'s (in its menu), its repo\'s, its workspace\'s, then the default. A webhook can be added only on the machine running Crow.');
   }
 
   // eventSettings may be a Swift enum-keyed dict (encoded as [k, v, k, v, ...])
