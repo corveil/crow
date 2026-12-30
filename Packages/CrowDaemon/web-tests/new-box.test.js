@@ -434,7 +434,7 @@ function load({ storage, options, sessions } = {}) {
     await h.open();
     h.server['start-preview'] = () => prAnswer({ session: { id: 'work', name: 'widgets-7', kind: 'work' } });
     await h.paste(PR);
-    check('a work session on a pull request doesn\'t stop its review', /^Reviews /.test(h.plan()) && h.q('.qs-send').textContent === 'Start');
+    check('a work session on a pull request doesn\'t stop its review', /^Reviews /.test(h.plan()) && h.q('.qs-send').getAttribute('aria-label') === 'Start');
   }
 
   console.log('\nAgent, model, effort and mode behind one control');

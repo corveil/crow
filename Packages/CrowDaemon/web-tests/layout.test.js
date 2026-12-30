@@ -174,7 +174,7 @@ function overlaps() {
 function composer() {
   const rect = (n) => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
   const form = document.getElementById('agent-composer');
-  const controls = [...form.children].filter((n) => n.tagName === 'BUTTON' && n.getClientRects().length);
+  const controls = [...form.querySelectorAll('.compose-bar button')].filter((n) => n.getClientRects().length);
   const boxes = controls.concat(document.getElementById('agent-input')).map((n) => ({ id: n.id, r: rect(n) }));
   const bad = [];
   for (const { id, r } of boxes) {
@@ -454,7 +454,8 @@ async function newBox(chrome, where, size) {
     // The microphone (crow#2068): this server has no crowd to offer it.
     ['dictating', () => page.run(() => {
       dictationOffer = { available: true, needs_download: false };
-      quickSpawnDraft.dictation = { state: 'listening', started: Date.now() - 83000 };
+      quickSpawnDraft.dictation = { state: 'listening', started: Date.now() - 83000,
+        heard: 'The header overlaps the sidebar on my phone when I open the ticket board. '.repeat(6) };
       quickSpawnRerender();
     }), 'Listening'],
     ['dictation-failed', () => page.run(() => {
@@ -528,10 +529,12 @@ async function sessionKeyboard(chrome, where, size, keyboard, extra) {
   await keyboardUp(page, keyboard);
   const at = () => page.run(() => {
     const r = document.getElementById('agent-input').getBoundingClientRect();
-    return { top: r.top, bottom: r.bottom, end: visualViewport.height, header: document.getElementById('detail-header').offsetHeight };
+    return { top: r.top, bottom: r.bottom, box: document.querySelector('#agent-view .compose-box').getBoundingClientRect().bottom,
+      end: visualViewport.height, header: document.getElementById('detail-header').offsetHeight };
   });
   let s = await at();
   check(where + ': the message box is above the keyboard', s.bottom > s.top && s.top >= 0 && s.bottom <= s.end, JSON.stringify(s));
+  check(where + ': …and so are its buttons', s.box <= s.end, JSON.stringify(s));
   await shot(page, where.replace(/\W+/g, '-') + '-session-keyboard');
   await keyboardUp(page, 0);
   s = await at();
@@ -889,6 +892,26 @@ async function releaseCards(chrome, where, size) {
     ['Less', 'Sign in on this Mac', 'Sign in from my phone', 'release-body', 'Release page', 'GitHub run', 'Tag v0.6.0']
       .every((name) => stops.includes(name)), stops.join(', '));
 
+  // Dictating: the words so far take little of what is left to the conversation.
+  const talk = await page.run(async (id) => {
+    const d = agentComposerFor(id);
+    const log = document.getElementById('agent-log');
+    const before = log.clientHeight;
+    dictationOffer = { available: true, needs_download: false };
+    d.dictation = { state: 'listening', started: Date.now() - 83000, heard: 'The header overlaps the sidebar on my phone. '.repeat(9) };
+    d.place.changed();
+    const words = document.querySelector('#agent-composer .nb-mic-heard');
+    const box = words.closest('.compose-box').getBoundingClientRect();
+    const r = words.getBoundingClientRect();
+    const out = { shown: r.height > 20, inside: r.left >= box.left && r.right <= box.right && box.bottom <= innerHeight,
+      newest: words.scrollTop + words.clientHeight >= words.scrollHeight - 1, took: before - log.clientHeight };
+    d.dictation = null;
+    d.place.changed();
+    return out;
+  }, SESSION);
+  check(where + ': the words you dictate show in the box, newest in view, and leave the log its room',
+    talk.shown && talk.inside && talk.newest && talk.took <= 40, JSON.stringify(talk));
+
   // The same session in a terminal.
   await page.run(async (id) => {
     window.__server['list-sessions'].sessions[0].agent_runtime = 'terminal';
@@ -1005,6 +1028,8 @@ async function settings(chrome) {
       newBoxKeyboard(chrome, 'phone-landscape', LANDSCAPE, 200),
       sessionKeyboard(chrome, 'phone', SAFARI, 380, []),
       sessionKeyboard(chrome, 'phone, approval', SAFARI, 380, approval('claude')),
+      // A tall phone, where the header all but fits.
+      sessionKeyboard(chrome, 'tall phone, approval', PHONE, 332, approval('claude')),
       sessionKeyboard(chrome, 'phone, question', SAFARI, 380, [question('claude', QUESTIONS)]),
       sessionKeyboard(chrome, 'phone-landscape', LANDSCAPE, 200, []),
       sessionAndroid(chrome),

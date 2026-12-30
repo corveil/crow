@@ -394,7 +394,10 @@
 .agent-send-error[hidden] { display: none; }
 
 .agent-jump {
-  position: absolute; right: 16px; bottom: 76px; z-index: 2;
+  /* In the flow right under the log, and as tall as its margin takes back: it
+     floats over the log's last lines whatever the box's height. */
+  position: relative; z-index: 2; flex-shrink: 0; align-self: flex-end; box-sizing: border-box;
+  height: 28px; margin: -36px 16px 8px;
   background: var(--bg-elev); color: var(--text-primary);
   border: 1px solid var(--border-strong); border-radius: 16px;
   padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer;
@@ -403,26 +406,7 @@
 .agent-jump[hidden] { display: none; }
 
 /* ---- Composer ---- */
-.agent-composer {
-  display: flex; gap: 8px; align-items: flex-end;
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-#agent-input {
-  flex: 1; min-width: 0; resize: none;
-  font: inherit; font-size: 16px; /* ≥16px: iOS won't zoom the page on focus */
-  line-height: 1.35;
-  color: var(--text-primary); background: var(--bg-deep);
-  border: 1px solid var(--border-subtle); border-radius: 10px;
-  padding: 8px 10px; max-height: 160px;
-}
-#agent-input:focus { outline: none; border-color: var(--accent-line); }
-/* An open question or approval adds Previous, "Submit answers" and Stop
-   (crow#1979). The buttons wrap under the box before it gets too narrow to
-   type in; a phone gives it a line of its own (below). */
-.agent-composer.request-open { flex-wrap: wrap; justify-content: flex-end; }
-.agent-composer.request-open #agent-input { flex-basis: 240px; min-width: min(240px, 100%); }
+.agent-composer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
 /* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
    indicator's inset is under the keyboard, not under the box. */
 #agent-view.composer-keyboard .agent-composer { padding-bottom: 8px; }
@@ -433,13 +417,8 @@
 #app.composer-crowded #detail-artifacts,
 #app.composer-crowded #detail-recordings,
 #app.composer-crowded #back-to-sidebar { display: none; }
-.agent-send {
-  font: inherit; font-size: 14px; font-weight: 600;
-  background: var(--accent-fill); color: var(--on-accent);
-  border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer;
-}
-.agent-send:disabled { opacity: 0.5; cursor: default; }
-
+/* On its side there is room for one line of text over the buttons. */
+@media (max-height: 430px) { #app.composer-crowded :is(#agent-input, #chat-input) { min-height: 48px; } }
 /* ---- Suggested next message (crow#1734, agent-suggestion.js) ----
    Grayed out in the empty box, in place of its placeholder; a touch screen
    also gets a chip above the box that puts it in. */
@@ -765,7 +744,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .agent-prev {
   font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
   background: var(--bg-elev); color: var(--text-primary);
-  border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 12px;
+  border: 1px solid var(--border-strong); border-radius: 999px; min-height: 36px; padding: 0 16px;
 }
 .agent-prev[hidden] { display: none; }
 .agent-prev:disabled { opacity: 0.5; cursor: default; }
@@ -777,7 +756,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
    on a short screen, all of it. */
 #detail-release { display: none; }
 #detail-release.has-release {
-  display: flex; flex-direction: column; gap: 8px; flex: none; max-height: 55dvh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 8px; flex: none; max-height: 48dvh; overflow-y: auto;
   padding: 10px 16px; background: var(--bg-surface); border-bottom: 1px solid var(--border-subtle);
   font-size: 13px; color: var(--text-primary); min-width: 0;
 }
@@ -854,7 +833,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 /* Read, not seen. */
 .release-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 720px) {
-  #detail-release.has-release { padding: 8px 12px; max-height: 46dvh; }
+  #detail-release.has-release { padding: 8px 12px; max-height: 43dvh; }
   .release-fact { grid-template-columns: minmax(0, 1fr); margin-bottom: 4px; }
   .release-head { flex-wrap: wrap; }
 }
@@ -1065,7 +1044,6 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 #agent-view.thread-open .agent-send-error { display: none; }
 /* The Tasks panel is the main conversation's list: a subagent's thread hides it. */
 #agent-view.thread-open .agent-tasks { display: none; }
-#agent-view.thread-open .agent-jump { bottom: 64px; }
 .agent-thread-note {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
   padding: 8px 16px calc(8px + env(safe-area-inset-bottom));
@@ -1116,14 +1094,9 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
 .agent-options:hover { border-color: var(--accent-line); }
 .agent-composer-btn.agent-options[aria-expanded="true"] { color: var(--text-primary); background: var(--accent-soft); }
 .agent-options-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
-.agent-send[hidden], .agent-stop[hidden] { display: none; }
-.agent-stop {
-  font: inherit; font-size: 14px; font-weight: 600;
-  display: inline-flex; align-items: center; gap: 6px;
-  background: var(--bg-elev); color: var(--text-primary);
-  border: 1px solid var(--border-strong); border-radius: 10px; padding: 8px 14px; cursor: pointer;
-}
-.agent-stop.stopping { color: var(--orange); border-color: var(--orange); }
+.agent-stop, .agent-stop:hover:not(:disabled) { background: var(--bg-elev); color: var(--text-primary); border-color: var(--border-strong); }
+.agent-stop:hover:not(:disabled) { border-color: var(--text-secondary); }
+.agent-stop.stopping, .agent-stop.stopping:hover:not(:disabled) { color: var(--orange); border-color: var(--orange); }
 .agent-stop-timer { font-variant-numeric: tabular-nums; color: var(--text-muted); font-weight: 400; }
 
 .agent-stop-banner {
@@ -1399,8 +1372,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
   .agent-row-flat > .agent-row-summary { min-height: 44px; }
   .agent-tool-args > summary, .agent-show-all { min-height: 44px; display: flex; align-items: center; }
   .agent-tasks-toggle { min-height: 44px; }
-  .agent-send { min-height: 44px; padding: 10px 16px; }
-  .agent-jump { bottom: 84px; padding: 8px 14px; }
+  .agent-jump { height: 36px; margin-top: -44px; padding: 8px 14px; }
   /* Every approval button, menu item and answer is finger-sized. */
   .agent-request-btn, .agent-question-option, .agent-question-dismiss, .agent-prev { min-height: 44px; }
   /* A form's Clear, and its text box, which doesn't zoom the page on iOS. */
@@ -1417,7 +1389,7 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
   .inbox-session { min-height: 32px; }
   .inbox-card { padding: 12px; }
   /* Stop and Force stop stay in reach and finger-sized (crow#1631). */
-  .agent-stop, .agent-force-stop { min-height: 44px; min-width: 44px; padding: 10px 16px; }
+  .agent-force-stop { min-height: 44px; min-width: 44px; padding: 10px 16px; }
   /* Background work's Details, Stop and links (crow#1698). */
   .agent-status-btn { min-height: 44px; min-width: 44px; padding: 6px 12px; }
   .agent-background-open { min-height: 44px; }
@@ -1466,14 +1438,8 @@ textarea.agent-request-form-input { width: 100%; box-sizing: border-box; resize:
   /* A subagent's thread: Back and its links are finger-sized too. */
   .agent-thread-bar { padding: 4px 8px; }
   .agent-thread-back, .agent-thread-crumb, .agent-thread-note-open, .agent-history-retry { min-height: 44px; }
-  #agent-view.thread-open .agent-jump { bottom: 72px; }
 }
 @media (max-width: 720px) {
-  /* A request is open: the box on its own line, the buttons under it, with
-     attach and options at the left. */
-  .agent-composer.request-open #agent-input { order: -1; flex-basis: 100%; }
-  .agent-composer.request-open .agent-options { margin-right: auto; }
-  .agent-composer.request-open :is(.agent-prev, .agent-send, .agent-stop) { padding-left: 12px; padding-right: 12px; }
   /* The bar keeps the subagent's title; its status moves under it. */
   .agent-thread-bar { flex-wrap: wrap; row-gap: 0; }
   .agent-thread-crumb { max-width: 30%; }

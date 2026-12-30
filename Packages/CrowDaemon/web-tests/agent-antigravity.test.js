@@ -264,7 +264,7 @@ const cardOf = (T, req) => T.$('#agent-log .agent-approval[data-request="' + req
     const input = T.doc.getElementById('agent-input');
     input.value = 'also check the docs';
     input.dispatchEvent(new T.doc.defaultView.Event('input', { bubbles: true }));
-    eq('it can steer: Send says so mid-turn', T.doc.getElementById('agent-send').textContent, 'Steer');
+    eq('it can steer: Send says so mid-turn', T.doc.getElementById('agent-send').getAttribute('aria-label'), 'Steer message');
     check('no Tasks panel', !T.$('#agent-tasks') || T.$('#agent-tasks').hidden);
     const id = 'a0000000-0000-4000-8000-000000000001';
     eq('a session not open is placed by its agent', load(id).agentHarnessForSession(id), 'antigravity');

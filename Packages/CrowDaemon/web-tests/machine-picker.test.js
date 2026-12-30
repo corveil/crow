@@ -180,7 +180,7 @@ const say = (card, text) => {
 const errorText = (card) => card.querySelector('.qs-error').textContent;
 const hostSelect = (card) => card.querySelector('.machine-host-select');
 const options = (card) => Array.from(hostSelect(card).options).map((o) => ({ value: o.value, text: o.textContent, disabled: o.disabled }));
-const buttonByText = (root, text) => Array.from(root.querySelectorAll('button')).find((b) => b.textContent.trim() === text) || null;
+const buttonByText = (root, text) => Array.from(root.querySelectorAll('button')).find((b) => (b.textContent.trim() || b.getAttribute('aria-label')) === text) || null;
 const key = (h, init) => h.doc.dispatchEvent(new h.window.KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init)));
 const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: true });
 

@@ -1224,6 +1224,7 @@ public enum CrowDaemon {
         // WebSocket router: JSON-RPC at /rpc, terminal byte-stream at /terminal.
         let wsRouter = Router(context: CrowWSContext.self)
         RPCWebSocketHandler.mount(on: wsRouter, commandRouter: commandRouter, eventHub: eventHub, agentEvents: agentEventHub, boundHost: options.host, sessions: sessions, devRoot: options.devRoot)
+        DictationRoutes.mountLive(on: wsRouter, boundHost: options.host, sessions: sessions, devRoot: options.devRoot)
         if let cockpit { TerminalWebSocket.mount(on: wsRouter, cockpit: cockpit, boundHost: options.host, sessions: sessions, devRoot: options.devRoot, tuiRecorder: tuiRecorder) }
 
         // HTTP router: web UI, xterm assets, health.

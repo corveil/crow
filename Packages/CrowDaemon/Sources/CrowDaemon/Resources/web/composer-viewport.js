@@ -146,7 +146,7 @@ const COMPOSER_BOARD_ID = 'board';
 const COMPOSER_VIEW_IDS = ['agent-view', 'chat-view', COMPOSER_BOARD_ID];
 const COMPOSER_VIEW_MIN_HEIGHT = 120;
 // Room for a request bar, the box with its buttons, and a line of the log.
-const COMPOSER_CROWDED_BELOW = 240;
+const COMPOSER_CROWDED_BELOW = 290;
 
 const composerViewport = {
   vv: null,

@@ -73,6 +73,12 @@ const quickSpawnDraft = {
   text: '',
   files: newBoxNewFiles(), // what is attached (new-box-files.js)
   dictation: null,        // what the microphone is doing (dictation.js)
+  place: {                // where it is drawn (dictation.js)
+    shown: () => quickSpawnOnDraft(),
+    box: () => document.querySelector('#board .qs-prompt'),
+    focus: () => quickSpawnFocus(),
+    changed: () => quickSpawnRerender(),
+  },
   error: '',              // crowd's refusal, or what is missing
   errorManager: null,     // { id, name }: the Manager finishing a failed setup
   loadError: '',
@@ -403,24 +409,25 @@ function quickSpawnCard(hostOn) {
   hero.appendChild(repoLabel);
   card.appendChild(hero);
 
-  // One frame: the text, and under it how it runs, where, and Start.
-  const box = el('div', 'qs-box');
+  // One frame (composer-box.js): the text, and under it what goes with it,
+  // where, how it runs, and Start.
   const ta = el('textarea', 'text-prompt-input qs-prompt');
-  box.appendChild(ta);
+  const { box, bar, end } = composerBox(ta);
+  box.classList.add('qs-box');
+  box.insertBefore(dictationHeard(), bar);
   const tray = el('div', 'agent-attachments nb-files');
   tray.hidden = true;
-  box.appendChild(tray);
+  box.insertBefore(tray, bar);
   // What an attached video lacks (new-box-record.js).
   const note = el('div', 'nb-video-note');
   note.setAttribute('role', 'status');
   note.hidden = true;
-  box.appendChild(note);
-  const bar = el('div', 'qs-bar');
-  bar.appendChild(newBoxAttachControl(quickSpawnAddFiles));
-  bar.appendChild(dictationControl(d, quickSpawnRerender));
-  bar.appendChild(newBoxRecordControl(d));
-  bar.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
-  box.appendChild(bar);
+  box.insertBefore(note, bar);
+  bar.classList.add('qs-bar');
+  bar.insertBefore(newBoxAttachControl(quickSpawnAddFiles), end);
+  bar.insertBefore(dictationControl(() => d), end);
+  bar.insertBefore(newBoxRecordControl(() => d), end);
+  end.appendChild(newBoxOptionsControl(d, () => quickSpawnRerender()));
   card.appendChild(box);
   card.appendChild(dictationNote());
   // Read out as it changes: it is what the box will do.
@@ -463,7 +470,7 @@ function quickSpawnCard(hostOn) {
   };
   repoPick.appendChild(repo);
   pickers.append(wsLabel);
-  bar.appendChild(pickers);
+  bar.insertBefore(pickers, end);
 
   // Which machine starts it (crow#1941): the Host field, reading this box as
   // the first message. This machine starts it itself, as without the field; a
@@ -532,20 +539,16 @@ function quickSpawnCard(hostOn) {
   log.title = 'Every start from an issue link, and what came of it';
   log.onclick = (e) => { e.preventDefault(); selectBoard('dispatch-log'); };
   card.appendChild(log);
-  const actions = el('div', 'qs-actions');
-  const next = el('button', 'text-prompt-btn qs-send-next', 'Start & next');
-  next.type = 'button';
-  next.title = 'Start it in the background and leave a fresh box (⌘/Ctrl+Enter)';
+  const next = composerTool('qs-send-next', 'sendNext', 'Start & next',
+    'Start it in the background and leave a fresh box (⌘/Ctrl+Enter)');
   next.onclick = (e) => { e.preventDefault(); quickSpawnSend({ background: true }); };
-  const send = el('button', 'text-prompt-btn primary qs-send', 'Start');
+  const send = el('button', 'compose-send qs-send');
   send.type = 'button';
-  send.title = 'Start it and open it (Enter). ⌘/Ctrl-click starts it in the background.';
   send.onclick = (e) => {
     e.preventDefault();
     quickSpawnSend({ background: !!(e.metaKey || e.ctrlKey) });
   };
-  actions.append(next, send);
-  bar.appendChild(actions);
+  end.append(next, send);
   return card;
 }
 
@@ -662,10 +665,9 @@ function quickSpawnUpdate(card) {
   ta.readOnly = busy;
   newBoxRenderFiles(card.querySelector('.nb-files'), d, () => quickSpawnRerender());
   card.querySelector('.nb-attach').disabled = busy;
-  dictationRender(card, d, quickSpawnRerender);
+  dictationRender(card, d);
   // One of them has the microphone at a time.
   card.querySelector('.nb-record').disabled = busy || newBoxRecordOn() || dictationActive(d);
-  if (newBoxRecordOn()) card.querySelector('.nb-mic').disabled = true;
 
   // The Host select asks for the machines for this workspace: on every open,
   // and when the workspace changes. It follows whether this browser is local,
@@ -776,12 +778,10 @@ function quickSpawnUpdateButtons(card) {
   const enough = mode === 'manager' || (!!d.text.trim() && (mode !== 'task' || (!!d.repo && !quickSpawnRepoGone(d))));
   send.classList.toggle('qs-ready', !blocked && enough && (!!holder || !quickSpawnSdkOff(d)));
   send.classList.toggle('qs-busy', busy);
-  const label = busy ? 'Starting…' : holder ? 'Open session' : 'Start';
-  if (send.__label !== label) {
-    send.__label = label;
-    send.textContent = label;
-    if (busy) send.insertBefore(el('span', 'action-spinner'), send.firstChild);
-  }
+  if (busy) composerFace(send, null, 'Starting…');
+  else if (holder) composerFace(send, null, 'Open session');
+  else composerFace(send, 'send', 'Start', 'Start it and open it (Enter). ⌘/Ctrl-click starts it in the background.');
+  if (busy && !send.querySelector('.action-spinner')) send.prepend(el('span', 'action-spinner'));
 }
 
 // ---------------------------------------------------------------------------

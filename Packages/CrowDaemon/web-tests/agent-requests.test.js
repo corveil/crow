@@ -500,7 +500,7 @@ function questionEvents(id, capability) {
     eq('the message draft comes back', input.value, 'an unsent message');
     // Back to the message composer: the turn still runs, so Send steers
     // (agent-composer.js, crow#1631).
-    eq('the send button is the message composer\'s again', send.textContent, 'Steer');
+    eq('the send button is the message composer\'s again', send.getAttribute('aria-label'), 'Steer message');
     // crowd's event carries the answers keyed by question id.
     live(stream, resolvedEv(q.req, { decision: 'accept', answers: { q1: ['Purple'], q2: ['L', 'XL'] } }));
     T.flushFrames();
@@ -669,7 +669,7 @@ function questionEvents(id, capability) {
     const phone = CSS.slice(CSS.indexOf('@media (max-width: 720px), (pointer: coarse)'));
     check('approval buttons, options, Dismiss and Previous are 44px on phones',
       /\.agent-request-btn, \.agent-question-option, \.agent-question-dismiss, \.agent-prev \{ min-height: 44px; \}/.test(phone));
-    check('the answer field is 16px, so iOS doesn\'t zoom', /#agent-input \{[^}]*font-size: 16px/.test(CSS));
+    check('the answer field is 16px, so iOS doesn\'t zoom', /\.compose-box > textarea \{ font-size: 16px/.test(fs.readFileSync(path.join(WEB, 'app.css'), 'utf8')));
     check('the bar and panel sit in the view\'s column, above the composer',
       /\.agent-question \{[^}]*max-height: 45vh/.test(CSS));
     // A tap opens the menu and a tap elsewhere closes it, on a touch screen too.

@@ -76,6 +76,21 @@ enum SpeechToText {
         #endif
         return ""
     }
+
+    /// The words in samples that are still being spoken. Calls `heard` with all
+    /// of them so far each time they change, about a second behind the speaker,
+    /// and returns when `live` ends. The last words may still be corrected by
+    /// what follows. It doesn't download a model: it throws where one is missing.
+    static func transcribe(
+        live: AsyncStream<Data>, locale: Locale, heard: @escaping @Sendable (String) async throws -> Void
+    ) async throws {
+        try requireAvailable()
+        #if canImport(Speech) && compiler(>=6.2)
+        if #available(macOS 26, *) {
+            try await transcribeOnDevice(live: live, locale: locale, heard: heard)
+        }
+        #endif
+    }
 }
 
 #if canImport(Speech) && compiler(>=6.2)
@@ -112,19 +127,55 @@ extension SpeechToText {
         return supported
     }
 
-    private static func transcribeOnDevice(pcm: Data, locale: Locale) async throws -> String {
-        let ready = try await readyLocale(for: locale)
-        let transcriber = SpeechTranscriber(locale: ready, preset: .transcription)
-        guard let format = AVAudioFormat(
+    private static func analyzerInput(_ pcm: Data) throws -> AnalyzerInput {
+        guard !pcm.isEmpty, pcm.count % 2 == 0, let format = AVAudioFormat(
             commonFormat: .pcmFormatInt16, sampleRate: Double(sampleRate), channels: 1, interleaved: true),
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count / 2)),
             let samples = buffer.int16ChannelData else { throw Problem.badAudio }
         buffer.frameLength = buffer.frameCapacity
         // Every Mac is little-endian, as the samples are.
         pcm.withUnsafeBytes { UnsafeMutableRawPointer(samples[0]).copyMemory(from: $0.baseAddress!, byteCount: $0.count) }
+        return AnalyzerInput(buffer: buffer)
+    }
 
+    private static func transcribeOnDevice(
+        live: AsyncStream<Data>, locale: Locale, heard: @escaping @Sendable (String) async throws -> Void
+    ) async throws {
+        let supported = try await supportedLocale(for: locale)
+        guard await isInstalled(supported) else { throw Problem.unavailable("The speech model isn't downloaded yet") }
+        let transcriber = SpeechTranscriber(locale: supported, preset: .progressiveTranscription)
+        let words = Task {
+            // A result replaces the ones since the last final one.
+            var settled = ""
+            for try await result in transcriber.results {
+                let text = settled + String(result.text.characters)
+                if result.isFinal { settled = text }
+                try await heard(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+        }
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        do {
+            // A damaged piece ends the words there.
+            let last = try await analyzer.analyzeSequence(live.map { try analyzerInput($0) })
+            if let last, !Task.isCancelled {
+                try await analyzer.finalizeAndFinish(through: last)
+            } else {
+                await analyzer.cancelAndFinishNow()
+            }
+        } catch {
+            // Without this the results never end, nor does the task reading them.
+            await analyzer.cancelAndFinishNow()
+            words.cancel()
+            throw error
+        }
+        try await words.value
+    }
+
+    private static func transcribeOnDevice(pcm: Data, locale: Locale) async throws -> String {
+        let ready = try await readyLocale(for: locale)
+        let transcriber = SpeechTranscriber(locale: ready, preset: .transcription)
         let (inputs, feed) = AsyncStream<AnalyzerInput>.makeStream()
-        feed.yield(AnalyzerInput(buffer: buffer))
+        feed.yield(try analyzerInput(pcm))
         feed.finish()
 
         let words = Task {

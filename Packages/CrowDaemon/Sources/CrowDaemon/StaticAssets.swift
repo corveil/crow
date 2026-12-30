@@ -28,7 +28,7 @@ enum StaticAssets {
         "session-snooze.js", "switcher.js",
         "session.js", "session-header.js", "runtime-switch.js", "session-tabs.js", "boards.js", "scorecard-board.js", "scorecard-merges.js",
         "tickets-board.js", "reviews-board.js", "scratch-board.js", "dispatch-log.js", "manager-list.js", "ci-queue-view.js",
-        "merge-train.js", "new-box.js", "new-box-files.js", "dictation.js", "new-box-record.js", "quick-spawn.js",
+        "merge-train.js", "composer-box.js", "new-box.js", "new-box-files.js", "dictation.js", "new-box-record.js", "quick-spawn.js",
         "terminal.js", "message-copy.js", "composer-viewport.js", "chat.js", "agent-stream.js", "agent-timeline.js", "agent-view.js", "agent-history.js", "agent-requests.js", "agent-subagents.js", "agent-tools.js", "agent-background.js", "agent-composer.js", "agent-model-picker.js", "agent-slash.js", "agent-suggestion.js",
         "agent-components.js", "composer-focus.js", "inbox.js", "release-card.js", "release-approve.js",
         "tui-record.js", "setup.js",
@@ -75,6 +75,8 @@ enum StaticAssets {
         // The push service worker (ADR 0053), registered by push.js. At the
         // root because a worker's path is the widest scope it can have.
         router.get("/sw.js") { req, _ in webResponse("sw.js", webDir: webDir, request: req) }
+        // Dictation's audio-thread half, loaded by dictation.js when you talk.
+        router.get("/dictation-worklet.js") { req, _ in webResponse("dictation-worklet.js", webDir: webDir, request: req) }
         // markdown-it 14.1.1 (MIT), vendored for the Chat view and the SDK
         // session view. Not in `uiJavaScriptFiles` — `chat.js` and
         // `agent-timeline.js` load it on first use, so the terminal view never

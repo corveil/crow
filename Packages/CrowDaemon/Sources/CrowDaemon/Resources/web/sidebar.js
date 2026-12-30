@@ -53,6 +53,8 @@ function clearPageDataOnExpiry() {
   // Don't keep reading a reply aloud behind the expiry scrim (#1488).
   if (typeof stopChatSpeech === 'function') stopChatSpeech();
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
+  // What was being said goes with the rest.
+  if (typeof dictationDrafts !== 'undefined') dictationDrafts.forEach(dictationDrop);
   if (typeof chatState !== 'undefined') chatState = null;
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
   if (typeof clearReleaseData === 'function') clearReleaseData(); // crow#2017
@@ -1279,6 +1281,12 @@ const ICONS = {
   speaker: '<path d="M2.5 6.2h2.3L8 3.5v9L4.8 9.8H2.5z"/><path d="M10.6 6a2.8 2.8 0 0 1 0 4"/><path d="M12.4 4.3a5.3 5.3 0 0 1 0 7.4"/>',
   pin: '<path d="M8 2.2c.7 0 1.3.3 1.7.8.4.5.5 1.1.4 1.7-.2 1.1-1.1 2.1-2.1 3.6v3.2M8 2.2c-.7 0-1.3.3-1.7.8-.4.5-.5 1.1-.4 1.7.2 1.1 1.1 2.1 2.1 3.6"/><path d="M5.4 6.4h5.2"/>',
   mic: '<rect x="6" y="2" width="4" height="7.2" rx="2"/><path d="M3.8 7.6a4.2 4.2 0 0 0 8.4 0"/><path d="M8 11.8v2.2M6 14h4"/>',
+  // The message box's send button (composer-box.js): send, send and leave a
+  // fresh box, steer the running turn, stop it.
+  send: '<path d="M14 2 7.2 8.8"/><path d="M14 2 9.7 14 7.2 8.8 2 6.3z"/>',
+  sendNext: '<path d="M10.9 5.1 5.5 10.5"/><path d="M10.9 5.1 7.5 14.4 5.5 10.5 1.6 8.5z"/><path d="M13 1.2v3.6M11.2 3h3.6"/>',
+  steer: '<circle cx="8" cy="8" r="6.2"/><circle cx="8" cy="8" r="1.7"/><path d="M1.9 7.2 6.4 7.6M14.1 7.2 9.6 7.6M8 9.7v4.4"/>',
+  stop: '<rect x="3.5" y="3.5" width="9" height="9" rx="1.8" fill="currentColor"/>',
   paperclip: '<path d="M13 7.5 8.2 12.3a3 3 0 0 1-4.2-4.2l5.3-5.3a2 2 0 0 1 2.8 2.8L6.8 10.9a1 1 0 0 1-1.4-1.4L10 4.9"/>',
   // Record the screen, in New (new-box-record.js).
   screenRecord: '<rect x="1.8" y="2.8" width="12.4" height="8.4" rx="1.4"/><path d="M5.5 13.6h5"/><circle cx="8" cy="7" r="1.7" fill="currentColor"/>',
@@ -1311,6 +1319,7 @@ function showEmptyDetail(msg, opts) {
   const o = opts || {};
   selectedId = null;
   selectedBoard = null;
+  dictationLeave();
   if (typeof stopChatSpeech === 'function') stopChatSpeech(); // #1488
   if (typeof cancelChatFollow === 'function') cancelChatFollow(); // #1507
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
