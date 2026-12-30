@@ -157,7 +157,8 @@ const composerViewport = {
   // away from it isn't pulled back.
   revealed: null,
   // The page's height with no keyboard, at this width (composerPageHeight).
-  tall: { width: 0, height: 0 },
+  // `short`: a field has focus and the page itself has shrunk by a keyboard.
+  tall: { width: 0, height: 0, short: false },
 };
 
 function composerViewportNs() {
@@ -174,12 +175,24 @@ function composerViewportFocusedTerminal() {
 
 // The tallest the page has been at this width. Chrome on Android shrinks the
 // page itself for its keyboard (CROW-988), which nothing else tells us.
+//
+// Turned with that keyboard up, the page is short from the start at its new
+// width, and its full height there isn't known. So a keyboard still counts as
+// up until the page grows by a keyboard's height; growing by less is a bar.
 function composerPageHeight() {
-  const root = document.documentElement;
+  const { clientWidth: width, clientHeight: height } = document.documentElement;
+  const min = composerKeyboardMin();
   const tall = composerViewport.tall;
-  if (tall.width !== root.clientWidth) composerViewport.tall = { width: root.clientWidth, height: root.clientHeight };
-  else tall.height = Math.max(tall.height, root.clientHeight);
-  return composerViewport.tall.height;
+  const ae = document.activeElement;
+  const typing = !!ae && (ae.tagName === 'TEXTAREA' || ae.tagName === 'INPUT' || ae.isContentEditable);
+  if (tall.width !== width) {
+    tall.height = tall.short && typing ? height + 2 * min - 1 : height;
+    tall.width = width;
+  } else {
+    tall.height = Math.max(tall.height, height);
+  }
+  tall.short = typing && tall.height - height >= min;
+  return tall.height;
 }
 
 // Hides what is above `view` in the pane (agent-view.css) when the keyboard

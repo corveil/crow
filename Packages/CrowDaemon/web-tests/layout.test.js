@@ -537,20 +537,41 @@ async function sessionKeyboard(chrome, where, size, keyboard, extra) {
   await page.close();
 }
 
-// Chrome on Android shrinks the page itself, so the page is just short.
+// Chrome on Android shrinks the page itself for its keyboard, so here the page
+// is resized, also turned while the keyboard is up.
 async function sessionAndroid(chrome) {
-  const page = await openSession(chrome, { width: 390, height: 284, touch: true }, 'claude');
-  const s = await page.run(async () => {
-    composerViewport.tall = { width: 390, height: 664 };
+  const page = await openSession(chrome, SAFARI, 'claude');
+  await page.run(() => {
     const strip = document.getElementById('detail-artifacts');
     strip.className = 'has-artifacts';
     strip.innerHTML = '<div style="height:81px">x</div>';
     document.getElementById('agent-input').focus();
-    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    const r = document.getElementById('agent-input').getBoundingClientRect();
-    return { top: r.top, bottom: r.bottom, end: innerHeight };
   });
-  check('phone, Android: the message box is above the keyboard', s.top >= 0 && s.bottom <= s.end, JSON.stringify(s));
+  const at = async (width, height) => {
+    await page.resize(width, height);
+    await page.until('the new size', (w, h) => innerWidth === w && innerHeight === h, width, height);
+    await page.frames();
+    return page.run(() => {
+      const r = document.getElementById('agent-input').getBoundingClientRect();
+      return { top: r.top, bottom: r.bottom, end: innerHeight, header: document.getElementById('detail-header').offsetHeight };
+    });
+  };
+  const typing = async (what, width, height) => {
+    const s = await at(width, height);
+    check('phone, Android: the message box is above the keyboard' + what, s.header === 0 && s.top >= 0 && s.bottom <= s.end, JSON.stringify(s));
+  };
+  const whole = async (what, width, height) => {
+    const s = await at(width, height);
+    check('phone, Android: the header is back once the keyboard goes' + what, s.header > 0, JSON.stringify(s));
+  };
+  await typing('', 390, 284);
+  await typing(', turned on its side', 844, 150);
+  await typing(', as a bar above it goes', 844, 190);
+  await typing(', turned back', 390, 284);
+  await whole('', 390, 664);
+  await typing(', up again', 390, 284);
+  await typing(', turned again', 844, 150);
+  await whole(', on its side', 844, 340);
   await page.close();
 }
 
