@@ -896,7 +896,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
 
   // Session switched mid-upload: the path goes to the uploading session's draft.
   let release;
-  window.fetch = () => new Promise((r) => { release = () => r({ ok: true, json: async () => ({ path: '/art/late.png' }) }); });
+  window.fetch = (url) => /^\/dictation/.test(url) ? Promise.reject(new Error('none')) : new Promise((r) => { release = () => r({ ok: true, json: async () => ({ path: '/art/late.png' }) }); });
   input.value = 'mine';
   dropOn(view, [png]);
   await flush();
@@ -916,7 +916,7 @@ check('no driver UI is rendered', !doc.querySelector('[id="chat-driver"]') && !d
   const attachBtn = doc.getElementById('chat-attach');
   const fileInput = doc.getElementById('chat-file-input');
   const sendBtn = doc.getElementById('chat-send');
-  check('an attach button sits right before Send', !!attachBtn && attachBtn.nextElementSibling === sendBtn
+  check('an attach button sits in the box with Send', !!attachBtn && attachBtn.closest('.compose-box').contains(sendBtn)
     && attachBtn.type === 'button' && attachBtn.getAttribute('aria-label') === 'Attach files');
   check('…backed by a hidden multi-file input', !!fileInput && fileInput.type === 'file' && fileInput.multiple
     && fileInput.classList.contains('file-picker-input'));

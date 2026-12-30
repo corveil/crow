@@ -1151,7 +1151,7 @@ function ensureAgentRequestDom() {
     prev.hidden = true;
     prev.onclick = (e) => { e.preventDefault(); agentQuestionStep(-1); };
     const send = document.getElementById('agent-send');
-    form.insertBefore(prev, send || null);
+    send.parentNode.insertBefore(prev, send);
   }
   return { bar, panel, prev };
 }
@@ -1295,7 +1295,7 @@ function renderAgentComposerMode() {
     view.composerQuestion = nowQuestion;
   }
   let placeholder = AGENT_PLACEHOLDER;
-  let label = 'Send';
+  let label = '';
   let showPrev = false;
   let blocked = false;
   if (state.mode === 'approval') {
@@ -1314,7 +1314,9 @@ function renderAgentComposerMode() {
   }
   input.placeholder = placeholder;
   input.setAttribute('aria-label', state.mode === 'message' ? 'Message the agent' : placeholder);
-  if (send.textContent !== label) send.textContent = label;
+  // A question's button is in words. A message's is agent-composer.js's.
+  if (label) composerFace(send, null, label);
+  else if (state.mode === 'approval') composerFace(send, 'send', 'Send feedback', placeholder);
   send.disabled = !view || !!view.sending || blocked;
   if (prev) { prev.hidden = !showPrev; prev.disabled = blocked; }
   // Stop, steer or queue and the rest (agent-composer.js, crow#1631). In a
@@ -1365,8 +1367,6 @@ function agentRequestsClosed(view) {
     const node = document.getElementById(id);
     if (node) { node.hidden = true; node.textContent = ''; node.__sig = ''; }
   }
-  const send = document.getElementById('agent-send');
-  if (send) send.textContent = 'Send';
   const prev = document.getElementById('agent-prev');
   if (prev) prev.hidden = true;
   if (input) { input.placeholder = AGENT_PLACEHOLDER; input.setAttribute('aria-label', 'Message the agent'); }

@@ -172,7 +172,7 @@ function overlaps() {
 function composer() {
   const rect = (n) => { const r = n.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width }; };
   const form = document.getElementById('agent-composer');
-  const controls = [...form.children].filter((n) => n.tagName === 'BUTTON' && n.getClientRects().length);
+  const controls = [...form.querySelectorAll('.compose-bar button')].filter((n) => n.getClientRects().length);
   const boxes = controls.concat(document.getElementById('agent-input')).map((n) => ({ id: n.id, r: rect(n) }));
   const bad = [];
   for (const { id, r } of boxes) {

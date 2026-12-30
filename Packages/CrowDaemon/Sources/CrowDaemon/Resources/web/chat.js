@@ -25,6 +25,8 @@ let chatWasShown = false;
 // Unsent composer text per session, so switching sessions never carries a
 // draft (and a Send) over to the wrong agent.
 const chatDrafts = new Map();
+// What the microphone is doing, per session (dictation.js).
+const chatDictations = new Map();
 
 function newChatState(sessionId, sdk) {
   return {
@@ -193,6 +195,7 @@ function applyChatView() {
   if (switched || entering) {
     chatState.wantFocus = true;
     maybeFocusChatInput(chatState);
+    if (!dictationOffer) dictationCheck(() => renderChatComposer());
   }
   refreshChat();
   startChatPoll();
@@ -237,7 +240,7 @@ function ensureChatDom() {
   cold.id = 'chat-cold';
   cold.setAttribute('role', 'note');
   cold.hidden = true;
-  view.appendChild(cold);
+  view.insertBefore(dictationNote(), view.appendChild(cold));
 
   const form = el('form', 'chat-composer');
   form.id = 'chat-composer';
@@ -246,7 +249,7 @@ function ensureChatDom() {
   input.rows = 1;
   input.placeholder = 'Message the agent…';
   input.setAttribute('aria-label', 'Message the agent');
-  input.addEventListener('input', () => { autosizeChatInput(input); updateChatMenu(); });
+  input.addEventListener('input', () => { autosizeChatInput(input); updateChatMenu(); renderChatComposer(); });
   input.addEventListener('click', () => updateChatMenu());
   input.addEventListener('blur', () => { setTimeout(closeChatMenu, 150); });
   input.addEventListener('paste', onChatPaste);
@@ -264,18 +267,15 @@ function ensureChatDom() {
       sendChatMessage();
     }
   });
-  const send = el('button', 'chat-send', 'Send');
+  const send = el('button', 'compose-send chat-send');
+  composerFace(send, 'send', 'Send message');
   send.type = 'submit';
   send.id = 'chat-send';
   // Attach (CROW-1587): a file picker for what a drop does, and the only way to
   // add a file from a phone. Disabled with the composer (renderChatStatus).
   const filePicker = makeFilePicker('chat-file-input', (files) => attachChatFiles(files));
-  const attach = el('button', 'chat-attach');
-  attach.type = 'button';
+  const attach = composerTool('nb-attach', 'paperclip', 'Attach files');
   attach.id = 'chat-attach';
-  attach.title = 'Attach files';
-  attach.setAttribute('aria-label', 'Attach files');
-  attach.appendChild(icon('paperclip', 18));
   attach.onclick = () => { if (chatCanAttach()) filePicker.click(); };
   const menu = el('div', 'chat-menu');
   menu.id = 'chat-menu';
@@ -285,10 +285,11 @@ function ensureChatDom() {
   input.setAttribute('aria-controls', 'chat-menu');
   input.setAttribute('aria-autocomplete', 'list');
   form.appendChild(menu);
-  form.appendChild(input);
-  form.appendChild(filePicker);
-  form.appendChild(attach);
-  form.appendChild(send);
+  // The one message box (composer-box.js).
+  const { box, bar, end } = composerBox(input);
+  for (const tool of [filePicker, attach, dictationControl(chatDictation)]) bar.insertBefore(tool, end);
+  end.appendChild(send);
+  form.appendChild(box);
   form.onsubmit = (e) => { e.preventDefault(); sendChatMessage(); };
   view.appendChild(form);
 
@@ -309,7 +310,7 @@ function ensureChatDom() {
   jump.type = 'button';
   jump.hidden = true;
   jump.onclick = () => { log.scrollTop = log.scrollHeight; jump.hidden = true; };
-  view.appendChild(jump);
+  log.after(jump);
   enableChatFileDrop(view);
   return view;
 }
@@ -353,6 +354,46 @@ function onChatPaste(e) {
   if (Array.from(cd.types || []).includes('text/plain')) return;
   e.preventDefault();
   attachChatFiles(Array.from(cd.files));
+}
+
+// The open session's draft as dictation.js takes it, or null.
+function chatDictation() {
+  const id = chatState && chatState.sessionId;
+  if (!id) return null;
+  let d = chatDictations.get(id);
+  if (!d) {
+    const box = () => (d.place.shown() ? document.getElementById('chat-input') : null);
+    d = {
+      get text() { return chatDrafts.get(id) || ''; },
+      set text(text) { chatDrafts.set(id, text); },
+      get busy() { return !chatCanAttach(); },
+      dictation: null,
+      place: {
+        shown: () => chatViewShown() && !!chatState && chatState.sessionId === id,
+        box, inline: true,
+        focus() { const input = box(); if (input) input.focus({ preventScroll: true }); },
+        changed() { if (d.place.shown()) renderChatComposer(); },
+      },
+    };
+    chatDictations.set(id, d);
+  }
+  return d;
+}
+
+// The box: enabled only once the transcript names a target. The SDK spike's
+// target is the session's sidecar, which crowd starts on demand.
+function renderChatComposer(stArg) {
+  const st = stArg || chatState;
+  const send = document.getElementById('chat-send');
+  const input = document.getElementById('chat-input');
+  if (!send || !input) return;
+  const hasTarget = !!(st && (st.sdk ? st.supported : st.terminalId));
+  input.disabled = !hasTarget;
+  document.getElementById('chat-attach').disabled = !hasTarget;
+  const d = chatDictation();
+  if (d) dictationRender(document.getElementById('chat-view'), d);
+  send.disabled = !hasTarget || chatSending || !!(d && dictationActive(d));
+  send.classList.toggle('idle', !(input.value || '').trim());
 }
 
 // The composer is enabled only once the transcript names a target terminal.
@@ -1432,14 +1473,7 @@ function renderChatStatus(stArg) {
   const wasBusy = status.classList.contains('busy');
   status.className = 'chat-status';
   status.textContent = '';
-  const send = document.getElementById('chat-send');
-  const input = document.getElementById('chat-input');
-  // The SDK spike's target is the session's sidecar, which crowd starts on demand.
-  const hasTarget = !!(st && (st.sdk ? st.supported : st.terminalId));
-  if (send) send.disabled = !hasTarget || chatSending;
-  if (input) input.disabled = !hasTarget;
-  const attach = document.getElementById('chat-attach');
-  if (attach) attach.disabled = !hasTarget;
+  renderChatComposer(st);
   renderChatColdNotice(st);
   if (!st) return;
   renderChatMeta(st);
@@ -1474,6 +1508,8 @@ async function sendChatMessage() {
   const input = document.getElementById('chat-input');
   const st = chatState;
   if (!input || !st || !(st.sdk || st.terminalId) || chatSending) return;
+  const said = chatDictation();
+  if (said && dictationActive(said)) return;
   const text = input.value.replace(/\s+$/, '');
   if (!text) return;
   chatSending = true;

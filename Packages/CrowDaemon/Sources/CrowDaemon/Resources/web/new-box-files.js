@@ -136,11 +136,7 @@ function newBoxRenderFiles(tray, d, changed) {
 function newBoxAttachControl(add) {
   const wrap = el('span', 'nb-attach-wrap');
   const picker = makeFilePicker('nb-file-input', add);
-  const button = el('button', 'text-prompt-btn nb-attach');
-  button.type = 'button';
-  button.title = 'Attach files. You can also drop or paste them.';
-  button.setAttribute('aria-label', 'Attach files');
-  button.appendChild(icon('paperclip', 16));
+  const button = composerTool('nb-attach', 'paperclip', 'Attach files', 'Attach files. You can also drop or paste them.');
   button.onclick = () => picker.click();
   wrap.append(button, picker);
   return wrap;

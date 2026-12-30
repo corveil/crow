@@ -1,14 +1,14 @@
 'use strict';
-// Crow web UI — record the screen with your voice in New (crow#2069), and what
-// an agent gets from any video attached there.
+// Crow web UI — record the screen with your voice in New (crow#2069) or in a
+// session (agent-composer.js), and what an agent gets from the video. The draft
+// `d` it is for has `files` (new-box-files.js) and a `place` (dictation.js).
 //
 // The browser's own capture does the recording: getDisplayMedia for the screen
 // or window you pick, and the microphone, in one MediaRecorder. The desktop app
 // is a web view with the same calls. When it stops, the recording is a file
 // like a dropped one (new-box-files.js).
 //
-// An agent can't watch a video, so each one attached in New, recorded here or
-// not, brings a transcript with times (crowd writes it, on this Mac) and stills
+// An agent can't watch a video, so one recorded here, or attached in New, brings a transcript with times (crowd writes it, on this Mac) and stills
 // (taken here, from a <video> and a canvas). Neither holds a start up for good:
 // a video without them goes as its path, and the box says what is missing.
 
@@ -24,7 +24,7 @@ const NEW_BOX_STILL_WAIT_MS = 10000;
 // a model's first download.
 const NEW_BOX_READ_WAIT_MS = 5 * 60 * 1000;
 
-// The recording now on: { recorder, tracks, held, entry, parts, bytes, started,
+// The recording now on: { d, recorder, tracks, held, entry, parts, bytes, started,
 // timer, discard }, or null. One at a time, and it outlives the card, which is
 // drawn again whenever the pane is.
 let newBoxRecording = null;
@@ -49,14 +49,12 @@ function newBoxClock(seconds) {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
 }
 
-function newBoxRecordControl(d) {
-  const button = el('button', 'text-prompt-btn nb-record');
-  button.type = 'button';
+// `draft()` as in dictationControl.
+function newBoxRecordControl(draft) {
+  const button = composerTool('nb-record', 'screenRecord', 'Record your screen and voice',
+    'Record your screen and what you say, up to ' + NEW_BOX_RECORD_LIMIT_SECONDS / 60 + ' minutes');
   button.hidden = !newBoxCanRecord();
-  button.title = 'Record your screen and what you say, up to ' + NEW_BOX_RECORD_LIMIT_SECONDS / 60 + ' minutes';
-  button.setAttribute('aria-label', 'Record your screen and voice');
-  button.appendChild(icon('screenRecord', 16));
-  button.onclick = () => newBoxRecordStart(d);
+  button.onclick = () => { const d = draft(); if (d) newBoxRecordStart(d); };
   return button;
 }
 
@@ -67,7 +65,7 @@ function newBoxRecordControl(d) {
 async function newBoxRecordStart(d) {
   if (d.busy || newBoxRecordOn() || dictationActive(d)) return;
   newBoxRecordAsking = true;
-  quickSpawnRerender();
+  d.place.changed();
   const held = d.files;
   const tracks = [];
   let failed = 'screen';
@@ -81,14 +79,14 @@ async function newBoxRecordStart(d) {
     failed = 'recorder';
     // The box was started, or another start's files put in it, meanwhile.
     if (d.files !== held || d.busy) { newBoxStopTracks(tracks); return; }
-    newBoxRecordBegin(held, tracks);
+    newBoxRecordBegin(d, tracks);
   } catch (e) {
     newBoxStopTracks(tracks);
     const why = newBoxRecordRefusal(failed, e);
     if (why) alertModal(why, { title: 'Not recording' });
   } finally {
     newBoxRecordAsking = false;
-    quickSpawnRerender();
+    d.place.changed();
   }
 }
 
@@ -112,13 +110,14 @@ function newBoxRecordRefusal(failed, e) {
   return 'The recording couldn’t start: ' + ((e && e.message) || name || 'unknown error') + '.';
 }
 
-function newBoxRecordBegin(held, tracks) {
+function newBoxRecordBegin(d, tracks) {
+  const held = d.files;
   const type = NEW_BOX_RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported(t));
   const recorder = new MediaRecorder(new MediaStream(tracks), Object.assign(
     { videoBitsPerSecond: NEW_BOX_RECORD_BITRATE, audioBitsPerSecond: 96000 }, type ? { mimeType: type } : {}));
   const entry = newBoxFileEntry('screen-recording.' + (/webm/.test(recorder.mimeType || type || '') ? 'webm' : 'mp4'), 'recording');
   entry.seconds = 0;
-  const rec = { recorder, tracks, held, entry, parts: [], bytes: 0, started: Date.now(), timer: null, discard: false };
+  const rec = { d, recorder, tracks, held, entry, parts: [], bytes: 0, started: Date.now(), timer: null, discard: false };
   recorder.ondataavailable = (e) => {
     if (!e.data || !e.data.size) return;
     rec.parts.push(e.data);
@@ -144,10 +143,10 @@ function newBoxRecordTick(rec) {
   if (rec !== newBoxRecording) return;
   const seconds = Math.min(NEW_BOX_RECORD_LIMIT_SECONDS, (Date.now() - rec.started) / 1000);
   rec.entry.seconds = Math.floor(seconds);
-  if (quickSpawnDraft.files !== rec.held) { newBoxRecordDiscard(rec.entry.key); return; }
+  if (rec.d.files !== rec.held) { newBoxRecordDiscard(rec.entry.key); return; }
   if (seconds >= NEW_BOX_RECORD_LIMIT_SECONDS || rec.bytes > MAX_ARTIFACT_VIDEO_BYTES * 0.95) { newBoxRecordStop(); return; }
   newBoxRecordDrawBar();
-  quickSpawnRerender();
+  rec.d.place.changed();
 }
 
 function newBoxRecordStop() {
@@ -170,7 +169,7 @@ function newBoxRecordDiscard(key) {
   rec.discard = true;
   rec.held.items = rec.held.items.filter((f) => f !== rec.entry);
   newBoxRecordStop();
-  quickSpawnRerender();
+  rec.d.place.changed();
 }
 
 function newBoxRecordEnded(rec) {
@@ -183,13 +182,13 @@ function newBoxRecordEnded(rec) {
   if (rec.discard || !rec.held.items.includes(rec.entry)) return;
   if (!parts.length) {
     rec.held.items = rec.held.items.filter((f) => f !== rec.entry);
-    quickSpawnRerender();
+    rec.d.place.changed();
     alertModal('Nothing was recorded.', { title: 'Not recording' });
     return;
   }
   const file = new File(parts, rec.entry.name, { type: rec.entry.name.endsWith('.webm') ? 'video/webm' : 'video/mp4' });
   rec.entry.status = 'uploading';
-  newBoxUploadFile(rec.held, rec.entry, file, () => quickSpawnRerender())
+  newBoxUploadFile(rec.held, rec.entry, file, () => rec.d.place.changed())
     .then((failure) => { if (failure) newBoxOfferDownload(file, failure); });
 }
 
@@ -222,7 +221,7 @@ function newBoxRecordDrawBar() {
     bar.setAttribute('aria-label', 'Screen recording');
     const stop = el('button', 'text-prompt-btn record-stop', 'Stop');
     stop.type = 'button';
-    stop.onclick = () => { newBoxRecordStop(); quickSpawnRerender(); };
+    stop.onclick = () => { const on = newBoxRecording; newBoxRecordStop(); if (on) on.d.place.changed(); };
     const discard = el('button', 'text-prompt-btn record-discard', 'Discard');
     discard.type = 'button';
     discard.onclick = () => { if (newBoxRecording) newBoxRecordDiscard(newBoxRecording.entry.key); };

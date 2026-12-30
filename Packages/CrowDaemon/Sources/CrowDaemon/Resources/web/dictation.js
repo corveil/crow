@@ -1,17 +1,25 @@
 'use strict';
-// Crow web UI — dictation into New (crow#2068).
+// Crow web UI — dictation into a message box: New's (crow#2068), a session's
+// (agent-composer.js) and Chat's (chat.js).
 //
 // The microphone button records here. When you stop, the recording becomes
 // 16 kHz samples and goes to crowd (`POST /dictation`), which transcribes it on
 // its own machine and keeps nothing. The words land at the caret.
 //
+// A draft `d` is what one box is for: `text`, `busy`, and `place`, where it is
+// drawn:
+//   shown()    its page is open
+//   box()      its text box, or null while it isn't on the page
+//   focus()    puts the caret back in it
+//   changed()  draws it again
+//   inline     it has no line of its own that says what is going on
 // The draft holds one dictation at a time, `d.dictation`:
 //   { state, message, blob, ... }
 //   asking     the browser is asking for the microphone
 //   listening  recording
 //   writing    crowd is turning it into words
 //   failed     `message` says why; `blob`, when there is one, can be tried again
-// Start waits for the first three (newBoxPlan). The recording is held in this
+// Sending waits for the first three. The recording is held in this
 // page alone, until its words arrive or you discard it.
 
 const DICTATION_MAX_MS = 5 * 60 * 1000;
@@ -22,12 +30,14 @@ const DICTATION_WAIT_MS = 3 * 60 * 1000;
 // crowd's `GET /dictation`, or null until it answers. The button is hidden
 // while there is none, and where that machine can't transcribe.
 let dictationOffer = null;
+// Every draft dictated into, for Esc.
+const dictationDrafts = new Set();
 
 function dictationURL() {
   return '/dictation?locale=' + encodeURIComponent(navigator.language || '');
 }
 
-// On every open of New.
+// On every open of New, and of a session until it answers.
 async function dictationCheck(changed) {
   try {
     const res = await fetch(dictationURL(), { credentials: 'same-origin' });
@@ -66,22 +76,23 @@ function dictationRefusal(e) {
   return 'The microphone couldn’t be opened' + (e && e.message ? ': ' + e.message : '') + '.';
 }
 
-function dictationFail(d, message, blob, changed) {
+function dictationFail(d, message, blob) {
   d.dictation = { state: 'failed', message, blob: blob || null };
-  changed();
+  d.place.changed();
 }
 
-async function dictationStart(d, changed) {
+async function dictationStart(d) {
   if (d.busy || dictationActive(d) || (d.dictation && d.dictation.blob)) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
     dictationFail(d, window.isSecureContext === false
       ? 'The browser gives no microphone to a page opened over plain http. Open Crow on localhost or over https to dictate.'
-      : 'This browser can’t record from a microphone.', null, changed);
+      : 'This browser can’t record from a microphone.', null);
     return;
   }
+  dictationDrafts.add(d);
   const run = { state: 'asking', message: '', blob: null, stream: null, recorder: null, timer: null, abort: null, caret: null };
   d.dictation = run;
-  changed();
+  d.place.changed();
   try {
     run.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     // Stopped while the browser was asking.
@@ -94,40 +105,40 @@ async function dictationStart(d, changed) {
       dictationRelease(run);
       if (d.dictation !== run) return;
       run.blob = new Blob(chunks, { type: recorder.mimeType || '' });
-      dictationWrite(d, run, changed);
+      dictationWrite(d, run);
     };
     recorder.start();
   } catch (e) {
     dictationRelease(run);
-    if (d.dictation === run) dictationFail(d, dictationRefusal(e), null, changed);
+    if (d.dictation === run) dictationFail(d, dictationRefusal(e), null);
     return;
   }
   run.state = 'listening';
   run.started = Date.now();
   run.timer = setInterval(() => {
-    run.caret = dictationCaret(run.caret);
+    run.caret = dictationCaret(d, run.caret);
     // The microphone never stays on behind another page.
-    if (!quickSpawnOnDraft() || Date.now() - run.started >= DICTATION_MAX_MS) dictationStop(d, changed);
-    else changed();
+    if (!d.place.shown() || Date.now() - run.started >= DICTATION_MAX_MS) dictationStop(d);
+    else d.place.changed();
   }, 1000);
-  changed();
+  d.place.changed();
 }
 
 // The button or Esc: stop asking, stop listening, or stop waiting for crowd.
-function dictationStop(d, changed) {
+function dictationStop(d) {
   const run = d.dictation;
   if (!dictationActive(d)) return;
   if (run.state === 'asking') {
     d.dictation = null;
   } else if (run.state === 'listening') {
     run.state = 'writing';
-    run.caret = dictationCaret(run.caret);
+    run.caret = dictationCaret(d, run.caret);
     clearInterval(run.timer);
     if (run.recorder.state !== 'inactive') run.recorder.stop();
   } else if (run.abort) {
     run.abort.abort();
   }
-  changed();
+  d.place.changed();
 }
 
 // The text it was for is being replaced: let go of the microphone and the words.
@@ -144,11 +155,11 @@ function dictationRelease(run) {
   if (run.stream) for (const track of run.stream.getTracks()) track.stop();
 }
 
-async function dictationWrite(d, run, changed) {
+async function dictationWrite(d, run) {
   run.state = 'writing';
   run.abort = new AbortController();
   const timer = setTimeout(() => { run.late = true; run.abort.abort(); }, DICTATION_WAIT_MS);
-  changed();
+  d.place.changed();
   let text = '';
   let failure = '';
   try {
@@ -174,17 +185,17 @@ async function dictationWrite(d, run, changed) {
   clearTimeout(timer);
   if (d.dictation !== run) return;
   if (failure) {
-    dictationFail(d, 'What you said wasn’t written down: ' + failure + '.', run.blob, changed);
+    dictationFail(d, 'What you said wasn’t written down: ' + failure + '.', run.blob);
     return;
   }
   if (dictationOffer) dictationOffer.needs_download = false;
   if (!text) {
-    dictationFail(d, 'No words were heard. Check which microphone is in use, and try again.', null, changed);
+    dictationFail(d, 'No words were heard. Check which microphone is in use, and try again.', null);
     return;
   }
   d.dictation = null;
   dictationInsert(d, text, run.caret);
-  changed();
+  d.place.changed();
 }
 
 // The recording as crowd takes it: mono 16-bit samples. An audio context at
@@ -203,51 +214,50 @@ async function dictationSamples(blob) {
   return out;
 }
 
-function dictationBox() {
-  return document.querySelector('#board .qs-prompt');
-}
-
 // Where the words go: the caret, or the end of a selection, so they never
 // replace it. `last` stands in while the box isn't on the page.
-function dictationCaret(last) {
-  const ta = dictationBox();
+function dictationCaret(d, last) {
+  const ta = d.place.box();
   return ta ? ta.selectionEnd : last;
 }
 
 function dictationInsert(d, words, caret) {
-  const ta = dictationBox();
-  // Typed a moment ago and not yet read.
-  if (ta) d.text = ta.value;
-  const at = Math.min(ta ? ta.selectionEnd : caret == null ? d.text.length : caret, d.text.length);
-  const before = d.text.slice(0, at);
-  const after = d.text.slice(at);
+  const ta = d.place.box();
+  const text = ta ? ta.value : d.text;
+  const at = Math.min(ta ? ta.selectionEnd : caret == null ? text.length : caret, text.length);
+  const before = text.slice(0, at);
+  const after = text.slice(at);
   // Chinese and Japanese put no space between words.
   const spaced = !/[\u3040-\u30ff\u3400-\u9fff]/.test(words);
   const lead = spaced && before && !/[\s(\[{"'“‘]$/.test(before) ? ' ' : '';
   const tail = spaced && after && !/^[\s.,;:!?)\]}"'”’]/.test(after) ? ' ' : '';
-  d.text = before + lead + words + tail + after;
-  if (!ta) return;
-  ta.value = d.text;
+  const next = before + lead + words + tail + after;
+  if (!ta) { d.text = next; return; }
+  ta.value = next;
   const end = at + lead.length + words.length;
   ta.setSelectionRange(end, end);
+  // The box's own listeners keep the draft and size it, as for typed text.
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
   // Ready to edit, unless you are doing something else by now.
   const focused = document.activeElement;
-  if (!focused || focused === document.body || focused.classList.contains('nb-mic')) quickSpawnFocus();
+  if (!focused || focused === document.body || focused.classList.contains('nb-mic')) d.place.focus();
 }
 
 // ---------------------------------------------------------------------------
 // The button and its note
 // ---------------------------------------------------------------------------
 
-function dictationControl(d, changed) {
-  const button = el('button', 'text-prompt-btn nb-attach nb-mic');
-  button.type = 'button';
+// `draft()` is the one the box shows now: a session's box is every session's.
+function dictationControl(draft) {
+  const button = composerTool('nb-mic', 'mic', 'Dictate');
   button.hidden = true;
-  button.appendChild(icon('mic', 16));
   const time = el('span', 'nb-mic-time');
   time.setAttribute('aria-hidden', 'true');
   button.appendChild(time);
-  button.onclick = () => (dictationActive(d) ? dictationStop(d, changed) : dictationStart(d, changed));
+  button.onclick = () => {
+    const d = draft();
+    if (d) (dictationActive(d) ? dictationStop : dictationStart)(d);
+  };
   return button;
 }
 
@@ -259,13 +269,16 @@ function dictationNote() {
   return note;
 }
 
-function dictationRender(card, d, changed) {
+function dictationRender(card, d) {
   const run = d.dictation;
   const state = run ? run.state : '';
   const button = card.querySelector('.nb-mic');
+  if (!button) return;  // the box isn't drawn
   const listening = state === 'listening';
   button.hidden = !(dictationOffer && dictationOffer.available) && !run;
-  button.disabled = !!d.busy || !!(run && run.blob && state === 'failed');
+  button.disabled = !!d.busy || !!(run && run.blob && state === 'failed')
+    // One of them has the microphone at a time.
+    || newBoxRecordOn();
   button.classList.toggle('nb-mic-on', listening);
   button.setAttribute('aria-pressed', String(listening));
   const label = listening ? 'Stop dictation' : dictationActive(d) ? 'Cancel dictation' : 'Dictate';
@@ -274,7 +287,8 @@ function dictationRender(card, d, changed) {
     : dictationActive(d) ? 'Stop waiting (Esc)'
       : 'Dictate. The machine crowd runs on turns your speech into text, and keeps no audio.';
   const seconds = listening ? Math.floor((Date.now() - run.started) / 1000) : 0;
-  const time = listening ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+  const time = listening ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0')
+    : !d.place.inline ? '' : state === 'asking' ? 'Allow the microphone…' : state === 'writing' ? 'Writing…' : '';
   const timeEl = button.querySelector('.nb-mic-time');
   if (timeEl.textContent !== time) timeEl.textContent = time;
 
@@ -289,23 +303,25 @@ function dictationRender(card, d, changed) {
   const action = (text, act) => {
     const b = el('button', 'text-prompt-btn', text);
     b.type = 'button';
-    b.onclick = () => { act(); quickSpawnFocus(); };
+    b.onclick = () => { act(); d.place.focus(); };
     note.appendChild(b);
   };
   if (failed.blob) {
     action('Try again', () => {
       const retry = { state: 'writing', message: '', blob: failed.blob, stream: null, timer: null, caret: null };
       d.dictation = retry;
-      dictationWrite(d, retry, changed);
+      dictationWrite(d, retry);
     });
   }
-  action(failed.blob ? 'Discard the recording' : 'Dismiss', () => { d.dictation = null; changed(); });
+  action(failed.blob ? 'Discard the recording' : 'Dismiss', () => { d.dictation = null; d.place.changed(); });
 }
 
-// Esc stops it wherever the focus is on New. A dialog over it keeps its own Esc.
+// Esc stops it wherever the focus is on its page. A dialog over it keeps its own Esc.
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || e.isComposing || !quickSpawnOnDraft() || !dictationActive(quickSpawnDraft) || modalDialogOpen()) return;
+  if (e.key !== 'Escape' || e.isComposing) return;
+  const d = [...dictationDrafts].find((x) => dictationActive(x) && x.place.shown());
+  if (!d || modalDialogOpen()) return;
   e.preventDefault();
   e.stopPropagation();
-  dictationStop(quickSpawnDraft, quickSpawnRerender);
+  dictationStop(d);
 }, true);

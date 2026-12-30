@@ -1266,14 +1266,12 @@ function ensureAgentDom() {
       sendAgentMessage();
     }
   });
-  const send = el('button', 'agent-send', 'Send');
+  const send = el('button', 'compose-send agent-send');
   send.type = 'submit';
   send.id = 'agent-send';
-  form.appendChild(input);
-  form.appendChild(send);
   form.onsubmit = (e) => { e.preventDefault(); sendAgentMessage(); };
   root.appendChild(form);
-  if (typeof agentComposerMount === 'function') agentComposerMount(root, form, input, send);
+  agentComposerMount(root, form, input, send);
   if (typeof agentSuggestionMount === 'function') agentSuggestionMount(root, form, input);
   return root;
 }
@@ -1301,6 +1299,8 @@ async function sendAgentMessage(opts) {
   const view = agentView;
   const input = document.getElementById('agent-input');
   if (!view || !input || view.sending) return false;
+  // What was said isn't in the box yet, whatever the box is for now.
+  if (dictationActive(agentComposerFor(view.sessionId))) return false;
   // A pending approval takes the text as decline feedback, and a question
   // as its answer (agent-requests.js).
   const routed = typeof agentComposerRoute === 'function' ? agentComposerRoute(view, input) : null;
