@@ -21,13 +21,16 @@ extension IssueTracker {
     /// that isn't here and isn't in ``SessionNeeds/needs(for:appState:config:paneCommands:now:)``
     /// is known not to be so.
     public func unsettledNeeds(for session: Session) -> [SessionNeedKind: NeedUnsettled] {
-        guard !session.isManager else { return [:] }
         var out: [SessionNeedKind: NeedUnsettled] = [:]
-        if !reconciler.secondPRsRead { out[.secondPR] = .unread }
+        // Crow never offers a Manager a second PR, rebases its branch or
+        // prompts it about a review (crow#2089), so those are known not to be.
+        if !session.isManager, !reconciler.secondPRsRead { out[.secondPR] = .unread }
         guard let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { return out }
         // In memory, and written by every poll that has the PR.
         guard let status = previousPRStatus[session.id] else {
-            for kind in [SessionNeedKind.mergeAsk, .mergeBlocked, .rebaseStuck, .reviewStopped] { out[kind] = .unread }
+            let kinds: [SessionNeedKind] = session.isManager
+                ? [.mergeAsk, .mergeBlocked] : [.mergeAsk, .mergeBlocked, .rebaseStuck, .reviewStopped]
+            for kind in kinds { out[kind] = .unread }
             return out
         }
         guard status.isOpen, !status.isMerged else { return out }
@@ -36,7 +39,7 @@ extension IssueTracker {
         out[.mergeBlocked] = autoMerge.unsettled(
             session: session, prURL: link.url, headKey: headKey, mergeable: status.mergeable)
         if autonomy(for: session)?.mode == .ask, !mergeAsksDecided.contains(link.url) { out[.mergeAsk] = .undecided }
-        if prStatus.stopsPrompting(status, prURL: link.url) { out[.reviewStopped] = .undecided }
+        if !session.isManager, prStatus.stopsPrompting(status, prURL: link.url) { out[.reviewStopped] = .undecided }
         return out
     }
 }

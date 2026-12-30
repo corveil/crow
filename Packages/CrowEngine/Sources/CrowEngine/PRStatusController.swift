@@ -32,6 +32,31 @@ final class PRStatusController {
     /// through a full poll.
     var previousPRStatus: [UUID: PRStatus] = [:]
 
+    /// The PR each Manager's status is of (crow#2089). A Manager stays open
+    /// after its PR merges and may link another one next, whose row must not
+    /// show the last one's state.
+    private(set) var managerPRURLs: [UUID: String] = [:]
+
+    /// Whether `url`, linked to the Manager, was read merged. A merged PR
+    /// never changes, and the Manager keeps its link, so the board needn't
+    /// read it on every poll from then on.
+    func managerPRIsDone(sessionID: UUID, url: String) -> Bool {
+        managerPRURLs[sessionID] == url && appState.pendingMergedPRs[sessionID] == nil
+            && appState.prStatus[sessionID]?.isMerged == true
+    }
+
+    /// Drop what Crow last said about a Manager's PR, unless it is about `url`,
+    /// the one it links now.
+    private func forgetManagerPR(sessionID: UUID, unless url: String?) {
+        guard let known = managerPRURLs[sessionID], known != url else { return }
+        managerPRURLs[sessionID] = nil
+        previousPRStatus[sessionID] = nil
+        appState.prStatus[sessionID] = nil
+        appState.autoMergeState[sessionID] = nil
+        appState.mergeAsks[sessionID] = nil
+        pendingMergeLabelSessions.remove(sessionID)
+    }
+
     /// PR URLs we've observed at least once in this Crow process. First poll
     /// records the URL but does NOT dispatch — the next poll is the earliest
     /// the stateless "needs refine" rule can emit. Ephemeral; a Crow restart
@@ -212,7 +237,7 @@ final class PRStatusController {
         // matches the documented "first poll for a PR never dispatches"
         // behavior precisely. (PR #509 review.)
         let seenPRsAtStart = seenPRs
-        let sessionsWithPRs = appState.sessions.filter { !$0.isManager }
+        let sessionsWithPRs = appState.sessions
         // Collect live PR URLs as we go so we can drop stale entries at the
         // end of the pass. Without this, deleting a session (or its `.pr`
         // link) leaves its PR URL in `seenPRs`/`lastRefineDispatchAt`/
@@ -222,9 +247,11 @@ final class PRStatusController {
         for session in sessionsWithPRs {
             let links = appState.links(for: session.id)
             guard let prLink = links.first(where: { $0.linkType == .pr }) else {
+                if session.isManager { forgetManagerPR(sessionID: session.id, unless: nil) }
                 publishReviewPromptStop(stopped: false, record: nil, sessionID: session.id, prURL: "", prNumber: 0)
                 continue
             }
+            if session.isManager { forgetManagerPR(sessionID: session.id, unless: prLink.url) }
             guard let pr = byURL[prLink.url] else { continue }
             livePRURLs.insert(prLink.url)
 
@@ -253,6 +280,17 @@ final class PRStatusController {
             // the transitions and the needs-refine gate, so neither acts on a
             // merged PR as if it were open.
             applyPendingMerge(sessionID: session.id, prURL: prLink.url, to: &newStatus, now: now)
+
+            // crow#2089: Crow shows a Manager's PR and never prompts the
+            // Manager about it, so no transition and no needs-refine for it.
+            // `seenPRs` stays as it is: a work session that links the same PR
+            // later still gets its own first observation.
+            if session.isManager {
+                managerPRURLs[session.id] = prLink.url
+                previousPRStatus[session.id] = newStatus
+                appState.prStatus[session.id] = newStatus
+                continue
+            }
 
             // Checks-failing edge: fire only when transitioning from
             // non-failing to failing. `transitions(from:to:…)` returns at
@@ -566,8 +604,10 @@ final class PRStatusController {
             guard runtime.runnerIsLive else { return true }
             return runtime.activity == .idle || runtime.activity == .done
         }
-        guard let managedTerminal = appState.terminals(for: sessionID).first(where: { $0.isManaged }),
-              appState.terminalReadiness[managedTerminal.id] == .agentLaunched else {
+        // A Manager's pane isn't managed, and its readiness isn't tracked.
+        let isManager = appState.isManagerSession(sessionID)
+        let managedTerminal = appState.terminals(for: sessionID).first { $0.isManaged }
+        guard isManager || managedTerminal.map({ appState.terminalReadiness[$0.id] == .agentLaunched }) == true else {
             return true
         }
         let state = appState.hookState(for: sessionID).activityState

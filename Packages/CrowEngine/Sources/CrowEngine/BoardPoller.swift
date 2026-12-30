@@ -523,12 +523,14 @@ final class BoardPoller {
 
     // MARK: - Stale PR Follow-up
 
-    /// PR URLs linked to active/paused/inReview sessions. Snapshotted on
+    /// PR URLs linked to active/paused/inReview sessions, but for a Manager's
+    /// that has merged: a Manager never completes, so it would be read on every
+    /// poll for good. Snapshotted on
     /// MainActor before the off-actor fetch; stale follow-up subtracts the
     /// open-viewer set once GitHub returns.
     func collectSessionPRURLs() -> [String] {
         var urls: Set<String> = []
-        for session in appState.sessions where !session.isManager {
+        for session in appState.sessions {
             switch session.status {
             case .active, .paused, .inReview:
                 break
@@ -536,6 +538,7 @@ final class BoardPoller {
                 continue
             }
             for link in appState.links(for: session.id) where link.linkType == .pr {
+                if session.isManager, owner.prStatus.managerPRIsDone(sessionID: session.id, url: link.url) { continue }
                 urls.insert(link.url)
             }
         }

@@ -63,7 +63,11 @@ public struct SetAutonomy: ParsableCommand {
 
         clear: back to the setting the session starts with. That is ask, unless \
         the workspace sets another (crow workspace edit --default-merge), or lists \
-        the repo with --ship-repo and the session has no ticket.
+        the repo with --ship-repo and the session has no ticket. A Manager's PR \
+        always starts as ask.
+
+        A Manager has a setting while it has a PR linked (crow add-link --type \
+        pr); without one it is refused. Review sessions have none.
 
         The older words still work: send and full-send mean ship, stop and \
         full-stop mean hold.

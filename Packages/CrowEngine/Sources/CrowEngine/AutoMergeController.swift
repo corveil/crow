@@ -241,7 +241,9 @@ final class AutoMergeController {
         var skips: [String] = []
 
         // Review sessions never merge (CROW-1767): see `sessionEligibleForAutoMerge`.
-        for session in appState.sessions where Self.sessionEligibleForAutoMerge(session) {
+        // The first session to dispatch a shared PR is the one its merge is
+        // credited to: a work session before a Manager (crow#2089).
+        for session in appState.sessionsManagersLast where Self.sessionEligibleForAutoMerge(session) {
             let outcome = evaluateAutoMerge(session: session, byURL: byURL)
             if let skip = outcome.skip { skips.append(skip) }
             switch outcome.dispatch {

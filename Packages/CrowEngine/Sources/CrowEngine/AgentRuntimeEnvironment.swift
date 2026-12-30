@@ -127,9 +127,12 @@ public enum AgentRuntimeEnvironment {
         let known = workspaces
             ?? ConfigStore.loadDevRoot().flatMap { ConfigStore.loadConfig(devRoot: $0) }?.workspaces
             ?? []
-        return build(
+        var env = build(
             session: session, match: match, workspaces: known, telemetryPort: telemetryPort, base: base,
             home: home, devRoot: sessionService?.managerDevRoot(), readFile: readFile)
+        // A Manager's commits carry its trailer in any repo (crow#2089).
+        env.merge(sessionService?.managerCommitEnvironment(for: session, base: env) ?? [:]) { _, new in new }
+        return env
     }
 
     /// The environment for `session` once the workspace that claims it is

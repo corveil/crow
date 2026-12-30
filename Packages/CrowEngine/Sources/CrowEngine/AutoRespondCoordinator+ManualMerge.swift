@@ -8,22 +8,32 @@ extension AutoRespondCoordinator {
     /// The provider whose code backend serves `session`: `codeProvider ??
     /// provider` (ADR 0005, #420), GitHub when unset or when that provider
     /// has no code surface (Jira). The one rule `resolveCodeBackend` and the
-    /// web's `can_direct_merge` both use.
-    public nonisolated static func codeProvider(for session: Session?) -> Provider {
-        let provider = session?.codeProvider ?? session?.provider ?? .github
+    /// web's `can_direct_merge` both use. A Manager's follows its PR link.
+    public nonisolated static func codeProvider(for session: Session?, links: [SessionLink] = []) -> Provider {
+        let provider = session.flatMap { managerCodeProvider(for: $0, links: links) }
+            ?? session?.codeProvider ?? session?.provider ?? .github
         return provider == .jira ? .github : provider
+    }
+
+    /// The host of the PR a Manager links (crow#2089), nil for any other
+    /// session or a host the URL doesn't tell. A Manager works across repos,
+    /// so unlike a work session nothing set its code provider at creation.
+    nonisolated static func managerCodeProvider(for session: Session, links: [SessionLink]) -> Provider? {
+        guard session.isManager else { return nil }
+        return links.first { $0.linkType == .pr }.flatMap { Validation.detectProviderFromURL($0.url) }
     }
 
     /// Whether **Merge PR** merges `session`'s PR through the daemon instead
     /// of prompting its agent: its code backend has `.directMerge` (GitHub
     /// today; GitLab keeps the prompt).
-    public nonisolated static func supportsDirectMerge(session: Session?) -> Bool {
-        ProviderManager.codeCapabilities(for: codeProvider(for: session)).contains(.directMerge)
+    public nonisolated static func supportsDirectMerge(session: Session?, links: [SessionLink] = []) -> Bool {
+        ProviderManager.codeCapabilities(for: codeProvider(for: session, links: links)).contains(.directMerge)
     }
 
     /// Whether the session with `sessionID` merges directly.
     public func supportsDirectMerge(sessionID: UUID) -> Bool {
-        Self.supportsDirectMerge(session: appState.sessions.first(where: { $0.id == sessionID }))
+        Self.supportsDirectMerge(
+            session: appState.sessions.first(where: { $0.id == sessionID }), links: appState.links(for: sessionID))
     }
 
     /// Merge the session's PR through its code backend, without the agent

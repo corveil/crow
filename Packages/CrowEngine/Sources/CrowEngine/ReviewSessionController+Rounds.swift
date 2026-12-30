@@ -12,15 +12,17 @@ extension ReviewSessionController {
     // MARK: Which agent reviews
 
     /// The PR's owning local work session: a work session with a `.pr` link
-    /// to `prURL`. A live one wins over a completed or archived one. Nil when
+    /// to `prURL`, else a Manager with one (crow#2089). A live one wins over a
+    /// completed or archived one, and any work session over a Manager. Nil when
     /// no local work session opened the PR (somebody else's PR, or one opened
     /// outside Crow).
     func owningWorkSession(forPRURL url: String) -> Session? {
         let owners = appState.sessions.filter { session in
-            session.kind == .work
+            (session.kind == .work || session.isManager)
                 && appState.links(for: session.id).contains { $0.linkType == .pr && $0.url == url }
         }
-        return owners.first { $0.status != .completed && $0.status != .archived } ?? owners.first
+        let work = owners.filter { !$0.isManager }
+        return work.first { $0.status != .completed && $0.status != .archived } ?? work.first ?? owners.first
     }
 
     /// The agent to review `prURL`.

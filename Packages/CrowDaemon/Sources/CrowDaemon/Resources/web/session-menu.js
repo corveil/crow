@@ -213,7 +213,7 @@ function sessionMenuItems(s) {
   // touch (crow#1987).
   items.push({ label: 'Rename', action: () => renameSession(s.id, latestSession(s).name) });
   // Org-goal tagging (#723) — any non-manager session can ladder its work up to
-  // an org KPI/goal. Managers are excluded from PR/issue tracking, so no goal.
+  // an org KPI/goal. A Manager coordinates other sessions' work, so no goal.
   if (!manager) {
     items.push({ label: s.org_goal ? 'Edit org goal…' : 'Set org goal…', action: () => setSessionGoal(s.id, s.org_goal) });
     if (s.org_goal) items.push({ label: 'Clear org goal', action: () => clearSessionGoal(s.id) });

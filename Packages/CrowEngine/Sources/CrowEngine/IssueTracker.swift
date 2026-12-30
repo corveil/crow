@@ -1121,7 +1121,7 @@ public final class IssueTracker {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
-        guard !session.isManager else { throw SessionActionError.managerSession(verb) }
+        try requirePRIfManager(session, verb: verb)
         guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
         let current = autonomy(for: session)?.mode
         let sharing = sessionsSharingPR(of: session)
@@ -1167,15 +1167,17 @@ public final class IssueTracker {
             // Targeted re-evaluation so the auto-merge watcher acts on this PR
             // now, with the label present, instead of on the next scheduled
             // poll — without paying for (or being silently skipped by) a full
-            // multi-provider board refresh (#931, #888).
+            // multi-provider board refresh (#931, #888). For the session the
+            // PR belongs to, which its merge is credited to.
+            let owning = owningSession(linkingPR: prLink.url) ?? session
             if let unlabeled {
-                autoMerge.evaluateTargeted(session: session, prURL: prLink.url, fetched: unlabeled, trigger: verb)
+                autoMerge.evaluateTargeted(session: owning, prURL: prLink.url, fetched: unlabeled, trigger: verb)
             } else {
-                await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+                await autoMerge.reevaluateAutoMergeAfterLabel(session: owning, prURL: prLink.url)
             }
             // Read the verdict *after* the re-evaluation: that pass is what
             // populates `autoMergeState` (#888).
-            return autoMergeWarning(sessionID: sessionID)
+            return autoMergeWarning(sessionID: owning.id)
         } catch {
             let detail = String(error.localizedDescription.prefix(200))
             print("[IssueTracker] addMergeLabel failed for \(prLink.url): \(detail)")

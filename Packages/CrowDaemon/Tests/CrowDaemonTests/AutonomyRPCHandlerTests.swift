@@ -36,16 +36,22 @@ struct AutonomyRPCHandlerTests {
     /// answers `seed` and records each mode it was asked to send.
     func fixture(
         setting: SessionAutonomy? = .hold, seed: QuickActionDispatchResult? = nil,
-        asked: SeedLog = SeedLog()
+        asked: SeedLog = SeedLog(), kind: SessionKind = .work, prURL: String? = nil
     ) throws -> Fixture {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("autonomy-rpc-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: dir.appendingPathComponent(".claude"), withIntermediateDirectories: true)
         let session = Session(
-            name: "feature/x", kind: .work,
-            mergeSetting: setting.map { StoredMergeSetting(mode: $0, source: .set) })
+            name: "feature/x", kind: kind,
+            mergeSetting: setting.map {
+                StoredMergeSetting(mode: $0, source: .set, label: prURL.map { .init(prURL: $0, present: false) })
+            })
         let appState = AppState()
         appState.sessions = [session]
+        if let prURL {
+            appState.links[session.id] = [
+                SessionLink(sessionID: session.id, label: "PR", url: prURL, linkType: .pr)]
+        }
         let store = JSONStore.temporary()
         store.mutate { $0.sessions = [session] }
         let tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: store)
@@ -94,6 +100,36 @@ struct AutonomyRPCHandlerTests {
         _ = try await f.setAutonomy("hold", from: UUID())
         _ = try await f.setAutonomy("ask", from: UUID())
         #expect(f.stored == .ask)
+    }
+
+    /// crow#2089. The PR is on a host no provider reads, so nothing leaves
+    /// this machine (ADR 0012).
+    @Test func aManagerHasASettingOnlyWithAPRLinked() async throws {
+        let none = try fixture(setting: nil, kind: .manager)
+        do {
+            _ = try await none.setAutonomy("ship", from: nil)
+            Issue.record("a Manager with no PR took a setting")
+        } catch DaemonRPCError.applicationError(let message) {
+            #expect(message.contains("this Manager has no PR linked"))
+        }
+        #expect(none.stored == nil)
+
+        let url = "https://git.example.invalid/acme/api/pull/9"
+        let asked = SeedLog()
+        let f = try fixture(setting: .hold, seed: .sent, asked: asked, kind: .manager, prURL: url)
+        for word in ["ship", "ask"] {
+            do {
+                _ = try await f.setAutonomy(word, from: f.session.id)
+                Issue.record("a Manager loosened its own setting")
+            } catch DaemonRPCError.applicationError(let message) {
+                #expect(message.contains("can only tighten"))
+            }
+        }
+        #expect(f.stored == .hold)
+        for word in ["ask", "ship", "hold"] {
+            #expect(try await f.setAutonomy(word, from: nil)["autonomy"] == .string(word))
+        }
+        #expect(asked.modes.isEmpty, "Crow types nothing into a Manager about its PR")
     }
 
     /// crow#1817's words keep working and answer with the new ones.

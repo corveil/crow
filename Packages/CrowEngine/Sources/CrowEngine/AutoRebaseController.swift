@@ -494,13 +494,14 @@ final class AutoRebaseController {
     }
 
     /// Whether a session may be considered by the auto-rebase watcher at all.
-    /// Pure so unit tests can exercise it without an `IssueTracker`. The
-    /// Manager session never owns a PR branch, and review sessions exist to
+    /// Pure so unit tests can exercise it without an `IssueTracker`. Crow never
+    /// prompts a Manager about its PR (crow#2089): the operator asks it with
+    /// the header's buttons. And review sessions exist to
     /// review someone else's PR — never rewrite the branch under review,
     /// regardless of the toggle (same policy as
     /// `AutoRespondCoordinator.shouldSkipReviewSession`, CROW-551).
     nonisolated static func sessionEligibleForAutoRebase(_ session: Session) -> Bool {
-        session.id != AppState.managerSessionID && session.kind != .review
+        !session.isManager && session.kind != .review
     }
 
     /// Per-refresh entry point for the auto-rebase watcher. Picks candidate

@@ -7,8 +7,9 @@ const { withNeeds } = require('./needs-fixture');
 // (merge-setting.js). Runs the real client scripts under jsdom against a
 // stubbed rpc:
 //   - the word shows on the sidebar row of a session with an open PR, and in
-//     the session header of any work session; never on a review, a Manager, a
-//     finished session or a merged PR;
+//     the session header of any work session; the same for a Manager with a PR
+//     linked (crow#2089); never on a review, a Manager with no PR, a finished
+//     session or a merged PR;
 //   - it opens a menu of the three, the one in force checked, and each calls
 //     set-autonomy; the new word shows while the call runs;
 //   - an approved Ask me PR (`merge_ask`) reads as needing you on its row, with
@@ -107,10 +108,8 @@ function stubRPC(row, hold) {
     const noPR = work({ links: [], autonomy: 'ask' });
     check('no PR yet: not on the row', word(T.row(noPR)) === null);
     check('…but in the header', word(T.header(noPR)) === 'Ask me');
-    for (const kind of ['review', 'manager']) {
-      const s = work({ kind, autonomy: null, worktree_path: kind === 'manager' ? null : '/wt' });
-      check('never on a ' + kind, word(T.row(s)) === null && word(T.header(s)) === null);
-    }
+    const review = work({ kind: 'review', autonomy: null });
+    check('never on a review', word(T.row(review)) === null && word(T.header(review)) === null);
     check('gone once the session is over', word(T.row(work({ status: 'completed', autonomy: 'ship' }))) === null);
     T.live = { [ID]: { pr: { has_pr: true, is_merged: true } } };
     check('gone once the PR merged', word(T.row(work({ autonomy: 'ship' }))) === null
@@ -120,6 +119,40 @@ function stubRPC(row, hold) {
     check('its tooltip says what it means and who chose it',
       /Crow merges it once it is approved and green/.test(byLabel.title) && /crow:merge label/.test(byLabel.title));
     check('a change redraws the row', T.sig(work({ autonomy: 'ship' })) !== T.sig(work({ autonomy: 'hold' })));
+  }
+
+  console.log('\nA Manager (crow#2089):');
+  {
+    const manager = (extra) => work(Object.assign(
+      { kind: 'manager', name: 'Manager 2', worktree_path: null, autonomy: 'ask', autonomy_source: 'default' }, extra));
+    const none = manager({ links: [], autonomy: null, autonomy_source: null });
+    check('with no PR linked: no word on the row or in the header', word(T.row(none)) === null && word(T.header(none)) === null);
+
+    T.live = { [ID]: { pr_link: { url: PR.url, label: PR.label }, pr: { has_pr: true, number: 7, is_open: true, checks_state: 'passing' } } };
+    for (const [setting, text] of [['ship', 'Ship'], ['ask', 'Ask me'], ['hold', 'Hold']]) {
+      const s = manager({ autonomy: setting });
+      check('with a PR: ' + text + ' on the row and in the header', word(T.row(s)) === text && word(T.header(s)) === text);
+    }
+    check('its row and its header show the PR', /PR #7/.test(T.row(manager()).textContent) && /PR #7/.test(T.header(manager()).textContent));
+
+    const answers = (root) => [...root.querySelectorAll('.merge-ask-btn')].map((b) => b.textContent).join(' ');
+    const asked = manager({ merge_ask: ASK });
+    check('approved on Ask me: Ship and Hold on the row and in the header',
+      answers(T.row(asked)) === 'Ship Hold' && answers(T.header(asked)) === 'Ship Hold');
+    T.sessions = [asked];
+    const rpc = stubRPC(() => manager({ autonomy: 'ship' }));
+    const node = T.row(asked);
+    window.document.body.appendChild(node);
+    click(node.querySelector('.merge-ask-ship'));
+    await settle();
+    check('Ship calls set-autonomy ship for the Manager',
+      JSON.stringify(rpc.set()) === JSON.stringify([{ session_id: ID, autonomy: 'ship' }]));
+    node.remove();
+
+    T.live = { [ID]: { pr: { has_pr: true, is_merged: true } } };
+    check('gone once its PR merged', word(T.row(manager({ autonomy: 'ship' }))) === null
+      && word(T.header(manager({ autonomy: 'ship' }))) === null);
+    T.live = {};
   }
 
   console.log('\nThe session menu:');

@@ -49,8 +49,8 @@ public enum SessionNeeds {
         } else if let failed = runFailed(session, appState: appState) {
             out.append(failed)
         }
-        // A Manager has no PR. It can work on a release.
-        if !session.isManager { out += pullRequestNeeds(for: session, appState: appState, config: config) }
+        // A Manager's too, while it has one linked (crow#2089).
+        out += pullRequestNeeds(for: session, appState: appState, config: config)
         if let release = release(for: session, appState: appState) { out.append(release) }
         return out
     }

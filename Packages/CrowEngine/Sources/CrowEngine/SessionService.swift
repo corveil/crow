@@ -1031,7 +1031,7 @@ public final class SessionService {
             // `isManaged` but still runs a repainting agent (ADR-0013).
             agentSurface: t.isAgentSurface(session: session),
             usesAlternateScreen: AgentRegistry.shared.usesAlternateScreen(for: session?.agentKind),
-            extraEnv: Self.artifactsEnv(sessionID: t.sessionID, devRoot: managerDevRoot())
+            extraEnv: terminalEnv(t, session: session)
         )
         do {
             guard let binding = try terminalRegistrar(registration) else {

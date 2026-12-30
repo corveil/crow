@@ -10,9 +10,17 @@ import CrowProvider
 // PR (`AutoMergeController`), and the verbs below report the gate and turn a
 // PR into a draft on pushback. The agent only judges what counts as pushback.
 
+extension AppState {
+    /// Every session, Managers after the others, each group in its own order.
+    /// For a loop where the first session that links a PR acts for it.
+    var sessionsManagersLast: [Session] {
+        sessions.filter { !$0.isManager } + sessions.filter(\.isManager)
+    }
+}
+
 extension IssueTracker {
-    /// The merge setting in force for `session`, or nil for a Manager or a
-    /// review session. See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
+    /// The merge setting in force for `session`, or nil for a review session and
+    /// for a Manager with no PR linked. See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
     /// Sessions that link one PR share its setting.
     public func autonomy(for session: Session) -> SessionAutonomy.Resolution? {
         if let shared = knownMergeSetting(for: session) {
@@ -35,8 +43,9 @@ extension IssueTracker {
     }
 
     /// Every session whose merge setting is that of `session`'s PR: itself, and
-    /// any other work or job session linking the same PR (two sessions on one
-    /// branch, say). The setting is the PR's, so they keep one between them.
+    /// any other work or job session or Manager linking the same PR (two
+    /// sessions on one branch, say). The setting is the PR's, so they keep one
+    /// between them.
     func sessionsSharingPR(of session: Session) -> [UUID] {
         guard let url = appState.links(for: session.id).first(where: { $0.linkType == .pr })?.url else {
             return [session.id]
@@ -53,17 +62,30 @@ extension IssueTracker {
     /// sessions linking it has one stored. One that joined since the last poll
     /// counts with the setting it would start with.
     func knownMergeSetting(for session: Session) -> StoredMergeSetting? {
-        guard SessionAutonomy.applies(to: session.kind) else { return nil }
+        guard SessionAutonomy.applies(to: session, links: appState.links(for: session.id)) else { return nil }
         let sharing = sessionsSharingPR(of: session)
-        guard sharing.count > 1 else { return session.mergeSetting }
+        guard sharing.count > 1 else { return storedMergeSetting(for: session) }
         let sessions = appState.sessions.filter { sharing.contains($0.id) }
-        guard sessions.contains(where: { $0.mergeSetting != nil }) else { return nil }
+        guard sessions.contains(where: { storedMergeSetting(for: $0) != nil }) else { return nil }
         return .shared(sessions.map { other in
-            other.mergeSetting ?? {
+            storedMergeSetting(for: other) ?? {
                 let start = startingMergeSetting(for: other)
                 return StoredMergeSetting(mode: start.mode, source: start.source)
             }()
         })
+    }
+
+    /// What is stored for `session`, when it counts for the PR it links now
+    /// (``SessionAutonomy/stored(for:links:)``).
+    func storedMergeSetting(for session: Session) -> StoredMergeSetting? {
+        SessionAutonomy.stored(for: session, links: appState.links(for: session.id))
+    }
+
+    /// A Manager answers for a PR only while one is linked to it (crow#2089).
+    func requirePRIfManager(_ session: Session, verb: String) throws {
+        guard session.isManager, !appState.links(for: session.id).contains(where: { $0.linkType == .pr })
+        else { return }
+        throw SessionActionError.managerHasNoPR(verb)
     }
 
     /// Who a change to `target`'s setting comes from, for
@@ -86,10 +108,10 @@ extension IssueTracker {
         }
     }
 
-    /// Set a work session's merge setting, or nil for the one it would start
-    /// with, and bring its PR into line at once: `crow:merge` goes on for Ship
-    /// and off otherwise, GitHub auto-merge an earlier Crow armed is turned
-    /// off, and a PR put on Hold loses `ci:full`, so its next push starts no
+    /// Set the merge setting of a work or job session, or of a Manager with a PR
+    /// linked, or nil for the one it would start with, and bring its PR into
+    /// line at once: `crow:merge` goes on for Ship and off otherwise, GitHub
+    /// auto-merge an earlier Crow armed is turned off, and a PR put on Hold loses `ci:full`, so its next push starts no
     /// suite. Returns a warning for each part that failed; the setting holds
     /// either way, and the watcher tries the label again.
     ///
@@ -101,7 +123,7 @@ extension IssueTracker {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
-        guard !session.isManager else { throw SessionActionError.managerSession(verb) }
+        try requirePRIfManager(session, verb: verb)
         guard session.kind != .review else { throw SessionActionError.reviewSession(verb) }
         let before = autonomy(for: session)?.mode
         let sharing = sessionsSharingPR(of: session)
@@ -196,13 +218,15 @@ extension IssueTracker {
             await autoMerge.noticeGitHubAutoMergeOff(sessionID: sessionID, prURL: prLink.url)
         }
         if ship, warnings.isEmpty {
-            // Judge the PR now, on a fresh read, not on the next poll.
+            // Judge the PR now, on a fresh read, not on the next poll. For the
+            // session the PR belongs to, which its merge is credited to.
+            let owning = owningSession(linkingPR: prLink.url) ?? session
             if let unlabeled {
-                autoMerge.evaluateTargeted(session: session, prURL: prLink.url, fetched: unlabeled, trigger: "Ship")
+                autoMerge.evaluateTargeted(session: owning, prURL: prLink.url, fetched: unlabeled, trigger: "Ship")
             } else {
-                await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+                await autoMerge.reevaluateAutoMergeAfterLabel(session: owning, prURL: prLink.url)
             }
-            if let warning = autoMergeWarning(sessionID: sessionID) { warnings.append(warning) }
+            if let warning = autoMergeWarning(sessionID: owning.id) { warnings.append(warning) }
         }
         return warnings
     }
@@ -253,15 +277,17 @@ extension IssueTracker {
             config: mergeWithoutReviewConfigProvider())
     }
 
-    /// The work session (not a Manager, not a review) that links `prURL`.
-    func workSession(linkingPR prURL: String) -> Session? {
+    /// The session `prURL` belongs to: one that links it and isn't a review. A
+    /// work or job session goes before a Manager that links the same PR.
+    func owningSession(linkingPR prURL: String) -> Session? {
         let wanted = prURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return appState.sessions.first { session in
-            !session.isManager && session.kind != .review
+        let owners = appState.sessions.filter { session in
+            session.kind != .review
                 && appState.links(for: session.id).contains {
                     $0.linkType == .pr && $0.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == wanted
                 }
         }
+        return owners.first { !$0.isManager } ?? owners.first
     }
 
     // MARK: Seed delivery
@@ -286,11 +312,12 @@ extension IssueTracker {
     ///
     /// A ticketed session nobody chose a setting for gets none: its own prompt
     /// covers its PR, and a turn in every session to say "Ask me" isn't worth
-    /// what it costs.
+    /// what it costs. A Manager never gets one: Crow sends it no prompts about
+    /// its PR (crow#2089).
     @discardableResult
     public func deliverAutonomySeed(sessionID: UUID) -> QuickActionDispatchResult? {
         guard let onAutonomySeed,
-              let session = appState.sessions.first(where: { $0.id == sessionID }),
+              let session = appState.sessions.first(where: { $0.id == sessionID }), !session.isManager,
               let resolution = autonomy(for: session), session.mergeSettingSeeded != resolution.mode,
               session.mergeSettingSeeded != nil || resolution.source == .set
                 || session.effectiveTicketURL(from: appState.links(for: sessionID)) == nil else { return nil }
@@ -378,7 +405,7 @@ extension IssueTracker {
         guard let repo = SessionAutonomy.prRepoSlug(fromURL: url) else {
             throw SessionActionError.unparseableRepo(url)
         }
-        let session = workSession(linkingPR: url)
+        let session = owningSession(linkingPR: url)
         let backend = session.flatMap { codeBackend(for: $0) }
             ?? providerManager.codeBackend(for: .github)
         guard let backend, backend.capabilities.contains(.directMerge) else {
@@ -420,7 +447,7 @@ extension IssueTracker {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else {
             throw SessionActionError.sessionNotFound
         }
-        guard !session.isManager else { throw SessionActionError.managerSession("mark-wip") }
+        try requirePRIfManager(session, verb: "mark-wip")
         guard session.kind != .review else { throw SessionActionError.reviewSession("mark-wip") }
         guard let prLink = appState.links(for: sessionID).first(where: { $0.linkType == .pr }) else {
             throw SessionActionError.noPRLink("mark-wip")

@@ -148,5 +148,11 @@ struct AutonomySeedDeliveryTests {
         let f = fixture(kind: .review)
         #expect(f.coordinator.dispatchAutonomySeed(sessionID: f.session.id, mode: .ask) == .forbiddenOnReviewSession)
         #expect(f.pane.delivered.isEmpty)
+        // A Manager with a PR has a setting and hears nothing about it (crow#2089).
+        let manager = fixture(kind: .manager)
+        #expect(manager.tracker.autonomy(for: manager.h.state.sessions[0])?.mode == .ask)
+        manager.tracker.deliverAutonomySeeds()
+        #expect(manager.tracker.deliverAutonomySeed(sessionID: manager.session.id) == nil)
+        #expect(manager.pane.delivered.isEmpty && manager.coordinator.held.isEmpty)
     }
 }

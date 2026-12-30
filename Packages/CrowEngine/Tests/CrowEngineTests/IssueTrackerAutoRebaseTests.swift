@@ -189,9 +189,11 @@ struct IssueTrackerAutoRebaseTests {
         #expect(IssueTracker.sessionEligibleForAutoRebase(work))
     }
 
-    @Test func excludesManagerSession() {
+    /// Every Manager, not only the primary one (crow#2089).
+    @Test func excludesManagerSessions() {
         let manager = Session(id: AppState.managerSessionID, name: "Manager", kind: .manager)
         #expect(!IssueTracker.sessionEligibleForAutoRebase(manager))
+        #expect(!IssueTracker.sessionEligibleForAutoRebase(Session(name: "Manager 2", kind: .manager)))
     }
 
     // MARK: - Failed-rebase retry policy

@@ -139,7 +139,8 @@ struct SelfReviewMergeGatePolicyTests {
         #expect(AutoMergeController.sessionEligibleForAutoMerge(Session(name: "w", kind: .work)))
         #expect(AutoMergeController.sessionEligibleForAutoMerge(Session(name: "j", kind: .job)))
         #expect(!AutoMergeController.sessionEligibleForAutoMerge(Session(name: "r", kind: .review)))
-        #expect(!AutoMergeController.sessionEligibleForAutoMerge(Session(name: "m", kind: .manager)))
+        // crow#2089: one with a PR linked is that PR's session.
+        #expect(AutoMergeController.sessionEligibleForAutoMerge(Session(name: "m", kind: .manager)))
     }
 
     // MARK: - The record keeps the status

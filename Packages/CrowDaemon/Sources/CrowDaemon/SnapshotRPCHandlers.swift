@@ -440,8 +440,10 @@ func snapshotLiveSessions(
             // mirrors native `canDispatchQuickAction`. The web disables the
             // quick-action buttons when false (CROW-749). An SDK session has
             // no terminal: its quick actions go to its runtime (crow#1623).
-            canDispatch: terminals.contains { $0.isManaged } || session.agentRuntime == .sdk,
-            canDirectMerge: AutoRespondCoordinator.supportsDirectMerge(session: session),
+            // A terminal Manager's agent pane counts for a click (crow#2089).
+            canDispatch: AutoRespondCoordinator.canDispatchQuickActions(session, appState: appState),
+            canDirectMerge: AutoRespondCoordinator.supportsDirectMerge(
+                session: session, links: appState.links(for: id)),
             onMergeTrain: storedPRLink.flatMap { CIQueueTracked.parse(url: $0.url) }
                 .map { trainRepos.contains($0.repo.lowercased()) } ?? false,
             prStatus: appState.prStatus[id],

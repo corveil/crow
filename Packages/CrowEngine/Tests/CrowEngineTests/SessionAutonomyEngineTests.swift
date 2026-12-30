@@ -147,16 +147,16 @@ struct SessionAutonomyEngineTests {
         func calls(with argument: String) -> [[String]] { shell.calls.filter { $0.contains(argument) } }
     }
 
-    /// A work session with a linked PR, ticketless unless `ticket`, and stored,
-    /// as crowd's own are.
+    /// A work session (or another `kind`) with a linked PR, ticketless unless
+    /// `ticket`, and stored, as crowd's own are.
     static func harness(
-        setting: SessionAutonomy? = nil, ticket: Bool = false,
+        setting: SessionAutonomy? = nil, ticket: Bool = false, kind: SessionKind = .work,
         workspaces: [WorkspaceInfo] = [], shell: ScriptedGitHub = ScriptedGitHub(),
         autoMergeEnabledAt: Date? = nil
     ) -> Harness {
         let state = AppState()
         let session = Session(
-            name: "feature/x", kind: .work, ticketURL: ticket ? ticketURL : nil, provider: .github,
+            name: "feature/x", kind: kind, ticketURL: ticket ? ticketURL : nil, provider: .github,
             autoMergeEnabledAt: autoMergeEnabledAt, mergeSetting: setting.map { .chosen($0) })
         state.sessions = [session]
         state.links[session.id] = [SessionLink(sessionID: session.id, label: "PR #42", url: prURL, linkType: .pr)]
@@ -253,14 +253,19 @@ struct SessionAutonomyEngineTests {
         #expect(held.setting?.mode == .hold)
     }
 
-    @Test func managersAndReviewsHaveNoSetting() async {
-        for kind in [SessionKind.manager, .review] {
-            let h = Self.harness()
-            h.state.sessions[0].kind = kind
-            await #expect(throws: SessionActionError.self) {
+    /// A Manager with one linked has a setting: `ManagerOwnsPRTests`.
+    @Test func aReviewAndAManagerWithNoPRHaveNoSetting() async {
+        for (kind, error) in [
+            (SessionKind.manager, SessionActionError.managerHasNoPR("set-autonomy")),
+            (.review, .reviewSession("set-autonomy")),
+        ] {
+            let h = Self.harness(kind: kind)
+            if kind == .manager { h.state.links[h.session.id] = [] }
+            await #expect(throws: error) {
                 _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
             }
             #expect(h.tracker.autonomy(for: h.state.sessions[0]) == nil)
+            #expect(h.shell.calls.isEmpty)
         }
     }
 

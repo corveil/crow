@@ -327,7 +327,7 @@ public final class PRLinkReconciler {
 
         struct Candidate { let sessionID: UUID; let linkID: UUID; let url: String; let slug: String }
         var candidates: [Candidate] = []
-        for session in appState.sessions where !session.isManager {
+        for session in appState.sessions {
             for link in appState.links(for: session.id) where link.linkType == .pr {
                 // A canonical link is already in the payload — skip it, so the
                 // steady-state path never resolves a redirect.
@@ -377,6 +377,14 @@ public final class PRLinkReconciler {
             let old = links[i].url
             links[i].url = newURL
             appState.links[c.sessionID] = links
+            // A Manager's setting counts only for the PR it was stored for
+            // (crow#2089), and this is still that PR.
+            if let session = appState.sessions.first(where: { $0.id == c.sessionID }), session.isManager,
+               var setting = session.mergeSetting, let seen = setting.label,
+               seen.prURL.caseInsensitiveCompare(old) == .orderedSame {
+                setting.label = .init(prURL: newURL, present: seen.present)
+                owner.storeMergeSetting(sessionID: c.sessionID, setting)
+            }
             CrowLog.automation(
                 "pr-link canonicalize: session=\(c.sessionID.uuidString) "
                 + "rewrote aliased PR link \(old) → \(newURL)")

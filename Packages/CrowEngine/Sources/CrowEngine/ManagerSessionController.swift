@@ -360,6 +360,9 @@ final class ManagerSessionController {
         if session.agentKind == .muse {
             syncMuseMCPBridge()
         }
+        // crow#2089: the trailer on its commits, in the same file. Before the
+        // `crowPath` guard below: it needs no `crow` binary.
+        ManagerCommitTrailer.writeSettings(for: session, dirPath: dirPath, enabled: owner.attributionTrailersOn)
         // Clean up any hook config a *previous* Manager agent left in dirPath, so
         // switching the Manager's agent (e.g. Cursor → Claude) doesn't leave a
         // stale `.cursor/hooks.json` pointing at a dead manager UUID. The

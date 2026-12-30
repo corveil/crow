@@ -16,6 +16,8 @@ import Foundation
 public enum SessionActionError: Error, LocalizedError, Equatable {
     case sessionNotFound
     case managerSession(String)
+    /// A Manager with no PR linked asked for something about its PR (crow#2089).
+    case managerHasNoPR(String)
     case reviewSession(String)
     case noTicketURL(String)
     case noPRLink(String)
@@ -35,6 +37,9 @@ public enum SessionActionError: Error, LocalizedError, Equatable {
             "Session not found"
         case .managerSession(let verb):
             "\(verb) does not apply to Manager sessions"
+        case .managerHasNoPR(let verb):
+            "\(verb) needs a linked PR, and this Manager has no PR linked — attach one with "
+                + "`crow add-link --type pr --url …`"
         case .reviewSession(let verb):
             "\(verb) does not apply to review sessions: Crow's auto-merge watcher never merges for them"
         case .noTicketURL(let verb):

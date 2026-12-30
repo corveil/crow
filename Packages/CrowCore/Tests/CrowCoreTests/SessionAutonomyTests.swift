@@ -87,9 +87,50 @@ struct SessionAutonomyTests {
     }
 
     @Test(arguments: [SessionKind.manager, .review])
-    func aManagerOrReviewSessionHasNone(kind: SessionKind) {
+    func aReviewSessionOrAManagerWithNoPRHasNone(kind: SessionKind) {
         let session = Session(name: "m", kind: kind, mergeSetting: .init(mode: .ship, source: .set))
-        #expect(SessionAutonomy.resolve(session: session, links: [], repoNames: [], config: AppConfig()) == nil)
+        let ticket = SessionLink(
+            sessionID: session.id, label: "Issue", url: "https://github.com/acme/docs/issues/1", linkType: .ticket)
+        for links in [[], [ticket]] {
+            #expect(SessionAutonomy.resolve(session: session, links: links, repoNames: [], config: AppConfig()) == nil)
+        }
+        let withPR = SessionAutonomy.resolve(
+            session: session, links: [Self.pr("acme/docs")], repoNames: [], config: AppConfig())
+        #expect((withPR == nil) == (kind == .review))
+    }
+
+    /// crow#2089: neither the ship list nor the workspace's default moves a
+    /// Manager's PR, where they do move a work session's.
+    @Test func aManagersPRStartsAsAskMeWhateverTheDefaults() {
+        let manager = Session(id: Self.id, name: "Manager 2", kind: .manager)
+        for workspace in [
+            WorkspaceInfo(name: "Acme", fullSendRepos: ["acme/docs"]),
+            WorkspaceInfo(name: "Acme", defaultMergeSetting: .ship),
+        ] {
+            func start(_ session: Session) -> SessionAutonomy.Resolution? {
+                SessionAutonomy.resolve(
+                    session: session, links: [Self.pr("acme/docs")], repoNames: ["docs"], workspaceNames: ["Acme"],
+                    config: AppConfig(workspaces: [workspace]))
+            }
+            #expect(start(manager) == .init(mode: .ask, source: .default))
+            #expect(start(Self.session)?.mode == .ship)
+        }
+    }
+
+    /// A Manager outlives its PRs, so a choice counts for the PR it was made for.
+    @Test func aManagersStoredSettingCountsForItsPROnly() {
+        let docs = Self.pr("acme/docs")
+        func resolve(_ kind: SessionKind, label: StoredMergeSetting.SeenLabel?) -> SessionAutonomy? {
+            var stored = StoredMergeSetting(mode: .ship, source: .set)
+            stored.label = label
+            let session = Session(id: Self.id, name: "m", kind: kind, mergeSetting: stored)
+            return SessionAutonomy.resolve(session: session, links: [docs], repoNames: [], config: AppConfig())?.mode
+        }
+        #expect(resolve(.manager, label: .init(prURL: docs.url, present: true)) == .ship)
+        #expect(resolve(.manager, label: .init(prURL: docs.url.uppercased(), present: false)) == .ship)
+        #expect(resolve(.manager, label: .init(prURL: Self.pr("acme/api").url, present: true)) == .ask)
+        #expect(resolve(.manager, label: nil) == .ask)
+        #expect(resolve(.work, label: nil) == .ship)
     }
 
     @Test func twoWorkspacesThatDisagreeGiveTheTighterDefault() {
@@ -292,9 +333,13 @@ struct SessionAutonomyTests {
         var again = Self.migrated(Self.session, config: Self.config(trialOn: true))
         #expect(!MergeSettingMigration.migrate(
             &again, links: [], worktrees: [], config: Self.config(trialOn: true)))
-        // Neither a Manager nor a review session has one.
-        let review = Session(name: "r", kind: .review)
-        #expect(Self.migrated(review, config: Self.config(trialOn: true)).mergeSetting == nil)
+        // Neither a Manager nor a review session had one.
+        for kind in [SessionKind.manager, .review] {
+            var other = Session(name: "r", kind: kind)
+            #expect(!MergeSettingMigration.migrate(
+                &other, links: [Self.pr("acme/docs")], worktrees: [], config: Self.config(trialOn: true)))
+            #expect(other.mergeSetting == nil)
+        }
         // The trial turned off, or on, for one session.
         let out = Session(name: "o", experimentOverrides: ["session.autonomy": false])
         #expect(Self.migrated(out, config: Self.config(trialOn: true)).mergeSetting == nil)

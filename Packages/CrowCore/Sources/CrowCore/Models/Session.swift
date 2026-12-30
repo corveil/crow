@@ -386,7 +386,11 @@ public struct Session: Identifiable, Codable, Sendable {
     public var nestingParentID: UUID? { familyParentID ?? parentSessionID }
 
     /// Whether this session is a Manager (orchestration) session. Managers run
-    /// Claude Code in the devRoot and are excluded from PR/issue tracking.
+    /// their agent in the devRoot and never move through the ticket lifecycle:
+    /// Crow finds no PR or ticket for one, and nothing completes, archives or
+    /// deletes it but the operator. One with a `.pr` link is that PR's session
+    /// for its status, merge setting and merging (crow#2089), but Crow never
+    /// prompts it about the PR by itself. One without has no merge setting.
     public var isManager: Bool { kind == .manager }
 
     /// Whether crowd parked this SDK session's idle runner (crow#1818) and the

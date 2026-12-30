@@ -15,15 +15,16 @@ import CrowProvider
 // (`AutoMergeController.AutoMergeSkipReason` / `.AutoMergeOutcome`) and the
 // `@testable` / `IssueTracker.*` facade call sites stay put.
 extension AutoMergeController {
-    /// Whether the watcher evaluates `session` at all: not the Manager, and
-    /// not a review session (CROW-1767). Before self-review a review session's
-    /// PR was someone else's, so the authorship check (`noCrowSessionTrailer`)
-    /// stopped it. A self-review session shares its PR with the local work
+    /// Whether the watcher evaluates `session` at all: not a review session
+    /// (CROW-1767). A Manager counts, since it can have a PR linked (crow#2089);
+    /// one without has nothing to evaluate, like any session with no PR.
+    ///
+    /// Before self-review a review session's PR was someone else's, so the
+    /// authorship check (`noCrowSessionTrailer`) stopped it. A self-review session shares its PR with the local work
     /// session that wrote it, so that check passes, and the review session
-    /// would publish verdicts and race the work session to merge. Same rule as
-    /// `AutoRebaseController.sessionEligibleForAutoRebase`.
+    /// would publish verdicts and race the work session to merge.
     nonisolated static func sessionEligibleForAutoMerge(_ session: Session) -> Bool {
-        !session.isManager && session.kind != .review
+        session.kind != .review
     }
 
     nonisolated static func shouldAttemptAutoMerge(pr: ViewerPR, session: Session) -> Bool {
@@ -168,7 +169,8 @@ extension AutoMergeController {
                 return AutoMergeState(
                     phase: .blocked, reason: rawValue,
                     message: "No commit on this PR carries a Crow-Session trailer matching a "
-                        + "known session, so Crow won't merge it.",
+                        + "known session, so Crow won't merge it. Push a commit with the trailer and run "
+                        + "crow retry-auto-merge, or merge it yourself with Merge PR.",
                     permanent: true)
             case .backendLacksAutoMerge:
                 return AutoMergeState(

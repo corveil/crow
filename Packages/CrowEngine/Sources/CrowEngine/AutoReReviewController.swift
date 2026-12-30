@@ -122,11 +122,11 @@ final class AutoReReviewController {
         return nil
     }
 
-    /// Sessions eligible to have their PR re-requested. Same exclusions as
-    /// auto-rebase: the Manager owns no PR, and a review session's linked PR
-    /// belongs to somebody else.
+    /// Sessions eligible to have their PR re-requested: all but a review
+    /// session, whose linked PR belongs to somebody else. A Manager's PR counts
+    /// (crow#2089): this asks the reviewers, never the Manager.
     nonisolated static func sessionEligibleForAutoReReview(_ session: Session) -> Bool {
-        session.id != AppState.managerSessionID && session.kind != .review
+        session.kind != .review
     }
 
     /// Re-request review on PRs whose CHANGES_REQUESTED findings have been
@@ -175,6 +175,9 @@ final class AutoReReviewController {
             guard let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { continue }
             guard !autoReRequestInFlight.contains(prLink.url) else { continue }
             guard let pr = byURL[prLink.url] else { continue }
+            // A PR it shares with a work session is that session's: its agent
+            // may still be fixing while the Manager is idle (crow#2089).
+            if session.isManager, owner.owningSession(linkingPR: prLink.url)?.id != session.id { continue }
 
             let status = IssueTracker.buildPRStatus(from: pr)
             // The gate as the watcher and `crow merge-gate` ask it: only a
