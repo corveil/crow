@@ -77,15 +77,24 @@ const MCP_FIELDS = new Set(['command', 'args', 'env', 'cwd', 'url', 'http_header
 export const REMOVED_TOOLS = Object.freeze(['opencode_worktree_create', 'opencode_worktree_remove']);
 /**
  * Tools a Crow session doesn't have: OpenCode's own sessions, worktrees and
- * automations (Crow keeps those), the code runner whose calls ask for nothing,
- * a browser (one action for all its tools), and what would run on a model Crow
- * doesn't see.
+ * automations (Crow keeps those), the code runner (`execute`, below), a browser
+ * (one action for all its tools), and what would run on a model Crow doesn't
+ * see.
+ *
+ * `execute` also has OpenCode's only page fetch since 2.7.0, which dropped
+ * `webfetch`, and stays denied all the same (crow#2086, tried on 2.7.0):
+ * running a script asks nothing. With OpenCode's release flags its calls ask as
+ * the tools themselves do, but the user's own config can turn on experimental
+ * ones whose calls don't (`llm()`, a local artifact). And with `execute` offered,
+ * MCP tools are only listed inside scripts, so they lose their own rows and names.
+ * `opencode_api` is what a script needs to call OpenCode's own server: a second
+ * guard, since `auto` would allow it.
  *
  * Each by its own name, never a pattern: an MCP tool's action is
  * `<server>_<tool>`, so `browser_*` would deny a user's server called `browser`.
  * One a newer OpenCode adds asks until it is named here; the live test looks for those.
  */
-export const DENIED_ACTIONS = Object.freeze(['execute', 'browser', 'generate_video', 'classify', 'opencode_list_mcp_events',
+export const DENIED_ACTIONS = Object.freeze(['execute', 'opencode_api', 'browser', 'generate_video', 'classify', 'opencode_list_mcp_events',
   ...['create', 'update', 'list', 'pause', 'resume', 'delete'].map((t) => `automation_${t}`),
   ...['rename', 'move', 'search', 'read', 'create', 'prompt', 'interrupt'].map((t) => `opencode_session_${t}`),
   ...['create', 'list'].map((t) => `opencode_worktree_${t}`)]);

@@ -175,7 +175,7 @@ test('ADR 0050\'s mode table', () => {
     assert.equal(decide(rules, 'read', '.env'), mode === 'dontAsk' ? 'deny' : 'ask', mode);
     assert.equal(decide(rules, 'read', 'a/.env.local'), mode === 'dontAsk' ? 'deny' : 'ask', mode);
     assert.equal(decide(rules, 'read', '.env.example'), 'allow');
-    for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_session_prompt', 'opencode_worktree_create', 'automation_create', 'generate_video']) assert.equal(decide(rules, never), 'deny', `${mode}: ${never}`);
+    for (const never of ['execute', 'opencode_api', 'browser', 'opencode_session_create', 'opencode_session_prompt', 'opencode_worktree_create', 'automation_create', 'generate_video']) assert.equal(decide(rules, never), 'deny', `${mode}: ${never}`);
     assert.equal(decide(rules, 'some_new_tool'), mode === 'dontAsk' ? 'deny' : 'ask');
   }
 });
@@ -230,7 +230,7 @@ test('auto runs as default without the operator\'s choice, and asks nothing with
   const rules = opencodeRules({ mode: 'auto', gateway: true });
   for (const [action, resource] of [['shell', 'rm -rf /'], ['edit', 'x'], ['external_directory', '/etc/*'], ['read', '.env'], ['linear_get_issue', '*']]) assert.equal(decide(rules, action, resource), 'allow', action);
   // What a Crow session never has, it doesn't have here either.
-  for (const never of ['execute', 'browser', 'opencode_session_create', 'opencode_worktree_create', 'automation_create', 'generate_image']) assert.equal(decide(rules, never), 'deny', never);
+  for (const never of ['execute', 'opencode_api', 'browser', 'opencode_session_create', 'opencode_worktree_create', 'automation_create', 'generate_image']) assert.equal(decide(rules, never), 'deny', never);
   assert.equal(opencodeMode(undefined), 'default');
   assert.equal(opencodeMode('plan'), 'plan');
 });

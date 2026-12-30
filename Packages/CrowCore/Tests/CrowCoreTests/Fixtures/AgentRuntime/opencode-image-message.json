@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T22:22:15.131Z",
+    "at": "2026-12-30T14:14:10.576Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d4140bdacfferYcKCUICIAnCVp",
+      "conversation_id": "ses_d38b2de73ffeFfuZ0dkoktlPCu",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,14 +60,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T22:22:15.216Z",
+    "at": "2026-12-30T14:14:10.780Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140bdacfferYcKCUICIAnCVp:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d38b2de73ffeFfuZ0dkoktlPCu:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:15.131Z",
+      "started_at": "2026-12-30T14:14:10.576Z",
       "text": "What is in this picture?",
       "images": [
         {
@@ -77,29 +77,29 @@
         }
       ],
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:15.216Z"
+      "completed_at": "2026-12-30T14:14:10.780Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T22:22:15.216Z",
+    "at": "2026-12-30T14:14:10.780Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4140bdacfferYcKCUICIAnCVp:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d38b2de73ffeFfuZ0dkoktlPCu:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T22:22:15.339Z",
+    "at": "2026-12-30T14:14:10.977Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140bdacfferYcKCUICIAnCVp:msg_2bebf42ab001PsOVNW7ff3G5a4#text0",
+      "item_id": "item:opencode:ses_d38b2de73ffeFfuZ0dkoktlPCu:msg_2c74d2257001bc73l3HmUATGyp#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "One pixel."
@@ -109,23 +109,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T22:22:15.339Z",
+    "at": "2026-12-30T14:14:10.977Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140bdacfferYcKCUICIAnCVp:msg_2bebf42ab001PsOVNW7ff3G5a4#text0",
+      "item_id": "item:opencode:ses_d38b2de73ffeFfuZ0dkoktlPCu:msg_2c74d2257001bc73l3HmUATGyp#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:15.338Z",
+      "started_at": "2026-12-30T14:14:10.977Z",
       "text": "One pixel.",
-      "completed_at": "2026-12-28T22:22:15.339Z"
+      "completed_at": "2026-12-30T14:14:10.977Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T22:22:15.363Z",
+    "at": "2026-12-30T14:14:11.031Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -139,7 +139,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T22:22:15.363Z",
+    "at": "2026-12-30T14:14:11.032Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -149,7 +149,7 @@
         "output_tokens": 20,
         "cache_read_input_tokens": 30
       },
-      "duration_ms": 147
+      "duration_ms": 252
     }
   }
 ]
