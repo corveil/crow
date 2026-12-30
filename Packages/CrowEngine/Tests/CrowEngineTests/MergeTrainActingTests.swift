@@ -87,6 +87,28 @@ struct MergeTrainActingTests {
         #expect(t.cars(train).isEmpty)
     }
 
+    /// A PR that a Manager links too is on it for the work session, wherever
+    /// the Manager is in the list (crow#2089).
+    @Test func aPRSharedWithAManagerMergesForTheWorkSession() async {
+        t.add(1)
+        let work = t.box.sessions[1]!
+        t.appState.sessions[0].status = .completed
+        let manager = Session(name: "Manager 2", kind: .manager)
+        t.appState.sessions.insert(manager, at: 0)
+        t.appState.links[manager.id] = t.appState.links(for: work)
+        for id in [manager.id, work] {
+            t.box.settings[id] = .ship
+            t.appState.prStatus[id] = PRStatus(checksPass: .unknown, reviewStatus: .approved, isOpen: true)
+        }
+        t.gh.label(1, .success)
+        let train = t.train(acting: true)
+        var merged: [UUID] = []
+        train.onMerged = { id, _, _ in merged.append(id) }
+        await t.tick(train)
+        #expect(t.gh.writes == ["merge 1"])
+        #expect(merged == [work])
+    }
+
     /// A finished session's merged PR isn't read again on every tick.
     @Test func aFinishedSessionsMergedPRIsNotRead() async {
         t.add(1)

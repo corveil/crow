@@ -111,6 +111,87 @@ final class ManagerCommitTrailerTests {
         #expect(try trailers(in: Self.run(["git", "log", "-1", "--format=%B"], cwd: main, env: [:]).out) == 1)
     }
 
+    enum Replay: String, CaseIterable, Sendable {
+        case rebase, rebaseApply, rebaseConflict, reword, cherryPick, cherryPickRange, cherryPickConflict
+        case cherryPickConflictCommit, reuseMessage
+    }
+
+    /// Commits someone else wrote stay theirs when the Manager moves them, so a
+    /// PR they wrote doesn't become Crow's to merge. In both ref formats:
+    /// `CHERRY_PICK_HEAD` is a file in one of them only.
+    @Test(.enabled(if: gitRunsConfigHooks), arguments: Replay.allCases, ["files", "reftable"])
+    func aReplayedCommitKeepsItsMessage(replay: Replay, refs: String) throws {
+        let main = "\(root)/repo"
+        try FileManager.default.createDirectory(atPath: main, withIntermediateDirectories: true)
+        let env = environment().merging(["GIT_EDITOR": "true"]) { _, new in new }
+        @discardableResult
+        func git(_ args: [String], as env: [String: String], fails: Bool = false) throws -> String {
+            let done = try Self.run(["git"] + args, cwd: main, env: env)
+            #expect((done.status != 0) == fails, "git \(args.joined(separator: " ")): \(done.out)")
+            return done.out
+        }
+        func write(_ text: String, _ file: String) throws {
+            try text.write(toFile: "\(main)/\(file)", atomically: true, encoding: .utf8)
+        }
+        func human(_ message: String, _ file: String) throws {
+            try write(message, file)
+            try git(["add", "."], as: [:])
+            try git(["commit", "-q", "-m", message], as: ["GIT_AUTHOR_NAME": "Human"])
+        }
+        try git(["init", "-q", "--ref-format=\(refs)", "-b", "main"], as: [:])
+        try human("Base", "shared")
+        try git(["checkout", "-q", "-b", "theirs"], as: [:])
+        try human("Theirs 1", "one")
+        try human("Theirs 2", "shared")
+        try git(["checkout", "-q", "main"], as: [:])
+        try human("Main moves", "other")
+        let conflicts: [Replay] = [.rebaseConflict, .cherryPickConflict, .cherryPickConflictCommit]
+        if conflicts.contains(replay) { try human("Main conflicts", "shared") }
+        func resolve() throws {
+            try write("resolved", "shared")
+            try git(["add", "shared"], as: env)
+        }
+
+        switch replay {
+        case .rebase: try git(["rebase", "-q", "main", "theirs"], as: env)
+        case .rebaseApply: try git(["rebase", "-q", "--apply", "main", "theirs"], as: env)
+        case .rebaseConflict:
+            try git(["rebase", "main", "theirs"], as: env, fails: true)
+            try resolve()
+            try git(["rebase", "--continue"], as: env)
+        case .reword:
+            try git(["checkout", "-q", "theirs"], as: env)
+            try git(
+                ["rebase", "-q", "-i", "main"],
+                as: env.merging(["GIT_SEQUENCE_EDITOR": "sed -i.bak s/^pick/reword/"]) { _, new in new })
+        case .cherryPick: try git(["cherry-pick", "theirs~1"], as: env)
+        case .cherryPickRange: try git(["cherry-pick", "main~1..theirs"], as: env)
+        case .cherryPickConflict:
+            try git(["cherry-pick", "theirs"], as: env, fails: true)
+            try resolve()
+            try git(["cherry-pick", "--continue"], as: env)
+        case .cherryPickConflictCommit:
+            try git(["cherry-pick", "theirs"], as: env, fails: true)
+            try resolve()
+            try git(["commit", "-q", "--no-edit"], as: env)
+        case .reuseMessage:
+            try resolve()
+            try git(["commit", "-q", "-C", "theirs"], as: env)
+        }
+        let log = try git(["log", "--format=%an: %B"], as: [:])
+        #expect(log.contains("Human: Theirs"), "it was replayed")
+        #expect(!log.contains("Crow-Session") && !log.contains("Co-Authored-By"), "\(log)")
+        #expect(IssueTracker.extractCrowSessionUUIDs(from: log).isEmpty)
+
+        // What the Manager writes itself next has the trailer again.
+        #expect(try commit("Mine", in: main, env: env).contains(trailer))
+        try git(["revert", "--no-edit", "HEAD~1"], as: env)
+        #expect(try trailers(in: git(["log", "-1", "--format=%B"], as: [:])) == 1, "a revert is a new commit")
+        // And keeps it, once, when its own commits are replayed.
+        try git(["rebase", "-q", "--force-rebase", "HEAD~2"], as: env)
+        #expect(try trailers(in: git(["log", "-2", "--format=%B"], as: [:])) == 2)
+    }
+
     /// A worktree that belongs to a session is that session's.
     @Test(.enabled(if: gitRunsConfigHooks)) func aSessionsOwnWorktreeIsLeftToItsHook() throws {
         let main = try repo()
@@ -170,6 +251,8 @@ final class ManagerCommitTrailerTests {
         #expect(try message("Add x\n", env: ["CROW_SESSION_ID": "  "]) == "Add x\n")
         #expect(try message("# only a template\n", env: env) == "# only a template\n")
         #expect(try message("Merge\n", ["merge"], env: env) == "Merge\n")
+        #expect(try message("Theirs\n", ["commit", "abc1234"], env: env) == "Theirs\n")
+        #expect(try message("Amended\n", ["commit", "HEAD"], env: env).contains(trailer))
     }
 
     // MARK: - Who gets it

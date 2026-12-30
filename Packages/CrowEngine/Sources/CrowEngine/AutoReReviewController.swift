@@ -175,6 +175,9 @@ final class AutoReReviewController {
             guard let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { continue }
             guard !autoReRequestInFlight.contains(prLink.url) else { continue }
             guard let pr = byURL[prLink.url] else { continue }
+            // A PR it shares with a work session is that session's: its agent
+            // may still be fixing while the Manager is idle (crow#2089).
+            if session.isManager, owner.owningSession(linkingPR: prLink.url)?.id != session.id { continue }
 
             let status = IssueTracker.buildPRStatus(from: pr)
             // The gate as the watcher and `crow merge-gate` ask it: only a

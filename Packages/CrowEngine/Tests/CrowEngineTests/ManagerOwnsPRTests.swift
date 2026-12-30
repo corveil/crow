@@ -210,13 +210,9 @@ struct ManagerOwnsPRTests {
     @Test func aManagerAndAWorkSessionShareOneSettingAndOneMerge() async throws {
         // The Manager's own default is stricter than the work session's Ship,
         // and doesn't beat a Ship somebody chose.
-        let h = Base.harness(setting: .ship, shell: GitHub(labels: ["crow:merge"], latestReviewStates: ["APPROVED"]))
-        h.shell.crowSession = h.session.id
-        let manager = Session(name: "Manager 2", kind: .manager)
         // First in the list: the work session still answers for the PR.
-        h.state.sessions.insert(manager, at: 0)
-        h.state.links[manager.id] = [SessionLink(sessionID: manager.id, label: "PR", url: Base.prURL, linkType: .pr)]
-        h.tracker.store.mutate { $0.sessions = h.state.sessions }
+        let h = try await sharedWithAManagerFirst()
+        let manager = h.state.sessions[0]
         #expect(h.tracker.owningSession(linkingPR: Base.prURL)?.id == h.session.id)
         func modes() -> [SessionAutonomy?] { h.state.sessions.map { h.tracker.autonomy(for: $0)?.mode } }
         #expect(modes() == [.ship, .ship])
@@ -238,6 +234,79 @@ struct ManagerOwnsPRTests {
             try await Base.drain(h)
         }
         #expect(merges(h).count == 1)
+    }
+
+    /// With the Manager first in the list, the work session still gets the
+    /// merge and its notification.
+    @Test func aPollCreditsASharedPRsMergeToTheWorkSession() async throws {
+        let h = try await sharedWithAManagerFirst()
+        let green = Base.pr(reviewDecision: "APPROVED", latestReviewStates: ["APPROVED"])
+        var told: [UUID] = []
+        h.tracker.onAutoMergeEnabled = { id, _, _ in told.append(id) }
+        h.tracker.autoMerge.applyAutoMerge(viewerPRs: [green])
+        try await Base.drain(h)
+        #expect(merges(h).count == 1)
+        #expect(told == [h.session.id])
+        #expect(h.state.sessions.map { $0.autoMergeEnabledAt != nil } == [false, true])
+    }
+
+    /// Ship set from the Manager merges at once, for the work session too.
+    @Test(arguments: [false, true])
+    func shipFromTheManagerCreditsTheWorkSession(byLabelVerb: Bool) async throws {
+        let h = try await sharedWithAManagerFirst()
+        let manager = h.state.sessions[0].id
+        var told: [UUID] = []
+        h.tracker.onAutoMergeEnabled = { id, _, _ in told.append(id) }
+        h.tracker.autoMerge.targetedPRFetch = { _ in .init(prs: [Self.approved], complete: true, events: []) }
+        if byLabelVerb {
+            _ = try await h.tracker.addMergeLabel(sessionID: manager)
+        } else {
+            _ = try await h.tracker.setMergeSetting(sessionID: manager, to: .ship)
+        }
+        try await Base.drain(h)
+        #expect(merges(h).count == 1)
+        #expect(told == [h.session.id])
+    }
+
+    /// Ship, with a Manager that links the same PR listed before the session.
+    func sharedWithAManagerFirst() async throws -> Base.Harness {
+        let h = Base.harness(setting: .ship, shell: GitHub(labels: ["crow:merge"], latestReviewStates: ["APPROVED"]))
+        h.shell.crowSession = h.session.id
+        let manager = Session(name: "Manager 2", kind: .manager)
+        h.state.sessions.insert(manager, at: 0)
+        h.state.links[manager.id] = [SessionLink(sessionID: manager.id, label: "PR", url: Base.prURL, linkType: .pr)]
+        h.tracker.store.mutate { $0.sessions = h.state.sessions }
+        return h
+    }
+
+    /// The review was answered with a commit, so the reviewer is asked again,
+    /// but not while the work session's agent still works, however idle the
+    /// Manager is. A Manager's own PR has only the Manager to wait for.
+    @Test func anIdleManagerDoesNotReRequestReviewWhileTheWorkSessionWorks() async throws {
+        let fixed = PRRecord(
+            number: 42, url: Base.prURL, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED",
+            reviewDecision: "CHANGES_REQUESTED", isDraft: false, headRefName: "feature/x", headRefOid: "abc1234",
+            baseRefName: "main", repoNameWithOwner: "acme/tools", labels: [], checksState: "SUCCESS",
+            latestReviewStates: ["CHANGES_REQUESTED"], lastChangesRequestedAt: Date(timeIntervalSince1970: 1_000),
+            lastSubstantiveCommitAt: Date(timeIntervalSince1970: 2_000),
+            changesRequestedReviewerLogins: ["reviewer"])
+        for (shared, activity, asks) in [
+            (true, AgentActivityState.working, false), (true, .done, true), (false, .done, true), (false, .working, false),
+        ] {
+            let h = shared ? try await sharedWithAManagerFirst() : try await manager()
+            h.tracker.autoReRequestReviewProvider = { true }
+            if shared {
+                let pane = SessionTerminal(sessionID: h.session.id, name: "Claude", cwd: "/work", isManaged: true)
+                h.state.terminals[h.session.id] = [pane]
+                h.state.terminalReadiness[pane.id] = .agentLaunched
+            }
+            h.state.hookState(for: h.session.id).activityState = activity
+            h.tracker.autoReReview.applyAutoReRequestReview(viewerPRs: [fixed])
+            for _ in 0..<50 where !h.shell.calls.contains(where: { $0.contains("--add-reviewer") }) {
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            #expect(h.shell.calls.contains { $0.contains("--add-reviewer") } == asks, "\(shared) \(activity)")
+        }
     }
 
     /// Where the merge train acts, Merge PR puts a Manager's PR on it.

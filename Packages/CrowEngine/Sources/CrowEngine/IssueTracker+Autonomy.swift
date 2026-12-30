@@ -10,6 +10,14 @@ import CrowProvider
 // PR (`AutoMergeController`), and the verbs below report the gate and turn a
 // PR into a draft on pushback. The agent only judges what counts as pushback.
 
+extension AppState {
+    /// Every session, Managers after the others, each group in its own order.
+    /// For a loop where the first session that links a PR acts for it.
+    var sessionsManagersLast: [Session] {
+        sessions.filter { !$0.isManager } + sessions.filter(\.isManager)
+    }
+}
+
 extension IssueTracker {
     /// The merge setting in force for `session`, or nil for a review session and
     /// for a Manager with no PR linked. See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
@@ -210,13 +218,15 @@ extension IssueTracker {
             await autoMerge.noticeGitHubAutoMergeOff(sessionID: sessionID, prURL: prLink.url)
         }
         if ship, warnings.isEmpty {
-            // Judge the PR now, on a fresh read, not on the next poll.
+            // Judge the PR now, on a fresh read, not on the next poll. For the
+            // session the PR belongs to, which its merge is credited to.
+            let owning = owningSession(linkingPR: prLink.url) ?? session
             if let unlabeled {
-                autoMerge.evaluateTargeted(session: session, prURL: prLink.url, fetched: unlabeled, trigger: "Ship")
+                autoMerge.evaluateTargeted(session: owning, prURL: prLink.url, fetched: unlabeled, trigger: "Ship")
             } else {
-                await autoMerge.reevaluateAutoMergeAfterLabel(session: session, prURL: prLink.url)
+                await autoMerge.reevaluateAutoMergeAfterLabel(session: owning, prURL: prLink.url)
             }
-            if let warning = autoMergeWarning(sessionID: sessionID) { warnings.append(warning) }
+            if let warning = autoMergeWarning(sessionID: owning.id) { warnings.append(warning) }
         }
         return warnings
     }

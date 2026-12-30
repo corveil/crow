@@ -14,7 +14,9 @@ import Foundation
 /// - **In its environment**, for every agent: git's config-based hooks
 ///   (`hook.<name>.event` and `.command`, git 2.54 and later) run ``script`` as
 ///   a `prepare-commit-msg` hook beside whatever hooks the repo has. Nothing is
-///   written into the repo, and an older git ignores the two keys.
+///   written into the repo, and an older git ignores the two keys. A commit
+///   that a rebase or cherry-pick replays keeps its message: someone else may
+///   have written it, and one of the Manager's own has its trailer already.
 /// - **In a Claude Manager's own `.claude/settings.local.json`**:
 ///   `attribution.commit`, as a work session has it, which needs no hook.
 ///
@@ -74,9 +76,20 @@ public enum ManagerCommitTrailer {
         """#
 
     /// How the Manager's does: its own environment, and never in a worktree
-    /// that belongs to a session, whose own hook names that session.
+    /// that belongs to a session, whose own hook names that session. Nor for a
+    /// replayed commit, which this hook, unlike a worktree's, meets on branches
+    /// other people wrote. git runs it for each one a rebase or a cherry-pick
+    /// makes, also when either goes on after a conflict, and for `commit -C`.
+    /// `CHERRY_PICK_HEAD` is asked for as a ref, since a reftable repo has no
+    /// file for it.
     static let managerSessionLookup = #"""
         [ ! -f "$SESSION_ID_FILE" ] || exit 0
+        for REPLAY in rebase-merge rebase-apply; do
+          [ ! -e "$(git rev-parse --git-path "$REPLAY" 2>/dev/null)" ] || exit 0
+        done
+        ! git rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null 2>&1 || exit 0
+        # `commit -C <other>` reuses a message; `--amend` gives HEAD.
+        [ "$COMMIT_SOURCE" != commit ] || [ "${3:-}" = HEAD ] || exit 0
         SESSION_ID="$(printf '%s' "${CROW_SESSION_ID:-}" | tr -d '[:space:]')"
         """#
 
@@ -94,7 +107,8 @@ public enum ManagerCommitTrailer {
                 with: """
                     # trailers to commit messages when missing. For a Manager's commits (crow#2089):
                     # the session id is $CROW_SESSION_ID, and a worktree with a CROW_SESSION_ID file
-                    # is left to its own session's hook. Never blocks a commit.
+                    # is left to its own session's hook. A commit replayed by a rebase or a
+                    # cherry-pick keeps its message. Never blocks a commit.
                     # Written by Crow. Do not edit; Crow rewrites it.
                     """)
             + "\n"

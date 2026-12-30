@@ -405,7 +405,8 @@ public final class MergeTrain {
     /// still are, or one would lose its turn and its suite.
     private func addShipped(in acting: Set<String>, to tracked: inout [String: [CIQueueTracked]]) {
         guard !acting.isEmpty else { return }
-        for session in appState.sessions where AutoMergeController.sessionEligibleForAutoMerge(session) {
+        // The first session that links a PR stands for it on the train.
+        for session in appState.sessionsManagersLast where AutoMergeController.sessionEligibleForAutoMerge(session) {
             guard let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }),
                   let (repo, number) = CIQueueTracked.parse(url: link.url), acting.contains(repo),
                   tracked[repo]?.contains(where: { $0.number == number }) != true,
