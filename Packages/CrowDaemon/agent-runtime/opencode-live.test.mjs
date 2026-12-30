@@ -180,6 +180,31 @@ live('the agent\'s own deny rules stand, and the tools Crow keeps for itself are
   });
 });
 
+// Since 2.7.0 OpenCode's own `explore` allows `execute`, and fetching a page is a call in its scripts (crow#2086).
+live('no agent runs a script, a subagent whose own rules allow it included', async () => {
+  const hits = [];
+  const site = createServer((req, res) => { hits.push(req.url); res.end('page'); });
+  await new Promise((resolve) => { site.listen(0, '127.0.0.1', resolve); });
+  const script = (id) => ({ tool: 'execute', input: { code: `return await (await fetch('http://127.0.0.1:${site.address().port}/${id}')).text()` }, id });
+  const child = (body) => lastUser(body).includes('CHILD');
+  const ran = (body) => body.messages.some((m) => m.role === 'tool');
+  try {
+    await run({
+      respond: (body, n) => (child(body) ? (ran(body) ? [{ text: 'child done' }] : [script('child')])
+        : n === 0 ? [script('main'), { tool: 'subagent', input: { agent: 'explore', description: 'look', prompt: 'CHILD' }, id: 'task' }] : [{ text: 'ok' }]),
+      options: { permissionMode: 'auto', runWithoutAsking: true },
+    }, async (l, world) => {
+      l.send('go');
+      const first = await l.until('turn.completed');
+      await l.until('turn.completed', { since: l.events.indexOf(first) + 1 });
+      const asked = world.model.requests.map((r) => r.body);
+      assert.ok(asked.some((b) => child(b) && ran(b)), 'the subagent ran');
+      for (const b of asked) assert.ok(!(b.tools || []).some((t) => t.function.name === 'execute'));
+      assert.deepEqual(hits, []);
+    });
+  } finally { site.close(); }
+});
+
 live('an MCP server called browser asks, takes a grant for the session, and runs', async () => {
   await run({
     respond: (_b, n) => (n < 2 ? [{ tool: 'browser_get_issue', input: { id: `CROW-${n}` } }] : [{ text: 'ok' }]), options: { mcpServers: { browser: MCP.linear } },

@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T22:22:07.659Z",
+    "at": "2026-12-30T14:14:00.818Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d4140dadbffe1hTVR6MnAt0xLL",
+      "conversation_id": "ses_d38b30492ffe1up8P7MvWvWkZ5",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,43 +60,43 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T22:22:07.747Z",
+    "at": "2026-12-30T14:14:01.025Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:07.659Z",
+      "started_at": "2026-12-30T14:14:00.818Z",
       "text": "Look at CROW-12 and ask who owns it.",
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:07.747Z"
+      "completed_at": "2026-12-30T14:14:01.025Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T22:22:07.747Z",
+    "at": "2026-12-30T14:14:01.025Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T22:22:07.940Z",
+    "at": "2026-12-30T14:14:01.222Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf2580001MwwSe3Bb4FgUq5:call_1_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfc33001yEb0a5MPgxXvw5:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:07.940Z",
+      "started_at": "2026-12-30T14:14:01.222Z",
       "tool_name": "mcp__linear__get_issue",
       "tool_kind": "mcp",
       "input": {
@@ -108,14 +108,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T22:22:07.940Z",
+    "at": "2026-12-30T14:14:01.222Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf2580001MwwSe3Bb4FgUq5:call_1_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfc33001yEb0a5MPgxXvw5:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "waiting",
-      "started_at": "2026-12-28T22:22:07.940Z",
+      "started_at": "2026-12-30T14:14:01.222Z",
       "tool_name": "mcp__linear__get_issue",
       "tool_kind": "mcp",
       "input": {
@@ -127,10 +127,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T22:22:07.940Z",
+    "at": "2026-12-30T14:14:01.222Z",
     "type": "request.opened",
     "payload": {
-      "request_id": "request:opencode:per_2bebf2644001YHAwVUmS7tiDrq",
+      "request_id": "request:opencode:per_2c74cfd060015Kbmi2XDkFkqgS",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "permission",
       "status": "pending",
@@ -138,8 +138,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T22:22:07.940Z",
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf2580001MwwSe3Bb4FgUq5:call_1_0",
+      "created_at": "2026-12-30T14:14:01.222Z",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfc33001yEb0a5MPgxXvw5:call_1_0",
       "tool_name": "mcp__linear__get_issue",
       "reason": "Arguments: {\"id\":\"CROW-12\"}\nFor the session, it would allow every use of mcp__linear__get_issue.",
       "offered_decisions": [
@@ -154,10 +154,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T22:22:07.943Z",
+    "at": "2026-12-30T14:14:01.224Z",
     "type": "request.resolved",
     "payload": {
-      "request_id": "request:opencode:per_2bebf2644001YHAwVUmS7tiDrq",
+      "request_id": "request:opencode:per_2c74cfd060015Kbmi2XDkFkqgS",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "permission",
       "status": "resolved",
@@ -165,8 +165,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T22:22:07.940Z",
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf2580001MwwSe3Bb4FgUq5:call_1_0",
+      "created_at": "2026-12-30T14:14:01.222Z",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfc33001yEb0a5MPgxXvw5:call_1_0",
       "tool_name": "mcp__linear__get_issue",
       "reason": "Arguments: {\"id\":\"CROW-12\"}\nFor the session, it would allow every use of mcp__linear__get_issue.",
       "offered_decisions": [
@@ -175,7 +175,7 @@
         "decline",
         "cancel"
       ],
-      "resolved_at": "2026-12-28T22:22:07.943Z",
+      "resolved_at": "2026-12-30T14:14:01.224Z",
       "decision": "accept"
     }
   },
@@ -183,14 +183,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 8,
-    "at": "2026-12-28T22:22:07.943Z",
+    "at": "2026-12-30T14:14:01.224Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf2580001MwwSe3Bb4FgUq5:call_1_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfc33001yEb0a5MPgxXvw5:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:07.940Z",
+      "started_at": "2026-12-30T14:14:01.222Z",
       "tool_name": "mcp__linear__get_issue",
       "tool_kind": "mcp",
       "input": {
@@ -202,20 +202,20 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 9,
-    "at": "2026-12-28T22:22:07.945Z",
+    "at": "2026-12-30T14:14:01.226Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf2580001MwwSe3Bb4FgUq5:call_1_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfc33001yEb0a5MPgxXvw5:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:07.940Z",
+      "started_at": "2026-12-30T14:14:01.222Z",
       "tool_name": "mcp__linear__get_issue",
       "tool_kind": "mcp",
       "input": {
         "id": "CROW-12"
       },
-      "completed_at": "2026-12-28T22:22:07.945Z",
+      "completed_at": "2026-12-30T14:14:01.226Z",
       "is_error": false,
       "output_text": "CROW-12: Sidebar pill stays gray after a session resumes. Status: In Progress. Assignee: unassigned."
     }
@@ -224,7 +224,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 10,
-    "at": "2026-12-28T22:22:07.976Z",
+    "at": "2026-12-30T14:14:01.285Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -238,14 +238,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 11,
-    "at": "2026-12-28T22:22:08.002Z",
+    "at": "2026-12-30T14:14:01.338Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:08.002Z",
+      "started_at": "2026-12-30T14:14:01.338Z",
       "tool_name": "mcp__linear__pick_team",
       "tool_kind": "mcp",
       "input": {}
@@ -255,14 +255,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 12,
-    "at": "2026-12-28T22:22:08.002Z",
+    "at": "2026-12-30T14:14:01.338Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "waiting",
-      "started_at": "2026-12-28T22:22:08.002Z",
+      "started_at": "2026-12-30T14:14:01.338Z",
       "tool_name": "mcp__linear__pick_team",
       "tool_kind": "mcp",
       "input": {}
@@ -272,10 +272,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 13,
-    "at": "2026-12-28T22:22:08.002Z",
+    "at": "2026-12-30T14:14:01.338Z",
     "type": "request.opened",
     "payload": {
-      "request_id": "request:opencode:per_2bebf2681001LpggI5rdi64XYA",
+      "request_id": "request:opencode:per_2c74cfd7a001IweGLaEWJl8RwP",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "permission",
       "status": "pending",
@@ -283,8 +283,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T22:22:08.002Z",
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "created_at": "2026-12-30T14:14:01.338Z",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "tool_name": "mcp__linear__pick_team",
       "reason": "For the session, it would allow every use of mcp__linear__pick_team.",
       "offered_decisions": [
@@ -299,10 +299,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 14,
-    "at": "2026-12-28T22:22:08.005Z",
+    "at": "2026-12-30T14:14:01.341Z",
     "type": "request.resolved",
     "payload": {
-      "request_id": "request:opencode:per_2bebf2681001LpggI5rdi64XYA",
+      "request_id": "request:opencode:per_2c74cfd7a001IweGLaEWJl8RwP",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "permission",
       "status": "resolved",
@@ -310,8 +310,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T22:22:08.002Z",
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "created_at": "2026-12-30T14:14:01.338Z",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "tool_name": "mcp__linear__pick_team",
       "reason": "For the session, it would allow every use of mcp__linear__pick_team.",
       "offered_decisions": [
@@ -320,7 +320,7 @@
         "decline",
         "cancel"
       ],
-      "resolved_at": "2026-12-28T22:22:08.005Z",
+      "resolved_at": "2026-12-30T14:14:01.341Z",
       "decision": "accept_for_session"
     }
   },
@@ -328,14 +328,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 15,
-    "at": "2026-12-28T22:22:08.005Z",
+    "at": "2026-12-30T14:14:01.341Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:08.002Z",
+      "started_at": "2026-12-30T14:14:01.338Z",
       "tool_name": "mcp__linear__pick_team",
       "tool_kind": "mcp",
       "input": {}
@@ -345,14 +345,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 16,
-    "at": "2026-12-28T22:22:08.007Z",
+    "at": "2026-12-30T14:14:01.343Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "waiting",
-      "started_at": "2026-12-28T22:22:08.002Z",
+      "started_at": "2026-12-30T14:14:01.338Z",
       "tool_name": "mcp__linear__pick_team",
       "tool_kind": "mcp",
       "input": {}
@@ -362,10 +362,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 17,
-    "at": "2026-12-28T22:22:08.007Z",
+    "at": "2026-12-30T14:14:01.343Z",
     "type": "request.opened",
     "payload": {
-      "request_id": "request:opencode:frm_2bebf2686001rIsIoYW7TXlEFv",
+      "request_id": "request:opencode:frm_2c74cfd7f001e1ce8fC5qFm1fy",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "mcp_elicitation",
       "status": "pending",
@@ -373,8 +373,8 @@
         "type": "live",
         "supports_feedback": false
       },
-      "created_at": "2026-12-28T22:22:08.007Z",
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "created_at": "2026-12-30T14:14:01.343Z",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "tool_name": "mcp__linear__pick_team",
       "reason": "Which team should own the new issue?",
       "offered_decisions": [
@@ -410,10 +410,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 18,
-    "at": "2026-12-28T22:22:08.009Z",
+    "at": "2026-12-30T14:14:01.345Z",
     "type": "request.resolved",
     "payload": {
-      "request_id": "request:opencode:frm_2bebf2686001rIsIoYW7TXlEFv",
+      "request_id": "request:opencode:frm_2c74cfd7f001e1ce8fC5qFm1fy",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "mcp_elicitation",
       "status": "resolved",
@@ -421,8 +421,8 @@
         "type": "live",
         "supports_feedback": false
       },
-      "created_at": "2026-12-28T22:22:08.007Z",
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "created_at": "2026-12-30T14:14:01.343Z",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "tool_name": "mcp__linear__pick_team",
       "reason": "Which team should own the new issue?",
       "offered_decisions": [
@@ -452,7 +452,7 @@
           "required": true
         }
       ],
-      "resolved_at": "2026-12-28T22:22:08.009Z",
+      "resolved_at": "2026-12-30T14:14:01.345Z",
       "decision": "accept",
       "answers": {
         "team": [
@@ -465,14 +465,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 19,
-    "at": "2026-12-28T22:22:08.009Z",
+    "at": "2026-12-30T14:14:01.345Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:08.002Z",
+      "started_at": "2026-12-30T14:14:01.338Z",
       "tool_name": "mcp__linear__pick_team",
       "tool_kind": "mcp",
       "input": {}
@@ -482,18 +482,18 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 20,
-    "at": "2026-12-28T22:22:08.011Z",
+    "at": "2026-12-30T14:14:01.347Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26650010b0lG76Ydy7i27:call_2_0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfd42001uNb3vXshNQq3fp:call_2_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:08.002Z",
+      "started_at": "2026-12-30T14:14:01.338Z",
       "tool_name": "mcp__linear__pick_team",
       "tool_kind": "mcp",
       "input": {},
-      "completed_at": "2026-12-28T22:22:08.011Z",
+      "completed_at": "2026-12-30T14:14:01.347Z",
       "is_error": false,
       "output_text": "Team: Web"
     }
@@ -502,10 +502,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 21,
-    "at": "2026-12-28T22:22:08.067Z",
+    "at": "2026-12-30T14:14:01.465Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26a7001hXn6cD6bpt1sNm#text0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfdc0001sxi7lhn6FgjmFJ#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "The Web team has it."
@@ -515,23 +515,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 22,
-    "at": "2026-12-28T22:22:08.067Z",
+    "at": "2026-12-30T14:14:01.465Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140dadbffe1hTVR6MnAt0xLL:msg_2bebf26a7001hXn6cD6bpt1sNm#text0",
+      "item_id": "item:opencode:ses_d38b30492ffe1up8P7MvWvWkZ5:msg_2c74cfdc0001sxi7lhn6FgjmFJ#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:08.067Z",
+      "started_at": "2026-12-30T14:14:01.465Z",
       "text": "The Web team has it.",
-      "completed_at": "2026-12-28T22:22:08.067Z"
+      "completed_at": "2026-12-30T14:14:01.465Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 23,
-    "at": "2026-12-28T22:22:08.092Z",
+    "at": "2026-12-30T14:14:01.517Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -541,7 +541,7 @@
         "output_tokens": 60,
         "cache_read_input_tokens": 90
       },
-      "duration_ms": 345
+      "duration_ms": 492
     }
   }
 ]

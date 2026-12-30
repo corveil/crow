@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T22:22:18.087Z",
+    "at": "2026-12-30T14:14:14.720Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d4140b21dffewO0j9ilzBgKa6n",
+      "conversation_id": "ses_d38b2ce44ffeJXMz0mNAhx5Hok",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,43 +60,43 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T22:22:18.186Z",
+    "at": "2026-12-30T14:14:14.920Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:18.087Z",
+      "started_at": "2026-12-30T14:14:14.720Z",
       "text": "Build it in the background.",
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:18.186Z"
+      "completed_at": "2026-12-30T14:14:14.920Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T22:22:18.186Z",
+    "at": "2026-12-30T14:14:14.920Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T22:22:18.350Z",
+    "at": "2026-12-30T14:14:15.126Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:18.350Z",
+      "started_at": "2026-12-30T14:14:15.126Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -109,14 +109,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T22:22:18.377Z",
+    "at": "2026-12-30T14:14:15.128Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "waiting",
-      "started_at": "2026-12-28T22:22:18.350Z",
+      "started_at": "2026-12-30T14:14:15.126Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -129,10 +129,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T22:22:18.377Z",
+    "at": "2026-12-30T14:14:15.128Z",
     "type": "request.opened",
     "payload": {
-      "request_id": "request:opencode:per_2bebf4f08001NHWYlOOV8bQE0A",
+      "request_id": "request:opencode:per_2c74d33570016KN59NWf0AY4xb",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "command",
       "status": "pending",
@@ -140,8 +140,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T22:22:18.377Z",
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "created_at": "2026-12-30T14:14:15.128Z",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "tool_name": "shell",
       "reason": "Command: sleep 1; echo built\nFor the session, it would allow commands like sleep *, echo *.",
       "command": "sleep 1; echo built",
@@ -157,10 +157,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T22:22:18.379Z",
+    "at": "2026-12-30T14:14:15.129Z",
     "type": "request.resolved",
     "payload": {
-      "request_id": "request:opencode:per_2bebf4f08001NHWYlOOV8bQE0A",
+      "request_id": "request:opencode:per_2c74d33570016KN59NWf0AY4xb",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "command",
       "status": "resolved",
@@ -168,8 +168,8 @@
         "type": "live",
         "supports_feedback": true
       },
-      "created_at": "2026-12-28T22:22:18.377Z",
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "created_at": "2026-12-30T14:14:15.128Z",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "tool_name": "shell",
       "reason": "Command: sleep 1; echo built\nFor the session, it would allow commands like sleep *, echo *.",
       "command": "sleep 1; echo built",
@@ -179,7 +179,7 @@
         "decline",
         "cancel"
       ],
-      "resolved_at": "2026-12-28T22:22:18.379Z",
+      "resolved_at": "2026-12-30T14:14:15.129Z",
       "decision": "accept"
     }
   },
@@ -187,14 +187,14 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 8,
-    "at": "2026-12-28T22:22:18.379Z",
+    "at": "2026-12-30T14:14:15.129Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:18.350Z",
+      "started_at": "2026-12-30T14:14:15.126Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -207,7 +207,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 9,
-    "at": "2026-12-28T22:22:18.625Z",
+    "at": "2026-12-30T14:14:15.407Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -221,10 +221,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 10,
-    "at": "2026-12-28T22:22:18.651Z",
+    "at": "2026-12-30T14:14:15.460Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4ffe001wAxuJvpDIU7rjE#text0",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d346c001qA4FKbS2Y6L5rp#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "It builds in the background."
@@ -234,31 +234,31 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 11,
-    "at": "2026-12-28T22:22:18.651Z",
+    "at": "2026-12-30T14:14:15.460Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4ffe001wAxuJvpDIU7rjE#text0",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d346c001qA4FKbS2Y6L5rp#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:18.651Z",
+      "started_at": "2026-12-30T14:14:15.460Z",
       "text": "It builds in the background.",
-      "completed_at": "2026-12-28T22:22:18.651Z"
+      "completed_at": "2026-12-30T14:14:15.460Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 12,
-    "at": "2026-12-28T22:22:18.671Z",
+    "at": "2026-12-30T14:14:15.512Z",
     "type": "task.updated",
     "payload": {
-      "task_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "task_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "kind": "shell",
       "status": "running",
       "description": "sleep",
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
-      "started_at": "2026-12-28T22:22:18.350Z",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
+      "started_at": "2026-12-30T14:14:15.126Z",
       "is_backgrounded": true
     }
   },
@@ -266,7 +266,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 13,
-    "at": "2026-12-28T22:22:18.671Z",
+    "at": "2026-12-30T14:14:15.512Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -276,28 +276,28 @@
         "output_tokens": 40,
         "cache_read_input_tokens": 60
       },
-      "duration_ms": 485
+      "duration_ms": 592
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 14,
-    "at": "2026-12-28T22:22:19.615Z",
+    "at": "2026-12-30T14:14:16.373Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:18.350Z",
+      "started_at": "2026-12-30T14:14:15.126Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
         "command": "sleep 1; echo built",
         "background": true
       },
-      "completed_at": "2026-12-28T22:22:19.615Z",
+      "completed_at": "2026-12-30T14:14:16.373Z",
       "output_text": "built\n",
       "result": {
         "type": "command",
@@ -309,31 +309,31 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 15,
-    "at": "2026-12-28T22:22:19.615Z",
+    "at": "2026-12-30T14:14:16.373Z",
     "type": "task.updated",
     "payload": {
-      "task_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
+      "task_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
       "kind": "shell",
       "status": "completed",
       "description": "sleep",
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg",
-      "started_at": "2026-12-28T22:22:18.350Z",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg",
+      "started_at": "2026-12-30T14:14:15.126Z",
       "is_backgrounded": true,
-      "ended_at": "2026-12-28T22:22:19.615Z"
+      "ended_at": "2026-12-30T14:14:16.373Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 16,
-    "at": "2026-12-28T22:22:19.639Z",
+    "at": "2026-12-30T14:14:16.433Z",
     "type": "turn.started",
     "payload": {
-      "turn_id": "turn:opencode:msg_2bebf53dc001IUI7Frq77g4i1J",
+      "turn_id": "turn:opencode:msg_2c74d3830001kb8koa7slytcS6",
       "status": "running",
       "cause": {
         "kind": "task_notification",
-        "task_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf4e39001Eo3WxxEQKJgjqo:call_bg"
+        "task_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d327a001M5DLPWGdY2wOtP:call_bg"
       }
     }
   },
@@ -341,11 +341,11 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 17,
-    "at": "2026-12-28T22:22:19.639Z",
+    "at": "2026-12-30T14:14:16.434Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf53dc001IUI7Frq77g4i1J#text0",
-      "turn_id": "turn:opencode:msg_2bebf53dc001IUI7Frq77g4i1J",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d3830001kb8koa7slytcS6#text0",
+      "turn_id": "turn:opencode:msg_2c74d3830001kb8koa7slytcS6",
       "stream": "text",
       "text": "The build is done."
     }
@@ -354,33 +354,33 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 18,
-    "at": "2026-12-28T22:22:19.639Z",
+    "at": "2026-12-30T14:14:16.434Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140b21dffewO0j9ilzBgKa6n:msg_2bebf53dc001IUI7Frq77g4i1J#text0",
-      "turn_id": "turn:opencode:msg_2bebf53dc001IUI7Frq77g4i1J",
+      "item_id": "item:opencode:ses_d38b2ce44ffeJXMz0mNAhx5Hok:msg_2c74d3830001kb8koa7slytcS6#text0",
+      "turn_id": "turn:opencode:msg_2c74d3830001kb8koa7slytcS6",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:19.639Z",
+      "started_at": "2026-12-30T14:14:16.433Z",
       "text": "The build is done.",
-      "completed_at": "2026-12-28T22:22:19.639Z"
+      "completed_at": "2026-12-30T14:14:16.434Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 19,
-    "at": "2026-12-28T22:22:19.662Z",
+    "at": "2026-12-30T14:14:16.485Z",
     "type": "turn.completed",
     "payload": {
-      "turn_id": "turn:opencode:msg_2bebf53dc001IUI7Frq77g4i1J",
+      "turn_id": "turn:opencode:msg_2c74d3830001kb8koa7slytcS6",
       "status": "completed",
       "usage": {
         "total_input_tokens": 100,
         "output_tokens": 20,
         "cache_read_input_tokens": 30
       },
-      "duration_ms": 23
+      "duration_ms": 52
     }
   }
 ]

@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T22:22:13.657Z",
+    "at": "2026-12-30T14:14:08.628Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d4140c36fffeTkzshR1s56183z",
+      "conversation_id": "ses_d38b2e60fffek9OeC1CRTydeah",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,39 +60,39 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T22:22:13.736Z",
+    "at": "2026-12-30T14:14:08.812Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:13.657Z",
+      "started_at": "2026-12-30T14:14:08.629Z",
       "text": "Which model is this?",
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:13.736Z"
+      "completed_at": "2026-12-30T14:14:08.812Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T22:22:13.736Z",
+    "at": "2026-12-30T14:14:08.812Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T22:22:13.929Z",
+    "at": "2026-12-30T14:14:09.011Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:msg_2bebf3ce2001dChZAyLB87gCiT#text0",
+      "item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:msg_2c74d1aa1001oUkvEWq5iG0dKM#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "This is m1."
@@ -102,23 +102,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T22:22:13.929Z",
+    "at": "2026-12-30T14:14:09.011Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:msg_2bebf3ce2001dChZAyLB87gCiT#text0",
+      "item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:msg_2c74d1aa1001oUkvEWq5iG0dKM#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:13.929Z",
+      "started_at": "2026-12-30T14:14:09.011Z",
       "text": "This is m1.",
-      "completed_at": "2026-12-28T22:22:13.929Z"
+      "completed_at": "2026-12-30T14:14:09.011Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T22:22:13.953Z",
+    "at": "2026-12-30T14:14:09.063Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -132,7 +132,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T22:22:13.953Z",
+    "at": "2026-12-30T14:14:09.063Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -142,46 +142,46 @@
         "output_tokens": 20,
         "cache_read_input_tokens": 30
       },
-      "duration_ms": 217
+      "duration_ms": 251
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 8,
-    "at": "2026-12-28T22:22:13.968Z",
+    "at": "2026-12-30T14:14:09.078Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:00000000-0000-4000-8000-000000000002",
+      "item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:00000000-0000-4000-8000-000000000002",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000002",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:13.953Z",
+      "started_at": "2026-12-30T14:14:09.064Z",
       "text": "And now?",
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:13.968Z"
+      "completed_at": "2026-12-30T14:14:09.078Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 9,
-    "at": "2026-12-28T22:22:13.968Z",
+    "at": "2026-12-30T14:14:09.078Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000002",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:00000000-0000-4000-8000-000000000002"
+      "user_item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:00000000-0000-4000-8000-000000000002"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 10,
-    "at": "2026-12-28T22:22:13.992Z",
+    "at": "2026-12-30T14:14:09.132Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:msg_2bebf3dce00183Tzs9V0Mv5jtE#text0",
+      "item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:msg_2c74d1bb3001sMFspmIEySKNiW#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000002",
       "stream": "text",
       "text": "This is m2."
@@ -191,23 +191,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 11,
-    "at": "2026-12-28T22:22:13.992Z",
+    "at": "2026-12-30T14:14:09.132Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140c36fffeTkzshR1s56183z:msg_2bebf3dce00183Tzs9V0Mv5jtE#text0",
+      "item_id": "item:opencode:ses_d38b2e60fffek9OeC1CRTydeah:msg_2c74d1bb3001sMFspmIEySKNiW#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000002",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:13.992Z",
+      "started_at": "2026-12-30T14:14:09.132Z",
       "text": "This is m2.",
-      "completed_at": "2026-12-28T22:22:13.992Z"
+      "completed_at": "2026-12-30T14:14:09.132Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 12,
-    "at": "2026-12-28T22:22:14.020Z",
+    "at": "2026-12-30T14:14:09.184Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000002",
@@ -217,7 +217,7 @@
         "output_tokens": 20,
         "cache_read_input_tokens": 30
       },
-      "duration_ms": 52
+      "duration_ms": 106
     }
   }
 ]

@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T22:22:27.138Z",
+    "at": "2026-12-30T14:14:26.512Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d41408ec4ffeS3IVW31SYZ91QI",
+      "conversation_id": "ses_d38b2a035ffeRrBFcLnP2pWjcI",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,39 +60,39 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T22:22:27.188Z",
+    "at": "2026-12-30T14:14:26.681Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41408ec4ffeS3IVW31SYZ91QI:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d38b2a035ffeRrBFcLnP2pWjcI:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:27.138Z",
+      "started_at": "2026-12-30T14:14:26.512Z",
       "text": "Say hello.",
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:27.188Z"
+      "completed_at": "2026-12-30T14:14:26.681Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T22:22:27.188Z",
+    "at": "2026-12-30T14:14:26.681Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d41408ec4ffeS3IVW31SYZ91QI:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d38b2a035ffeRrBFcLnP2pWjcI:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T22:22:27.304Z",
+    "at": "2026-12-30T14:14:26.879Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d41408ec4ffeS3IVW31SYZ91QI:msg_2bebf7171001Cao4AG6aFWut4L#text0",
+      "item_id": "item:opencode:ses_d38b2a035ffeRrBFcLnP2pWjcI:msg_2c74d6070001NckTgZQEecF6FR#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "Hello through the gateway."
@@ -102,23 +102,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T22:22:27.304Z",
+    "at": "2026-12-30T14:14:26.879Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d41408ec4ffeS3IVW31SYZ91QI:msg_2bebf7171001Cao4AG6aFWut4L#text0",
+      "item_id": "item:opencode:ses_d38b2a035ffeRrBFcLnP2pWjcI:msg_2c74d6070001NckTgZQEecF6FR#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:27.304Z",
+      "started_at": "2026-12-30T14:14:26.879Z",
       "text": "Hello through the gateway.",
-      "completed_at": "2026-12-28T22:22:27.304Z"
+      "completed_at": "2026-12-30T14:14:26.879Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T22:22:27.325Z",
+    "at": "2026-12-30T14:14:26.933Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -132,7 +132,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T22:22:27.325Z",
+    "at": "2026-12-30T14:14:26.933Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -142,7 +142,7 @@
         "output_tokens": 20,
         "cache_read_input_tokens": 30
       },
-      "duration_ms": 137
+      "duration_ms": 252
     }
   }
 ]

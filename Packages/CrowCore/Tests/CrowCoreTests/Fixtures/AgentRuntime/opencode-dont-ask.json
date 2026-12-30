@@ -3,10 +3,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 1,
-    "at": "2026-12-28T22:22:03.507Z",
+    "at": "2026-12-30T14:13:54.580Z",
     "type": "session.started",
     "payload": {
-      "conversation_id": "ses_d4140eb15ffebMUNhQpSiV3yjh",
+      "conversation_id": "ses_d38b31cf0ffetmJheaatOXroL1",
       "harness": "opencode",
       "capabilities": {
         "turns": {
@@ -60,43 +60,43 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 2,
-    "at": "2026-12-28T22:22:03.572Z",
+    "at": "2026-12-30T14:13:54.765Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140eb15ffebMUNhQpSiV3yjh:00000000-0000-4000-8000-000000000001",
+      "item_id": "item:opencode:ses_d38b31cf0ffetmJheaatOXroL1:00000000-0000-4000-8000-000000000001",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "user_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:03.507Z",
+      "started_at": "2026-12-30T14:13:54.580Z",
       "text": "Delete the old notes.",
       "delivery": "start",
-      "completed_at": "2026-12-28T22:22:03.572Z"
+      "completed_at": "2026-12-30T14:13:54.765Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 3,
-    "at": "2026-12-28T22:22:03.572Z",
+    "at": "2026-12-30T14:13:54.765Z",
     "type": "turn.started",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "status": "running",
-      "user_item_id": "item:opencode:ses_d4140eb15ffebMUNhQpSiV3yjh:00000000-0000-4000-8000-000000000001"
+      "user_item_id": "item:opencode:ses_d38b31cf0ffetmJheaatOXroL1:00000000-0000-4000-8000-000000000001"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 4,
-    "at": "2026-12-28T22:22:03.667Z",
+    "at": "2026-12-30T14:13:54.964Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140eb15ffebMUNhQpSiV3yjh:msg_2bebf15300014TZiZZrfwBduhx:call_1_0",
+      "item_id": "item:opencode:ses_d38b31cf0ffetmJheaatOXroL1:msg_2c74ce3c1001W8KJSAB6ktqHln:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "running",
-      "started_at": "2026-12-28T22:22:03.667Z",
+      "started_at": "2026-12-30T14:13:54.964Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
@@ -108,20 +108,20 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 5,
-    "at": "2026-12-28T22:22:03.667Z",
+    "at": "2026-12-30T14:13:54.964Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140eb15ffebMUNhQpSiV3yjh:msg_2bebf15300014TZiZZrfwBduhx:call_1_0",
+      "item_id": "item:opencode:ses_d38b31cf0ffetmJheaatOXroL1:msg_2c74ce3c1001W8KJSAB6ktqHln:call_1_0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "tool_call",
       "status": "failed",
-      "started_at": "2026-12-28T22:22:03.667Z",
+      "started_at": "2026-12-30T14:13:54.964Z",
       "tool_name": "shell",
       "tool_kind": "command",
       "input": {
         "command": "rm NOTES.old"
       },
-      "completed_at": "2026-12-28T22:22:03.667Z",
+      "completed_at": "2026-12-30T14:13:54.964Z",
       "output_text": "No tool named \"shell\" is currently available. Please use a tool from the available tool list.",
       "is_error": true
     }
@@ -130,7 +130,7 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 6,
-    "at": "2026-12-28T22:22:03.693Z",
+    "at": "2026-12-30T14:13:55.020Z",
     "type": "usage.updated",
     "payload": {
       "context": {
@@ -144,10 +144,10 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 7,
-    "at": "2026-12-28T22:22:03.714Z",
+    "at": "2026-12-30T14:13:55.072Z",
     "type": "item.delta",
     "payload": {
-      "item_id": "item:opencode:ses_d4140eb15ffebMUNhQpSiV3yjh:msg_2bebf15aa00189AkPcmDOGoT3l#text0",
+      "item_id": "item:opencode:ses_d38b31cf0ffetmJheaatOXroL1:msg_2c74ce4ca001yllfrLFKmAyox4#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "stream": "text",
       "text": "I may not run that here."
@@ -157,23 +157,23 @@
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 8,
-    "at": "2026-12-28T22:22:03.714Z",
+    "at": "2026-12-30T14:13:55.072Z",
     "type": "item.upserted",
     "payload": {
-      "item_id": "item:opencode:ses_d4140eb15ffebMUNhQpSiV3yjh:msg_2bebf15aa00189AkPcmDOGoT3l#text0",
+      "item_id": "item:opencode:ses_d38b31cf0ffetmJheaatOXroL1:msg_2c74ce4ca001yllfrLFKmAyox4#text0",
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
       "kind": "assistant_message",
       "status": "completed",
-      "started_at": "2026-12-28T22:22:03.714Z",
+      "started_at": "2026-12-30T14:13:55.072Z",
       "text": "I may not run that here.",
-      "completed_at": "2026-12-28T22:22:03.714Z"
+      "completed_at": "2026-12-30T14:13:55.072Z"
     }
   },
   {
     "v": 1,
     "session_id": "5E1C0A55-1613-4A7E-9C2B-0D5A6E1F3B21",
     "runner_seq": 9,
-    "at": "2026-12-28T22:22:03.735Z",
+    "at": "2026-12-30T14:13:55.130Z",
     "type": "turn.completed",
     "payload": {
       "turn_id": "turn:opencode:00000000-0000-4000-8000-000000000001",
@@ -183,7 +183,7 @@
         "output_tokens": 40,
         "cache_read_input_tokens": 60
       },
-      "duration_ms": 163
+      "duration_ms": 365
     }
   }
 ]
