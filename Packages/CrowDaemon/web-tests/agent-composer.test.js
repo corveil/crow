@@ -52,6 +52,7 @@ const epilogue = `
   selectSession: (id, o) => selectSession(id, o),
   sendAgentMessage: (o) => sendAgentMessage(o),
   agentComposerRender: () => agentComposerRender(),
+  agentPickerIcon: (kind) => agentPickerIcon(kind),
   agentComposerOnSessions: () => agentComposerOnSessions(),
   agentComposerTokens: (n) => agentComposerTokens(n),
   agentComposerMeterTone: (u, m) => agentComposerMeterTone(u, m),
@@ -514,6 +515,19 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     view.classList.remove('thread-open');
     check('which show in the main thread', others.every((id) => shown(id)));
     others.forEach((id, i) => { T.$(id).hidden = was[i]; });
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nAgent icons:');
+  {
+    const T = load();
+    const icon = (kind) => T.agentPickerIcon(kind);
+    const kinds = fs.readFileSync(path.join(__dirname, '../../CrowCore/Sources/CrowCore/Agent/AgentKind.swift'), 'utf8')
+      .match(/AgentKind\(rawValue: "[^"]+"\)/g).map((m) => /"([^"]+)"/.exec(m)[1]);
+    const drawn = kinds.map((k) => (icon(k).querySelector('svg') || {}).innerHTML);
+    check('every agent kind Crow knows has a drawing', kinds.length >= 7 && drawn.every(Boolean));
+    eq('each its own', new Set(drawn).size, kinds.length);
+    check('an unknown kind keeps its letter', !icon('zed').querySelector('svg') && icon('zed').textContent === 'Z');
   }
 
   // -------------------------------------------------------------------------

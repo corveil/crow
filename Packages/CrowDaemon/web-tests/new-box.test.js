@@ -12,8 +12,8 @@ const { loadClientSource } = require('./load-client');
 //   - Start waits until it is known whose a pull request is, and never starts
 //     a link it can't;
 //   - a link that already has a session opens that session;
-//   - Claude and Codex, with model, effort and permission mode behind one
-//     control, remembered between boxes and page loads, per agent and per
+//   - Claude and Codex, with model, effort and permission mode in one menu
+//     (agent-model-picker.js), remembered between boxes and page loads, per agent and per
 //     kind of session, and sent only where they apply;
 //   - a refused start keeps the text and the choice, and names the Manager
 //     finishing a failed setup;
@@ -151,8 +151,25 @@ function load({ storage, options, sessions } = {}) {
       return e;
     },
     plan: () => q('.nb-plan').textContent,
-    values: (sel) => Array.from(q(sel).options).map((o) => o.value).join(),
-    summary: () => q('.nb-options-value').textContent,
+    // The model switcher's menu (agent-model-picker.js), opened when first asked.
+    summary: () => q('.nb-options .agent-options').title,
+    menu(sel) {
+      if (q('.nb-options .agent-pickers').hidden) q('.nb-options .agent-options').click();
+      return Array.from(board.querySelectorAll('.nb-options .agent-pickers ' + sel));
+    },
+    tabs: () => h.menu('.agent-model-tab').filter((b) => !/^tab:star$|^add$/.test(b.dataset.fk)),
+    tab: (agent) => h.menu('.agent-model-tab').find((b) => b.dataset.fk === 'tab:' + (agent || '/default')),
+    models: () => h.menu('.agent-model-row').map((b) => b.dataset.value).join(),
+    efforts: () => h.menu('.agent-effort-row').map((b) => b.dataset.value).join(),
+    modes: () => h.menu('.agent-mode-field option').map((o) => o.value).join(),
+    modeDefault: () => h.menu('.agent-mode-field option')[0].textContent,
+    chosen: (what) => (h.menu('.agent-' + what + '-row').find((b) => b.getAttribute('aria-pressed') === 'true') || { dataset: {} }).dataset.value,
+    pane: () => (h.menu('.agent-handoff-pane p')[0] || {}).textContent || '',
+    pick(what, value) {
+      if (what === 'agent') h.tab(value).click();
+      else if (what === 'mode') { h.menu('select'); h.choose('.nb-options .agent-mode-field select', value); }
+      else h.menu('.agent-' + what + '-row').find((b) => b.dataset.value === value).click();
+    },
   };
   return h;
 }
@@ -310,7 +327,7 @@ function load({ storage, options, sessions } = {}) {
   {
     const h = load();
     await h.open();
-    h.choose('.nb-agent', 'codex');
+    h.pick('agent', 'codex');
     await h.paste(ISSUE);
     h.server['work-on-issue'] = () => ({
       route: 'start-work', status: 'error', step: 'create_worktree', message: 'the branch exists',
@@ -320,7 +337,7 @@ function load({ storage, options, sessions } = {}) {
     await drain();
     check('the link stays', h.q('.qs-prompt').value === ISSUE && !h.q('.qs-prompt').readOnly);
     check('the error says what failed', /the branch exists \(create_worktree\)/.test(h.q('.qs-error').textContent) && !h.q('.qs-error').hidden);
-    check('the agent stays picked', h.q('.nb-agent').value === 'codex');
+    check('the agent stays picked', h.tab('codex').classList.contains('in-use'));
     check('nothing opened', h.T.opened.length === 0);
     const link = h.q('.qs-error a');
     check('the Manager finishing it is a link', !!link && link.textContent === 'Open setup widgets-42');
@@ -425,18 +442,20 @@ function load({ storage, options, sessions } = {}) {
   {
     const h = load();
     await h.open();
-    check('one closed row, reading Claude', h.q('.nb-options').tagName === 'DETAILS' && !h.q('.nb-options').open && h.summary() === 'Claude');
-    check('Claude and Codex, with the default first', h.values('.nb-agent') === ',claude-code,codex'
-      && h.q('.nb-agent').options[0].textContent === 'Default (Claude)');
-    check('the default mode is named', h.q('.nb-mode').options[0].textContent === 'Default (Plan)');
-    h.choose('.nb-model', 'haiku');
-    check('a model with no effort levels, and no auto, offers neither', h.q('.nb-effort').disabled && h.values('.nb-mode') === ',plan,default,acceptEdits');
-    h.choose('.nb-agent', 'codex');
-    check('each agent has its own models', h.values('.nb-model') === ',gpt-x' && h.q('.nb-model').value === '');
-    h.choose('.nb-model', 'gpt-x');
-    check('and that model\'s efforts', h.values('.nb-effort') === ',low,high');
-    h.choose('.nb-effort', 'high');
-    h.choose('.nb-mode', 'auto');
+    check('one button, reading Claude, its menu closed', h.summary() === 'Claude' && h.q('.nb-options .agent-pickers').hidden
+      && h.q('.nb-options .agent-options-text').textContent === 'Claude');
+    check('Claude and Codex, with the default first', h.tabs().map((b) => b.dataset.fk).join() === 'tab:/default,tab:claude-code,tab:codex'
+      && h.tabs()[0].getAttribute('aria-label') === 'Default (Claude)' && h.tabs()[0].classList.contains('in-use'));
+    check('Ultracode isn\'t offered: nothing runs yet', !h.menu('.agent-ultracode').length);
+    check('the default mode is named', h.modeDefault() === 'Default (Plan)');
+    h.pick('model', 'haiku');
+    check('a model with no effort levels, and no auto, offers neither', h.efforts() === '' && h.modes() === ',plan,default,acceptEdits');
+    h.pick('agent', 'codex');
+    check('each agent has its own models', h.models() === ',gpt-x' && h.chosen('model') === '');
+    h.pick('model', 'gpt-x');
+    check('and that model\'s efforts', h.efforts() === ',low,high');
+    h.pick('effort', 'high');
+    h.pick('mode', 'auto');
     check('the row and the plan say it', h.summary() === 'Codex · GPT-X · High · Auto' && (h.type('Fix it'), /^Starts a Codex session/.test(h.plan())));
     h.choose('.qs-repo', 'widgets');
     h.key();
@@ -446,10 +465,10 @@ function load({ storage, options, sessions } = {}) {
     await h.open();
     check('the next box remembers', h.summary() === 'Codex · GPT-X · High · Auto');
     h.choose('.qs-repo', '/manager');
-    check('the mode is kept per kind of session', h.summary() === 'Codex · GPT-X · High' && h.values('.nb-mode') === ',default,acceptEdits,auto');
-    h.choose('.nb-agent', 'claude-code');
+    check('the mode is kept per kind of session', h.summary() === 'Codex · GPT-X · High' && h.modes() === ',default,acceptEdits,auto');
+    h.pick('agent', 'claude-code');
     check('and the model per agent', h.summary() === 'Claude · Haiku');
-    h.choose('.nb-agent', 'codex');
+    h.pick('agent', 'codex');
     stored = h.window.localStorage.getItem('crow.newBox.options');
   }
   {
@@ -473,19 +492,19 @@ function load({ storage, options, sessions } = {}) {
     const h = load({ options: { agents: [agentRow(), CODEX, OPENCODE], defaults: { work: auto, manager: auto, review: auto } } });
     await h.open();
     await h.paste(ISSUE);
-    check('a ticket\'s default agent is Settings\', OpenCode here', h.q('.nb-agent').options[0].textContent === 'Default (OpenCode)');
-    check('it takes a model, and no Auto', h.values('.nb-model') === ',acme/fast' && h.values('.nb-mode') === ',plan,default,acceptEdits');
-    check('the default mode is the one it starts in', h.q('.nb-mode').options[0].textContent === 'Default (Manual)');
-    h.choose('.nb-agent', 'opencode');
-    h.choose('.nb-model', 'acme/fast');
+    check('a ticket\'s default agent is Settings\', OpenCode here', h.tab('').getAttribute('aria-label') === 'Default (OpenCode)');
+    check('it takes a model, and no Auto', h.models() === ',acme/fast' && h.modes() === ',plan,default,acceptEdits');
+    check('the default mode is the one it starts in', h.modeDefault() === 'Default (Manual)');
+    h.pick('agent', 'opencode');
+    h.pick('model', 'acme/fast');
     h.key();
     await drain();
     const p = h.starts()[0].params;
     check('Start sends the agent and its model', p.agent_kind === 'opencode' && p.model === 'acme/fast' && !p.permission_mode);
     await h.open();
     h.choose('.qs-repo', '/manager');
-    check('a Manager runs in a terminal, and says so', h.q('.nb-model').disabled
-      && /starts in a terminal/.test(h.q('.nb-options-note').textContent));
+    check('a Manager runs in a terminal, and says so', !h.models() && !h.menu('select').length
+      && /starts in a terminal/.test(h.pane()));
   }
   {
     // crow#2039: an OpenCode Manager on the SDK runtime. Its row says which
@@ -501,10 +520,10 @@ function load({ storage, options, sessions } = {}) {
       await h.open();
       h.choose('.qs-repo', '/manager');
       check(unasked ? 'chosen, a Manager starts in Auto and offers it' : 'not chosen, a Manager starts in the mode that asks, with no Auto',
-        h.values('.nb-mode') === (unasked ? ',default,acceptEdits,auto' : ',default,acceptEdits')
-          && h.q('.nb-mode').options[0].textContent === (unasked ? 'Default (Auto)' : 'Default (Manual)'));
+        h.modes() === (unasked ? ',default,acceptEdits,auto' : ',default,acceptEdits')
+          && h.modeDefault() === (unasked ? 'Default (Auto)' : 'Default (Manual)'));
       await h.paste(ISSUE);
-      check('and a work session never offers it', h.values('.nb-mode') === ',plan,default,acceptEdits');
+      check('and a work session never offers it', h.modes() === ',plan,default,acceptEdits');
     }
   }
   {
@@ -515,13 +534,13 @@ function load({ storage, options, sessions } = {}) {
     });
     await h.open();
     await h.paste(ISSUE);
-    check('a terminal session shows them off, and says why', h.q('.nb-model').disabled && h.q('.nb-mode').disabled
-      && /starts in a terminal/.test(h.q('.nb-options-note').textContent) && h.summary() === 'Claude');
+    check('a terminal session offers none of them, and says why', !h.models() && !h.menu('select').length
+      && /starts in a terminal/.test(h.pane()) && h.summary() === 'Claude');
     h.key();
     await drain();
     check('and sends none of them', JSON.stringify(h.starts()[0].params) === JSON.stringify({ url: ISSUE, wait: true }));
-    const codex = Array.from(h.q('.nb-agent').options).find((o) => o.value === 'codex');
-    check('an agent that isn\'t installed can\'t be picked', codex.disabled && /not installed/.test(codex.textContent));
+    const codex = h.tab('codex');
+    check('an agent that isn\'t installed can\'t be picked', codex.disabled && /not installed/.test(codex.getAttribute('aria-label')));
   }
   {
     const h = load({ storage: { 'crow.newBox.options': 'not json' } });
@@ -532,6 +551,83 @@ function load({ storage, options, sessions } = {}) {
     h.key();
     await drain();
     check('with no agent list, a start still goes, with the defaults', h.starts().length === 1 && !('agent_kind' in h.starts()[0].params));
+  }
+
+  {
+    // The way back to no choice, for all four, and what each step sends.
+    const h = load();
+    await h.open();
+    h.choose('.qs-repo', 'widgets');
+    h.pick('agent', 'codex');
+    check('an agent\'s tab picks it and stays open: no handoff', h.summary() === 'Codex' && !h.menu('.agent-handoff-pane, .agent-handoff-go').length
+      && !h.called('handoff-agent').length);
+    h.pick('model', 'gpt-x');
+    h.pick('effort', 'high');
+    h.pick('mode', 'default');
+    check('a mode that is named default is a choice', h.summary() === 'Codex · GPT-X · High · Manual');
+    check('the button says it, with the agent\'s mark', h.q('.nb-options .agent-options-text').textContent === 'GPT-X High · Manual');
+    h.pick('mode', '');
+    h.pick('effort', '');
+    h.pick('model', '');
+    h.pick('agent', '');
+    check('all four go back to Default', h.summary() === 'Claude' && h.tab('').classList.contains('in-use'));
+    check('kept in the shape it always had', h.window.localStorage.getItem('crow.newBox.options')
+      === JSON.stringify({ agent: null, byAgent: { codex: { model: null, effort: null } }, modes: { work: null } }));
+    h.type('Fix it');
+    h.key();
+    await drain();
+    check('and nothing is sent for them', JSON.stringify(h.starts()[0].params) === JSON.stringify({ workspace: 'Corveil', repo: 'widgets', task: 'Fix it' }));
+  }
+  {
+    // The menu by keyboard, and closing it.
+    const h = load();
+    await h.open();
+    h.choose('.qs-repo', 'widgets');
+    h.type('Fix it');
+    const box = h.q('.nb-options .agent-pickers');
+    const search = () => h.menu('.agent-model-search input')[0];
+    const key = (over) => search().dispatchEvent(new h.window.KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, over)));
+    check('it opens on the search box', search() === h.doc.activeElement);
+    search().value = 'hai';
+    search().dispatchEvent(new h.window.Event('input', { bubbles: true }));
+    check('typing filters', h.models() === 'haiku');
+    key({ key: 'Enter' });
+    check('Enter picks the first match, and starts nothing', h.summary() === 'Claude · Haiku' && !h.starts().length);
+    key({ key: 'Escape' });
+    check('Esc closes it, back on its button', box.hidden && h.doc.activeElement === h.q('.nb-options .agent-options'));
+    h.menu('.agent-model-star')[1].click();
+    h.menu('[data-fk="tab:star"]')[0].click();
+    check('a starred model is in the first tab', h.models() === 'opus' && h.summary() === 'Claude · Haiku');
+    h.q('.qs-prompt').dispatchEvent(new h.window.Event('pointerdown', { bubbles: true }));
+    check('a press outside closes it', box.hidden);
+    h.menu('select');
+    const start = deferred();
+    h.server['spawn-child'] = () => start.promise;
+    h.key();
+    await drain();
+    check('a start in flight closes it and holds the button', box.hidden && h.q('.nb-options .agent-options').disabled);
+    start.resolve({ session_id: 's-new', name: 'widgets-x', agent_started: true });
+    await drain();
+  }
+  {
+    // A model from a list crowd no longer gives stays yours, and can be let go.
+    const h = load({ storage: { 'crow.newBox.options': JSON.stringify({ agent: 'codex', byAgent: { codex: { model: 'gone' } }, modes: {} }) },
+      options: { agents: [agentRow(), Object.assign({}, CODEX, { models: [] })], defaults: OPTIONS.defaults } });
+    await h.open();
+    check('a remembered model no longer listed is still picked', h.summary() === 'Codex · gone' && h.models() === ',gone' && h.chosen('model') === 'gone');
+    h.pick('model', '');
+    check('and Default is the way out', h.summary() === 'Codex' && h.models() === '');
+  }
+  {
+    // A review names no agent until you do, and crowd's word on Full access.
+    const full = { value: 'bypassPermissions', label: 'Full access', description: '' };
+    const h = load({ options: { agents: [agentRow({ permission_modes: MODES.concat([full]) }), CODEX], defaults: OPTIONS.defaults } });
+    await h.open();
+    check('Full access is never offered', !/bypassPermissions/.test(h.modes()));
+    await h.paste(PR);
+    check('a review with no agent picked says to pick one', !h.models() && h.pane() === 'Pick an agent to choose its model, effort and mode.');
+    h.pick('agent', 'claude-code');
+    check('with one, it has its models and no Plan', h.models() === ',opus,haiku' && h.modes() === ',default,acceptEdits,auto');
   }
 
   // A remembered choice is never dropped because crowd hasn't said yet what the

@@ -1,21 +1,42 @@
 'use strict';
-// Crow web UI — the SDK session view's model switcher: a button beside Send
-// that names the model and effort ("Opus 5.6 Medium"), and the menu it opens.
+// Crow web UI — the model switcher: a button that names the model and effort
+// ("Opus 5.6 Medium"), and the menu it opens. The SDK session view has it
+// beside Send, and New (new-box.js) under its box.
 //
 //   - A rail: your starred models, then the agents this machine has, then
-//     Settings. The session's own agent lists its models. Another agent has
-//     no list: moving to it is a handoff to a terminal, which its tab says and
-//     asks for with a button of its own.
+//     Settings. The agent in use lists its models. In a session another agent
+//     has no list: moving to it is a handoff to a terminal, which its tab says
+//     and asks for with a button of its own. In New its tab picks it.
 //   - The models, with a search box. The first nine shown have ⌘/Ctrl+1…9
 //     while the menu is open (a browser tab may keep those keys to itself;
 //     the app doesn't). A star keeps a model in the first tab, per browser.
-//   - Reasoning: the effort levels of the model the session runs on.
+//   - Reasoning: the effort levels of the model in use.
 //   - Below: Ultracode, where Claude Code reports it, and the permission mode.
 //
 // A pick applies at once and the menu stays open, so model and effort can be
-// changed together and crowd's note on a change is seen. On a phone it is a
-// bottom sheet. agent-composer.js mounts it, holds the options and the open
-// state, and makes the changes.
+// changed together and what a change came to is seen. On a phone it is a
+// bottom sheet.
+//
+// Each place gives the menu a picker `p`, which holds what the menu doesn't
+// know: agentSessionPicker at the end of this file, and newBoxPicker.
+//
+//   ids              the ids of the button, the menu, its search and its mode
+//   button, box      set by agentModelPickerMount
+//   sigs()           where the last drawing's signature is kept
+//   ui()             { tab, query, expanded }: the open tab, the search, Show more
+//   setTab(key)      a tab in the rail was pressed
+//   isOpen(), toggle(open), redraw()
+//   options()        what get-agent-options answers, or null for no button. New
+//                    adds `always_pickable` (a model can change with no list)
+//                    and `default_mode_label` (its mode can be left at Default)
+//   change(change)   { model | effort | permission_mode | ultracode }
+//   kind()           the agent whose models are listed
+//   agents()         the rail's tabs: { key, kind, label, off, title, inUse }
+//   pane()           what stands in for the lists on this tab, or null
+//   note()           a line over the footer, or null
+//   label(o)         the button's { icon, model, effort, extra, says }
+//   title()          the phone sheet's title
+//   placed()         optional: the menu was drawn, or the page moved under it
 
 // Models listed before "Show more".
 const AGENT_MODELS_SHOWN = 7;
@@ -31,15 +52,24 @@ const AGENT_PICKER_GLYPHS = {
   check: '<path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7.5"/>',
   search: '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20.5 20.5"/></g>',
   shield: '<path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" d="M12 3l7.5 2.8v5.4c0 4.6-3 8-7.5 9.8-4.5-1.8-7.5-5.2-7.5-9.8V5.8z"/>',
+  sliders: '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 7h7M17 7h3M4 17h3M13 17h7"/><circle cx="14" cy="7" r="2.6"/><circle cx="10" cy="17" r="2.6"/></g>',
   flow: '<g fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/><path d="M7 10.5V17h6.5"/></g>',
   'claude-code': '<g stroke="currentColor" stroke-width="1.9" stroke-linecap="round">'
     + Array.from({ length: 12 }, (_, i) => '<path d="M12 9.5V' + (i % 2 ? 3.6 : 2.2) + '" transform="rotate(' + (i * 30 + 8) + ' 12 12)"/>').join('') + '</g>',
   codex: '<g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round">'
     + Array.from({ length: 6 }, (_, i) => '<path d="M8.7 10.1V6a3.7 3.7 0 0 1 6.7-2.2" transform="rotate(' + (i * 60) + ' 12 12)"/>').join('') + '</g>',
+  // A cube with one face lit.
+  cursor: '<g stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path fill="none" d="M12 2.6l8.2 4.7v9.4L12 21.4l-8.2-4.7V7.3z"/>'
+    + '<path fill="currentColor" d="M5.6 8.3h12.8L12 19.4v-7.4z"/></g>',
+  // A block O with a square core.
+  opencode: '<path fill="none" stroke="currentColor" stroke-width="2.4" d="M5.2 3.2h13.6v17.6H5.2z"/><path fill="currentColor" d="M9 11h6v6H9z"/>',
+  // An arch, lifting off.
+  antigravity: '<path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M3.6 19.6C8.6 17 7.6 4.4 12 4.4s3.4 12.6 8.4 15.2"/>',
+  // A ring cut by a slash.
+  grok: '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M16.2 6.3A7.2 7.2 0 0 0 6 16.2M8.6 18.4A7.2 7.2 0 0 0 18.4 8.6"/><path d="M4 20.6L20.6 3.4"/></g>',
+  // A loop.
+  muse: '<path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round" d="M12 12C9.8 8.6 8.4 7.4 6.6 7.4a4.6 4.6 0 0 0 0 9.2c1.8 0 3.2-1.2 5.4-4.6s3.6-4.6 5.4-4.6a4.6 4.6 0 0 1 0 9.2c-1.8 0-3.2-1.2-5.4-4.6z"/>',
 };
-
-// The agents this machine has (`list-agents`), read when the menu opens.
-let agentPickerAgents = [];
 
 function agentPickerIcon(name, cls) {
   const span = el('span', 'agent-model-icon' + (cls ? ' ' + cls : ''));
@@ -54,13 +84,9 @@ function agentPickerIcon(name, cls) {
   return span;
 }
 
-function agentPickerName(kind) {
-  const row = agentPickerAgents.find((a) => a.kind === kind);
+function agentPickerName(kind, agents) {
+  const row = (agents || []).find((a) => a.kind === kind);
   return AGENT_PICKER_NAMES[kind] || (row && row.name) || kind;
-}
-
-function agentPickerKind(sessionId) {
-  return agentComposerRow(sessionId).agent_kind || 'claude-code';
 }
 
 // { <agent kind>: [model value] }, in this browser.
@@ -88,6 +114,11 @@ function agentModelToggleStar(kind, value) {
 // What it lists
 // ---------------------------------------------------------------------------
 
+// No list to pick from, so the model in use is only named.
+function agentModelsFixed(o) {
+  return !o.always_pickable && !(Array.isArray(o.models) && o.models.length);
+}
+
 // Every model as a row: { value, label, title, selected }. '' and `default`
 // are both the agent's default, which the row names when crowd knows it.
 function agentModelRows(o) {
@@ -95,7 +126,7 @@ function agentModelRows(o) {
   const isDefault = agentComposerModelIsDefault(o);
   const name = agentComposerModelName(o);
   const defaultLabel = isDefault && name ? 'Default (' + name + ')' : '';
-  if (!models.length) {
+  if (agentModelsFixed(o)) {
     return [{ value: o.model || '', label: defaultLabel || o.model_display_name || o.model || 'Default model', selected: true }];
   }
   const ownDefault = models.some((m) => m.value === 'default');
@@ -125,11 +156,11 @@ function agentModelRows(o) {
 
 // The rows on screen: the tab's, the search's, and past the first few only
 // once asked for. The model in use always shows.
-function agentModelShownRows(state, o) {
-  const ui = state.picker;
+function agentModelShownRows(p, o) {
+  const ui = p.ui();
   let rows = agentModelRows(o);
   if (ui.tab === 'star') {
-    const starred = agentModelStarred(agentPickerKind(state.sessionId));
+    const starred = agentModelStarred(p.kind());
     rows = rows.filter((r) => starred.includes(r.value));
   }
   const words = ui.query.toLowerCase().split(/\s+/).filter(Boolean);
@@ -156,51 +187,40 @@ function agentModelButtonLabel(o) {
 // Opening and closing
 // ---------------------------------------------------------------------------
 
-function agentModelPickerOpened(state) {
-  state.picker = { tab: agentPickerKind(state.sessionId), query: '', expanded: false };
-  rpc('list-agents').then((r) => {
-    agentPickerAgents = (r && r.agents) || [];
-    if (agentComposerOpenState === state) agentComposerRender();
-  }, () => { /* the rail keeps the session's own agent */ });
-}
-
 // The search box takes the keys, but a phone's keyboard would cover the sheet.
-function agentModelPickerFocus() {
+function agentModelPickerFocus(p) {
   if (agentCoarsePointer()) return;
-  const search = document.getElementById('agent-model-search');
+  const search = p.box && p.box.querySelector('.agent-model-search input');
   if (search) search.focus({ preventScroll: true });
 }
 
-function agentModelPickerClose(refocus) {
-  const state = agentComposerOpenState;
-  if (!state || !state.sheetOpen) return;
-  agentComposerToggleSheet(false);
-  const back = refocus && document.getElementById('agent-options');
-  if (back) back.focus({ preventScroll: true });
+function agentModelPickerClose(p, refocus) {
+  if (!p.isOpen()) return;
+  p.toggle(false);
+  if (refocus && p.button) p.button.focus({ preventScroll: true });
 }
 
-function agentModelPick(row) {
-  if (row && !row.selected) agentComposerSetOption({ model: row.value || 'default' });
+function agentModelPick(p, row) {
+  if (row && !row.selected) p.change({ model: row.value || 'default' });
 }
 
-function agentModelPickerKey(e) {
-  const state = agentComposerOpenState;
-  if (!state || !state.sheetOpen || e.isComposing) return;
-  const box = document.getElementById('agent-pickers');
+function agentModelPickerKey(p, e) {
+  if (!p.isOpen() || e.isComposing) return;
+  const box = p.box;
   const take = () => { e.preventDefault(); e.stopPropagation(); };
-  if (e.key === 'Escape') { take(); agentModelPickerClose(true); return; }
-  const o = agentComposerFor(state.sessionId).options;
+  if (e.key === 'Escape') { take(); agentModelPickerClose(p, true); return; }
+  const o = p.options();
   const digit = /^Digit([1-9])$/.exec(e.code || '');
   if (digit && !e.altKey && !e.shiftKey && (agentComposerIsMac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey)) {
     const item = box.querySelectorAll('.agent-model-row')[digit[1] - 1];
     if (item) { take(); item.click(); }
     return;
   }
-  const inSearch = e.target.id === 'agent-model-search';
+  const inSearch = !!e.target.closest('.agent-model-search');
   if (e.key === 'Enter' && inSearch) {
-    // Never the message's Enter: this box sits in the composer's form.
+    // Never the message's Enter: in a session this box sits in the composer's form.
     take();
-    if (o && state.picker.query.trim()) agentModelPick(agentModelShownRows(state, o).rows[0]);
+    if (o && p.ui().query.trim()) agentModelPick(p, agentModelShownRows(p, o).rows[0]);
     return;
   }
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -210,7 +230,7 @@ function agentModelPickerKey(e) {
   take();
   const at = items.indexOf(document.activeElement.closest('button'));
   const next = at + (e.key === 'ArrowDown' ? 1 : -1);
-  if (next < 0 && column.classList.contains('agent-model-list')) document.getElementById('agent-model-search').focus();
+  if (next < 0 && column.classList.contains('agent-model-list')) box.querySelector('.agent-model-search input').focus();
   else items[Math.max(0, Math.min(items.length - 1, next))].focus();
 }
 
@@ -218,60 +238,68 @@ function agentModelPickerKey(e) {
 // The DOM
 // ---------------------------------------------------------------------------
 
-function agentModelPickerMount(form, send) {
+// Every picker on the page, by its menu's id: mounted again, the new one
+// takes the old one's place.
+const agentModelPickers = new Map();
+
+function agentModelPickerMount(p) {
   const button = el('button', 'agent-composer-btn agent-options');
   button.type = 'button';
-  button.id = 'agent-options';
+  button.id = p.ids.button;
   button.hidden = true;
   button.setAttribute('aria-haspopup', 'dialog');
   button.setAttribute('aria-expanded', 'false');
-  button.setAttribute('aria-controls', 'agent-pickers');
-  button.onclick = () => agentComposerToggleSheet();
+  button.setAttribute('aria-controls', p.ids.box);
+  button.onclick = () => p.toggle(!p.isOpen());
   const box = el('div', 'agent-pickers');
-  box.id = 'agent-pickers';
+  box.id = p.ids.box;
   box.hidden = true;
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-label', 'Model, effort and permission mode');
-  box.addEventListener('keydown', agentModelPickerKey);
-  form.insertBefore(button, send);
-  form.appendChild(box);
-  document.addEventListener('pointerdown', (e) => {
-    if (!box.hidden && !box.contains(e.target) && !button.contains(e.target)) agentModelPickerClose(false);
-  }, true);
+  box.addEventListener('keydown', (e) => agentModelPickerKey(p, e));
+  p.button = button;
+  p.box = box;
+  agentModelPickers.set(p.ids.box, p);
 }
 
-function agentModelPickerRender(state) {
-  const box = document.getElementById('agent-pickers');
-  const button = document.getElementById('agent-options');
+document.addEventListener('pointerdown', (e) => {
+  for (const p of agentModelPickers.values()) {
+    if (!p.box.hidden && !p.box.contains(e.target) && !p.button.contains(e.target)) agentModelPickerClose(p, false);
+  }
+}, true);
+
+function agentModelPickerDraw(p) {
+  const { box, button } = p;
   if (!box || !button) return;
-  const held = agentComposerFor(state.sessionId);
-  const o = held.options;
-  const kind = agentPickerKind(state.sessionId);
-  const open = !!(state.sheetOpen && o);
-  const sig = JSON.stringify([o, held.optionsNote, open, kind, open && [state.picker, agentPickerAgents, agentModelStarred(kind)]]);
-  if (state.sigs.pickers === sig) return;
-  state.sigs.pickers = sig;
-  const root = document.getElementById('agent-view');
-  if (root) root.classList.toggle('agent-sheet-open', open);
+  const o = p.options();
+  const kind = p.kind();
+  const open = !!(p.isOpen() && o);
+  const label = o ? p.label(o) : null;
+  const agents = open ? p.agents() : null;
+  const pane = open ? p.pane() : null;
+  const note = p.note();
+  const sigs = p.sigs();
+  const sig = JSON.stringify([o, note, open, kind, label, open && [p.ui(), agents, p.title(), pane && pane.textContent, agentModelStarred(kind)]]);
+  if (sigs.pickers === sig) return;
+  sigs.pickers = sig;
 
   button.hidden = !o;
   button.setAttribute('aria-expanded', open ? 'true' : 'false');
-  if (o) {
-    const { model, effort } = agentModelButtonLabel(o);
+  if (label) {
     button.textContent = '';
-    button.appendChild(agentPickerIcon(kind));
-    const text = el('span', 'agent-options-text', model);
-    if (effort) text.appendChild(el('span', 'agent-options-effort', ' ' + effort));
+    button.appendChild(agentPickerIcon(label.icon));
+    const text = el('span', 'agent-options-text', label.model);
+    if (label.effort) text.appendChild(el('span', 'agent-options-effort', ' ' + label.effort));
+    if (label.extra) text.appendChild(el('span', 'agent-options-mode', ' · ' + label.extra));
     button.appendChild(text);
-    const says = model + (effort ? ', ' + effort + ' effort' : '');
-    button.title = says;
-    button.setAttribute('aria-label', 'Model: ' + says);
+    button.title = label.says;
+    button.setAttribute('aria-label', 'Model: ' + label.says);
   }
 
   // Rebuilt in place: what had the focus, and where the list was, stay.
   const active = box.contains(document.activeElement) ? document.activeElement : null;
   const focused = active && active.dataset.fk;
-  const caret = active && active.id === 'agent-model-search' ? active.selectionStart : null;
+  const caret = active && focused === 'search' ? active.selectionStart : null;
   const list = box.querySelector('.agent-model-list');
   const scroll = list ? list.scrollTop : 0;
   box.textContent = '';
@@ -279,36 +307,36 @@ function agentModelPickerRender(state) {
   if (!open) return;
 
   const head = el('div', 'agent-sheet-head');
-  head.appendChild(el('span', 'agent-sheet-title', 'Model'));
-  const done = agentPickerButton('agent-sheet-done', 'done', () => agentComposerToggleSheet(false));
+  head.appendChild(el('span', 'agent-sheet-title', p.title()));
+  const done = agentPickerButton('agent-sheet-done', 'done', () => p.toggle(false));
   done.textContent = 'Done';
   head.appendChild(done);
   box.appendChild(head);
 
   const main = el('div', 'agent-model-main');
-  main.appendChild(agentModelRail(state, kind));
-  if (state.picker.tab === 'star' || state.picker.tab === kind) {
-    main.appendChild(agentModelColumn(state, o));
-    main.appendChild(agentEffortColumn(o));
-  } else {
-    main.appendChild(agentHandoffPane(state, kind));
+  main.appendChild(agentModelRail(p, agents));
+  if (pane) main.appendChild(pane);
+  else {
+    main.appendChild(agentModelColumn(p, o));
+    main.appendChild(agentEffortColumn(p, o));
   }
   box.appendChild(main);
-  if (held.optionsNote) {
-    const note = el('div', 'agent-picker-note', held.optionsNote);
-    note.setAttribute('role', 'status');
-    box.appendChild(note);
+  if (note) {
+    const line = el('div', 'agent-picker-note', note);
+    line.setAttribute('role', 'status');
+    box.appendChild(line);
   }
-  box.appendChild(agentPickerFoot(o));
+  if (o.permission_modes) box.appendChild(agentPickerFoot(p, o));
 
   const now = box.querySelector('.agent-model-list');
   if (now) now.scrollTop = scroll;
   if (focused) {
     const again = [...box.querySelectorAll('[data-fk]')].find((n) => n.dataset.fk === focused);
-    const to = again || document.getElementById('agent-model-search');
+    const to = again || box.querySelector('.agent-model-search input');
     if (to) to.focus({ preventScroll: true });
     if (again && caret != null) again.setSelectionRange(caret, caret);
   }
+  if (p.placed) p.placed();
 }
 
 // `fk` names the control across a rebuild, so it keeps the focus.
@@ -320,34 +348,25 @@ function agentPickerButton(cls, fk, onclick) {
   return b;
 }
 
-function agentModelRail(state, kind) {
+function agentModelRail(p, agents) {
   const rail = el('div', 'agent-model-rail');
   rail.setAttribute('role', 'group');
   rail.setAttribute('aria-label', 'Agents');
-  const tab = (key, icon, label, off) => {
-    const b = agentPickerButton('agent-model-tab', 'tab:' + key, () => {
-      state.picker = { tab: key, query: '', expanded: false };
-      agentComposerRender();
-    });
-    b.appendChild(agentPickerIcon(icon));
+  const tab = ({ key, kind, label, off, title, inUse }) => {
+    const b = agentPickerButton('agent-model-tab', 'tab:' + key, () => p.setTab(key));
+    b.appendChild(agentPickerIcon(kind));
     b.dataset.tip = label;
     b.setAttribute('aria-label', label);
-    b.setAttribute('aria-pressed', state.picker.tab === key ? 'true' : 'false');
-    if (key === kind) b.classList.add('in-use');
+    b.setAttribute('aria-pressed', p.ui().tab === key ? 'true' : 'false');
+    if (title) b.title = title;
+    if (inUse) b.classList.add('in-use');
     b.disabled = !!off;
     rail.appendChild(b);
   };
-  tab('star', 'star', 'Starred models');
-  tab(kind, kind, agentPickerName(kind));
-  // The primary Manager's agent is picked in Settings, never handed off.
-  const fixed = !!agentComposerRow(state.sessionId).is_primary_manager;
-  for (const a of fixed ? [] : agentPickerAgents) {
-    if (!a.kind || a.kind === kind) continue;
-    const off = a.available === false;
-    tab(a.kind, a.kind, agentPickerName(a.kind) + (off ? ' (not installed)' : ''), off);
-  }
+  tab({ key: 'star', kind: 'star', label: 'Starred models' });
+  agents.forEach(tab);
   const add = agentPickerButton('agent-model-tab agent-model-add', 'add', () => {
-    agentModelPickerClose(false);
+    agentModelPickerClose(p, false);
     if (window.openSettings) window.openSettings('integrations');
   });
   add.appendChild(agentPickerIcon('plus'));
@@ -357,18 +376,18 @@ function agentModelRail(state, kind) {
   return rail;
 }
 
-function agentModelColumn(state, o) {
+function agentModelColumn(p, o) {
   const column = el('div', 'agent-model-column');
   const field = el('label', 'agent-model-search');
   field.appendChild(agentPickerIcon('search'));
   const search = document.createElement('input');
-  search.id = 'agent-model-search';
+  search.id = p.ids.search;
   search.type = 'text';
   search.placeholder = 'Search models…';
   search.setAttribute('aria-label', 'Search models');
   search.autocomplete = 'off';
   search.spellcheck = false;
-  search.value = state.picker.query;
+  search.value = p.ui().query;
   search.dataset.fk = 'search';
   field.appendChild(search);
   column.appendChild(field);
@@ -377,21 +396,21 @@ function agentModelColumn(state, o) {
   list.setAttribute('aria-label', 'Models');
   column.appendChild(list);
   // Only the list follows the typing: the box keeps its caret and its input method.
-  search.oninput = () => { state.picker.query = search.value; agentModelFillList(list, state, o); };
-  agentModelFillList(list, state, o);
+  search.oninput = () => { p.ui().query = search.value; agentModelFillList(list, p, o); };
+  agentModelFillList(list, p, o);
   return column;
 }
 
-function agentModelFillList(list, state, o) {
-  const kind = agentPickerKind(state.sessionId);
+function agentModelFillList(list, p, o) {
+  const kind = p.kind();
   const starred = agentModelStarred(kind);
-  const { rows, more } = agentModelShownRows(state, o);
-  const fixed = !(Array.isArray(o.models) && o.models.length);
+  const { rows, more } = agentModelShownRows(p, o);
+  const fixed = agentModelsFixed(o);
   const key = agentComposerIsMac() ? '⌘' : 'Ctrl ';
   list.textContent = '';
   rows.forEach((row, i) => {
     const line = el('div', 'agent-model-item');
-    const pick = agentPickerButton('agent-model-row', 'model:' + row.value, () => agentModelPick(row));
+    const pick = agentPickerButton('agent-model-row', 'model:' + row.value, () => agentModelPick(p, row));
     pick.dataset.value = row.value;
     pick.setAttribute('aria-pressed', row.selected ? 'true' : 'false');
     pick.disabled = fixed;
@@ -405,7 +424,7 @@ function agentModelFillList(list, state, o) {
       const on = starred.includes(row.value);
       const star = agentPickerButton('agent-model-star', 'star:' + row.value, () => {
         agentModelToggleStar(kind, row.value);
-        agentComposerRender();
+        p.redraw();
       });
       star.appendChild(agentPickerIcon(on ? 'star' : 'starLine'));
       star.setAttribute('aria-pressed', on ? 'true' : 'false');
@@ -415,17 +434,17 @@ function agentModelFillList(list, state, o) {
     list.appendChild(line);
   });
   if (!rows.length) {
-    list.appendChild(el('div', 'agent-model-empty', state.picker.query.trim() ? 'No models match.'
+    list.appendChild(el('div', 'agent-model-empty', p.ui().query.trim() ? 'No models match.'
       : 'Star a model to keep it here.'));
   }
   if (more) {
-    const show = agentPickerButton('agent-model-more', 'more', () => { state.picker.expanded = true; agentComposerRender(); });
+    const show = agentPickerButton('agent-model-more', 'more', () => { p.ui().expanded = true; p.redraw(); });
     show.textContent = 'Show more';
     list.appendChild(show);
   }
 }
 
-function agentEffortColumn(o) {
+function agentEffortColumn(p, o) {
   const column = el('div', 'agent-effort-column');
   const head = el('div', 'agent-effort-head');
   head.appendChild(el('span', null, 'Reasoning'));
@@ -442,7 +461,7 @@ function agentEffortColumn(o) {
   const isDefault = agentComposerEffortIsDefault(o);
   const row = (value, label, selected) => {
     const b = agentPickerButton('agent-effort-row', 'effort:' + value, () => {
-      if (!selected) agentComposerSetOption({ effort: value || 'default' });
+      if (!selected) p.change({ effort: value || 'default' });
     });
     b.dataset.value = value;
     b.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -457,28 +476,19 @@ function agentEffortColumn(o) {
   return column;
 }
 
-function agentHandoffPane(state, kind) {
-  const target = state.picker.tab;
-  const name = agentPickerName(target);
+// Words, and maybe a button, in place of the lists.
+function agentPickerPane(title, text, button) {
   const pane = el('div', 'agent-handoff-pane');
-  pane.appendChild(el('div', 'agent-handoff-title', 'Hand off to ' + name));
-  pane.appendChild(el('p', null, name + ' takes over this session’s branch and files in a terminal, with a short brief. '
-    + 'It doesn’t get this conversation, and it picks its own model. ' + agentPickerName(kind) + ' stops.'));
-  const go = agentPickerButton('agent-handoff-go', 'handoff', async () => {
-    go.disabled = true;
-    go.textContent = 'Handing off…';
-    await handoffAgent(state.sessionId, target);
-    if (agentComposerOpenState === state) agentModelPickerClose(false);
-  });
-  go.textContent = 'Hand off to ' + name;
-  pane.appendChild(go);
+  pane.appendChild(el('div', 'agent-handoff-title', title));
+  pane.appendChild(el('p', null, text));
+  if (button) pane.appendChild(button);
   return pane;
 }
 
-function agentPickerFoot(o) {
+function agentPickerFoot(p, o) {
   const foot = el('div', 'agent-picker-foot');
   if (typeof o.ultracode === 'boolean') {
-    const ultra = agentPickerButton('agent-ultracode', 'ultracode', () => agentComposerSetOption({ ultracode: !o.ultracode }));
+    const ultra = agentPickerButton('agent-ultracode', 'ultracode', () => p.change({ ultracode: !o.ultracode }));
     ultra.id = 'agent-ultracode';
     ultra.appendChild(agentPickerIcon('flow'));
     ultra.appendChild(el('span', null, 'Ultracode'));
@@ -491,7 +501,7 @@ function agentPickerFoot(o) {
   const field = el('label', 'agent-mode-field');
   field.appendChild(agentPickerIcon('shield'));
   const mode = document.createElement('select');
-  mode.id = 'agent-mode';
+  mode.id = p.ids.mode;
   mode.dataset.fk = 'mode';
   mode.setAttribute('aria-label', 'Permission mode');
   const option = (value, label, title) => {
@@ -502,6 +512,7 @@ function agentPickerFoot(o) {
     mode.appendChild(opt);
     return opt;
   };
+  if (o.default_mode_label) option('', o.default_mode_label);
   if (o.permission_mode && !modes.some((m) => m.value === o.permission_mode)) {
     option(o.permission_mode, o.permission_mode_label || o.permission_mode).disabled = true;
   }
@@ -509,9 +520,88 @@ function agentPickerFoot(o) {
   mode.value = o.permission_mode || '';
   const chosen = modes.find((m) => m.value === mode.value);
   if (chosen && chosen.description) mode.title = chosen.description;
-  mode.onchange = () => agentComposerSetOption({ permission_mode: mode.value });
+  mode.onchange = () => p.change({ permission_mode: mode.value });
   field.appendChild(mode);
   foot.appendChild(field);
   if (chosen && chosen.description) foot.appendChild(el('div', 'agent-picker-desc', chosen.description));
   return foot;
+}
+
+// ---------------------------------------------------------------------------
+// The SDK session view's
+// ---------------------------------------------------------------------------
+
+// The agents this machine has (`list-agents`), read when the menu opens.
+let agentPickerAgents = [];
+
+function agentPickerKind(sessionId) {
+  return agentComposerRow(sessionId).agent_kind || 'claude-code';
+}
+
+// agent-composer.js holds the options and the open state (`sheetOpen`,
+// `picker`), and makes the changes.
+const agentSessionPicker = {
+  ids: { button: 'agent-options', box: 'agent-pickers', search: 'agent-model-search', mode: 'agent-mode' },
+  button: null,
+  box: null,
+  sigs: () => agentComposerOpenState.sigs,
+  ui: () => agentComposerOpenState.picker,
+  setTab(key) {
+    agentComposerOpenState.picker = { tab: key, query: '', expanded: false };
+    agentComposerRender();
+  },
+  isOpen: () => !!(agentComposerOpenState && agentComposerOpenState.sheetOpen),
+  toggle: (open) => agentComposerToggleSheet(open),
+  redraw: () => agentComposerRender(),
+  options: () => agentComposerFor(agentComposerOpenState.sessionId).options,
+  change: (change) => agentComposerSetOption(change),
+  kind: () => agentPickerKind(agentComposerOpenState.sessionId),
+  agents() {
+    const kind = this.kind();
+    const own = { key: kind, kind, label: agentPickerName(kind, agentPickerAgents), inUse: true };
+    // The primary Manager's agent is picked in Settings, never handed off.
+    if (agentComposerRow(agentComposerOpenState.sessionId).is_primary_manager) return [own];
+    return [own].concat(agentPickerAgents.filter((a) => a.kind && a.kind !== kind).map((a) => {
+      const off = a.available === false;
+      return { key: a.kind, kind: a.kind, label: agentPickerName(a.kind, agentPickerAgents) + (off ? ' (not installed)' : ''), off };
+    }));
+  },
+  pane() {
+    const { tab } = this.ui();
+    return tab === 'star' || tab === this.kind() ? null : agentHandoffPane(agentComposerOpenState, this.kind());
+  },
+  note: () => agentComposerFor(agentComposerOpenState.sessionId).optionsNote,
+  label(o) {
+    const { model, effort } = agentModelButtonLabel(o);
+    return { icon: this.kind(), model, effort, says: model + (effort ? ', ' + effort + ' effort' : '') };
+  },
+  title: () => 'Model',
+};
+
+function agentSessionPickerOpened(state) {
+  state.picker = { tab: agentPickerKind(state.sessionId), query: '', expanded: false };
+  rpc('list-agents').then((r) => {
+    agentPickerAgents = (r && r.agents) || [];
+    if (agentComposerOpenState === state) agentComposerRender();
+  }, () => { /* the rail keeps the session's own agent */ });
+}
+
+function agentSessionPickerRender(state) {
+  const root = document.getElementById('agent-view');
+  if (root) root.classList.toggle('agent-sheet-open', !!(state.sheetOpen && agentSessionPicker.options()));
+  agentModelPickerDraw(agentSessionPicker);
+}
+
+function agentHandoffPane(state, kind) {
+  const target = state.picker.tab;
+  const name = agentPickerName(target, agentPickerAgents);
+  const go = agentPickerButton('agent-handoff-go', 'handoff', async () => {
+    go.disabled = true;
+    go.textContent = 'Handing off…';
+    await handoffAgent(state.sessionId, target);
+    if (agentComposerOpenState === state) agentModelPickerClose(agentSessionPicker, false);
+  });
+  go.textContent = 'Hand off to ' + name;
+  return agentPickerPane('Hand off to ' + name, name + ' takes over this session’s branch and files in a terminal, with a short brief. '
+    + 'It doesn’t get this conversation, and it picks its own model. ' + agentPickerName(kind, agentPickerAgents) + ' stops.', go);
 }

@@ -14,8 +14,8 @@
 // and says so in one line before Start is pressed. `start-preview` tells it
 // what a link is (its title, its workspace, whether it is yours, the session
 // that has it); `start-options`, which agents, models, efforts and modes there
-// are. The options control under it is one row: agent, and behind it the
-// model, effort and permission mode.
+// are. The options control under it is the session view's model switcher
+// (agent-model-picker.js): agent, model, effort and permission mode in one menu.
 
 // The Repo select's "No repo" row. No folder is named with a slash.
 const NEW_BOX_NO_REPO = '/manager';
@@ -329,14 +329,9 @@ function newBoxDefaultAgent(d, mode) {
   return (own && own.agent) || 'claude-code';
 }
 
-const NEW_BOX_AGENT_NAMES = {
-  'claude-code': 'Claude', codex: 'Codex', cursor: 'Cursor', opencode: 'OpenCode', antigravity: 'Antigravity',
-  grok: 'Grok', muse: 'Muse',
-};
-
 function newBoxAgentName(d, mode) {
   const kind = (d.choices && d.choices.agent) || newBoxDefaultAgent(d, mode);
-  return NEW_BOX_AGENT_NAMES[kind] || kind;
+  return agentPickerName(kind);
 }
 
 // Everything the options control shows for this start, and what Start sends.
@@ -364,7 +359,7 @@ function newBoxOptions(d) {
   // An OpenCode Manager has Auto only by the operator's choice (crow#2039), so
   // a Manager's modes are their own.
   const offered = (row && ((kind === 'manager' && row.manager_permission_modes) || row.permission_modes)) || [];
-  const modes = offered.filter((m) => (kind === 'work' || m.value !== 'plan')
+  const modes = offered.filter((m) => (kind === 'work' || m.value !== 'plan') && m.value !== 'bypassPermissions'
     && !(m.value === 'auto' && agent === 'claude-code' && modelRow && !modelRow.supports_auto_mode));
   const chosenMode = d.choices.modes[kind];
   const permission = chosenMode && modes.some((m) => m.value === chosenMode) ? chosenMode : null;
@@ -402,25 +397,16 @@ function newBoxModeLabel(o, value) {
   return (m && m.label) || value;
 }
 
-function newBoxModelLabel(o, value) {
-  const m = o.models.find((x) => x.value === value);
-  return (m && m.display_name) || value;
-}
-
 // "Codex · GPT-6 · High · Auto": only what you picked, after the agent.
 function newBoxOptionsSummary(d) {
   const o = newBoxOptions(d);
   const parts = [newBoxAgentName(d, o.mode)];
   if (o.sdk) {
-    if (o.model) parts.push(newBoxModelLabel(o, o.model));
-    if (o.effort) parts.push(newBoxEffortLabel(o.effort));
+    if (o.model) parts.push(agentComposerModelName(o));
+    if (o.effort) parts.push(AGENT_EFFORT_LABELS[o.effort] || o.effort);
     if (o.permission) parts.push(newBoxModeLabel(o, o.permission));
   }
   return parts.join(' · ');
-}
-
-function newBoxEffortLabel(v) {
-  return v === 'xhigh' ? 'Extra high' : v.charAt(0).toUpperCase() + v.slice(1);
 }
 
 // Why the agent picked can't start this here, or ''.
@@ -433,87 +419,8 @@ function newBoxAgentProblem(d) {
   return '';
 }
 
-// The control: a disclosure whose summary is the choice. `changed()` redraws
-// the box, whose plan line names the agent.
-function newBoxOptionsControl(d, changed) {
-  const box = el('details', 'nb-options');
-  const summary = el('summary', 'nb-options-summary');
-  summary.append(el('span', 'qs-label', 'Agent'), el('span', 'nb-options-value'));
-  box.appendChild(summary);
-  const grid = el('div', 'nb-options-grid');
-  const field = (label, cls) => {
-    const row = el('label', 'qs-field');
-    row.appendChild(el('span', 'qs-label', label));
-    const select = el('select', 'text-prompt-input ' + cls);
-    select.setAttribute('aria-label', label);
-    row.appendChild(select);
-    grid.appendChild(row);
-    return select;
-  };
-  const agent = field('Agent', 'nb-agent');
-  const model = field('Model', 'nb-model');
-  const effort = field('Effort', 'nb-effort');
-  const mode = field('Permission mode', 'nb-mode');
-  box.appendChild(grid);
-  box.appendChild(el('div', 'nb-options-note'));
-  const pick = (change) => () => {
-    change();
-    newBoxSaveChoices(d.choices);
-    changed();
-  };
-  const forAgent = () => {
-    const kind = newBoxOptions(d).agent;
-    return (d.choices.byAgent[kind] = d.choices.byAgent[kind] || {});
-  };
-  agent.onchange = pick(() => { d.choices.agent = agent.value || null; });
-  model.onchange = pick(() => { forAgent().model = model.value || null; });
-  effort.onchange = pick(() => { forAgent().effort = effort.value || null; });
-  mode.onchange = pick(() => { d.choices.modes[newBoxOptions(d).kind] = mode.value || null; });
-  return box;
-}
-
-function newBoxFill(select, options, value, disabled) {
-  const sig = JSON.stringify(options);
-  if (select.__sig !== sig) {
-    select.__sig = sig;
-    select.replaceChildren();
-    for (const o of options) {
-      const opt = el('option', null, o.label);
-      opt.value = o.value;
-      if (o.title) opt.title = o.title;
-      if (o.disabled) opt.disabled = true;
-      select.appendChild(opt);
-    }
-  }
-  select.value = value || '';
-  select.disabled = !!disabled;
-}
-
-function newBoxSyncOptions(box, d) {
-  const o = newBoxOptions(d);
-  const busy = !!d.busy;
-  box.querySelector('.nb-options-value').textContent = newBoxOptionsSummary(d);
-  const fallback = newBoxDefaultAgent(d, o.mode);
-  const rows = (d.options && d.options.agents) || [];
-  newBoxFill(box.querySelector('.nb-agent'), [
-    { value: '', label: 'Default (' + (NEW_BOX_AGENT_NAMES[fallback] || fallback) + ')' },
-  ].concat(rows.map((a) => {
-    const missing = a.available === false && !!a.sdk_problem;
-    return {
-      value: a.kind, label: (NEW_BOX_AGENT_NAMES[a.kind] || a.name || a.kind) + (missing ? ' (not installed)' : ''),
-      disabled: missing, title: missing && typeof agentUnavailableHint === 'function' ? agentUnavailableHint(a) : '',
-    };
-  })), o.picked, busy);
-  const off = busy || !o.sdk;
-  // A model remembered from a list this crowd no longer gives stays yours.
-  const models = o.models.filter((m) => m.value !== 'default');
-  const listed = !o.model || models.some((m) => m.value === o.model);
-  newBoxFill(box.querySelector('.nb-model'), [{ value: '', label: 'Default' }]
-    .concat(models.map((m) => ({ value: m.value, label: m.display_name || m.value, title: m.description || '' })))
-    .concat(listed ? [] : [{ value: o.model, label: o.model }]), o.sdk ? o.model : null, off);
-  newBoxFill(box.querySelector('.nb-effort'), [{ value: '', label: 'Default' }]
-    .concat(o.efforts.map((v) => ({ value: v, label: newBoxEffortLabel(v) }))), o.sdk ? o.effort : null,
-  off || !o.efforts.length);
+// The mode a start with none picked runs in, by name, or ''.
+function newBoxDefaultModeLabel(d, o) {
   const own = d.options && d.options.defaults && d.options.defaults[o.kind];
   // OpenCode, Grok Build and Antigravity have no Auto of their own: a session whose settings ask for it
   // starts in Ask. A Manager's row says which mode one of its agent starts in.
@@ -521,19 +428,169 @@ function newBoxSyncOptions(box, d) {
   const rowModes = (manager && manager.manager_permission_modes) || (o.row && o.row.permission_modes) || [];
   const asked = (manager && manager.manager_permission_mode) || (own && own.permission_mode);
   const ownMode = asked && rowModes.length && !rowModes.some((m) => m.value === asked) ? 'default' : asked;
-  const ownLabel = ownMode && ((rowModes.find((m) => m.value === ownMode) || {}).label || ownMode);
-  newBoxFill(box.querySelector('.nb-mode'), [{ value: '', label: 'Default' + (ownLabel ? ' (' + ownLabel + ')' : '') }]
-    .concat(o.modes.map((m) => ({ value: m.value, label: m.label || m.value, title: m.description || '' }))),
-  o.sdk ? o.permission : null, off);
-  const permission = o.sdk && o.permission ? o.modes.find((m) => m.value === o.permission) : null;
-  let note = '';
-  if (o.elsewhere) note = 'Another machine starts it with its own agent, model, effort and mode.';
-  else if (!d.options) note = d.optionsError || 'Loading…';
-  else if (o.mode === 'pr-review' && !o.picked) note = 'Pick an agent to choose its model, effort and mode.';
-  else if (!o.sdk && !newBoxAgentProblem(d)) {
-    note = 'This starts in a terminal, where the model, effort and mode are the agent’s own settings.';
-  } else if (permission) note = permission.description || '';
-  const noteEl = box.querySelector('.nb-options-note');
-  noteEl.textContent = note;
-  noteEl.hidden = !note;
+  return (ownMode && ((rowModes.find((m) => m.value === ownMode) || {}).label || ownMode)) || '';
+}
+
+// Why the agent takes no model, effort or mode from here, or ''.
+function newBoxOptionsNote(d, o) {
+  if (o.elsewhere) return 'Another machine starts it with its own agent, model, effort and mode.';
+  if (!d.options) return d.optionsError || 'Loading…';
+  if (o.mode === 'pr-review' && !o.picked) return 'Pick an agent to choose its model, effort and mode.';
+  if (o.sdk) return '';
+  return newBoxAgentProblem(d)
+    || 'This starts in a terminal, where the model, effort and mode are the agent’s own settings.';
+}
+
+// The rail's tab for no agent picked. No agent kind has a slash.
+const NEW_BOX_DEFAULT_AGENT = '/default';
+
+// What the menu (agent-model-picker.js) needs to know of New. Nothing runs
+// yet, so an agent's tab picks that agent, and a pick is only kept: `changed()`
+// redraws the box, whose plan line names the agent.
+function newBoxPicker(d, changed) {
+  let open = false;
+  const drawn = {};
+  const ui = { tab: 'agent', query: '', expanded: false };
+  const save = () => { newBoxSaveChoices(d.choices); changed(); };
+  const own = () => d.choices.agent || NEW_BOX_DEFAULT_AGENT;
+  const picker = {
+    ids: { button: 'nb-agent-options', box: 'nb-agent-pickers', search: 'nb-agent-search', mode: 'nb-agent-mode' },
+    button: null,
+    box: null,
+    sigs: () => drawn,
+    // Every tab but the stars is the agent picked. With nothing to list, there
+    // are no stars either.
+    ui() {
+      if (ui.tab !== 'star' || newBoxOptionsNote(d, newBoxOptions(d))) ui.tab = own();
+      return ui;
+    },
+    setTab(key) {
+      Object.assign(ui, { tab: key, query: '', expanded: false });
+      if (key === 'star' || key === own()) { picker.redraw(); return; }
+      d.choices.agent = key === NEW_BOX_DEFAULT_AGENT ? null : key;
+      save();
+    },
+    isOpen: () => open,
+    toggle(next) {
+      if (next === open || (next && d.busy)) return;
+      open = next;
+      if (open) Object.assign(ui, { tab: own(), query: '', expanded: false });
+      picker.redraw();
+      if (open) agentModelPickerFocus(picker);
+    },
+    redraw() {
+      agentModelPickerDraw(picker);
+      picker.button.disabled = !!d.busy;
+    },
+    options() {
+      const o = newBoxOptions(d);
+      if (newBoxOptionsNote(d, o)) return {};
+      const mode = newBoxDefaultModeLabel(d, o);
+      return {
+        always_pickable: true,
+        models: o.models.filter((m) => m.value !== 'default'), model: o.model, model_default: !o.model,
+        effort_levels: o.efforts, effort: o.effort, effort_default: !o.effort,
+        permission_modes: o.modes, permission_mode: o.permission,
+        default_mode_label: 'Default' + (mode ? ' (' + mode + ')' : ''),
+      };
+    },
+    change(change) {
+      const o = newBoxOptions(d);
+      const value = (v) => (v === 'default' ? null : v);
+      const mine = d.choices.byAgent[o.agent] = d.choices.byAgent[o.agent] || {};
+      if (change.model) mine.model = value(change.model);
+      if (change.effort) mine.effort = value(change.effort);
+      // A mode's own `default` is a mode: '' is none picked.
+      if (change.permission_mode != null) d.choices.modes[o.kind] = change.permission_mode || null;
+      save();
+    },
+    kind: () => newBoxOptions(d).agent,
+    agents() {
+      const fallback = newBoxDefaultAgent(d, newBoxOptions(d).mode);
+      const rows = (d.options && d.options.agents) || [];
+      const picked = d.choices.agent;
+      const tabs = [{ key: NEW_BOX_DEFAULT_AGENT, kind: 'sliders', label: 'Default (' + agentPickerName(fallback, rows) + ')', inUse: !picked }];
+      // One picked before that crowd doesn't list now stays yours.
+      for (const a of picked && !rows.some((x) => x.kind === picked) ? rows.concat([{ kind: picked }]) : rows) {
+        const missing = a.available === false && !!a.sdk_problem;
+        tabs.push({
+          key: a.kind, kind: a.kind, label: agentPickerName(a.kind, rows) + (missing ? ' (not installed)' : ''),
+          off: missing, title: missing ? agentUnavailableHint(a) : '', inUse: a.kind === picked,
+        });
+      }
+      return tabs;
+    },
+    pane() {
+      const note = newBoxOptionsNote(d, newBoxOptions(d));
+      return note ? agentPickerPane(picker.title(), note) : null;
+    },
+    note: () => null,
+    label() {
+      const o = newBoxOptions(d);
+      const says = newBoxOptionsSummary(d);
+      const name = newBoxAgentName(d, o.mode);
+      if (!o.sdk) return { icon: o.agent, model: name, says };
+      return {
+        icon: o.agent, model: o.model ? agentComposerModelName(o) : name,
+        effort: o.effort ? AGENT_EFFORT_LABELS[o.effort] || o.effort : '',
+        extra: o.permission ? newBoxModeLabel(o, o.permission) : '', says,
+      };
+    },
+    title() {
+      const name = newBoxAgentName(d, newBoxOptions(d).mode);
+      return d.choices.agent ? name : 'Default (' + name + ')';
+    },
+    placed: () => newBoxPlacePicker(picker),
+  };
+  return picker;
+}
+
+// The menu is fixed to the window: under the button, where it leaves your
+// text in sight, or over it when a useful list doesn't fit there. It is no
+// taller than its room. As a phone's sheet it sits on the
+// keyboard, which covers a page instead of shrinking it.
+function newBoxPlacePicker(p) {
+  const main = p.box.querySelector('.agent-model-main');
+  if (!main || p.box.hidden) return;
+  const set = (name, px) => p.box.style.setProperty(name, Math.round(px) + 'px');
+  const rest = p.box.offsetHeight - main.offsetHeight;
+  const vv = window.visualViewport;
+  const seen = vv && Math.abs(vv.scale - 1) < 0.01 ? { top: vv.offsetTop, height: vv.height } : { top: 0, height: window.innerHeight };
+  const pane = document.getElementById('board').getBoundingClientRect();
+  set('--nb-sheet-left', pane.left);
+  set('--nb-sheet-right', window.innerWidth - pane.right);
+  set('--nb-sheet-bottom', Math.max(0, window.innerHeight - seen.top - seen.height));
+  set('--nb-sheet-room', seen.height - rest - 12);
+  const at = p.button.getBoundingClientRect();
+  const over = at.top - 14;
+  const under = window.innerHeight - at.bottom - 14;
+  const up = under - rest < 260 && over > under;
+  set('--nb-room', Math.max(150, (up ? over : under) - rest));
+  p.box.style.setProperty('--nb-top', up ? 'auto' : Math.round(at.bottom + 6) + 'px');
+  p.box.style.setProperty('--nb-bottom', up ? Math.round(window.innerHeight - at.top + 6) + 'px' : 'auto');
+  set('--nb-left', Math.max(8, Math.min(at.left, window.innerWidth - p.box.offsetWidth - 8)));
+}
+
+function newBoxPickerMoved() {
+  const p = agentModelPickers.get('nb-agent-pickers');
+  if (p && p.isOpen()) newBoxPlacePicker(p);
+}
+window.addEventListener('resize', newBoxPickerMoved);
+document.addEventListener('scroll', newBoxPickerMoved, true);
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', newBoxPickerMoved);
+  window.visualViewport.addEventListener('scroll', newBoxPickerMoved);
+}
+
+function newBoxOptionsControl(d, changed) {
+  const box = el('div', 'nb-options');
+  box.__picker = newBoxPicker(d, changed);
+  agentModelPickerMount(box.__picker);
+  box.append(box.__picker.button, box.__picker.box);
+  return box;
+}
+
+function newBoxSyncOptions(box, d) {
+  if (d.busy) agentModelPickerClose(box.__picker, false);
+  box.__picker.redraw();
 }
