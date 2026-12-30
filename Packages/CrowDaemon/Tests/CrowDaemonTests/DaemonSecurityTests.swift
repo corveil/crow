@@ -994,7 +994,7 @@ import CrowPersistence
             "default-src 'self'",
             "script-src 'self' 'wasm-unsafe-eval'",   // xterm's Sixel wasm, no arbitrary eval
             "connect-src 'self'",                      // same-origin /rpc + /terminal WS only
-            "media-src 'self'",                        // custom notification sounds (CROW-1147)
+            "media-src 'self' blob:",                  // notification sounds (CROW-1147), stills of a video in New (crow#2069)
             "object-src 'none'",
             "base-uri 'none'",
             "frame-ancestors 'none'",                  // no clickjacking

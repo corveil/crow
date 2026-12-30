@@ -316,7 +316,9 @@ enum StaticAssets {
         // today, but explicit so a future default-src tightening can't break install.
         "manifest-src 'self'",
         "connect-src 'self'",
-        "media-src 'self'",
+        // `blob:` is a video in New, still in the page while its stills are
+        // taken (new-box-record.js, crow#2069).
+        "media-src 'self' blob:",
         "worker-src 'self' blob:",
         "object-src 'none'",
         "base-uri 'none'",
