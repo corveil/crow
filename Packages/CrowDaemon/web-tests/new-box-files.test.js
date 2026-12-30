@@ -223,7 +223,7 @@ async function openNew() {
   uploadStatus = 413;
   drag('drop', board, [file('huge.mov', 'video/quicktime')]);
   await drain();
-  check('is said, and leaves no chip', chips().length === 0 && /huge\.mov: over the 10 MB/.test(T.alerts[0] || ''));
+  check('is said, and leaves no chip', chips().length === 0 && /huge\.mov: over the 500 MB/.test(T.alerts[0] || ''));
 
   T.leave();
   check('off New, a drop is not this box\'s', !drag('drop', doc.body, [file('x.png')]).defaultPrevented);

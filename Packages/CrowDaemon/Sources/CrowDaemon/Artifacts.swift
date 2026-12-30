@@ -1,5 +1,6 @@
 import Foundation
 import CrowCore
+import CrowEngine
 import HTTPTypes
 import Hummingbird
 import NIOCore
@@ -59,6 +60,16 @@ enum Artifacts {
     /// rather than the `/rpc` or `/terminal` sockets.
     static let maxUploadBytes = 10 * 1024 * 1024
 
+    /// Cap for a video (500 MB, #2069): ten minutes of a recorded screen is
+    /// about 190 MB at the bitrate New asks for. It is written to disk as it
+    /// arrives, so its size isn't crowd's memory.
+    static let maxVideoUploadBytes = 500 * 1024 * 1024
+
+    /// The cap for a file stored with this extension.
+    static func uploadLimit(ext: String) -> Int {
+        videoExtensions.contains(ext) ? maxVideoUploadBytes : maxUploadBytes
+    }
+
     /// A session's dir, or nil if `sessionID` isn't a valid UUID (traversal guard).
     /// Shares `CrowCore.ArtifactPaths` with the terminal-env injection so the
     /// serve path and the write path can't drift.
@@ -98,10 +109,14 @@ enum Artifacts {
     }
 
     /// Mount `GET`/`HEAD /artifacts/:session/:file` (view) and
-    /// `POST /artifacts/:session` (drop a file into the composer, #644). All sit
+    /// `POST /artifacts/:session` (drop a file into the composer, #644) and
+    /// `POST /artifacts/:session/:file/transcript` (#2069). All sit
     /// behind `WebAuthMiddleware`; the write side additionally requires a
     /// same-origin request (anti-CSRF).
-    static func mount(on router: Router<CrowHTTPContext>, boundHost: String) {
+    static func mount(
+        on router: Router<CrowHTTPContext>, boundHost: String,
+        transcribe: @escaping Transcribe = { try await SpeechToText.transcribe(file: $0, locale: $1) }
+    ) {
         router.get("/artifacts/:session/:file") { request, context -> Response in
             serve(request: request, context: context)
         }
@@ -131,20 +146,22 @@ enum Artifacts {
             }
             let filename = request.headers[HTTPField.Name("x-filename")!]
                 .flatMap { $0.removingPercentEncoding ?? $0 }
-            // Any file type is accepted (#652); the extension is only for a
-            // readable stored name. `collect(upTo:)` throws when the body exceeds
-            // the cap → 413.
+            // Any file type is accepted (#652); the extension names the stored
+            // file and picks its cap.
             let ext = uploadExtension(contentType: request.headers[.contentType], filename: filename)
-            guard let buffer = try? await request.body.collect(upTo: maxUploadBytes) else {
-                return Response(status: .init(code: 413)) // Content Too Large
-            }
-            let data = Data(buffer.readableBytesView)
-            guard !data.isEmpty else { return Response(status: .badRequest) }
             let name = sanitizedUploadName(filename: filename, ext: ext)
             guard isSafeUploadName(name) else { return Response(status: .badRequest) }
+            let limit = uploadLimit(ext: ext)
+            // A declared length over the cap is refused before a byte is read.
+            if let declared = request.headers[.contentLength].flatMap({ Int($0) }), declared > limit {
+                return Response(status: .init(code: 413)) // Content Too Large
+            }
             do {
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try data.write(to: dir.appendingPathComponent(name), options: .atomic)
+                try await store(request.body, as: name, in: dir, limit: limit)
+            } catch UploadProblem.tooLarge {
+                return Response(status: .init(code: 413))
+            } catch UploadProblem.empty {
+                return Response(status: .badRequest)
             } catch {
                 return Response(status: .internalServerError)
             }
@@ -154,6 +171,100 @@ enum Artifacts {
                 "path": dir.appendingPathComponent(name).path,
                 "url": "/artifacts/\(session)/\(encoded)",
             ])
+        }
+
+        // What is said in an uploaded video, with the times (#2069). The page
+        // can't make it, and an agent can't watch a video.
+        router.post("/artifacts/:session/:file/transcript") { request, context -> Response in
+            guard WebSocketOriginGuard.isAllowedOrigin(
+                request.headers[.origin],
+                boundHost: boundHost,
+                forwardedHost: request.headers[HTTPField.Name("x-forwarded-host")!],
+                peerIsLoopback: WebAuthGuard.isLoopbackPeer(context.remoteAddress)) else {
+                return Response(status: .forbidden)
+            }
+            guard let session = context.parameters.get("session"),
+                  let dir = dir(sessionID: session),
+                  let file = context.parameters.get("file"),
+                  isSafeMediaName(file), kind(forName: file) == .video else {
+                return Response(status: .badRequest)
+            }
+            guard let video = resolvedPathInside(dir: dir, file: dir.appendingPathComponent(file)) else {
+                return Response(status: .notFound)
+            }
+            let language = request.uri.queryParameters["lang"].map(String.init) ?? "en-US"
+            return await transcript(of: video, named: file, in: dir, language: language, transcribe: transcribe)
+        }
+    }
+
+    // MARK: - Upload (POST)
+
+    enum UploadProblem: Error, Equatable {
+        case tooLarge
+        case empty
+    }
+
+    /// Writes an upload to disk as it arrives. It has a hidden name, which no
+    /// list or route shows, until the whole of it is there; a refused or
+    /// broken-off upload leaves nothing behind.
+    static func store<Body: AsyncSequence>(
+        _ body: Body, as name: String, in dir: URL, limit: Int
+    ) async throws where Body.Element == ByteBuffer {
+        let files = FileManager.default
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        let partial = dir.appendingPathComponent(".upload-\(UUID().uuidString)")
+        guard files.createFile(atPath: partial.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: partial)
+            defer { try? handle.close() }
+            var size = 0
+            for try await chunk in body {
+                size += chunk.readableBytes
+                guard size <= limit else { throw UploadProblem.tooLarge }
+                try writeChunk(chunk, to: handle)
+            }
+            guard size > 0 else { throw UploadProblem.empty }
+            try files.moveItem(at: partial, to: dir.appendingPathComponent(name))
+        } catch {
+            try? files.removeItem(at: partial)
+            throw error
+        }
+    }
+
+    /// In its own pool, for the reason ``readChunk(_:count:)`` has one.
+    private static func writeChunk(_ chunk: ByteBuffer, to handle: FileHandle) throws {
+        #if canImport(ObjectiveC)
+        try autoreleasepool { try handle.write(contentsOf: Data(chunk.readableBytesView)) }
+        #else
+        try handle.write(contentsOf: Data(chunk.readableBytesView))
+        #endif
+    }
+
+    // MARK: - Transcript
+
+    /// What turns a video's speech into text, and the language it is in.
+    typealias Transcribe = @Sendable (_ video: URL, _ locale: Locale) async throws -> [SpeechSegment]
+
+    /// Writes the transcript beside the video and answers
+    /// `{"name": "<file>", "lines": 3}`, or `{"name": null, "reason": "…"}`
+    /// when there is none: a video is worth attaching without one, so that is
+    /// an answer, not a failed request.
+    static func transcript(
+        of video: URL, named file: String, in dir: URL, language: String, transcribe: Transcribe
+    ) async -> Response {
+        func none(_ reason: String) -> Response { json(["name": NSNull(), "reason": reason]) }
+        do {
+            let segments = try await transcribe(video, Locale(identifier: language))
+            let text = StartTranscript.text(segments.map { ($0.start, $0.text) })
+            guard !text.isEmpty else { return none("Nothing was said in it.") }
+            let name = StartTranscript.fileName(forVideo: file)
+            try Data(text.utf8).write(to: dir.appendingPathComponent(name), options: .atomic)
+            return json(["name": name, "lines": segments.count])
+        } catch {
+            CrowLog.info("[artifacts] no transcript of \(file): \(error.localizedDescription)")
+            return none(error.localizedDescription)
         }
     }
 

@@ -177,6 +177,7 @@ function newBoxPlan(d) {
     return { text: answer.problem || 'Crow can’t start from a merge request link. Paste the issue it closes.', problem: true, blocked: true };
   }
   const files = newBoxFileCount(d);
+  if (newBoxRecordingNow(d)) return { text: 'Recording your screen. Stop it to start with it.', waiting: true };
   if (newBoxFilesUploading(d)) return { text: 'Attaching ' + newBoxFilesText(d) + '…', waiting: true };
   // These starts have no first message of yours for a file to go with.
   if (files && (holder || mode === 'issue' || mode === 'cascade' || (mode === 'pr-review' && answer.kind))) {

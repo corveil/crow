@@ -17,6 +17,12 @@ struct ArtifactsRouteTests {
         return Application(router: router)
     }
 
+    private func makeApp(transcribe: @escaping Artifacts.Transcribe) -> some ApplicationProtocol {
+        let router = Router(context: CrowHTTPContext.self)
+        Artifacts.mount(on: router, boundHost: "127.0.0.1", transcribe: transcribe)
+        return Application(router: router)
+    }
+
     /// A fresh session dir, removed when `body` returns.
     private func withSessionDir(_ body: (String, URL) async throws -> Void) async throws {
         let session = UUID().uuidString
@@ -346,6 +352,140 @@ struct ArtifactsRouteTests {
         #expect(!Artifacts.notModified(etag: etag, mtime: mtime, ifNoneMatch: nil, ifModifiedSince: nil))
         #expect(Artifacts.entityTag(size: 4, mtime: mtime) != etag)
         #expect(Artifacts.entityTag(size: 3, mtime: mtime.addingTimeInterval(0.5)) != etag)
+    }
+
+    // MARK: - Uploads and transcripts (#2069)
+
+    private static let uploadHeaders: HTTPFields = [
+        HTTPField.Name("x-filename")!: "clip.mp4", .contentType: "video/mp4",
+    ]
+
+    @Test func anUploadIsStoredWholeAndLeavesNoPartialFile() async throws {
+        try await withSessionDir { session, dir in
+            try await makeApp().test(.router) { client in
+                try await client.execute(
+                    uri: "/artifacts/\(session)", method: .post, headers: Self.uploadHeaders,
+                    body: ByteBuffer(bytes: Self.clip)
+                ) { response in
+                    #expect(response.status == .ok)
+                }
+                // An empty one is refused, as before.
+                try await client.execute(
+                    uri: "/artifacts/\(session)", method: .post, headers: Self.uploadHeaders, body: ByteBuffer()
+                ) { response in
+                    #expect(response.status == .badRequest)
+                }
+            }
+            let names = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+            #expect(names.count == 1)
+            let name = try #require(names.first)
+            #expect(name.hasPrefix("drop-") && name.hasSuffix("-clip.mp4"))
+            #expect(try Data(contentsOf: dir.appendingPathComponent(name)) == Self.clip)
+        }
+    }
+
+    @Test func aVideoHasItsOwnCap() async throws {
+        #expect(Artifacts.uploadLimit(ext: "mp4") == Artifacts.maxVideoUploadBytes)
+        #expect(Artifacts.uploadLimit(ext: "zip") == Artifacts.maxUploadBytes)
+        try await withSessionDir { session, dir in
+            let over = ByteBuffer(repeating: 7, count: Artifacts.maxUploadBytes + 1)
+            try await makeApp().test(.router) { client in
+                for (name, status) in [("a.mp4", HTTPResponse.Status.ok), ("a.zip", .init(code: 413))] {
+                    try await client.execute(
+                        uri: "/artifacts/\(session)", method: .post,
+                        headers: [HTTPField.Name("x-filename")!: name], body: over
+                    ) { response in
+                        #expect(response.status == status, "\(name)")
+                    }
+                }
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 1)
+        }
+    }
+
+    /// A body that goes over the cap, or breaks off, leaves nothing; and one
+    /// larger than any buffer is written as it comes.
+    @Test func storeStreamsAndCleansUp() async throws {
+        struct Broken: Error {}
+        try await withSessionDir { _, dir in
+            func body(chunks: Int, failing: Bool = false) -> AsyncThrowingStream<ByteBuffer, any Error> {
+                var left = chunks
+                return AsyncThrowingStream {
+                    guard left > 0 else { if failing { throw Broken() } else { return nil } }
+                    left -= 1
+                    return ByteBuffer(repeating: 1, count: 1024)
+                }
+            }
+            await #expect(throws: Artifacts.UploadProblem.tooLarge) {
+                try await Artifacts.store(body(chunks: 5), as: "a.mp4", in: dir, limit: 4096)
+            }
+            await #expect(throws: Broken.self) {
+                try await Artifacts.store(body(chunks: 2, failing: true), as: "a.mp4", in: dir, limit: 4096)
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+            try await Artifacts.store(body(chunks: 4), as: "a.mp4", in: dir, limit: 4096)
+            #expect(try Data(contentsOf: dir.appendingPathComponent("a.mp4")).count == 4096)
+        }
+    }
+
+    private struct TranscriptAnswer: Decodable { var name: String?; var reason: String? }
+
+    @Test func aTranscriptIsWrittenBesideItsVideo() async throws {
+        try await withSessionDir { session, dir in
+            try Self.clip.write(to: dir.appendingPathComponent("clip.mp4"))
+            let app = makeApp { video, locale in
+                #expect(video.lastPathComponent == "clip.mp4")
+                #expect(locale.identifier.hasPrefix("nl"))
+                return [SpeechSegment(start: 0, end: 2, text: "Kijk"), SpeechSegment(start: 61, end: 62, text: "stuk")]
+            }
+            try await app.test(.router) { client in
+                try await client.execute(
+                    uri: "/artifacts/\(session)/clip.mp4/transcript?lang=nl-NL", method: .post
+                ) { response in
+                    #expect(response.status == .ok)
+                    let answer = try JSONDecoder().decode(TranscriptAnswer.self, from: Data(buffer: response.body))
+                    #expect(answer.name == "clip.mp4.transcript.txt")
+                }
+            }
+            let text = try String(contentsOf: dir.appendingPathComponent("clip.mp4.transcript.txt"), encoding: .utf8)
+            #expect(text == "[0:00] Kijk\n[1:01] stuk")
+        }
+    }
+
+    /// None is an answer with a reason; a name that isn't a video here is refused.
+    @Test func noTranscriptSaysWhy() async throws {
+        try await withSessionDir { session, dir in
+            for name in ["silent.mp4", "bad.mp4", "shot.png"] {
+                try Self.clip.write(to: dir.appendingPathComponent(name))
+            }
+            let app = makeApp { video, _ in
+                if video.lastPathComponent == "bad.mp4" { throw RecordingUnreadable("It is damaged.") }
+                return []
+            }
+            try await app.test(.router) { client in
+                for (name, reason) in [("silent.mp4", "Nothing was said in it."), ("bad.mp4", "It is damaged.")] {
+                    try await client.execute(uri: "/artifacts/\(session)/\(name)/transcript", method: .post) { response in
+                        let answer = try JSONDecoder().decode(TranscriptAnswer.self, from: Data(buffer: response.body))
+                        #expect(answer.name == nil && answer.reason == reason, "\(name)")
+                    }
+                }
+                for (path, status) in [
+                    ("\(session)/shot.png", HTTPResponse.Status.badRequest), ("\(session)/gone.mp4", .notFound),
+                    ("nope/silent.mp4", .badRequest),
+                ] {
+                    try await client.execute(uri: "/artifacts/\(path)/transcript", method: .post) { response in
+                        #expect(response.status == status, "\(path)")
+                    }
+                }
+                try await client.execute(
+                    uri: "/artifacts/\(session)/silent.mp4/transcript", method: .post,
+                    headers: [.origin: "https://evil.example"]
+                ) { response in
+                    #expect(response.status == .forbidden)
+                }
+            }
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).count == 3)
+        }
     }
 
     // MARK: - Streaming (#1592)
