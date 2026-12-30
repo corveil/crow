@@ -26,6 +26,8 @@ const { loadClientSource, WEB } = require('./load-client');
 //   - the model switcher (agent-model-picker.js): its button's label, search,
 //     Show more, keys, stars, another agent's handoff tab, Ultracode as
 //     Claude Code reports it, and what closes it;
+//   - dictation: the words, what waits for them, one microphone at a time, and
+//     every way out of the box letting go of it at once;
 //   - images: a pasted image uploads over /artifacts and shows a thumbnail
 //     with a remove button; Send carries its name; the user bubble shows it;
 //   - the context meter: "used / max", tones at 79 %, 80 % and 90 %, the
@@ -50,6 +52,16 @@ const { loadClientSource, WEB } = require('./load-client');
 const epilogue = `
 ;globalThis.__t = {
   selectSession: (id, o) => selectSession(id, o),
+  selectBoard: (key) => selectBoard(key),
+  agentOpenThread: (id) => agentOpenThread(id),
+  clearPageDataOnExpiry: () => clearPageDataOnExpiry(),
+  agentDrafts, agentQuestionDrafts,
+  agentQuestionStep: (n) => agentQuestionStep(n),
+  inboxCard: (e) => inboxCard(e),
+  dictationStart: (d) => dictationStart(d),
+  newBoxRecordStart: (d) => newBoxRecordStart(d),
+  held: (id) => agentComposerFor(id),
+  get newDraft() { return quickSpawnDraft; },
   sendAgentMessage: (o) => sendAgentMessage(o),
   agentComposerRender: () => agentComposerRender(),
   agentPickerIcon: (kind) => agentPickerIcon(kind),
@@ -234,7 +246,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     const stream = await open(T, [started('turn:a', 0)]);
     const stop = T.$('agent-stop');
     const send = T.$('agent-send');
-    check('a running turn shows Stop', !stop.hidden && stop.textContent === 'Stop');
+    check('a running turn shows Stop', !stop.hidden && stop.getAttribute('aria-label') === 'Stop' && !!stop.querySelector('svg') && !stop.textContent);
     check('and Stop stands where Send was while the box is empty', send.hidden);
     click(T, stop);
     await settle();
@@ -403,7 +415,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     T.flushFrames();
     type(T, 'look at the tests too');
     eq('running: Steer message', send.getAttribute('aria-label'), 'Steer message');
-    eq('labelled Steer', send.textContent, 'Steer');
+    eq('labelled Steer', send.getAttribute('aria-label'), 'Steer message');
     eq('tooltip', send.title, 'Click to steer, ⌘-click to queue');
     check('Stop is still there beside it', !T.$('agent-stop').hidden && !send.hidden);
     click(T, send);
@@ -915,8 +927,8 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     } });
     T.flushFrames();
     type(T, '');
-    eq('Send keeps the approval\'s label, not Steer or Queue', send.textContent, 'Send');
-    check('without the steer tooltip', !send.hasAttribute('title'));
+    eq('Send keeps the approval\'s label, not Steer or Queue', send.getAttribute('aria-label'), 'Send feedback');
+    check('without the steer tooltip', !/steer/i.test(send.title));
     check('and stays shown with an empty box', !send.hidden);
     check('Stop stays beside it', !T.$('agent-stop').hidden);
 
@@ -940,7 +952,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
     eq('nothing went through send', T.called('send').length, 0);
     T.flushFrames();
     type(T, 'carry on');
-    eq('once answered, Send steers again', send.textContent, 'Steer');
+    eq('once answered, Send steers again', send.getAttribute('aria-label'), 'Steer message');
     eq('with its tooltip', send.title, 'Click to steer, ⌘-click to queue');
   }
 
@@ -1192,15 +1204,217 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nThe one message box: dictation and a recording (dictation.js, new-box-record.js):');
+  {
+    const T = load();
+    const w = T.window;
+    let words = 'cap it at thirty seconds';
+    let track = null;
+    let recorder = null;
+    const stream = (kind) => { track = new w.EventTarget(); track.kind = kind; track.stop = () => { track.off = true; }; const t = track;
+      return { getTracks: () => [t], getAudioTracks: () => [t] }; };
+    Object.defineProperty(w.navigator, 'mediaDevices', { configurable: true,
+      value: { getUserMedia: async () => stream('audio'), getDisplayMedia: async () => stream('video') } });
+    w.MediaStream = function () {};
+    w.MediaRecorder = function (s, o) {
+      recorder = this; this.state = 'inactive'; this.mimeType = (o && o.mimeType) || 'audio/webm';
+      this.start = () => { this.state = 'recording'; };
+      this.stop = () => { this.state = 'inactive'; this.ondataavailable({ data: new w.Blob(['x']) }); this.onstop(); };
+    };
+    w.MediaRecorder.isTypeSupported = (t) => /mp4/.test(t);
+    w.Blob.prototype.arrayBuffer = async () => new ArrayBuffer(1);
+    w.OfflineAudioContext = function () { this.decodeAudioData = async () => ({ length: 1, numberOfChannels: 1, getChannelData: () => Float32Array.of(0.5) }); };
+    // No stills: this browser can't play the video.
+    Object.defineProperty(w.HTMLVideoElement.prototype, 'src', { configurable: true, set() { setImmediate(() => this.dispatchEvent(new w.Event('error'))); } });
+    w.HTMLMediaElement.prototype.load = () => {};
+    w.URL.createObjectURL = () => 'blob:x';
+    w.URL.revokeObjectURL = () => {};
+    const uploads = w.fetch;
+    const posts = [];
+    w.fetch = async (url, init) => {
+      if (/^\/dictation/.test(url)) return { ok: true, status: 200, json: async () => (init.method ? { text: words } : { available: true }) };
+      if (init && init.method) posts.push(url);
+      if (/\/transcript\?/.test(url)) return { ok: true, status: 200, json: async () => ({ name: 'talk.txt' }) };
+      return uploads(url, init);
+    };
+    await open(T);
+    const box = T.doc.querySelector('#agent-composer .compose-box');
+    const mic = box.querySelector('.nb-mic');
+    const send = T.$('agent-send');
+    const order = [...box.querySelectorAll('.compose-bar button')].map((b) => b.id || b.className.split(' ')[1]);
+    eq('attach, dictate and record at the left; the meter, the model, send and Stop at the right', order.filter((n) => n !== 'agent-prev'),
+      ['agent-attach', 'nb-mic', 'nb-record', 'agent-meter', 'agent-options', 'agent-send', 'agent-stop']);
+    check('the microphone shows where crowd can transcribe', !mic.hidden);
+    type(T, 'Also');
+    click(T, mic); await settle();
+    check('it listens, and sending waits', mic.classList.contains('nb-mic-on') && send.disabled && /dictation/.test(send.title));
+    T.sendAgentMessage(); await settle();
+    check('Enter waits too', !lastSend(T));
+    click(T, mic); await settle();
+    eq('the words go in the box', T.$('agent-input').value, 'Also cap it at thirty seconds');
+    check('the microphone is off, and Send is back', track.off && !mic.classList.contains('nb-mic-on') && !send.disabled);
+
+    click(T, mic); await settle();
+    T.doc.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle();
+    check('Esc stops it, and keeps the words', T.$('agent-input').value.endsWith('seconds cap it at thirty seconds'));
+    type(T, 'Look at this');
+
+    click(T, box.querySelector('.nb-record')); await settle();
+    check('a recording is a chip, and sending and the microphone wait for it',
+      !!T.doc.querySelector('#agent-attachments .recording') && send.disabled && mic.disabled && /recording/.test(send.title));
+    click(T, T.doc.querySelector('#record-bar .record-stop'));
+    for (let i = 0; i < 6; i++) await settle();
+    check('it goes to the session\'s own folder', posts.length === 2 && posts.every((u) => u.startsWith('/artifacts/' + SDK_ID)));
+    check('what it lacks is said', /^No stills\./.test(box.querySelector('.nb-video-note').textContent));
+    click(T, send); await settle();
+    eq('the message has the video and its transcript', lastSend(T).attachments, ['screen-recording.mp4', 'talk.txt']);
+    check('and the tray empties', T.$('agent-attachments').hidden);
+  }
+
+  console.log('\nOne microphone at a time, and leaving the box lets go of it:');
+  {
+    const OTHER = 'sess-two';
+    const T = load();
+    const w = T.window;
+    T.sessions.push(Object.assign(sdkRow(), { id: OTHER, name: 'sdk-two' }));
+    const mics = [];
+    const on = () => mics.filter((m) => m.on).length;
+    let most = 0;
+    let ask = async () => {};
+    Object.defineProperty(w.navigator, 'mediaDevices', { configurable: true, value: {
+      getUserMedia: async () => {
+        await ask();
+        const t = { on: true, stop() { this.on = false; } };
+        mics.push(t);
+        most = Math.max(most, on());
+        return { getTracks: () => [t], getAudioTracks: () => [t] };
+      },
+      getDisplayMedia: async () => { throw Object.assign(new Error('closed'), { name: 'NotAllowedError' }); },
+    } });
+    // What it heard comes a moment after stop, as in a browser.
+    w.MediaRecorder = function () {
+      this.state = 'inactive';
+      this.start = () => { this.state = 'recording'; };
+      this.stop = () => { this.state = 'inactive'; setImmediate(() => { this.ondataavailable({ data: new w.Blob(['x']) }); this.onstop(); }); };
+    };
+    w.Blob.prototype.arrayBuffer = async () => new ArrayBuffer(1);
+    w.OfflineAudioContext = function () { this.decodeAudioData = async () => ({ length: 1, numberOfChannels: 1, getChannelData: () => Float32Array.of(0.5) }); };
+    const uploads = w.fetch;
+    w.fetch = async (url, init) => (/^\/dictation/.test(url)
+      ? { ok: true, status: 200, json: async () => (init.method ? { text: 'said' } : { available: true }) } : uploads(url, init));
+    await open(T);
+    const mic = () => T.doc.querySelector('#agent-composer .nb-mic');
+    const input = () => T.$('agent-input');
+    const listen = async (text, caret) => {
+      type(T, text);
+      input().setSelectionRange(caret, caret);
+      click(T, mic()); await settle();
+      if (on() !== 1) check('it listens', false);
+    };
+
+    // No clock runs here (setInterval does nothing): only leaving can stop it.
+    await listen('one two', 3);
+    const heard = () => T.doc.querySelector('#agent-composer .compose-box .nb-mic-heard');
+    T.held(SDK_ID).dictation.heard = 'sa';
+    T.held(SDK_ID).place.changed();
+    check('the words so far show under the text, outside it', !heard().hidden && heard().textContent === 'sa' && input().value === 'one two');
+    T.selectSession(OTHER);
+    check('and not in another session\'s box', heard().hidden);
+    check('another session: off at once', on() === 0);
+    click(T, mic()); await settle();
+    check('its box can listen right away', on() === 1 && mic().classList.contains('nb-mic-on'));
+    eq('the words are in the draft they were said into, at its caret', T.agentDrafts.get(SDK_ID), 'one said two');
+    eq('and not in the box you went to', input().value, '');
+    T.selectBoard('tickets');
+    check('a board: off at once', on() === 0);
+    await settle();
+    await T.selectSession(SDK_ID); await settle();
+    eq('back, the box has them', input().value, 'one said two');
+
+    await listen('ab', 1);
+    T.agentOpenThread('task-1');
+    check('a subagent\'s thread: off at once', on() === 0);
+    await settle();
+    T.agentOpenThread(null); await settle();
+    eq('and the words are in the box behind it', input().value, 'a said b');
+
+    let allow;
+    ask = () => new Promise((r) => { allow = r; });
+    type(T, '');
+    click(T, mic()); await settle();
+    T.selectSession(OTHER); await settle();
+    allow(); await settle();
+    check('left while the browser asks: a late yes is let go', on() === 0 && !T.held(SDK_ID).dictation);
+    ask = async () => {};
+
+    await listen('', 0);
+    T.dictationStart(T.newDraft); await settle();
+    check('a second box listening stops the first', on() === 1 && !T.held(OTHER).dictation && T.newDraft.dictation.state === 'listening');
+    eq('which keeps its words', input().value, 'said');
+    T.newBoxRecordStart(T.held(OTHER));
+    check('so does a screen recording', on() === 0);
+    await settle();
+    eq('and New has what it heard', T.newDraft.text, 'said');
+    check('there were never two at once', most === 1);
+
+    // A question takes the box: its answer and the message each keep their own words.
+    await T.selectSession(SDK_ID); await settle();
+    const stream = () => T.streams[T.streams.length - 1];
+    const ask2 = { request_id: 'request:claude:q', kind: 'user_input', status: 'pending', tool_name: 'AskUserQuestion',
+      response_capability: { type: 'live', supports_feedback: false }, created_at: at(0), questions: [
+        { id: 'q1', question: 'Which color?', multi_select: false, options: [] },
+        { id: 'q2', question: 'Which size?', multi_select: false, options: [] }] };
+    const opened = { type: 'request.opened', session_seq: ++seq, payload: ask2 };
+    const typed = () => T.agentQuestionDrafts.get(ask2.request_id).typed;
+    replay(stream(), []); await settle();
+
+    await listen('my message', 2);
+    live(stream(), opened); T.flushFrames(); await settle();
+    eq('a question opens while you dictate a message: the box is its answer', input().value, '');
+    click(T, mic()); await settle();
+    eq('the words stay out of the answer', [input().value, typed().q1 || ''], ['', '']);
+    eq('and are in the message, at its caret', T.agentDrafts.get(SDK_ID), 'my said message');
+
+    await listen('dark blue', 4);
+    T.selectSession(OTHER);
+    check('leaving a question: off at once', on() === 0);
+    await settle();
+    eq('the words are in that question\'s answer, at its caret', typed().q1, 'dark said blue');
+    eq('and not in the message', T.agentDrafts.get(SDK_ID), 'my said message');
+    await T.selectSession(SDK_ID); replay(stream(), [opened]); T.flushFrames(); await settle();
+    eq('back, the box has the answer', input().value, 'dark said blue');
+
+    type(T, 'red');
+    await T.agentQuestionStep(1);
+    await listen('large', 5);
+    await T.agentQuestionStep(-1);
+    click(T, mic()); await settle();
+    eq('on to another question: each keeps its own', [input().value, typed().q1, typed().q2], ['red', 'red', 'large said']);
+
+    await listen('green', 5);
+    T.selectBoard('inbox');
+    const card = T.inboxCard({ session: T.row(), request: ask2, item: null });
+    T.doc.getElementById('board').replaceChildren(card);
+    await settle();
+    eq('the Inbox\'s field for that answer follows', card.querySelector('.inbox-other').value, 'green said');
+    await T.selectSession(OTHER); await settle();
+    type(T, '');
+
+    await listen('secret', 6);
+    T.clearPageDataOnExpiry(); await settle();
+    check('signed out: off, and nothing is written down', on() === 0 && !T.held(OTHER).dictation && !/said/.test(T.agentDrafts.get(OTHER)));
+  }
+
   console.log('\nPhone layout and isolation:');
   {
     const css = CSS;
     const phone = css.slice(css.indexOf('@media (max-width: 720px), (pointer: coarse)'));
-    check('phone: Stop and Force stop are at least 44 px', /\.agent-stop, \.agent-force-stop \{ min-height: 44px; min-width: 44px/.test(phone));
+    check('phone: Stop and Force stop are at least 44 px', /\.agent-force-stop \{ min-height: 44px; min-width: 44px/.test(phone)
+      && /\.compose-send \{ width: 44px; height: 44px/.test(fs.readFileSync(path.join(WEB, 'app.css'), 'utf8')));
     check('phone: the pickers sit in a bottom sheet',
       phone.includes('#agent-view.agent-sheet-open .agent-pickers'));
     check('phone: the meter is the ring alone', /\.agent-meter-label \{ display: none; \}/.test(phone));
-    check('composer text is 16 px', /#agent-input \{[^}]*font-size: 16px/.test(css));
+    check('composer text is 16 px', /\.compose-box > textarea \{ font-size: 16px/.test(fs.readFileSync(path.join(WEB, 'app.css'), 'utf8')));
     check('a subagent\'s thread hides the queue, the stop banner, the tray and the pickers (crow#1629)',
       ['.agent-queue', '.agent-stop-banner', '.agent-attachments', '.agent-pickers']
         .every((c) => css.includes('#agent-view.thread-open ' + c + ',') || css.includes('#agent-view.thread-open ' + c + ' {'))

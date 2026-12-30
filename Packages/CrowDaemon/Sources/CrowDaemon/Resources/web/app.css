@@ -2536,45 +2536,19 @@ select.text-prompt-input { cursor: pointer; }
 }
 .chat-cold[hidden] { display: none; }
 .chat-jump {
-  position: absolute; right: 16px; bottom: 76px;
+  /* In the flow right under the log, and as tall as its margin takes back: it
+     floats over the log's last lines whatever the box's height. */
+  position: relative; z-index: 2; flex-shrink: 0; align-self: flex-end; box-sizing: border-box;
+  height: 28px; margin: -36px 16px 8px;
   background: var(--bg-elev); color: var(--text-primary);
   border: 1px solid var(--border-strong); border-radius: 16px;
   padding: 4px 12px; font: inherit; font-size: 12px; cursor: pointer;
   box-shadow: var(--shadow-raised);
 }
-.chat-composer {
-  display: flex; gap: 8px; align-items: flex-end;
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
-  border-top: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-#chat-input {
-  flex: 1; min-width: 0; resize: none;
-  font: inherit; font-size: 16px; /* ≥16px: iOS won't zoom the page on focus */
-  line-height: 1.35;
-  color: var(--text-primary); background: var(--bg-deep);
-  border: 1px solid var(--border-subtle); border-radius: 10px;
-  padding: 8px 10px; max-height: 160px;
-}
-#chat-input:focus { outline: none; border-color: var(--accent-line); }
+.chat-composer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom)); }
 /* The view ends at the keyboard (composer-viewport.js, crow#1751): the home
    indicator's inset is under the keyboard, not under the box. */
 #chat-view.composer-keyboard .chat-composer { padding-bottom: 8px; }
-.chat-send {
-  font: inherit; font-size: 14px; font-weight: 600;
-  background: var(--accent-fill); color: var(--on-accent);
-  border: 0; border-radius: 10px; padding: 8px 14px; cursor: pointer;
-}
-.chat-send:disabled { opacity: 0.5; cursor: default; }
-/* Attach (CROW-1587): an icon button beside Send, the same height as Send. */
-.chat-attach {
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--bg-deep); color: var(--text-secondary);
-  border: 1px solid var(--border-subtle); border-radius: 10px;
-  padding: 6.5px 9px; cursor: pointer;
-}
-.chat-attach:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-strong); }
-.chat-attach:disabled { opacity: 0.5; cursor: default; }
 /* The hidden inputs behind the attach buttons. Offscreen, not display:none:
    some iOS releases won't open a picker for an undisplayed input. */
 .file-picker-input {
@@ -2896,26 +2870,64 @@ select.text-prompt-input { cursor: pointer; }
   text-decoration: underline dotted 1px var(--accent-line); text-underline-offset: 0.2em; }
 .qs-hero-end { margin-left: 0.15em; }
 .qs-repo-pick .qs-repo { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; }
-.qs-box {
+/* The message box (composer-box.js): New's, a session's and Chat's. The text,
+   and under it the tools at the left and the model and send at the right. */
+.compose-box {
+  position: relative; width: 100%; max-width: 1200px; margin: 0 auto; box-sizing: border-box;
   border: 1px solid var(--border-strong); border-radius: 16px; background: var(--bg-card);
   box-shadow: var(--shadow-card); transition: border-color 0.15s ease;
 }
-.qs-box:focus-within { border-color: var(--accent); }
-.qs-box { position: relative; }
+.compose-box:focus-within { border-color: var(--accent); }
+.compose-box > textarea {
+  display: block; width: 100%; box-sizing: border-box; min-height: 104px; padding: 14px 16px 8px;
+  font: inherit; font-size: 15px; line-height: 1.5; color: var(--text-primary);
+  background: transparent; border: 0; border-radius: 16px 16px 0 0; resize: none;
+}
+.compose-box > textarea:focus { outline: none; }
+/* composer-viewport.js sizes these two to their text, up to 160px. */
+#agent-input, #chat-input { max-height: 160px; }
+/* A short window, or a release card over the session: the log needs the room. */
+@media (max-height: 640px) { #agent-input, #chat-input { min-height: 64px; } }
+#detail-release.has-release ~ #agent-view #agent-input { min-height: 48px; }
+.compose-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 6px 10px 10px; }
+.compose-end { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; min-width: 0; }
+.compose-tool {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-width: 34px; height: 34px; padding: 0 8px; box-sizing: border-box;
+  font: inherit; color: var(--text-secondary); background: transparent; border: 1px solid transparent; border-radius: 10px; cursor: pointer;
+}
+.compose-tool:hover:not(:disabled) { color: var(--text-primary); background: var(--badge-wash); }
+.compose-tool:disabled { opacity: 0.45; cursor: default; }
+.compose-tool[hidden], .compose-send[hidden] { display: none; }
+.compose-send {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex-shrink: 0;
+  width: 36px; height: 36px; padding: 0; box-sizing: border-box;
+  font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer;
+  color: var(--on-accent); background: var(--accent-fill); border: 1px solid var(--accent-fill); border-radius: 999px;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+.compose-send.in-words { width: auto; padding: 0 16px; }
+.compose-send:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-fill) 88%, black); }
+.compose-send:active:not(:disabled) { transform: scale(0.95); }
+.compose-send:disabled { opacity: 0.5; cursor: default; }
+/* Nothing to send yet. */
+.compose-send.idle { color: var(--text-secondary); background: var(--badge-wash); border-color: transparent; }
+.compose-send.idle:hover:not(:disabled) { color: var(--text-primary); background: var(--accent-soft); }
+.compose-tool:focus-visible, .compose-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.compose-tool .ico, .compose-send .ico { display: inline-flex; }
+
 .qs-box.drop-target { border-color: var(--accent); }
 .qs-box.drop-target::after {
   content: 'Drop to attach'; position: absolute; inset: 0; z-index: 2; border-radius: 16px;
   display: flex; align-items: center; justify-content: center; pointer-events: none;
   background: color-mix(in srgb, var(--accent) 14%, var(--bg-card)); color: var(--accent); font-size: 14px; font-weight: 600;
 }
-.qs-box .nb-files { padding: 4px 16px 6px; background: transparent; border-top: 0; }
+.compose-box .agent-attachments { padding: 4px 16px 6px; background: transparent; border-top: 0; }
 .qs-box .nb-files .agent-attachment-name { padding-right: 32px; }
 .nb-attach-wrap { display: inline-flex; }
-.quick-spawn .nb-attach { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; color: var(--text-secondary); }
 /* The microphone (dictation.js): red with a pulsing time while it listens. */
-.quick-spawn .nb-mic { gap: 6px; }
-.quick-spawn .nb-mic[hidden], .nb-mic-time:empty { display: none; }
-.quick-spawn .nb-mic.nb-mic-on { color: var(--red); border-color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
+.nb-mic-time:empty { display: none; }
+.compose-tool.nb-mic-on, .compose-tool.nb-mic-on:hover { color: var(--red); border-color: var(--red); background: color-mix(in srgb, var(--red) 14%, transparent); }
 .nb-mic-time { font-size: 12px; font-variant-numeric: tabular-nums; animation: nb-mic-pulse 1.5s ease-in-out infinite; }
 @keyframes nb-mic-pulse { 50% { opacity: 0.55; } }
 @media (prefers-reduced-motion: reduce) { .nb-mic-time { animation: none; } }
@@ -2923,18 +2935,20 @@ select.text-prompt-input { cursor: pointer; }
   max-height: calc(7.5em + 8px); overflow-y: auto; padding: 0 16px 8px; font-size: 15px; line-height: 1.5;
   color: var(--text-secondary); font-style: italic; white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.quick-spawn .nb-mic-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.quick-spawn .nb-mic-note[hidden] { display: none; }
-.quick-spawn .nb-record { display: inline-flex; align-items: center; justify-content: center; padding: 6px 8px; color: var(--text-secondary); }
-.quick-spawn .nb-record[hidden] { display: none; }
+/* A session's log needs the room more. */
+#agent-view .nb-mic-heard, #chat-view .nb-mic-heard { max-height: calc(3em + 8px); }
+#detail-release.has-release ~ #agent-view .nb-mic-heard { max-height: calc(1.5em + 8px); }
+.nb-mic-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nb-mic-note[hidden] { display: none; }
 /* A video attached to New: its first still, its length, and a press plays it. */
-.nb-files .nb-video { min-width: 100px; }
-.nb-files .nb-video.recording { border-color: var(--red); }
+.agent-attachments .nb-video { min-width: 100px; }
+.agent-attachments .nb-video.recording { border-color: var(--red); }
 .nb-video-play { height: 100%; min-width: 98px; padding: 0; border: 0; background: transparent; color: var(--text-secondary); font: inherit; font-size: 11px; cursor: pointer; }
 .nb-video-play:disabled { cursor: default; }
 .nb-video-play img { height: 100%; max-width: 158px; object-fit: cover; display: block; }
 .nb-video-tag { position: absolute; left: 4px; bottom: 4px; padding: 1px 5px; border-radius: 4px; background: var(--bg-elev); color: var(--text-primary); font-size: 11px; line-height: 1.4; pointer-events: none; }
-.nb-video-note { flex: 1 1 100%; padding: 0 16px 6px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.nb-video-note[hidden] { display: none; }
+.nb-video-note { padding: 0 16px 6px; font-size: 12px; color: var(--text-secondary); overflow-wrap: anywhere; }
 /* On every page while a recording runs, so it is never on unseen. */
 #record-bar {
   position: fixed; z-index: 1200; left: 50%; transform: translateX(-50%); bottom: calc(16px + env(safe-area-inset-bottom));
@@ -2943,7 +2957,6 @@ select.text-prompt-input { cursor: pointer; }
 }
 .record-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--red); }
 .record-time { font-variant-numeric: tabular-nums; }
-.qs-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px 10px; }
 .nb-plan { text-align: center; font-size: 13px; color: var(--text-primary); line-height: 1.45; overflow-wrap: anywhere; min-height: 1.45em; }
 .nb-plan-problem { color: var(--orange); }
 .nb-pr-actions { display: flex; gap: 8px; }
@@ -2970,7 +2983,7 @@ select.text-prompt-input { cursor: pointer; }
 .qs-bar .qs-pickers select:focus { border-color: var(--accent); }
 .nb-error-manager { color: var(--accent); }
 .qs-pickers[hidden], .nb-pr-actions[hidden], .nb-pr-action[hidden],
-.qs-host-note[hidden], .qs-send-next[hidden], .qs-hero-repo[hidden], .qs-hero-end[hidden], .qs-host[hidden] { display: none; }
+.qs-host-note[hidden], .qs-hero-repo[hidden], .qs-hero-end[hidden], .qs-host[hidden] { display: none; }
 .qs-pickers { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .qs-field { flex: 1 1 200px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .qs-label { font-size: 11px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
@@ -2979,35 +2992,34 @@ select.text-prompt-input { cursor: pointer; }
   font-size: 12px; color: var(--text-secondary); line-height: 1.45;
   border: 1px dashed var(--border-strong); border-radius: 6px; padding: 8px 10px;
 }
-.qs-prompt { display: block; resize: vertical; min-height: 104px; line-height: 1.5; }
-.qs-box .qs-prompt { padding: 14px 16px 8px; font-size: 15px; background: transparent; border: 0; border-radius: 16px 16px 0 0; }
+.compose-box > .qs-prompt { resize: vertical; }
 .qs-error, .nb-mic-note {
   font-size: 12px; color: var(--red); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
   border: 1px solid color-mix(in srgb, var(--red) 50%, transparent); border-radius: 6px; padding: 8px 10px;
 }
-.qs-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
 .qs-manager { align-self: center; font-size: 12px; color: var(--text-secondary); }
 .qs-manager:hover { color: var(--accent); }
-.quick-spawn .qs-send-next { border-color: transparent; }
-.quick-spawn .qs-send {
-  display: inline-flex; align-items: center; gap: 8px; padding: 8px 18px; border-radius: 999px; font-size: 13px;
-  transition: background 0.15s ease, color 0.15s ease, transform 0.15s ease;
-}
-.qs-send::after { content: '→'; content: '→' / ''; transition: transform 0.15s ease; }
-.qs-send.qs-busy::after { display: none; }
-/* There is something to start: Start fills in, and a ring goes out from it
-   twice. Not an endless one: this page is left open. */
-.quick-spawn .qs-send.qs-ready { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); animation: qs-ready 0.9s ease-out 2; }
-.quick-spawn .qs-send.qs-ready:hover { background: color-mix(in srgb, var(--accent-fill) 88%, black); color: var(--on-accent); }
-.qs-send.qs-ready:hover::after { transform: translateX(3px); }
-.qs-send.qs-ready:active { transform: scale(0.97); }
-.quick-spawn .qs-send:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Start stands out once there is something for it to start, and a ring goes out
+   from it twice. Not an endless one: this page is left open. */
+.qs-send:not(.qs-ready, .qs-busy) { color: var(--text-secondary); background: var(--badge-wash); border-color: transparent; }
+.qs-send.qs-ready { animation: qs-ready 0.9s ease-out 2; }
 @keyframes qs-ready {
   from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent-fill) 55%, transparent); }
   to { box-shadow: 0 0 0 10px transparent; }
 }
 .quick-spawn .text-prompt-btn:disabled { opacity: 0.5; cursor: default; }
 .qs-note[hidden], .qs-error[hidden] { display: none; }
+@media (max-width: 720px), (pointer: coarse) {
+  .compose-box > textarea { font-size: 16px; } /* iOS zooms the page on focus below 16px */
+  .compose-tool { min-width: 44px; height: 44px; }
+  .compose-send { width: 44px; height: 44px; }
+  /* A session's log needs the room, above all over a keyboard. */
+  #agent-input, #chat-input { min-height: 64px; }
+}
+@media (max-width: 720px) {
+  .compose-bar { gap: 4px 0; padding: 0 6px 6px; }
+  .compose-end { gap: 4px; }
+}
 /* The Host select's note (crow#1941, machine-picker.js), under the pickers. */
 .quick-spawn .qs-host-note { margin: -4px 0 0; font-size: 12px; line-height: 1.45; }
 @media (max-width: 720px), (pointer: coarse) {
@@ -3022,8 +3034,6 @@ select.text-prompt-input { cursor: pointer; }
   }
   .nb-options .agent-pickers .agent-model-tab { height: 44px; }
   .nb-options .agent-model-main { height: min(440px, 60vh, var(--nb-sheet-room, 440px)); }
-  .quick-spawn .nb-attach, .quick-spawn .nb-record { min-width: 44px; }
-  .quick-spawn .qs-actions { flex-wrap: wrap; }
   .qs-bar .qs-pickers select { min-height: 44px; font-size: 16px; }
   .qs-hero { font-size: 24px; }
   .qs-hero-stacked .qs-repo-pick { min-height: 44px; }

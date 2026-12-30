@@ -1108,7 +1108,7 @@ async function openSDK(T, id) {
       index.indexOf('href="/app.css"') < index.indexOf('href="/agent-view.css"'));
     // Phone: finger-sized toggles and a 16px composer (checked in the app too).
     check('fold and group toggles are at least 44px on phones', /\.agent-row > summary, \.agent-fold > summary \{ min-height: 44px; \}/.test(CSS));
-    check('the composer text is 16px', /#agent-input \{[^}]*font-size: 16px/.test(CSS));
+    check('the composer text is 16px', /\.compose-box > textarea \{ font-size: 16px/.test(fs.readFileSync(path.join(WEB, 'app.css'), 'utf8')));
   }
 
   // -------------------------------------------------------------------------

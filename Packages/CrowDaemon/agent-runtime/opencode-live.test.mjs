@@ -205,6 +205,20 @@ live('no agent runs a script, a subagent whose own rules allow it included', asy
   } finally { site.close(); }
 });
 
+live('the agent can\'t make a worktree, not even when edits or everything run unasked (crow#2085)', async () => {
+  for (const options of [{ permissionMode: 'default' }, { permissionMode: 'acceptEdits' }, { permissionMode: 'auto', runWithoutAsking: true }]) {
+    await run({
+      respond: (_b, n) => (n === 0 ? [{ tool: 'opencode_worktree_create', input: { name: 'mine' } }] : [{ text: 'ok' }]), options,
+    }, async (l, world) => {
+      l.send('go');
+      await l.until('turn.completed');
+      assert.ok(!l.events.some(opened), options.permissionMode);
+      const listed = execFileSync('git', ['worktree', 'list', '--porcelain'], { cwd: world.cwd, encoding: 'utf8', env: world.env });
+      assert.equal(listed.match(/^worktree /gm).length, 1, `${options.permissionMode}: ${listed}`);
+    });
+  }
+});
+
 live('an MCP server called browser asks, takes a grant for the session, and runs', async () => {
   await run({
     respond: (_b, n) => (n < 2 ? [{ tool: 'browser_get_issue', input: { id: `CROW-${n}` } }] : [{ text: 'ok' }]), options: { mcpServers: { browser: MCP.linear } },
@@ -515,7 +529,7 @@ live('without asking: a command, an edit and a file outside run at once, a denie
     assert.equal(readFileSync(join(world.cwd, 'w.txt'), 'utf8'), 'w');
     assert.match(JSON.stringify(world.model.requests.at(-1).body), /Outside the project/);
     const offered = world.model.requests[0].body.tools.map((t) => t.function.name);
-    for (const never of ['execute', 'browser', 'opencode_worktree_remove', 'automation_create']) assert.ok(!offered.includes(never), never);
+    for (const never of ['execute', 'browser', 'opencode_worktree_create', 'opencode_worktree_remove', 'automation_create']) assert.ok(!offered.includes(never), never);
     l.bridge.setOptions({ run_without_asking: false });
     await pause(500);
     l.send('again');

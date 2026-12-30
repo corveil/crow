@@ -2,6 +2,8 @@
 // Crow web UI — the SDK session view's composer controls (crow#1631). The view
 // (agent-view.js) owns the text box, the log and the stream; this file adds:
 //
+//   - The box itself is New's (composer-box.js): attach, dictate and record at
+//     the left, the context meter, the model and send at the right.
 //   - Stop: while a turn runs the send button becomes Stop. A click interrupts
 //     ("Stopping…" and a seconds timer); repeat clicks within 500 ms of the
 //     stop landing do nothing. The runner closes the query 10 s on, and 10 s
@@ -9,7 +11,7 @@
 //     Stop" with a Force stop button, which kills the agent's processes. The
 //     turn ends in the log only when the runtime reports it.
 //   - Steer or queue: with text in the box while a turn runs, Send steers it
-//     into the turn; ⌘/Ctrl-click or ⌘/Ctrl+Enter queues it. With a request
+//     into the turn (a steering wheel); ⌘/Ctrl-click or ⌘/Ctrl+Enter queues it. With a request
 //     open it can't steer, so Send queues. Idle, Send starts a turn. A
 //     harness that can't steer only queues, and one that can do neither
 //     takes a message once its turn ends (the snapshot's `turns`
@@ -25,6 +27,8 @@
 //     JPEG first) and shows as a thumbnail. Send carries the uploaded names.
 //     None for a harness that can't take images (`input`
 //     `images_as_content_blocks: false`).
+//   - Dictation (dictation.js) and a screen recording (new-box-record.js), as in
+//     New. Sending waits for both. The recording goes with its transcript and stills.
 //   - The context meter: a ring and "used / max" from the runner's
 //     `usage.updated`; amber from 80 %, red from 90 %.
 //   - The `/` menu of skills and commands: agent-slash.js (crow#1684), which
@@ -45,8 +49,10 @@ const AGENT_EFFORT_LABELS = {
   none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra High', max: 'Max',
 };
 
-// Per session, kept while another session is open: the files in the tray
-// and the options last read.
+// Per session, kept while another session is open: the files in the tray, a
+// dictation, and the options last read. It is also the draft that dictation.js
+// and new-box-record.js work on: `files` (its `items` are `attachments`),
+// `text`, `busy` and `place`.
 const agentComposerBySession = new Map();
 // The open view's controls, or null while the view is closed.
 let agentComposerOpenState = null;
@@ -54,7 +60,29 @@ let agentComposerOpenState = null;
 function agentComposerFor(sessionId) {
   let held = agentComposerBySession.get(sessionId);
   if (!held) {
-    held = { attachments: [], options: null, optionsSig: null, optionsLoading: false, optionsNote: null };
+    // The box has this session's text, also behind a subagent's thread.
+    const holds = () => !!agentComposerOpenState && agentComposerOpenState.sessionId === sessionId;
+    const shown = () => holds() && agentViewOpen() && selectedId === sessionId && !selectedBoard
+      && !(typeof agentThreadShown === 'function' && agentThreadShown());
+    const input = () => (holds() ? document.getElementById('agent-input') : null);
+    held = {
+      files: { draft: sessionId, items: [] },
+      get attachments() { return this.files.items; },
+      set attachments(items) { this.files.items = items; },
+      get text() { return agentDrafts.get(sessionId) || ''; },
+      set text(text) { agentDrafts.set(sessionId, text); },
+      busy: false,
+      dictation: null,
+      place: {
+        shown, box: input, inline: true,
+        // A question's answer while the box takes one (agent-requests.js), else the message.
+        slot: () => (holds() && agentQuestionSlot(agentView)) || { key: 'message',
+          get text() { return held.text; }, set text(text) { held.text = text; } },
+        focus() { const box = shown() && input(); if (box) box.focus({ preventScroll: true }); },
+        changed() { if (holds()) renderAgentSendState(); },
+      },
+      options: null, optionsSig: null, optionsLoading: false, optionsNote: null,
+    };
     agentComposerBySession.set(sessionId, held);
   }
   return held;
@@ -104,6 +132,7 @@ function agentComposerOpen(sessionId) {
   if (root) root.classList.remove('agent-sheet-open');
   if (typeof agentSlashOpenSession === 'function') agentSlashOpenSession(sessionId);
   agentComposerLoadOptions(sessionId, false);
+  if (!dictationOffer) dictationCheck(() => agentComposerRender());
   agentComposerRender();
 }
 
@@ -234,11 +263,15 @@ function agentComposerRender() {
   const phase = agentComposerStopPhase(stop, Date.now());
   if (!running && !phase) { state.stop = null; state.forcing = false; }
   agentComposerRenderButtons(state, view, { running, pending, stop, phase, row: s });
-  // Its buttons take more room while a request is open, so the row wraps
-  // (agent-view.css, crow#1979).
-  document.getElementById('agent-composer').classList.toggle('request-open', pending);
+  const held = agentComposerFor(state.sessionId);
   const attach = document.getElementById('agent-attach');
   if (attach) attach.hidden = !agentComposerTakesFiles(view);
+  dictationRender(document.getElementById('agent-view'), held);
+  const record = document.querySelector('#agent-composer .nb-record');
+  if (record) {
+    record.hidden = !newBoxCanRecord() || !agentComposerTakesFiles(view);
+    record.disabled = newBoxRecordOn() || dictationActive(held);
+  }
   agentComposerRenderStopBanner(state, phase);
   agentComposerRenderQueue(state, s);
   agentComposerRenderTray(state);
@@ -270,46 +303,55 @@ function agentComposerHasContent(state) {
   return !!text.trim() || files.length > 0;
 }
 
+// Something said or attached isn't ready to go: sending waits for it. '' when
+// nothing is.
+function agentComposerWaits(held) {
+  if (dictationActive(held)) return 'Waits for your dictation';
+  if (held.attachments.some((a) => a.status === 'recording')) return 'Waits for the recording: stop it to send';
+  if (held.attachments.some((a) => a.status !== 'ready')) return 'Waits for the upload';
+  return '';
+}
+
 function agentComposerRenderButtons(state, view, st) {
   const send = document.getElementById('agent-send');
   const stopBtn = document.getElementById('agent-stop');
   if (!send || !stopBtn) return;
   const hasContent = agentComposerHasContent(state);
-  const uploading = agentComposerFor(state.sessionId).attachments.some((a) => a.status === 'uploading');
+  const waits = agentComposerWaits(agentComposerFor(state.sessionId));
   // A live approval or an open question owns the composer (agent-requests.js,
   // crow#1630): its send declines with feedback or answers, under the label
   // and enabled state set there. Stop stays beside it.
   const mode = typeof agentComposerState === 'function' ? agentComposerState(view).mode : 'message';
   if (mode !== 'message') {
-    send.removeAttribute('aria-label');
-    send.removeAttribute('title');
+    send.classList.remove('idle');
+    if (dictationActive(agentComposerFor(state.sessionId))) send.disabled = true;
     send.dataset.mode = mode;
     send.hidden = false;
   } else {
     const mod = agentComposerIsMac() ? '⌘' : 'Ctrl';
     const runningMode = st.running ? agentComposerRunningMode(view, st.row, false) : null;
     const queues = agentCan(view, 'turns', 'supports_queued_messages');
-    let label = 'Send';
-    let aria = 'Send message';
+    let glyph = 'send';
+    let label = 'Send message';
     let title = '';
     if (runningMode === 'queue') {
-      label = 'Queue';
-      aria = 'Queue message';
+      glyph = 'queue';
+      label = 'Queue message';
       title = st.pending ? 'The agent waits on a request, so this queues until the turn ends'
         : 'This agent can’t be steered mid-turn, so this queues until the turn ends';
     } else if (runningMode === 'steer') {
-      label = 'Steer';
-      aria = 'Steer message';
+      glyph = 'steer';
+      label = 'Steer message';
       title = queues ? 'Click to steer, ' + mod + '-click to queue' : 'Click to steer';
     }
-    if (send.textContent !== label) send.textContent = label;
-    if (send.getAttribute('aria-label') !== aria) send.setAttribute('aria-label', aria);
-    if (title) { if (send.title !== title) send.title = title; } else send.removeAttribute('title');
+    composerFace(send, glyph, label, waits || title);
+    // Nothing to send yet: it doesn't stand out.
+    send.classList.toggle('idle', !hasContent);
     send.dataset.mode = st.running ? (runningMode || 'none') : 'start';
     // While a turn runs and the box is empty, Stop stands where Send was. A
     // harness that can neither steer nor queue takes nothing until it ends.
     send.hidden = st.running && (!hasContent || !runningMode);
-    send.disabled = !!view.sending || uploading;
+    send.disabled = !!view.sending || !!waits;
   }
 
   const showStop = st.running || !!st.phase;
@@ -318,20 +360,16 @@ function agentComposerRenderButtons(state, view, st) {
   if (state.sigs.stop !== stopSig) {
     state.sigs.stop = stopSig;
     stopBtn.hidden = !showStop;
-    stopBtn.textContent = '';
     stopBtn.classList.toggle('stopping', stopping);
+    composerFace(stopBtn, stopping ? null : 'stop', stopping ? 'Stopping…' : 'Stop', stopping ? '' : 'Stop the agent');
+    stopBtn.querySelectorAll('.agent-stop-timer').forEach((n) => n.remove());
     if (stopping) {
-      stopBtn.setAttribute('aria-label', 'Stopping');
-      stopBtn.appendChild(el('span', null, 'Stopping…'));
       const since = st.stop && st.stop.requested_at;
       if (since) {
         const t = el('span', 'agent-stop-timer', '');
         t.dataset.since = since;
         stopBtn.appendChild(t);
       }
-    } else {
-      stopBtn.setAttribute('aria-label', 'Stop');
-      stopBtn.appendChild(el('span', null, 'Stop'));
     }
   }
 }
@@ -414,16 +452,23 @@ function agentComposerRenderTray(state) {
   const tray = document.getElementById('agent-attachments');
   if (!tray) return;
   const files = agentComposerFor(state.sessionId).attachments;
-  const sig = JSON.stringify(files.map((f) => [f.key, f.status, f.name, f.src]));
+  const sig = JSON.stringify(files.map((f) => [f.key, f.status, f.name, f.src, f.stage, f.note, f.seconds, f.poster]));
   if (state.sigs.tray === sig) return;
   state.sigs.tray = sig;
   tray.textContent = '';
   tray.hidden = !files.length;
+  const note = document.querySelector('#agent-composer .nb-video-note');
+  if (note) {
+    note.textContent = files.map((f) => f.note).filter(Boolean).join(' ');
+    note.hidden = !note.textContent;
+  }
   for (const f of files) {
     const chip = el('div', 'agent-attachment');
     chip.classList.toggle('uploading', f.status === 'uploading');
     chip.dataset.key = f.key;
-    if (f.image && f.src) {
+    if (f.video) {
+      newBoxDrawVideoChip(chip, f, newBoxFileLabel(f));
+    } else if (f.image && f.src) {
       const img = document.createElement('img');
       img.className = 'agent-attachment-thumb';
       img.src = f.src;
@@ -572,7 +617,17 @@ function agentComposerMount(root, form, input, send) {
   tray.hidden = true;
   root.insertBefore(queue, form);
   root.insertBefore(banner, form);
-  root.insertBefore(tray, form);
+  // What the video lacks (new-box-record.js).
+  const videoNote = el('div', 'nb-video-note');
+  videoNote.setAttribute('role', 'status');
+  videoNote.hidden = true;
+  root.insertBefore(dictationNote(), form);
+  // The one message box (composer-box.js).
+  const { box, bar, end } = composerBox(input);
+  box.insertBefore(dictationHeard(), bar);
+  box.insertBefore(tray, bar);
+  box.insertBefore(videoNote, bar);
+  form.appendChild(box);
 
   // Attach: a hidden file input behind a button, the way a phone adds one.
   const file = document.createElement('input');
@@ -585,11 +640,9 @@ function agentComposerMount(root, form, input, send) {
     file.value = '';
     if (picked.length) agentComposerAddFiles(picked);
   };
-  const attach = el('button', 'agent-composer-btn agent-attach', '+');
-  attach.type = 'button';
+  const attach = composerTool('nb-attach', 'paperclip', 'Attach images or files',
+    'Attach images or files. You can also drop or paste them.');
   attach.id = 'agent-attach';
-  attach.title = 'Attach images or files';
-  attach.setAttribute('aria-label', 'Attach images or files');
   attach.onclick = () => file.click();
 
   const meter = el('button', 'agent-meter');
@@ -602,19 +655,17 @@ function agentComposerMount(root, form, input, send) {
     agentComposerRender();
   };
 
-  const stop = el('button', 'agent-stop', 'Stop');
+  const stop = el('button', 'compose-send agent-stop');
   stop.type = 'button';
   stop.id = 'agent-stop';
   stop.hidden = true;
   stop.onclick = () => agentComposerStopClick();
 
-  form.insertBefore(file, input);
-  form.insertBefore(attach, input);
-  form.insertBefore(meter, send);
+  const draft = () => (agentComposerOpenState ? agentComposerFor(agentComposerOpenState.sessionId) : null);
+  for (const tool of [file, attach, dictationControl(draft), newBoxRecordControl(draft)]) bar.insertBefore(tool, end);
   agentModelPickerMount(agentSessionPicker);
-  form.insertBefore(agentSessionPicker.button, send);
+  end.append(meter, agentSessionPicker.button, send, stop);
   form.appendChild(agentSessionPicker.box);
-  form.appendChild(stop);
   // The `/` menu (agent-slash.js): its keys are caught on the form, ahead of
   // the box's own.
   if (typeof agentSlashMount === 'function') agentSlashMount(form, input);
@@ -691,8 +742,9 @@ function agentComposerClipboardFiles(data) {
 function agentComposerSendParams(view, opts) {
   const s = agentComposerRow(view.sessionId);
   const held = agentComposerFor(view.sessionId);
-  if (held.attachments.some((a) => a.status === 'uploading')) return { blocked: true };
-  const names = held.attachments.filter((a) => a.status === 'ready').map((a) => a.name);
+  if (agentComposerWaits(held)) return { blocked: true };
+  // A recording's transcript and stills go beside it.
+  const names = held.attachments.flatMap((a) => [a.name].concat(a.extras || []));
   const params = { command_id: agentComposerNewId() };
   if (agentComposerTurnRunning(view, s)) {
     // Steering needs the agent free to take it: with a request open it queues.
@@ -1016,6 +1068,7 @@ function agentComposerRevoke(a) {
 }
 
 function agentComposerRemoveAttachment(sessionId, key) {
+  newBoxRecordDiscard(key);
   const held = agentComposerFor(sessionId);
   const gone = held.attachments.find((a) => a.key === key);
   agentComposerRevoke(gone);
