@@ -75,6 +75,8 @@ enum StaticAssets {
         // The push service worker (ADR 0053), registered by push.js. At the
         // root because a worker's path is the widest scope it can have.
         router.get("/sw.js") { req, _ in webResponse("sw.js", webDir: webDir, request: req) }
+        // Dictation's audio-thread half, loaded by dictation.js when you talk.
+        router.get("/dictation-worklet.js") { req, _ in webResponse("dictation-worklet.js", webDir: webDir, request: req) }
         // markdown-it 14.1.1 (MIT), vendored for the Chat view and the SDK
         // session view. Not in `uiJavaScriptFiles` — `chat.js` and
         // `agent-timeline.js` load it on first use, so the terminal view never
