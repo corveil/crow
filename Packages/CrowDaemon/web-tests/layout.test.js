@@ -15,7 +15,7 @@ const { findChrome, launch } = require('./browser');
 //   - the Scorecard's Pipeline and Evals cards (crow#1982), every table open,
 //     fit a phone with no sideways scroll and no number cut off;
 //   - New (crow#1988), with a request, a Manager, an issue link, a pull request
-//     link, dictation and a failed start, its options open: every control on the screen,
+//     link, dictation and a failed start, and its model menu: every control on the screen,
 //     and none covering another;
 //   - the release card (crow#2017) stays on screen while an SDK session's log
 //     scrolls and above a terminal, fits both widths, leaves the session most
@@ -271,6 +271,15 @@ async function composers(chrome, harness) {
   }
 }
 
+// Every control of a model menu that isn't on screen and on top. Its list
+// scrolls, so not what is in that.
+const hiddenInMenu = (id) => [...document.querySelectorAll('#' + id + ' :is(button, select, input)')]
+  .filter((n) => !n.closest('.agent-model-list') && n.getClientRects().length).filter((n) => {
+    const r = n.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight || !top || !(n.contains(top) || top.contains(n));
+  }).map((n) => n.dataset.fk || n.id);
+
 // The model switcher's menu, on its models and on another agent's tab.
 async function modelMenu(chrome, where, size) {
   const page = await openSession(chrome, size, 'claude');
@@ -285,20 +294,13 @@ async function modelMenu(chrome, where, size) {
   }, SESSION);
   await page.until('the rail', () => document.querySelectorAll('.agent-model-tab').length === 7);
   await page.frames();
-  // Outside the list, which scrolls, every control is on screen and on top.
-  const hidden = () => [...document.querySelectorAll('#agent-pickers :is(button, select, input)')]
-    .filter((n) => !n.closest('.agent-model-list') && n.getClientRects().length).filter((n) => {
-      const r = n.getBoundingClientRect();
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return r.left < 0 || r.right > innerWidth || r.top < 0 || r.bottom > innerHeight || !top || !(n.contains(top) || top.contains(n));
-    }).map((n) => n.dataset.fk || n.id);
-  const lost = await page.run(hidden);
+  const lost = await page.run(hiddenInMenu, 'agent-pickers');
   check(where + ': every control of the model menu is on screen', !lost.length, lost.join(', '));
   const list = await page.run(() => { const l = document.querySelector('.agent-model-list'); return [l.clientHeight, l.scrollWidth - l.clientWidth]; });
   check(where + ': its list shows three models or more, none wider than it', list[0] >= 3 * 34 && list[1] <= 0, list.join(' '));
   await shot(page, 'model-menu-' + where);
   await page.run(() => document.querySelector('[data-fk="tab:codex"]').click());
-  const lostToo = await page.run(hidden);
+  const lostToo = await page.run(hiddenInMenu, 'agent-pickers');
   check(where + ': and so is every control of the handoff', !lostToo.length, lostToo.join(', '));
   await page.close();
 }
@@ -405,8 +407,9 @@ async function newBox(chrome, where, size) {
       message: 'fatal: a branch named feature/warehouse-inventory-api-1042-counts-go-negative already exists',
       fallback_manager: { id: 'm1', name: 'setup warehouse-inventory-api-1042' } };
     document.querySelector('.nav-plus').click();
-  }, [agent('claude-code', 'Claude Code', ['opus', 'sonnet']), agent('codex', 'Codex', ['gpt-5.5-codex'])]);
-  await page.until('the box', () => document.querySelectorAll('.nb-agent option').length === 3
+  }, [agent('claude-code', 'Claude Code', ['opus', 'sonnet']), agent('codex', 'Codex', ['gpt-5.5-codex']),
+    agent('opencode', 'OpenCode', []), agent('grok', 'Grok Build', []), agent('antigravity', 'Antigravity', [])]);
+  await page.until('the box', () => quickSpawnDraft.options && quickSpawnDraft.options.agents.length === 5
     && document.querySelectorAll('.qs-repo option').length >= 3);
   // The phone's sidebar slides away over the box.
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -460,8 +463,22 @@ async function newBox(chrome, where, size) {
     ['dictation-off', () => page.run(() => { quickSpawnDraft.dictation = null; quickSpawnRerender(); }), 'Say what you want done'],
     ['request', async () => { await pick('.qs-repo', 'warehouse-inventory-api'); await type('Stop the counts going negative.'); },
       'Starts a Claude session in warehouse-inventory-api'],
-    ['options', async () => { await page.run(() => { document.querySelector('.nb-options').open = true; }); await pick('.nb-agent', 'codex');
-      await pick('.nb-model', 'gpt-5.5-codex'); await pick('.nb-effort', 'high'); await pick('.nb-mode', 'auto'); }, 'Starts a Codex session'],
+    ['options', async () => {
+      const press = (fk) => page.run((k) => document.querySelector('#nb-agent-pickers [data-fk="' + k + '"]').click(), fk);
+      await page.run(() => document.getElementById('nb-agent-options').click());
+      for (const fk of ['tab:codex', 'model:gpt-5.5-codex', 'effort:high']) await press(fk);
+      await pick('#nb-agent-mode', 'auto');
+      await page.frames();
+      const lost = await page.run(hiddenInMenu, 'nb-agent-pickers');
+      check(where + ': every control of New\'s model menu is on screen', !lost.length, lost.join(', '));
+      const spill = await page.run(() => document.querySelector('#nb-agent-pickers .agent-model-add').getBoundingClientRect().bottom
+        - document.querySelector('#nb-agent-pickers .agent-model-rail').getBoundingClientRect().bottom);
+      check(where + ': and its rail holds every agent', spill <= 0, String(spill));
+      const list = await page.run(() => document.querySelector('#nb-agent-pickers .agent-model-list').clientHeight);
+      check(where + ': and its list shows three models or more', list >= 3 * 34, String(list));
+      await shot(page, where + '-new-model-menu');
+      await press('done');
+    }, 'Starts a Codex session'],
     ['manager', () => pick('.qs-repo', '/manager'), 'Starts a Codex Manager'],
     ['pull-request', () => type(URL_OF + 'pull/1042'), 'on its branch'],
     ['issue', () => type(URL_OF + 'issues/1042'), 'It clones'],

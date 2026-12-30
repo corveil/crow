@@ -242,7 +242,7 @@ function agentComposerRender() {
   agentComposerRenderStopBanner(state, phase);
   agentComposerRenderQueue(state, s);
   agentComposerRenderTray(state);
-  agentModelPickerRender(state);
+  agentSessionPickerRender(state);
   agentComposerRenderMeter(state, s);
   agentComposerArmPhaseTimer(state, stop, phase);
   if (typeof agentSlashSync === 'function') agentSlashSync();
@@ -611,7 +611,9 @@ function agentComposerMount(root, form, input, send) {
   form.insertBefore(file, input);
   form.insertBefore(attach, input);
   form.insertBefore(meter, send);
-  agentModelPickerMount(form, send);
+  agentModelPickerMount(agentSessionPicker);
+  form.insertBefore(agentSessionPicker.button, send);
+  form.appendChild(agentSessionPicker.box);
   form.appendChild(stop);
   // The `/` menu (agent-slash.js): its keys are caught on the form, ahead of
   // the box's own.
@@ -659,11 +661,11 @@ function agentComposerToggleSheet(open) {
   if (next === state.sheetOpen) return;
   state.sheetOpen = next;
   if (next) {
-    agentModelPickerOpened(state);
+    agentSessionPickerOpened(state);
     agentComposerLoadOptions(state.sessionId, true);
   }
   agentComposerRender();
-  if (next) agentModelPickerFocus();
+  if (next) agentModelPickerFocus(agentSessionPicker);
 }
 
 function agentComposerClipboardFiles(data) {

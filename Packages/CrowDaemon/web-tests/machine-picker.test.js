@@ -335,7 +335,8 @@ const cycle = (h) => key(h, { key: 'H', code: 'KeyH', metaKey: true, shiftKey: t
     await settle();
     const note = () => card.querySelector('.machine-host-note').textContent;
     check('before a model, Automatic picks the Mini', note() === 'Automatic picks Mini now, through Corveil dispatch.');
-    const pick = (value) => { const s = card.querySelector('.nb-model'); s.value = value; s.onchange(); };
+    card.querySelector('.nb-options .agent-options').click();
+    const pick = (value) => [...card.querySelectorAll('.agent-model-row')].find((b) => b.dataset.value === value).click();
     pick('opus');
     check('with one, the note says it stays on this machine', note()
       === 'Automatic keeps it on this machine: another one can’t take the model, effort, permission mode or files you picked.');
