@@ -10,7 +10,9 @@
 // `drop-stream` (ends the event stream when asked). `integrations` is what
 // `GET /api/integration` lists, and `loadingPolls` how often its plugins are
 // still loading first; `log` names a file each request's path, and at the
-// start the settings the sign-in probe makes, are appended to.
+// start the settings the sign-in probe makes, are appended to. `signedInWhen`
+// names a file: until it exists the default model is one OpenCode hosts, and a
+// server that started without it never notices it.
 //
 // It loads its folder's own opencode.json, plugins, skills and AGENTS.md
 // unless OPENCODE_CONFIG_PROJECT_DISABLE says not to, and lists them, as
@@ -40,6 +42,7 @@ note(JSON.stringify({
   names: Object.keys(process.env),
 }));
 let loadingPolls = how.loadingPolls || 0;
+const hosted = !!how.signedInWhen && !existsSync(how.signedInWhen);
 const listed = { data: [{ id: 'build', mode: 'primary', permissions: [] }, { id: 'plan', mode: 'primary', permissions: [] }] };
 if (how.serve !== 'no-plugin' && config.plugins) {
   // As a module whatever its folder says: Node 18 takes a bare `.js` for CommonJS, and OpenCode's Bun doesn't.
@@ -98,7 +101,7 @@ const server = createServer(async (req, res) => {
       send({ data: { parts: [{ ref: { kind: 'system' } }, ...[...own('AGENTS.md'), ...entries].map((name) => ({ ref: { kind: 'instruction', name } }))] } }); return;
     case 'GET /api/agent': send(listed); return;
     case 'GET /api/model': send({ data: [{ providerID: 'mock', id: 'm1', limit: { context: 1000 } }] }); return;
-    case 'GET /api/model/default': send({ data: { providerID: 'mock', id: 'm1' } }); return;
+    case 'GET /api/model/default': send({ data: hosted ? { providerID: 'opencode', id: 'big-pickle' } : { providerID: 'mock', id: 'm1' } }); return;
     case 'GET /api/mcp': send({ data: [] }); return;
     case 'POST /api/session': case 'GET /api/session/ses_fake': send({ data: session }); return;
     case 'POST /test/drop-stream': stream.end(); send({}); return;

@@ -95,11 +95,13 @@
 //     shutdown   {reason, when: now|idle, command_id?}
 //
 //   runner → crowd
-//     welcome    {runner_id, session_id, protocol, versions, harnesses, pid, sdk_session_id,
-//                 turn_state, pending_requests, live_tasks, last_seq, started, closing}
+//     welcome    {runner_id, session_id, protocol, versions, harnesses, refuses_hosted_model, pid,
+//                 sdk_session_id, turn_state, pending_requests, live_tasks, last_seq, started, closing}
 //                (live_tasks: the ids of the tasks still running that aren't
 //                ambient, crow#1696; harnesses: the harnesses this runner build can
-//                start, crow#1868; an older crowd ignores both)
+//                start, crow#1868; refuses_hosted_model: true, an OpenCode session sends
+//                nothing to a model OpenCode hosts that nobody chose; an older crowd
+//                ignores all three)
 //     event      {runner_seq, event_id, event}   `event`: the runtime event
 //                contract's envelope (ADR 0035), from bridge.mjs's canonical bridge
 //     result     {command_id, ok, error?, …}
@@ -1244,6 +1246,8 @@ export function createRunner(deps) {
       protocol: RUNNER_PROTOCOL_VERSION,
       versions: Object.assign({ events: CONTRACT_VERSION }, versions),
       harnesses: Object.keys(harnesses),
+      // crowd replaces an OpenCode runner that doesn't say this.
+      refuses_hosted_model: true,
       pid,
       sdk_session_id: sdkSessionId,
       turn_state: turnState(),

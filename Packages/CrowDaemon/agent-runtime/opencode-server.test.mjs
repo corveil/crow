@@ -293,6 +293,38 @@ test('the runner with harness opencode: one server for the session, a turn on it
   assert.equal(r.events('session.ended')[0].reason, 'crashed');
 });
 
+test('a model OpenCode hosts that nobody chose: the runner starts and stays, sends nothing, and goes on after either way out', async (t) => {
+  for (const way of ['a sign-in', 'a model']) {
+    const { root: files } = world(t);
+    const log = join(files, 'requests.log');
+    const signedIn = join(files, 'signed-in');
+    const r = runnerOn(t, { how: { signedInWhen: signedIn, log } });
+    const prompts = () => readFileSync(log, 'utf8').split('\n').filter((l) => /\/prompt$/.test(l)).length;
+    const started = await r.command(r.start());
+    assert.equal(started.ok, true, started.error);
+    let n = 0;
+    const say = async () => {
+      n += 1;
+      assert.equal((await r.command({ type: 'message', command_id: `00000000-0000-4000-8000-00000000000${n}`, text: 'hi' })).ok, true);
+      await r.until(() => r.events('turn.completed').length === n);
+      return r.events('turn.completed').at(-1);
+    };
+    assert.equal((await say()).failure.code, 'hosted_model');
+    assert.equal((await say()).failure.code, 'hosted_model');
+    assert.equal(prompts(), 0);
+    assert.equal(r.notices('hosted_model').length, 1);
+    // The models and the choice are the runner's to answer with no server running.
+    assert.equal((await r.command({ type: 'options', command_id: 'q1' })).model, 'opencode/big-pickle');
+    if (way === 'a sign-in') writeFileSync(signedIn, '');
+    else assert.equal((await r.command({ type: 'set_options', command_id: 'o1', options: { model: 'mock/m1' } })).ok, true);
+    assert.equal((await say()).status, 'completed', way);
+    assert.equal(prompts(), 1);
+    // Neither a crash nor an end: crowd has nothing to restart or to move to a terminal.
+    assert.deepEqual(r.exits, []);
+    assert.equal(r.events('session.ended').length, 0);
+  }
+});
+
 test('a job or Manager whose operator chose it runs in Auto, and goes back when the choice is taken back', async (t) => {
   const r = runnerOn(t);
   const started = await r.command(r.start({ permission_mode: 'auto', run_without_asking: true }));

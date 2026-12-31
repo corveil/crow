@@ -652,6 +652,7 @@ test('hello gets a welcome with the runner\'s identity and state', async () => {
   assert.deepEqual(w.versions, { events: CONTRACT_VERSION, bundle: 'b1', node: 'v22', sdk: '0.3.332', claude: '2.1' });
   // The harnesses this build can start (crow#1868).
   assert.deepEqual(w.harnesses, ['claude']);
+  assert.equal(w.refuses_hosted_model, true);
   assert.equal(w.turn_state, 'not_started');
   assert.equal(w.started, false);
   assert.deepEqual(w.pending_requests, []);
