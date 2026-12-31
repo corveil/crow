@@ -375,8 +375,10 @@ test('the choice to run without asking reaches a running session, its subagents,
 const HOSTED = { providerID: 'opencode', id: 'big-pickle' };
 const CLAUDE = { providerID: 'anthropic', id: 'claude-x' };
 const CONNECTED = [{ type: 'credential' }];
+/** A config that names a model, as OpenCode 2.6.7 answers it: taken apart, with `model` for the id, never the file's own text. */
+const naming = (providerID, model, variant) => ({ model: { providerID, model, ...(variant ? { variant } : {}) } });
 /** What a signed-out OpenCode answers: its hosted model is the default, whatever the user's config names. */
-const signedOut = ({ connections = [], config = { model: 'anthropic/claude-x' } } = {}) => ({
+const signedOut = ({ connections = [], config = naming('anthropic', 'claude-x') } = {}) => ({
   'GET /api/model/default': { data: HOSTED },
   'GET /api/integration': { data: [{ id: 'anthropic', connections: [] }, { id: 'opencode', connections }] },
   'GET /api/config': [{ type: 'document', path: '/home/jane/.config/opencode/opencode.json', info: config }, { type: 'document', info: {} }],
@@ -415,7 +417,7 @@ test('nothing is sent to a model OpenCode hosts that nobody chose, however the s
     assert.deepEqual(said(r)[0].data, { model: 'opencode/big-pickle' });
     const reason = await refusedMessage(r);
     assert.equal(reason, said(r)[0].text);
-    assert.match(reason, /No model was chosen for this session, so OpenCode would run it on opencode\/big-pickle, a free model it hosts\..*Crow sends nothing/);
+    assert.match(reason, /No model was chosen for this session, so OpenCode would run it on opencode\/big-pickle, a model it hosts\..*Crow sends nothing/);
     // Both ways out, as commands to run.
     assert.ok(reason.includes('OPENCODE_DB="$HOME/.local/share/crow/opencode/crow.db" XDG_DATA_HOME="$HOME/.local/share/crow/opencode/data" '), reason);
     assert.match(reason, /auth login --standalone` in a terminal on the machine running crowd \(Settings → Integrations → OpenCode/);
@@ -481,7 +483,8 @@ test('a hosted model somebody chose, and any other default, runs signed out', as
     'the user\'s OpenCode account': { on: signedOut({ connections: CONNECTED }) },
     'an OpenCode key in the environment': { on: signedOut({ connections: [{ type: 'env', name: 'OPENCODE_API_KEY' }] }) },
     'an OpenCode key in their config': { on: signedOut({ config: { providers: { opencode: { settings: { apiKey: key } } } } }) },
-    'the model in their config': { on: signedOut({ config: { model: 'opencode/big-pickle' } }) },
+    'the model in their config': { on: signedOut({ config: naming('opencode', 'big-pickle') }) },
+    'a variant of it in their config': { on: signedOut({ config: naming('opencode', 'big-pickle', 'high') }) },
     'the model in Crow': { on: signedOut(), options: { model: 'opencode/big-pickle' } },
     // What the host check calls signed out: it can't see a key in the user's config.
     'another provider\'s default': { on: { 'GET /api/integration': { data: [{ id: 'mock', connections: [] }] } } },
@@ -504,11 +507,27 @@ test('a hosted model somebody chose, and any other default, runs signed out', as
 
 test('a config that names another hosted model, and a sign-in that must be renewed, choose nothing', async () => {
   for (const on of [
-    signedOut({ config: { model: 'opencode/other' } }),
+    signedOut({ config: naming('opencode', 'other') }),
     signedOut({ connections: [{ type: 'credential', status: { status: 'needs_auth' } }] }),
     // A later entry replaces the choice.
-    { ...signedOut(), 'GET /api/config': [{ info: { model: 'opencode/big-pickle' } }, { info: { model: 'anthropic/claude-x' } }] },
+    { ...signedOut(), 'GET /api/config': [{ info: naming('opencode', 'big-pickle') }, { info: naming('anthropic', 'claude-x') }] },
   ]) await refusedMessage(await rig({ on }).load());
+});
+
+test('a key or sign-in of OpenCode\'s own that must be renewed is named in the reason, and the model isn\'t called free', async () => {
+  const status = { status: 'needs_auth' };
+  for (const [connection, says] of [
+    [{ type: 'env', name: 'OPENCODE_API_KEY', status }, /OpenCode has a key for its own provider \(OPENCODE_API_KEY\), but says it must be renewed/],
+    [{ type: 'credential', status }, /OpenCode has a sign-in to its own provider, but says it must be renewed/],
+  ]) {
+    // With such a key its default can be a paid model.
+    const on = { ...signedOut({ connections: [connection] }), 'GET /api/model/default': { data: { providerID: 'opencode', id: 'claude-x' } } };
+    const reason = await refusedMessage(await rig({ on }).load());
+    assert.match(reason, says);
+    assert.match(reason, /would run it on opencode\/claude-x, a model it hosts\./);
+    assert.doesNotMatch(reason, /free/);
+  }
+  assert.doesNotMatch(await refusedMessage(await rig({ on: signedOut() }).load()), /renewed/);
 });
 
 test('when OpenCode can\'t say whether somebody chose it, the message is refused too, and the next one asks again', async () => {
@@ -526,7 +545,7 @@ test('when OpenCode can\'t say whether somebody chose it, the message is refused
     assert.deepEqual(r.prompts(), ['fix the bug']);
   }
   // One that shows it is enough.
-  const r = await rig({ on: { ...signedOut({ config: { model: 'opencode/big-pickle' } }), 'GET /api/integration': new Error('no') } }).load();
+  const r = await rig({ on: { ...signedOut({ config: naming('opencode', 'big-pickle') }), 'GET /api/integration': new Error('no') } }).load();
   await r.say('go');
   assert.deepEqual(r.prompts(), ['go']);
 });

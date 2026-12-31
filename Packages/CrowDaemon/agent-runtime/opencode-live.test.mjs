@@ -117,6 +117,7 @@ live('signed out, OpenCode falls back to a model it hosts whatever the config na
   for (const [why, o] of [
     ['the config\'s model has a key', { config, env: { ANTHROPIC_API_KEY: FAKE_KEY } }],
     ['the config names the hosted model itself', { config: { ...none, model: hosted } }],
+    ['the config names a variant of it', { config: { ...none, model: `${hosted}#high` } }],
   ]) {
     await run({ respond: () => [{ text: 'never' }], ...o }, async (l) => {
       await pause(1_000);

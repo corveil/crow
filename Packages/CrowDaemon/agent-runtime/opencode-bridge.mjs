@@ -134,12 +134,15 @@ const HOSTED_FAILURE = Object.freeze({ class: 'permission_error', code: 'hosted_
  * Whether the user's config chose OpenCode's hosted provider: `model` names
  * this very model, or the provider has a key there (their own account, which
  * OpenCode doesn't list as a connection). What a later entry says wins.
+ * OpenCode answers with the model taken apart, `{providerID, model, variant?}`,
+ * not as the file has it (`provider/model#variant`), and with `model` where its
+ * other calls say `id` (2.6.7). Any variant of the model chooses it.
  * `entries` can hold a user's API key: it is never logged.
  */
 function configChoseHosted(entries, on) {
   const documents = entries.map((e) => e.info).filter(isRecord);
   const named = documents.map((d) => d.model).filter((m) => m !== undefined).at(-1);
-  if (on && (named === `${on.providerID}/${on.id}` || (isRecord(named) && named.providerID === on.providerID && named.id === on.id))) return true;
+  if (on && isRecord(named) && named.providerID === on.providerID && named.model === on.id) return true;
   const at = (v, ...keys) => keys.reduce((o, k) => (isRecord(o) ? o[k] : undefined), v);
   return documents.some((d) => str(at(d, 'providers', HOSTED_PROVIDER, 'settings', 'apiKey')) || str(at(d, 'provider', HOSTED_PROVIDER, 'options', 'apiKey')));
 }
@@ -633,7 +636,8 @@ export function createOpencodeBridge(deps) {
       return all.filter(isRecord);
     };
     const [integrations, entries] = await Promise.allSettled([ask('/api/integration'), ask('/api/config')]);
-    if ((integrations.status === 'fulfilled' && integrations.value.some((i) => i.id === HOSTED_PROVIDER && usableConnections(i).length))
+    const account = integrations.status === 'fulfilled' ? integrations.value.filter((i) => i.id === HOSTED_PROVIDER) : [];
+    if (account.some((i) => usableConnections(i).length)
       || (entries.status === 'fulfilled' && configChoseHosted(entries.value, on))) {
       hostedChosenOn = c;
       saidHosted = false;
@@ -641,10 +645,14 @@ export function createOpencodeBridge(deps) {
     }
     const failed = [integrations, entries].find((r) => r.status === 'rejected');
     const name = on ? `${on.providerID}/${on.id}` : null;
+    // None of these is usable, or it would have counted: each must be renewed.
+    const stale = account.flatMap((i) => (Array.isArray(i.connections) ? i.connections : [])).filter(isRecord);
+    const variable = stale.filter((s) => s.type === 'env').map((s) => oneLine(str(s.name), 80)).find(Boolean);
     const lead = !on ? 'OpenCode named no model this session would run on, so Crow can\'t tell where your prompts and code would go, and sends nothing.'
       : failed ? `OpenCode would run this session on ${name}, a model it hosts, and Crow couldn't tell whether anybody chose that (${why(failed.reason)}). `
         + 'Your prompts and code would go there, so Crow sends nothing. Sending your message again asks OpenCode again.'
-        : `No model was chosen for this session, so OpenCode would run it on ${name}, a free model it hosts. Your prompts and code would go there, so Crow sends nothing.`;
+        : `No model was chosen for this session, so OpenCode would run it on ${name}, a model it hosts. Your prompts and code would go there, so Crow sends nothing.${
+          stale.length ? ` OpenCode has ${variable ? `a key for its own provider (${variable})` : 'a sign-in to its own provider'}, but says it must be renewed, so it doesn't count as your choice.` : ''}`;
     return new HostedModelRefusal(`${lead} To go on, sign in to a provider in Crow's OpenCode: run \`${signInCommand({ binary: options.binary, paths: opencodePaths(env), env })}\` `
       + 'in a terminal on the machine running crowd (Settings → Integrations → OpenCode shows it too). '
       + `Or choose a model: \`crow set-agent-options --session ${sessionId} --model provider/model\`. Then send your message again: the agent didn't get it.`);

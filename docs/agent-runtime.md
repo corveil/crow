@@ -110,7 +110,7 @@ While the SDK runtime is on, **Settings → Integrations → Claude Code** lists
   - **Sign in** with the command above.
   - **Choose a model:** `crow set-agent-options --session <uuid> --model provider/model`.
 
-  Then send your message again: the agent didn't get it, and its text is still in the conversation, with a **Copy** button. If you want OpenCode's hosted model, choose it: with that command, as `model` in your OpenCode config or the project's, or by signing in to OpenCode's own provider. When OpenCode can't say whether anybody chose it, Crow refuses too, and asks again with your next message.
+  Then send your message again: the agent didn't get it, and its text is still in the conversation, with a **Copy** button. If you want OpenCode's hosted model, choose it: with that command, as `model` in your OpenCode config or the project's (with or without a variant), or by signing in to OpenCode's own provider. A key or sign-in there that OpenCode says must be renewed doesn't count, and the reason says so. When OpenCode can't say whether anybody chose it, Crow refuses too, and asks again with your next message.
 
 **Grok Build** runs on your own sign-in, the one `grok` uses in a terminal.
 
