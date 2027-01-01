@@ -23,6 +23,7 @@ const epilogue = `
   attachReplayLines(){ return attachReplayLines(); },
   withAllScrollback(fn){ return withAllScrollback(fn); },
   handleTerminalKey(e){ return handleTerminalKey(e); },
+  showTerminalMenu(e){ return showTerminalMenu(e); },
   set term(v){ term = v; },
   set termWs(v){ termWs = v; },
   set searchAddon(v){ searchAddon = v; },
@@ -114,6 +115,9 @@ function setup({ agentSurface = false, usesAltScreen = false, baseY = 0, viewpor
       return mark;
     },
     marks: [],
+    getSelection() { return ''; },
+    // xterm keeps the cursor's row and moves it to the top.
+    clear() { const b = this.buffer.active; b.baseY = b.viewportY = b.cursorY = 0; },
     selectAll() { this.selectedAll = (this.selectedAll || 0) + 1; },
     // Live output repaints the screen, and xterm drops the markers on rows it erases.
     write(data, cb) {
@@ -454,6 +458,41 @@ console.log('\n  search and select all work on the whole history');
   check('Ctrl+A still goes to the shell', T.handleTerminalKey(e) === true && selects().length === 1);
 }
 
+// ---- Clear (#2099 review) --------------------------------------------------
+
+console.log('\n  what the user cleared does not come back by itself');
+function menu(label) {
+  T.showTerminalMenu({ preventDefault() {}, clientX: 0, clientY: 0 });
+  [...window.document.querySelectorAll('.ctx-item')].find((i) => i.textContent === label).click();
+}
+{
+  attach({ history: 300 });
+  menu('Clear');
+  echo();
+  menu('Select all');
+  check('Select all after Clear and a character takes what is on screen', fake.selectedAll === 1 && selects().length === 1);
+  output(60);
+  menu('Select all');
+  check('  ... and after a command that scrolled', fake.selectedAll === 2 && selects().length === 1);
+  const e = { type: 'keydown', key: 'a', metaKey: true, preventDefault() {}, stopPropagation() {} };
+  check('  ... and so does ⌘A', T.handleTerminalKey(e) === true && selects().length === 1);
+
+  attach(); // older lines left out
+  menu('Clear');
+  echo();
+  menu('Select all');
+  check('the same when older lines were never fetched', fake.selectedAll === 1 && selects().length === 1);
+
+  output(300);
+  advance(60000);
+  check('nothing is fetched at the live edge either', selects().length === 1);
+  scrollTo(0);
+  check('looking up at output with holes repairs the newest lines', selects().length === 2 && asked().lines === 2000);
+  land();
+  menu('Select all');
+  check('  ... and from then on the buffer is the pane’s again', selects().length === 3 && asked().lines === undefined);
+}
+
 // ---- ⌘F --------------------------------------------------------------------
 
 console.log('\n  a search downloads only when the lines here have no match');
@@ -482,6 +521,11 @@ async function findTests() {
   check('  ... and searches again', at.length === 2 && at[1] === 20500);
   at = await findKey(() => false);
   check('a miss with every line here fetches nothing', selects().length === 3);
+
+  menu('Clear');
+  output(60);
+  at = await findKey(() => false);
+  check('nor does a miss after Clear', at.length === 2 && selects().length === 3);
 }
 
 findTests().then(() => {

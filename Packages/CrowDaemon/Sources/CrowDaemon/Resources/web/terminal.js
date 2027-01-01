@@ -1012,8 +1012,12 @@ function showTerminalMenu(e) {
   items.push({ label: 'Paste', action: pasteIntoTerminal });
   if (selectedId) items.push({ label: 'Attach file…', action: openTerminalFilePicker });
   items.push({ label: 'Select all', action: () => withAllScrollback(() => term.selectAll()) });
-  // Cleared on purpose, so nothing is left to fetch when the reader looks up.
-  items.push({ label: 'Clear', action: () => { term.clear(); scrollbackPartial = false; scrollbackDirty = false; } });
+  items.push({ label: 'Clear', action: () => {
+    term.clear();
+    scrollbackPartial = false;
+    scrollbackDirty = false;
+    scrollbackCleared = true;
+  } });
   items.push({ label: 'Reload terminal', action: reloadTerminalWithFreshFlags });
   if (typeof appendTuiMenuItems === 'function') appendTuiMenuItems(items);
   const menu = el('div', 'ctx-menu');
@@ -1426,6 +1430,10 @@ let scrollbackPartial = false; // the last replay stopped short of the pane's ol
 let scrollbackDirty = true; // live output arrived after the last replay, maybe thinned
 let replayedScreen = null; // the screen's rows above the cursor, as the last replay left them
 let scrollbackSyncMark = null; // xterm marker: every row down to it came from a replay
+// The menu's Clear emptied this page's buffer, and no replay has filled it since.
+// The pane still holds what was cleared, so a fetch would bring all of it back:
+// Select all would copy 50,000 old lines instead of the last command's output.
+let scrollbackCleared = false;
 let topFetchDue = false; // the reader reached the top while lines were missing
 let lastHydrateAt = 0;
 let lastViewportY = 0; // previous scroll position, to detect arrival at the top
@@ -1512,6 +1520,7 @@ function noteReplayDrawn() {
   // and costs one more fetch if the reader goes to the top.
   const lines = replayWait && replayWait.lines;
   scrollbackPartial = !!lines && buf.baseY + term.rows >= lines;
+  scrollbackCleared = false;
   replayedScreen = [];
   for (let i = 0; i < buf.cursorY; i++) replayedScreen.push(bufferRowText(buf, buf.baseY + i));
   // On the last row of history, not on the screen: xterm drops a marker when its
@@ -1547,9 +1556,9 @@ function scrollbackHasHoles() {
 }
 
 // Whether a shell's buffer may lack lines the pane has: older ones not fetched
-// yet, or live output that came thinned.
+// yet, or live output that came thinned. What the user cleared isn't missing.
 function scrollbackIncomplete() {
-  return !activeSurfaceIsAgent() && (scrollbackPartial || scrollbackHasHoles());
+  return !activeSurfaceIsAgent() && !scrollbackCleared && (scrollbackPartial || scrollbackHasHoles());
 }
 
 // Run `fn` once xterm holds the pane's whole history: right away when it does.
@@ -1572,6 +1581,7 @@ function resetScrollbackSync() {
   finishReplayWait();
   scrollbackDirty = true;
   replayedScreen = null;
+  scrollbackCleared = false;
   topFetchDue = false;
   lastHydrateAt = 0; // the new surface gets its own budget, not the old one's
   lastViewportY = 0; // ...and its own scroll history, not the old one's position
@@ -1667,7 +1677,7 @@ function hydrateWhenIdle() {
   if (activeSurfaceIsAgent()) return; // defense in depth (CROW-1048 / #1047)
   const buf = term.buffer.active;
   if (buf.viewportY >= buf.baseY) return; // nobody is reading history
-  if (buf.viewportY === 0) hydrateTop(); // arrived during the cooldown
+  if (buf.viewportY === 0 && !scrollbackCleared) hydrateTop(); // arrived during the cooldown
   else healScrollback();
 }
 
@@ -1686,12 +1696,12 @@ function maybeHydrateScrollback() {
   lastAtLiveEdge = atLiveEdge;
   if (atLiveEdge) return; // includes `baseY === 0`: no history to look at
   scheduleHydrateIdle(HYDRATE_SCROLL_IDLE_MS);
-  if (buf.viewportY === 0) {
+  if (buf.viewportY === 0 && !scrollbackCleared) {
     if (arrivedAtTop) topFetchDue = scrollbackIncomplete();
     hydrateTop();
   } else {
     topFetchDue = false;
-    if (leftLiveEdge) healScrollback();
+    if (leftLiveEdge || arrivedAtTop) healScrollback();
   }
 }
 
