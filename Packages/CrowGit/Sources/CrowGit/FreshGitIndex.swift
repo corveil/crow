@@ -14,9 +14,10 @@ import Foundation
 /// that second is over, it compares each such file's times with the ones git
 /// recorded, which both hold to the nanosecond. When every file is as git left
 /// it, the index's own time moves to the next second, and git stops asking. A
-/// later edit gets a later second, so git sees it by the file's time. When
-/// anything differs or can't be told, the index stays as it is, and git reads
-/// the files as before. The index's contents never change.
+/// later edit gets a later second, so git sees it by the file's time. Another
+/// file put in its place has another inode, which git compares too. When
+/// anything differs, is missing or can't be told, the index stays as it is, and
+/// git reads the files as before. The index's contents never change.
 public enum FreshGitIndex {
     enum Outcome: Equatable {
         case settled
@@ -40,10 +41,14 @@ public enum FreshGitIndex {
 
     /// `now` is the time the checkout's file system would stamp on a write.
     @discardableResult
-    static func settle(checkout: String, now: (String) -> timespec? = fileSystemTime) async -> Outcome {
+    static func settle(
+        checkout: String, now: (String) -> timespec? = fileSystemTime,
+        gitComparesAll: (String) -> Bool = gitComparesAll
+    ) async -> Outcome {
         guard let index = indexPath(checkout: checkout), let first = Times(path: index) else {
             return .left("it has no index")
         }
+        guard gitComparesAll(checkout) else { return .left("git is set to compare less of each file, or can't say") }
         // Wait until the index's second is over: only then does every later
         // write get a later one.
         let dotGit = (checkout as NSString).appendingPathComponent(".git")
@@ -81,12 +86,14 @@ public enum FreshGitIndex {
             var st = stat()
             let path = Array(checkout.utf8) + [UInt8(ascii: "/")] + entry.path + [0]
             guard path.withUnsafeBytes({ lstat($0.bindMemory(to: CChar.self).baseAddress!, &st) }) == 0 else {
-                // Gone: git sees that without reading it.
-                if errno == ENOENT || errno == ENOTDIR { continue }
-                return .left("a file can't be looked at")
+                // Git sees a missing file without reading it. But its folder may
+                // only be moved away, with an edit made in this second, and a
+                // move back changes neither the file's times nor its inode.
+                return .left("a file is missing or can't be looked at")
             }
             let times = Times(st)
             guard Stamp(times.modified) == entry.modified, Stamp(times.changed) == entry.changed,
+                  UInt32(truncatingIfNeeded: st.st_ino) == entry.inode,
                   UInt32(truncatingIfNeeded: st.st_size) == entry.size else {
                 return .left("a file changed after git wrote it")
             }
@@ -113,6 +120,16 @@ public enum FreshGitIndex {
         guard utimensat(AT_FDCWD, dotGit, nil, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
         var st = stat()
         return lstat(dotGit, &st) == 0 ? Times(st).modified : nil
+    }
+
+    /// Whether git compares change times and inodes, as it does unless told
+    /// otherwise. Without them, a file written in the index's second and put in
+    /// place later, with its time kept, looks like the one git recorded. Either
+    /// setting counts whatever its value: almost nobody sets one to the default.
+    static func gitComparesAll(checkout: String) -> Bool {
+        guard case .success(let names) = TrackedLocalSettings.runGit(
+            ["-C", checkout, "config", "--list", "--name-only", "-z"]) else { return false }
+        return !names.split(separator: "\0").contains { ["core.trustctime", "core.checkstat"].contains($0) }
     }
 
     // MARK: - Times
@@ -164,6 +181,7 @@ public enum FreshGitIndex {
     struct Entry {
         let changed: Stamp
         let modified: Stamp
+        let inode: UInt32
         let mode: UInt32
         let size: UInt32
         let path: [UInt8]
@@ -223,8 +241,8 @@ public enum FreshGitIndex {
             guard !path.isEmpty, Int(flags & 0xFFF) == min(path.count, 0xFFF) else { return nil }
             at = version == 4 ? null + 1 : start + (null - start + 8) & ~7
             entries.append(Entry(
-                changed: stamp(start), modified: stamp(start + 8), mode: number(start + 24),
-                size: number(start + 36), path: path))
+                changed: stamp(start), modified: stamp(start + 8), inode: number(start + 20),
+                mode: number(start + 24), size: number(start + 36), path: path))
         }
         while at < end {
             guard at + 8 <= end, knownExtensions.contains(Array(bytes[at..<at + 4])) else { return nil }

@@ -66,10 +66,12 @@ struct SessionServiceCodexReviewCloneStripTests {
     /// swallowed, so the round would review the old commit. This drives
     /// `prepareReviewClone` twice against a local bare origin: no `gh`, no
     /// network, and git reads no global or system config. Antigravity strips
-    /// from one list in the same way, so it runs here too.
+    /// from one list in the same way, so it runs here too. A Claude review
+    /// strips nothing, so no tracked file is missing and the pull's index settles.
     @Test(arguments: [
         (AgentKind.codex, [".codex", ".agents"]),
         (AgentKind.antigravity, [".agents", ".agent", "_agents", "_agent", ".gemini"]),
+        (AgentKind.claudeCode, []),
     ])
     func aSecondRoundPullsTheNewHeadWhenPullRebases(agent: AgentKind, folders: [String]) async throws {
         let fm = FileManager.default
@@ -124,13 +126,13 @@ struct SessionServiceCodexReviewCloneStripTests {
         // The PR moves on, touching none of them.
         try write("README.md", "two\n")
         let second = try commitAndPush("two")
-        try keepIndexInTheSecond(of: "README.md", hook: "post-merge", in: clone)
+        if folders.isEmpty { try keepIndexInTheSecond(of: "README.md", hook: "post-merge", in: clone) }
         try await prepare(second)
 
         let head = git("-C", clone, "rev-parse", "HEAD").out.trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(head == second, "round 2 reviews the new head, not \(first)")
         #expect(stripped(), "round 2 strips again after its pull")
-        #expect(try await indexSettles(clone, after: "README.md"))
+        if folders.isEmpty { #expect(try await indexSettles(clone, after: "README.md")) }
     }
 
     /// git with no global or system config, no prompts, and a scratch `HOME`.

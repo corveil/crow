@@ -5,7 +5,7 @@ import Testing
 /// Real git against throwaway repos. The index's time is set by hand, so its
 /// file always shares its second, and `now` stands in for the clock. Every repo
 /// has `core.trustctime` off: with it on, git can also see a planted edit by a
-/// change time the test can't set.
+/// change time the test can't set. `settle` therefore skips that check.
 @Suite("FreshGitIndex")
 struct FreshGitIndexTests {
     private let root = NSTemporaryDirectory() + "fresh-index-\(UUID().uuidString)"
@@ -88,6 +88,11 @@ struct FreshGitIndexTests {
         { _ in timespec(tv_sec: second + 2, tv_nsec: 0) }
     }
 
+    private func settle(_ checkout: String, now: (String) -> timespec? = FreshGitIndex.fileSystemTime) async
+        -> FreshGitIndex.Outcome {
+        await FreshGitIndex.settle(checkout: checkout, now: now, gitComparesAll: { _ in true })
+    }
+
     enum Form: CaseIterable { case plain, linkedWorktree, version4, skipWorktreeBit, sha256, sparse }
 
     private func makeCheckout(_ form: Form) throws -> String {
@@ -119,11 +124,11 @@ struct FreshGitIndexTests {
         let second = try makeRacy(checkout), index = try indexPath(checkout)
         let contents = FileManager.default.contents(atPath: index)
 
-        #expect(await FreshGitIndex.settle(checkout: checkout, now: after(second)) == .settled)
+        #expect(await settle(checkout, now: after(second)) == .settled)
         #expect(try modified(index).tv_sec == second + 1)
         #expect(FileManager.default.contents(atPath: index) == contents)
         #expect(try status(checkout).isEmpty)
-        #expect(await FreshGitIndex.settle(checkout: checkout, now: after(second)) == .nothingToDo)
+        #expect(await settle(checkout, now: after(second)) == .nothingToDo)
 
         let file = checkout + "/a.txt", time = try modified(file)
         try edit(file)
@@ -142,7 +147,7 @@ struct FreshGitIndexTests {
         try edit(file)
         try setModified(file, try modified(repo + "/b/c.txt").tv_sec, 999_999_999)
 
-        #expect(await FreshGitIndex.settle(checkout: repo, now: after(second)) == .left("a file changed after git wrote it"))
+        #expect(await settle(repo, now: after(second)) == .left("a file changed after git wrote it"))
         #expect(try modified(index).tv_nsec == time.tv_nsec)
         #expect(try modified(index).tv_sec == second)
         #expect(try status(repo) == " M a.txt\n")
@@ -160,7 +165,7 @@ struct FreshGitIndexTests {
         try await Task.sleep(nanoseconds: 50_000_000)  // past the file system's own tick
         try edit(file)
         try setModified(file, time.tv_sec, time.tv_nsec)
-        #expect(await FreshGitIndex.settle(checkout: repo, now: after(second)) == .left("a file changed after git wrote it"))
+        #expect(await settle(repo, now: after(second)) == .left("a file changed after git wrote it"))
         #expect(try status(repo) == " M a.txt\n")
     }
 
@@ -171,7 +176,7 @@ struct FreshGitIndexTests {
         let repo = try makeRepo(), file = repo + "/a.txt"
         let second = try makeRacy(repo)
         let calls = Counter()
-        let outcome = await FreshGitIndex.settle(checkout: repo) { _ in
+        let outcome = await settle(repo) { _ in
             guard calls.next() == 1 else { return timespec(tv_sec: second + 1, tv_nsec: 1) }
             try? self.edit(file)
             try? self.setModified(file, second, 999_999_999)
@@ -188,7 +193,7 @@ struct FreshGitIndexTests {
         defer { try? FileManager.default.removeItem(atPath: root) }
         let repo = try makeRepo()
         let second = try makeRacy(repo)
-        let outcome = await FreshGitIndex.settle(checkout: repo) { _ in timespec(tv_sec: second, tv_nsec: 999_999_999) }
+        let outcome = await settle(repo) { _ in timespec(tv_sec: second, tv_nsec: 999_999_999) }
         #expect(outcome == .left("its index is too new"))
         #expect(try modified(try indexPath(repo)).tv_sec == second)
     }
@@ -201,7 +206,7 @@ struct FreshGitIndexTests {
         for file in ["/a.txt", "/b/c.txt"] { try setModified(repo + file, second, 0) }
         try git(["update-index", "--refresh"], in: repo)
         try setModified(index, second, 0)
-        #expect(await FreshGitIndex.settle(checkout: repo, now: after(second))
+        #expect(await settle(repo, now: after(second))
             == .left("the times of a file and the index are too close to tell"))
         #expect(try modified(index).tv_sec == second)
     }
@@ -213,19 +218,47 @@ struct FreshGitIndexTests {
         let repo = try makeRepo()
         try git(["update-index", option], in: repo)
         let second = try makeRacy(repo)
-        #expect(await FreshGitIndex.settle(checkout: repo, now: after(second))
+        #expect(await settle(repo, now: after(second))
             == .left("its index has a form Crow doesn't read"))
         #expect(try modified(try indexPath(repo)).tv_sec == second)
     }
 
-    @Test func aDeletedFileStillShowsAndNoRepoIsLeft() async throws {
+    /// A folder moved away, edited and moved back: its files keep their inodes
+    /// and change times, so only the missing file gives it away.
+    @Test func anEditInAFolderMovedAwayStillShows() async throws {
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let repo = try makeRepo(), index = try indexPath(repo)
+        let second = try makeRacy(repo)
+        try FileManager.default.moveItem(atPath: repo + "/b", toPath: root + "/away")
+        try edit(root + "/away/c.txt")
+        try setModified(root + "/away/c.txt", second, 999_999_999)
+
+        #expect(await settle(repo, now: after(second)) == .left("a file is missing or can't be looked at"))
+        #expect(try status(repo) == " D b/c.txt\n")
+        try FileManager.default.moveItem(atPath: root + "/away", toPath: repo + "/b")
+        #expect(try status(repo) == " M b/c.txt\n")
+
+        // What moving the index anyway would do.
+        try setModified(index, second + 1, 0)
+        #expect(try status(repo).isEmpty)
+    }
+
+    /// With either setting git can't tell a file put in place later, with its
+    /// time kept, from the one it recorded.
+    @Test(arguments: [nil, ["core.trustctime", "false"], ["core.checkStat", "minimal"]])
+    func aGitThatComparesLessIsLeft(setting: [String]?) async throws {
         defer { try? FileManager.default.removeItem(atPath: root) }
         let repo = try makeRepo()
+        try git(["config", "--unset", "core.trustctime"], in: repo)
+        if let setting { try git(["config"] + setting, in: repo) }
         let second = try makeRacy(repo)
-        try FileManager.default.removeItem(atPath: repo + "/a.txt")
-        #expect(await FreshGitIndex.settle(checkout: repo, now: after(second)) == .settled)
-        #expect(try status(repo) == " D a.txt\n")
-        #expect(await FreshGitIndex.settle(checkout: root) == .left("it has no index"))
+        #expect(await FreshGitIndex.settle(checkout: repo, now: after(second))
+            == (setting == nil ? .settled : .left("git is set to compare less of each file, or can't say")))
+        #expect(try modified(try indexPath(repo)).tv_sec == (setting == nil ? second + 1 : second))
+    }
+
+    @Test func noRepoIsLeft() async throws {
+        #expect(await settle(root) == .left("it has no index"))
     }
 
     /// A cut index, or one with a byte too many, reads as none. One cut can't
