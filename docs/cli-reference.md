@@ -2965,7 +2965,7 @@ Print what each merge costs, per repo and day, and the last run of each eval sui
 ```bash
 crow get-merge-numbers --repo acme/api | jq '.pipeline.repos[0].recent'
 # → {"from": "2026-03-19", "to": "2026-03-20", "merged": 12, "suites_per_merged_pr": 1.4, "unasked_suites": null,
-#    "branch_updates_per_merge": 0.8, "approval_to_merge_minutes": 22.5}
+#    "branch_updates_per_merge": 0.8, "ship_to_merge_minutes": 12.5, "person_wait_minutes": 190, "needed_person": 7}
 crow get-merge-numbers | jq '.evals[] | {suite, command, at: .last.at, passed: .last.passed, total: .last.total}'
 ```
 
@@ -2973,7 +2973,7 @@ crow get-merge-numbers | jq '.evals[] | {suite, command, at: .last.at, passed: .
 | ---- | -------- | ----------- |
 | `--repo` | no | Only this repo, as `owner/name` |
 
-`pipeline` has the `targets`, and per repo its `recent` numbers, its own `normal`, the standing `alerts`, and up to 30 `days`, newest first, in UTC. `null` means a number can't be given, such as a rate on a day with no merges. In `evals`, a suite that never ran here has a `null` `last`, and `command` says how to run it. The verb only reads what crowd last counted: it calls no GitHub and starts no eval. How each number is counted, and why it can differ from `gh run list`: [What each merge costs](merge-numbers.md).
+`pipeline` has the `targets`, and per repo its `recent` numbers, its own `normal`, the standing `alerts`, and up to 30 `days`, newest first, in UTC. `null` means a number can't be given, such as a rate on a day with no merges. `person_wait_minutes` has no target, so its `targets` entry is `null` too. In `evals`, a suite that never ran here has a `null` `last`, and `command` says how to run it. The verb only reads what crowd last counted: it calls no GitHub and starts no eval. How each number is counted, and why it can differ from `gh run list`: [What each merge costs](merge-numbers.md).
 
 ### `crow rebuild-scorecard`
 

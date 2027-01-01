@@ -36,6 +36,14 @@ The schema version is `PRAGMA user_version`. Migrations only move forward, and a
 
 Every projection row holds its snapshot in `payload_json` and copies the fields readers filter on into columns.
 
+### Query indexes
+
+Three partial indexes keep a snapshot's time to its page instead of the session's age: the main conversation's task lists (`agent_items_task_list`), ended tasks by the call that launched them (`agent_tasks_ended_item`), and the tokens of turns that have ended (`agent_turns_tokens`). SQLite uses a partial index only when the query states its condition, so both take it from `AgentEventStoreSchema`.
+
+They are not migrations and don't raise the schema version, because an older Crow refuses a file with a newer one. An index needs no such guard: SQLite keeps it right whichever build writes. So going back a version keeps every session's history. Add an index that only makes a read faster to `queryIndexes`; anything that changes what a row means is a migration.
+
+A new file gets them when it is created. In an older file, the maintenance task builds them after startup (`buildQueryIndexes`). It first reads each table 200 rows at a time and lets other sessions' reads and writes in between, so the one `CREATE INDEX` that holds the store finds its pages in the file cache. Until it is done, snapshots give the same answers, only slower. If crowd dies part-way, the next launch builds what is missing.
+
 ## Writing
 
 `append(session:events:command:)` does everything in one transaction:
@@ -65,7 +73,7 @@ Each read runs in one read transaction:
 
 ## Retention
 
-A pruner runs at startup and every 10 minutes.
+A pruner runs at startup and every 10 minutes, after building any query index the file lacks.
 
 - For each session, it keeps the last 24 hours of events and at least the newest 2,000. It commits the new pruned-through mark before it deletes any row. A crash between the two leaves extra rows, never a gap a reader could replay across.
 - Receipts are kept for 7 days, whether or not their events were pruned.
