@@ -43,6 +43,7 @@ try {
   renderSidebar();
 } catch (_) {
   clearSidebarCache();
+  sidebarCacheClosed = false; // no sign-out: this page still keeps a cache
   sessions = [];
   lastSidebarSig = null;
   try { renderSidebar(); } catch (_) { /* keep going — RPC refresh will paint */ }

@@ -270,6 +270,18 @@ change, so it doesn't rewrite the sidebar cache; and the debug-mode context
 badge works its idle and cache-warm text out from `last_request_at`, again
 whenever the tooltip is read.
 
+## `sidebar-cache.test.js` — the sidebar's first-paint cache (crow#2104)
+
+Loads the client once per page load, with a fake clock and every write of
+`crow.sidebar.cache` counted. Coverage: at most one write a minute while
+`list-sessions` changes on every poll, plus one when the page is hidden or
+closed; no write for `loading`, `idle_seconds` or a change that was undone; a
+reload painting the rows and badge counts before the first fetch, with the
+Tickets and Reviews pages saying "Loading…"; a cache from an older build, a
+broken one and a failed write; and the cache staying gone after both Log out
+buttons, an expired session and a sign-out in another tab, even when a poll
+lands after it.
+
 ## `sidebar-reconcile.test.js` — the sidebar reconciles rows in place (crow#1858)
 
 Drives the real `renderSidebar` and asserts on DOM node identity. Coverage:

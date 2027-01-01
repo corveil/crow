@@ -158,6 +158,8 @@ function renderTicketBoard(root) {
 
   if (epics.length) root.appendChild(epicsSection(epics));
 
+  // Before the first read there are at most the cached counts (crow#2104).
+  if (!d || !d.issues) { root.appendChild(boardEmpty('Loading…')); return; }
   if (!issues.length) { root.appendChild(boardEmpty(q ? 'No matching tickets' : 'No tickets in this view')); return; }
   const list = el('div', 'card-list');
   for (const i of issues) list.appendChild(ticketCard(i));

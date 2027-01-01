@@ -58,6 +58,9 @@ function renderReviewBoard(root) {
   // #714: search bar; clearing restores the full list.
   root.appendChild(boardFilterInput('review-filter', reviewSearch, 'Filter reviews…', (v) => { reviewSearch = v; }));
 
+  // Before the first read there is at most the cached badge count (crow#2104).
+  if (!d || !d.reviews) { root.appendChild(boardEmpty('Loading…')); return; }
+
   // Four groups, not one flat list (CROW-982, CROW-990). The server assigns
   // every review a `group` and publishes the display order, so the board and
   // `crow list-reviews` can't disagree about which bucket a PR is in — and a
