@@ -813,6 +813,7 @@ public actor AgentEventStore {
     ) async {
         while !Task.isCancelled, !isClosed {
             await buildMissingQueryIndexes()
+            if Task.isCancelled { return }
             let live = await liveSessionIDs()
             do {
                 let report = try prune(liveSessionIDs: live)

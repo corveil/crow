@@ -174,11 +174,14 @@ import Testing
     /// through an index that holds only what it wants.
     @Test func noQueryOfASnapshotReadsTheWholeSession() async throws {
         let store = try AgentEventStore.inMemory()
-        try await store.append(session: Base.session, events: Self.events(seed: 3, session: Base.session, turns: 20))
+        try await store.append(session: Base.session, events: Self.events(seed: 3, session: Base.session, turns: 120))
         let appended = Set(try await store.preparedSQLForTests())
         let newest = try await store.snapshot(session: Base.session, itemLimit: 6, carryOpen: true)
         _ = try await store.snapshot(session: Base.session, itemLimit: 6, beforeOrdinal: newest.items[0].ordinal)
         _ = try await store.snapshot(session: Base.session, thread: nil, itemLimit: 6)
+        // As many items as a browser's page holds at most.
+        let full = try await store.snapshot(session: Base.session, itemLimit: 200, carryOpen: true)
+        #expect(full.items.count == 200)
         let reads = try await store.preparedSQLForTests().filter { sql in
             !appended.contains(sql) && ["agent_items", "agent_tasks", "agent_turns"].contains { sql.contains("FROM \($0)") }
         }

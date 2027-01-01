@@ -207,7 +207,8 @@ enum AgentEventStoreSchema {
     /// going back a version would hide every SDK session's history. An index
     /// needs no such guard: SQLite keeps it right whichever build writes. A
     /// new file gets them in `open`; an older one from
-    /// `AgentEventStore.buildQueryIndexes`, after startup.
+    /// `AgentEventStore.buildQueryIndexes`, after startup. A file's indexes are
+    /// known by name alone, so one whose definition changes needs a new name.
     ///
     /// Each is partial, so the rows a streaming session updates over and over
     /// (its items, running tasks and open turn) aren't in it.
