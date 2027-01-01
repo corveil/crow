@@ -255,7 +255,7 @@ public struct MergeTrainComparison: Sendable, Equatable {
             "repo": .string(repo),
             "merged": .int(merged.count),
             "compared": .int(compared.count),
-            "target_suites_per_pr": .double(MergeNumbers.Metric.suites.target),
+            "target_suites_per_pr": number(MergeNumbers.Metric.suites.target),
             "planned": .object([
                 "suites_per_pr": number(plannedSuitesPerPR),
                 "forced_suites": .int(compared.reduce(0) { $0 + $1.forcedSuites }),

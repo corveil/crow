@@ -151,6 +151,7 @@ extension IssueTracker {
         // and one that doesn't has nothing to read as a person's change.
         if let prURL, let mode = setting?.mode { setting?.label = .init(prURL: prURL, present: mode != .ship) }
         for id in sharing { storeMergeSetting(sessionID: id, setting) }
+        onMergeSettingChosen?()
         touch(sessionID: sessionID)
         let after = appState.sessions.first(where: { $0.id == sessionID }).flatMap { autonomy(for: $0) }?.mode ?? .ask
         CrowLog.automation(
