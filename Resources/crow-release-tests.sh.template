@@ -916,6 +916,8 @@ def later_moves($there; $card; $known; $reopen):
         | {kind: "later", do: "remove", name} ] end;
 # Input: the later checks. What the operator said of them on the card, as a
 # source, so that merge puts it on the page. null: nothing. $checks: {case: its checks}.
+# Each result has a date and prefix of its own, from the last answer in its case:
+# an answer in one case must not make those of another look new.
 def later_answers($there; $reopen; $checks; $dep; $now):
   [ .[] | . as $k | select(.case != $reopen) | $there[] | select(.name == $k.name and (.by // null) != null and (.state | IN("passed", "failed", "skipped")))
     | {name, case: $k.case, expect: $k.expect, total: $k.total, state, at: (.at // ""),
@@ -923,11 +925,11 @@ def later_answers($there; $reopen; $checks; $dep; $now):
   | if ($said | length) == 0 then null else
     ([$said[].at] | max | .[0:10]) as $date
     | {prefix: "On the card (\($date)):", date: $date, answered: [$said[].name],
-       results: ([$said | group_by(.case)[] | . as $g | {key: .[0].case, value: ({
+       results: ([$said | group_by(.case)[] | . as $g | ([.[].at] | max | .[0:10]) as $on | {key: .[0].case, value: ({
          # A skipped check is no pass and no fail. Its case is skipped only when nothing else is in it.
          verdict: (if any(.[]; .state == "failed") then "fail" elif any(.[]; .state == "passed") then "pass"
                    elif length == .[0].total then "skip" else "open" end),
-         covered: ([.[].expect] | sort), changed: false, evidence: [.[].says]}
+         covered: ([.[].expect] | sort), changed: false, evidence: [.[].says], date: $on, prefix: "On the card (\($on)):"}
          # An open result says who has the rest. merge works that out again, as
          # other sources may have covered some of it by then.
          | if .verdict == "open" then . as $r | . + ($checks[$g[0].case] | left_to([range(0; $g[0].total)] - $r.covered; $dep; $now)) else . end)}] | from_entries)} end;
@@ -1372,7 +1374,9 @@ def merge($docs; $srcs; $rel; $now):
           | [ (if ($d.prefix | nonempty) then empty else "\($file): prefix is required: the note prefix this source writes, like \"Runs (2026-12-16, API/CLI):\"" end),
               (if ($d.date | isdate) then empty else "\($file): date is required, as YYYY-MM-DD" end) ] as $ferr
           | [ $d.results | to_entries[] | .key as $id | .value as $r | ($cmap[$id] // null) as $c
-              | {id: $id, r: $r, source: $f.source, prefix: $d.prefix, date: $d.date, order: $order,
+              # The card dates each case by its own answer (later_answers).
+              | (if $f.source == "later-card" and ($r | obj | (.date | isdate) and (.prefix | nonempty)) then $r else $d end) as $of
+              | {id: $id, r: $r, source: $f.source, prefix: $of.prefix, date: $of.date, order: $order,
                  errors: (if $c == null then ["\($file): \($id | tojson) is not a case id on this page (check-cases lists them)"]
                           else [$r | entry_errors($c) | "\($file) \($id): \(.)"] end)} ] as $es
           | {source, file: $file, prefix: $d.prefix, date: $d.date, errors: ($ferr + [$es[].errors[]]),
@@ -1405,11 +1409,13 @@ def merge($docs; $srcs; $rel; $now):
            elif ($vs | index("blocked")) != null then "blocked"
            else "open" end) as $v0
         | (if ($v0 == "fail" or $v0 == "pass") and ($uncovered | length) > 0 then "open" else $v0 end) as $v
-        # The newest source that says who the case waits on is right, with two
-        # exceptions. The card knows nothing of the other sources, so its wait is
-        # worked out again here, and a blocked case keeps the one that blocks it. And
-        # a wait for a date from before a skip, or its day, may be for that check.
-        | ($es | map(select((.r.waiting_on | nonempty) and ((($skipped and $v == "blocked") | not) or .r.verdict == "blocked")))) as $wc
+        # The newest source that says who the case waits on is right. On the day of
+        # an answer on the card, that is the other source, whatever its name. Three
+        # exceptions: the card knows nothing of the other sources, so its own wait
+        # is worked out again here. A blocked case keeps the wait that blocks it. And
+        # a wait for a date that is no newer than the answer may be for that check.
+        | ($es | map(select((.r.waiting_on | nonempty) and ((($skipped and $v == "blocked") | not) or .r.verdict == "blocked")))
+           | sort_by(.date, .source != "later-card", .order)) as $wc
         # No source said who it waits on: whoever has what is still uncovered.
         # A source'"'"'s wait for a date that has come (every check still
         # uncovered has a when, and none is later) ends, and goes to them too.
@@ -1418,7 +1424,7 @@ def merge($docs; $srcs; $rel; $now):
         | (($uk | length) > 0 and ($uk | map((.when // null) | when_ok) | all) and ($tm.later | length) == 0) as $came
         | ($c.checks | left_to($uncovered; $dep; $now)) as $rest
         | (if ($wc | length) == 0 or $wc[-1].source == "later-card"
-             or ($wc[-1].r.waiting_on == "time" and any($es[]; .source == "later-card" and .r.verdict == "open" and .date >= $wc[-1].date)) then $rest
+             or ($wc[-1].r.waiting_on == "time" and any($es[]; .source == "later-card" and .date >= $wc[-1].date)) then $rest
            else ($wc[-1] | {waiting_on: .r.waiting_on, next: (.r.next // "")}) end)
           | (if .waiting_on == "time" and $came and $rest.waiting_on != "time" then $rest | .next += ": its date has come" else . end) as $w
         | (($b.note // "") | tostring) as $note0
