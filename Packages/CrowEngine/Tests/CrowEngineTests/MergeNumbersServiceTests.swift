@@ -48,7 +48,7 @@ struct MergeNumbersServiceTests {
                 now: { self.now })
         }
 
-        /// A PR merged at `hour` of `day`, approved 10 minutes before, with
+        /// A PR on Ship merged at `hour` of `day`, approved 10 minutes before, with
         /// `suites` runs and `updates` branch updates.
         func merge(_ repo: String, _ number: Int, day: String, hour: Double = 6, suites: Int = 1, updates: Int = 0,
                    wait: Double = 10) {
@@ -56,6 +56,7 @@ struct MergeNumbersServiceTests {
             let created = at.addingTimeInterval(-3_600)
             var pr = MergeNumbers.PR(number: number, branch: "b\(number)", createdAt: created, mergedAt: at)
             pr.approvals = [at.addingTimeInterval(-wait * 60)]
+            pr.labelEvents = [.init(at: created, name: "crow:merge", added: true)]
             for i in 0..<updates {
                 pr.pushes["u\(number)-\(i)"] = .init(at: created.addingTimeInterval(Double(i + 1) * 60), isBranchUpdate: true)
             }
@@ -107,7 +108,7 @@ struct MergeNumbersServiceTests {
         #expect(gh.reads.count == 30)
         #expect(day(service, "2026-03-18")["suites_per_merged_pr"] == .double(3))
         #expect(day(service, "2026-03-18")["branch_updates_per_merge"] == .double(2))
-        #expect(day(service, "2026-03-18")["approval_to_merge_minutes"] == .double(10))
+        #expect(day(service, "2026-03-18")["ship_to_merge_minutes"] == .double(10))
         #expect(day(service, "2026-03-18")["complete"] == .bool(true))
 
         gh.reads = []
@@ -153,7 +154,7 @@ struct MergeNumbersServiceTests {
         await service.refresh()
         let day = day(service, "2026-03-18")
         #expect(day["merged"] == .int(0))
-        for key in ["suites_per_merged_pr", "branch_updates_per_merge", "approval_to_merge_minutes", "unasked_suites"] {
+        for key in ["suites_per_merged_pr", "branch_updates_per_merge", "ship_to_merge_minutes", "person_wait_minutes", "unasked_suites"] {
             #expect(day[key] == .null, "\(key)")
         }
         #expect(row(service)["recent"] == .null)
@@ -241,7 +242,7 @@ struct MergeNumbersServiceTests {
     @Test func aHeldPRsUnaskedSuiteAlertsAndSurvivesARestart() async {
         let id = session("o/r", 7, setting: .hold)
         let service = service()
-        service.noteHeld()
+        service.noteSettings()
         #expect(service.state.repos["o/r"]?.held.map(\.pr) == [7])
 
         // A branch update an hour later starts a suite on it.
@@ -269,7 +270,7 @@ struct MergeNumbersServiceTests {
 
         // Released, and a day later it is gone.
         appState.sessions[appState.sessions.firstIndex { $0.id == id }!].mergeSetting = .init(mode: .ship, source: .set)
-        service.noteHeld()
+        service.noteSettings()
         #expect(service.state.repos["o/r"]?.held.first?.to == gh.now)
         gh.now += 86_400
         await service.refresh()
@@ -281,15 +282,15 @@ struct MergeNumbersServiceTests {
         let merged = session("o/r", 7, setting: .hold)
         let done = session("o/r", 8, setting: .hold)
         let service = service()
-        service.noteHeld()
+        service.noteSettings()
         let closed = gh.now + 60
         gh.now = closed
         appState.prStatus[merged]?.isOpen = false
         appState.sessions[appState.sessions.firstIndex { $0.id == done }!].status = .completed
-        service.noteHeld()
+        service.noteSettings()
         #expect(service.state.repos["o/r"]?.held.map(\.to) == [closed, closed])
         gh.now += 2 * 86_400
-        service.noteHeld()
+        service.noteSettings()
         await service.refresh()
         #expect(day(service, "2026-03-20")["unasked_suites"] == .double(0))
         #expect(day(service, "2026-03-21")["unasked_suites"] == .null, "nothing was held, so not 0")
@@ -297,7 +298,7 @@ struct MergeNumbersServiceTests {
 
     @Test func aPRThatClosedWhileCrowdWasOffWasHeldUntilThen() async {
         let id = session("o/r", 7, setting: .hold)
-        service().noteHeld()
+        service().noteSettings()
 
         // Back three days later. Until the board has read the PR, the span
         // stands; then GitHub says when it closed.
@@ -305,7 +306,7 @@ struct MergeNumbersServiceTests {
         gh.now += 3 * 86_400
         appState.prStatus[id] = nil
         let after = service()
-        after.noteHeld()
+        after.noteSettings()
         #expect(after.state.repos["o/r"]?.held == [.init(pr: 7, from: closed - 3_600)])
         gh.prs["o/r"] = [.init(number: 7, branch: "b7", createdAt: closed - 7_200, closedAt: closed)]
         await after.refresh()
@@ -316,8 +317,62 @@ struct MergeNumbersServiceTests {
         session("o/r", 8, setting: .ask)
         // A PR nobody has read isn't noted as held.
         appState.prStatus[session("o/r", 9, setting: .hold)] = nil
-        after.noteHeld()
+        after.noteSettings()
         #expect(after.state.repos["o/r"]?.held.map(\.pr) == [7])
+    }
+
+    /// The label stays off a Ship PR that has `ci:full`, so crowd's own note
+    /// is the only record of when its clock started.
+    @Test func shipIsNotedWhenItIsChosenAndStartsCrowsClock() async {
+        let id = session("o/r", 7, setting: .ask)
+        let service = service()
+        service.noteSettings()
+        #expect(service.state.repos["o/r"] == nil, "Ask me isn't noted")
+
+        let approved = gh.now
+        gh.now += 300 * 60
+        appState.sessions[appState.sessions.firstIndex { $0.id == id }!].mergeSetting = .init(mode: .ship, source: .set)
+        service.noteSettings()
+        #expect(service.state.repos["o/r"]?.shipped == [.init(pr: 7, from: gh.now)])
+
+        gh.now += 4 * 60
+        gh.prs["o/r"] = [.init(
+            number: 7, branch: "b7", createdAt: approved - 600, mergedAt: gh.now, closedAt: gh.now, approvals: [approved])]
+        appState.prStatus[id]?.isOpen = false
+        service.noteSettings()
+        #expect(service.state.repos["o/r"]?.shipped.map(\.to) == [gh.now])
+        await service.refresh()
+        let today = day(service, MergeNumbers.day(of: gh.now))
+        #expect(today["ship_to_merge_minutes"] == .double(4))
+        #expect(today["person_wait_minutes"] == .double(300))
+        #expect(today["needed_person"] == .int(1))
+    }
+
+    /// The file a crowd from before the split wrote: its days' waits hold a
+    /// person's time too, and its alert has a number that is gone.
+    @Test func anOlderFileKeepsItsNotesAndCountsItsDaysAgain() async throws {
+        let held = gh.now - 86_400
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("""
+        {"heldSince":\(held.timeIntervalSinceReferenceDate),"repos":{"o/r":{
+          "days":[{"day":"2026-03-18","suites":3,"merged":1,"branchUpdates":2,"waits":[840],"unmatchedRuns":0,"complete":true}],
+          "held":[{"pr":9,"from":\(held.timeIntervalSinceReferenceDate)}],
+          "alerts":[{"metric":"approval_to_merge_minutes","since":1,"value":840,"normal":58},
+                    {"metric":"suites_per_merged_pr","since":1,"value":4,"normal":2}],
+          "gatedWorkflows":[]}}}
+        """.utf8).write(to: url)
+        session("o/r", 1)
+        let service = service()
+        #expect(service.state.repos["o/r"]?.held == [.init(pr: 9, from: held)])
+        #expect(service.state.repos["o/r"]?.alerts.map(\.metric) == [.suites])
+        #expect(day(service, "2026-03-18")["suites"] == .int(3), "the other counts stay until the read")
+        #expect(day(service, "2026-03-18")["ship_to_merge_minutes"] == .null)
+
+        gh.merge("o/r", 1, day: "2026-03-18")
+        await service.refresh()
+        #expect(day(service, "2026-03-18")["ship_to_merge_minutes"] == .double(10))
+        #expect(day(service, "2026-03-18")["complete"] == .bool(true))
+        #expect(self.service().state == service.state, "and only once")
     }
 
     @Test func aRepoNumberWellAboveItsNormalAlertsOnceAndClears() async {
@@ -384,6 +439,8 @@ struct MergeNumbersServiceTests {
              "beforeCommit":null,"afterCommit":\(commit("w3", "Add prices"))},
             {"__typename":"LabeledEvent","createdAt":"2026-03-10T04:00:00Z","lbl":{"name":"ci:full"}},
             {"__typename":"UnlabeledEvent","createdAt":"2026-03-10T03:30:00Z","lbl":null},
+            {"__typename":"ConvertToDraftEvent","createdAt":"2026-03-10T04:10:00Z"},
+            {"__typename":"ReadyForReviewEvent","createdAt":"2026-03-10T04:20:00Z"},
             {"__typename":"PullRequestReview","state":"COMMENTED","submittedAt":"2026-03-10T04:30:00Z"},
             {"__typename":"PullRequestReview","state":"APPROVED","submittedAt":"2026-03-10T05:00:00Z"}
           ]}},{}]}}}
@@ -397,6 +454,7 @@ struct MergeNumbersServiceTests {
         #expect(pr.pushes.mapValues(\.isBranchUpdate) == ["m1": true, "w1": false, "w2": true, "w3": false])
         #expect(pr.labelEvents.map(\.name) == ["ci:full"])
         #expect(pr.approvals.count == 1)
+        #expect(pr.draftEvents.map(\.draft) == [true, false])
         #expect(pr.usesFullSuiteLabel)
     }
 

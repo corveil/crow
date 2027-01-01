@@ -296,7 +296,7 @@ extension CrowDaemon {
     /// broadcast, so an open Inbox shows it without a reload.
     @MainActor
     static func startMergeNumbers(
-        appState: AppState, storeURL: URL, devRoot: String, eventHub: EventHub
+        appState: AppState, tracker: IssueTracker, storeURL: URL, devRoot: String, eventHub: EventHub
     ) -> MergeNumbersService {
         let service = MergeNumbersService(
             appState: appState,
@@ -304,6 +304,7 @@ extension CrowDaemon {
             io: .live(),
             configProvider: { ConfigStore.loadConfig(devRoot: devRoot) })
         service.onAlertsChanged = { Task { await eventHub.broadcast() } }
+        tracker.onMergeSettingChosen = { [weak service] in service?.noteSettings() }
         service.start()
         return service
     }

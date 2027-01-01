@@ -381,18 +381,18 @@ check('no Attention card', q('.score-attention').length === 0);
 // ---------------------------------------------------------------------------
 // crow#1982: the Pipeline and Evals cards. Repos and numbers are invented.
 // ---------------------------------------------------------------------------
-const TARGETS = { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, approval_to_merge_minutes: 30 };
-const none = { suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, approval_to_merge_minutes: null };
+const TARGETS = { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, ship_to_merge_minutes: 30, person_wait_minutes: null };
+const none = { suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, ship_to_merge_minutes: null, person_wait_minutes: null };
 const mergeRepo = (over) => Object.assign({
   repo: 'acme/api', read_at: '2026-03-20T12:00:00Z', error: null, label_gated: true,
   suite_workflows: ['.github/workflows/test.yml'],
   recent: Object.assign({}, none, { from: '2026-03-19', to: '2026-03-20', merged: 12, suites_per_merged_pr: 5.24,
-    branch_updates_per_merge: 0.5, approval_to_merge_minutes: 66.3 }),
+    branch_updates_per_merge: 0.5, ship_to_merge_minutes: 66.3, person_wait_minutes: 840, needed_person: 9 }),
   normal: Object.assign({}, none, { suites_per_merged_pr: 3.25 }),
   alerts: [{ metric: 'suites_per_merged_pr', text: '5.2 full suites per merged PR. Normal here is 3.2.' }],
   days: [
     Object.assign({}, none, { day: '2026-03-20', merged: 2, suites: 3, branch_updates: 0, unmatched_runs: 0, complete: false,
-      suites_per_merged_pr: 1.5, branch_updates_per_merge: 0, approval_to_merge_minutes: 0.4, unasked_suites: 0 }),
+      suites_per_merged_pr: 1.5, branch_updates_per_merge: 0, ship_to_merge_minutes: 0.4, person_wait_minutes: 125, needed_person: 1, unasked_suites: 0 }),
     Object.assign({}, none, { day: '2026-03-19', merged: 0, suites: 4, branch_updates: 1, unmatched_runs: 1, complete: true }),
   ],
 }, over);
@@ -424,13 +424,15 @@ check('a number, its target and its normal together', one(metric('suites_per_mer
 check('over its target is marked', q(metric('suites_per_merged_pr') + '.over').length === 1);
 check('under its target is not', q(metric('branch_updates_per_merge') + '.over').length === 0);
 check('no held PR reads as –, not 0', one(metric('unasked_suites')) === 'Unasked suites on held PRs–Target 0');
-check('a wait reads as time', one(metric('approval_to_merge_minutes')).includes('1h 6m'));
+check('a wait reads as time', one(metric('ship_to_merge_minutes')).includes('1h 6m'));
+check('a person\'s wait says how many PRs had one, and no target', one(metric('person_wait_minutes')) === 'Waited for a person, median14h 0m9 of 12 PRs');
+check('and is never marked over', q(metric('person_wait_minutes') + '.over').length === 0);
 check('the alert is said', one('.merge-alert') === '5.2 full suites per merged PR. Normal here is 3.2.');
 const cells = (day) => Array.from(q('tr[data-day="' + day + '"] td')).map((n) => n.textContent);
 check('a day in its own UTC date, marked while not over', /20\*$/.test(cells('2026-03-20')[0]));
-check('a day\'s numbers', cells('2026-03-20').slice(1).join('|') === '1.5|0|0|<1m|2');
-check('a day with no merges has no rates', cells('2026-03-19').slice(1).join('|') === '–|–|–|–|0');
-check('the targets head the columns', textOf('.merge-th-target').join('|') === '≤ 1.5|0|≤ 1|≤ 30m');
+check('a day\'s numbers', cells('2026-03-20').slice(1).join('|') === '1.5|0|0|<1m|2h 5m|2');
+check('a day with no merges has no rates', cells('2026-03-19').slice(1).join('|') === '–|–|–|–|–|0');
+check('the targets head the columns', textOf('.merge-th-target').join('|') === '≤ 1.5|0|≤ 1|≤ 30m|no target');
 check('says how the count differs from gh run list', /test\.yml that started while ci:full/.test(one('.merge-counting')));
 check('says what is left out', /^1 run is left out/.test(one('.merge-unmatched')));
 const details = q('.score-pipeline details')[0];
@@ -442,7 +444,7 @@ check('the others stay closed', q('.score-evals details')[0].open === false);
 
 console.log('\nPipeline card, little data:');
 renderMerges(numbers([mergeRepo({ recent: null, normal: none, alerts: [], error: 'HTTP 502' })]));
-check('every number is –', textOf('.merge-number .score-chip-value').join('') === '––––');
+check('every number is –', textOf('.merge-number .score-chip-value').join('') === '–––––');
 check('none is over', q('.merge-number.over').length === 0);
 check('says why', /too few for a rate/.test(one('.merge-recent')));
 check('a failed read is said', /HTTP 502/.test(one('.merge-error')));

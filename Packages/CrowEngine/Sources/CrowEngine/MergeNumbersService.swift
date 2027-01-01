@@ -5,14 +5,15 @@ import Foundation
 /// Keeps ``MergeNumbers`` for the repos this Crow works in (crow#1982,
 /// `docs/merge-numbers.md`).
 ///
-/// Every minute it notes which PRs Crow may not merge, the one fact GitHub
-/// can't give later. Every quarter of an hour it reads each repo's workflow
-/// runs and PR timelines from GitHub for the days that can still change,
-/// counts them, and works out which alerts stand. The counts come from GitHub
+/// Every minute, and when someone chooses a setting, it notes which PRs are on
+/// Hold and which on Ship, which GitHub can't always give later. Every quarter
+/// of an hour it reads each repo's workflow runs and PR timelines from GitHub
+/// for the days that can still change, counts them, and works out which alerts
+/// stand. The counts come from GitHub
 /// and not from what crowd saw, so a suite cancelled between two polls, one
 /// another person's Crow started, and one from while crowd was off all count.
 ///
-/// The days, held PRs and standing alerts are in one file beside crowd's
+/// The days, those notes and standing alerts are in one file beside crowd's
 /// store. Lost or damaged, the days are read from GitHub again.
 @MainActor
 public final class MergeNumbersService {
@@ -47,16 +48,46 @@ public final class MergeNumbersService {
 
     struct RepoRecord: Codable, Equatable {
         var days: [MergeNumbers.Day] = []
-        var held: [MergeNumbers.HeldSpan] = []
+        var held: [MergeNumbers.SettingSpan] = []
+        var shipped: [MergeNumbers.SettingSpan] = []
         var alerts: [MergeNumbers.Alert] = []
         /// Empty on a repo that doesn't gate its suite on `ci:full`.
         var gatedWorkflows: [String] = []
         var gateCheckedAt: Date?
         var readAt: Date?
+
+        init() {}
+
+        /// Reads the file an older crowd wrote, whose only wait was from
+        /// approval to merge, a person's time included. Its days keep their
+        /// other counts and are read from GitHub again for this one, and an
+        /// alert on a number that is gone goes with it.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            days = try c.decode([MergeNumbers.Day].self, forKey: .days).map { day in
+                guard day.personWaits == nil else { return day }
+                var day = day
+                day.waits = []
+                day.complete = false
+                return day
+            }
+            held = try c.decode([MergeNumbers.SettingSpan].self, forKey: .held)
+            shipped = try c.decodeIfPresent([MergeNumbers.SettingSpan].self, forKey: .shipped) ?? []
+            alerts = try c.decode([Known<MergeNumbers.Alert>].self, forKey: .alerts).compactMap(\.value)
+            gatedWorkflows = try c.decode([String].self, forKey: .gatedWorkflows)
+            gateCheckedAt = try c.decodeIfPresent(Date.self, forKey: .gateCheckedAt)
+            readAt = try c.decodeIfPresent(Date.self, forKey: .readAt)
+        }
+
+        /// Nil for a value this build can't read.
+        private struct Known<Value: Decodable>: Decodable {
+            var value: Value?
+            init(from decoder: Decoder) throws { value = try? Value(from: decoder) }
+        }
     }
 
     struct State: Codable, Equatable {
-        /// When crowd began noting held PRs.
+        /// When crowd began noting settings.
         var heldSince: Date?
         /// By `owner/name`, lowercased.
         var repos: [String: RepoRecord] = [:]
@@ -134,64 +165,77 @@ public final class MergeNumbersService {
     }
 
     func tick() async {
-        noteHeld()
+        noteSettings()
         let now = io.now()
         if let lastRefresh, now.timeIntervalSince(lastRefresh) < Self.refreshInterval { return }
         if let limit = appState.githubRateLimit, limit.remaining < Self.rateLimitFloor, limit.resetAt > now { return }
         await refresh()
     }
 
-    // MARK: Held PRs
+    // MARK: Merge settings
 
-    /// The open PRs set to Hold, by repo: those of live sessions. Not Ask me:
-    /// Crow asks about those, and may still update their branches. `unknown` are the ones the board hasn't read since crowd
-    /// started, so whether they are still open isn't known.
-    private func heldPRs() -> (held: [String: Set<Int>], unknown: [String: Set<Int>]) {
-        let config = configProvider()
-        var held: [String: Set<Int>] = [:]
+    /// The open PRs of live sessions set to `setting`, by repo. `unknown` are
+    /// the ones the board hasn't read since crowd started, so whether they are
+    /// still open isn't known.
+    private func prs(
+        setTo setting: SessionAutonomy, config: AppConfig?
+    ) -> (open: [String: Set<Int>], unknown: [String: Set<Int>]) {
+        var open: [String: Set<Int>] = [:]
         var unknown: [String: Set<Int>] = [:]
         for session in appState.sessions
-        where (session.kind == .work || session.isManager) && session.status != .completed && session.status != .archived {
+        where session.kind != .review && session.status != .completed && session.status != .archived {
             let status = appState.prStatus[session.id]
             if status?.isOpen == false { continue }
             let links = appState.links(for: session.id)
             guard links.contains(where: { $0.linkType == .pr }),
                   SessionAutonomy.resolve(
                       session: session, links: links, worktrees: appState.worktrees(for: session.id), config: config
-                  )?.mode == .hold else { continue }
+                  )?.mode == setting else { continue }
             for link in links where link.linkType == .pr {
                 guard let (repo, number) = CIQueueTracked.parse(url: link.url) else { continue }
                 if status == nil {
                     unknown[repo.lowercased(), default: []].insert(number)
                 } else {
-                    held[repo.lowercased(), default: []].insert(number)
+                    open[repo.lowercased(), default: []].insert(number)
                 }
             }
         }
-        return (held, unknown)
+        return (open, unknown)
     }
 
-    func noteHeld() {
-        let now = io.now()
-        let (held, unknown) = heldPRs()
+    /// Note which PRs are on Hold and which on Ship now. Not Ask me: Crow may
+    /// still update those PRs' branches, and nothing counts them.
+    public func noteSettings() {
+        let config = configProvider()
         var next = state
-        if next.heldSince == nil { next.heldSince = now }
-        for repo in Set(held.keys).union(next.repos.keys) {
-            let numbers = held[repo] ?? []
+        if next.heldSince == nil { next.heldSince = io.now() }
+        note(prs(setTo: .hold, config: config), in: \.held, of: &next)
+        note(prs(setTo: .ship, config: config), in: \.shipped, of: &next)
+        guard next != state else { return }
+        state = next
+        save()
+    }
+
+    private func note(
+        _ prs: (open: [String: Set<Int>], unknown: [String: Set<Int>]),
+        in key: WritableKeyPath<RepoRecord, [MergeNumbers.SettingSpan]>, of next: inout State
+    ) {
+        let now = io.now()
+        for repo in Set(prs.open.keys).union(next.repos.keys) {
+            let numbers = prs.open[repo] ?? []
             // One that isn't known stays as it was.
-            let kept = numbers.union(unknown[repo] ?? [])
-            var spans = next.repos[repo]?.held ?? []
+            let kept = numbers.union(prs.unknown[repo] ?? [])
+            var spans = next.repos[repo]?[keyPath: key] ?? []
             for i in spans.indices where spans[i].to == nil && !kept.contains(spans[i].pr) { spans[i].to = now }
             for number in numbers.sorted() where !spans.contains(where: { $0.pr == number && $0.to == nil }) {
                 spans.append(.init(pr: number, from: now))
             }
             let oldest = now.addingTimeInterval(TimeInterval(-86_400 * (MergeNumbers.dayCount + 1)))
             spans.removeAll { ($0.to ?? now) < oldest }
-            if spans != next.repos[repo]?.held ?? [] { next.repos[repo, default: RepoRecord()].held = spans }
+            if spans != next.repos[repo]?[keyPath: key] ?? [] {
+                next.repos[repo, default: RepoRecord()][keyPath: key] = spans
+            }
         }
-        guard next != state else { return }
-        state = next
-        save()
     }
 
     // MARK: Reading GitHub
@@ -236,7 +280,7 @@ public final class MergeNumbersService {
             var record = record
             record.days.removeAll { !shown.contains($0.day) }
             record.alerts = MergeNumbers.alerts(record.days, standing: record.alerts, now: now)
-            let gone = record.days.isEmpty && record.held.isEmpty && !active.contains(repo)
+            let gone = record.days.isEmpty && record.held.isEmpty && record.shipped.isEmpty && !active.contains(repo)
             state.repos[repo] = gone ? nil : record
         }
         save()
@@ -278,7 +322,7 @@ public final class MergeNumbersService {
             }
         }
 
-        // Read again: a held PR may have been noted during the awaits.
+        // Read again: a setting may have been noted during the awaits.
         var next = state.repos[repo] ?? RepoRecord()
         // A PR that closed while crowd was off was held until then, not until
         // crowd was back.
@@ -289,7 +333,7 @@ public final class MergeNumbersService {
             }
         }
         let counted = MergeNumbers.count(
-            runs: runs, prs: prs, labelGated: !gated.isEmpty, held: next.held,
+            runs: runs, prs: prs, labelGated: !gated.isEmpty, held: next.held, shipped: next.shipped,
             heldSince: state.heldSince, days: missing, now: now)
         next.days = (kept + counted).sorted { $0.day < $1.day }
         next.gatedWorkflows = gated
@@ -371,11 +415,13 @@ public final class MergeNumbersService {
                 row["recent"] = .object(Self.numbers { MergeNumbers.value($0, over: recent) }.merging([
                     "from": .string(first.day), "to": .string(last.day),
                     "merged": .int(recent.reduce(0) { $0 + $1.merged }),
+                    "needed_person": .int(recent.reduce(0) { $0 + $1.neededPerson }),
                 ]) { a, _ in a })
             }
             row["days"] = .array(record.days.reversed().map { day in
                 .object(Self.numbers { MergeNumbers.value($0, over: [day]) }.merging([
                     "day": .string(day.day), "merged": .int(day.merged), "suites": .int(day.suites),
+                    "needed_person": .int(day.neededPerson),
                     "branch_updates": .int(day.branchUpdates), "unmatched_runs": .int(day.unmatchedRuns),
                     "complete": .bool(day.complete),
                 ]) { a, _ in a })
@@ -548,7 +594,8 @@ enum MergeNumbersParse {
         nodes { ... on PullRequest {
           number headRefName isCrossRepository createdAt updatedAt mergedAt closedAt
           timelineItems(last: 100, itemTypes: [
-            LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_REVIEW
+            LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_REVIEW,
+            CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT
           ]) { nodes {
             __typename
             ... on LabeledEvent { createdAt lbl: label { name } }
@@ -556,6 +603,8 @@ enum MergeNumbersParse {
             ... on PullRequestCommit { commit { ...C } }
             ... on HeadRefForcePushedEvent { createdAt beforeCommit { ...C } afterCommit { ...C } }
             ... on PullRequestReview { state submittedAt }
+            ... on ConvertToDraftEvent { createdAt }
+            ... on ReadyForReviewEvent { createdAt }
           } }
         } }
       }
@@ -613,6 +662,7 @@ enum MergeNumbersParse {
             fromFork: node["isCrossRepository"] as? Bool ?? false, createdAt: created,
             mergedAt: CIQueueGitHubParse.date(node["mergedAt"]), closedAt: CIQueueGitHubParse.date(node["closedAt"]))
         var labels: [MergeNumbers.LabelEvent] = []
+        var drafts: [MergeNumbers.DraftEvent] = []
         func note(_ commit: [String: Any]) {
             guard let oid = commit["oid"] as? String, pr.pushes[oid] == nil,
                   let at = CIQueueGitHubParse.date(commit["committedDate"]) else { return }
@@ -639,10 +689,14 @@ enum MergeNumbersParse {
                 if event["state"] as? String == "APPROVED", let at = CIQueueGitHubParse.date(event["submittedAt"]) {
                     pr.approvals.append(at)
                 }
+            case "ConvertToDraftEvent", "ReadyForReviewEvent":
+                guard let at else { continue }
+                drafts.append(.init(at: at, draft: event["__typename"] as? String == "ConvertToDraftEvent"))
             default: continue
             }
         }
         pr.labelEvents = labels.sorted { $0.at < $1.at }
+        pr.draftEvents = drafts.sorted { $0.at < $1.at }
         return pr
     }
 

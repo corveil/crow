@@ -17,13 +17,16 @@ const MERGE_METRICS = [
   ['suites_per_merged_pr', 'Full suites per merged PR', 'Suites', fmtRate],
   ['unasked_suites', 'Unasked suites on held PRs', 'Unasked', fmtRate],
   ['branch_updates_per_merge', 'Branch updates per merge', 'Updates', fmtRate],
-  ['approval_to_merge_minutes', 'Approval to merge, median', 'Wait', fmtMinutes],
+  ['ship_to_merge_minutes', 'Ship to merge, median', 'Wait', fmtMinutes],
+  // How long PRs waited for someone to choose Ship. Theirs to decide, so it
+  // has no target and never alerts.
+  ['person_wait_minutes', 'Waited for a person, median', 'Person', fmtMinutes],
 ];
 
 function fmtRate(value) { return String(Math.round(Number(value) * 10) / 10); }
 function fmtMinutes(value) { return Number(value) < 1 ? '<1m' : fmtTime(Math.round(Number(value)) * 60); }
 function mergeNumber(value, fmt) { return value == null ? NO_NUMBER : fmt(value); }
-function mergeTarget(value, fmt) { return Number(value) === 0 ? '0' : '≤ ' + fmt(value); }
+function mergeTarget(value, fmt) { return value == null ? 'no target' : Number(value) === 0 ? '0' : '≤ ' + fmt(value); }
 
 // A UTC day, whatever the browser's zone.
 function mergeDay(day) {
@@ -75,6 +78,7 @@ function pipelineCardEl(pipeline) {
   if (repos.length) {
     body.push(el('div', 'score-muted merge-how',
       'Counted from GitHub about every 15 minutes, by UTC day. The numbers are the repo\'s, whoever opened the PRs. '
+      + '“Ship to merge” runs only while a PR is approved and on Ship. Before that it waits for a person, which never raises an alert. '
       + '“' + NO_NUMBER + '” means too little to go on, such as a day with no merges, or with no held PR.'));
   }
   const card = scoreCard(body);
@@ -106,7 +110,8 @@ function pipelineRepoEl(repo, targets) {
     if (value != null && targets[key] != null && value > targets[key]) chip.classList.add('over');
     chip.appendChild(el('span', 'score-chip-label', name));
     chip.appendChild(el('span', 'score-chip-value', mergeNumber(value, fmt)));
-    chip.appendChild(el('span', 'merge-number-target', 'Target ' + mergeTarget(targets[key], fmt)
+    chip.appendChild(el('span', 'merge-number-target', (key === 'person_wait_minutes' ? neededPersonText(recent)
+      : 'Target ' + mergeTarget(targets[key], fmt))
       + (normal[key] == null ? '' : ' · normal ' + fmt(normal[key]))));
     chips.appendChild(chip);
   }
@@ -114,6 +119,12 @@ function pipelineRepoEl(repo, targets) {
   for (const alert of repo.alerts || []) box.appendChild(el('div', 'merge-alert', alert.text));
   box.appendChild(pipelineDaysEl(repo, targets));
   return box;
+}
+
+// How many of the merged PRs somebody had to release after their approval.
+function neededPersonText(row) {
+  if (row.needed_person == null) return 'No target';
+  return row.needed_person + ' of ' + row.merged + ' PRs';
 }
 
 function pipelineDaysEl(repo, targets) {
@@ -143,6 +154,7 @@ function pipelineDaysEl(repo, targets) {
       // What the rate is made of, to hold against `gh run list`.
       if (key === 'suites_per_merged_pr') cell.title = day.suites + ' full suites';
       if (key === 'branch_updates_per_merge') cell.title = day.branch_updates + ' branch updates';
+      if (key === 'person_wait_minutes' && day.merged) cell.title = neededPersonText(day);
       row.appendChild(cell);
     }
     row.appendChild(el('td', null, String(day.merged)));

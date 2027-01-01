@@ -13,13 +13,25 @@ For each repo, one row per UTC day for the last 30 days:
 | Full suites per merged PR | `suites_per_merged_pr` | ≤ 1.5 | Every full suite that started that day, over the PRs merged that day. Suites on PRs that never merge count too. |
 | Unasked suites on held PRs | `unasked_suites` | 0 | Full suites on a PR Crow may not merge, started by a branch update or by a label other than `ci:full`. |
 | Branch updates per merge | `branch_updates_per_merge` | ≤ 1 | Merges of the base into a PR branch, and rebases that change nothing else, over the PRs merged that day. |
-| Approval to merge | `approval_to_merge_minutes` | ≤ 30 | The median time from a PR's first approval to its merge, for the PRs merged that day. |
+| Ship to merge | `ship_to_merge_minutes` | ≤ 30 | The median time a PR was approved, on Ship and not a draft before it merged, for the PRs merged that day. What Crow, CI and the agents took. |
+| Waited for a person | `person_wait_minutes` | none | The median of the rest of the time from first approval to merge, over the PRs that had any. `needed_person` says how many that was. |
 
-The targets for suites and unasked suites come from #1970. The other two are first guesses, and so are the alert limits below: change them in `MergeNumbers.swift` once there are weeks of days to judge them by.
+The targets for suites and unasked suites come from #1970. The targets for updates and Ship to merge are first guesses, and so are the alert limits below: change them in `MergeNumbers.swift` once there are weeks of days to judge them by.
 
-**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals or no held PR, and any day before this Crow began noting which PRs are held.
+**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals, no PR that waited for a person or no held PR. Unasked suites are also `null` on any day before this Crow began noting which PRs are held.
 
 **The number at the top of a repo** covers its newest days that hold at least five merges between them, going back a week at most. Its **normal** is the median day of the 14 days before those, and needs at least five days with merges and 15 merges.
+
+### Who a PR waited for
+
+Crow merges a PR only once it is approved, on [Ship](automation.md#the-merge-setting) and not a draft. So the time from a PR's first approval to its merge is split in two:
+
+- **Ship to merge** runs while all three hold: updating the branch, the full suite, the place in the queue, a red check and its fix, another review after new commits, and the merge. It is the automation's own speed, and it alerts.
+- **Waited for a person** is everything else: nobody had chosen Ship yet, someone took the PR off Ship, or it was a draft that a person had to mark ready. It is shown so you can tell the two apart. It has no target and never alerts.
+
+A PR that was on Ship before its approval waited for nobody. One that a person merged without choosing Ship, as with **Merge PR** on an Ask me PR, counts only as waiting for a person.
+
+Ship is read from the `crow:merge` label on GitHub, so it also counts for PRs of another person's Crow, and for days when crowd was off. Crow leaves that label off a Ship PR that has `ci:full`. For those, crowd notes the setting itself, when it is chosen and every minute. Without either record, such as for another person's PR that got `ci:full` first, the whole time counts as waiting for a person.
 
 ### What a full suite is
 
@@ -48,20 +60,20 @@ crowd reads each repo's workflow runs and PR timelines from GitHub about every 1
 
 It reads the ten repos with the most session PRs in the last 30 days and names the others under `not_read`. It waits while fewer than 1,000 points of GitHub's GraphQL limit are left. When a read fails, the repo keeps its days and shows the `error`.
 
-GitHub can't say later which PRs were held, so crowd notes that itself, every minute: the open PRs set to [Hold](automation.md#the-merge-setting) that live sessions on this machine own. A PR stops being held when it merges or closes, or when its session completes or is archived.
+GitHub can't say later which PRs were held, and not always which were on Ship, so crowd notes both itself, every minute: the open PRs set to [Hold or Ship](automation.md#the-merge-setting) that live sessions on this machine own. A PR stops being held when it merges or closes, or when its session completes or is archived.
 
 Two limits:
 
-- crowd reads a PR's last 100 timeline events (commits, labels, force-pushes and reviews). On a PR with more, the earliest ones are missing.
+- crowd reads a PR's last 100 timeline events (commits, labels, force-pushes, reviews and draft changes). On a PR with more, the earliest ones are missing.
 - On a repo that took up `CI Gate` in the last 30 days, the days before it show no full suites, because no PR had the label yet. That lowers its normal until those days are gone.
 
-The days, held PRs and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the record of held PRs is lost.
+The days, those notes and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the notes on held and Ship PRs are lost. A file from before the wait was split (when it was one number, `approval_to_merge_minutes`) keeps its notes, and its 30 days are counted again once.
 
 ### When a number jumps
 
 A repo gets one card in the Inbox, with a line per number, when
 
-- a suites, updates or wait number is at least 1.5 times the repo's normal, over its target, and up by at least 0.5 suites, 0.5 updates or 15 minutes; or
+- a suites, updates or Ship to merge number is at least 1.5 times the repo's normal, over its target, and up by at least 0.5 suites, 0.5 updates or 15 minutes; or
 - a held PR got an unasked suite in the last 24 hours.
 
 The card stays, without repeating itself, until the number is back within 1.25 times normal or meets its target, or until you press **Dismiss**. A dismissed alert still shows on the Scorecard, and the card comes back only for a new one: another number that jumps, the same one again after it recovered, or another unasked suite. A standing alert keeps the normal it was raised against for 14 days, so a jump that lasts doesn't become the normal and clear itself. A repo with too little data for a normal never alerts on a rate.

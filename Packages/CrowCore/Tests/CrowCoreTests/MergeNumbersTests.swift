@@ -23,7 +23,7 @@ struct MergeNumbersTests {
     }
 
     static func count(
-        _ runs: [MergeNumbers.Run], _ prs: [MergeNumbers.PR], gated: Bool = true, held: [MergeNumbers.HeldSpan] = [],
+        _ runs: [MergeNumbers.Run], _ prs: [MergeNumbers.PR], gated: Bool = true, held: [MergeNumbers.SettingSpan] = [],
         heldSince: Date? = start.addingTimeInterval(-86_400), now: Date = later
     ) -> MergeNumbers.Day {
         MergeNumbers.count(
@@ -43,7 +43,8 @@ struct MergeNumbersTests {
         let day = Self.count([Self.run(1, 0), Self.run(2, 1), Self.run(3, 20), Self.run(4, 25), Self.run(5, 30)], [pr])
         #expect(day.suites == 2)
         #expect(day.merged == 1)
-        #expect(day.waits == [41], "from the first approval")
+        #expect(day.waits == [41], "from the first approval, as it was on Ship already")
+        #expect(day.personWaits == [0])
         #expect(day.complete)
     }
 
@@ -100,13 +101,13 @@ struct MergeNumbersTests {
 
     @Test func nothingIsUnaskedWhileThePRIsNotHeld() {
         #expect(Self.count(Self.heldRuns, [Self.heldPR], held: [.init(pr: 8, from: Self.at(-60))]).unasked == [])
-        let span = MergeNumbers.HeldSpan(pr: 7, from: Self.at(40), to: Self.at(60))
+        let span = MergeNumbers.SettingSpan(pr: 7, from: Self.at(40), to: Self.at(60))
         #expect(Self.count(Self.heldRuns, [Self.heldPR], held: [span]).unasked?.map(\.cause) == ["docs"])
     }
 
     @Test func aDayWithNoHeldPRDoesntReadAsZero() {
         #expect(Self.count(Self.heldRuns, [Self.heldPR]).unasked == nil)
-        let over = MergeNumbers.HeldSpan(pr: 7, from: Self.at(-90), to: Self.at(-60))
+        let over = MergeNumbers.SettingSpan(pr: 7, from: Self.at(-90), to: Self.at(-60))
         #expect(Self.count(Self.heldRuns, [Self.heldPR], held: [over]).unasked == nil)
         #expect(Self.count(Self.heldRuns, [Self.heldPR], heldSince: nil).unasked == nil, "before they were noted")
     }
@@ -133,12 +134,79 @@ struct MergeNumbersTests {
         }
     }
 
+    // MARK: Who a PR waited for
+
+    /// A PR approved at minute 100 and merged at 400.
+    static func approved(
+        _ labels: [MergeNumbers.LabelEvent] = [], drafts: [MergeNumbers.DraftEvent] = []
+    ) -> MergeNumbers.PR {
+        .init(
+            number: 7, branch: "b1", createdAt: at(0), mergedAt: at(400), labelEvents: labels,
+            approvals: [at(100), at(200)], draftEvents: drafts)
+    }
+
+    static func waits(_ pr: MergeNumbers.PR, shipped: [MergeNumbers.SettingSpan] = []) -> [Double?] {
+        pr.waits(shipped: shipped).map { [$0.crow, $0.person] } ?? []
+    }
+
+    @Test func crowsClockStartsWhenAPersonChoosesShip() {
+        #expect(Self.waits(Self.approved([Self.label(390, "crow:merge")])) == [10, 290])
+        #expect(Self.waits(Self.approved([Self.label(50, "Crow:Merge")])) == [300, 0], "on Ship before the approval")
+        #expect(Self.waits(Self.approved([Self.label(390, "docs")])) == [nil, 300])
+    }
+
+    @Test func itStopsWhileThePRIsOffShipAgain() {
+        let labels = [
+            Self.label(110, "crow:merge"), Self.label(150, "crow:merge", on: false), Self.label(380, "crow:merge"),
+        ]
+        #expect(Self.waits(Self.approved(labels)) == [60, 240])
+        // The timeline's start is cut off: it was on before it came off.
+        #expect(Self.waits(Self.approved([Self.label(150, "crow:merge", on: false)])) == [50, 250])
+    }
+
+    @Test func shipThatCrowdNotedCountsWithoutTheLabel() {
+        let other = MergeNumbers.SettingSpan(pr: 8, from: Self.at(0))
+        #expect(Self.waits(Self.approved(), shipped: [other]) == [nil, 300])
+        #expect(Self.waits(Self.approved(), shipped: [other, .init(pr: 7, from: Self.at(340))]) == [60, 240])
+        let ended = MergeNumbers.SettingSpan(pr: 7, from: Self.at(90), to: Self.at(130))
+        #expect(Self.waits(Self.approved(), shipped: [ended]) == [30, 270])
+        // Noted a minute after the label: the two count once.
+        let both = Self.approved([Self.label(340, "crow:merge")])
+        #expect(Self.waits(both, shipped: [.init(pr: 7, from: Self.at(341))]) == [60, 240])
+    }
+
+    @Test func aDraftWaitsForThePersonWhoMarksItReady() {
+        let ship = [Self.label(120, "crow:merge")]
+        #expect(Self.waits(Self.approved(ship, drafts: [.init(at: Self.at(390), draft: false)])) == [10, 290])
+        #expect(Self.waits(Self.approved(ship, drafts: [
+            .init(at: Self.at(200), draft: true), .init(at: Self.at(300), draft: false),
+        ])) == [180, 120])
+    }
+
+    @Test func aPersonsWaitIsShownAndNeverAlerts() {
+        // Six quick days, then one on which every PR waited ten hours for Ship.
+        let days = MergeNumbers.days(endingAt: Self.start, count: 7).enumerated().map { i, day in
+            MergeNumbers.Day(
+                day: day, suites: 5, merged: 5, waits: Array(repeating: 9, count: 5),
+                personWaits: i < 6 ? [0, 0, 0, 5, 7] : Array(repeating: 600, count: 5))
+        }
+        #expect(MergeNumbers.value(.personWait, over: [days[0]]) == 6, "over the PRs that waited for one")
+        #expect(days[0].neededPerson == 2)
+        #expect(MergeNumbers.value(.personWait, over: [days[6]]) == 600)
+        #expect(MergeNumbers.Metric.personWait.target == nil)
+        #expect(MergeNumbers.alerts(days, standing: [], now: Self.evening).isEmpty)
+        // The same ten hours after Ship do alert.
+        var slow = days
+        slow[6].waits = Array(repeating: 600, count: 5)
+        #expect(MergeNumbers.alerts(slow, standing: [], now: Self.evening).map(\.metric) == [.wait])
+    }
+
     // MARK: Missing data
 
     @Test func aDayWithNoMergesHasNoRates() {
         let day = Self.count([Self.run(1, 5)], [], gated: false, held: [.init(pr: 7, from: Self.at(-60))])
         #expect(day.suites == 1)
-        for metric in [MergeNumbers.Metric.suites, .branchUpdates, .wait] {
+        for metric in [MergeNumbers.Metric.suites, .branchUpdates, .wait, .personWait] {
             #expect(MergeNumbers.value(metric, over: [day]) == nil)
         }
         #expect(MergeNumbers.value(.unasked, over: [day]) == 0, "a PR was held, and there was no such suite")
@@ -181,7 +249,7 @@ struct MergeNumbersTests {
         #expect(rounded.sentence == "12.4 full suites per merged PR. Normal here is 3.3.")
         #expect(MergeNumbers.shown(3.25) == 3.3, "as the Scorecard shows it")
         let wait = MergeNumbers.Alert(metric: .wait, since: Self.start, value: 179, normal: 8.85)
-        #expect(wait.sentence == "2h 59m from approval to merge. Normal here is 9m.")
+        #expect(wait.sentence == "2h 59m from Ship to merge. Normal here is 9m.")
 
         let again = MergeNumbers.alerts(days, standing: first, now: Self.evening.addingTimeInterval(3_600))
         #expect(again == first, "the same item, since the same moment")
