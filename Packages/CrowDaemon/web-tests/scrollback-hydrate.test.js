@@ -3,33 +3,33 @@ const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
 
-// CROW-934: the shell-scrollback re-sync. tmux collapses pane redraws for a slow
-// client (the browser), so the local xterm buffer holds far fewer lines than the
-// pane's own history — measured 337/20000 for a browser-paced reader. Arriving
-// at the top of the local buffer re-requests crowd's authoritative replay
-// (`select-window` → `capture-pane -pe -S -50000`).
+// CROW-934: a shell's local history against tmux's. xterm holds less than the
+// pane does for two reasons: the attach asks only for the newest 2,000 lines, so
+// typing isn't stuck behind megabytes of history on a slow link, and tmux
+// collapses redraws for a slow client, so live output arrives with lines missing
+// (measured 337 of 20000 for a browser-paced reader). Both are repaired by asking
+// crowd for a replay (`select-window` → `capture-pane`), and each way of asking
+// has its own brake here.
 //
-// The harness fakes BOTH timers and the clock, and drives the real
-// `noteTerminalFrame` rather than a stand-in, because every bug found in review
-// so far has lived across a timer boundary on the frame path:
-//   - a stubbed no-op setTimeout hid a re-capture loop (#935 round 1);
-//   - modelling a live frame as `scrollbackDirty = true` took the `else` branch
-//     and hid a settle that live output could extend forever (round 2).
+// The harness fakes BOTH timers and the clock, and sends every frame through the
+// real `writeTerminalFrame`, because every bug found in review so far has lived
+// across a timer boundary on the frame path (#935).
 const epilogue = `
 ;globalThis.__t = {
   maybeHydrateScrollback(){ return maybeHydrateScrollback(); },
-  hydrateWhenIdle(){ return hydrateWhenIdle(); },
-  noteTerminalFrame(){ return noteTerminalFrame(); },
+  writeTerminalFrame(d){ return writeTerminalFrame(d); },
   resetScrollbackSync(){ return resetScrollbackSync(); },
+  requestReplay(lines){ return requestReplay(lines); },
+  attachReplayLines(){ return attachReplayLines(); },
+  withAllScrollback(fn){ return withAllScrollback(fn); },
+  handleTerminalKey(e){ return handleTerminalKey(e); },
   set term(v){ term = v; },
   set termWs(v){ termWs = v; },
   set activeTerminal(v){ activeTerminal = v; },
-  set scrollbackDirty(v){ scrollbackDirty = v; },
   get scrollbackDirty(){ return scrollbackDirty; },
-  get hydratingScrollback(){ return hydratingScrollback; },
-  get scrollbackFullySynced(){ return scrollbackFullySynced; },
-  set lastViewportY(v){ lastViewportY = v; },
-  set lastHydrateAt(v){ lastHydrateAt = v; },
+  get scrollbackPartial(){ return scrollbackPartial; },
+  get replayWait(){ return replayWait; },
+  ATTACH_REPLAY_LINES, REPLAY_WAIT_MAX_MS, HYDRATE_MIN_INTERVAL_MS, HYDRATE_SCROLL_IDLE_MS,
 };
 `;
 const appjs = loadClientSource() + epilogue;
@@ -77,301 +77,306 @@ const check = (name, cond) => { if (cond) { pass++; console.log('  ✓ ' + name)
 
 // ---- Fakes -----------------------------------------------------------------
 
-// `baseY` is how many lines have scrolled off the top (whether scrollback exists
-// at all); `viewportY` is where the user is looking, 0 == the very top. The fake
-// records any attempt to move the viewport: the settle must never make one.
-let sends, fake;
-function setup({ agentSurface = false, usesAltScreen = false, baseY = 500, viewportY = 0, from = 400,
-                 readyState = 1, window: win = 7, dirty = true } = {}) {
+const ROWS = 40;
+const CLEAR = '\x1b[H\x1b[2J\x1b[3J';
+const bytes = (s) => window.Uint8Array.from(Buffer.from(s, 'latin1')).buffer;
+
+// `baseY` is how many lines have scrolled off the top; `viewportY` is where the
+// user is looking, 0 == the very top, baseY == the live edge. A replay frame sets
+// `baseY` to what `pane` holds, capped at the lines the page asked for. `moves`
+// counts calls that would move the viewport: the bookkeeping must never make one.
+let sends, fake, pane;
+const wrap = window.document.createElement('div');
+wrap.id = 'terminal-wrap';
+window.document.body.appendChild(wrap);
+
+function setup({ agentSurface = false, usesAltScreen = false, baseY = 0, viewportY = baseY,
+                 readyState = 1, window: win = 7, history = 20000 } = {}) {
   sends = [];
   timers.clear();
+  pane = history;
   fake = {
-    buffer: { active: { baseY, viewportY } },
+    rows: ROWS, cols: 120,
+    buffer: { active: { baseY, viewportY, cursorY: 5 } },
     moves: 0,
-    scrollToTop() { this.moves++; this.buffer.active.viewportY = 0; },
-    scrollToBottom() { this.moves++; this.buffer.active.viewportY = this.buffer.active.baseY; },
-    scrollLines(n) { this.moves++; },
+    scrollToTop() { this.moves++; },
+    scrollToBottom() { this.moves++; },
+    scrollLines() { this.moves++; },
+    registerMarker(offset) {
+      const b = this.buffer.active;
+      return { line: b.baseY + b.cursorY + offset, isDisposed: false, dispose() { this.isDisposed = true; } };
+    },
+    selectAll() { this.selectedAll = (this.selectedAll || 0) + 1; },
+    write(data, cb) { if (cb) cb(); },
   };
   T.term = fake;
   T.termWs = { readyState, send(s) { sends.push(JSON.parse(s)); } };
   T.activeTerminal = win === null ? null
     : { id: 't1', window: win, agent_surface: agentSurface, uses_alternate_screen: usesAltScreen };
   T.resetScrollbackSync();
-  T.scrollbackDirty = dirty;
-  T.lastViewportY = from; // where the user scrolled FROM (0 == already parked)
-  T.lastHydrateAt = 0;
-  return sends;
 }
 const selects = () => sends.filter((m) => m.type === 'select-window');
+const asked = () => selects()[selects().length - 1];
 
-console.log('scrollback hydrate (CROW-934)');
+// crowd answers the last request. The reader stays where they were, measured
+// from the live edge (replay-scroll.test.js covers that part).
+function land() {
+  const b = fake.buffer.active;
+  const up = b.baseY - b.viewportY;
+  const want = asked().lines;
+  b.baseY = Math.min(pane, want === undefined ? Infinity : want);
+  b.viewportY = Math.max(0, b.baseY - up);
+  T.writeTerminalFrame(bytes(CLEAR + 'history'));
+}
+// Live output: one socket message, and one onScroll per line pushed.
+function output(lines) {
+  pane += lines;
+  T.writeTerminalFrame(bytes('output\r\n'));
+  const b = fake.buffer.active;
+  for (let i = 0; i < lines; i++) {
+    const atEdge = b.viewportY >= b.baseY;
+    b.baseY += 1;
+    if (atEdge) b.viewportY = b.baseY;
+    T.maybeHydrateScrollback();
+  }
+}
+function scrollTo(viewportY) { fake.buffer.active.viewportY = viewportY; T.maybeHydrateScrollback(); }
+const edge = () => fake.buffer.active.baseY;
 
-// ---- Gating ----------------------------------------------------------------
+// What onopen does for a shell with a long history.
+function attach(opts) {
+  setup(opts);
+  T.requestReplay(T.attachReplayLines());
+  land();
+}
 
+// ---- Attach ----------------------------------------------------------------
+
+console.log('an attach asks a shell for its newest lines only');
 {
-  setup({ baseY: 297, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  check('arriving at the top of a thinned buffer re-requests the replay',
-    selects().length === 1 && selects()[0].window === 7);
-  check('  ... and marks the sync in flight', T.hydratingScrollback === true);
-  check('  ... and clears the dirty flag', T.scrollbackDirty === false);
+  attach();
+  check('the newest 2,000', selects().length === 1 && asked().window === 7 && asked().lines === 2000);
+  check('  ... and knows there is more', T.scrollbackPartial === true);
+  attach({ history: 300 });
+  check('a short history came whole, so there is nothing more to fetch', T.scrollbackPartial === false);
+  scrollTo(0);
+  advance(1000);
+  check('  ... and going to the top asks for nothing', selects().length === 1);
 }
 {
-  setup({ agentSurface: true, usesAltScreen: true });
-  T.maybeHydrateScrollback();
-  check('alt-buffer agent (Claude Code) never re-syncs', selects().length === 0);
+  setup({ agentSurface: true });
+  check('an agent gets everything: it never fetches later (CROW-1048)', T.attachReplayLines() === undefined);
+  setup({ baseY: 2000, viewportY: 2000 });
+  check('a shell at the live edge asks for the newest 2,000 lines', T.attachReplayLines() === 2000);
+  setup({ baseY: 50000, viewportY: 45000 });
+  check('a reader further up asks for 2,000 more than that, not for everything', T.attachReplayLines() === 7000);
+}
+
+// ---- Nothing for a reader at the live edge ---------------------------------
+
+console.log('\n  at the live edge');
+{
+  attach();
+  for (let i = 0; i < 5; i++) { output(100); advance(6000); }
+  check('commands with long output fetch nothing', selects().length === 1);
+}
+
+// ---- The top ---------------------------------------------------------------
+
+console.log('\n  reaching the top');
+{
+  attach();
+  scrollTo(1000);
+  advance(1000);
+  check('scrolling up through replayed lines fetches nothing', selects().length === 1);
+  scrollTo(0);
+  check('the top of a cut-off history fetches all of it', selects().length === 2 && asked().lines === undefined);
+  check('  ... and says so on screen', wrap.classList.contains('history-loading'));
+  for (let i = 0; i < 500; i++) T.maybeHydrateScrollback();
+  check('  ... once, however often xterm reports the position', selects().length === 2);
+  advance(60000);
+  check('  ... even when it takes a minute to arrive', selects().length === 2);
+  land();
+  check('then the whole history is here', T.scrollbackPartial === false && edge() === 20000);
+  check('  ... and the note is gone', !wrap.classList.contains('history-loading'));
+  check('the bookkeeping never moved the viewport', fake.moves === 0);
+  scrollTo(0);
+  advance(10000);
+  check('the top of a whole history asks for nothing', selects().length === 2);
 }
 {
-  // CROW-1048: an inline agent (Cursor, and every Manager tab) is agent_surface
-  // and keeps the unified 50k so the wheel works (#1010), but mid-session
-  // capture-pane replay deposits a second chrome copy. Connect/switch still
-  // restore history; only this live hydrate is skipped.
-  setup({ agentSurface: true, usesAltScreen: false });
-  T.maybeHydrateScrollback();
-  check('inline agent (Cursor/Manager) never mid-session re-syncs', selects().length === 0);
+  // Parked at the top while a build prints. xterm reports `viewportY === 0` for
+  // every line; one capture per line was the #935 loop.
+  attach();
+  scrollTo(0);
+  land();
+  scrollTo(0);
+  for (let i = 0; i < 200; i++) { output(1); advance(100); }
+  check('a reader parked at the top of a busy shell triggers no more captures', selects().length === 2);
 }
 {
-  // A plain shell inside a Claude session is uses_alternate_screen (kind-scoped)
-  // yet NOT agent_surface — it has a real 50k buffer, so it stays eligible.
-  setup({ agentSurface: false, usesAltScreen: true });
-  T.maybeHydrateScrollback();
-  check('plain shell in a Claude session still re-syncs', selects().length === 1);
-}
-{
-  setup({ baseY: 0, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  check('short buffer (no scrollback yet) does not re-sync', selects().length === 0);
-}
-{
-  setup({ baseY: 500, viewportY: 120 });
-  T.maybeHydrateScrollback();
-  check('mid-buffer scroll does not re-sync synchronously', selects().length === 0);
-}
-{
-  setup({ dirty: false });
-  T.maybeHydrateScrollback();
-  check('already-synced buffer does not re-sync', selects().length === 0);
-}
-{
-  setup();
-  T.maybeHydrateScrollback(); T.maybeHydrateScrollback(); T.maybeHydrateScrollback();
-  check('repeated calls within one in-flight sync issue exactly one capture', selects().length === 1);
+  attach();
+  output(3); // dirty, so leaving the live edge heals
+  scrollTo(edge() - 3);
+  check('a heal is on its way', selects().length === 2 && asked().lines === 2000);
+  scrollTo(0);
+  check('reaching the top meanwhile does not ask twice at once', selects().length === 2);
+  fake.buffer.active.viewportY = 0;
+  const b = fake.buffer.active;
+  b.baseY = 2000;
+  T.writeTerminalFrame(bytes(CLEAR));
+  check('  ... and fetches the rest when the heal lands', selects().length === 3 && asked().lines === undefined);
 }
 {
   setup({ readyState: 3 /* CLOSED */ });
-  T.maybeHydrateScrollback();
-  check('closed socket does not re-sync', selects().length === 0);
-}
-{
+  T.requestReplay(2000);
+  check('a closed socket asks for nothing', selects().length === 0);
   setup({ window: null });
-  T.maybeHydrateScrollback();
-  check('no active terminal does not re-sync', selects().length === 0);
+  T.requestReplay(2000);
+  check('nor does a tab without a window', selects().length === 0);
 }
 
-// ---- Arrival, not position (round 1 Red + round 2 Green 1) -----------------
+// ---- Holes in live output --------------------------------------------------
 
-console.log('\n  parked at the top while output streams');
+console.log('\n  scrolling up into live output');
 {
-  // xterm fires onScroll for every line pushed at the bottom and pins a
-  // top-parked viewport at ydisp 0, so "still at the top" fires forever. Only
-  // ARRIVING there should capture.
-  setup({ baseY: 400, viewportY: 0, from: 0 });
-  T.maybeHydrateScrollback();
-  check('already parked at the top does not capture', selects().length === 0);
-
-  setup({ baseY: 400, viewportY: 0, from: 400 });
-  T.maybeHydrateScrollback();      // arrival → one capture
-  fake.buffer.active.baseY = 19949;
-  advance(3000);                   // settle
-  for (let line = 0; line < 500; line++) {
-    T.scrollbackDirty = true;      // a live frame's bookkeeping
-    T.maybeHydrateScrollback();    // its onScroll, viewport still pinned at 0
-    advance(20);
-  }
-  check('500 output lines at the top do not each trigger a capture', selects().length === 1);
-  check('  ... and the surface is not stuck mid-flight', T.hydratingScrollback === false);
+  attach();
+  output(300);
+  scrollTo(edge() - 3);
+  check('leaving the live edge fetches the newest lines again', selects().length === 2 && asked().lines === 2000);
+  land();
+  output(1);
+  scrollTo(edge() - 200);
+  advance(1000);
+  check('rows that came from a replay have no holes, so reading them fetches nothing', selects().length === 2);
 }
 {
-  // Latch: a capture that comes back no deeper means the buffer already matches
-  // the pane, so stop asking until the viewport leaves the top.
-  setup({ baseY: 19949, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  T.noteTerminalFrame();       // the replay lands
-  advance(3000);               // settle; baseY unchanged → nothing new came back
-  check('a capture that returns nothing new latches off', T.scrollbackFullySynced === true);
-  T.lastHydrateAt = 0;         // prove the latch holds independent of the cooldown
-  T.scrollbackDirty = true;
-  T.lastViewportY = 400;       // and independent of the arrival gate
-  T.maybeHydrateScrollback();
-  check('  ... and a further arrival at the top does not re-capture', selects().length === 1);
-  fake.buffer.active.viewportY = 900; // user scrolls away
-  T.maybeHydrateScrollback();
-  check('  ... leaving the top re-arms it', T.scrollbackFullySynced === false);
+  attach();
+  output(5000);
+  advance(10000);
+  scrollTo(edge() - 4000);
+  check('a reader further up than 2,000 lines gets enough to keep their place',
+    asked().lines === 4000 + ROWS);
 }
 {
-  setup({ baseY: 400, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  advance(3000); // no frame ever landed
-  check('an empty flight does not latch (it proves nothing)', T.scrollbackFullySynced === false);
-  // ...and it must not leave `scrollbackDirty` false either, or the retry the
-  // missing latch is meant to allow would be blocked anyway.
-  check('  ... and restores the dirty flag so a retry is possible', T.scrollbackDirty === true);
-  T.lastHydrateAt = 0;
-  T.lastViewportY = 400;
-  T.maybeHydrateScrollback();
-  check('  ... so arriving at the top again does re-capture', selects().length === 2);
-}
-
-// ---- The settle cannot be extended forever (round 2 Yellow 1) --------------
-
-console.log('\n  busy shell during a flight');
-{
-  // Frames are not batched — one WS frame per PTY read chunk — so a build
-  // printing faster than the quiet window used to hold the settle open forever,
-  // latching hydratingScrollback true and silently disabling the feature.
-  setup({ baseY: 400, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  check('a sync is in flight', T.hydratingScrollback === true);
-  for (let i = 0; i < 200; i++) { T.noteTerminalFrame(); advance(100); } // 20 s of chatter
-  check('the absolute deadline ends the flight anyway', T.hydratingScrollback === false);
-  // Split rather than `A || B`: as a disjunct either half alone passed it, so it
-  // could not fail for the reason it was named.
-  check('  ... the latch did not trip (the replay did land)', T.scrollbackFullySynced === true);
-  check('  ... and later live output can mark it dirty again', (() => {
-    T.noteTerminalFrame(); return T.scrollbackDirty === true;
-  })());
-}
-
-// ---- The settle never moves the viewport (round 3 Yellow) ------------------
-
-console.log('\n  the settle leaves the viewport alone');
-{
-  // The replay rebuilds with isUserScrolling true, so ydisp stays pinned at 0
-  // and the user is already on the oldest lines. A restore here would be a
-  // no-op on that path — and a real, harmful scroll on the one path where the
-  // user has left the top mid-flight.
-  setup({ baseY: 400, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  T.noteTerminalFrame();
-  fake.buffer.active.baseY = 19949;
-  advance(3000);
-  check('a landed replay does not move the viewport', fake.moves === 0);
+  // CROW-1026: the debounce re-arms on every scroll and every line pushed.
+  attach();
+  output(300);
+  scrollTo(edge() - 3);
+  land();
+  scrollTo(edge()); // back down
+  output(300);
+  scrollTo(edge() - 3);
+  check('a second heal within 5 s waits', selects().length === 2);
+  advance(T.HYDRATE_MIN_INTERVAL_MS);
+  check('  ... and then runs by itself', selects().length === 3);
 }
 {
-  // The #668 jump-to-bottom pill mid-flight: scrollToBottom() clears
-  // isUserScrolling, so ydisp tracks the bottom. The settle must not drag the
-  // user off the live prompt back to line 1.
-  setup({ baseY: 400, viewportY: 0 });
+  attach();
+  output(300);
+  scrollTo(edge() - 3);
+  // The reply is overtaken by nothing: what was sent before it is inside it.
+  T.writeTerminalFrame(bytes('sent before the capture'));
+  land();
+  check('output sent before the replay is in the replay', T.scrollbackDirty === false);
+  T.writeTerminalFrame(bytes('sent after'));
+  check('output sent after it may have holes', T.scrollbackDirty === true);
+}
+for (const usesAltScreen of [true, false]) {
+  // CROW-1048: a capture injected onto a painted TUI stacks its idle chrome.
+  const kind = usesAltScreen ? 'alt-buffer agent' : 'inline agent (Cursor, a Manager)';
+  setup({ agentSurface: true, usesAltScreen, baseY: 500 });
+  output(50);
+  scrollTo(100);
+  advance(1000);
+  scrollTo(0);
+  advance(1000);
+  check(`${kind} never fetches mid-session`, selects().length === 0);
+}
+{
+  // Kind-scoped flag on a plain shell in a Claude session: still a shell.
+  attach({ usesAltScreen: true });
+  scrollTo(0);
+  check('a plain shell in a Claude session still fetches', selects().length === 2);
+}
+{
+  // #1047: a timer armed on a shell must not capture once it is an agent.
+  attach();
+  output(300);
+  fake.buffer.active.viewportY = edge() - 3;
   T.maybeHydrateScrollback();
-  T.noteTerminalFrame();
-  fake.buffer.active.baseY = 19949;
-  fake.buffer.active.viewportY = 19949; // user hit the pill
-  advance(3000);
-  check('the jump-to-bottom pill mid-flight is not overridden', fake.moves === 0);
-  check('  ... and the viewport is still at the bottom', fake.buffer.active.viewportY === 19949);
-}
-
-// ---- Teardown parity (round 1 Yellow 2, round 2 Green 2) -------------------
-
-console.log('\n  teardown');
-{
-  setup({ baseY: 400, viewportY: 0 });
-  T.maybeHydrateScrollback();
-  check('a sync is in flight', T.hydratingScrollback === true);
-  T.resetScrollbackSync(); // what both reloadTerminal and onclose call
-  check('reset clears the in-flight sync', T.hydratingScrollback === false);
-  check('  ... re-arms the dirty flag', T.scrollbackDirty === true);
-  check('  ... and clears the latch', T.scrollbackFullySynced === false);
-  advance(3000);
-  check('  ... and the dropped settle does nothing', fake.moves === 0 && T.scrollbackDirty === true);
-}
-{
-  // Green 2: a new surface gets its own cooldown budget, not the old one's.
-  setup({ baseY: 400, viewportY: 0 });
-  T.maybeHydrateScrollback();     // consumes the budget
-  advance(3000);
-  T.resetScrollbackSync();        // tab switch
-  T.lastViewportY = 400;
-  fake.buffer.active.viewportY = 0;
-  T.maybeHydrateScrollback();
-  check('reset clears the cooldown so a new surface can sync immediately',
-    selects().length === 2);
-}
-
-// ---- CROW-1026: mid-buffer scroll-idle heal --------------------------------
-
-console.log('\n  mid-buffer scroll-idle heal');
-{
-  // A hole the user parked on mid-buffer heals once scrolling AND output go
-  // quiet — no trip to line 1, no manual Reload. The debounce is 400ms; advance
-  // past it to fire the pending re-capture.
-  setup({ baseY: 500, viewportY: 120 });
-  T.maybeHydrateScrollback();
-  check('the scroll itself issues no synchronous capture', selects().length === 0);
-  advance(500);
-  check('going idle mid-buffer heals the hole',
-    selects().length === 1 && selects()[0].window === 7);
-}
-{
-  // The debounce re-arms on every scroll AND every bottom-pushed line (onScroll
-  // is not a user event), so a streaming build never trips it mid-stream.
-  setup({ baseY: 500, viewportY: 120 });
-  for (let i = 0; i < 50; i++) { T.maybeHydrateScrollback(); advance(100); } // 100 < 400
-  check('a streaming build never fires the idle heal', selects().length === 0);
-  advance(500);
-  check('  ... but one settle after it stops heals once', selects().length === 1);
-}
-{
-  // Alt-buffer agents (Claude Code) have no scrollback to fetch — excluded on the
-  // idle path too, not only the arrival path.
-  setup({ agentSurface: true, usesAltScreen: true, baseY: 500, viewportY: 120 });
-  T.maybeHydrateScrollback();
-  advance(500);
-  check('alt-buffer agent is excluded from the idle heal', selects().length === 0);
-}
-{
-  // CROW-1048: Cursor's idle-prompt chrome stacked after every tool call because
-  // the 400ms idle heal re-injected capture-pane onto the already-painted TUI.
-  // Same skip as the arrival path — agent_surface, not uses_alternate_screen.
-  setup({ agentSurface: true, usesAltScreen: false, baseY: 500, viewportY: 120 });
-  T.maybeHydrateScrollback();
-  advance(500);
-  check('inline agent is excluded from the idle heal', selects().length === 0);
-}
-{
-  // Defense in depth (#1047): a pending idle timer armed on a shell must not
-  // capture after the surface is reclassified as an agent.
-  setup({ agentSurface: false, baseY: 500, viewportY: 120 });
-  T.maybeHydrateScrollback(); // arms the 400ms idle timer
+  land();
+  output(300);
+  scrollTo(100);
+  const n = selects().length;
   T.activeTerminal = { id: 't1', window: 7, agent_surface: true, uses_alternate_screen: false };
-  advance(500);
-  check('hydrateWhenIdle skips every agent surface', selects().length === 0);
+  advance(20000);
+  check('a pending timer skips a surface that became an agent', selects().length === n);
+}
+
+// ---- Search, select all ----------------------------------------------------
+
+console.log('\n  search and select all work on the whole history');
+{
+  let ran = 0;
+  attach();
+  T.withAllScrollback(() => { ran = edge(); });
+  check('the rest is fetched first', ran === 0 && selects().length === 2 && asked().lines === undefined);
+  land();
+  check('  ... then it runs on every line', ran === 20000);
+  T.withAllScrollback(() => { ran = 'again'; });
+  check('with everything here it runs at once', ran === 'again' && selects().length === 2);
+
+  attach({ history: 0 });
+  output(5000);
+  ran = 0;
+  T.withAllScrollback(() => { ran = edge(); });
+  check('live output may have lines missing, so it is fetched again first', ran === 0 && asked().lines === undefined);
+  T.withAllScrollback(() => { ran += 1; });
+  land();
+  check('  ... once for two searches', ran === 5001 && selects().length === 2);
+
+  setup();
+  T.requestReplay(T.attachReplayLines());
+  ran = 0;
+  T.withAllScrollback(() => { ran = edge(); });
+  check('during the first replay it waits for that one', selects().length === 1);
+  land();
+  check('  ... then asks for the rest', selects().length === 2 && ran === 0);
+  land();
+  check('  ... then runs', ran === 20000);
+
+  ran = 0;
+  attach();
+  T.withAllScrollback(() => { ran += 1; });
+  advance(T.REPLAY_WAIT_MAX_MS);
+  check('a replay that never comes does not swallow the search', ran === 1 && T.replayWait === null);
+
+  ran = 0;
+  attach();
+  T.withAllScrollback(() => { ran += 1; });
+  T.resetScrollbackSync();
+  check('a tab switch or a dropped socket does', ran === 0 && T.replayWait === null);
+
+  setup({ agentSurface: true, usesAltScreen: true });
+  T.requestReplay(T.attachReplayLines()); // crowd never answers this for the alt buffer
+  T.withAllScrollback(() => { ran += 1; });
+  check('an agent searches what it has, at once', ran === 1);
 }
 {
-  // The dirty flag is the idle path's primary brake: an already-synced buffer
-  // (nothing thinned since the last sync) does not re-capture.
-  setup({ baseY: 500, viewportY: 120, dirty: false });
-  T.maybeHydrateScrollback();
-  advance(500);
-  check('a clean buffer does not idle-heal', selects().length === 0);
-}
-{
-  // After an idle heal that returns new lines, scrollbackDirty stays false, so
-  // fiddling the scroll again does not re-capture until fresh output dirties it.
-  setup({ baseY: 500, viewportY: 120 });
-  T.maybeHydrateScrollback();
-  advance(500);                       // heal #1
-  fake.buffer.active.baseY = 19949;   // the replay brought the full history...
-  T.noteTerminalFrame();              // ...landing during the flight
-  advance(3000);                      // settle: saw replay, baseY grew → not latched, dirty stays false
-  check('the idle heal issued exactly one capture', selects().length === 1);
-  check('  ... and consumed the dirty flag', T.scrollbackDirty === false);
-  fake.buffer.active.viewportY = 90;  // user nudges the scroll again
-  T.maybeHydrateScrollback();
-  advance(500);
-  check('  ... so a clean buffer does not heal again', selects().length === 1);
-  T.noteTerminalFrame();              // fresh live output (not in flight) re-dirties
-  check('  ... until fresh output marks it dirty', T.scrollbackDirty === true);
+  const key = (o) => ({ type: 'keydown', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false,
+    prevented: 0, preventDefault() { this.prevented++; }, stopPropagation() {}, ...o });
+  Object.defineProperty(window.navigator, 'platform', { value: 'MacIntel', configurable: true });
+  attach();
+  let e = key({ key: 'a', metaKey: true });
+  check('⌘A fetches the rest first', T.handleTerminalKey(e) === false && e.prevented === 1 && selects().length === 2);
+  land();
+  check('  ... then selects all of it', fake.selectedAll === 1);
+  e = key({ key: 'a', metaKey: true });
+  check('with everything here ⌘A is xterm’s own', T.handleTerminalKey(e) === true && e.prevented === 0);
+  attach();
+  e = key({ key: 'a', ctrlKey: true });
+  check('Ctrl+A still goes to the shell', T.handleTerminalKey(e) === true && selects().length === 1);
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);

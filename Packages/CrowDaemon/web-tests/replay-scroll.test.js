@@ -10,7 +10,9 @@ const { loadClientSource } = require('./load-client');
 //     pinned there, so a mid-read reconnect / heal / hydrate landed them on
 //     line 1 (the "scrolling suddenly jumps to the top" report). The client now
 //     records the reader's distance from the live edge when the ED3 is parsed
-//     and restores it once that socket message has been parsed.
+//     and restores it once that socket message has been parsed. It looks for the
+//     rows the reader had in view first, since thinned live output makes the
+//     distance alone wrong.
 //   * The socket names the window it will select, so crowd can start the PTY
 //     at that window's size instead of 0×0 (= tmux's 80×24).
 //   * A window that leaves the alt buffer gets its scrollback cap lifted, and
@@ -146,19 +148,97 @@ console.log('\na reader at the live edge is left to follow live output:');
   check('no scrollToLine at the live edge', T.term.scrolledTo === null);
 }
 
-// #1435 review: a reader on line 1 is the CROW-934 arrival-at-top hydrate
-// asking for OLDER lines. The shell's local buffer is thinned (273 of ~20k
-// lines), so keeping its height as the distance from the live edge would park
-// the reader at ~19663 of the rebuilt history instead of on the oldest lines.
-console.log('\nan arrival-at-top hydrate still lands on the oldest lines:');
+// A buffer with text in it. `next` is what the replay rebuilds it to.
+function withLines(rows, viewportY, next) {
+  const t = xtermish(0, 0);
+  const ROWS = 40;
+  const load = (lines) => {
+    t.lines = lines;
+    t.buffer.active.baseY = Math.max(0, lines.length - ROWS);
+  };
+  t.rows = ROWS;
+  t.cols = 120;
+  load(rows);
+  t.buffer.active.viewportY = viewportY;
+  t.buffer.active.getLine = (n) => (n >= 0 && n < t.lines.length ? { translateToString: () => t.lines[n] } : undefined);
+  t.sequences = [];
+  t.write = (data, cb) => {
+    const str = typeof data === 'string' ? data : Buffer.from(data).toString('latin1');
+    t.sequences.push(str);
+    if (str.includes('\x1b[3J')) {
+      T.noteScrollbackClear([3]);
+      t.buffer.active.viewportY = 0;
+      load(next);
+    }
+    if (cb) cb();
+  };
+  t.getSelectionPosition = () => t.selection;
+  t.select = (x, y, length) => { t.selected = { x, y, length }; };
+  return t;
+}
+const numbered = (from, to) => Array.from({ length: to - from }, (_, i) => 'line ' + (from + i));
+const replay = (sock) => sock.onmessage({ data: bytes(REPLAY) });
+
+console.log('\na reader at the top asked for older lines: they come in above, the line stays:');
 {
-  T.term = xtermish(273, 0);
-  const sock = openSocket();
-  T.term.nextBaseY = 19936;
-  sock.onmessage({ data: bytes(REPLAY) });
-  check('the replay reached xterm', T.term.replays === 1);
-  check('no anchor is taken on line 1', T.term.scrolledTo === null);
-  check('the reader stays on the oldest lines (ydisp 0)', T.term.buffer.active.viewportY === 0);
+  // The newest 2,000 of 20,000.
+  T.term = withLines(numbered(18000, 20000), 0, numbered(0, 20000));
+  replay(openSocket());
+  check('the top row is still line 18000, not line 0', T.term.lines[T.term.buffer.active.viewportY] === 'line 18000');
+}
+{
+  // #1435 review: tmux thins live output, so the same text is further from the
+  // live edge in the replay than it was here. Distance alone would put this
+  // reader 260 lines from the bottom instead of 19,700.
+  const thinned = [...numbered(300, 320), ...numbered(19720, 20000)];
+  T.term = withLines(thinned, 0, numbered(0, 20000));
+  replay(openSocket());
+  check('the line is found across output that had lines missing',
+    T.term.lines[T.term.buffer.active.viewportY] === 'line 300');
+}
+
+console.log('\nthe rows in view decide between repeated lines:');
+{
+  const log = Array.from({ length: 1000 }, (_, i) => (i % 2 ? '' : i % 4 ? 'ok' : 'step ' + i));
+  T.term = withLines(log.slice(500), 101, log); // starts on a blank row
+  replay(openSocket());
+  check('a blank first row does not match just any blank row', T.term.buffer.active.viewportY === 601);
+}
+{
+  const same = Array.from({ length: 500 }, () => 'ok');
+  T.term = withLines(same, 100, Array.from({ length: 900 }, () => 'ok'));
+  replay(openSocket());
+  check('identical lines keep the distance from the live edge', T.term.buffer.active.viewportY === 500);
+}
+{
+  T.term = withLines(numbered(0, 500), 100, numbered(7000, 7900));
+  replay(openSocket());
+  check('text tmux no longer has falls back to the distance', T.term.buffer.active.viewportY === 900 - 40 - 360);
+}
+
+console.log('\na selection stays on its text:');
+{
+  T.term = withLines(numbered(18000, 20000), 0, numbered(0, 20000));
+  T.term.selection = { start: { x: 2, y: 3 }, end: { x: 7, y: 5 } };
+  replay(openSocket());
+  const s = T.term.selected;
+  check('same columns, 18,000 rows further down', s && s.x === 2 && s.y === 18003 && s.length === 2 * 120 + 5);
+  T.term = withLines(numbered(0, 500), 100, numbered(7000, 7900));
+  T.term.selection = { start: { x: 0, y: 3 }, end: { x: 7, y: 5 } };
+  replay(openSocket());
+  check('and is dropped when the text is gone', T.term.selected === undefined);
+}
+
+console.log('\nthe rebuild is not drawn under a scrolled-up reader:');
+{
+  T.term = withLines(numbered(0, 500), 100, numbered(0, 500));
+  replay(openSocket());
+  const q = T.term.sequences;
+  check('synchronized output is on before the replay and off after it',
+    q.length === 3 && q[0] === '\x1b[?2026h' && q[1].startsWith('\x1b[H') && q[2] === '\x1b[?2026l');
+  T.term = withLines(numbered(0, 500), 460, numbered(0, 500));
+  replay(openSocket());
+  check('a reader at the live edge sees it as it comes', T.term.sequences.length === 1);
 }
 
 console.log('\nonly ED3 (clear scrollback) records an anchor:');
