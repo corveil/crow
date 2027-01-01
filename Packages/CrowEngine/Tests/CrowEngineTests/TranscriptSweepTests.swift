@@ -96,6 +96,64 @@ struct TranscriptSweepTests {
         #expect(found > 200 && several > 20, "too little to prove anything: \(found) found, \(several) in several")
     }
 
+    /// Names a Mac takes for the same file although `lowercased()` tells them
+    /// apart, and a project folder that is a link. Where the disk tells two
+    /// names apart (Linux), neither search may find the file.
+    @Test(arguments: [
+        ("conv.JSONL", "conv"), ("CONV.jsonl", "conv"), ("conv.jsonl", "CONV"),
+        ("caf\u{e9}.jsonl", "cafe\u{301}"), ("CAF\u{c9}.jsonl", "cafe\u{301}"),
+        ("stra\u{df}e.jsonl", "STRASSE"), ("strasse.jsonl", "STRA\u{df}E"),
+        ("\u{3c2}.jsonl", "\u{3c3}"), ("\u{17f}x.jsonl", "sx"), ("sx.jsonl", "\u{17f}x"),
+        ("\u{fb01}.jsonl", "fi"), ("fi.jsonl", "\u{fb01}"),
+    ])
+    func aNameMatchesAsTheDiskMatchesIt(onDisk: String, id: String) throws {
+        try Self.withTemporaryFolder { dir in
+            let roots = Self.roots(dir)
+            let projects = URL(fileURLWithPath: roots.claudeProjectsDir)
+            try Self.write(1, to: projects.appendingPathComponent("-work-a/other.jsonl"))
+            let elsewhere = dir.appendingPathComponent("elsewhere")
+            try Self.write(1, to: elsewhere.appendingPathComponent(onDisk))
+            try FileManager.default.createSymbolicLink(
+                at: projects.appendingPathComponent("-work-b"), withDestinationURL: elsewhere)
+            let listing = Listing(projectsDir: roots.claudeProjectsDir)
+            let listed = Report.locate(Self.source(id), roots: roots, claudeProjects: listing)
+            #expect(listed == Report.locate(Self.source(id), roots: roots))
+            #expect((listed != nil) == FileManager.default.fileExists(
+                atPath: elsewhere.appendingPathComponent("\(id).jsonl").path))
+        }
+    }
+
+    /// A sweep that lists Claude Code's folders finds Codex's transcripts where
+    /// it always did, and no Claude Code transcript answers for a Codex id.
+    @Test func codexSessionsResolveInAListedSweep() throws {
+        try Self.withTemporaryFolder { dir in
+            let roots = Self.roots(dir)
+            let id = "0199a213-81c0-7800-8aa1-bbab2a035a53", other = "0199a213-81c0-7800-8aa1-bbab2a035a54"
+            let rollout = URL(fileURLWithPath: roots.codexSessionsDir)
+                .appendingPathComponent("2026/11/20/rollout-2026-11-20T10-00-00-\(id).jsonl")
+            try FileManager.default.createDirectory(
+                at: rollout.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let line = #"{"timestamp":"2026-11-20T10:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":5,"output_tokens":1,"total_tokens":6},"model_context_window":1000}}}"#
+            try Data((line + "\n").utf8).write(to: rollout)
+            let projects = URL(fileURLWithPath: roots.claudeProjectsDir)
+            for name in [id, other, "moved"] {
+                try Self.write(7, to: projects.appendingPathComponent("-work-a/\(name).jsonl"))
+            }
+            func codex(_ id: String) -> Report.Source {
+                Report.Source(sessionID: UUID(), agentKind: .codex, conversationID: id, cwd: "/gone")
+            }
+            let gone = (0..<(Listing.worthItPast * 2)).map { Self.source("gone-\($0)") }
+            let sources = gone + [codex(id), codex(other), Self.source("moved")]
+            let swept = Report.snapshots(for: sources, roots: roots, cache: ContextSnapshotCache())
+            for source in sources {
+                let alone = Report.snapshot(for: source, roots: roots, cache: ContextSnapshotCache())
+                #expect(swept[source.sessionID]?.1 == alone?.1)
+                #expect(swept[source.sessionID]?.0.tokens == alone?.0.tokens)
+            }
+            #expect(swept.count == 2)
+        }
+    }
+
     /// Nothing outlives a sweep: a transcript that appears is in the next one.
     @Test func aTranscriptThatAppearsIsInTheNextSweep() throws {
         try Self.withTemporaryFolder { dir in
@@ -129,7 +187,8 @@ struct TranscriptSweepTests {
     }
 
     /// A folder that can't be listed is still searched, as it always was.
-    @Test func aFolderThatCannotBeListedIsSearched() throws {
+    @Test(.enabled(if: getuid() != 0, "root can list any folder"))
+    func aFolderThatCannotBeListedIsSearched() throws {
         try Self.withTemporaryFolder { dir in
             let roots = Self.roots(dir)
             let folder = URL(fileURLWithPath: roots.claudeProjectsDir).appendingPathComponent("-work-a")

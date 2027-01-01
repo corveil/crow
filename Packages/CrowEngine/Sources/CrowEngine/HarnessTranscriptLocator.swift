@@ -133,7 +133,7 @@ public enum HarnessTranscriptLocator {
         id: String, projectsDir: String, listing: ClaudeProjectListing?
     ) -> String? {
         let fm = FileManager.default
-        guard let projects = listing.map({ $0.projects(holding: "\(id).jsonl") })
+        guard let projects = listing?.projects(holding: "\(id).jsonl")
             ?? (try? fm.contentsOfDirectory(atPath: projectsDir)) else { return nil }
         var newest: (path: String, modified: Date)?
         for project in projects {
@@ -223,29 +223,38 @@ public enum HarnessTranscriptLocator {
         private let projectsDir: String
         init(projectsDir: String) { self.projectsDir = projectsDir }
 
-        private lazy var projects =
-            (try? FileManager.default.contentsOfDirectory(atPath: projectsDir)) ?? []
+        /// Nil when the folder can't be read.
+        private lazy var projects = try? FileManager.default.contentsOfDirectory(atPath: projectsDir)
 
-        /// Where in `projects` each transcript name is, and the projects that
-        /// couldn't be read. Names are lowercased: on a Mac they match whatever
-        /// their case, and the caller checks each file anyway.
-        private lazy var contents: (holders: [String: [Int]], unreadable: [Int]) = {
-            var holders: [String: [Int]] = [:], unreadable: [Int] = []
-            for (index, project) in projects.enumerated() {
+        /// Where in `projects` each transcript name is, and the projects to
+        /// look in whatever the name: those that couldn't be read, and those
+        /// with a name outside ASCII. A Mac matches names whatever their case,
+        /// by rules `lowercased()` only shares within ASCII ("ß" is "SS"). A
+        /// name too many costs nothing: the caller checks each file anyway.
+        private lazy var contents: (holders: [String: [Int]], always: [Int]) = {
+            var holders: [String: [Int]] = [:], always: [Int] = []
+            for (index, project) in (projects ?? []).enumerated() {
                 let dir = (projectsDir as NSString).appendingPathComponent(project)
-                guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else {
-                    unreadable.append(index)
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir),
+                      names.allSatisfy(Self.isASCII) else {
+                    always.append(index)
                     continue
                 }
-                for name in names where name.hasSuffix(".jsonl") { holders[name.lowercased(), default: []].append(index) }
+                for name in names.lazy.map({ $0.lowercased() }) where name.hasSuffix(".jsonl") {
+                    holders[name, default: []].append(index)
+                }
             }
-            return (holders, unreadable)
+            return (holders, always)
         }()
 
-        /// The projects that may hold `name`, in the folder's own order.
-        func projects(holding name: String) -> [String] {
-            ((contents.holders[name.lowercased()] ?? []) + contents.unreadable).sorted().map { projects[$0] }
+        /// The projects that may hold `name`, in the folder's own order. Nil
+        /// when this can't tell, and the caller has to look in all of them.
+        func projects(holding name: String) -> [String]? {
+            guard Self.isASCII(name), let projects else { return nil }
+            return ((contents.holders[name.lowercased()] ?? []) + contents.always).sorted().map { projects[$0] }
         }
+
+        private static func isASCII(_ name: String) -> Bool { name.utf8.allSatisfy { $0 < 0x80 } }
     }
 
     private static func regularFile(_ path: String) -> String? {

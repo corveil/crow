@@ -91,8 +91,10 @@ public enum SessionContextReport {
             out[source.sessionID] = read(located, cache: cache)
         }
         // The same few sessions or the same many miss on every poll: see
-        // ``HarnessTranscriptLocator/ClaudeProjectListing``.
-        let projects = unplaced.count > HarnessTranscriptLocator.ClaudeProjectListing.worthItPast
+        // ``HarnessTranscriptLocator/ClaudeProjectListing``. It has nothing for
+        // a Codex session, so those don't count.
+        let searches = unplaced.count { $0.agentKind == .claudeCode }
+        let projects = searches > HarnessTranscriptLocator.ClaudeProjectListing.worthItPast
             ? HarnessTranscriptLocator.ClaudeProjectListing(projectsDir: roots.claudeProjectsDir) : nil
         for source in unplaced {
             guard let located = search(source, roots: roots, cache: cache, claudeProjects: projects) else { continue }
