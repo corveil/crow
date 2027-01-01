@@ -86,6 +86,8 @@ refreshVersionUpdateBanner();
 // store-backed and so isn't covered by a nudge (CROW-581, M-D).
 setInterval(refreshSessions, 10000);
 setInterval(refreshLive, 4000);
+// Notices a dead link by what those polls stop bringing (rpc.js).
+setInterval(linkTick, LINK_TICK_MS);
 // Prefetch ticket/review counts so the sidebar Tickets card + Reviews badge show
 // before first open.
 refreshBoard('tickets');
