@@ -69,8 +69,10 @@ A pruner runs at startup and every 10 minutes.
 
 - For each session, it keeps the last 24 hours of events and at least the newest 2,000. It commits the new pruned-through mark before it deletes any row. A crash between the two leaves extra rows, never a gap a reader could replay across.
 - Receipts are kept for 7 days, whether or not their events were pruned.
-- Projections are kept while the session exists. A session that is gone from `store.json` has all its rows deleted in one transaction. An empty session list deletes nothing.
+- Projections are kept while the session exists. A session that is gone from `store.json` has all its rows deleted. An empty session list deletes nothing.
 - Then `PRAGMA incremental_vacuum` returns the free pages.
+
+Deleting a long session takes seconds, so the pruner works in short steps, each its own transaction, and leaves the store to other sessions for at least 10 ms between two. A session's status row, runner cursors and stream marks go last, in the transaction that finds nothing else of it left. An event that arrives mid-delete is stored as usual and deleted with the rest. A delete that is cut short, by a crash or by `crowd` stopping, leaves those marks, and the next prune finds the session by them and finishes it.
 
 ## Checking a live store
 

@@ -1217,7 +1217,7 @@ import Testing
         #expect(try await store.receipt(commandID: "young")?.status == .rejected)
     }
 
-    @Test func aSessionGoneFromCrowLosesEveryRowAtOnce() async throws {
+    @Test func aSessionGoneFromCrowLosesEveryRow() async throws {
         let store = try AgentEventStore.inMemory()
         let kept = UUID()
         let gone = UUID()
@@ -1244,6 +1244,212 @@ import Testing
 
         try await store.deleteSession(kept)
         #expect(try await store.statusRows().isEmpty)
+    }
+
+    // MARK: - Deleting in steps
+
+    static let sessionTables = [
+        "agent_events", "agent_command_receipts", "agent_items", "agent_turns", "agent_runtime_requests",
+        "agent_session_status", "agent_streams", "agent_runner_cursors", "agent_tasks",
+    ]
+
+    /// How many rows each table holds of `session`.
+    static func rowCounts(_ store: AgentEventStore, _ session: UUID) async throws -> [String: Int] {
+        var counts: [String: Int] = [:]
+        for table in sessionTables {
+            let rows = try await rawRows(
+                store, "SELECT COUNT(*) FROM \(table) WHERE session_id = '\(session.uuidString)'")
+            counts[table] = Int(rows[0][0])
+        }
+        return counts
+    }
+
+    /// A session long enough that its delete takes many steps of 8 rows.
+    static func appendLong(_ store: AgentEventStore, _ session: UUID, turns: Int = 6, from first: Int = 0) async throws {
+        for turn in first..<first + turns {
+            var events = [
+                AgentRuntimeEvent(sessionID: session, at: "2026-12-08T20:00:00.000Z",
+                                  body: .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:\(turn)", status: .running))),
+            ]
+            for item in 0..<10 { events.append(delta(session, "text", item: "item:\(turn)-\(item)")) }
+            try await store.append(
+                session: session,
+                events: events.enumerated().map {
+                    AgentEventInput(eventID: "\(session.uuidString)-\(turn)-\($0)", event: $1)
+                },
+                command: AgentCommand(id: "\(session.uuidString)-send-\(turn)", type: "send", sessionID: session))
+        }
+    }
+
+    /// Runs its body at the nth pause of a delete, and counts the pauses.
+    actor Pauses {
+        private(set) var count = 0
+        private let bodies: [Int: @Sendable () async -> Void]
+        init(_ bodies: [Int: @Sendable () async -> Void] = [:]) { self.bodies = bodies }
+        func pause() async {
+            count += 1
+            await bodies[count]?()
+        }
+    }
+
+    /// While a long session is deleted, the store serves every other one. An
+    /// event of the session itself that comes in between goes with the rest.
+    @Test func aLongDeleteLetsOtherSessionsInAndLeavesNoRow() async throws {
+        let store = try AgentEventStore.inMemory()
+        let control = try AgentEventStore.inMemory()
+        let (kept, gone) = (UUID(), UUID())
+        for each in [store, control] { try await Self.appendLong(each, kept) }
+        try await Self.appendLong(store, gone)
+        try await store.append(session: gone, events: try Self.inputs("background-tasks", session: gone))
+        try await store.append(session: gone, events: try Self.inputs("approval-always-allow", session: gone).prefix(5).map { $0 })
+        // More pages than one step of the vacuum returns.
+        try await store.append(session: gone, events: [AgentEventInput(
+            eventID: "large", event: Self.delta(gone, String(repeating: "x", count: 1_000_000), item: "item:large"))])
+
+        let pauses = Pauses([
+            1: { try? await Self.appendLong(store, kept, turns: 1, from: 6) },
+            // Its events are gone by now, its items are going.
+            14: { try? await Self.appendLong(store, gone, turns: 2, from: 6) },
+        ])
+        await store.setSteps(time: .zero) { await pauses.pause() }
+        let report = try await store.prune(liveSessionIDs: [kept])
+
+        #expect(report.sessionsDeleted == [gone])
+        #expect(await pauses.count > 20)
+        #expect(try await Self.rowCounts(store, gone).values.allSatisfy { $0 == 0 })
+        try await Self.appendLong(control, kept, turns: 1, from: 6)
+        #expect(try await Self.rowCounts(store, kept) == Self.rowCounts(control, kept))
+        let snapshot = try await store.snapshot(session: kept)
+        #expect(snapshot.items == (try await control.snapshot(session: kept)).items)
+        #expect(snapshot.items.count == 70)
+        #expect(try await Self.rawRows(store, "PRAGMA freelist_count") == [["0"]])
+    }
+
+    /// A reader in the middle of a delete never replays across the gap.
+    @Test func aHalfDeletedSessionAsksItsReaderForASnapshot() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await Self.appendLong(store, Self.session)
+        let pages = Collected<AgentEventPage>()
+        await store.setSteps(time: .zero) {
+            if let page = try? await store.events(session: Self.session, after: 20) { await pages.add(page) }
+        }
+        try await store.deleteSession(Self.session)
+        let seen = await pages.values
+        #expect(!seen.isEmpty)
+        #expect(seen.allSatisfy { $0.snapshotRequired && $0.events.isEmpty })
+        #expect(try await Self.rowCounts(store, Self.session).values.allSatisfy { $0 == 0 })
+    }
+
+    actor Collected<Value: Sendable> {
+        private(set) var values: [Value] = []
+        func add(_ value: Value) { values.append(value) }
+    }
+
+    /// A crash between any two steps leaves the files as they are on disk. A
+    /// store that opens them finds the session and finishes its delete.
+    @Test func aDeleteCutShortAnywhereIsFinishedByTheNextPrune() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try AgentEventStore(directory: dir)
+        let (kept, gone) = (UUID(), UUID())
+        try await Self.appendLong(store, kept, turns: 2)
+        try await Self.appendLong(store, gone)
+        let before = try await Self.rowCounts(store, kept)
+        let crashes = Collected<URL>()
+        await store.setSteps(time: .zero) {
+            let copy = Self.temporaryDirectory()
+            try? FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+            for suffix in ["", "-wal"] {
+                try? FileManager.default.copyItem(
+                    atPath: store.path + suffix,
+                    toPath: copy.appendingPathComponent(AgentEventStore.fileName).path + suffix)
+            }
+            await crashes.add(copy)
+        }
+        try await store.prune(liveSessionIDs: [kept])
+        await store.close()
+
+        let copies = await crashes.values
+        defer { for copy in copies { try? FileManager.default.removeItem(at: copy) } }
+        #expect(copies.count > 10)
+        for (step, copy) in copies.enumerated() {
+            let reopened = try AgentEventStore(directory: copy)
+            let left = try await Self.rowCounts(reopened, gone)
+            // Whatever is left, the marks are, so the prune finds it.
+            if left.values.contains(where: { $0 > 0 }) {
+                #expect(left["agent_streams"] == 1 && left["agent_session_status"] == 1, "step \(step)")
+            }
+            try await reopened.prune(liveSessionIDs: [kept])
+            #expect(try await Self.rowCounts(reopened, gone).values.allSatisfy { $0 == 0 }, "step \(step)")
+            #expect(try await Self.rowCounts(reopened, kept) == before, "step \(step)")
+            #expect(try await Self.rawRows(reopened, "PRAGMA integrity_check") == [["ok"]], "step \(step)")
+            await reopened.close()
+        }
+    }
+
+    @Test func aCancelledDeleteStopsAtTheNextStepAndTheNextPruneFinishes() async throws {
+        let store = try AgentEventStore.inMemory()
+        let kept = UUID()
+        try await Self.appendLong(store, Self.session)
+        let pauses = Pauses([3: { withUnsafeCurrentTask { $0?.cancel() } }])
+        await store.setSteps(time: .zero) { await pauses.pause() }
+        await #expect(throws: CancellationError.self) {
+            try await Task { try await store.prune(liveSessionIDs: [kept]) }.value
+        }
+        #expect(await pauses.count == 3)
+        #expect(try await Self.rowCounts(store, Self.session)["agent_streams"] == 1)
+        #expect(try await store.prune(liveSessionIDs: [kept]).sessionsDeleted == [Self.session])
+        #expect(try await Self.rowCounts(store, Self.session).values.allSatisfy { $0 == 0 })
+    }
+
+    @Test func overlappingPrunesAndACloseInBetweenAreSafe() async throws {
+        let dir = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let (kept, first, second) = (UUID(), UUID(), UUID())
+        let store = try AgentEventStore(directory: dir)
+        for session in [kept, first, second] { try await Self.appendLong(store, session) }
+        let before = try await Self.rowCounts(store, kept)
+        await store.setSteps(time: .zero)
+        async let one = store.prune(liveSessionIDs: [kept, second])
+        async let two = store.prune(liveSessionIDs: [kept])
+        _ = try await (one, two)
+        for session in [first, second] {
+            #expect(try await Self.rowCounts(store, session).values.allSatisfy { $0 == 0 })
+        }
+
+        try await Self.appendLong(store, first)
+        let pauses = Pauses([4: { await store.close() }])
+        await store.setSteps(time: .zero) { await pauses.pause() }
+        await #expect(throws: AgentEventStoreError.closed) { try await store.prune(liveSessionIDs: [kept]) }
+
+        let reopened = try AgentEventStore(directory: dir)
+        #expect(try await Self.rowCounts(reopened, first)["agent_streams"] == 1)
+        try await reopened.prune(liveSessionIDs: [kept])
+        #expect(try await Self.rowCounts(reopened, first).values.allSatisfy { $0 == 0 })
+        #expect(try await Self.rowCounts(reopened, kept) == before)
+        await reopened.close()
+    }
+
+    /// Old events go in steps too, each at or below its session's mark as it
+    /// is then: a session that went and came back in between has a new one.
+    @Test func oldEventsGoInStepsAndNeverPastTheCurrentMark() async throws {
+        let clock = TestClock()
+        let store = try AgentEventStore.inMemory(retention: Self.shortRetention, now: { clock.now })
+        let sessions = [UUID(), UUID()].sorted { $0.uuidString < $1.uuidString }
+        for session in sessions { try await Self.appendLong(store, session, turns: 2) }
+        clock.advance(120)
+        // The last is pruned first, so at the first pause this one is untouched.
+        let back = sessions[0]
+        let pauses = Pauses([1: {
+            try? await store.deleteSession(back)
+            try? await Self.appendLong(store, back, turns: 1, from: 2)
+        }])
+        await store.setSteps(time: .zero) { await pauses.pause() }
+        let report = try await store.prune()
+        #expect(report.prunedThrough == [sessions[0]: 19, sessions[1]: 19])
+        #expect(report.eventsDeleted == 19)
+        #expect(try await store.events(session: sessions[1], after: 19).events.map(\.sessionSeq) == [20, 21, 22])
+        #expect(try await store.events(session: back).events.map(\.sessionSeq) == Array(1...11))
     }
 
     /// crowd has a runner read a switched session's earlier turns back from

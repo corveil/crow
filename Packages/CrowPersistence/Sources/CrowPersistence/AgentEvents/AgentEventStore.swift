@@ -55,6 +55,28 @@ public actor AgentEventStore {
         stopPruneBeforeDeleting = stop
     }
 
+    /// A long delete or vacuum runs in steps, so other sessions' appends and
+    /// reads get in between. A step commits once it has worked this long or
+    /// deleted `stepRows`, whichever is first: time bounds the reads when the
+    /// file isn't cached or a row is large, rows bound the pages its commit
+    /// writes when it is.
+    private var stepTime: Duration = .milliseconds(15)
+    private static let stepRows = 400
+    /// Rows deleted between two looks at the clock. Few, because a row can be
+    /// large: a tool call's item is up to `maxToolItemBytes`.
+    private static let chunkRows = 8
+    /// How long the store is then left alone, so that several reads in a row,
+    /// as opening a session makes, wait for one step and not one each.
+    private static let stepPause: Duration = .milliseconds(10)
+    /// Test hook: awaited between two steps.
+    private var betweenSteps: (@Sendable () async -> Void)?
+
+    /// With `time` zero, a step deletes one `chunkRows`.
+    func setSteps(time: Duration, between: (@Sendable () async -> Void)? = nil) {
+        stepTime = time
+        betweenSteps = between
+    }
+
     /// Opens (creating and migrating if needed) `agent-runtime.sqlite` in
     /// `directory`, or in `AppSupportDirectory.url` beside `store.json` when
     /// `directory` is nil. A nil `directory` inside a test process traps
@@ -736,26 +758,30 @@ public actor AgentEventStore {
     ///   replays across a gap: it sees the mark and takes a snapshot.
     /// - Receipts older than `receiptAge` are deleted, whether or not their
     ///   events were.
-    /// - With `liveSessionIDs`, every row of a session not in it is deleted,
-    ///   one session per transaction. An empty set deletes nothing, so a
-    ///   `store.json` that failed to load can't wipe the projections.
+    /// - With `liveSessionIDs`, every row of a session not in it is deleted, as
+    ///   `deleteSession` does. An empty set deletes nothing, so a `store.json`
+    ///   that failed to load can't wipe the projections.
     /// - Then `PRAGMA incremental_vacuum` returns the free pages.
+    ///
+    /// Everything that grows with a session's length runs in steps, and the
+    /// store serves other calls between them. Throws `CancellationError` when
+    /// its task is cancelled between two steps; the next prune finishes.
     @discardableResult
-    public func prune(liveSessionIDs: Set<UUID>? = nil) throws -> AgentPruneReport {
+    public func prune(liveSessionIDs: Set<UUID>? = nil) async throws -> AgentPruneReport {
         let at = now()
         let eventCutoff = at.addingTimeInterval(-retention.eventAge).timeIntervalSince1970
         let receiptCutoff = at.addingTimeInterval(-retention.receiptAge).timeIntervalSince1970
         var report = AgentPruneReport()
-        return try withDB { db in
-            if let live = liveSessionIDs, !live.isEmpty {
-                for session in try knownSessions(db) where !live.contains(session) {
-                    try deleteSession(db, session)
-                    report.sessionsDeleted.append(session)
-                }
-                report.sessionsDeleted.sort { $0.uuidString < $1.uuidString }
+        if let live = liveSessionIDs, !live.isEmpty {
+            for session in try withDB({ try knownSessions($0) }) where !live.contains(session) {
+                try await deleteSession(session)
+                report.sessionsDeleted.append(session)
             }
+            report.sessionsDeleted.sort { $0.uuidString < $1.uuidString }
+        }
 
-            // 1. The new marks, committed on their own.
+        // 1. The new marks, committed on their own.
+        try withDB { db in
             try db.transaction(immediate: true) {
                 var streams: [(session: String, highWater: Int64, prunedThrough: Int64)] = []
                 try db.query("SELECT session_id, high_water, pruned_through FROM agent_streams") { row in
@@ -776,32 +802,134 @@ public actor AgentEventStore {
                     if let session = UUID(uuidString: stream.session) { report.prunedThrough[session] = mark }
                 }
             }
-            if stopPruneBeforeDeleting { return report }
-
-            // 2. Rows at or below each mark (also any an interrupted prune left).
-            try db.transaction(immediate: true) {
-                var marks: [(String, Int64)] = []
-                try db.query("SELECT session_id, pruned_through FROM agent_streams WHERE pruned_through > 0") { row in
-                    marks.append((row.text(0), row.int(1)))
-                }
-                for (session, mark) in marks {
-                    try db.run(
-                        "DELETE FROM agent_events WHERE session_id = ? AND session_seq <= ?",
-                        [.text(session), .int(mark)])
-                    report.eventsDeleted += db.changes
-                }
-                try db.run("DELETE FROM agent_command_receipts WHERE accepted_at < ?", [.double(receiptCutoff)])
-                report.receiptsDeleted = db.changes
-            }
-            try db.run("PRAGMA incremental_vacuum")
-            return report
         }
+        if stopPruneBeforeDeleting { return report }
+
+        // 2. Rows at or below each mark (also any an interrupted prune left).
+        var marked: [String] = []
+        try withDB { db in
+            try db.query("SELECT session_id FROM agent_streams WHERE pruned_through > 0") { marked.append($0.text(0)) }
+        }
+        while !marked.isEmpty {
+            report.eventsDeleted += try deleteMarkedEventsStep(&marked)
+            if !marked.isEmpty { try await pauseBetweenSteps() }
+        }
+        try withDB { db in
+            try db.run("DELETE FROM agent_command_receipts WHERE accepted_at < ?", [.double(receiptCutoff)])
+            report.receiptsDeleted = db.changes
+        }
+        while try !vacuumStep() { try await pauseBetweenSteps() }
+        return report
     }
 
     /// Deletes every row of `session` (events, receipts, projections, marks
-    /// and runner cursors) in one transaction.
-    public func deleteSession(_ session: UUID) throws {
-        try withDB { db in try deleteSession(db, session) }
+    /// and runner cursors), and returns once they are gone.
+    ///
+    /// A long session takes many steps, each its own transaction, so a reader
+    /// can meet it half deleted:
+    /// - The first step moves the pruned-through mark up to the high-water
+    ///   mark, so no reader replays across the events that are going.
+    /// - The status row, runner cursors and marks go last, in the transaction
+    ///   that finds nothing else left. Until then an event that arrives is
+    ///   stored as for any session, and is deleted with the rest.
+    /// - So a delete cut short, by a crash or a cancelled task, leaves the
+    ///   marks. The next `prune` finds the session by them and finishes.
+    public func deleteSession(_ session: UUID) async throws {
+        while try !deleteStep(session) { try await pauseBetweenSteps() }
+    }
+
+    private func pauseBetweenSteps() async throws {
+        await betweenSteps?()
+        try await Task.sleep(for: Self.stepPause)
+    }
+
+    /// One step of `deleteSession`. Returns whether the session is gone.
+    private func deleteStep(_ session: UUID) throws -> Bool {
+        let deadline = ContinuousClock.now + stepTime
+        let key = SQLiteValue.text(session.uuidString)
+        return try withDB { db in
+            try db.transaction(immediate: true) {
+                try db.run("""
+                    UPDATE agent_streams SET pruned_through = high_water
+                    WHERE session_id = ? AND pruned_through < high_water
+                    """, [key])
+                for (table, order) in Self.sessionRowTables {
+                    let step = try deleteRows(
+                        db, table, where: "session_id = ?", [key], orderedBy: order, until: deadline)
+                    guard step.finished else { return false }
+                }
+                for table in Self.sessionMarkTables {
+                    try db.run("DELETE FROM \(table) WHERE session_id = ?", [key])
+                }
+                return true
+            }
+        }
+    }
+
+    /// One step of deleting the events at or below each session's mark.
+    /// Removes from `sessions` those with none left, and returns how many
+    /// events it deleted. It reads each mark again: between two steps the
+    /// session may have gone, and its numbering with it.
+    private func deleteMarkedEventsStep(_ sessions: inout [String]) throws -> Int {
+        let deadline = ContinuousClock.now + stepTime
+        var left = sessions
+        var deleted = 0
+        try withDB { db in
+            try db.transaction(immediate: true) {
+                while let session = left.last {
+                    let step = try deleteRows(db, "agent_events", where: """
+                        session_id = ?1 AND session_seq <=
+                            (SELECT pruned_through FROM agent_streams WHERE session_id = ?1)
+                        """, [.text(session)], orderedBy: "session_seq", until: deadline)
+                    deleted += step.deleted
+                    guard step.finished else { return }
+                    left.removeLast()
+                }
+            }
+        }
+        sessions = left
+        return deleted
+    }
+
+    /// Deletes the rows of `table` that match, in `order` (the order they were
+    /// written where there is one, so a step stays on few pages), until none
+    /// is left, `deadline` has passed or it deleted `stepRows`. It always
+    /// deletes `chunkRows` if there are any.
+    private func deleteRows(
+        _ db: SQLiteConnection, _ table: String, where match: String, _ values: [SQLiteValue],
+        orderedBy order: String, until deadline: ContinuousClock.Instant
+    ) throws -> (deleted: Int, finished: Bool) {
+        var deleted = 0
+        while true {
+            try db.run("""
+                DELETE FROM \(table) WHERE rowid IN
+                    (SELECT rowid FROM \(table) WHERE \(match) ORDER BY \(order) LIMIT \(Self.chunkRows))
+                """, values)
+            deleted += db.changes
+            if db.changes < Self.chunkRows { return (deleted, true) }
+            if deleted >= Self.stepRows || ContinuousClock.now >= deadline { return (deleted, false) }
+        }
+    }
+
+    /// Returns free pages to the disk until none is left or a step's time is
+    /// up. Returns whether it is finished.
+    private func vacuumStep() throws -> Bool {
+        let deadline = ContinuousClock.now + stepTime
+        return try withDB { db in
+            func freePages() throws -> Int64 { try db.first("PRAGMA freelist_count") { $0.int(0) } ?? 0 }
+            var free = try freePages()
+            guard free > 0 else { return true }
+            return try db.transaction(immediate: true) {
+                repeat {
+                    try db.run("PRAGMA incremental_vacuum(64)")
+                    let left = try freePages()
+                    // None left, or a file that can't be vacuumed this way.
+                    if left == 0 || left >= free { return true }
+                    free = left
+                } while ContinuousClock.now < deadline
+                return false
+            }
+        }
     }
 
     /// Prunes now, then every `interval` until the calling task is cancelled.
@@ -814,11 +942,13 @@ public actor AgentEventStore {
         while !Task.isCancelled, !isClosed {
             let live = await liveSessionIDs()
             do {
-                let report = try prune(liveSessionIDs: live)
+                let report = try await prune(liveSessionIDs: live)
                 if report.eventsDeleted > 0 || report.receiptsDeleted > 0 || !report.sessionsDeleted.isEmpty {
                     CrowLog.info("[AgentEventStore] pruned \(report.eventsDeleted) events, "
                         + "\(report.receiptsDeleted) receipts, \(report.sessionsDeleted.count) gone sessions")
                 }
+            } catch is CancellationError {
+                return
             } catch {
                 CrowLog.info("[AgentEventStore] prune failed: \(error)")
             }
@@ -1252,21 +1382,19 @@ public actor AgentEventStore {
         return sessions.sorted { $0.uuidString < $1.uuidString }
     }
 
-    private func deleteSession(_ db: SQLiteConnection, _ session: UUID) throws {
-        try db.transaction(immediate: true) {
-            for table in Self.sessionTables {
-                try db.run("DELETE FROM \(table) WHERE session_id = ?", [.text(session.uuidString)])
-            }
-        }
-    }
-
-    /// Every table with a `session_id` column. Constants of the build, never
-    /// outside input.
-    private static let sessionTables = [
-        "agent_events", "agent_command_receipts", "agent_items", "agent_turns",
-        "agent_runtime_requests", "agent_session_status", "agent_streams", "agent_runner_cursors",
-        "agent_tasks",
+    /// Every table with a `session_id` column, in the order `deleteStep`
+    /// empties them. Constants of the build, never outside input. First those
+    /// with a row per thing that happened, each with the column to delete by: an
+    /// index holds it after `session_id`, so finding the next rows is a seek.
+    private static let sessionRowTables = [
+        (table: "agent_events", order: "session_seq"), (table: "agent_items", order: "ordinal"),
+        (table: "agent_turns", order: "ordinal"), (table: "agent_tasks", order: "task_id"),
+        (table: "agent_runtime_requests", order: "request_id"),
+        (table: "agent_command_receipts", order: "rowid"),
     ]
+    /// Then those that hold where the session is, and that `knownSessions`
+    /// finds it by.
+    private static let sessionMarkTables = ["agent_session_status", "agent_runner_cursors", "agent_streams"]
 
     /// Test support: a raw query on the store's own connection, every value
     /// as text (NULL as an empty string).
