@@ -36,11 +36,21 @@ struct SilentRemoteTests {
                   "hang "*) exec sleep 300 ;;
                   "deaf "*) trap '' TERM; while :; do sleep 1; done ;;
                   "slow "*) for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 1; echo "remote: $i" >&2; done ;;
-                  "push-lost "*receive-pack*) exec sleep 300 ;;
                   "edit:"*upload-pack*) echo mine > '\(work)'/"$(echo "$mode" | cut -d: -f2)" ;;
-                  "push-lost-edit:"*receive-pack*)
-                    echo mine > '\(work)'/"$(echo "$mode" | cut -d: -f2)"; exec sleep 300 ;;
-                  "push-lands "*receive-pack*) /bin/sh -c "$last"; exec sleep 300 ;;
+                  "push-"*receive-pack*)
+                    # What somebody does in the worktree meanwhile...
+                    case "$mode" in
+                      *-edit:*) echo mine > '\(work)'/"${mode#*:}" ;;
+                      *-commit) (cd '\(work)' && echo mine > agent.txt && git add agent.txt \
+                        && git commit -q -m agent) </dev/null >/dev/null ;;
+                      *-switch) git -C '\(work)' switch -q -c other </dev/null >/dev/null ;;
+                    esac
+                    # ...and how the push ends.
+                    case "$mode" in
+                      push-denied*) echo "remote: Permission to a/b.git denied to c." >&2; exit 1 ;;
+                      push-lands*) /bin/sh -c "$last" ;;
+                    esac
+                    exec sleep 300 ;;
                 esac
                 exec /bin/sh -c "$last"
                 """.write(toFile: ssh, atomically: true, encoding: .utf8)
@@ -109,6 +119,20 @@ struct SilentRemoteTests {
             try? name.write(toFile: work + "/\(name).txt", atomically: true, encoding: .utf8)
             git("add", ".")
             git("commit", "-q", "-m", name)
+        }
+
+        /// The next time git runs `hook`, somebody commits `agent.txt`.
+        func commitOnce(from hook: String) throws {
+            let path = work + "/.git/hooks/" + hook
+            try FileManager.default.createDirectory(
+                atPath: work + "/.git/hooks", withIntermediateDirectories: true)
+            try """
+                #!/bin/sh
+                rm '\(path)'
+                unset GIT_REFLOG_ACTION
+                echo mine > agent.txt && git add agent.txt && git commit -q -m agent
+                """.write(toFile: path, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
         }
 
         func read(_ file: String) -> String? { try? String(contentsOfFile: work + "/" + file, encoding: .utf8) }
@@ -335,6 +359,78 @@ struct SilentRemoteTests {
         repo.mode("ok")
         #expect(await repo.merge(git) == .mergedAndPushed)
         #expect(repo.remoteFeature == repo.head)
+    }
+
+    @Test func anEditDuringARefusedPushIsKept() async throws {
+        let repo = try Repo(), git = repo.manager()
+        repo.mode("push-denied-edit:main-moved.txt")
+        guard case .skipped(.pushNotPermitted, _) = await repo.rebase(git) else {
+            Issue.record("expected a refusal")
+            return
+        }
+        #expect(repo.read("main-moved.txt") == "mine\n")
+
+        repo.git("checkout", "--", "main-moved.txt")
+        repo.mode("ok")
+        #expect(await repo.rebase(git) == .rebasedAndPushed)
+        #expect(repo.remoteFeature == repo.head)
+    }
+
+    /// A commit made while the push runs sits on top of Crow's rewrite. Neither
+    /// this attempt nor the next may take it for part of that.
+    @Test(arguments: ["push-lost-commit", "push-denied-commit"], [false, true])
+    func aCommitMadeDuringAPushIsKept(mode: String, merging: Bool) async throws {
+        // Long enough for the commit, on a busy machine.
+        let repo = try Repo(), git = repo.manager(push: 10)
+        let before = repo.remoteFeature
+        repo.mode(mode)
+        let first = await merging ? repo.merge(git) : repo.rebase(git)
+        switch first {
+        case .failed(let message): #expect(mode == "push-lost-commit" && message.contains("got no answer"))
+        case .skipped(.pushNotPermitted, _): #expect(mode == "push-denied-commit")
+        default: Issue.record("unexpected \(first)")
+        }
+        let mine = repo.head
+        #expect(repo.git("log", "-1", "--format=%s") == "agent")
+        #expect(repo.read("agent.txt") == "mine\n")
+
+        repo.mode("ok")
+        let next = await merging ? repo.merge(git) : repo.rebase(git)
+        #expect(next == .outOfSyncWithRemote(merging ? .ahead : .diverged))
+        #expect(repo.head == mine && repo.read("agent.txt") == "mine\n")
+        #expect(repo.remoteFeature == before)
+    }
+
+    /// The same for a commit made before the push: right after the rebase or the
+    /// merge, or between two steps of the rebase. A hook stands in for the
+    /// somebody, to hit the moment.
+    @Test(arguments: ["post-rewrite", "post-checkout", "post-merge"], ["push-lost", "push-denied"])
+    func aCommitMadeDuringTheUpdateIsKept(hook: String, mode: String) async throws {
+        let repo = try Repo(), git = repo.manager(push: 1.5)
+        let merging = hook == "post-merge"
+        // The default backend stops by itself on a commit between its steps.
+        if hook == "post-checkout" { repo.git("config", "rebase.backend", "apply") }
+        try repo.commitOnce(from: hook)
+        repo.mode(mode)
+        _ = await merging ? repo.merge(git) : repo.rebase(git)
+        let mine = repo.head
+        #expect(repo.git("log", "--format=%s").contains("agent"))
+        #expect(repo.read("agent.txt") == "mine\n")
+
+        repo.mode("ok")
+        let next = await merging ? repo.merge(git) : repo.rebase(git)
+        #expect(next == .outOfSyncWithRemote(merging ? .ahead : .diverged))
+        #expect(repo.head == mine && repo.read("agent.txt") == "mine\n")
+    }
+
+    /// The new branch starts at Crow's commit, but it isn't Crow's to move.
+    @Test func aBranchSwitchedToDuringAPushIsLeftAlone() async throws {
+        let repo = try Repo(), git = repo.manager()
+        repo.mode("push-denied-switch")
+        _ = await repo.merge(git)
+        #expect(repo.git("branch", "--show-current") == "other")
+        #expect(repo.head == repo.git("rev-parse", "feature"))
+        #expect(repo.head != repo.remoteFeature)
     }
 
     @Test(arguments: ["push-lost", "push-lands"])

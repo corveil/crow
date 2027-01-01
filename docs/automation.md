@@ -243,8 +243,9 @@ itself, is never stopped.
   holds up only the pull requests of its own clone.
 - **A push that was stopped may have arrived.** The next attempt's fetch tells. If it did,
   there is nothing left to do. If it didn't, Crow puts the branch back on the remote head it
-  was rebased from and starts again, but only when nobody has committed on either side. An
-  uncommitted edit is never overwritten: if one is in the way, Crow waits for a clean tree.
+  was rebased from and starts again, but only when nobody has committed on either side,
+  during the update or since. An uncommitted edit is never overwritten: if one is in the way,
+  Crow waits for a clean tree.
 
 #### Repos that track `.claude/settings.local.json` (CROW-1785)
 

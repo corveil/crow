@@ -38,12 +38,13 @@ public actor GitManager {
     /// actor therefore has a thread of its own rather than one of Swift's few.
     public nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
 
-    /// A push that was stopped at its limit, so nobody knows whether the remote
-    /// took it, or a merge whose push failed and couldn't be dropped yet. See ``takeBackUnsentRewrite(worktreePath:localSha:remoteSha:parked:)``.
+    /// Crow's own rewrite of a branch, being pushed. Kept on record when the push
+    /// was stopped at its limit, so nobody knows whether the remote took it, or
+    /// when it failed and an edit was in the way of dropping the rewrite.
     private struct UnconfirmedPush {
         /// The remote head the branch was updated from.
         let from: String
-        /// The updated head that was being pushed.
+        /// The updated head. See ``ownRewrite(of:worktreePath:)``.
         let to: String
     }
 
@@ -452,7 +453,7 @@ public actor GitManager {
                 _ = try await run([
                     "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
                     "rebase", "origin/\(baseBranch)",
-                ])
+                ], reflogAction: Self.reflogAction)
             } catch let error as GitError {
                 // Distinguish a genuine conflict from other failures (e.g. a
                 // bad base ref) by looking for unmerged paths — robust across
@@ -474,15 +475,14 @@ public actor GitManager {
             }
 
             // Rebase succeeded cleanly — publish it.
+            let rewrite = await ownRewrite(of: remoteSha, worktreePath: worktreePath)
             do {
                 _ = try await runRemote(Self.pushArgs(
                     worktreePath: worktreePath, branch: branch, head: head, leaseOid: remoteSha))
             } catch let error as GitError where error.isTimeout {
                 // The remote may have taken it before it went quiet. The next
                 // attempt's fetch tells.
-                let rewritten = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                unconfirmedPushes[worktreePath] = UnconfirmedPush(from: remoteSha, to: rewritten)
+                unconfirmedPushes[worktreePath] = rewrite
                 throw error
             } catch let error as GitError {
                 if case .commandFailed(_, _, let stderr) = error {
@@ -492,10 +492,8 @@ public actor GitManager {
                         // Put the branch back on the head we rebased from, so
                         // the worktree doesn't keep a rewrite nobody can
                         // publish (and the next attempt doesn't read it as
-                        // diverged). HEAD equalled `remoteSha` before the
-                        // rebase, so no commit is lost; `--keep`, because
-                        // somebody may have edited a file during the push.
-                        _ = try? await run(["git", "-C", worktreePath, "reset", "--keep", remoteSha])
+                        // diverged).
+                        await dropAfterFailedPush(rewrite, worktreePath: worktreePath, branch: branch)
                         return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
                     }
                     return .failed("push --force-with-lease rejected: \(stderr.prefix(300))")
@@ -593,7 +591,7 @@ public actor GitManager {
             _ = try await run([
                 "git", "-C", worktreePath, "-c", "commit.gpgsign=false",
                 "merge", "--no-edit", "origin/\(baseBranch)",
-            ])
+            ], reflogAction: Self.reflogAction)
         } catch let error as GitError {
             let unmerged = (try? await run([
                 "git", "-C", worktreePath, "diff", "--name-only", "--diff-filter=U",
@@ -610,20 +608,12 @@ public actor GitManager {
             return .failed("merge failed")
         }
 
+        let merge = await ownRewrite(of: remoteSha, worktreePath: worktreePath)
         do {
             _ = try await runRemote(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
         } catch let error as GitError {
-            // Drop the merge commit nobody received. HEAD was `remoteSha`
-            // before the merge, so no commit of anyone's is lost. The tree was
-            // clean too, but that was before the push: `--keep` refuses rather
-            // than lose an edit made since, and then a later attempt does it.
-            let merged = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            do {
-                _ = try await run(["git", "-C", worktreePath, "reset", "--keep", remoteSha])
-            } catch {
-                unconfirmedPushes[worktreePath] = UnconfirmedPush(from: remoteSha, to: merged)
-            }
+            // Drop the merge commit nobody received.
+            await dropAfterFailedPush(merge, worktreePath: worktreePath, branch: branch)
             if case .commandFailed(_, _, let stderr) = error {
                 if Self.isPushPermissionDenied(stderr: stderr) {
                     return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
@@ -728,7 +718,8 @@ public actor GitManager {
                 "fork head \(remoteSha.prefix(12)) != PR head \(expectedOid.prefix(12)); not rewriting"))
         }
         if try await takeBackUnsentRewrite(
-            worktreePath: worktreePath, localSha: localSha, remoteSha: remoteSha, parked: &parked) {
+            worktreePath: worktreePath, branch: branch, localSha: localSha, remoteSha: remoteSha,
+            parked: &parked) {
             localSha = remoteSha
         }
         if localSha != remoteSha {
@@ -798,12 +789,11 @@ public actor GitManager {
     /// dropped are Crow's own: a new commit on either side means somebody has
     /// been here, and the usual rules decide.
     ///
-    /// The tree was clean before the fetch, which may have taken minutes. So
-    /// `--keep`: it leaves an edit made since in place, and refuses when the edit
-    /// is in a file it would change. Then this throws and the push stays on
-    /// record, for an attempt that finds the tree clean.
+    /// Throws when an edit is in the way. The push then stays on record, for an
+    /// attempt that finds the tree clean.
     private func takeBackUnsentRewrite(
-        worktreePath: String, localSha: String, remoteSha: String, parked: inout ParkedLocalSettings?
+        worktreePath: String, branch: String, localSha: String, remoteSha: String,
+        parked: inout ParkedLocalSettings?
     ) async throws -> Bool {
         guard let push = unconfirmedPushes[worktreePath] else { return false }
         guard push.to == localSha, push.from == remoteSha else {
@@ -814,8 +804,55 @@ public actor GitManager {
         try await parkLocalSettingsIfNeeded(
             worktreePath: worktreePath, compareRefs: ["HEAD", remoteSha],
             requireClean: true, parked: &parked)
-        _ = try await run(["git", "-C", worktreePath, "reset", "--keep", remoteSha])
+        let dropped = try await drop(push, worktreePath: worktreePath, branch: branch)
         unconfirmedPushes[worktreePath] = nil
+        return dropped
+    }
+
+    /// What the reflog calls the steps of Crow's own rebase or merge, in place of
+    /// git's `rebase` and `merge`.
+    private static let reflogAction = "crow-update"
+
+    /// The rewrite of `from` that Crow has just made, or nil if it isn't only
+    /// Crow's. Call it before the push.
+    ///
+    /// Somebody can commit while the rebase or merge runs, or right after, and
+    /// `HEAD` then holds their work too. The reflog has every step `HEAD` took
+    /// since `from`, and theirs don't carry ``reflogAction``. With no reflog
+    /// there is no telling, so that is nil as well.
+    private func ownRewrite(of from: String, worktreePath: String) async -> UnconfirmedPush? {
+        let log = (try? await run([
+            "git", "-C", worktreePath, "log", "-g", "--no-show-signature", "--format=%H %gs", "HEAD",
+        ])) ?? ""
+        let entries = log.split(whereSeparator: \.isNewline).map { $0.split(separator: " ", maxSplits: 1) }
+        let steps = entries.prefix { $0[0] != from }
+        guard let to = steps.first?[0], steps.count < entries.count,
+              steps.allSatisfy({ $0.count == 2 && $0[1].hasPrefix(Self.reflogAction) }) else { return nil }
+        return UnconfirmedPush(from: from, to: String(to))
+    }
+
+    /// ``drop(_:worktreePath:branch:)`` for a push that has just failed. If an
+    /// edit is in the way, a later attempt does it.
+    private func dropAfterFailedPush(_ push: UnconfirmedPush?, worktreePath: String, branch: String) async {
+        guard let push else { return }
+        do {
+            _ = try await drop(push, worktreePath: worktreePath, branch: branch)
+        } catch {
+            unconfirmedPushes[worktreePath] = push
+        }
+    }
+
+    /// Put the branch back on `push.from`, if the worktree is still on `branch`
+    /// at exactly the commit Crow made. Otherwise somebody has committed or
+    /// switched since, and it does nothing and returns false.
+    ///
+    /// The tree was clean at the start, but a push or a fetch has run since and
+    /// may have taken minutes. So `--keep`: it leaves an edit made since in
+    /// place, and throws when the edit is in a file it would change.
+    private func drop(_ push: UnconfirmedPush, worktreePath: String, branch: String) async throws -> Bool {
+        let now = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD", "--abbrev-ref", "HEAD"])
+        guard now.split(whereSeparator: \.isNewline).map(String.init) == [push.to, branch] else { return false }
+        _ = try await run(["git", "-C", worktreePath, "reset", "--keep", push.from])
         return true
     }
 
@@ -1183,10 +1220,13 @@ public actor GitManager {
     /// `discardingOutput` sends stdout to `/dev/null` and returns `""`, for a
     /// command whose exit code is the answer.
     private func run(
-        _ args: [String], discardingOutput: Bool = false, silenceLimit: TimeInterval? = nil
+        _ args: [String], discardingOutput: Bool = false, silenceLimit: TimeInterval? = nil,
+        reflogAction: String? = nil
     ) async throws -> String {
+        var environment = environment ?? ShellEnvironment.shared.env
+        if let reflogAction { environment["GIT_REFLOG_ACTION"] = reflogAction }
         let output = try GitProcess.run(
-            args, environment: environment ?? ShellEnvironment.shared.env,
+            args, environment: environment,
             discardingStdout: discardingOutput, silenceLimit: silenceLimit)
         switch output.end {
         case .exited(0):
