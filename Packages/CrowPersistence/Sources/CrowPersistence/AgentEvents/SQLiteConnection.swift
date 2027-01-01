@@ -94,6 +94,9 @@ final class SQLiteConnection: @unchecked Sendable {
 
     var isOpen: Bool { db != nil }
 
+    /// The text of every statement in the cache.
+    var preparedSQL: [String] { Array(statements.keys) }
+
     /// Finalizes every cached statement and closes the handle. Safe to call twice.
     func close() {
         for statement in statements.values { sqlite3_finalize(statement) }

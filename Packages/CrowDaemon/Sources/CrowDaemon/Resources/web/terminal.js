@@ -1136,7 +1136,10 @@ function connectTerminalWs() {
       armScrollbackHeal();
     }
   };
+  const ws = termWs;
+  ws.startedAt = Date.now();
   termWs.onmessage = (event) => {
+    ws.heardAt = Date.now();
     // The socket is still the previous session's window until the next
     // select-window. Drop those frames while the empty state is up.
     if (terminalDetached) return;
@@ -1181,6 +1184,24 @@ function connectTerminalWs() {
     termReconnectDelay = Math.min(termReconnectDelay * 2, 10000);
   };
   termWs.onerror = () => termWs.close(); // funnels to onclose (keeps overlay up)
+}
+
+// rpc.js found the link dead (linkDead). This socket has no polls to notice it
+// by, and once /rpc was back it would sit frozen under "Connected". Let go of
+// it, which shows "Reconnecting…", unless it brought something since `since`.
+function onTerminalLinkDead(since) {
+  if (termWs && termWs.readyState <= 1 && !(termWs.heardAt > since)) dropSocket(termWs);
+}
+
+// /rpc is open again: connect now, not at the end of a wait of up to 10 s, and
+// not with a connect the dead link swallowed.
+function onTerminalLinkBack() {
+  if (!termWs || termWs.readyState === 1) return;
+  if (termWs.readyState === 0) {
+    if (Date.now() - termWs.startedAt < 3000) return; // as new as /rpc's own
+    dropSocket(termWs);
+  }
+  connectTerminalWs();
 }
 
 // Resize path (#661): in a browser the window `resize` event and normal page

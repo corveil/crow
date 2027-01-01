@@ -341,10 +341,10 @@ async function quickActions(chrome, where, size) {
 // ---------------------------------------------------------------------------
 async function scorecard(chrome, where, size) {
   const page = await chrome.open(size);
-  const big = { suites_per_merged_pr: 128.4, unasked_suites: 12, branch_updates_per_merge: 104.2, approval_to_merge_minutes: 1091.3 };
+  const big = { suites_per_merged_pr: 128.4, unasked_suites: 12, branch_updates_per_merge: 104.2, ship_to_merge_minutes: 1091.3, person_wait_minutes: 1439.6, needed_person: 128 };
   const days = Array.from({ length: 30 }, (_, i) => Object.assign({ day: new Date(Date.UTC(2026, 11, 28 - i)).toISOString().slice(0, 10),
     merged: 136, suites: 900, branch_updates: 700, unmatched_runs: i === 3 ? 2 : 0, complete: i > 0 },
-  i % 7 === 4 ? { merged: 0, suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, approval_to_merge_minutes: null } : big));
+  i % 7 === 4 ? { merged: 0, suites_per_merged_pr: null, unasked_suites: null, branch_updates_per_merge: null, ship_to_merge_minutes: null, person_wait_minutes: null, needed_person: 0 } : big));
   const repo = (name, gated) => ({ repo: name, read_at: AT, error: null, label_gated: gated, suite_workflows: ['.github/workflows/test.yml'],
     recent: Object.assign({ from: '2026-12-27', to: '2026-12-28', merged: 272 }, big),
     normal: Object.assign({}, big, { unasked_suites: null }),
@@ -356,7 +356,7 @@ async function scorecard(chrome, where, size) {
     window.__server['get-scorecard'] = { telemetryEnabled: false, telemetryCapturing: false, snapshotCount: 0,
       currentWeek: { weekStartMillis: 1766966400000 }, priorWeeks: [], sessions: [] };
   }, {
-    pipeline: { targets: { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, approval_to_merge_minutes: 30 },
+    pipeline: { targets: { suites_per_merged_pr: 1.5, unasked_suites: 0, branch_updates_per_merge: 1, ship_to_merge_minutes: 30, person_wait_minutes: null },
       repos: [repo('acme-industries/warehouse-inventory-api', true), repo('acme/site', false)], not_read: [] },
     evals: [
       { suite: 'field', title: 'Field evals', command: 'x', folder: '/x', unreadable_runs: 0, last: { at: AT, model: 'claude-haiku-4-5-20251001',

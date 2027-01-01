@@ -253,6 +253,19 @@ struct SessionAutonomyEngineTests {
         #expect(held.setting?.mode == .hold)
     }
 
+    /// crowd starts a PR's clock at that moment, and the PR can merge before
+    /// the next poll (`MergeNumbersService`).
+    @Test func choosingASettingIsToldOnceItIsStoredAndBeforeGitHubIs() async throws {
+        let h = Self.harness(setting: .ask)
+        var told: [SessionAutonomy?] = []
+        h.tracker.onMergeSettingChosen = {
+            told.append(h.setting?.mode)
+            #expect(h.shell.writes.isEmpty)
+        }
+        _ = try await h.tracker.setMergeSetting(sessionID: h.session.id, to: .ship)
+        #expect(told == [.ship])
+    }
+
     /// A Manager with one linked has a setting: `ManagerOwnsPRTests`.
     @Test func aReviewAndAManagerWithNoPRHaveNoSetting() async {
         for (kind, error) in [

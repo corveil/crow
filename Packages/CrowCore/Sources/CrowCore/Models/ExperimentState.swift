@@ -438,18 +438,14 @@ public enum ExperimentFlags {
 
     /// `2026-12-20T15:04:05Z`: UTC, whole seconds.
     public static func isoString(_ date: Date) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f.string(from: date)
+        SharedISO8601.plain.string(from: date)
     }
 
-    /// An ISO 8601 time, with or without fractional seconds.
+    /// An ISO 8601 time, with or without fractional seconds. Every config.json
+    /// load reads each trial's dates here, several loads a second, so never
+    /// build a formatter per date: that was 96% of a load.
     public static func parseISO(_ raw: String) -> Date? {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        if let date = f.date(from: raw) { return date }
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f.date(from: raw)
+        SharedISO8601.plain.date(from: raw) ?? SharedISO8601.fractional.date(from: raw)
     }
 
     /// Trials start and verdicts land on whole seconds, so the ISO form (and

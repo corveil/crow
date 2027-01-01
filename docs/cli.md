@@ -1847,7 +1847,7 @@ Print what each merge costs, and the last eval results, as JSON.
 crow get-merge-numbers [--repo <repo>]
 ```
 
-pipeline: per repo and UTC day for 30 days, full suites and branch updates per merged PR, unasked suites on held PRs, and minutes from approval to merge, with targets and each repo's own normal. evals: per suite, its last run on this machine, or a null last and the command that runs it. A number that can't be given is null. Reading never starts an eval.
+pipeline: per repo and UTC day for 30 days, full suites and branch updates per merged PR, unasked suites on held PRs, minutes from Ship to merge, and minutes spent waiting for a person, with targets and each repo's own normal. evals: per suite, its last run on this machine, or a null last and the command that runs it. A number that can't be given is null. Reading never starts an eval.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
