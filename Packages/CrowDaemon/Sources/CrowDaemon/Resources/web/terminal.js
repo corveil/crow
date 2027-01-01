@@ -958,7 +958,11 @@ function handleTerminalKey(e) {
     e.preventDefault();
     e.stopPropagation();
     textPrompt('Find in terminal', '', { okLabel: 'Find' }).then((q) => {
-      if (q && searchAddon) withAllScrollback(() => { try { searchAddon.findNext(q); } catch (_) {} });
+      if (!q || !searchAddon) return;
+      const find = () => { try { return searchAddon.findNext(q); } catch (_) { return false; } };
+      // With the older lines here, a match costs no download. Only a miss does:
+      // the text may be in lines the live stream dropped.
+      if (scrollbackPartial || !find()) withAllScrollback(find);
     });
     return false;
   }
@@ -1382,11 +1386,11 @@ function selectWindow(win, opts) {
 // CROW-606) and REBUILDS the buffer in place, so asking again is idempotent.
 // There are three reasons to ask:
 //
-//   * The reader reached the top and there is more: fetch all of it.
+//   * The reader reached the top and lines are missing: fetch all of it.
 //   * The reader scrolled up into live output: fetch the newest lines again,
 //     which fills the holes (`healScrollback`).
-//   * ⌘F and Select all work on the lines xterm has, so they fetch the rest
-//     first (`withAllScrollback`).
+//   * ⌘F and Select all work on the lines xterm has, so they fetch what is
+//     missing first (`withAllScrollback`).
 //
 // Nothing is fetched for a reader at the live edge. Until this was so, a
 // command whose output scrolled was followed 400 ms later by the full history.
@@ -1404,10 +1408,12 @@ function selectWindow(win, opts) {
 // (#935 review):
 //
 //   * One replay at a time (`replayWait`).
-//   * A heal needs new live output (`scrollbackDirty`) in view: rows above
-//     `scrollbackSyncMark` came from a replay and have no holes.
-//   * Heals are HYDRATE_MIN_INTERVAL_MS apart. Fetching the older lines isn't
-//     held to that: once it lands, there are none left to fetch.
+//   * A heal needs output that scrolled (`scrollbackHasHoles`) in view: rows
+//     down to `scrollbackSyncMark` came from a replay and have no holes.
+//   * Heals are HYDRATE_MIN_INTERVAL_MS apart, and so is a fetch of everything
+//     because of holes, which also happens only once per arrival at the top.
+//     Fetching the lines a short replay left out isn't held to that: once it
+//     lands, there are none left to fetch.
 const ATTACH_REPLAY_LINES = 2000;
 const HYDRATE_MIN_INTERVAL_MS = 5000;
 // How long to wait for a replay that never comes: crowd sends none when tmux
@@ -1418,7 +1424,9 @@ let replayWait = null; // { lines, then } while a replay we asked for is on its 
 let replayWaitTimer = null;
 let scrollbackPartial = false; // the last replay stopped short of the pane's oldest line
 let scrollbackDirty = true; // live output arrived after the last replay, maybe thinned
-let scrollbackSyncMark = null; // xterm marker: every row above it came from a replay
+let replayedScreen = null; // the screen's rows above the cursor, as the last replay left them
+let scrollbackSyncMark = null; // xterm marker: every row down to it came from a replay
+let topFetchDue = false; // the reader reached the top while lines were missing
 let lastHydrateAt = 0;
 let lastViewportY = 0; // previous scroll position, to detect arrival at the top
 let lastAtLiveEdge = true; // ...and leaving the bottom
@@ -1504,8 +1512,14 @@ function noteReplayDrawn() {
   // and costs one more fetch if the reader goes to the top.
   const lines = replayWait && replayWait.lines;
   scrollbackPartial = !!lines && buf.baseY + term.rows >= lines;
+  replayedScreen = [];
+  for (let i = 0; i < buf.cursorY; i++) replayedScreen.push(bufferRowText(buf, buf.baseY + i));
+  // On the last row of history, not on the screen: xterm drops a marker when its
+  // row is erased, and tmux erases the screen's rows all the time.
   if (scrollbackSyncMark) scrollbackSyncMark.dispose();
-  scrollbackSyncMark = typeof term.registerMarker === 'function' ? term.registerMarker(-buf.cursorY) : null;
+  scrollbackSyncMark = buf.baseY > 0 && typeof term.registerMarker === 'function'
+    ? term.registerMarker(-buf.cursorY - 1) : null;
+  topFetchDue = false;
   lastViewportY = buf.viewportY;
   lastAtLiveEdge = buf.viewportY >= buf.baseY;
   finishReplayWait();
@@ -1521,10 +1535,21 @@ function fetchAllScrollback(then) {
   requestReplay(undefined, then);
 }
 
+// Whether live output since the last replay may have lines missing. Only lines
+// that left the screen can be: until something scrolls, the rows the replay left
+// above the cursor are still there. How many rows arrived says nothing. tmux
+// repaints instead of scrolling, so a burst of 2,000 lines adds 0 to 6 of them.
+function scrollbackHasHoles() {
+  if (!scrollbackDirty) return false;
+  const buf = term && term.buffer && term.buffer.active;
+  if (!buf || !replayedScreen || !replayedScreen.length) return true;
+  return !replayedScreen.every((text, i) => text !== null && bufferRowText(buf, buf.baseY + i) === text);
+}
+
 // Whether a shell's buffer may lack lines the pane has: older ones not fetched
 // yet, or live output that came thinned.
 function scrollbackIncomplete() {
-  return !activeSurfaceIsAgent() && (scrollbackPartial || scrollbackDirty);
+  return !activeSurfaceIsAgent() && (scrollbackPartial || scrollbackHasHoles());
 }
 
 // Run `fn` once xterm holds the pane's whole history: right away when it does.
@@ -1546,6 +1571,8 @@ function resetScrollbackSync() {
   if (replayWait) replayWait.then = []; // meant for the buffer being left
   finishReplayWait();
   scrollbackDirty = true;
+  replayedScreen = null;
+  topFetchDue = false;
   lastHydrateAt = 0; // the new surface gets its own budget, not the old one's
   lastViewportY = 0; // ...and its own scroll history, not the old one's position
   lastAtLiveEdge = true;
@@ -1605,15 +1632,29 @@ function verifyScrollbackAfterAttach() {
 // fetches those again.
 function healScrollback() {
   if (activeSurfaceIsAgent()) return; // CROW-1048
-  if (replayWait || !scrollbackDirty) return;
+  if (replayWait || !scrollbackHasHoles()) return;
   const buf = term.buffer.active;
   const mark = scrollbackSyncMark;
-  if (mark && !mark.isDisposed && buf.viewportY + term.rows <= mark.line) return;
+  if (mark && !mark.isDisposed && buf.viewportY + term.rows <= mark.line + 1) return;
   const now = Date.now();
   const wait = lastHydrateAt + HYDRATE_MIN_INTERVAL_MS - now;
   if (wait > 0) { scheduleHydrateIdle(wait); return; }
   lastHydrateAt = now;
   requestReplay(Math.max(ATTACH_REPLAY_LINES, buf.baseY - buf.viewportY + term.rows));
+}
+
+// The reader is at the top: fetch everything when lines are missing.
+function hydrateTop() {
+  if (replayWait) return; // noteReplayDrawn looks again
+  if (!scrollbackPartial) {
+    if (!topFetchDue) return;
+    const now = Date.now();
+    const wait = lastHydrateAt + HYDRATE_MIN_INTERVAL_MS - now;
+    if (wait > 0) { scheduleHydrateIdle(wait); return; }
+    lastHydrateAt = now;
+  }
+  topFetchDue = false;
+  fetchAllScrollback();
 }
 
 function scheduleHydrateIdle(ms) {
@@ -1625,9 +1666,9 @@ function hydrateWhenIdle() {
   if (!term) return;
   if (activeSurfaceIsAgent()) return; // defense in depth (CROW-1048 / #1047)
   const buf = term.buffer.active;
-  if (buf.viewportY === 0) return; // the top is the arrival path's job
   if (buf.viewportY >= buf.baseY) return; // nobody is reading history
-  healScrollback();
+  if (buf.viewportY === 0) hydrateTop(); // arrived during the cooldown
+  else healScrollback();
 }
 
 function maybeHydrateScrollback() {
@@ -1645,11 +1686,12 @@ function maybeHydrateScrollback() {
   lastAtLiveEdge = atLiveEdge;
   if (atLiveEdge) return; // includes `baseY === 0`: no history to look at
   scheduleHydrateIdle(HYDRATE_SCROLL_IDLE_MS);
-  if (buf.viewportY === 0 && scrollbackPartial) {
-    // One on its way re-checks when it is drawn.
-    if (!replayWait) fetchAllScrollback();
-  } else if (arrivedAtTop || leftLiveEdge) {
-    healScrollback();
+  if (buf.viewportY === 0) {
+    if (arrivedAtTop) topFetchDue = scrollbackIncomplete();
+    hydrateTop();
+  } else {
+    topFetchDue = false;
+    if (leftLiveEdge) healScrollback();
   }
 }
 

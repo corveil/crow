@@ -25,6 +25,8 @@ const epilogue = `
   handleTerminalKey(e){ return handleTerminalKey(e); },
   set term(v){ term = v; },
   set termWs(v){ termWs = v; },
+  set searchAddon(v){ searchAddon = v; },
+  set textPrompt(v){ textPrompt = v; },
   set activeTerminal(v){ activeTerminal = v; },
   get scrollbackDirty(){ return scrollbackDirty; },
   get scrollbackPartial(){ return scrollbackPartial; },
@@ -97,17 +99,27 @@ function setup({ agentSurface = false, usesAltScreen = false, baseY = 0, viewpor
   pane = history;
   fake = {
     rows: ROWS, cols: 120,
-    buffer: { active: { baseY, viewportY, cursorY: 5 } },
+    // Row `baseY + i` is the i-th row of the pane's screen, so its text changes
+    // when the pane scrolls and not when a character is echoed.
+    buffer: { active: { baseY, viewportY, cursorY: 5,
+      getLine(row) { const text = `line ${pane + row - this.baseY}`; return { translateToString: () => text }; } } },
     moves: 0,
     scrollToTop() { this.moves++; },
     scrollToBottom() { this.moves++; },
     scrollLines() { this.moves++; },
     registerMarker(offset) {
       const b = this.buffer.active;
-      return { line: b.baseY + b.cursorY + offset, isDisposed: false, dispose() { this.isDisposed = true; } };
+      const mark = { line: b.baseY + b.cursorY + offset, isDisposed: false, dispose() { this.isDisposed = true; } };
+      this.marks.push(mark);
+      return mark;
     },
+    marks: [],
     selectAll() { this.selectedAll = (this.selectedAll || 0) + 1; },
-    write(data, cb) { if (cb) cb(); },
+    // Live output repaints the screen, and xterm drops the markers on rows it erases.
+    write(data, cb) {
+      if (data[0] !== 0x1b) this.marks.forEach((m) => { if (m.line >= this.buffer.active.baseY) m.dispose(); });
+      if (cb) cb();
+    },
   };
   T.term = fake;
   T.termWs = { readyState, send(s) { sends.push(JSON.parse(s)); } };
@@ -140,6 +152,10 @@ function output(lines) {
     T.maybeHydrateScrollback();
   }
 }
+// A burst tmux thinned: the pane scrolled `lines`, the page's buffer grew by `got`.
+function burst(lines, got) { pane += lines - got; output(got); }
+// Typing: output that scrolls nothing.
+function echo() { T.writeTerminalFrame(bytes('x')); }
 function scrollTo(viewportY) { fake.buffer.active.viewportY = viewportY; T.maybeHydrateScrollback(); }
 const edge = () => fake.buffer.active.baseY;
 
@@ -247,7 +263,7 @@ console.log('\n  scrolling up into live output');
   land();
   output(1);
   scrollTo(edge() - 200);
-  advance(1000);
+  advance(2 * T.HYDRATE_MIN_INTERVAL_MS);
   check('rows that came from a replay have no holes, so reading them fetches nothing', selects().length === 2);
 }
 {
@@ -314,6 +330,51 @@ for (const usesAltScreen of [true, false]) {
   check('a pending timer skips a surface that became an agent', selects().length === n);
 }
 
+// ---- At the top with lines missing below (#2099 review) ---------------------
+
+console.log('\n  the top of a buffer with holes fetches everything, also during the cooldown');
+{
+  attach({ history: 300 }); // came whole, so nothing is marked as cut off
+  output(100);
+  scrollTo(edge() - 3);
+  land();
+  scrollTo(edge());
+  burst(20000, 3);
+  scrollTo(0);
+  check('within 5 s of a heal it waits', selects().length === 2);
+  advance(T.HYDRATE_MIN_INTERVAL_MS);
+  check('  ... then fetches it all by itself', selects().length === 3 && asked().lines === undefined);
+  land();
+  check('  ... and the buffer holds the pane', edge() === 20400 && T.scrollbackPartial === false);
+
+  // Parked at the top of a shell that keeps printing (#935).
+  scrollTo(0);
+  for (let i = 0; i < 20; i++) { output(50); advance(T.HYDRATE_MIN_INTERVAL_MS); }
+  check('staying there while it prints asks for nothing more', selects().length === 3);
+  scrollTo(500);
+  scrollTo(0);
+  check('coming back to it does', selects().length === 4 && asked().lines === undefined);
+}
+{
+  attach({ history: 300 });
+  output(100);
+  scrollTo(edge() - 3);
+  land();
+  scrollTo(edge());
+  burst(20000, 3);
+  scrollTo(0);
+  scrollTo(edge());
+  advance(60000);
+  check('leaving the top during the wait calls it off', selects().length === 2);
+}
+{
+  attach({ history: 300 });
+  echo();
+  scrollTo(0);
+  advance(60000);
+  check('typing alone leaves no holes, so the top asks for nothing', selects().length === 1);
+}
+
 // ---- Search, select all ----------------------------------------------------
 
 console.log('\n  search and select all work on the whole history');
@@ -326,6 +387,20 @@ console.log('\n  search and select all work on the whole history');
   check('  ... then it runs on every line', ran === 20000);
   T.withAllScrollback(() => { ran = 'again'; });
   check('with everything here it runs at once', ran === 'again' && selects().length === 2);
+
+  echo();
+  ran = 0;
+  T.withAllScrollback(() => { ran = 'typed'; });
+  check('and still does after typing, which scrolls nothing (#2099 review)', ran === 'typed' && selects().length === 2);
+
+  attach({ history: 300 });
+  fake.buffer.active.cursorY = 0;
+  T.requestReplay();
+  land();
+  echo();
+  ran = 0;
+  T.withAllScrollback(() => { ran = 'early'; });
+  check('with the cursor on the first row there is nothing to compare, so it is fetched', ran === 0);
 
   attach({ history: 0 });
   output(5000);
@@ -379,5 +454,37 @@ console.log('\n  search and select all work on the whole history');
   check('Ctrl+A still goes to the shell', T.handleTerminalKey(e) === true && selects().length === 1);
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// ---- ⌘F --------------------------------------------------------------------
+
+console.log('\n  a search downloads only when the lines here have no match');
+async function findKey(hit) {
+  const at = [];
+  T.searchAddon = { findNext() { at.push(edge()); return hit(edge()); } };
+  T.textPrompt = () => Promise.resolve('needle');
+  T.handleTerminalKey({ type: 'keydown', key: 'f', metaKey: true, ctrlKey: false, altKey: false, shiftKey: false,
+    preventDefault() {}, stopPropagation() {} });
+  await new Promise((r) => setImmediate(r));
+  return at;
+}
+async function findTests() {
+  attach();
+  let at = await findKey(() => true);
+  check('older lines left out: they are fetched first', at.length === 0 && asked().lines === undefined);
+  land();
+  check('  ... then searched', at.length === 1 && at[0] === 20000);
+
+  burst(500, 3);
+  at = await findKey(() => true);
+  check('all here but for holes: a match costs nothing', at.length === 1 && selects().length === 2);
+  at = await findKey((n) => n > 20100);
+  check('  ... a miss fetches', at.length === 1 && selects().length === 3 && asked().lines === undefined);
+  land();
+  check('  ... and searches again', at.length === 2 && at[1] === 20500);
+  at = await findKey(() => false);
+  check('a miss with every line here fetches nothing', selects().length === 3);
+}
+
+findTests().then(() => {
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+});
