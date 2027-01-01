@@ -37,6 +37,9 @@ struct SilentRemoteTests {
                   "deaf "*) trap '' TERM; while :; do sleep 1; done ;;
                   "slow "*) for i in 1 2 3 4 5 6 7 8 9 10 11 12; do sleep 1; echo "remote: $i" >&2; done ;;
                   "push-lost "*receive-pack*) exec sleep 300 ;;
+                  "edit:"*upload-pack*) echo mine > '\(work)'/"$(echo "$mode" | cut -d: -f2)" ;;
+                  "push-lost-edit:"*receive-pack*)
+                    echo mine > '\(work)'/"$(echo "$mode" | cut -d: -f2)"; exec sleep 300 ;;
                   "push-lands "*receive-pack*) /bin/sh -c "$last"; exec sleep 300 ;;
                 esac
                 exec /bin/sh -c "$last"
@@ -107,6 +110,8 @@ struct SilentRemoteTests {
             git("add", ".")
             git("commit", "-q", "-m", name)
         }
+
+        func read(_ file: String) -> String? { try? String(contentsOfFile: work + "/" + file, encoding: .utf8) }
 
         /// `main` gains a commit, pushed, while the worktree stays on `feature`.
         func moveMain(_ name: String) {
@@ -270,6 +275,68 @@ struct SilentRemoteTests {
         #expect(await repo.rebase(git) == .outOfSyncWithRemote(.diverged))
     }
 
+    /// The tree is checked before the fetch and the branch put back after it. An
+    /// edit made in between, in a file that putting it back would remove, stops
+    /// that; the next clean attempt does it.
+    @Test func anEditDuringTheFetchStopsTheTakeBackAndIsKept() async throws {
+        let repo = try Repo(), git = repo.manager(push: 1.5)
+        repo.mode("push-lost")
+        _ = await repo.rebase(git)
+        let rewritten = repo.head
+
+        repo.mode("edit:main-moved.txt")
+        guard case .failed = await repo.rebase(git) else {
+            Issue.record("expected the edit to stop it")
+            return
+        }
+        #expect(repo.read("main-moved.txt") == "mine\n")
+        #expect(repo.head == rewritten)
+        // While the edit is there, nothing starts.
+        repo.mode("ok")
+        #expect(await repo.rebase(git) == .dirtyWorktree)
+        #expect(repo.read("main-moved.txt") == "mine\n")
+
+        repo.git("checkout", "--", "main-moved.txt")
+        #expect(await repo.rebase(git) == .rebasedAndPushed)
+        #expect(repo.remoteFeature == repo.head)
+    }
+
+    /// In a file both heads agree on, the edit stays and the branch goes back.
+    /// The rebase then refuses the edit by itself.
+    @Test func anEditElsewhereDuringTheFetchIsKept() async throws {
+        let repo = try Repo(), git = repo.manager(push: 1.5)
+        let before = repo.head
+        repo.mode("push-lost")
+        _ = await repo.rebase(git)
+
+        repo.mode("edit:feature.txt")
+        guard case .failed = await repo.rebase(git) else {
+            Issue.record("expected the edit to stop the rebase")
+            return
+        }
+        #expect(repo.read("feature.txt") == "mine\n")
+        #expect(repo.head == before)
+
+        repo.git("checkout", "--", "feature.txt")
+        repo.mode("ok")
+        #expect(await repo.rebase(git) == .rebasedAndPushed)
+    }
+
+    @Test func anEditDuringAStoppedMergePushIsKept() async throws {
+        let repo = try Repo(), git = repo.manager(push: 1.5)
+        repo.mode("push-lost-edit:main-moved.txt")
+        guard case .failed = await repo.merge(git) else {
+            Issue.record("expected a failure")
+            return
+        }
+        #expect(repo.read("main-moved.txt") == "mine\n")
+
+        repo.git("checkout", "--", "main-moved.txt")
+        repo.mode("ok")
+        #expect(await repo.merge(git) == .mergedAndPushed)
+        #expect(repo.remoteFeature == repo.head)
+    }
+
     @Test(arguments: ["push-lost", "push-lands"])
     func aStoppedMergePushRecovers(mode: String) async throws {
         let repo = try Repo(), git = repo.manager(push: 1.5)
@@ -359,6 +426,9 @@ struct GitProcessTests {
         let stderr = "remote: Enumerating objects: 5, done.        \n"
             + "remote: Counting objects:  50% (1/2)        \rremote: Counting objects: 100% (2/2), done.        \n"
             + "Receiving objects:  10% (1/10)\rReceiving objects:  40% (4/10), 1.00 MiB | 2.00 MiB/s\rfatal: early EOF\n"
+            + "Delta compression using up to 12 threads\n"
+            + "Total 3 (delta 0), reused 0 (delta 0), pack-reused 0 (from 0)\n"
+            + "remote: Total 3 (delta 1), reused 2 (delta 1), pack-reused 0 (from 0)        \n"
             + "remote: Permission to a/b.git denied to c.\r\n"
             + "error: 404\n"
             + "fatal: unable to access 'https://x/': The requested URL returned error: 500\n"

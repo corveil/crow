@@ -38,12 +38,12 @@ public actor GitManager {
     /// actor therefore has a thread of its own rather than one of Swift's few.
     public nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
 
-    /// A push that was stopped at its limit: nobody knows whether the remote
-    /// took it. See ``takeBackUnsentRewrite(worktreePath:localSha:remoteSha:parked:)``.
+    /// A push that was stopped at its limit, so nobody knows whether the remote
+    /// took it, or a merge whose push failed and couldn't be dropped yet. See ``takeBackUnsentRewrite(worktreePath:localSha:remoteSha:parked:)``.
     private struct UnconfirmedPush {
-        /// The remote head the branch was rebased from.
+        /// The remote head the branch was updated from.
         let from: String
-        /// The rewritten head that was being pushed.
+        /// The updated head that was being pushed.
         let to: String
     }
 
@@ -492,9 +492,10 @@ public actor GitManager {
                         // Put the branch back on the head we rebased from, so
                         // the worktree doesn't keep a rewrite nobody can
                         // publish (and the next attempt doesn't read it as
-                        // diverged). Safe: HEAD equalled `remoteSha` before the
-                        // rebase, and the tree was clean.
-                        _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+                        // diverged). HEAD equalled `remoteSha` before the
+                        // rebase, so no commit is lost; `--keep`, because
+                        // somebody may have edited a file during the push.
+                        _ = try? await run(["git", "-C", worktreePath, "reset", "--keep", remoteSha])
                         return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
                     }
                     return .failed("push --force-with-lease rejected: \(stderr.prefix(300))")
@@ -612,9 +613,17 @@ public actor GitManager {
         do {
             _ = try await runRemote(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
         } catch let error as GitError {
-            // Drop the merge commit nobody received. Safe: HEAD was
-            // `remoteSha` before the merge and the tree was clean.
-            _ = try? await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+            // Drop the merge commit nobody received. HEAD was `remoteSha`
+            // before the merge, so no commit of anyone's is lost. The tree was
+            // clean too, but that was before the push: `--keep` refuses rather
+            // than lose an edit made since, and then a later attempt does it.
+            let merged = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            do {
+                _ = try await run(["git", "-C", worktreePath, "reset", "--keep", remoteSha])
+            } catch {
+                unconfirmedPushes[worktreePath] = UnconfirmedPush(from: remoteSha, to: merged)
+            }
             if case .commandFailed(_, _, let stderr) = error {
                 if Self.isPushPermissionDenied(stderr: stderr) {
                     return .skipped(.pushNotPermitted, detail: String(stderr.prefix(300)))
@@ -781,24 +790,32 @@ public actor GitManager {
         return .ready(remoteSha: remoteSha)
     }
 
-    /// After a push that was stopped at its limit and never reached the remote,
-    /// put the branch back on the remote head it was rebased from. Left alone,
-    /// it reads as diverged and waits for a person. Returns whether it did.
+    /// After a push that never reached the remote (``UnconfirmedPush``), put the
+    /// branch back on the remote head it was updated from. Left alone, it reads
+    /// as ahead or diverged and waits for a person. Returns whether it did.
     ///
-    /// Only when both heads are exactly as that attempt left them, so what is
-    /// dropped is Crow's own rewrite and nothing else: the tree is clean
-    /// (checked before), the remote still has every commit, and a new commit on
-    /// either side means somebody has been here and the usual rules decide.
+    /// Only when both heads are exactly as that attempt left them, so the commits
+    /// dropped are Crow's own: a new commit on either side means somebody has
+    /// been here, and the usual rules decide.
+    ///
+    /// The tree was clean before the fetch, which may have taken minutes. So
+    /// `--keep`: it leaves an edit made since in place, and refuses when the edit
+    /// is in a file it would change. Then this throws and the push stays on
+    /// record, for an attempt that finds the tree clean.
     private func takeBackUnsentRewrite(
         worktreePath: String, localSha: String, remoteSha: String, parked: inout ParkedLocalSettings?
     ) async throws -> Bool {
-        guard let push = unconfirmedPushes.removeValue(forKey: worktreePath),
-              push.to == localSha, push.from == remoteSha else { return false }
-        // `reset --hard` would overwrite Crow's own edit to the settings file.
+        guard let push = unconfirmedPushes[worktreePath] else { return false }
+        guard push.to == localSha, push.from == remoteSha else {
+            unconfirmedPushes[worktreePath] = nil
+            return false
+        }
+        // Crow's own edit to the settings file would make it refuse.
         try await parkLocalSettingsIfNeeded(
             worktreePath: worktreePath, compareRefs: ["HEAD", remoteSha],
             requireClean: true, parked: &parked)
-        _ = try await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+        _ = try await run(["git", "-C", worktreePath, "reset", "--keep", remoteSha])
+        unconfirmedPushes[worktreePath] = nil
         return true
     }
 

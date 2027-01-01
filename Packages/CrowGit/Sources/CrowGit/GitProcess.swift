@@ -147,7 +147,8 @@ enum GitProcess {
     /// `stderr` without the progress meter, as a terminal would leave it: each
     /// update ends in a carriage return and is overwritten by the next, and a
     /// finished meter's last line (`Receiving objects: 100% (9/9), done.`) says
-    /// nothing about a failure.
+    /// nothing about a failure. Nor do the two lines `--progress` adds to a push,
+    /// `Delta compression using up to 12 threads` and `Total 3 (delta 0), …`.
     static func withoutProgress(_ stderr: String) -> String {
         // By Unicode scalar: Swift reads "\r\n" as one character.
         stderr.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).compactMap { line -> String? in
@@ -157,7 +158,8 @@ enum GitProcess {
             guard let shown else { return line.isEmpty ? "" : nil }
             let text = String(String.UnicodeScalarView(shown))
             let isMeter = text.range(
-                of: #"^(remote: )?[^:]+: +\d+(% \(\d+/\d+\)|, done\.)"#, options: .regularExpression) != nil
+                of: #"^(remote: )?([^:]+: +\d+(% \(\d+/\d+\)|, done\.)|Total \d+ \(delta \d+\)|Delta compression using )"#,
+                options: .regularExpression) != nil
             return isMeter ? nil : text
         }.joined(separator: "\n")
     }
