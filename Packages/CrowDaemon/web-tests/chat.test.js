@@ -389,7 +389,9 @@ console.log('timestamps (#1537)');
   const at = (y, mo, d, h, mi) => new Date(y, mo, d, h, mi);
   const NOW = at(2026, 10, 26, 18, 0);
   const hm = (d) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
-  const md = (d) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  // With the year when `d` isn't in `n`'s: three days ago is last year on Jan 1-3.
+  const md = (d, n = NOW) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric',
+    ...(d.getFullYear() !== n.getFullYear() && { year: 'numeric' }) });
   const sameDay = at(2026, 10, 26, 0, 5);
   const t1 = T.chatMessageTime(sameDay.toISOString(), NOW);
   check('today: time only', t1 && t1.date === '' && t1.time === hm(sameDay) && t1.label === hm(sameDay));
@@ -427,7 +429,7 @@ console.log('timestamps (#1537)');
   check('datetime + title carry the full time', aTime.getAttribute('datetime') === now.toISOString()
     && aTime.title === T.chatMessageTime(now.toISOString()).full);
   const uTime = tU.querySelector('.chat-msg-actions > .chat-msg-time');
-  check('user bubble: an older day shows its date too', uTime && uTime.dataset.date === md(old)
+  check('user bubble: an older day shows its date too', uTime && uTime.dataset.date === md(old, now)
     && uTime.dataset.time === hm(old));
   check('the time adds no text to the bubble (selection / textContent stay clean)',
     !aTime.textContent && tA.textContent === tA.querySelector('.chat-msg-body').textContent);

@@ -194,8 +194,6 @@ public enum ContextSnapshotReader {
 
     static func timestamp(_ obj: [String: Any]) -> Date? {
         guard let raw = obj["timestamp"] as? String else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: raw) ?? ISO8601DateFormatter().date(from: raw)
+        return SharedISO8601.fractional.date(from: raw) ?? SharedISO8601.plain.date(from: raw)
     }
 }
