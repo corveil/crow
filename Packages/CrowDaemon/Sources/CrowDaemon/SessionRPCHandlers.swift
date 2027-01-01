@@ -590,7 +590,7 @@ func makeSessionHandlers(
             let alreadyMaterialized = FileManager.default.fileExists(atPath: gitMarker)
             if !alreadyMaterialized {
                 do {
-                    try await git.createWorktree(repoPath: repoPath, worktreePath: path, branch: branch)
+                    try await git.forClone(at: repoPath).createWorktree(repoPath: repoPath, worktreePath: path, branch: branch)
                 } catch {
                     throw DaemonRPCError.applicationError("git worktree add failed: \(error.localizedDescription)")
                 }

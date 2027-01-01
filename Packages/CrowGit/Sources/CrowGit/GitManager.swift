@@ -2,6 +2,11 @@ import Foundation
 import CrowCore
 
 /// Discovers git repos across workspaces and manages worktrees.
+///
+/// Runs one git command at a time, and no operation here ever suspends partway,
+/// so two on one manager never interleave. Git operations on different clones
+/// share nothing, so a caller that works on many takes ``forClone(at:)``: then a
+/// remote that stops answering holds up its own clone and no other.
 public actor GitManager {
     /// Workspace config is only needed by `discoverRepos`. Operations that
     /// act on an explicit path (worktree create/remove, `rebaseOntoBase`)
@@ -10,8 +15,88 @@ public actor GitManager {
     /// `WorkspaceConfig` through.
     private let config: WorkspaceConfig?
 
+    /// How long a command that talks to a remote may print nothing before it is
+    /// stopped. Not how long it may take: a fetch that is moving data says so
+    /// about once a second (`--progress`), however slow the link or big the repo.
+    struct SilenceLimits: Sendable {
+        /// `fetch` and `ls-remote`. A healthy fetch of a 2.3 GB clone was never
+        /// silent for 3 s.
+        var fetch: TimeInterval = 120
+        /// Longer, because a repo's `pre-push` hook runs inside the push and may
+        /// run its tests without a word.
+        var push: TimeInterval = 600
+    }
+
+    /// Asked before each command, so a test can change its mind.
+    private let limits: @Sendable () -> SilenceLimits
+    /// What git runs with; `nil` is the daemon's own. Tests put a fake `ssh` here.
+    private let environment: [String: String]?
+    private let clones = ManagersByClone()
+    private let executor = BlockingExecutor()
+
+    /// git blocks the thread it runs on, for minutes when a remote is slow. This
+    /// actor therefore has a thread of its own rather than one of Swift's few.
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
+
+    /// A push that was stopped at its limit: nobody knows whether the remote
+    /// took it. See ``takeBackUnsentRewrite(worktreePath:localSha:remoteSha:parked:)``.
+    private struct UnconfirmedPush {
+        /// The remote head the branch was rebased from.
+        let from: String
+        /// The rewritten head that was being pushed.
+        let to: String
+    }
+
+    /// By worktree path. In memory: after a restart such a branch is reported as
+    /// diverged, as it always was.
+    private var unconfirmedPushes: [String: UnconfirmedPush] = [:]
+
     public init(config: WorkspaceConfig? = nil) {
+        self.init(config: config, limits: { SilenceLimits() }, environment: nil)
+    }
+
+    init(
+        config: WorkspaceConfig? = nil, limits: @escaping @Sendable () -> SilenceLimits,
+        environment: [String: String]?
+    ) {
         self.config = config
+        self.limits = limits
+        self.environment = environment
+    }
+
+    /// The manager for the clone that `path`, a clone or one of its worktrees,
+    /// belongs to: always the same one for the same clone, so work on one clone
+    /// keeps its order. This manager itself when the clone can't be told.
+    public nonisolated func forClone(at path: String) -> GitManager {
+        guard let clone = Self.commonDir(of: path) else { return self }
+        return clones.manager(for: clone) {
+            GitManager(config: config, limits: limits, environment: environment)
+        }
+    }
+
+    /// The git directory that the worktrees of one clone share, with symlinks
+    /// resolved, read from `.git` without running git. `nil` when `path` has no
+    /// `.git` Crow understands.
+    static func commonDir(of path: String) -> String? {
+        let dotGit = URL(fileURLWithPath: path).appendingPathComponent(".git")
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dotGit.path, isDirectory: &isDirectory) else { return nil }
+        if isDirectory.boolValue { return dotGit.resolvingSymlinksInPath().path }
+        // A linked worktree: `gitdir: <clone>/.git/worktrees/<name>`, and in
+        // there `commondir` leads back to `<clone>/.git`.
+        func line(_ url: URL) -> String? {
+            (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        guard let pointer = line(dotGit), pointer.hasPrefix("gitdir:") else { return nil }
+        let gitDir = URL(
+            fileURLWithPath: pointer.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces),
+            relativeTo: URL(fileURLWithPath: path, isDirectory: true))
+        // No `commondir`: a submodule, or a clone with a separate git directory.
+        guard let common = line(gitDir.appendingPathComponent("commondir")), !common.isEmpty else {
+            return gitDir.resolvingSymlinksInPath().path
+        }
+        return URL(fileURLWithPath: common, relativeTo: URL(fileURLWithPath: gitDir.path, isDirectory: true))
+            .resolvingSymlinksInPath().path
     }
 
     /// Discover all git repositories under devRoot.
@@ -88,10 +173,10 @@ public actor GitManager {
     /// the conflicting branch is deleted and the operation is retried once.
     public func createWorktree(repoPath: String, worktreePath: String, branch: String) async throws {
         // Check if branch exists on remote
-        let lsRemote = try await run(["git", "-C", repoPath, "ls-remote", "--heads", "origin", branch])
+        let lsRemote = try await runRemote(["git", "-C", repoPath, "ls-remote", "--heads", "origin", branch])
         let branchExistsOnRemote = !lsRemote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        _ = try await run(["git", "-C", repoPath, "fetch", "origin"])
+        _ = try await runRemote(["git", "-C", repoPath, "fetch", "origin"])
 
         if branchExistsOnRemote {
             try await createWorktreeWithRetry(repoPath: repoPath, worktreePath: worktreePath, args: [
@@ -155,6 +240,8 @@ public actor GitManager {
             return count == 0 ? .upToDate : .behind(count)
         } catch let missing as HeadRefMissing {
             return .headUnavailable(missing.description)
+        } catch let error as GitError where error.isTimeout {
+            return .timedOut(error.errorDescription ?? "git timed out")
         } catch let error as GitError {
             return .unknown(error.errorDescription ?? "git error")
         } catch {
@@ -388,8 +475,15 @@ public actor GitManager {
 
             // Rebase succeeded cleanly — publish it.
             do {
-                _ = try await run(Self.pushArgs(
+                _ = try await runRemote(Self.pushArgs(
                     worktreePath: worktreePath, branch: branch, head: head, leaseOid: remoteSha))
+            } catch let error as GitError where error.isTimeout {
+                // The remote may have taken it before it went quiet. The next
+                // attempt's fetch tells.
+                let rewritten = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                unconfirmedPushes[worktreePath] = UnconfirmedPush(from: remoteSha, to: rewritten)
+                throw error
             } catch let error as GitError {
                 if case .commandFailed(_, _, let stderr) = error {
                     // Someone else's fork, or a branch we may not write: no
@@ -516,7 +610,7 @@ public actor GitManager {
         }
 
         do {
-            _ = try await run(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
+            _ = try await runRemote(Self.mergePushArgs(worktreePath: worktreePath, branch: branch, head: head))
         } catch let error as GitError {
             // Drop the merge commit nobody received. Safe: HEAD was
             // `remoteSha` before the merge and the tree was clean.
@@ -527,6 +621,9 @@ public actor GitManager {
                 }
                 return .failed("push rejected: \(stderr.prefix(300))")
             }
+            // Stopped at its limit. If the remote did take it, the branch is
+            // now behind its remote head, and the next attempt fast-forwards.
+            if error.isTimeout { throw error }
             return .failed("push failed")
         }
         return .mergedAndPushed
@@ -610,7 +707,7 @@ public actor GitManager {
         //              (A merge's plain push would publish it too.)
         //   diverged → refuse: force-pushing would revert remote commits,
         //              and a merge's plain push would be rejected.
-        let localSha = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
+        var localSha = try await run(["git", "-C", worktreePath, "rev-parse", "HEAD"])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let remoteSha = try await run(["git", "-C", worktreePath, "rev-parse", headRef])
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -620,6 +717,10 @@ public actor GitManager {
         if case .fork(_, _, let expectedOid) = head, !expectedOid.isEmpty, expectedOid != remoteSha {
             return .finished(.failed(
                 "fork head \(remoteSha.prefix(12)) != PR head \(expectedOid.prefix(12)); not rewriting"))
+        }
+        if try await takeBackUnsentRewrite(
+            worktreePath: worktreePath, localSha: localSha, remoteSha: remoteSha, parked: &parked) {
+            localSha = remoteSha
         }
         if localSha != remoteSha {
             // `merge-base --is-ancestor` signals via exit code, which `run`
@@ -678,6 +779,27 @@ public actor GitManager {
             return .finished(.alreadyUpToDate)
         }
         return .ready(remoteSha: remoteSha)
+    }
+
+    /// After a push that was stopped at its limit and never reached the remote,
+    /// put the branch back on the remote head it was rebased from. Left alone,
+    /// it reads as diverged and waits for a person. Returns whether it did.
+    ///
+    /// Only when both heads are exactly as that attempt left them, so what is
+    /// dropped is Crow's own rewrite and nothing else: the tree is clean
+    /// (checked before), the remote still has every commit, and a new commit on
+    /// either side means somebody has been here and the usual rules decide.
+    private func takeBackUnsentRewrite(
+        worktreePath: String, localSha: String, remoteSha: String, parked: inout ParkedLocalSettings?
+    ) async throws -> Bool {
+        guard let push = unconfirmedPushes.removeValue(forKey: worktreePath),
+              push.to == localSha, push.from == remoteSha else { return false }
+        // `reset --hard` would overwrite Crow's own edit to the settings file.
+        try await parkLocalSettingsIfNeeded(
+            worktreePath: worktreePath, compareRefs: ["HEAD", remoteSha],
+            requireClean: true, parked: &parked)
+        _ = try await run(["git", "-C", worktreePath, "reset", "--hard", remoteSha])
+        return true
     }
 
     // MARK: - Crow's tracked settings file (CROW-1785)
@@ -946,28 +1068,30 @@ public actor GitManager {
     /// all (`ls-remote --exit-code` exits 2 for "no matching ref"), and throws
     /// `HeadRefMissing` if it doesn't. Every other failure — network, auth, a
     /// missing base — rethrows git's own error so callers keep retrying it.
+    /// A fetch stopped at its limit isn't followed by that question: the same
+    /// remote would only be waited for again.
     private func fetchBaseAndHead(
         worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
     ) async throws -> String {
         switch head {
         case .origin:
             do {
-                _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch, branch])
-            } catch let error as GitError {
+                _ = try await runRemote(["git", "-C", worktreePath, "fetch", "origin", baseBranch, branch])
+            } catch let error as GitError where !error.isTimeout {
                 try await throwIfHeadMissing(
                     worktreePath: worktreePath, remote: "origin", label: "origin", branch: branch)
                 throw error
             }
             return "origin/\(branch)"
         case .fork(let fetchURL, let nameWithOwner, _):
-            _ = try await run(["git", "-C", worktreePath, "fetch", "origin", baseBranch])
+            _ = try await runRemote(["git", "-C", worktreePath, "fetch", "origin", baseBranch])
             let ref = Self.forkHeadRef(branch: branch)
             do {
-                _ = try await run([
+                _ = try await runRemote([
                     "git", "-C", worktreePath, "fetch", "--no-tags", fetchURL,
                     "+refs/heads/\(branch):\(ref)",
                 ])
-            } catch let error as GitError {
+            } catch let error as GitError where !error.isTimeout {
                 try await throwIfHeadMissing(
                     worktreePath: worktreePath, remote: fetchURL,
                     label: nameWithOwner.isEmpty ? fetchURL : nameWithOwner, branch: branch)
@@ -981,7 +1105,7 @@ public actor GitManager {
         worktreePath: String, remote: String, label: String, branch: String
     ) async throws {
         do {
-            _ = try await run([
+            _ = try await runRemote([
                 "git", "-C", worktreePath, "ls-remote", "--exit-code", remote, "refs/heads/\(branch)",
             ])
         } catch GitError.commandFailed(_, let exitCode, _) where exitCode == 2 {
@@ -1021,35 +1145,71 @@ public actor GitManager {
         }
     }
 
+    /// Run a git command that talks to a remote (`git -C <path> <verb> …`), and
+    /// stop it once it has been silent for its limit. Everything local goes
+    /// through `run`, which never stops anything: a rebase or a checkout ended
+    /// halfway would leave the worktree half done.
+    ///
+    /// Stopping a fetch keeps nothing of it, and git removes its own temporary
+    /// files and locks on SIGTERM, so the next one starts clean.
+    private func runRemote(_ args: [String]) async throws -> String {
+        var args = args
+        let verb = args[3]
+        // Without a terminal git prints progress only when asked. `ls-remote`
+        // has none and is over in one round trip.
+        if verb != "ls-remote" { args.insert("--progress", at: 4) }
+        let limits = limits()
+        return try await run(args, silenceLimit: verb == "push" ? limits.push : limits.fetch)
+    }
+
     /// Run a git command, returning stdout on success.
     /// `discardingOutput` sends stdout to `/dev/null` and returns `""`, for a
-    /// command whose exit code is the answer and whose output can be long: the
-    /// pipe is read only after git exits, so a full one would hang it.
-    private func run(_ args: [String], discardingOutput: Bool = false) async throws -> String {
-        let process = Process()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = args
-        process.environment = ShellEnvironment.shared.env
-        process.standardOutput = discardingOutput ? FileHandle.nullDevice : stdoutPipe
-        process.standardError = stderrPipe
-        try process.run()
-        process.waitUntilExit()
-
-        let stdoutData = discardingOutput ? Data() : stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
-        let stdout = String(data: stdoutData, encoding: .utf8) ?? ""
-        let stderr = String(data: stderrData, encoding: .utf8) ?? ""
-
-        guard process.terminationStatus == 0 else {
+    /// command whose exit code is the answer.
+    private func run(
+        _ args: [String], discardingOutput: Bool = false, silenceLimit: TimeInterval? = nil
+    ) async throws -> String {
+        let output = try GitProcess.run(
+            args, environment: environment ?? ShellEnvironment.shared.env,
+            discardingStdout: discardingOutput, silenceLimit: silenceLimit)
+        switch output.end {
+        case .exited(0):
+            return String(data: output.stdout, encoding: .utf8) ?? ""
+        case .exited(let code):
             throw GitError.commandFailed(
-                command: args.joined(separator: " "),
-                exitCode: process.terminationStatus,
-                stderr: stderr
-            )
+                command: args.joined(separator: " "), exitCode: code,
+                stderr: GitProcess.withoutProgress(String(data: output.stderr, encoding: .utf8) ?? ""))
+        case .stalled:
+            throw GitError.timedOut(verb: args[3], path: args[2], seconds: Int(silenceLimit ?? 0))
         }
-        return stdout
+    }
+}
+
+/// One ``GitManager`` per clone, made on first use.
+private final class ManagersByClone: @unchecked Sendable {
+    private let lock = NSLock()
+    private var managers: [String: GitManager] = [:]
+
+    func manager(for clone: String, make: () -> GitManager) -> GitManager {
+        lock.lock()
+        defer { lock.unlock() }
+        if let manager = managers[clone] { return manager }
+        let manager = make()
+        managers[clone] = manager
+        return manager
+    }
+}
+
+/// Runs an actor on a dispatch queue of its own, so it may block.
+private final class BlockingExecutor: SerialExecutor {
+    private let queue = DispatchQueue(label: "crow.git-manager")
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedSerialExecutor()) }
+    }
+
+    func asUnownedSerialExecutor() -> UnownedSerialExecutor {
+        UnownedSerialExecutor(ordinary: self)
     }
 }
 
@@ -1158,6 +1318,10 @@ public enum BaseBehindState: Sendable, Equatable {
     /// optimization can drop real work, and `rebaseOntoBase` re-runs the same
     /// commands and reports a proper `.failed` with git's own message.
     case unknown(String)
+    /// The remote stopped answering and the fetch was stopped. Unlike
+    /// `.unknown`, don't fall through to a rebase now: it starts with the same
+    /// fetch and would wait out the same limit again.
+    case timedOut(String)
     /// The head branch doesn't exist on the remote that should hold it (for a
     /// fork PR, the fork). Unlike `.unknown`, a rebase can't do better — it
     /// would run the same fetch — so callers skip rather than fall through.
@@ -1198,6 +1362,13 @@ public enum GitError: Error, LocalizedError {
     case commandFailed(command: String, exitCode: Int32, stderr: String)
     case branchAlreadyExists(String)
     case noDefaultBranch(remote: String)
+    /// A command that talks to a remote printed nothing for `seconds` and was stopped.
+    case timedOut(verb: String, path: String, seconds: Int)
+
+    var isTimeout: Bool {
+        if case .timedOut = self { return true }
+        return false
+    }
 
     public var errorDescription: String? {
         switch self {
@@ -1207,6 +1378,9 @@ public enum GitError: Error, LocalizedError {
             return "Branch '\(branch)' already exists"
         case .noDefaultBranch(let remote):
             return "Could not determine default branch for remote '\(remote)'"
+        case .timedOut(let verb, let path, let seconds):
+            return "git \(verb) got no answer for \(seconds) s in \(path), so Crow stopped it. "
+                + "The connection was probably dropped; check that the remote is reachable."
         }
     }
 }
