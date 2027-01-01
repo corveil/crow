@@ -188,4 +188,33 @@ struct TerminalCockpitRepaintTests {
 
         #expect(rig.cockpit.selectWindow(group: rig.group, index: 9, repaint: true) == false)
     }
+
+    /// `lines` cuts the history off at the newest ones and keeps the whole
+    /// screen; without it the replay holds every line.
+    @Test func replaysOnlyTheNewestLinesWhenAsked() async throws {
+        let rig = try Rig()
+        defer { rig.tearDown() }
+        try rig.controller.newSessionDetached(
+            configPath: "/dev/null",
+            command: "/bin/sh -c 'seq -f row-%g 1 500; echo ALL-PRINTED; while :; do sleep 1; done'")
+        let session = TerminalCockpit.sessionName
+        let printed = await Self.waitUntil(5) {
+            (try? rig.controller.capturePane(target: "\(session):0"))?.contains("ALL-PRINTED") == true
+        }
+        #expect(printed)
+        let screen = try #require(rig.cockpit.windowSize(group: session)).rows
+
+        func rows(_ lines: Int?) -> [String] {
+            let frame = rig.cockpit.replayData(group: session, index: 0, lines: lines) ?? Data()
+            return String(decoding: frame, as: UTF8.self)
+                .components(separatedBy: "\r\n").filter { $0.contains("row-") }
+        }
+        let all = rows(nil)
+        #expect(all.count == 500)
+        #expect(all.first?.hasSuffix("row-1") == true)
+        // The screen holds the newest rows, ALL-PRINTED and the cursor's line.
+        let short = rows(100)
+        #expect(short.count == 100 + screen - 2)
+        #expect(short.last == "row-500")
+    }
 }

@@ -200,7 +200,8 @@ enum TerminalWebSocket {
                                 // in-place agent switches replay again since the frame
                                 // stopped painting the screen one row low (CROW-1403).
                                 if control.replay != false,
-                                   let replay = cockpit.replayData(group: group, index: window) {
+                                   let replay = cockpit.replayData(
+                                       group: group, index: window, lines: control.lines) {
                                     continuation.yield(replay)
                                 }
                             }
@@ -273,6 +274,9 @@ private struct TerminalControl: Decodable {
     /// the attach or the replay already paints those, and a redraw on top would
     /// be a second paint. Omitted or `false` selects as before.
     let repaint: Bool?
+    /// `select-window` only: how many of the pane's newest history lines to
+    /// replay. Omitted (and every older web client omits it) replays them all.
+    let lines: Int?
     /// When `true`, skip the PTY ioctl if the tmux window is already this size
     /// so a tab-refocus can reclaim `window-size latest` without a same-size
     /// SIGWINCH (CROW-1162). Omitted/`false` always resizes (ordinary fit).
