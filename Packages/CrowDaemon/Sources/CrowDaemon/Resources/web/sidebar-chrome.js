@@ -85,7 +85,10 @@ function onLoopbackHost() {
 async function webAccessLost() {
   if (onLoopbackHost()) return null;
   try {
-    const res = await fetch('/auth/check', { cache: 'no-store', headers: { Accept: 'application/json' } });
+    // Limited: on a dead link it would wait for minutes, and no later
+    // disconnect asks again while it does.
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined;
+    const res = await fetch('/auth/check', { cache: 'no-store', headers: { Accept: 'application/json' }, signal });
     if (res.status === 401) return 'expired';
     if (res.status !== 403) return null;
     return (await res.json()).error === 'remote_access_off' ? 'off' : null;

@@ -132,6 +132,15 @@ enum RPCWebSocketHandler {
                             // localhost callback (crow#1616).
                             let request = localDirect ? decoded : ClaudeAuthRPC.forRemotePeer(decoded)
 
+                            // The page asks a quiet socket whether its link is
+                            // alive (rpc.js, linkPing). Answered here and not
+                            // dispatched: a stalled main actor soon holds every
+                            // permit, and the page would take crowd for gone.
+                            if request.method == "ping" {
+                                Self.emit(.success(id: request.id, result: [:]), to: outCont)
+                                continue
+                            }
+
                             // Bound to this connection, so the hub answers them
                             // (crow#1620). Laned per session: a subscribe and an
                             // unsubscribe for one session run in the order sent.

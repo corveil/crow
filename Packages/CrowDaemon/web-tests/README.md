@@ -376,6 +376,21 @@ content DOM. The shipped markup carries the particle crow host
 (`#conn-cover-brand`, CROW-1471) with its `/brand.svg` fallback above the
 "Disconnected" title, and none on the session-expired scrim.
 
+## `dead-link.test.js` — a link that dies without closing anything
+
+Loads the client on a clock the test moves, with a fake crowd at the other end
+of a link it can slow down, stall or cut. A cut link says nothing: no answer, no
+`onclose`.
+
+Coverage: a good link carrying no pings; a dead one noticed within 16 s, with
+the cover, the reconnect, the boards read again, the live events resumed from
+their cursor, and a write that was in flight refused and never sent again; a
+slow link keeping its socket, or losing it once and not over and over; a busy
+crowd, with and without `ping`; an hour's sleep; a hidden tab with one timer a
+minute, and coming back to it; `online` and `offline`; a connect that hangs; and
+the terminal's socket going and coming back with `/rpc`, or staying when it
+still brings something.
+
 ## `remote-access-off.test.js` — a remote tab when no web password is set
 
 Same harness as `disconnect-cover.test.js`, with `/auth/check` answering 403.
