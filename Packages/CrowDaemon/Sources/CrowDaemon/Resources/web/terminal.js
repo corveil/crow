@@ -1171,7 +1171,7 @@ const SYNC_OUTPUT_OFF = '\x1b[?2026l';
 function writeTerminalFrame(data) {
   const bytes = new Uint8Array(data);
   const replay = isReplayFrame(bytes);
-  noteTerminalFrame(replay);
+  noteTerminalFrame(replay, bytes);
   const buf = term.buffer && term.buffer.active;
   const hold = replay && !!buf && buf.viewportY < buf.baseY;
   if (hold) term.write(SYNC_OUTPUT_ON);
@@ -1433,7 +1433,7 @@ function selectWindow(win, opts) {
 // (#935 review):
 //
 //   * One replay at a time (`replayWait`).
-//   * A heal needs output that scrolled (`scrollbackHasHoles`) in view: rows
+//   * A heal needs output with possible holes (`scrollbackDirty`) in view: rows
 //     down to `scrollbackSyncMark` came from a replay and have no holes.
 //   * Heals are HYDRATE_MIN_INTERVAL_MS apart, and so is a fetch of everything
 //     because of holes, which also happens only once per arrival at the top.
@@ -1448,8 +1448,7 @@ const REPLAY_WAIT_MAX_MS = 120000;
 let replayWait = null; // { lines, then } while a replay we asked for is on its way
 let replayWaitTimer = null;
 let scrollbackPartial = false; // the last replay stopped short of the pane's oldest line
-let scrollbackDirty = true; // live output arrived after the last replay, maybe thinned
-let replayedScreen = null; // the screen's rows above the cursor, as the last replay left them
+let scrollbackDirty = true; // live output since the last replay may have lines missing
 let scrollbackSyncMark = null; // xterm marker: every row down to it came from a replay
 // The menu's Clear emptied this page's buffer, and no replay has filled it since.
 // The pane still holds what was cleared, so a fetch would bring all of it back:
@@ -1526,10 +1525,28 @@ function isReplayFrame(bytes) {
   return true;
 }
 
+// Output that stays on one row: what typing and editing a command line looks
+// like. Text, CR, BS, BEL, and the sequences tmux uses for them.
+const ROW_TEXT = /^(?:[\x08\x0d\x07\x20-\x7e\x80-\xff]|\x1b\[[0-9;]*[@CDGKPXm]|\x1b\[\?(?:12|25|2026)[hl]|\x1b\(B)*$/;
+
+// Whether a message may mean lines left the screen, which are the only ones that
+// can be missing. That takes a line feed, a scroll, or a redraw that visits other
+// rows, so anything not known to stay on the cursor's row counts. A wrong guess
+// costs one fetch too many, never a line missing without a word. What the screen
+// looks like afterwards says nothing: Ctrl-L leaves the same prompt whatever was
+// printed before it. Nor does how far the buffer grew: tmux repaints instead of
+// scrolling, so a burst of 2,000 lines adds 0 to 6 rows.
+function mayLeaveCursorRow(bytes) {
+  let text = '';
+  for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+  return !ROW_TEXT.test(text);
+}
+
 // Per-message bookkeeping, in the order the messages arrive. A replay was
 // captured after everything sent before it, so only later output can have holes.
-function noteTerminalFrame(replay) {
-  scrollbackDirty = !replay;
+function noteTerminalFrame(replay, bytes) {
+  if (replay) scrollbackDirty = false;
+  else if (!scrollbackDirty) scrollbackDirty = mayLeaveCursorRow(bytes);
 }
 
 // A replay is in the buffer and the reader is back in place.
@@ -1542,8 +1559,6 @@ function noteReplayDrawn() {
   const lines = replayWait && replayWait.lines;
   scrollbackPartial = !!lines && buf.baseY + term.rows >= lines;
   scrollbackCleared = false;
-  replayedScreen = [];
-  for (let i = 0; i < buf.cursorY; i++) replayedScreen.push(bufferRowText(buf, buf.baseY + i));
   // On the last row of history, not on the screen: xterm drops a marker when its
   // row is erased, and tmux erases the screen's rows all the time.
   if (scrollbackSyncMark) scrollbackSyncMark.dispose();
@@ -1565,21 +1580,10 @@ function fetchAllScrollback(then) {
   requestReplay(undefined, then);
 }
 
-// Whether live output since the last replay may have lines missing. Only lines
-// that left the screen can be: until something scrolls, the rows the replay left
-// above the cursor are still there. How many rows arrived says nothing. tmux
-// repaints instead of scrolling, so a burst of 2,000 lines adds 0 to 6 of them.
-function scrollbackHasHoles() {
-  if (!scrollbackDirty) return false;
-  const buf = term && term.buffer && term.buffer.active;
-  if (!buf || !replayedScreen || !replayedScreen.length) return true;
-  return !replayedScreen.every((text, i) => text !== null && bufferRowText(buf, buf.baseY + i) === text);
-}
-
 // Whether a shell's buffer may lack lines the pane has: older ones not fetched
 // yet, or live output that came thinned. What the user cleared isn't missing.
 function scrollbackIncomplete() {
-  return !activeSurfaceIsAgent() && !scrollbackCleared && (scrollbackPartial || scrollbackHasHoles());
+  return !activeSurfaceIsAgent() && !scrollbackCleared && (scrollbackPartial || scrollbackDirty);
 }
 
 // Run `fn` once xterm holds the pane's whole history: right away when it does.
@@ -1601,7 +1605,6 @@ function resetScrollbackSync() {
   if (replayWait) replayWait.then = []; // meant for the buffer being left
   finishReplayWait();
   scrollbackDirty = true;
-  replayedScreen = null;
   scrollbackCleared = false;
   topFetchDue = false;
   lastHydrateAt = 0; // the new surface gets its own budget, not the old one's
@@ -1663,7 +1666,7 @@ function verifyScrollbackAfterAttach() {
 // fetches those again.
 function healScrollback() {
   if (activeSurfaceIsAgent()) return; // CROW-1048
-  if (replayWait || !scrollbackHasHoles()) return;
+  if (replayWait || !scrollbackDirty) return;
   const buf = term.buffer.active;
   const mark = scrollbackSyncMark;
   if (mark && !mark.isDisposed && buf.viewportY + term.rows <= mark.line + 1) return;

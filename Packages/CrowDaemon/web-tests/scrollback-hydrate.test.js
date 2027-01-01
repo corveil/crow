@@ -100,10 +100,7 @@ function setup({ agentSurface = false, usesAltScreen = false, baseY = 0, viewpor
   pane = history;
   fake = {
     rows: ROWS, cols: 120,
-    // Row `baseY + i` is the i-th row of the pane's screen, so its text changes
-    // when the pane scrolls and not when a character is echoed.
-    buffer: { active: { baseY, viewportY, cursorY: 5,
-      getLine(row) { const text = `line ${pane + row - this.baseY}`; return { translateToString: () => text }; } } },
+    buffer: { active: { baseY, viewportY, cursorY: 5 } },
     moves: 0,
     scrollToTop() { this.moves++; },
     scrollToBottom() { this.moves++; },
@@ -299,7 +296,7 @@ console.log('\n  scrolling up into live output');
   T.writeTerminalFrame(bytes('sent before the capture'));
   land();
   check('output sent before the replay is in the replay', T.scrollbackDirty === false);
-  T.writeTerminalFrame(bytes('sent after'));
+  T.writeTerminalFrame(bytes('sent after\r\n'));
   check('output sent after it may have holes', T.scrollbackDirty === true);
 }
 for (const usesAltScreen of [true, false]) {
@@ -397,15 +394,6 @@ console.log('\n  search and select all work on the whole history');
   T.withAllScrollback(() => { ran = 'typed'; });
   check('and still does after typing, which scrolls nothing (#2099 review)', ran === 'typed' && selects().length === 2);
 
-  attach({ history: 300 });
-  fake.buffer.active.cursorY = 0;
-  T.requestReplay();
-  land();
-  echo();
-  ran = 0;
-  T.withAllScrollback(() => { ran = 'early'; });
-  check('with the cursor on the first row there is nothing to compare, so it is fetched', ran === 0);
-
   attach({ history: 0 });
   output(5000);
   ran = 0;
@@ -456,6 +444,51 @@ console.log('\n  search and select all work on the whole history');
   attach();
   e = key({ key: 'a', ctrlKey: true });
   check('Ctrl+A still goes to the shell', T.handleTerminalKey(e) === true && selects().length === 1);
+}
+
+// ---- What may have lines missing (#2099 review) -----------------------------
+
+console.log('\n  only output that leaves the cursor’s row can have lines missing');
+{
+  // Messages recorded from tmux, for bash and zsh.
+  const after = (...frames) => {
+    attach({ history: 300 });
+    frames.forEach((f) => T.writeTerminalFrame(bytes(f)));
+    return T.scrollbackDirty;
+  };
+  const typing = {
+    'a character': ['a'],
+    'several': ['\bab', 'cde'],
+    'UTF-8, cut anywhere': ['\xc3', '\xa9'],
+    'backspace in bash': ['\x1b[?2026h\b\x1b[K\x1b[?2026l'],
+    'backspace in zsh': ['\b \b'],
+    'an insert in the middle': ['Zg\b'],
+    'Ctrl-U in zsh': ['\x1b[3G        \x1b[3G'],
+    'a coloured word': ['\x1b[32mls\x1b(B\x1b[m'],
+    'the bell': ['\x07'],
+  };
+  for (const [name, frames] of Object.entries(typing)) check(`not ${name}`, after(...frames) === false);
+  const moved = {
+    'Enter': ['\r\n', '$ '],
+    'Ctrl-L at a two-line prompt': ['\x1b[?2026h\r\x1b[J\x1b[H\x1b[K~/proj\r\n$ \x1b[?2026l'],
+    'a scroll': ['\x1b[13S'],
+    'a move to another row': ['\x1b[7dx'],
+    '  ... by both coordinates, whichever row that is': ['\x1b[7;1Hx'],
+    'an erase below': ['\x1b[J'],
+    'a sequence cut off by the end of a message': ['\x1b[1', '3S'],
+    'a sequence nobody listed': ['\x1bM'],
+  };
+  for (const [name, frames] of Object.entries(moved)) check(`${name}`, after(...frames) === true);
+
+  // Ctrl-L, 20,000 lines, Ctrl-L: the screen and the cursor are where they were.
+  attach({ history: 300 });
+  burst(20000, 3);
+  T.writeTerminalFrame(bytes(moved['Ctrl-L at a two-line prompt'][0]));
+  let ran = 0;
+  T.withAllScrollback(() => { ran = edge(); });
+  check('the same prompt on a clean screen does not hide a burst before it', ran === 0 && asked().lines === undefined);
+  land();
+  check('  ... and Select all gets every line', ran === 20300);
 }
 
 // ---- Clear (#2099 review) --------------------------------------------------
