@@ -206,8 +206,6 @@ extension CIQueueController {
     }
 
     nonisolated static func iso(_ date: Date) -> String {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime]
-        return f.string(from: date)
+        SharedISO8601.plain.string(from: date)
     }
 }
