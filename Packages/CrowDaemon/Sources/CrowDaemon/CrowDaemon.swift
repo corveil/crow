@@ -898,7 +898,8 @@ public enum CrowDaemon {
         // hour, and never writes to it.
         let mergeNumbers = await MainActor.run {
             startMergeNumbers(
-                appState: appState, storeURL: store.storeURL, devRoot: options.devRoot, eventHub: eventHub)
+                appState: appState, tracker: tracker, storeURL: store.storeURL, devRoot: options.devRoot,
+                eventHub: eventHub)
         }
 
         // Release records, and following each planned release from its tag to
