@@ -1,3 +1,4 @@
+import CrowCore
 import Foundation
 
 /// The event store's schema, as forward-only migrations (CROW-1619).
@@ -5,7 +6,8 @@ import Foundation
 /// `PRAGMA user_version` holds how many migrations have run. Opening a store
 /// runs every migration past that, each in its own transaction, and never
 /// rewrites one that has shipped: a change is a new migration appended to
-/// `migrations`.
+/// `migrations`. An index that only makes a read faster isn't one: it goes in
+/// `queryIndexes`.
 enum AgentEventStoreSchema {
     /// The schema version this build writes, `migrations.count`.
     static var version: Int { migrations.count }
@@ -174,7 +176,58 @@ enum AgentEventStoreSchema {
         ],
     ]
 
-    /// Sets the connection's pragmas, then runs the migrations it lacks.
+    /// An index that makes a read faster and changes no answer.
+    struct QueryIndex: Sendable {
+        let name: String
+        let table: String
+        let create: String
+
+        init(_ name: String, on table: String, _ columns: String, where condition: String) {
+            self.name = name
+            self.table = table
+            self.create = "CREATE INDEX IF NOT EXISTS \(name) ON \(table)(\(columns)) WHERE \(condition)"
+        }
+    }
+
+    // SQLite reads by a partial index only when the query states the index's
+    // condition, so each is written once, here, for both. They are literals,
+    // not parameters: a parameter's value isn't known when it plans.
+
+    /// The main conversation's task lists.
+    static let isMainTaskList = "kind = '\(AgentItemKind.todoList.rawValue)' AND parent_item_id IS NULL"
+    /// Tasks that are over. The live ones are read by `agent_tasks_status`.
+    static let isEndedTask = "status != '\(AgentTaskStatus.running.rawValue)'"
+    /// Turns that have reported their tokens, which one does when it ends.
+    static let hasTokens = "total_input_tokens IS NOT NULL"
+
+    /// What a snapshot reads by, so that its time follows the page and not the
+    /// session's age. Without them it reads every item, task and turn.
+    ///
+    /// They don't raise `version`: an older crowd refuses a newer schema, and
+    /// going back a version would hide every SDK session's history. An index
+    /// needs no such guard: SQLite keeps it right whichever build writes. A
+    /// new file gets them in `open`; an older one from
+    /// `AgentEventStore.buildQueryIndexes`, after startup.
+    ///
+    /// Each is partial, so the rows a streaming session updates over and over
+    /// (its items, running tasks and open turn) aren't in it.
+    static let queryIndexes = [
+        QueryIndex("agent_items_task_list", on: "agent_items",
+                   "session_id, updated_session_seq, ordinal", where: isMainTaskList),
+        QueryIndex("agent_tasks_ended_item", on: "agent_tasks",
+                   "session_id, item_id", where: isEndedTask),
+        QueryIndex("agent_turns_tokens", on: "agent_turns",
+                   "session_id, total_input_tokens, output_tokens", where: hasTokens),
+    ]
+
+    /// Whether the database has the index `name`.
+    static func hasIndex(_ db: SQLiteConnection, _ name: String) throws -> Bool {
+        try db.first("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?", [.text(name)]) { _ in true }
+            ?? false
+    }
+
+    /// Sets the connection's pragmas, then runs the migrations it lacks. A new
+    /// file also gets its `queryIndexes`, which cost nothing while it is empty.
     static func open(_ db: SQLiteConnection, inMemory: Bool) throws {
         // Before any table exists, so a new file is created incremental.
         try db.run("PRAGMA auto_vacuum = INCREMENTAL")
@@ -194,6 +247,9 @@ enum AgentEventStoreSchema {
                 // build, never outside input.
                 try db.run("PRAGMA user_version = \(index + 1)")
             }
+        }
+        if current == 0 {
+            for index in queryIndexes { try db.run(index.create) }
         }
     }
 }
