@@ -57,9 +57,9 @@ public actor AgentEventStore {
 
     /// A long delete or vacuum runs in steps, so other sessions' appends and
     /// reads get in between. A step commits once it has worked this long or
-    /// deleted `stepRows`, whichever is first: time bounds the reads when the
-    /// file isn't cached or a row is large, rows bound the pages its commit
-    /// writes when it is.
+    /// deleted `stepRows` from one table, whichever is first: time bounds the
+    /// reads when the file isn't cached or a row is large, rows bound the pages
+    /// its commit writes when it is.
     private var stepTime: Duration = .milliseconds(15)
     private static let stepRows = 400
     /// Rows deleted between two looks at the clock. Few, because a row can be
@@ -763,8 +763,9 @@ public actor AgentEventStore {
     ///   that failed to load can't wipe the projections.
     /// - Then `PRAGMA incremental_vacuum` returns the free pages.
     ///
-    /// Everything that grows with a session's length runs in steps, and the
-    /// store serves other calls between them. Throws `CancellationError` when
+    /// Everything that grows with a session's length, or with how many are
+    /// gone, runs in steps, and the store serves other calls between any two,
+    /// also when each belongs to another session. Throws `CancellationError` when
     /// its task is cancelled between two steps; the next prune finishes.
     @discardableResult
     public func prune(liveSessionIDs: Set<UUID>? = nil) async throws -> AgentPruneReport {
@@ -776,6 +777,9 @@ public actor AgentEventStore {
             for session in try withDB({ try knownSessions($0) }) where !live.contains(session) {
                 try await deleteSession(session)
                 report.sessionsDeleted.append(session)
+                // Many short sessions, each gone in one step, would otherwise
+                // hold the store for as long as one long session.
+                try await pauseBetweenSteps()
             }
             report.sessionsDeleted.sort { $0.uuidString < $1.uuidString }
         }
@@ -812,7 +816,7 @@ public actor AgentEventStore {
         }
         while !marked.isEmpty {
             report.eventsDeleted += try deleteMarkedEventsStep(&marked)
-            if !marked.isEmpty { try await pauseBetweenSteps() }
+            try await pauseBetweenSteps()
         }
         try withDB { db in
             try db.run("DELETE FROM agent_command_receipts WHERE accepted_at < ?", [.double(receiptCutoff)])
@@ -884,6 +888,7 @@ public actor AgentEventStore {
                     deleted += step.deleted
                     guard step.finished else { return }
                     left.removeLast()
+                    if ContinuousClock.now >= deadline { return }
                 }
             }
         }

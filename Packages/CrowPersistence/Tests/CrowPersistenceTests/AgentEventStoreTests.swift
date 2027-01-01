@@ -1325,6 +1325,43 @@ import Testing
         #expect(try await Self.rawRows(store, "PRAGMA freelist_count") == [["0"]])
     }
 
+    /// Many short sessions, each deleted in one step, leave the store to
+    /// others as often as one long session does, and can be stopped as soon.
+    @Test func manyShortDeletesLetOtherSessionsInToo() async throws {
+        let store = try AgentEventStore.inMemory()
+        let kept = UUID()
+        let gone = (0..<12).map { _ in UUID() }
+        for session in [kept] + gone { try await Self.appendLong(store, session, turns: 1) }
+        // Long enough that no session needs a second step.
+        let stopped = Pauses([5: { withUnsafeCurrentTask { $0?.cancel() } }])
+        await store.setSteps(time: .seconds(60)) { await stopped.pause() }
+        await #expect(throws: CancellationError.self) {
+            try await Task { try await store.prune(liveSessionIDs: [kept]) }.value
+        }
+        #expect(try await Self.rawRows(store, "SELECT session_id FROM agent_streams").count == 1 + 12 - 5)
+
+        let pauses = Pauses([3: { try? await Self.appendLong(store, kept, turns: 1, from: 1) }])
+        await store.setSteps(time: .seconds(60)) { await pauses.pause() }
+        #expect(try await store.prune(liveSessionIDs: [kept]).sessionsDeleted.count == 7)
+        #expect(await pauses.count >= 7)
+        #expect(try await Self.rawRows(store, "SELECT session_id FROM agent_streams") == [[kept.uuidString]])
+        #expect(try await store.snapshot(session: kept).items.count == 20)
+    }
+
+    /// So do many sessions with only a few old events each.
+    @Test func aFewOldEventsOfManySessionsGoInStepsToo() async throws {
+        let clock = TestClock()
+        let store = try AgentEventStore.inMemory(
+            retention: AgentEventRetention(eventAge: 60, minimumEventsPerSession: 5, receiptAge: 3_600),
+            now: { clock.now })
+        for _ in 0..<6 { try await Self.appendLong(store, UUID(), turns: 1) }
+        clock.advance(120)
+        let pauses = Pauses()
+        await store.setSteps(time: .zero) { await pauses.pause() }
+        #expect(try await store.prune().eventsDeleted == 6 * 6)
+        #expect(await pauses.count >= 6)
+    }
+
     /// A reader in the middle of a delete never replays across the gap.
     @Test func aHalfDeletedSessionAsksItsReaderForASnapshot() async throws {
         let store = try AgentEventStore.inMemory()
