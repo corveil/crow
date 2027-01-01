@@ -81,12 +81,7 @@ public enum StartWorkCloneScan {
 
     /// Where a linked worktree's `.git` file leads.
     static func linkedClone(ofWorktree worktree: String) -> Link {
-        guard let text = try? String(contentsOfFile: "\(worktree)/.git", encoding: .utf8),
-              let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("gitdir:") })
-        else { return .unreadable(pointsTo: nil) }
-        let raw = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
-        guard !raw.isEmpty else { return .unreadable(pointsTo: nil) }
-        let gitdir = absolute(raw, from: worktree)
+        guard let gitdir = gitdir(ofWorktree: worktree) else { return .unreadable(pointsTo: nil) }
 
         // `commondir` is git's own link from a worktree's gitdir to the
         // clone's `.git`; with the gitdir gone, fall back to its shape.
@@ -107,6 +102,16 @@ public enum StartWorkCloneScan {
         guard FileManager.default.fileExists(atPath: "\(clone)/.git", isDirectory: &isDir), isDir.boolValue
         else { return .unreadable(pointsTo: clone) }
         return .clone(realPath(clone))
+    }
+
+    /// The folder a `.git` file's `gitdir:` line names, or nil when it can't
+    /// be read.
+    static func gitdir(ofWorktree worktree: String) -> String? {
+        guard let text = try? String(contentsOfFile: "\(worktree)/.git", encoding: .utf8),
+              let line = text.split(whereSeparator: \.isNewline).first(where: { $0.hasPrefix("gitdir:") })
+        else { return nil }
+        let raw = line.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+        return raw.isEmpty ? nil : absolute(raw, from: worktree)
     }
 
     public static func origin(ofClone clone: String) -> StartWorkRemote? {

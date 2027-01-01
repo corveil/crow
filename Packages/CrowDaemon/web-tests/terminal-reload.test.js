@@ -114,7 +114,7 @@ function fakeTerm() {
     reset() { this.resets++; },
     buffer: { active: { viewportY: 0, baseY: 0 } },
     getSelection() { return ''; },
-    selectAll() {}, clear() {}, write() {}, focus() {},
+    selectAll() {}, clear() {}, write(_, cb) { if (cb) cb(); }, focus() {},
   };
 }
 // Put the app in "session <kind> selected, one terminal attached" and paint.
@@ -337,6 +337,12 @@ function selectWindowCount(sock) {
   return sock.sent.filter((d) => { try { return JSON.parse(d).type === 'select-window'; } catch (_) { return false; } }).length;
 }
 
+// crowd's replay arrives and leaves `baseY` lines of history.
+function landReplay(sock, baseY) {
+  lastTerm.buffer.active.baseY = baseY;
+  sock._onmessage({ data: window.Uint8Array.from(Buffer.from('\x1b[H\x1b[2J\x1b[3J$ ')).buffer });
+}
+
 console.log('\nCROW-1027: a reload that rebuilds a one-screen buffer self-heals:');
 {
   mount('work'); // shell surface — activeTerminal carries no agent_surface flag
@@ -345,10 +351,10 @@ console.log('\nCROW-1027: a reload that rebuilds a one-screen buffer self-heals:
   sock.fireOpen(); // onopen → selectWindow (initial) + armScrollbackHeal
   const initial = selectWindowCount(sock);
   check('initial attach selected the window once', initial === 1);
-  lastTerm.buffer.active.baseY = 0; // daemon replay landed one screen tall
+  landReplay(sock, 0); // one screen tall
   fireTimersAt(T.SCROLLBACK_HEAL_MS);
   check('dead wheel triggers one re-capture', selectWindowCount(sock) === initial + 1);
-  lastTerm.buffer.active.baseY = 42; // the re-capture rebuilt real history
+  landReplay(sock, 42); // the re-capture rebuilt real history
   fireTimersAt(T.SCROLLBACK_HEAL_MS);
   check('a healthy buffer stops re-capturing', selectWindowCount(sock) === initial + 1);
   check('the wheel is live again (baseY > 0)', lastTerm.buffer.active.baseY > 0);
@@ -359,11 +365,35 @@ console.log('\nCROW-1027: a healthy attach never re-captures:');
   mount('work');
   T.reloadTerminal();
   const sock = sockets[sockets.length - 1];
-  lastTerm.buffer.active.baseY = 30; // scrollback already present when onopen fires
   sock.fireOpen();
+  landReplay(sock, 30);
   const n = selectWindowCount(sock);
   fireTimersAt(T.SCROLLBACK_HEAL_MS);
   check('no extra select-window on a healthy buffer', selectWindowCount(sock) === n);
+}
+
+// The check used to run 250 ms after open whether or not the replay had arrived.
+// With `baseY` still 0 then, it asked for the whole history again, and typing
+// waited behind that copy too.
+console.log('\na slow replay is waited for, not asked for again:');
+{
+  mount('work');
+  T.reloadTerminal();
+  const sock = sockets[sockets.length - 1];
+  sock.fireOpen();
+  sock._onmessage({ data: window.Uint8Array.from(Buffer.from('$ ')).buffer }); // the attach's own paint
+  for (let i = 0; i < 5; i++) fireTimersAt(T.SCROLLBACK_HEAL_MS);
+  check('no second request while the first is on its way', selectWindowCount(sock) === 1);
+  landReplay(sock, 1999);
+  check('nor once it has landed with history', selectWindowCount(sock) === 1);
+
+  mount('work');
+  T.reloadTerminal();
+  const late = sockets[sockets.length - 1];
+  late.fireOpen();
+  fireTimersAt(T.SCROLLBACK_HEAL_MS);
+  landReplay(late, 0);
+  check('one that lands late and one screen tall is still re-captured', selectWindowCount(late) === 2);
 }
 
 console.log('\nCROW-1027: self-heal is bounded and never loops:');
@@ -373,8 +403,8 @@ console.log('\nCROW-1027: self-heal is bounded and never loops:');
   const sock = sockets[sockets.length - 1];
   sock.fireOpen();
   const initial = selectWindowCount(sock);
-  lastTerm.buffer.active.baseY = 0; // stays dead however many times we re-capture
-  for (let i = 0; i < 5; i++) fireTimersAt(T.SCROLLBACK_HEAL_MS);
+  // stays dead however many times we re-capture
+  for (let i = 0; i < 5; i++) { landReplay(sock, 0); fireTimersAt(T.SCROLLBACK_HEAL_MS); }
   check('caps at SCROLLBACK_HEAL_MAX re-captures', selectWindowCount(sock) === initial + T.SCROLLBACK_HEAL_MAX);
   check('no self-heal timer left armed', timerCountAt(T.SCROLLBACK_HEAL_MS) === 0);
 }
@@ -397,14 +427,14 @@ console.log('\nCROW-1027/1023: only a TRUE alt-buffer agent skips the self-heal;
   // CROW-1023: an INLINE agent (Cursor, or an inline-rendering Claude build)
   // keeps the unified 50k and CAN land one-screen tall after a resize-then-
   // capture attach, so connect/reload still heals. Mid-session hydrate is a
-  // different gate (fireScrollbackCapture skips all agents, CROW-1048).
+  // different gate (maybeHydrateScrollback skips all agents, CROW-1048).
   mount('work');
   T.activeTerminal = { id: 't2', name: 'Claude Code', window: 4, agent_surface: true, uses_alternate_screen: false };
   T.reloadTerminal();
   const sockInline = sockets[sockets.length - 1];
   sockInline.fireOpen();
   const initialInline = selectWindowCount(sockInline);
-  lastTerm.buffer.active.baseY = 0;
+  landReplay(sockInline, 0);
   fireTimersAt(T.SCROLLBACK_HEAL_MS);
   check('inline agent: dead wheel triggers one re-capture', selectWindowCount(sockInline) === initialInline + 1);
 
@@ -417,6 +447,7 @@ console.log('\nCROW-1027/1023: only a TRUE alt-buffer agent skips the self-heal;
   const initial2 = selectWindowCount(sock2);
   lastTerm.buffer.active.baseY = 0;
   lastTerm.buffer.active.type = 'alternate';
+  landReplay(sock2, 0);
   fireTimersAt(T.SCROLLBACK_HEAL_MS);
   check('alt buffer type: no self-heal re-capture', selectWindowCount(sock2) === initial2);
 }

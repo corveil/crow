@@ -119,9 +119,11 @@ final class SessionDeletionController {
         // Slow git + filesystem work runs on a background thread so the main actor
         // stays free to render the spinner and respond to other input.
         let itemsToRemove = removable
+        let devRoot = owner.managerDevRoot()
         let cleanupError: String? = await Task.detached(priority: .utility) {
             Self.performDiskCleanup(
-                items: itemsToRemove, isReview: isReview, ownership: ownershipAfterDelete)
+                items: itemsToRemove, isReview: isReview, ownership: ownershipAfterDelete,
+                trash: devRoot.flatMap { WorktreeTrash(devRoot: $0) })
         }.value
         if isReview {
             for item in itemsToRemove { owner.cloneClaims.endRemoval(path: item.worktreePath) }
@@ -212,10 +214,15 @@ final class SessionDeletionController {
     /// string describing the first fatal failure (a worktree that could be removed
     /// neither by `git worktree remove` nor by direct directory removal).
     /// Soft failures (branch delete, prune) only get NSLog'd.
+    ///
+    /// A folder `trash` takes is renamed out of the way, and its files go in
+    /// the background. One it refuses, or any folder when it is `nil`, is
+    /// removed here, file by file.
     nonisolated static func performDiskCleanup(
         items: [WorktreeCleanupItem],
         isReview: Bool,
-        ownership: SessionService.HookOwnership
+        ownership: SessionService.HookOwnership,
+        trash: WorktreeTrash? = nil
     ) -> String? {
         var firstFatalError: String? = nil
 
@@ -225,6 +232,7 @@ final class SessionDeletionController {
             // trip the main-checkout guard below and leave the clone orphaned on disk.
             if isReview {
                 guard FileManager.default.fileExists(atPath: item.worktreePath) else { continue }
+                if trash?.discard(item.worktreePath, linkedTo: nil) == true { continue }
                 do {
                     try FileManager.default.removeItem(atPath: item.worktreePath)
                     CrowLog.info("[SessionService] Cleaned up review clone: \(item.worktreePath)")
@@ -260,24 +268,23 @@ final class SessionDeletionController {
             // whole session delete, and a settings file is not worth that.
             SessionService.reconcileMainCloneHooks(directory: item.repoPath, ownership: ownership)
 
+            if trash?.discard(item.worktreePath, linkedTo: item.repoPath) == true {
+                // The path is free from here on, and a new worktree may already
+                // be in it, so nothing below touches the path again. `prune`
+                // drops only worktrees whose folder is gone, and git won't
+                // delete a branch that a worktree has checked out.
+                pruneWorktrees(of: item)
+                deleteBranch(of: item)
+                continue
+            }
+
             var gitRemoveFailed = false
             do {
                 let removeResult = try SessionService.runShellSync(["git", "-C", item.repoPath, "worktree", "remove", "--force", item.worktreePath])
                 CrowLog.info("Removed worktree: \(item.worktreePath) \(removeResult)")
 
-                if !SessionWorktree.isProtectedBranch(item.branch) {
-                    do {
-                        _ = try SessionService.runShellSync(["git", "-C", item.repoPath, "branch", "-D", item.branch])
-                    } catch {
-                        CrowLog.info("[SessionService] Failed to delete branch \(item.branch): \(error)")
-                    }
-                }
-
-                do {
-                    _ = try SessionService.runShellSync(["git", "-C", item.repoPath, "worktree", "prune"])
-                } catch {
-                    CrowLog.info("[SessionService] Failed to prune worktree metadata: \(error)")
-                }
+                deleteBranch(of: item)
+                pruneWorktrees(of: item)
             } catch {
                 gitRemoveFailed = true
                 CrowLog.info("[SessionService] Failed to remove worktree \(item.worktreePath): \(error)")
@@ -297,6 +304,23 @@ final class SessionDeletionController {
         }
 
         return firstFatalError
+    }
+
+    private nonisolated static func deleteBranch(of item: WorktreeCleanupItem) {
+        guard !SessionWorktree.isProtectedBranch(item.branch) else { return }
+        do {
+            _ = try SessionService.runShellSync(["git", "-C", item.repoPath, "branch", "-D", item.branch])
+        } catch {
+            CrowLog.info("[SessionService] Failed to delete branch \(item.branch): \(error)")
+        }
+    }
+
+    private nonisolated static func pruneWorktrees(of item: WorktreeCleanupItem) {
+        do {
+            _ = try SessionService.runShellSync(["git", "-C", item.repoPath, "worktree", "prune"])
+        } catch {
+            CrowLog.info("[SessionService] Failed to prune worktree metadata: \(error)")
+        }
     }
 
     /// Resolve org/repo slug from a repo's git remote URL.
@@ -568,9 +592,9 @@ extension SessionService {
     /// Run the on-disk portion of session deletion (see
     /// `SessionDeletionController.performDiskCleanup`).
     nonisolated static func performDiskCleanup(
-        items: [WorktreeCleanupItem], isReview: Bool, ownership: HookOwnership
+        items: [WorktreeCleanupItem], isReview: Bool, ownership: HookOwnership, trash: WorktreeTrash? = nil
     ) -> String? {
         SessionDeletionController.performDiskCleanup(
-            items: items, isReview: isReview, ownership: ownership)
+            items: items, isReview: isReview, ownership: ownership, trash: trash)
     }
 }

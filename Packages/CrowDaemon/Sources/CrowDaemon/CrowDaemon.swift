@@ -210,6 +210,10 @@ public enum CrowDaemon {
         await LaunchScaffold.repairStaleHooks(
             devRoot: options.devRoot, configured: options.devRootConfigured, appState: appState)
 
+        // What a deleted session's folder left behind when crowd stopped before
+        // all its files were gone. In the background: nothing waits for it.
+        if options.devRootConfigured { WorktreeTrash(devRoot: options.devRoot)?.removeLeftovers() }
+
         // Providers back both the board tracker (M-C) and the spawn engine
         // (M-E2). Zero-config at construction — it reads gh/glab/config lazily.
         let providerManager = ProviderManager()

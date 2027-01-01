@@ -92,6 +92,17 @@ import Testing
         #expect(TerminalCockpit.shouldReplayScrollback(alternateOn: false) == true)
     }
 
+    /// A shell's first replay asks for its newest lines only. A request never
+    /// reaches past what the pane keeps, and none is the whole history, which is
+    /// what an older web client gets.
+    @Test func replayLineCountStaysWithinTheHistory() {
+        #expect(TerminalCockpit.replayLineCount(nil) == TerminalCockpit.replayLines)
+        #expect(TerminalCockpit.replayLineCount(2000) == 2000)
+        #expect(TerminalCockpit.replayLineCount(.max) == TerminalCockpit.replayLines)
+        #expect(TerminalCockpit.replayLineCount(0) == 0)
+        #expect(TerminalCockpit.replayLineCount(-5) == 0)
+    }
+
     /// CROW-1043: `select-window` re-arms the pane's mouse-tracking mode so the
     /// in-place agent switch's `term.reset()` can't strand the forwarded wheel.
     /// `flags` is `#{mouse_standard_flag}#{mouse_button_flag}#{mouse_any_flag}`
