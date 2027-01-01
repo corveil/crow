@@ -132,8 +132,6 @@ public enum PageRPC {
     }
 
     private static func iso(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter.string(from: date)
+        SharedISO8601.plain.string(from: date)
     }
 }
