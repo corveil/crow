@@ -42,11 +42,12 @@ public enum HarnessTranscriptLocator {
         kind: AgentKind,
         conversationID: String?,
         cwd: String,
-        roots: Roots = .live
+        roots: Roots = .live,
+        claudeProjects: ClaudeProjectListing? = nil
     ) -> String? {
         guard let id = safeComponent(conversationID) else { return nil }
         if kind == .claudeCode {
-            return claudeFile(id: id, cwd: cwd, projectsDir: roots.claudeProjectsDir)
+            return claudeFile(id: id, cwd: cwd, projectsDir: roots.claudeProjectsDir, listing: claudeProjects)
         }
         if kind == .grok {
             return grokFile(id: id, cwd: cwd, sessionsDir: roots.grokSessionsDir)
@@ -109,20 +110,31 @@ public enum HarnessTranscriptLocator {
     /// primary Manager moved to the development root), a lookup by the
     /// current cwd alone misses the conversation for good. The fallback is
     /// still keyed on the conversation's own id, never a guess.
-    private static func claudeFile(id: String, cwd: String, projectsDir: String) -> String? {
+    private static func claudeFile(
+        id: String, cwd: String, projectsDir: String, listing: ClaudeProjectListing?
+    ) -> String? {
+        claudeFile(conversationID: id, inProjectOf: cwd, projectsDir: projectsDir)
+            ?? claudeFileInAnyProject(id: id, projectsDir: projectsDir, listing: listing)
+    }
+
+    /// The transcript in the project folder of `cwd`, where it nearly always
+    /// is. One stat.
+    static func claudeFile(conversationID: String?, inProjectOf cwd: String, projectsDir: String) -> String? {
         let slug = AgentLogSource.posixPathSlug(cwd)
-        if !slug.isEmpty {
-            let dir = (projectsDir as NSString).appendingPathComponent(slug)
-            if let hit = regularFile((dir as NSString).appendingPathComponent("\(id).jsonl")) { return hit }
-        }
-        return claudeFileInAnyProject(id: id, projectsDir: projectsDir)
+        guard let id = safeComponent(conversationID), !slug.isEmpty else { return nil }
+        let dir = (projectsDir as NSString).appendingPathComponent(slug)
+        return regularFile((dir as NSString).appendingPathComponent("\(id).jsonl"))
     }
 
     /// `<projects>/*/<id>.jsonl`, the most recently written when more than one
-    /// project holds it. Nil when none does.
-    private static func claudeFileInAnyProject(id: String, projectsDir: String) -> String? {
+    /// project holds it. Nil when none does. Looks in every project folder, or
+    /// only in those `listing` names.
+    private static func claudeFileInAnyProject(
+        id: String, projectsDir: String, listing: ClaudeProjectListing?
+    ) -> String? {
         let fm = FileManager.default
-        guard let projects = try? fm.contentsOfDirectory(atPath: projectsDir) else { return nil }
+        guard let projects = listing.map({ $0.projects(holding: "\(id).jsonl") })
+            ?? (try? fm.contentsOfDirectory(atPath: projectsDir)) else { return nil }
         var newest: (path: String, modified: Date)?
         for project in projects {
             let dir = (projectsDir as NSString).appendingPathComponent(project)
@@ -193,6 +205,46 @@ public enum HarnessTranscriptLocator {
             descending
                 ? $0.lastPathComponent > $1.lastPathComponent
                 : $0.lastPathComponent < $1.lastPathComponent
+        }
+    }
+
+    /// What is in Claude Code's project folders, read once for a caller that
+    /// looks for many transcripts in one go. Finding one by id otherwise takes
+    /// a stat in every project folder, and Claude Code deletes transcripts
+    /// after 30 days by default, so an old session's search finds nothing and
+    /// runs again each time.
+    ///
+    /// A snapshot: make one per sweep and don't keep it, or it hides the
+    /// transcript of a session that starts later.
+    final class ClaudeProjectListing {
+        /// Searches that cost about as much as reading every folder once.
+        static let worthItPast = 20
+
+        private let projectsDir: String
+        init(projectsDir: String) { self.projectsDir = projectsDir }
+
+        private lazy var projects =
+            (try? FileManager.default.contentsOfDirectory(atPath: projectsDir)) ?? []
+
+        /// Where in `projects` each transcript name is, and the projects that
+        /// couldn't be read. Names are lowercased: on a Mac they match whatever
+        /// their case, and the caller checks each file anyway.
+        private lazy var contents: (holders: [String: [Int]], unreadable: [Int]) = {
+            var holders: [String: [Int]] = [:], unreadable: [Int] = []
+            for (index, project) in projects.enumerated() {
+                let dir = (projectsDir as NSString).appendingPathComponent(project)
+                guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir) else {
+                    unreadable.append(index)
+                    continue
+                }
+                for name in names where name.hasSuffix(".jsonl") { holders[name.lowercased(), default: []].append(index) }
+            }
+            return (holders, unreadable)
+        }()
+
+        /// The projects that may hold `name`, in the folder's own order.
+        func projects(holding name: String) -> [String] {
+            ((contents.holders[name.lowercased()] ?? []) + contents.unreadable).sorted().map { projects[$0] }
         }
     }
 

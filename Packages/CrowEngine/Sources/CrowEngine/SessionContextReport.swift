@@ -50,9 +50,13 @@ public enum SessionContextReport {
 
     /// Resolve `source` to its transcript file. File-system reads: call off
     /// the MainActor.
-    static func locate(_ source: Source, roots: HarnessTranscriptLocator.Roots = .live) -> Located? {
+    static func locate(
+        _ source: Source, roots: HarnessTranscriptLocator.Roots = .live,
+        claudeProjects: HarnessTranscriptLocator.ClaudeProjectListing? = nil
+    ) -> Located? {
         HarnessTranscriptLocator.path(
-            kind: source.agentKind, conversationID: source.conversationID, cwd: source.cwd, roots: roots
+            kind: source.agentKind, conversationID: source.conversationID, cwd: source.cwd, roots: roots,
+            claudeProjects: claudeProjects
         ).map { Located(path: $0, format: source.agentKind == .codex ? .codex : .claude) }
     }
 
@@ -65,29 +69,71 @@ public enum SessionContextReport {
     static func snapshot(
         for source: Source, roots: HarnessTranscriptLocator.Roots, cache: ContextSnapshotCache
     ) -> (ContextSnapshot, Located)? {
-        // A Codex rollout is found by walking its date tree, so the resolved
-        // path is remembered per conversation and only re-checked with a stat.
-        let key = "\(source.agentKind.rawValue)|\(source.conversationID ?? "")|\(source.cwd)"
-        let located: Located
-        if let known = cache.located(key), FileManager.default.fileExists(atPath: known.path) {
-            located = known
-        } else if let found = locate(source, roots: roots) {
-            cache.remember(found, for: key)
-            located = found
-        } else {
-            return nil
-        }
-        guard let snap = cache.snapshot(path: located.path, format: located.format) else { return nil }
-        return (snap, located)
+        (known(source, roots: roots, cache: cache) ?? search(source, roots: roots, cache: cache))
+            .flatMap { read($0, cache: cache) }
     }
 
     /// Snapshots for many sources at once, keyed by session id. Off the MainActor.
     public static func snapshots(for sources: [Source]) -> [UUID: (ContextSnapshot, Located)] {
+        snapshots(for: sources, roots: .live, cache: .shared)
+    }
+
+    static func snapshots(
+        for sources: [Source], roots: HarnessTranscriptLocator.Roots, cache: ContextSnapshotCache
+    ) -> [UUID: (ContextSnapshot, Located)] {
         var out: [UUID: (ContextSnapshot, Located)] = [:]
+        var unplaced: [Source] = []
         for source in sources {
-            if let hit = snapshot(for: source) { out[source.sessionID] = hit }
+            guard let located = known(source, roots: roots, cache: cache) else {
+                unplaced.append(source)
+                continue
+            }
+            out[source.sessionID] = read(located, cache: cache)
+        }
+        // The same few sessions or the same many miss on every poll: see
+        // ``HarnessTranscriptLocator/ClaudeProjectListing``.
+        let projects = unplaced.count > HarnessTranscriptLocator.ClaudeProjectListing.worthItPast
+            ? HarnessTranscriptLocator.ClaudeProjectListing(projectsDir: roots.claudeProjectsDir) : nil
+        for source in unplaced {
+            guard let located = search(source, roots: roots, cache: cache, claudeProjects: projects) else { continue }
+            out[source.sessionID] = read(located, cache: cache)
         }
         return out
+    }
+
+    private static func cacheKey(_ source: Source) -> String {
+        "\(source.agentKind.rawValue)|\(source.conversationID ?? "")|\(source.cwd)"
+    }
+
+    /// Where `source`'s transcript was last found, if it is still there, or
+    /// its own project folder's copy: a stat or two. A Codex rollout is found by
+    /// walking its date tree, so the resolved path is remembered per
+    /// conversation and only re-checked with a stat.
+    private static func known(
+        _ source: Source, roots: HarnessTranscriptLocator.Roots, cache: ContextSnapshotCache
+    ) -> Located? {
+        if let located = cache.located(cacheKey(source)), FileManager.default.fileExists(atPath: located.path) {
+            return located
+        }
+        guard source.agentKind == .claudeCode, let path = HarnessTranscriptLocator.claudeFile(
+            conversationID: source.conversationID, inProjectOf: source.cwd, projectsDir: roots.claudeProjectsDir)
+        else { return nil }
+        let found = Located(path: path, format: .claude)
+        cache.remember(found, for: cacheKey(source))
+        return found
+    }
+
+    private static func search(
+        _ source: Source, roots: HarnessTranscriptLocator.Roots, cache: ContextSnapshotCache,
+        claudeProjects: HarnessTranscriptLocator.ClaudeProjectListing? = nil
+    ) -> Located? {
+        guard let found = locate(source, roots: roots, claudeProjects: claudeProjects) else { return nil }
+        cache.remember(found, for: cacheKey(source))
+        return found
+    }
+
+    private static func read(_ located: Located, cache: ContextSnapshotCache) -> (ContextSnapshot, Located)? {
+        cache.snapshot(path: located.path, format: located.format).map { ($0, located) }
     }
 
     /// The two flags automation gates on (CROW-1501), defined once so a gate
@@ -164,7 +210,9 @@ final class ContextSnapshotCache: @unchecked Sendable {
     private var locatedByKey: [String: SessionContextReport.Located] = [:]
     /// Drop a whole map past this many keys. A session's transcript path
     /// changes on `/clear`, so old paths would otherwise accumulate for weeks.
-    private let maxEntries = 512
+    /// Well above the sessions anyone keeps: with more sessions than this,
+    /// each sweep drops what the next one needs and reads every file again.
+    private let maxEntries = 4096
 
     func located(_ key: String) -> SessionContextReport.Located? {
         lock.lock()
