@@ -60,17 +60,11 @@ public final class MergeNumbersService {
 
         /// Reads the file an older crowd wrote, whose only wait was from
         /// approval to merge, a person's time included. Its days keep their
-        /// other counts and are read from GitHub again for this one, and an
-        /// alert on a number that is gone goes with it.
+        /// other counts, and the next read counts them again. An alert on a
+        /// number that is gone goes with it.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            days = try c.decode([MergeNumbers.Day].self, forKey: .days).map { day in
-                guard day.personWaits == nil else { return day }
-                var day = day
-                day.waits = []
-                day.complete = false
-                return day
-            }
+            days = try c.decode([MergeNumbers.Day].self, forKey: .days)
             held = try c.decode([MergeNumbers.SettingSpan].self, forKey: .held)
             shipped = try c.decodeIfPresent([MergeNumbers.SettingSpan].self, forKey: .shipped) ?? []
             alerts = try c.decode([Known<MergeNumbers.Alert>].self, forKey: .alerts).compactMap(\.value)
@@ -187,17 +181,16 @@ public final class MergeNumbersService {
             let status = appState.prStatus[session.id]
             if status?.isOpen == false { continue }
             let links = appState.links(for: session.id)
-            guard links.contains(where: { $0.linkType == .pr }),
+            // The setting is the first PR link's, as where it is enforced.
+            guard let link = links.first(where: { $0.linkType == .pr }),
+                  let (repo, number) = CIQueueTracked.parse(url: link.url),
                   SessionAutonomy.resolve(
                       session: session, links: links, worktrees: appState.worktrees(for: session.id), config: config
                   )?.mode == setting else { continue }
-            for link in links where link.linkType == .pr {
-                guard let (repo, number) = CIQueueTracked.parse(url: link.url) else { continue }
-                if status == nil {
-                    unknown[repo.lowercased(), default: []].insert(number)
-                } else {
-                    open[repo.lowercased(), default: []].insert(number)
-                }
+            if status == nil {
+                unknown[repo.lowercased(), default: []].insert(number)
+            } else {
+                open[repo.lowercased(), default: []].insert(number)
             }
         }
         return (open, unknown)
@@ -293,7 +286,7 @@ public final class MergeNumbersService {
 
     private func refresh(_ repo: String, now: Date) async throws {
         let record = state.repos[repo] ?? RepoRecord()
-        let kept = record.days.filter(\.complete)
+        let kept = record.days.filter { $0.complete && $0.personWaits != nil }
         let done = Set(kept.map(\.day))
         let missing = MergeNumbers.days(endingAt: now).filter { !done.contains($0) }
         guard let first = missing.first, let start = MergeNumbers.start(ofDay: first) else { return }
@@ -347,6 +340,8 @@ public final class MergeNumbersService {
     private static func round(_ value: Double?) -> JSONValue {
         value.map { .double(MergeNumbers.shown($0)) } ?? .null
     }
+
+    private static func count(_ value: Int?) -> JSONValue { value.map { .int($0) } ?? .null }
 
     private static func numbers(_ value: (MergeNumbers.Metric) -> Double?) -> [String: JSONValue] {
         Dictionary(uniqueKeysWithValues: MergeNumbers.Metric.allCases.map { ($0.rawValue, round(value($0))) })
@@ -415,13 +410,13 @@ public final class MergeNumbersService {
                 row["recent"] = .object(Self.numbers { MergeNumbers.value($0, over: recent) }.merging([
                     "from": .string(first.day), "to": .string(last.day),
                     "merged": .int(recent.reduce(0) { $0 + $1.merged }),
-                    "needed_person": .int(recent.reduce(0) { $0 + $1.neededPerson }),
+                    "needed_person": Self.count(MergeNumbers.neededPerson(over: recent)),
                 ]) { a, _ in a })
             }
             row["days"] = .array(record.days.reversed().map { day in
                 .object(Self.numbers { MergeNumbers.value($0, over: [day]) }.merging([
                     "day": .string(day.day), "merged": .int(day.merged), "suites": .int(day.suites),
-                    "needed_person": .int(day.neededPerson),
+                    "needed_person": Self.count(MergeNumbers.neededPerson(over: [day])),
                     "branch_updates": .int(day.branchUpdates), "unmatched_runs": .int(day.unmatchedRuns),
                     "complete": .bool(day.complete),
                 ]) { a, _ in a })

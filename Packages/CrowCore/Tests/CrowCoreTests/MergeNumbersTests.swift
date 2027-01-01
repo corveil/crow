@@ -191,7 +191,8 @@ struct MergeNumbersTests {
                 personWaits: i < 6 ? [0, 0, 0, 5, 7] : Array(repeating: 600, count: 5))
         }
         #expect(MergeNumbers.value(.personWait, over: [days[0]]) == 6, "over the PRs that waited for one")
-        #expect(days[0].neededPerson == 2)
+        #expect(MergeNumbers.neededPerson(over: [days[0]]) == 2)
+        #expect(MergeNumbers.neededPerson(over: days) == 17)
         #expect(MergeNumbers.value(.personWait, over: [days[6]]) == 600)
         #expect(MergeNumbers.Metric.personWait.target == nil)
         #expect(MergeNumbers.alerts(days, standing: [], now: Self.evening).isEmpty)
@@ -199,6 +200,22 @@ struct MergeNumbersTests {
         var slow = days
         slow[6].waits = Array(repeating: 600, count: 5)
         #expect(MergeNumbers.alerts(slow, standing: [], now: Self.evening).map(\.metric) == [.wait])
+    }
+
+    /// A day counted before the split has both waits in one number.
+    @Test func aWaitFromBeforeTheSplitIsUnknownNotZero() {
+        let old = MergeNumbers.Day(day: "2026-03-09", suites: 6, merged: 3, waits: [840], personWaits: nil)
+        let new = MergeNumbers.Day(day: Self.day, suites: 2, merged: 2, waits: [9, 9], personWaits: [0, 5])
+        for days in [[old], [old, new]] {
+            #expect(MergeNumbers.neededPerson(over: days) == nil, "a part isn't given as the whole")
+            #expect(MergeNumbers.value(.wait, over: days) == nil)
+            #expect(MergeNumbers.value(.personWait, over: days) == nil)
+        }
+        #expect(MergeNumbers.value(.suites, over: [old]) == 2)
+        // With no merges there is nothing to split.
+        let quiet = MergeNumbers.Day(day: "2026-03-09", personWaits: nil)
+        #expect(MergeNumbers.neededPerson(over: [quiet, new]) == 1)
+        #expect(MergeNumbers.value(.wait, over: [quiet, new]) == 9)
     }
 
     // MARK: Missing data

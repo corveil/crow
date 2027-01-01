@@ -256,8 +256,9 @@ public enum MergeNumbers {
             self.complete = complete
         }
 
-        /// PRs merged this day that waited for a person after their approval.
-        public var neededPerson: Int { (personWaits ?? []).count { $0 > 0 } }
+        /// Whether who its PRs waited for is known. Not on a day counted
+        /// before the split, unless nothing merged.
+        public var hasSplitWaits: Bool { personWaits != nil || merged == 0 }
     }
 
     private static let utc: Calendar = {
@@ -422,10 +423,12 @@ public enum MergeNumbers {
     }
 
     /// One number over some days. Nil when those days can't give it: no merge,
-    /// none that was approved and on Ship, or none that waited for a person.
+    /// none that was approved and on Ship, none that waited for a person, or a
+    /// wait that was counted before it was split.
     /// Never 0 for "nothing to count".
     public static func value(_ metric: Metric, over days: [Day]) -> Double? {
         let merged = Double(days.reduce(0) { $0 + $1.merged })
+        if metric == .wait || metric == .personWait, !days.allSatisfy(\.hasSplitWaits) { return nil }
         switch metric {
         case .suites: return merged > 0 ? Double(days.reduce(0) { $0 + $1.suites }) / merged : nil
         case .branchUpdates: return merged > 0 ? Double(days.reduce(0) { $0 + $1.branchUpdates }) / merged : nil
@@ -435,6 +438,13 @@ public enum MergeNumbers {
             let known = days.compactMap(\.unasked)
             return known.isEmpty ? nil : Double(known.reduce(0) { $0 + $1.count })
         }
+    }
+
+    /// PRs merged in these days that waited for a person after their approval.
+    /// Nil when any of the days can't say, so a part never reads as the whole.
+    public static func neededPerson(over days: [Day]) -> Int? {
+        guard days.allSatisfy(\.hasSplitWaits) else { return nil }
+        return days.reduce(0) { $0 + ($1.personWaits ?? []).count { $0 > 0 } }
     }
 
     static func median(_ values: [Double]) -> Double? {

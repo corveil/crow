@@ -348,6 +348,20 @@ struct MergeNumbersServiceTests {
         #expect(today["needed_person"] == .int(1))
     }
 
+    /// A session's setting is its first PR link's: that is the one Crow merges
+    /// or holds.
+    @Test func aSecondPRLinkTakesNoneOfTheSetting() {
+        for (setting, first) in [(SessionAutonomy.ship, 7), (.hold, 17)] {
+            let id = session("o/r", first, setting: setting)
+            appState.links[id]?.append(SessionLink(
+                sessionID: id, label: "PR", url: "https://github.com/o/r/pull/\(first + 1)", linkType: .pr))
+        }
+        let service = service()
+        service.noteSettings()
+        #expect(service.state.repos["o/r"]?.shipped.map(\.pr) == [7])
+        #expect(service.state.repos["o/r"]?.held.map(\.pr) == [17])
+    }
+
     /// The file a crowd from before the split wrote: its days' waits hold a
     /// person's time too, and its alert has a number that is gone.
     @Test func anOlderFileKeepsItsNotesAndCountsItsDaysAgain() async throws {
@@ -355,7 +369,7 @@ struct MergeNumbersServiceTests {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("""
         {"heldSince":\(held.timeIntervalSinceReferenceDate),"repos":{"o/r":{
-          "days":[{"day":"2026-03-18","suites":3,"merged":1,"branchUpdates":2,"waits":[840],"unmatchedRuns":0,"complete":true}],
+          "days":[{"day":"2026-03-18","suites":3,"merged":6,"branchUpdates":2,"waits":[840],"unmatchedRuns":0,"complete":true}],
           "held":[{"pr":9,"from":\(held.timeIntervalSinceReferenceDate)}],
           "alerts":[{"metric":"approval_to_merge_minutes","since":1,"value":840,"normal":58},
                     {"metric":"suites_per_merged_pr","since":1,"value":4,"normal":2}],
@@ -366,12 +380,18 @@ struct MergeNumbersServiceTests {
         #expect(service.state.repos["o/r"]?.held == [.init(pr: 9, from: held)])
         #expect(service.state.repos["o/r"]?.alerts.map(\.metric) == [.suites])
         #expect(day(service, "2026-03-18")["suites"] == .int(3), "the other counts stay until the read")
-        #expect(day(service, "2026-03-18")["ship_to_merge_minutes"] == .null)
+        #expect(day(service, "2026-03-18")["complete"] == .bool(true))
+        for row in [day(service, "2026-03-18"), row(service)["recent"]?.objectValue ?? [:]] {
+            #expect(row["merged"] == .int(6))
+            for key in ["ship_to_merge_minutes", "person_wait_minutes", "needed_person"] {
+                #expect(row[key] == .null, "\(key) isn't known yet, so not 0")
+            }
+        }
 
         gh.merge("o/r", 1, day: "2026-03-18")
         await service.refresh()
         #expect(day(service, "2026-03-18")["ship_to_merge_minutes"] == .double(10))
-        #expect(day(service, "2026-03-18")["complete"] == .bool(true))
+        #expect(day(service, "2026-03-18")["needed_person"] == .int(0))
         #expect(self.service().state == service.state, "and only once")
     }
 

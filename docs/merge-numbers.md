@@ -18,7 +18,7 @@ For each repo, one row per UTC day for the last 30 days:
 
 The targets for suites and unasked suites come from #1970. The targets for updates and Ship to merge are first guesses, and so are the alert limits below: change them in `MergeNumbers.swift` once there are weeks of days to judge them by.
 
-**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals, no PR that waited for a person or no held PR. Unasked suites are also `null` on any day before this Crow began noting which PRs are held.
+**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals, no PR that waited for a person or no held PR. Unasked suites are also `null` on any day before this Crow began noting which PRs are held. Both waits and `needed_person` are `null` on a day counted before the wait was split, and over any days that include one.
 
 **The number at the top of a repo** covers its newest days that hold at least five merges between them, going back a week at most. Its **normal** is the median day of the 14 days before those, and needs at least five days with merges and 15 merges.
 
@@ -67,7 +67,7 @@ Two limits:
 - crowd reads a PR's last 100 timeline events (commits, labels, force-pushes, reviews and draft changes). On a PR with more, the earliest ones are missing.
 - On a repo that took up `CI Gate` in the last 30 days, the days before it show no full suites, because no PR had the label yet. That lowers its normal until those days are gone.
 
-The days, those notes and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the notes on held and Ship PRs are lost. A file from before the wait was split (when it was one number, `approval_to_merge_minutes`) keeps its notes, and its 30 days are counted again once.
+The days, those notes and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the notes on held and Ship PRs are lost. A file from before the wait was split (when it was one number, `approval_to_merge_minutes`) keeps its notes, and its 30 days are counted again once, at the repo's next read. In a repo that isn't read any more, the waits stay `null` until those days are gone.
 
 ### When a number jumps
 

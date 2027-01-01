@@ -121,7 +121,8 @@ function pipelineRepoEl(repo, targets) {
   return box;
 }
 
-// How many of the merged PRs somebody had to release after their approval.
+// How many of the merged PRs somebody had to release after their approval;
+// null on days counted before crowd told the two waits apart.
 function neededPersonText(row) {
   if (row.needed_person == null) return 'No target';
   return row.needed_person + ' of ' + row.merged + ' PRs';
@@ -154,7 +155,7 @@ function pipelineDaysEl(repo, targets) {
       // What the rate is made of, to hold against `gh run list`.
       if (key === 'suites_per_merged_pr') cell.title = day.suites + ' full suites';
       if (key === 'branch_updates_per_merge') cell.title = day.branch_updates + ' branch updates';
-      if (key === 'person_wait_minutes' && day.merged) cell.title = neededPersonText(day);
+      if (key === 'person_wait_minutes' && day.merged && day.needed_person != null) cell.title = neededPersonText(day);
       row.appendChild(cell);
     }
     row.appendChild(el('td', null, String(day.merged)));

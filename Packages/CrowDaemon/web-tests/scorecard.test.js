@@ -447,6 +447,7 @@ renderMerges(numbers([mergeRepo({ recent: null, normal: none, alerts: [], error:
 check('every number is –', textOf('.merge-number .score-chip-value').join('') === '–––––');
 check('none is over', q('.merge-number.over').length === 0);
 check('says why', /too few for a rate/.test(one('.merge-recent')));
+check('an unknown count of PRs is not 0', one(metric('person_wait_minutes')) === 'Waited for a person, median–No target');
 check('a failed read is said', /HTTP 502/.test(one('.merge-error')));
 renderMerges(numbers([mergeRepo({ read_at: null, recent: null, days: [], alerts: [] })]));
 check('a repo not counted yet says so', /Not counted yet/.test(one('.merge-repo')) && q('.merge-number').length === 0);
