@@ -653,8 +653,10 @@ final class ChildSpawnRunnerTests {
             ChildSpawnRequest(parentSessionID: parent.id, work: .pr(url: "https://github.com/acme/widgets/pull/7")),
             snapshot: ChildSpawnSnapshot.read(appState, parent: parent.id))
         #expect(plan.checkout == .existingLocal)
+        try keepIndexInTheSecond(of: "local.txt", hook: "post-checkout", in: clone)
         _ = try await runner.checkOut(plan)
         #expect(try await git(["rev-parse", "HEAD"], plan.worktreePath) == tip)
+        #expect(try await indexSettles(plan.worktreePath, after: "local.txt"))
 
         // A commit that refuses takes the worktree back, and keeps the branch.
         await runner.undoCheckOut(plan)

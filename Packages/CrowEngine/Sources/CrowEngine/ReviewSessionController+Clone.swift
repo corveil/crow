@@ -1,5 +1,6 @@
 import Foundation
 import CrowCore
+import CrowGit
 import CrowPersistence
 import CrowProvider
 
@@ -85,6 +86,8 @@ extension ReviewSessionController {
                     userInfo: [NSLocalizedDescriptionKey: "Failed to clone \(repoSlug) into \(clonePath): \(error.localizedDescription)"]
                 )
             }
+            // The checkout below reads what `git status` would.
+            FreshGitIndex.settleSoon(checkout: clonePath)
         }
 
         // Defense-in-depth: clone may have "succeeded" (exit 0) but left the
@@ -182,6 +185,7 @@ extension ReviewSessionController {
         try await bestEffortGit("git", "-C", clonePath, "fetch", "origin", headBranch)
         try await bestEffortGit("git", "-C", clonePath, "checkout", headBranch)
         try await bestEffortGit("git", "-C", clonePath, "pull", "origin", headBranch)
+        FreshGitIndex.settleSoon(checkout: clonePath)
 
         // Defense-in-depth for Codex reviews (#843 review round 5): strip any
         // committed `.codex/` from the checked-out PR head before the agent

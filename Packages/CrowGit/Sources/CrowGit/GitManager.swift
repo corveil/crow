@@ -1008,6 +1008,7 @@ public actor GitManager {
     private func createWorktreeWithRetry(
         repoPath: String, worktreePath: String, args: [String], branch: String
     ) async throws {
+        defer { FreshGitIndex.settleSoon(checkout: worktreePath) }
         do {
             _ = try await run(args)
         } catch let error as GitError {

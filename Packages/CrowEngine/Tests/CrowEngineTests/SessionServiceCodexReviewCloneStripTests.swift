@@ -124,11 +124,13 @@ struct SessionServiceCodexReviewCloneStripTests {
         // The PR moves on, touching none of them.
         try write("README.md", "two\n")
         let second = try commitAndPush("two")
+        try keepIndexInTheSecond(of: "README.md", hook: "post-merge", in: clone)
         try await prepare(second)
 
         let head = git("-C", clone, "rev-parse", "HEAD").out.trimmingCharacters(in: .whitespacesAndNewlines)
         #expect(head == second, "round 2 reviews the new head, not \(first)")
         #expect(stripped(), "round 2 strips again after its pull")
+        #expect(try await indexSettles(clone, after: "README.md"))
     }
 
     /// git with no global or system config, no prompts, and a scratch `HOME`.

@@ -667,6 +667,7 @@ public struct ChildSpawnRunner: Sendable {
         if case .failure(let error) = await io.git(args, plan.repoPath) {
             throw ChildSpawnRefusal("git", "git worktree add failed in \(plan.repoPath): \(error.description)")
         }
+        FreshGitIndex.settleSoon(checkout: plan.worktreePath)
         let tracked = TrackedLocalSettings.protect(worktreePath: plan.worktreePath)
         return TrackedLocalSettings.warning(for: tracked)
     }
