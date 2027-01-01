@@ -2,6 +2,9 @@ import CrowCore
 import CrowPersistence
 import Foundation
 import Testing
+#if canImport(Glibc)
+import Glibc
+#endif
 @testable import CrowEngine
 
 /// Deleting a session renames its folder into `.crow-trash` and removes the
@@ -277,6 +280,34 @@ struct WorktreeTrashTests {
         #expect(others.count == 3)
         #expect(f.exists(deep))
         #expect(try FileManager.default.subpathsOfDirectory(atPath: f.outside) == outside)
+        #expect(f.outsideSurvived)
+    }
+
+    /// A very deep tree must not exhaust the removal thread's stack: that
+    /// crashes crowd, and again at each start. 1,000 levels are enough in a
+    /// debug build, and macOS takes long to make more. Two deep branches, so
+    /// that more than one folder is moved up in a pass.
+    @Test func removesAVeryDeepTree() throws {
+        let f = try Fixture()
+        let left = f.trashFolder + "/" + UUID().uuidString
+        for (branch, levels) in [("a", 1000), ("b", 100)] {
+            try f.write("x", to: left + "/\(branch)/file")
+            // Each folder from the one above: the whole path is too long to open.
+            var folder = open(left + "/" + branch, O_RDONLY | O_DIRECTORY)
+            for _ in 0..<levels {
+                try #require(mkdirat(folder, "d", 0o755) == 0)
+                let next = openat(folder, "d", O_RDONLY | O_DIRECTORY)
+                try #require(next >= 0)
+                close(folder)
+                folder = next
+            }
+            try #require(symlinkat(f.outside, folder, "out") == 0)
+            close(folder)
+        }
+
+        f.trash.removeLeftovers()
+        WorktreeTrash.waitUntilIdle()
+        #expect(!f.exists(f.trashFolder))
         #expect(f.outsideSurvived)
     }
 

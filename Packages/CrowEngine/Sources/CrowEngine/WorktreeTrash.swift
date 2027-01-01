@@ -119,9 +119,12 @@ public struct WorktreeTrash: Sendable {
         var problem: String?
         for attempt in 0..<3 {
             if attempt > 0 { Thread.sleep(forTimeInterval: retryPause) }
-            var removal = Removal()
-            removal.removeFolder(Array(path.utf8CString), in: AT_FDCWD, path: path)
-            guard Self.isRealFolder(path) else { return nil }
+            var removal: Removal
+            repeat {
+                removal = Removal()
+                removal.removeFolder(Array(path.utf8CString), in: AT_FDCWD, path: path)
+                guard Self.isRealFolder(path) else { return nil }
+            } while removal.movedUp
             problem = removal.problem ?? "it is not empty"
         }
         return problem
@@ -131,16 +134,27 @@ public struct WorktreeTrash: Sendable {
     /// Each folder is opened by its name in the one above with `O_NOFOLLOW`, so
     /// the pass can't be led out of it, not even by a symlink that replaces a
     /// folder while it runs.
+    ///
+    /// Each level costs an open file and a stack frame, and a runaway tree can
+    /// be thousands deep: enough to crash crowd, again at every start. So a
+    /// folder at ``maxDepth`` is moved up into the top one for the next pass.
     private struct Removal {
+        private static let maxDepth = 32
+
         /// The first failure.
         private(set) var problem: String?
+        /// Whether a deep folder now waits in the top one. Each pass makes what
+        /// is left shallower, so this ends.
+        private(set) var movedUp = false
+        private var top: Int32 = -1
 
         /// `path` is only for the report. Names stay bytes: on Linux they need
         /// not be UTF-8.
-        mutating func removeFolder(_ name: [CChar], in parent: Int32, path: String) {
+        mutating func removeFolder(_ name: [CChar], in parent: Int32, path: String, depth: Int = 0) {
             let folder = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             if folder >= 0, let listing = fdopendir(folder) {
                 defer { closedir(listing) }
+                if depth == 0 { top = folder }
                 // Read to the end first: removing while reading can skip some.
                 var entries: [(name: [CChar], isFolder: Bool)] = []
                 while let entry = readdir(listing) {
@@ -153,8 +167,14 @@ public struct WorktreeTrash: Sendable {
                 }
                 for entry in entries {
                     let child = path + "/" + entry.name.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-                    if entry.isFolder {
-                        removeFolder(entry.name, in: folder, path: child)
+                    if entry.isFolder, depth == Self.maxDepth {
+                        if renameat(folder, entry.name, top, UUID().uuidString) == 0 {
+                            movedUp = true
+                        } else {
+                            note(errno, at: child)
+                        }
+                    } else if entry.isFolder {
+                        removeFolder(entry.name, in: folder, path: child, depth: depth + 1)
                     } else if unlinkat(folder, entry.name, 0) != 0 {
                         note(errno, at: child)
                     }
