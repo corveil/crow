@@ -18,6 +18,22 @@ extension AppState {
     }
 }
 
+/// The sessions that count for each PR's merge setting, by the PR they link.
+struct PRSharingIndex {
+    private var byURL: [String: [UUID]] = [:]
+
+    @MainActor
+    init(appState: AppState) {
+        for session in appState.sessions where AutoMergeController.sessionEligibleForAutoMerge(session) {
+            guard let url = appState.links(for: session.id).first(where: { $0.linkType == .pr })?.url else { continue }
+            byURL[url.lowercased(), default: []].append(session.id)
+        }
+    }
+
+    /// In `AppState.sessions`' order. PR URLs match whatever their case.
+    func sessions(on prURL: String) -> [UUID] { byURL[prURL.lowercased()] ?? [] }
+}
+
 extension IssueTracker {
     /// The merge setting in force for `session`, or nil for a review session and
     /// for a Manager with no PR linked. See ``SessionAutonomy/resolve(session:links:worktrees:config:)``.
@@ -50,12 +66,24 @@ extension IssueTracker {
         guard let url = appState.links(for: session.id).first(where: { $0.linkType == .pr })?.url else {
             return [session.id]
         }
+        if let prSharingIndex { return [session.id] + prSharingIndex.sessions(on: url).filter { $0 != session.id } }
         let others = appState.sessions.filter { other in
             other.id != session.id && AutoMergeController.sessionEligibleForAutoMerge(other)
                 && appState.links(for: other.id).first { $0.linkType == .pr }?.url
                     .caseInsensitiveCompare(url) == .orderedSame
         }
         return [session.id] + others.map(\.id)
+    }
+
+    /// Run `pass`, which asks about many sessions, with ``sessionsSharingPR(of:)``
+    /// reading one index instead of walking every session for each. It can't go
+    /// stale: it lives for one main-actor turn, and `pass` must not add, remove
+    /// or relink a session.
+    func withPRSharingIndex(_ pass: () -> Void) {
+        guard prSharingIndex == nil else { return pass() }
+        prSharingIndex = PRSharingIndex(appState: appState)
+        defer { prSharingIndex = nil }
+        pass()
     }
 
     /// The setting `session`'s PR is known to have, or nil when none of the
@@ -301,8 +329,10 @@ extension IssueTracker {
     /// on the next poll.
     public func deliverAutonomySeeds() {
         guard onAutonomySeed != nil else { return }
-        for session in appState.sessions where session.status != .completed && session.status != .archived {
-            deliverAutonomySeed(sessionID: session.id)
+        withPRSharingIndex {
+            for session in appState.sessions where session.status != .completed && session.status != .archived {
+                deliverAutonomySeed(sessionID: session.id)
+            }
         }
     }
 
@@ -362,11 +392,16 @@ extension IssueTracker {
     /// Show each Ask me session whose PR is approved as waiting on the
     /// operator, or take that back. Runs after a poll has settled the setting.
     func applyMergeAsks(byURL: [String: PRRecord]) {
-        for session in appState.sessions { applyMergeAsk(sessionID: session.id, byURL: byURL) }
+        for session in appState.sessions { applyMergeAsk(for: session, byURL: byURL) }
     }
 
     func applyMergeAsk(sessionID: UUID, byURL: [String: PRRecord]) {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }) else { return }
+        applyMergeAsk(for: session, byURL: byURL)
+    }
+
+    private func applyMergeAsk(for session: Session, byURL: [String: PRRecord]) {
+        let sessionID = session.id
         let link = appState.links(for: sessionID).first { $0.linkType == .pr }
         guard autonomy(for: session)?.mode == .ask, let link else {
             if appState.mergeAsks[sessionID] != nil { appState.mergeAsks[sessionID] = nil }

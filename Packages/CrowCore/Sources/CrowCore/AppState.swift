@@ -975,10 +975,21 @@ public final class AppState {
     /// a pre-existing or another session's PR — and the upload's write-once 409 makes
     /// a wrong first value uncorrectable, so a missing link yields nil, never a guess.
     public func producedPR(for session: Session) -> (url: String, number: Int)? {
+        producedPRLookup(for: [session]).producedPR(for: session)
+    }
+
+    /// ``producedPR(for:)`` for many sessions at once, from the state as it is
+    /// now. Don't keep it past the main-actor turn that built it.
+    public func producedPRLookup(for sessions: [Session]) -> ProducedPRLookup {
+        ProducedPRLookup(appState: self, sessions: sessions)
+    }
+
+    /// ``producedPR(for:)`` for a caller that has the attributions naming
+    /// `session`.
+    func producedPR(for session: Session, attributed: [PRSessionAttribution]) -> (url: String, number: Int)? {
         // A reviewer produces nothing; its `.pr` link is the PR under review.
         guard session.kind != .review else { return nil }
 
-        let attributed = prAttributions.values.filter { $0.sessionIDs.contains(session.id) }
         if let best = Self.bestProducedPR(attributed) {
             return (best.prURL, best.prNumber)
         }
