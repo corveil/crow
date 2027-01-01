@@ -356,12 +356,7 @@ public enum IssueBody {
 public enum IssueDate {
     public static func parse(_ raw: String?) -> Date? {
         guard let raw else { return nil }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let d = plain.date(from: raw) { return d }
-        let withFraction = ISO8601DateFormatter()
-        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return withFraction.date(from: raw)
+        return SharedISO8601.plain.date(from: raw) ?? SharedISO8601.fractional.date(from: raw)
     }
 }
 

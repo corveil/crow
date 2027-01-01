@@ -549,9 +549,9 @@ public actor AgentEventStore {
                 if beforeOrdinal == nil, thread == nil || thread == AgentProjection.mainThreadID {
                     try db.query("""
                         SELECT \(Self.itemColumns) FROM agent_items
-                        WHERE session_id = ? AND kind = ? AND parent_item_id IS NULL
+                        WHERE session_id = ? AND \(AgentEventStoreSchema.isMainTaskList)
                         ORDER BY updated_session_seq DESC, ordinal DESC LIMIT 1
-                        """, [.text(key), .text(AgentItemKind.todoList.rawValue)]) { row in
+                        """, [.text(key)]) { row in
                         taskList = try decodeItem(row)
                     }
                 }
@@ -806,12 +806,14 @@ public actor AgentEventStore {
 
     /// Prunes now, then every `interval` until the calling task is cancelled.
     /// `liveSessionIDs` names the sessions Crow still has, read afresh each
-    /// time; nil keeps every session's rows.
+    /// time; nil keeps every session's rows. Builds any missing index first.
     public func runMaintenance(
         every interval: Duration = .seconds(600),
         liveSessionIDs: @escaping @Sendable () async -> Set<UUID>?
     ) async {
         while !Task.isCancelled, !isClosed {
+            await buildMissingQueryIndexes()
+            if Task.isCancelled { return }
             let live = await liveSessionIDs()
             do {
                 let report = try prune(liveSessionIDs: live)
@@ -823,6 +825,57 @@ public actor AgentEventStore {
                 CrowLog.info("[AgentEventStore] prune failed: \(error)")
             }
             try? await Task.sleep(for: interval)
+        }
+    }
+
+    // MARK: - Query indexes
+
+    /// Builds the `queryIndexes` this file lacks, as one made by an older
+    /// crowd does. Returns the names of those it built: none once they are
+    /// there.
+    ///
+    /// Call it after startup. Every SDK session waits while this actor is
+    /// busy, and nearly all of a build's time is reading the table from disk.
+    /// So it first reads the table `rowsPerStep` rows at a time, letting
+    /// appends and reads in between, which leaves the pages in the system's
+    /// file cache for the one statement that can't be split. Snapshots give
+    /// the same answers meanwhile, as slowly as before.
+    ///
+    /// SQLite commits each index whole. A crowd killed part-way leaves the
+    /// ones it finished, and the next launch builds the rest.
+    @discardableResult
+    public func buildQueryIndexes(rowsPerStep: Int = 200) async throws -> [String] {
+        var built: [String] = []
+        for index in AgentEventStoreSchema.queryIndexes {
+            guard try withDB({ try !AgentEventStoreSchema.hasIndex($0, index.name) }) else { continue }
+            var last: Int64? = 0
+            while let after = last {
+                last = try withDB { db in
+                    try db.first("""
+                        SELECT MAX(rowid) FROM
+                          (SELECT rowid FROM \(index.table) NOT INDEXED WHERE rowid > ? ORDER BY rowid LIMIT ?)
+                        """, [.int(after), .int(rowsPerStep)]) { $0.optionalInt(0) } ?? nil
+                }
+                await Task.yield()
+                try Task.checkCancellation()
+            }
+            try withDB { try $0.run(index.create) }
+            built.append(index.name)
+            await Task.yield()
+        }
+        return built
+    }
+
+    private func buildMissingQueryIndexes() async {
+        let start = ContinuousClock.now
+        do {
+            let built = try await buildQueryIndexes()
+            guard !built.isEmpty else { return }
+            CrowLog.info("[AgentEventStore] built \(built.joined(separator: ", ")) in \(ContinuousClock.now - start)")
+        } catch is CancellationError {
+            // crowd is exiting: the next launch builds them.
+        } catch {
+            CrowLog.info("[AgentEventStore] couldn't build the query indexes, so long sessions open slowly: \(error)")
         }
     }
 
@@ -1040,23 +1093,24 @@ public actor AgentEventStore {
     }
 
     /// The tasks a snapshot page needs (crow#1698): the live ones, and the
-    /// ended ones its items launched or its turns woke for. Selected in SQL,
-    /// so a long-lived session's ended tasks aren't all read for every page.
+    /// ended ones its items launched or its turns woke for. Each is its own
+    /// query, on its own index: as one `OR`, SQLite reads every task of the
+    /// session.
     private func readPageTasks(
         _ db: SQLiteConnection, _ session: UUID, launchedBy itemIDs: Set<String>, wokeFor taskIDs: Set<String>
     ) throws -> [AgentTaskProjection] {
-        var clauses = ["status = '\(AgentTaskStatus.running.rawValue)'"]
-        var values: [SQLiteValue] = [.text(session.uuidString)]
+        var tasks = try readTasks(db, session, liveOnly: true)
+        var seen = Set(tasks.map(\.task.taskID))
         for (column, ids) in [("item_id", itemIDs), ("task_id", taskIDs)] where !ids.isEmpty {
-            clauses.append("\(column) IN (" + Array(repeating: "?", count: ids.count).joined(separator: ", ") + ")")
-            values += ids.sorted().map { .text($0) }
-        }
-        var tasks: [AgentTaskProjection] = []
-        try db.query("""
-            SELECT payload_json, created_session_seq, updated_session_seq FROM agent_tasks
-            WHERE session_id = ? AND (\(clauses.joined(separator: " OR ")))
-            """, values) { row in
-            tasks.append(try decodeTask(row))
+            try db.query("""
+                SELECT payload_json, created_session_seq, updated_session_seq FROM agent_tasks
+                WHERE session_id = ? AND \(AgentEventStoreSchema.isEndedTask)
+                  AND \(column) IN (\(Array(repeating: "?", count: ids.count).joined(separator: ", ")))
+                """, [.text(session.uuidString)] + ids.sorted().map { .text($0) }) { row in
+                let task = try decodeTask(row)
+                // One both launched from the page and woken for in it.
+                if seen.insert(task.task.taskID).inserted { tasks.append(task) }
+            }
         }
         return AgentProjection.ordered(tasks)
     }
@@ -1173,7 +1227,7 @@ public actor AgentEventStore {
     private func readTotalTokens(_ db: SQLiteConnection, _ session: UUID) throws -> Int64 {
         try db.first("""
             SELECT COALESCE(SUM(COALESCE(total_input_tokens, 0) + COALESCE(output_tokens, 0)), 0)
-            FROM agent_turns WHERE session_id = ?
+            FROM agent_turns WHERE session_id = ? AND \(AgentEventStoreSchema.hasTokens)
             """, [.text(session.uuidString)]) { $0.int(0) } ?? 0
     }
 
@@ -1278,6 +1332,11 @@ public actor AgentEventStore {
             }
             return rows
         }
+    }
+
+    /// Test support: the SQL of every statement run so far, for its plan.
+    func preparedSQLForTests() throws -> [String] {
+        try withDB { $0.preparedSQL.sorted() }
     }
 
     // MARK: - Coding

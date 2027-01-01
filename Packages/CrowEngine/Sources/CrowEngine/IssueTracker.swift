@@ -75,6 +75,10 @@ public final class IssueTracker {
     /// silent.
     public var onLoadingIssuesChanged: (() -> Void)?
 
+    /// Someone chose a session's merge setting. crowd notes the moment: a PR
+    /// can merge seconds after Ship (``MergeNumbersService``).
+    public var onMergeSettingChosen: (@MainActor () -> Void)?
+
     /// Callback for detected PR status transitions — fires once per
     /// transition, after dedupe. Wired in AppDelegate to drive notifications
     /// and the auto-respond coordinator.

@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 // JSON-RPC over a single persistent /rpc WebSocket, correlated by id.
 // ---------------------------------------------------------------------------
-const rpcState = { nextId: 1, pending: new Map(), ready: null };
+const rpcState = { nextId: 1, pending: new Map(), ready: null, ws: null };
 
 // Per-method RPC deadlines, mirroring the CLI's table so the two clients agree
 // on how long a verb is allowed to take (`CrowCLILib/Helpers.swift` default 30s,
@@ -140,12 +140,13 @@ let remoteAccessOff = false;
 // while crowd was down — so the next open must re-fetch. A first connect that
 // simply succeeds needs nothing: boot already queued its own fetches.
 let rpcResyncOnOpen = false;
-function setWsConnected(v) {
+function setWsConnected(v, code) {
   if (!v) rpcResyncOnOpen = true;
   if (wsConnected === v) return;
   wsConnected = v;
-  // crow#1801: the diagnostic log records each /rpc open and drop.
-  if (window.crowDiag) window.crowDiag.wsChanged(v);
+  // crow#1801: the diagnostic log records each /rpc open and drop, a drop with
+  // its close code.
+  if (window.crowDiag) window.crowDiag.wsChanged(v, code);
   renderStatusBar();
   // CROW-1460: the disconnected cover hid stale content; once /rpc is back,
   // repaint from live data at once instead of waiting out the 10s/20s polls.
@@ -164,6 +165,123 @@ function setWsConnected(v) {
   }
 }
 
+// A link can die without a word: a phone changes networks, a laptop leaves
+// Wi-Fi. Nothing closes the socket then, and the page would say Connected over
+// old data until the OS gave up on the connection, many minutes later. So a
+// quiet socket is asked: `ping` goes out after LINK_QUIET_MS without a message,
+// and no message of any kind within the limit after that means the link is dead.
+// The page's own polls are answered more often than that, so a link in order
+// carries no pings. crowd answers one before it dispatches anything, so a busy
+// main actor can't hold it up; an older crowd answers "Unknown method", which
+// says as much.
+//
+// What a browser can't show is a message still on its way: one big reply on a
+// slow link looks like silence. So a socket gets the short limit only once it
+// has brought all it was asked for without a long wait, which a connect makes
+// it do: every board comes whole then. Any other gets the long one, which is as
+// long as crowd itself waits before it closes a socket that answers nothing.
+// Nor can it show a big message of its own leaving, with the ping behind it, so
+// sending one (LINK_BIG_SEND) takes the short limit away until the socket has
+// shown again that it is quick.
+//
+// Time counts only while the page runs. A page that slept, or whose timers a
+// hidden tab slows to one a minute, learns nothing from how late it is.
+const LINK_TICK_MS = 1500;
+const LINK_QUIET_MS = 6000;
+const LINK_LIMIT_MS = 9000;
+const LINK_SLOW_LIMIT_MS = 60000;
+const LINK_SLOW_WAIT_MS = 4000;
+const LINK_PROOF_MS = 5000;
+const LINK_CONNECT_LIMIT_MS = 10000;
+const LINK_LATE_TICK_MS = 5000;
+const LINK_TICK_MAX_MS = 3000;
+const LINK_BIG_SEND = 65536;    // characters
+const LINK_DEAD_CODE = 4000;    // the close code for a socket the page gave up on
+let linkConnectLost = false; // the last connect got no answer: wait longer for this one
+let linkFoundDead = false;   // until /rpc is open again
+let linkTickAt = Date.now();
+
+function linkPing(ws) {
+  ws.pingedAt = ws.quiet;
+  ws.pingSentAt = Date.now();
+  // No entry in `pending`: whatever comes back, `onmessage` has heard it.
+  ws.send(JSON.stringify({ jsonrpc: '2.0', id: rpcState.nextId++, method: 'ping', params: {} }));
+}
+
+function linkHeard(ws) {
+  // How long the page has waited for this, if it was waiting.
+  if (ws.quiet > ws.longestWait) {
+    const now = Date.now();
+    rpcState.pending.forEach((w) => {
+      if (!w.settled) ws.longestWait = Math.max(ws.longestWait, Math.min(ws.quiet, now - w.sentAt));
+    });
+  }
+  ws.quiet = 0;
+  ws.pingedAt = null;
+}
+
+function linkTick() {
+  const now = Date.now();
+  const gap = Math.max(0, now - linkTickAt);
+  linkTickAt = now;
+  const ws = rpcState.ws;
+  if (!ws) return;
+  if (gap > LINK_LATE_TICK_MS && !document.hidden) { linkCheck(true); return; }
+  const ran = Math.min(gap, LINK_TICK_MAX_MS);
+  ws.quiet += ran;
+  ws.age += ran;
+  if (ws.readyState === 0) {
+    if (ws.quiet >= LINK_CONNECT_LIMIT_MS * (linkConnectLost ? 2 : 1)) {
+      linkConnectLost = true;
+      linkDead(ws);
+    }
+  } else if (ws.readyState === 1) {
+    if (!ws.quick && ws.age >= LINK_PROOF_MS && ws.longestWait < LINK_SLOW_WAIT_MS
+        && ![...rpcState.pending.values()].some((w) => !w.settled)) ws.quick = true;
+    if (ws.pingedAt == null) {
+      if (ws.quiet >= LINK_QUIET_MS) linkPing(ws);
+    } else if (ws.quiet - ws.pingedAt >= (ws.quick ? LINK_LIMIT_MS : LINK_SLOW_LIMIT_MS)) {
+      linkDead(ws);
+    }
+  }
+}
+
+// The page is back, or the network changed: ask now instead of waiting for the
+// socket to go quiet. `again`: the page slept, so an answer may have been lost
+// to that and not to the link. A connect caught by the change won't finish soon
+// (the OS waits longer before each retry), so it starts over.
+function linkCheck(again) {
+  const ws = rpcState.ws;
+  if (!ws) return;
+  if (ws.readyState === 0) {
+    if (ws.quiet >= LINK_TICK_MAX_MS) linkDead(ws);
+  } else if (ws.readyState === 1 && (again || ws.pingedAt == null)) {
+    linkPing(ws);
+  }
+}
+
+function linkDead(ws) {
+  linkFoundDead = true;
+  dropSocket(ws);
+  // The terminal's socket ran over the same link.
+  if (typeof onTerminalLinkDead === 'function') onTerminalLinkDead(ws.pingSentAt || 0);
+}
+
+// Ends a socket that can't be closed in the ordinary way: its `onclose` would
+// come only after the other side answers, or the browser stops waiting for that.
+// It hears nothing more, so a late answer can't reach the page twice.
+function dropSocket(ws) {
+  const closed = ws.onclose;
+  ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+  try { ws.close(); } catch (_) { /* gone already */ }
+  if (closed) closed({ code: LINK_DEAD_CODE });
+}
+
+// app.js runs linkTick.
+document.addEventListener('visibilitychange', () => { if (!document.hidden) linkCheck(false); });
+window.addEventListener('online', () => linkCheck(false));
+window.addEventListener('offline', () => linkCheck(false));
+
 function rpcConnect() {
   const p = new Promise((resolve, reject) => {
     let opened = false;
@@ -172,8 +290,24 @@ function rpcConnect() {
     // goes with the socket, so a reconnect (a new crowd, a new login) starts
     // by fetching every board whole.
     ws.heldReplies = new Map();
-    ws.onopen = () => { opened = true; setWsConnected(true); resolve(ws); };
+    // linkTick's account of this socket, in ms the page was running: since it
+    // opened, since its last message, where in that a ping went out, and the
+    // longest it let a call wait in silence.
+    Object.assign(ws, { age: 0, quiet: 0, pingedAt: null, longestWait: 0, quick: false });
+    rpcState.ws = ws;
+    ws.onopen = () => {
+      opened = true;
+      ws.age = ws.quiet = 0;
+      linkConnectLost = false;
+      setWsConnected(true);
+      if (linkFoundDead) {
+        linkFoundDead = false;
+        if (typeof onTerminalLinkBack === 'function') onTerminalLinkBack();
+      }
+      resolve(ws);
+    };
     ws.onmessage = (event) => {
+      linkHeard(ws);
       let msg;
       try { msg = JSON.parse(event.data); } catch (_) { return; }
       // Server-initiated notification (no id): a state-change nudge from the
@@ -226,7 +360,8 @@ function rpcConnect() {
       else waiter.resolve(rpcResultOf(msg, waiter));
     };
     ws.onclose = (event) => {
-      setWsConnected(false);
+      if (rpcState.ws === ws) rpcState.ws = null;
+      setWsConnected(false, event && event.code);
       // CROW-956: 1009 is `messageTooLarge` — crowd's per-message ceiling, not a
       // dead daemon. Both used to arrive here as a bare close, so a `set-config`
       // whose JSON outgrew the frame limit reported the same "connection closed"
@@ -308,12 +443,14 @@ async function rpc(method, params, opts) {
   return new Promise((resolve, reject) => {
     const waiter = {
       method, resolve, reject, held,
-      settled: false, settledAt: 0,
+      settled: false, settledAt: 0, sentAt: Date.now(),
       onLate: typeof o.onLate === 'function' ? o.onLate : null,
       timer: 0,
     };
     rpcState.pending.set(id, waiter);
-    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: sent }));
+    const text = JSON.stringify({ jsonrpc: '2.0', id, method, params: sent });
+    if (text.length > LINK_BIG_SEND) ws.quick = false;
+    ws.send(text);
     waiter.timer = setTimeout(() => {
       const w = rpcState.pending.get(id);
       if (!w || w.settled) return;
