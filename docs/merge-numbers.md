@@ -13,23 +13,37 @@ For each repo, one row per UTC day for the last 30 days:
 | Full suites per merged PR | `suites_per_merged_pr` | ≤ 1.5 | Every full suite that started that day, over the PRs merged that day. Suites on PRs that never merge count too. |
 | Unasked suites on held PRs | `unasked_suites` | 0 | Full suites on a PR Crow may not merge, started by a branch update or by a label other than `ci:full`. |
 | Branch updates per merge | `branch_updates_per_merge` | ≤ 1 | Merges of the base into a PR branch, and rebases that change nothing else, over the PRs merged that day. |
-| Ship to merge | `ship_to_merge_minutes` | ≤ 30 | The median time a PR was approved, on Ship and not a draft before it merged, for the PRs merged that day. What Crow, CI and the agents took. |
+| Ship to merge | `ship_to_merge_minutes` | ≤ 30 | The median time a PR was on Ship, not a draft and in need of no review, from its first approval to its merge, for the PRs merged that day. What Crow, CI and the agents took. |
 | Waited for a person | `person_wait_minutes` | none | The median of the rest of the time from first approval to merge, over the PRs that had any. `needed_person` says how many that was. |
 
 The targets for suites and unasked suites come from #1970. The targets for updates and Ship to merge are first guesses, and so are the alert limits below: change them in `MergeNumbers.swift` once there are weeks of days to judge them by.
 
-**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals, no PR that waited for a person or no held PR. Unasked suites are also `null` on any day before this Crow began noting which PRs are held. Both waits and `needed_person` are `null` on a day counted before the wait was split, and over any days that include one.
+**A number that can't be given is `null`, drawn "–", never 0.** That is a day with no merges, no approvals, no PR that waited for a person or no held PR. Unasked suites are also `null` on any day before this Crow began noting which PRs are held. Both waits and `needed_person` are `null` on a day counted by an older rule, until it is counted again, and over any days that include one.
 
 **The number at the top of a repo** covers its newest days that hold at least five merges between them, going back a week at most. Its **normal** is the median day of the 14 days before those, and needs at least five days with merges and 15 merges.
 
 ### Who a PR waited for
 
-Crow merges a PR only once it is approved, on [Ship](automation.md#the-merge-setting) and not a draft. So the time from a PR's first approval to its merge is split in two:
+Crow merges a PR only while it is on [Ship](automation.md#the-merge-setting), not a draft and its review passes [the merge gate](automation.md#the-merge-gate). So the time from a PR's first approval to its merge is split in two:
 
-- **Ship to merge** runs while all three hold: updating the branch, the full suite, the place in the queue, a red check and its fix, another review after new commits, and the merge. It is the automation's own speed, and it alerts.
-- **Waited for a person** is everything else: nobody had chosen Ship yet, someone took the PR off Ship, or it was a draft that a person had to mark ready. It is shown so you can tell the two apart. It has no target and never alerts.
+- **Ship to merge** runs while nothing is missing from a person: updating the branch, the full suite, the place in the queue, a red check and its fix, the fix after a change request, and the merge. It is the automation's own speed, and it alerts.
+- **Waited for a person** is everything else: nobody had chosen Ship yet, someone took the PR off Ship, it was a draft that a person had to mark ready, or it needed another review. It is shown so you can tell the two apart. It has no target and never alerts.
 
-A PR that was on Ship before its approval waited for nobody. One that a person merged without choosing Ship, as with **Merge PR** on an Ask me PR, counts only as waiting for a person.
+A PR that was on Ship before its approval and needed no second review waited for nobody. One that Crow never could have merged counts only as waiting for a person: a person pressed **Merge PR** while it was on Ask me, or while its approval was of an older commit.
+
+**When a PR needs another review** follows the merge gate's rule for a PR on Ship, read back from GitHub's timeline:
+
+- **From the first push its approval wasn't kept through**, until the next approval or change request. GitHub moves an approval to the new head when it keeps it, and the gate reads the same field: a branch update that keeps the approval starts no wait, and one that loses it does ([When an approval goes stale](automation.md#when-an-approval-goes-stale-crow1973)). Checks that run or fail meanwhile don't change whose time it is.
+- **While a review is asked for**, from a person or a team, also when someone else has approved. An App isn't a person, so a request to one doesn't count.
+- **After a change request it is the agent's turn**, so that time is Ship to merge, until new work is pushed or that reviewer is asked again. A branch update isn't new work. From then until the reviewer answers, it is a person's.
+- In a repo that [merges without review](automation.md#the-merge-gate), an approval that wasn't kept is no wait. A review asked for or a change request still is.
+
+GitHub can't tell everything, so:
+
+- A push counts from when its commit was made, or from the force-push. GitHub doesn't give the time of an ordinary push.
+- When the approved commit is no longer in the PR's history, a branch update is taken to keep the approval, as it usually does, and new work to end it.
+- GitHub doesn't say which team someone reviewed for. The next approval or change request from anyone answers a request to a team.
+- Days from before the gate asked for an approval of the newest commit (December 2026) are counted by today's rule too, so they compare with newer ones.
 
 Ship is read from the `crow:merge` label on GitHub, so it also counts for PRs of another person's Crow, and for days when crowd was off. Crow leaves that label off a Ship PR that has `ci:full`. For those, crowd notes the setting itself, when it is chosen and every minute. Without either record, such as for another person's PR that got `ci:full` first, the whole time counts as waiting for a person.
 
@@ -64,10 +78,10 @@ GitHub can't say later which PRs were held, and not always which were on Ship, s
 
 Two limits:
 
-- crowd reads a PR's last 100 timeline events (commits, labels, force-pushes, reviews and draft changes). On a PR with more, the earliest ones are missing.
+- crowd reads a PR's last 100 commits, labels, force-pushes and draft changes, and its last 100 reviews and review requests. On a PR with more, the earliest ones are missing.
 - On a repo that took up `CI Gate` in the last 30 days, the days before it show no full suites, because no PR had the label yet. That lowers its normal until those days are gone.
 
-The days, those notes and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the notes on held and Ship PRs are lost. A file from before the wait was split (when it was one number, `approval_to_merge_minutes`) keeps its notes, and its 30 days are counted again once, at the repo's next read. In a repo that isn't read any more, the waits stay `null` until those days are gone.
+The days, those notes and standing alerts are in `merge-numbers.json`, beside crowd's `store.json`. If the file is damaged or deleted, crowd counts the 30 days again. Only the notes on held and Ship PRs are lost. When the rule for the waits changes, as it did when they were split and when later reviews became a person's time, the file keeps its notes, and its 30 days are counted again once, at the repo's next read. A standing Ship to merge alert goes, because its normal was the old rule's. In a repo that isn't read any more, the waits stay `null` until those days are gone.
 
 ### When a number jumps
 

@@ -55,7 +55,7 @@ struct MergeNumbersServiceTests {
             let at = MergeNumbers.start(ofDay: day)!.addingTimeInterval(hour * 3_600)
             let created = at.addingTimeInterval(-3_600)
             var pr = MergeNumbers.PR(number: number, branch: "b\(number)", createdAt: created, mergedAt: at)
-            pr.approvals = [at.addingTimeInterval(-wait * 60)]
+            pr.reviews = [.init(at: at.addingTimeInterval(-wait * 60), reviewer: "kim")]
             pr.labelEvents = [.init(at: created, name: "crow:merge", added: true)]
             for i in 0..<updates {
                 pr.pushes["u\(number)-\(i)"] = .init(at: created.addingTimeInterval(Double(i + 1) * 60), isBranchUpdate: true)
@@ -337,7 +337,8 @@ struct MergeNumbersServiceTests {
 
         gh.now += 4 * 60
         gh.prs["o/r"] = [.init(
-            number: 7, branch: "b7", createdAt: approved - 600, mergedAt: gh.now, closedAt: gh.now, approvals: [approved])]
+            number: 7, branch: "b7", createdAt: approved - 600, mergedAt: gh.now, closedAt: gh.now,
+            reviews: [.init(at: approved, reviewer: "kim")])]
         appState.prStatus[id]?.isOpen = false
         service.noteSettings()
         #expect(service.state.repos["o/r"]?.shipped.map(\.to) == [gh.now])
@@ -395,6 +396,66 @@ struct MergeNumbersServiceTests {
         #expect(self.service().state == service.state, "and only once")
     }
 
+    /// The file a crowd wrote whose Ship to merge still held later reviews: the
+    /// same fields, and no rule.
+    @Test func daysCountedByTheLastRuleAreCountedAgainOnce() async throws {
+        session("o/r", 1, setting: .ship)
+        session("o/r", 9, setting: .hold)
+        gh.merge("o/r", 1, day: "2026-03-18", wait: 60)
+        // New work 20 minutes after the approval, never reviewed again.
+        let merged = MergeNumbers.start(ofDay: "2026-03-18")!.addingTimeInterval(6 * 3_600)
+        gh.prs["o/r"]?[0].pushes["b"] = .init(at: merged - 40 * 60, isBranchUpdate: false)
+        let first = service()
+        first.noteSettings()
+        await first.refresh()
+        #expect(day(first, "2026-03-18")["ship_to_merge_minutes"] == .double(20))
+        #expect(day(first, "2026-03-18")["person_wait_minutes"] == .double(40))
+
+        var file = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var repos = try #require(file["repos"] as? [String: [String: Any]])
+        #expect(repos["o/r"]?.removeValue(forKey: "waitRule") as? Int == MergeNumbers.waitRule)
+        repos["o/r"]?["alerts"] = [
+            ["metric": "ship_to_merge_minutes", "since": 1, "value": 90, "normal": 20],
+            ["metric": "suites_per_merged_pr", "since": 1, "value": 4, "normal": 2],
+        ]
+        file["repos"] = repos
+        try JSONSerialization.data(withJSONObject: file).write(to: url)
+
+        let after = service()
+        #expect(after.state.repos["o/r"]?.shipped == first.state.repos["o/r"]?.shipped)
+        #expect(after.state.repos["o/r"]?.held == first.state.repos["o/r"]?.held)
+        #expect(after.state.repos["o/r"]?.shipped.map(\.pr) == [1])
+        #expect(after.state.repos["o/r"]?.alerts.map(\.metric) == [.suites], "its normal was the old rule's")
+        for key in ["ship_to_merge_minutes", "person_wait_minutes", "needed_person"] {
+            #expect(day(after, "2026-03-18")[key] == .null, "\(key) isn't known yet, so not 0")
+        }
+        // Saved before the read, as when a setting is noted, they stay unknown.
+        session("o/r", 10, setting: .hold)
+        after.noteSettings()
+        #expect(day(service(), "2026-03-18")["ship_to_merge_minutes"] == .null)
+
+        gh.reads = []
+        await after.refresh()
+        #expect(gh.reads.count == 30)
+        #expect(day(after, "2026-03-18")["ship_to_merge_minutes"] == .double(20))
+        gh.reads = []
+        gh.now += 900
+        await service().refresh()
+        #expect(gh.reads == ["o/r all 2026-03-20"], "and only once")
+    }
+
+    @Test func aRepoThatMergesWithoutReviewNeedsNoSecondOne() async {
+        session("o/r", 1)
+        gh.merge("o/r", 1, day: "2026-03-18", wait: 60)
+        let merged = MergeNumbers.start(ofDay: "2026-03-18")!.addingTimeInterval(6 * 3_600)
+        gh.prs["o/r"]?[0].pushes["b"] = .init(at: merged - 40 * 60, isBranchUpdate: false)
+        let config = AppConfig(workspaces: [WorkspaceInfo(name: "w", mergeWithoutReviewRepos: ["O/*"])])
+        let service = MergeNumbersService(appState: appState, url: url, io: gh.io(), configProvider: { config })
+        await service.refresh()
+        #expect(day(service, "2026-03-18")["ship_to_merge_minutes"] == .double(60))
+        #expect(day(service, "2026-03-18")["needed_person"] == .int(0))
+    }
+
     @Test func aRepoNumberWellAboveItsNormalAlertsOnceAndClears() async {
         session("o/r", 1)
         var number = 1
@@ -442,7 +503,8 @@ struct MergeNumbersServiceTests {
 
     // MARK: GitHub's answers
 
-    @Test func aTimelineBecomesLabelsPushesAndApprovals() throws {
+    @Test func aTimelineBecomesLabelsPushesAndReviews() throws {
+        func when(_ minute: String) -> Date { ISO8601DateFormatter().date(from: minute + ":00Z")! }
         func commit(_ oid: String, _ subject: String, authored: String = "2026-03-01T00:00:00Z") -> String {
             #"{"oid":"\#(oid)","authoredDate":"\#(authored)","committedDate":"2026-03-10T01:00:00Z","#
                 + #""messageHeadline":"\#(subject)","additions":3,"deletions":1}"#
@@ -460,9 +522,24 @@ struct MergeNumbersServiceTests {
             {"__typename":"LabeledEvent","createdAt":"2026-03-10T04:00:00Z","lbl":{"name":"ci:full"}},
             {"__typename":"UnlabeledEvent","createdAt":"2026-03-10T03:30:00Z","lbl":null},
             {"__typename":"ConvertToDraftEvent","createdAt":"2026-03-10T04:10:00Z"},
-            {"__typename":"ReadyForReviewEvent","createdAt":"2026-03-10T04:20:00Z"},
-            {"__typename":"PullRequestReview","state":"COMMENTED","submittedAt":"2026-03-10T04:30:00Z"},
-            {"__typename":"PullRequestReview","state":"APPROVED","submittedAt":"2026-03-10T05:00:00Z"}
+            {"__typename":"ReadyForReviewEvent","createdAt":"2026-03-10T04:20:00Z"}
+          ]},
+          "reviewItems":{"nodes":[
+            {"__typename":"ReviewRequestedEvent","createdAt":"2026-03-10T04:21:00Z",
+             "requestedReviewer":{"__typename":"User","login":"kim"}},
+            {"__typename":"ReviewRequestedEvent","createdAt":"2026-03-10T04:22:00Z",
+             "requestedReviewer":{"__typename":"Team"}},
+            {"__typename":"ReviewRequestedEvent","createdAt":"2026-03-10T04:23:00Z",
+             "requestedReviewer":{"__typename":"Bot"}},
+            {"__typename":"ReviewRequestRemovedEvent","createdAt":"2026-03-10T04:24:00Z","requestedReviewer":null},
+            {"__typename":"PullRequestReview","id":"r1","state":"COMMENTED","submittedAt":"2026-03-10T04:30:00Z",
+             "author":{"login":"kim"},"commit":{"oid":"w2"}},
+            {"__typename":"PullRequestReview","id":"r2","state":"DISMISSED","submittedAt":"2026-03-10T04:40:00Z",
+             "author":{"login":"lee"},"commit":{"oid":"w2"}},
+            {"__typename":"ReviewDismissedEvent","createdAt":"2026-03-10T04:50:00Z",
+             "previousReviewState":"CHANGES_REQUESTED","review":{"id":"r2"}},
+            {"__typename":"PullRequestReview","id":"r3","state":"APPROVED","submittedAt":"2026-03-10T05:00:00Z",
+             "author":null,"commit":null}
           ]}},{}]}}}
         """
         let page = try MergeNumbersParse.prs(text)
@@ -473,7 +550,18 @@ struct MergeNumbersServiceTests {
         #expect(page.prs.count == 1)
         #expect(pr.pushes.mapValues(\.isBranchUpdate) == ["m1": true, "w1": false, "w2": true, "w3": false])
         #expect(pr.labelEvents.map(\.name) == ["ci:full"])
-        #expect(pr.approvals.count == 1)
+        #expect(pr.pushes["w1"]?.workAt == when("2026-03-01T00:00"), "when the work was done")
+        #expect(pr.pushes["w2"]?.workAt == when("2026-03-10T02:00"), "a force-push is the head from then on")
+        #expect(pr.reviews == [
+            .init(at: when("2026-03-10T04:30"), reviewer: "kim", verdict: .comment, commit: "w2"),
+            .init(at: when("2026-03-10T04:40"), reviewer: "lee", verdict: .changesRequested, commit: "w2",
+                  dismissedAt: when("2026-03-10T04:50")),
+            .init(at: when("2026-03-10T05:00"), reviewer: ""),
+        ])
+        #expect(pr.reviewRequests == [
+            .init(at: when("2026-03-10T04:21"), reviewer: "kim"), .init(at: when("2026-03-10T04:22"), reviewer: nil),
+            .init(at: when("2026-03-10T04:24"), reviewer: nil, removed: true),
+        ], "an App isn't a person to wait for")
         #expect(pr.draftEvents.map(\.draft) == [true, false])
         #expect(pr.usesFullSuiteLabel)
     }

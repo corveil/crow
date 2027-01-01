@@ -408,6 +408,9 @@ public enum MergeGate {
     ///   GitHub hides a change request from `latestReviews` once its author is
     ///   re-requested, so a pending request may be an objection still being
     ///   looked at.
+    ///
+    /// `MergeNumbers.PR.needsReview(at:mergesWithoutReview:)` reads the same
+    /// rule back from a timeline: change both.
     public static func unattendedApprovalHolds(_ f: MergeGateFacts) -> [MergeGateReason] {
         guard f.reviewsFetched else { return [.reviewsNotFetched] }
         var reasons: [MergeGateReason] = []
