@@ -711,6 +711,25 @@ button.ctx-item.merge-setting-item:hover, button.ctx-item.merge-setting-item:foc
 }
 #terminal-wrap.reconnecting #terminal-skeleton .skel { opacity: 0.35; }
 #terminal-wrap.reconnecting #terminal-reconnect-note { display: flex; }
+/* A shell's older lines are on their way: the reader reached the top, or ⌘F or
+   Select all needs them. The delay keeps it from flashing on a fast link. */
+#terminal-history-note {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 2;
+}
+#terminal-wrap.history-loading #terminal-history-note { opacity: 1; transition: opacity 150ms ease 400ms; }
 /* CROW-1295: a selected session with no terminal. Covers the shared xterm
    (the previous session's grid would otherwise stay attached) and offers a
    relaunch. Above the skeleton (z-index 3) so a stale shimmer can't sit on it. */

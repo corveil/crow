@@ -76,7 +76,10 @@
                a sustained disconnect, so the overlay reads as one calm
                "Reconnecting…" state instead of a strobing attach shimmer. -->
           <div id="terminal-reconnect-note" aria-hidden="true">Reconnecting…</div>
-      </div></div>
+      </div><!--
+        Shown (via #terminal-wrap.history-loading) while a shell's older lines
+        are on their way from crowd.
+      --><div id="terminal-history-note" aria-hidden="true">Loading earlier output…</div></div>
       <div id="board"></div>
       <div id="detail-empty">
         <div class="empty-brand brand-mark" id="empty-brand" role="img" aria-label="Crow"><img src="/brand.svg" alt=""></div>

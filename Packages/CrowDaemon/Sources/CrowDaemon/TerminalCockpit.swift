@@ -218,6 +218,14 @@ struct TerminalCockpit: Sendable {
     /// drift from the policy floor (CROW-804 review).
     static let replayLines = TmuxBackend.scrollbackHistoryLimit
 
+    /// History lines to capture for a request: what the client asked for, within
+    /// what the pane can hold. No request is all of it. Pure, so it's
+    /// unit-testable.
+    static func replayLineCount(_ requested: Int?) -> Int {
+        guard let requested else { return replayLines }
+        return min(replayLines, max(0, requested))
+    }
+
     /// Lines captured for the session-switcher preview card (CROW-976).
     static let previewLines = 15
 
@@ -228,13 +236,17 @@ struct TerminalCockpit: Sendable {
     /// the alternate buffer — injecting that frame races the live attach
     /// redraw and parks the TUI caret below the input box (CROW-1035). See
     /// `replayFrame` and `shouldReplayScrollback`.
-    func replayData(group: String, index: Int) -> Data? {
+    ///
+    /// `lines` asks for only the newest lines of history, above the current
+    /// screen. The web client sends it for a shell's first replay, so a slow
+    /// link isn't held up by megabytes of history nobody has scrolled to yet.
+    func replayData(group: String, index: Int, lines: Int? = nil) -> Data? {
         let probe = replayProbe(group: group, index: index)
         if !Self.shouldReplayScrollback(alternateOn: probe.alternateOn) {
             return nil
         }
         guard let raw = try? controller.capturePane(
-            target: "\(group):\(index)", linesBack: Self.replayLines, escapes: true)
+            target: "\(group):\(index)", linesBack: Self.replayLineCount(lines), escapes: true)
         else { return nil }
         return Self.replayFrame(from: raw, cursor: probe.cursor)
     }

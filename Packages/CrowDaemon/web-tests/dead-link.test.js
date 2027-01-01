@@ -13,6 +13,9 @@ const source = loadClientSource() + `
   get wsConnected() { return wsConnected; },
   get termWs() { return termWs; },
   setTerm(t) { term = t; },
+  setTerminal(t) { activeTerminal = t; },
+  get replayWait() { return replayWait; },
+  withAllScrollback: (fn) => withAllScrollback(fn),
 };
 `;
 
@@ -341,6 +344,51 @@ async function settled() {
     p.rpc().lost = true; // only /rpc's connection dies
     for (let i = 0; i < 40 && p.T.wsConnected; i++) { second.hear(''); await p.run(1000); }
     check('stays if it brought something meanwhile', !p.T.wsConnected && second.closes === 0 && p.T.termWs === second);
+    p.end();
+  }
+
+  // A shell's history can be megabytes in one message, so its socket is silent
+  // until all of it is here.
+  console.log('\nThe terminal’s socket, with a history replay on its way:');
+  {
+    const p = await settled();
+    const buf = { baseY: 0, viewportY: 0, cursorY: 0 };
+    p.T.setTerm({ rows: 40, cols: 120, reset() {}, buffer: { active: buf }, write(data, cb) { if (cb) cb(); } });
+    p.T.setTerminal({ id: 't1', window: 7, agent_surface: false });
+    const asks = (ws) => ws.sent.filter((m) => m.type === 'select-window');
+    const land = (ws, lines) => { // crowd's answer, all at once
+      buf.baseY = buf.viewportY = lines;
+      if (ws.onmessage) ws.onmessage({ data: p.window.Uint8Array.from(Buffer.from('\x1b[H\x1b[2J\x1b[3Jhistory')).buffer });
+    };
+    p.T.connectTerminalWs();
+    await p.run(1000);
+    const first = p.T.termWs;
+    land(first, 2000);
+    buf.viewportY = 500;
+    let searched = 0;
+    p.T.withAllScrollback(() => { searched++; });
+    check('(the whole history was asked for)', asks(first).length === 2 && asks(first)[1].lines === undefined && !!p.T.replayWait);
+    await p.run(90000);
+    check('90 s of silence is not a dead link while /rpc answers', p.T.termWs === first && first.closes === 0 && !!p.T.replayWait);
+
+    p.cutLink();
+    await p.until(() => !p.T.wsConnected, 60000);
+    check('a dead link takes the socket and the wait with it', first.closes === 1 && p.T.replayWait === null);
+    land(first, 50000);
+    check('what the old socket still had is not drawn as the new one’s', p.T.replayWait === null && searched === 0);
+    buf.baseY = 2000; buf.viewportY = 500;
+
+    await p.run(45000);
+    p.heal();
+    await p.until(() => p.T.wsConnected, 60000);
+    await p.run(1200);
+    const second = p.T.termWs;
+    check('the new socket asks once, for the lines around the reader',
+      second !== first && asks(second).length === 1 && asks(second)[0].lines === 3500, asks(second));
+    await p.run(30000);
+    check('  ... and doesn’t ask again while it waits', asks(second).length === 1 && p.T.termWs === second);
+    land(second, 3500);
+    check('  ... and the wait ends when it lands', p.T.replayWait === null && searched === 0);
     p.end();
   }
 
