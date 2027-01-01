@@ -2088,6 +2088,72 @@ check "  …and it isn't run again" "0 null" "$(grep -c purge#0 <<<"$out") $(jq 
 db5 '.release.later |= map(if .name == "purge#0" then del(.result, .by) else . end)'; AT5=2026-12-18T10:00:00Z card5 >/dev/null
 check "taken back there, it is gone here" "[1]" "$(jq -c '.results.purge.covered' "$LC")"
 
+# A skip next to checks that have no answer on the card (crow#2094). $1: when
+# the last of the three, which a person does, can run.
+skip5() { # skip5 [when]
+  fresh5; rm -rf "$G5/dbdump"; mkdir -p "$G5/dbdump/results" "$G5/auto"
+  jq -n --arg w "${1:-}" '[{id: "multi", area: "Docs", title: "Three results", prs: [61], what_changed: "x", steps: ["s"], expected: ["It answers", "It holds a day", "It looks right"],
+    checks: [{expect: 0, how: "api", needs: "auth-read"}, {expect: 1, how: "api", needs: "auth-read", when: "deploy+1d"},
+             ({expect: 2, how: "human", needs: "none"} + if $w == "" then {} else {when: $w} end)]}]' > "$G5/cases/ops.json"
+  cards5; say5 multi#1 skipped; cards5; }
+cards5() { card5 --now 2026-12-18T10:00:00Z >/dev/null; }
+# src5 <file> <date> <the result, as JSON>; multi5: what merge makes of the case.
+src5() { jq -n --arg d "$2" --argjson r "$3" '{prefix: "Runs (\($d)):", date: $d, results: {multi: ({evidence: ["seen"]} + $r)}}' > "$G5/auto/$1.json"; }
+multi5() { g5 merge --now "${1:-2026-12-18T10:00:00Z}" | jq -r 'if .status == "ok" then .results[] | select(.id == "multi") | "\(if .status == "" then "open" else .status end) \(.waiting_on) \(.next)" else .errors[] end'; }
+# twice5: the same, and once more after another card.
+twice5() { local a; a=$(multi5 "$@"); cards5; [[ "$(multi5 "$@")" == "$a" ]] && echo "$a" || echo "changed by card: $a"; }
+
+skip5
+check "a skip next to checks with no answer is open, and says who has the rest" "open [1] agent cover expected[0], expected[2]" \
+  "$(jq -r '.results.multi | "\(.verdict) \(.covered) \(.waiting_on) \(.next)"' "$LC")"
+g5 merge --now 2026-12-18T10:00:00Z >/dev/null; check "  …so merge takes it" "0" "$?"
+check "  …and a second card changes nothing" "open agent cover expected[0], expected[2]" "$(twice5)"
+jq 'del(.results.multi.waiting_on, .results.multi.next)' "$LC" > "$TMP/x" && mv "$TMP/x" "$LC"
+contains "a file that an older version wrote still stops merge" "$(multi5)" "auto/later-card.json multi: open needs waiting_on"
+cards5; check "  …until the next card" "open agent cover expected[0], expected[2]" "$(multi5)"
+src5 tier3 2026-12-16 '{"verdict": "pass", "covered": [0]}'
+check "once the agent's part is covered, it waits on the operator" "open operator check expected[2] yourself" "$(twice5)"
+for day in 2026-12-16 2026-12-18; do
+  src5 tier3 "$day" '{"verdict": "open", "covered": [0], "waiting_on": "time", "next": "deploy+1d: expected[1]"}'
+  check "  …not on the date of the check that was skipped (a source of $day)" "open operator check expected[2] yourself" "$(twice5)"
+done
+src5 tier4 2026-12-18 '{"verdict": "open", "covered": [], "waiting_on": "access", "next": "sign in to the docs"}'
+check "a newer source's own wait counts" "open access sign in to the docs" "$(twice5)"
+src5 tier4 2026-12-17 '{"verdict": "blocked", "covered": [], "waiting_on": "access", "next": "sign in to the docs"}'
+check "a blocked case keeps the wait that blocks it" "blocked access sign in to the docs" "$(twice5)"
+rm "$G5/auto/tier4.json"; src5 timed 2026-12-18 '{"verdict": "pass", "covered": [2]}'
+check "once other sources cover the rest, the case passes" "pass null null" "$(twice5)"
+rm "$G5/auto/timed.json"
+src5 tier3 2026-12-16 '{"verdict": "open", "covered": [0, 2], "waiting_on": "time", "next": "deploy+1d: expected[1]"}'
+check "  …also when the source was open only for the skipped one" "pass null null" "$(twice5)"
+src5 tier3 2026-12-16 '{"verdict": "fail", "covered": [0, 2]}'
+check "  …and a failure is still one" "fail null null" "$(twice5)"
+
+skip5 deploy+7d; src5 tier3 2026-12-16 '{"verdict": "pass", "covered": [0]}'
+check "when what is left waits for a date, so does the case" "open time deploy+7d (2026-12-23): expected[2]" "$(twice5)"
+check "  …and on that day it is the operator's" "open operator check expected[2] yourself" "$(multi5 2026-12-23T15:00:00Z)"
+src5 tier4 2026-12-19 '{"verdict": "open", "covered": [], "waiting_on": "time", "next": "deploy+7d: expected[2]"}'
+check "  …also when a source still waits for it" "open operator check expected[2] yourself: its date has come" "$(multi5 2026-12-23T15:00:00Z)"
+
+skip5; jq '.[0].checks[2].needs = "next-release"' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+src5 tier3 2026-12-18 '{"verdict": "open", "covered": [0], "waiting_on": "time", "next": "the next release"}'
+check "what is left for the next release still waits on time" "open time the next release: expected[2]" "$(multi5)"
+
+# The day's source of ops-run doesn't wait for a check that was skipped either.
+fresh5; approve5 "$READS"; mkdir -p "$G5/dbdump/results"
+jq '[.[0] | .expected = ["It logs", "It holds", "It logs on"] | .checks = [.checks[0], (.checks[1] | .when = "deploy+3d"), (.checks[0] | .expect = 2 | .when = "deploy+7d")]]' "$G5/cases/ops.json" > "$TMP/x" && mv "$TMP/x" "$G5/cases/ops.json"
+AT5=2026-12-16T15:00:00Z card5 >/dev/null; say5 purge#1 skipped; AT5=2026-12-17T14:30:00Z card5 >/dev/null; mine; q5 ops-run >/dev/null
+check "ops-run waits for the next check that is left, not for the skipped one" "pass [0] time deploy+7d (2026-12-23): expected[2]" \
+  "$(jq -r '.results.purge | "\(.verdict) \(.covered) \(.waiting_on) \(.next)"' "$G5/auto/ops-2026-12-17.json")"
+
+# A case that changes something: the card judges it as merge does.
+fresh5; approve5 "$WRITE"; mkdir -p "$G5/auto"
+echo '{"prefix": "Runs (2026-12-16, API/CLI):", "date": "2026-12-16", "results": {"writes": {"verdict": "open", "covered": [0], "changed": true, "evidence": ["made"], "waiting_on": "time", "next": "deploy+1d: expected[1]"}}}' > "$G5/auto/tier3.json"
+card5 >/dev/null; written5() { jq -r --arg t "$WRITE" '.release.tests[] | select(.title == $t) | .result // "open"' "$FAKE_CROW_DB"; }
+check "a write whose log read waits is open" "open" "$(written5)"
+say5 writes#1 skipped; card5 >/dev/null
+check "  …and has passed once that read is skipped" "passed" "$(written5)"
+
 # Checks that came from an earlier release.
 fresh5; db5 '.release.later += [{name: "old#0", test: "Read-only checks: Docs", days: 1, from: "acme/api@v2.4.0"}]'
 check "one with no case here is named, and stays" '["old#0"] 5' "$(card5 | jq -c '[.later_from_earlier[].name]') $(jq '.release.later | length' "$FAKE_CROW_DB")"

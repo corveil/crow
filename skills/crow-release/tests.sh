@@ -286,6 +286,21 @@ def timing($dep; $now):
                  + ([ $timed[] | select(.at != null and .at <= $now) ] | length)) };
 def time_next: "\(.when) (" + (if .at == null then "set deploy_at in release.json" else (.at | day_of) end) + "): expected[\(.expect)]";
 def by_person: .how == "human";
+def fmt_idx: map("expected[\(.)]") | join(", ");
+# Input: the checks of one case. Who has the expected results that are $left:
+# time, when every check of theirs waits for a date or the next release. The
+# operator, when each has a check and all that can run now are a person'"'"'s.
+# Otherwise the agent.
+def left_to($left; $dep; $now):
+  [ .[] | select(type == "object" and (.expect | IN($left[]))) ] as $ks
+  | ($ks | timing($dep; $now)) as $tm
+  | [ $ks[] | select(((.when // null) | when_ok | not) or (due_at($dep) | . != null and . <= $now)) ] as $due
+  | [ $due[] | select(.needs != "next-release") ] as $can
+  | if ($can | length) == 0 and ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
+    elif ($can | length) == 0 and ($due | length) > 0 then {waiting_on: "time", next: "the next release: \([$due[].expect] | unique | fmt_idx)"}
+    elif ($can | length) > 0 and ($can | all(by_person)) and ($left - [$ks[].expect] | length) == 0
+      then {waiting_on: "operator", next: "check \([$can[].expect] | unique | fmt_idx) yourself"}
+    else {waiting_on: "agent", next: "cover \($left | fmt_idx)"} end;
 # What a check runs on: only how says that it is a build on this machine. A
 # staging or a test org that is reached any other way is a system others share.
 def on_local: .how == "local";
@@ -710,7 +725,7 @@ def states($page; $srcs; $was; $skipped; $had; $reopen):
     # As merge judges it: pass and fail only when every expected result is covered.
     | (if ($left | length) > 0 then "open"
        elif any($all[]; .result.verdict == "fail") then "fail"
-       elif any($runs[]; .result.verdict == "pass") then "pass" else "open" end) as $auto
+       elif any($runs[]; .result.verdict == "pass") or any($all[]; .source == "later-card" and .result.verdict == "open") then "pass" else "open" end) as $auto
     | {key: $c.id, value: (
         {page: $p, auto: $auto, old: [$all[] | select((.result | was_run($stake; $changes) != "no") or .result.verdict == "fail" or (.result.verdict | set_off)
                  or any(.result.covered | arr | .[]; . as $i | $late | index([$i]) != null))],
@@ -900,19 +915,22 @@ def later_moves($there; $card; $known; $reopen):
             or ($e.from != null and any($mine[]; .name | endswith(":" + $e.name) or endswith(":" + ($e.name | sub("^[^:#]+:"; ""))))))
         | {kind: "later", do: "remove", name} ] end;
 # Input: the later checks. What the operator said of them on the card, as a
-# source, so that merge puts it on the page. null: nothing.
-def later_answers($there; $reopen):
+# source, so that merge puts it on the page. null: nothing. $checks: {case: its checks}.
+def later_answers($there; $reopen; $checks; $dep; $now):
   [ .[] | . as $k | select(.case != $reopen) | $there[] | select(.name == $k.name and (.by // null) != null and (.state | IN("passed", "failed", "skipped")))
     | {name, case: $k.case, expect: $k.expect, total: $k.total, state, at: (.at // ""),
        says: "expected[\($k.expect)], by \(.by) on the release\u0027s card (\(.at // "" | .[0:10])): \(.state). \(.note // "")"} ] as $said
   | if ($said | length) == 0 then null else
     ([$said[].at] | max | .[0:10]) as $date
     | {prefix: "On the card (\($date)):", date: $date, answered: [$said[].name],
-       results: ([$said | group_by(.case)[] | {key: .[0].case, value: {
+       results: ([$said | group_by(.case)[] | . as $g | {key: .[0].case, value: ({
          # A skipped check is no pass and no fail. Its case is skipped only when nothing else is in it.
          verdict: (if any(.[]; .state == "failed") then "fail" elif any(.[]; .state == "passed") then "pass"
                    elif length == .[0].total then "skip" else "open" end),
-         covered: ([.[].expect] | sort), changed: false, evidence: [.[].says]}}] | from_entries)} end;
+         covered: ([.[].expect] | sort), changed: false, evidence: [.[].says]}
+         # An open result says who has the rest. merge works that out again, as
+         # other sources may have covered some of it by then.
+         | if .verdict == "open" then . as $r | . + ($checks[$g[0].case] | left_to([range(0; $g[0].total)] - $r.covered; $dep; $now)) else . end)}] | from_entries)} end;
 '
 
 cmd_card() {
@@ -1101,8 +1119,10 @@ card_later() { # card_later <release id> <answers|moves>
   if [[ "$2" == answers ]]; then
     [[ "$on" == true ]] || return 0
     # shellcheck disable=SC2016
-    jq -c --slurpfile show "$WORK/show.json" --arg reopen "$REOPEN" "$LATER"'
-      later_checks({tests: [], off: [], failed_run: []}; {}; []; {}; {}; null; 0) | later_answers($show[0].release.card.later; $reopen)' \
+    jq -c --slurpfile show "$WORK/show.json" --slurpfile rel "$WORK/release.json" --arg reopen "$REOPEN" --arg now "$NOW" "$LATER"'
+      ([.cases[] | {key: .id, value: (.checks | arr)}] | from_entries) as $checks
+      | later_checks({tests: [], off: [], failed_run: []}; {}; []; {}; {}; null; 0)
+      | later_answers($show[0].release.card.later; $reopen; $checks; deploy_ts($rel[0]); ($now | fromdateiso8601))' \
       "$WORK/valid.json" > "$WORK/later-card.json" 2>"$WORK/card.err" || die "card" "could not read what the card says of the later checks: $(head -c 400 "$WORK/card.err")"
     # shellcheck disable=SC2016
     jq -c --slurpfile a "$WORK/later-card.json" -n '(inputs | select(.source != "later-card")), ($a[0] | select(. != null) | {source: "later-card", data: .})' \
@@ -1309,7 +1329,6 @@ MERGE="$COMMON$RESULTS"'
 def VERDICTS: STATUSES + ["open"];
 def isdate: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
 def idxlist($n): type == "array" and (map(type == "number" and . >= 0 and . == floor and . < $n) | all);
-def fmt_idx: map("expected[\(.)]") | join(", ");
 def shape: "must be {\"prefix\", \"date\", \"results\": {case id: {verdict, covered, evidence, still_manual, waiting_on, next}}}";
 def entry_errors($c):
   . as $r
@@ -1376,26 +1395,32 @@ def merge($docs; $srcs; $rel; $now):
         | ([$es[].r.covered // [] | .[]] | unique) as $cov
         | ([range(0; $c.n)] - $cov) as $uncovered
         | [$es[].r.verdict] as $vs
+        # A check skipped on the card is no pass. Once other sources cover the
+        # rest, nothing is left to wait for, so it doesn'"'"'t hold the case open.
+        | any($es[]; .source == "later-card" and .r.verdict == "open") as $skipped
         | (if ($vs | index("fail")) != null then "fail"
            elif ($vs | index("superseded")) != null then "superseded"
            elif ($vs | index("skip")) != null then "skip"
-           elif ($vs | index("pass")) != null and ($uncovered | length) == 0 then "pass"
+           elif (($vs | index("pass")) != null or $skipped) and ($uncovered | length) == 0 then "pass"
            elif ($vs | index("blocked")) != null then "blocked"
            else "open" end) as $v0
         | (if ($v0 == "fail" or $v0 == "pass") and ($uncovered | length) > 0 then "open" else $v0 end) as $v
-        | (($es | map(select(.r.verdict == $v and (.r.waiting_on | nonempty))))
-           + ($es | map(select(.r.waiting_on | nonempty)))) as $wc
-        # No source said who it waits on: the agent, unless every result
-        # still uncovered has only checks that wait for a date (when).
+        # The newest source that says who the case waits on is right, with two
+        # exceptions. The card knows nothing of the other sources, so its wait is
+        # worked out again here, and a blocked case keeps the one that blocks it. And
+        # a wait for a date from before a skip, or its day, may be for that check.
+        | ($es | map(select((.r.waiting_on | nonempty) and ((($skipped and $v == "blocked") | not) or .r.verdict == "blocked")))) as $wc
+        # No source said who it waits on: whoever has what is still uncovered.
         # A source'"'"'s wait for a date that has come (every check still
-        # uncovered has a when, and none is later) goes back to the agent.
+        # uncovered has a when, and none is later) ends, and goes to them too.
         | ([$c.checks[] | select(type == "object" and (.expect | IN($uncovered[])))]) as $uk
         | ($uk | timing($dep; $now)) as $tm
         | (($uk | length) > 0 and ($uk | map((.when // null) | when_ok) | all) and ($tm.later | length) == 0) as $came
-        | (if ($wc | length) > 0 then ($wc | sort_by(.date, .order) | last | {waiting_on: .r.waiting_on, next: (.r.next // "")})
-           elif $tm.runnable == 0 and ($tm.later | length) > 0 then {waiting_on: "time", next: ($tm.later[0] | time_next)}
-           else {waiting_on: "agent", next: "cover \($uncovered | fmt_idx)"} end)
-          | (if .waiting_on == "time" and $came then {waiting_on: "agent", next: "cover \($uncovered | fmt_idx): its date has come"} else . end) as $w
+        | ($c.checks | left_to($uncovered; $dep; $now)) as $rest
+        | (if ($wc | length) == 0 or $wc[-1].source == "later-card"
+             or ($wc[-1].r.waiting_on == "time" and any($es[]; .source == "later-card" and .r.verdict == "open" and .date >= $wc[-1].date)) then $rest
+           else ($wc[-1] | {waiting_on: .r.waiting_on, next: (.r.next // "")}) end)
+          | (if .waiting_on == "time" and $came and $rest.waiting_on != "time" then $rest | .next += ": its date has come" else . end) as $w
         | (($b.note // "") | tostring) as $note0
         | ([$es[] | paragraph] | reduce .[] as $p ([]; if (map(. == $p) | any) then . else . + [$p] end)
            | map(select(. as $p | $note0 | contains($p) | not))) as $paras
@@ -2510,7 +2535,7 @@ cmd_ops_run() {
   signin=$(ops_signin)
   # shellcheck disable=SC2016
   jq -c --arg deploy "$DEPLOY_AT" --arg now "$NOW" --arg date "$date" --arg signin "$signin" \
-    --slurpfile runs "$WORK/runs-new.json" --slurpfile fails "$WORK/fails.jsonl" "$OPS"'
+    --slurpfile runs "$WORK/runs-new.json" --slurpfile fails "$WORK/fails.jsonl" --slurpfile said "$WORK/answered.json" "$OPS"'
     ($deploy | fromdateiso8601) as $dep | ($now | fromdateiso8601) as $n
     | ([.cases[] | {key: .id, value: (.checks | arr)}] | from_entries) as $checks
     | [($runs[0].checks // {}) | to_entries[] | .value + {key} | select(.date == $date)] as $today
@@ -2520,10 +2545,11 @@ cmd_ops_run() {
          ([$today[] | select(.case == $id)] | sort_by(.expect)) as $ran
          | [$fails[] | select(.case == $id)] as $f
          # The checks still to run: every check but the ops checks already
-         # run (on any day). The case waits on time only when none of those
-         # can run now, as merge decides; otherwise this source says nothing
-         # about the wait and merge picks it from the other sources.
-         | [$checks[$id][] | select(type == "object") | select((($runs[0].checks // {})[okey($id; .expect)] // null) == null)] as $left
+         # run (on any day) and those the operator answered on the card. The
+         # case waits on time only when none of those can run now, as merge
+         # decides; otherwise this source says nothing about the wait and merge
+         # picks it from the other sources.
+         | [$checks[$id][] | select(type == "object") | select(okey($id; .expect) as $k | ($runs[0].checks // {})[$k] == null and ($said[0] | index([$k])) == null)] as $left
          | ($left | timing($dep; $n)) as $tm
          | (if ($f | map(.kind == "access") | any) then {waiting_on: "access", next: $signin}
             elif ($f | length) > 0 then {waiting_on: "agent", next: "expected[\($f[0].expect)]: \($f[0].message)"}

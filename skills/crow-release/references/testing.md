@@ -201,7 +201,7 @@ So make no job, no reminder and no wake-up for one. `T ops-run` leaves them to t
 6. **A failure:** say what it means for users in one line. Write it in `D/findings.md` and put the draft on the card (`--kind finding`, **Findings**). File nothing: the approval goes to the release's own session, or to the primary Manager when that is gone, and it files the ticket.
 7. Clean up what the checks made. Report: each check with both counts, late or not (your first prompt says so), what failed, and what is left. Then, unless a check of yours waits for a sign-in: `crow set-status --session "$CROW_SESSION_ID" completed`.
 
-**A message that the operator answered a later check** also asks for this. `T card` writes the answer to `D/auto/later-card.json`, so `T merge`, the page and one more `T card` are all that is left. Never change what they said.
+**A message that the operator answered a later check** also asks for this. `T card` writes the answer to `D/auto/later-card.json`, so `T merge`, the page and one more `T card` are all that is left. Never change what they said. A check they skipped is no pass: its case stays open, waiting on whoever has the rest, and passes once other sources cover that.
 
 **The folder is gone:** the record still says what to look at (`later[].what` and the test's `does`). Do that, and note each result yourself: `crow release note --release {V} --kind later --name "{name}" --result passed` or `failed`, with `--note "{the evidence}"`. Say that the page wasn't updated.
 
