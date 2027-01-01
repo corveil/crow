@@ -93,6 +93,9 @@ struct AgentRuntimeSupervisorTests {
         /// The welcome's `harnesses` (crow#1868); nil leaves it out, as a
         /// runner older than that does.
         var harnesses: [String]?
+        /// The welcome's `refuses_hosted_model`; false leaves it out, as an
+        /// older runner does.
+        var refusesHostedModel = true
         /// The welcome's `sdk_session_id`: the conversation it runs.
         var sdkSessionID: String?
         /// Exit with this status right after answering `start`.
@@ -166,6 +169,7 @@ struct AgentRuntimeSupervisorTests {
                     "closing": .bool(closing || exitWhenIdle),
                 ]
                 if let harnesses { welcome["harnesses"] = .array(harnesses.map { .string($0) }) }
+                if refusesHostedModel { welcome["refuses_hosted_model"] = .bool(true) }
                 if let sdkSessionID { welcome["sdk_session_id"] = .string(sdkSessionID) }
                 let resend = journal.filter { $0.seq > acked }
                 lock.unlock()
@@ -2141,6 +2145,42 @@ struct AgentRuntimeSupervisorTests {
         let fresh = try #require(f.world.read { $0.runners.last })
         #expect(fresh !== old)
         #expect(fresh.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "conv-old")
+    }
+
+    @Test("an OpenCode runner from before Crow refused the hosted model is replaced once idle; no other agent's is")
+    func olderOpencodeRunnerIsReplaced() async throws {
+        // With a model chosen too: it could go back to the default later.
+        for (agent, refuses, model, replaced) in [
+            (AgentKind.openCode, false, String?.none, true), (.openCode, false, "anthropic/claude-opus-5-6", true),
+            (.openCode, true, nil, false), (.claudeCode, false, nil, false), (.codex, false, nil, false),
+        ] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            let supervisor = opencodeSupervisor(f)
+            let session = f.sessions.add(agent: agent, conversation: "ses_1", model: model)
+            var record = try f.record(session.id, pid: 7_009, startTime: 9)
+            record.harness = try #require(session.sdkHarness).rawValue
+            try f.directory.replaceRecord(record)
+            let old = f.world.adopt(record, socket: f.directory.socketPath(session.id), recordPath: f.directory.recordPath(session.id))
+            old.started = true
+            old.turnRunning = true
+            old.refusesHostedModel = refuses
+            old.receiveDelay = 0.05
+            await supervisor.bootstrap()
+            #expect(supervisor.runnerInfo(session: session.id).state == (replaced ? .replacing : .running), "\(agent) \(refuses)")
+            guard replaced else {
+                #expect(old.frames("shutdown").isEmpty)
+                continue
+            }
+            #expect(await Self.eventually { !old.frames("shutdown").isEmpty })
+            #expect(old.frames("shutdown").first?["when"]?.stringValue == "idle")
+            old.turnEnded()
+            #expect(await Self.eventually { supervisor.runnerInfo(session: session.id).state == .running })
+            let fresh = try #require(f.world.read { $0.runners.last })
+            #expect(fresh !== old)
+            #expect(fresh.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "ses_1")
+            #expect(f.sessions.read { $0.fallbacks.isEmpty && $0.notifications.isEmpty }, "no crash, no terminal")
+        }
     }
 
     /// crow#1875 review round 6: the reviewer's reproduction. The primary

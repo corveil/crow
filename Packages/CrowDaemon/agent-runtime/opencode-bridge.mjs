@@ -24,6 +24,9 @@
 //   OpenCode's project config is off, and each load asks the server what it
 //   has, before a message is sent. Anything from the clone, or no answer that
 //   shows it, fails the load (`cloneKeptOut`).
+// - **Nothing is sent to a model OpenCode hosts unless somebody chose it**
+//   (`hostedRefusal`). The conversation loads; each message is refused, with
+//   the ways out, until a model is chosen or a sign-in changes the default.
 // - **A gateway session** gets one provider, Crow's, whose address is the
 //   runner's relay (opencode-relay.mjs): the key never enters OpenCode's
 //   process. The plugin refuses every other provider's models.
@@ -33,6 +36,7 @@ import { realpathSync } from 'node:fs';
 import { INTERRUPT_TIMEOUT_MS, attachmentContent, parseMessageContent } from './bridge.mjs';
 import { GATEWAY_KEY_ENV, GATEWAY_SESSION_ENV, GATEWAY_VERSION_ENV, LOAD_TIMEOUT_MS } from './codex-bridge.mjs';
 import { viewedImageSaver } from './image-files.mjs';
+import { signInCommand, usableConnections } from './opencode-account.mjs';
 import { createOpencodeTranslator } from './opencode-events.mjs';
 import { CROW_PLUGIN_ID } from './opencode-plugin.mjs';
 import { readGatewayModels, relayOptions, relayProxyExemption, startGatewayRelay } from './opencode-relay.mjs';
@@ -64,6 +68,8 @@ export const DELIVERY_CHECK_MS = 10_000;
 export const STOP_TASK_TIMEOUT_MS = 10_000;
 /** After an answer that never came: how long a delivery that crossed it on the event stream may take. */
 export const DELIVERY_GRACE_MS = 500;
+/** How long OpenCode gets to say whether somebody chose the model it hosts. No answer refuses the message. */
+export const HOSTED_CHECK_TIMEOUT_MS = 10_000;
 /** A form's decline carries its message in the URL, and OpenCode refuses a request line and headers over 16 KB. */
 export const MAX_FORM_FEEDBACK_URL_CHARS = 12_000;
 /** What `mcpConfig` hands on. A server that needs more is refused, not started without it. */
@@ -119,6 +125,27 @@ function str(v) { return typeof v === 'string' ? v : ''; }
 function isAbsolutePath(p) { return typeof p === 'string' && p.startsWith('/'); }
 function realOr(p) { try { return realpathSync(p); } catch (_) { return p; } }
 function why(e) { return oneLine(String((e && e.message) || e), 1000); }
+
+/** A message Crow doesn't send, since it would go to a model OpenCode hosts that nobody chose. */
+class HostedModelRefusal extends Error {}
+const HOSTED_FAILURE = Object.freeze({ class: 'permission_error', code: 'hosted_model' });
+
+/**
+ * Whether the user's config chose OpenCode's hosted provider: `model` names
+ * this very model, or the provider has a key there (their own account, which
+ * OpenCode doesn't list as a connection). What a later entry says wins.
+ * OpenCode answers with the model taken apart, `{providerID, model, variant?}`,
+ * not as the file has it (`provider/model#variant`), and with `model` where its
+ * other calls say `id` (2.6.7). Any variant of the model chooses it.
+ * `entries` can hold a user's API key: it is never logged.
+ */
+function configChoseHosted(entries, on) {
+  const documents = entries.map((e) => e.info).filter(isRecord);
+  const named = documents.map((d) => d.model).filter((m) => m !== undefined).at(-1);
+  if (on && isRecord(named) && named.providerID === on.providerID && named.model === on.id) return true;
+  const at = (v, ...keys) => keys.reduce((o, k) => (isRecord(o) ? o[k] : undefined), v);
+  return documents.some((d) => str(at(d, 'providers', HOSTED_PROVIDER, 'settings', 'apiKey')) || str(at(d, 'provider', HOSTED_PROVIDER, 'options', 'apiKey')));
+}
 
 /**
  * The mode a session runs in. `auto` runs everything unasked, and OpenCode has
@@ -303,7 +330,9 @@ export function createOpencodeBridge(deps) {
   let interruptPending = null;
   const seen = new Set();
   const saidShared = new Set();
-  let ranOn = null; // the provider a resumed conversation last ran on
+  /** The server that showed somebody chose the hosted model: not asked again. */
+  let hostedChosenOn = null;
+  let saidHosted = false;
   let stopping = false;
   let fatal = false;
   let closing = null;
@@ -555,10 +584,11 @@ export function createOpencodeBridge(deps) {
       const inbox = (await c.request('GET', `/api/session/${session.id}/inbox`, { timeoutMs: left() })).data;
       for (const item of Array.isArray(inbox) ? inbox : []) await takeBack(c, session.id, item.id);
       applied = { mode: null, rules: null, agent: str(session.agent) || defaultAgent, model: refKey(session.model) };
-      ranOn = isRecord(session.model) ? str(session.model.providerID) : null;
       await apply(c, session.id);
     } else {
       const wanted = target();
+      // Not a hosted one nobody chose: `apply` gives it before the first message, once Crow knows that somebody did.
+      if (!wanted.chosen && wanted.model && wanted.model.providerID === HOSTED_PROVIDER) wanted.model = null;
       session = (await c.request('POST', '/api/session', {
         timeoutMs: left(),
         body: { location: { directory: cwd }, permissions: wanted.rules, ...(wanted.agent ? { agent: wanted.agent } : {}), ...(wanted.model ? { model: wanted.model } : {}) },
@@ -583,21 +613,58 @@ export function createOpencodeBridge(deps) {
   }
 
   /**
+   * Why nothing is sent on the model the session has, or null when it may be.
+   *
    * With no sign-in, OpenCode runs on a free model it hosts itself, also when
    * the user's config names another provider's, and says nothing. The prompts
-   * and the code then go to a provider nobody here chose, so Crow says so:
-   * once for a conversation, and again only if it moves there on a resume.
+   * and the code would then go to a provider nobody here chose. It may be one
+   * somebody did choose: in Crow, in their OpenCode config, or by signing in
+   * to OpenCode's own provider. An answer that can't show it refuses too.
+   *
+   * Being signed out isn't the reason: another provider's default runs, also
+   * one whose key is in the user's config.
    */
+  async function hostedRefusal(c, chosen = !!model) {
+    if (gateway || chosen) return null;
+    // With no default named, a resumed session stays on what it had.
+    const on = defaultModel || (applied.model ? { providerID: JSON.parse(applied.model)[0], id: JSON.parse(applied.model)[1] } : null);
+    if ((on && on.providerID !== HOSTED_PROVIDER) || hostedChosenOn === c) return null;
+    const ask = async (path) => {
+      const answer = await c.request('GET', path, { query: at, timeoutMs: HOSTED_CHECK_TIMEOUT_MS });
+      const all = Array.isArray(answer) ? answer : isRecord(answer) ? answer.data : null;
+      if (!Array.isArray(all)) throw new Error(`OpenCode answered ${path} in a shape Crow doesn't know`);
+      return all.filter(isRecord);
+    };
+    const [integrations, entries] = await Promise.allSettled([ask('/api/integration'), ask('/api/config')]);
+    const account = integrations.status === 'fulfilled' ? integrations.value.filter((i) => i.id === HOSTED_PROVIDER) : [];
+    if (account.some((i) => usableConnections(i).length)
+      || (entries.status === 'fulfilled' && configChoseHosted(entries.value, on))) {
+      hostedChosenOn = c;
+      saidHosted = false;
+      return null;
+    }
+    const failed = [integrations, entries].find((r) => r.status === 'rejected');
+    const name = on ? `${on.providerID}/${on.id}` : null;
+    // None of these is usable, or it would have counted: each must be renewed.
+    const stale = account.flatMap((i) => (Array.isArray(i.connections) ? i.connections : [])).filter(isRecord);
+    const variable = stale.filter((s) => s.type === 'env').map((s) => oneLine(str(s.name), 80)).find(Boolean);
+    const lead = !on ? 'OpenCode named no model this session would run on, so Crow can\'t tell where your prompts and code would go, and sends nothing.'
+      : failed ? `OpenCode would run this session on ${name}, a model it hosts, and Crow couldn't tell whether anybody chose that (${why(failed.reason)}). `
+        + 'Your prompts and code would go there, so Crow sends nothing. Sending your message again asks OpenCode again.'
+        : `No model was chosen for this session, so OpenCode would run it on ${name}, a model it hosts. Your prompts and code would go there, so Crow sends nothing.${
+          stale.length ? ` OpenCode has ${variable ? `a key for its own provider (${variable})` : 'a sign-in to its own provider'}, but says it must be renewed, so it doesn't count as your choice.` : ''}`;
+    return new HostedModelRefusal(`${lead} To go on, sign in to a provider in Crow's OpenCode: run \`${signInCommand({ binary: options.binary, paths: opencodePaths(env), env })}\` `
+      + 'in a terminal on the machine running crowd (Settings → Integrations → OpenCode shows it too). '
+      + `Or choose a model: \`crow set-agent-options --session ${sessionId} --model provider/model\`. Then send your message again: the agent didn't get it.`);
+  }
+
+  /** Say so as soon as the conversation is loaded, before anything is typed. Once: each refused message says it again. */
   function sayHosted(c) {
-    if (gateway || model || !defaultModel || defaultModel.providerID !== HOSTED_PROVIDER || ranOn === HOSTED_PROVIDER) return;
-    c.request('GET', '/api/integration', { query: at }).then((answer) => {
-      if (c !== client || !isRecord(answer) || !Array.isArray(answer.data)) return;
-      const hosted = answer.data.find((i) => isRecord(i) && i.id === HOSTED_PROVIDER);
-      if (hosted && Array.isArray(hosted.connections) && hosted.connections.length) return; // the user's own OpenCode account
-      translator.notice('warning', 'hosted_model', `No model was chosen and Crow's OpenCode has no sign-in for one, so this session runs on ${currentModel()}, `
-        + 'a free model OpenCode hosts: your prompts and code go there. To use another, choose a model, or sign in to your provider '
-        + '(Settings → Integrations → OpenCode shows how).', { data: { model: currentModel() } });
-    }, (e) => log(`opencode: GET /api/integration: ${why(e)}`));
+    hostedRefusal(c).then((refusal) => {
+      if (!refusal || c !== client || saidHosted) return;
+      saidHosted = true;
+      translator.notice('error', HOSTED_FAILURE.code, refusal.message, currentModel() ? { data: { model: currentModel() } } : {});
+    }, (e) => log(`opencode: the hosted model: ${why(e)}`));
   }
 
   /** A server's tool with the name of one of OpenCode's own gets that one's rule: say so once, for each server that could have one. */
@@ -638,7 +705,7 @@ export function createOpencodeBridge(deps) {
   function target() {
     const agent = mode === 'plan' && hasPlanAgent ? 'plan' : defaultAgent;
     const ref = model ? modelRef(model, { gateway: !!gateway, effort }) : defaultModel ? { ...defaultModel, ...(effort ? { variant: effort } : {}) } : null;
-    return { mode, rules: opencodeRules({ mode, accepted, writableRoots, gateway: !!gateway }), agent, model: ref };
+    return { mode, rules: opencodeRules({ mode, accepted, writableRoots, gateway: !!gateway }), agent, model: ref, chosen: !!model };
   }
 
   async function patchRules(c, session, rules) {
@@ -681,7 +748,8 @@ export function createOpencodeBridge(deps) {
       applied.agent = wanted.agent;
     }
     const key = refKey(wanted.model);
-    if (key && applied.model !== key) {
+    // A hosted model nobody chose isn't given to OpenCode at all: a turn it starts itself would run there.
+    if (key && applied.model !== key && !(await hostedRefusal(c, wanted.chosen))) {
       applied.model = null;
       await c.request('POST', `/api/session/${session}/model`, { body: { model: wanted.model } });
       applied.model = key;
@@ -706,6 +774,24 @@ export function createOpencodeBridge(deps) {
   async function syncAll(c) {
     let mine;
     do { mine = sync(c); await mine; } while (mine !== syncing && c === client);
+  }
+
+  /**
+   * The mode, model and agent the operator chose are OpenCode's, and the model
+   * is one Crow sends to; else a HostedModelRefusal. Nothing may be awaited
+   * between this and the send: a choice made since could change either.
+   */
+  async function readyToSend(c) {
+    for (;;) {
+      const refusal = await hostedRefusal(c);
+      // Stopped while it was asked: that is no answer, and what waits runs on the next server.
+      if (c !== client) throw new Error('OpenCode was stopped before the turn started');
+      if (refusal) throw refusal;
+      await syncAll(c);
+      // Another model was chosen, or taken back, meanwhile: ask again.
+      const key = refKey(target().model);
+      if (c !== client || !key || applied.model === key) return;
+    }
   }
 
   function optionsFailed(e) {
@@ -857,12 +943,12 @@ export function createOpencodeBridge(deps) {
 
   function busyNow() { return !!(inFlight || translator.openTurnId || loading || settling); }
 
-  function startFailed(message, reason) {
+  function startFailed(message, reason, failure = {}) {
     unwatch(message);
     if (interruptPending === message) interruptPending = null;
     if (message.settled || message.turnId) return;
     message.settled = true;
-    translator.turnStartFailed(message, reason);
+    translator.turnStartFailed(message, reason, failure);
   }
 
   /** Send `message` to OpenCode's inbox. Its delivery (the translator) opens the turn, or joins the open one. */
@@ -945,7 +1031,7 @@ export function createOpencodeBridge(deps) {
     try {
       c = await load();
       // The mode, model and agent the operator chose come first: a turn never starts with older rules, a subagent's included.
-      if (!message.settled && !stopping) await syncAll(c);
+      if (!message.settled && !stopping) await readyToSend(c);
       if (message.settled || stopping) return;
       if (interruptPending === message) {
         // Interrupted before OpenCode had it: it never runs.
@@ -959,10 +1045,32 @@ export function createOpencodeBridge(deps) {
       if (c !== client) throw new Error('OpenCode was stopped before the turn started');
       await send(c, message);
     } catch (e) {
+      if (e instanceof HostedModelRefusal) { refuse(c, message, e); return; }
       startFailed(message, why(e));
       if (inFlight === message && !message.turnId) inFlight = null;
       pump();
     }
+  }
+
+  /**
+   * Refuse `message`, and those waiting behind it: each is a failed turn that
+   * keeps its text and says why. The server ends, so the next message asks a
+   * new one, which has a sign-in made since. One with work in the background
+   * stays, because that work would end with it, and is asked again.
+   */
+  function refuse(c, message, refusal) {
+    const refused = [message, ...queue.splice(0)];
+    if (inFlight === message) inFlight = null;
+    if (c === client && !translator.openTurnId && !translator.liveTasks.length) {
+      client = null;
+      retire(c, 'refused');
+      translator.serverGone();
+      pending.clear();
+    }
+    log(`opencode: ${refused.length} message(s) not sent: ${currentModel() || 'the default model'} is one OpenCode hosts, and nobody chose it`);
+    saidHosted = true;
+    for (const m of refused) startFailed(m, refusal.message, HOSTED_FAILURE);
+    pump();
   }
 
   function pump() {

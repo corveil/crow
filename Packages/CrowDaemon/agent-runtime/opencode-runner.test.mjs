@@ -198,31 +198,6 @@ test('a user\'s MCP server named like OpenCode\'s own tools asks as any other, a
   assert.deepEqual(opencodeRules({ gateway: true }).filter((r) => r.action !== '*' && /[*?]/.test(r.action)), []);
 });
 
-test('a session on a model OpenCode hosts says so, once, unless somebody chose it', async () => {
-  const free = { data: { providerID: 'opencode', id: 'big-pickle' } };
-  const on = (connections = []) => ({ 'GET /api/model/default': free, 'GET /api/integration': { data: [{ id: 'anthropic', connections: [] }, { id: 'opencode', connections }] } });
-  const said = (r) => r.of('notice').filter((n) => n.code === 'hosted_model');
-  const fresh = await rig({ on: on() }).load();
-  assert.equal(said(fresh).length, 1);
-  assert.equal(said(fresh)[0].level, 'warning');
-  assert.match(said(fresh)[0].text, /this session runs on opencode\/big-pickle, a free model OpenCode hosts: your prompts and code go there/);
-  assert.deepEqual(said(fresh)[0].data, { model: 'opencode/big-pickle' });
-  // Resumed there it isn't news; moved there from the user's own provider it is.
-  const resume = { resume: ROOT };
-  assert.equal(said(await rig({ on: on(), options: resume, session: { model: { providerID: 'opencode', id: 'big-pickle' } } }).load()).length, 0);
-  assert.equal(said(await rig({ on: on(), options: resume, session: { model: { providerID: 'anthropic', id: 'claude-x' } } }).load()).length, 1);
-  // The user's OpenCode account, a chosen model, another provider's default, a gateway.
-  assert.equal(said(await rig({ on: on([{ type: 'credential' }]) }).load()).length, 0);
-  assert.equal(said(await rig({ on: on(), options: { model: 'opencode/big-pickle' } }).load()).length, 0);
-  const own = await rig().load();
-  const gateway = await rig({ on: on(), options: { gateway: { base_url: 'https://corveil.example.test' }, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST' } }).load();
-  for (const r of [own, gateway]) { assert.equal(said(r).length, 0); assert.equal(r.did('GET', /integration/).length, 0); }
-  // It can't tell: the session runs on.
-  const broken = await rig({ on: { ...on(), 'GET /api/integration': new Error('no') } }).load();
-  assert.equal(said(broken).length, 0);
-  assert.deepEqual(broken.fatal, []);
-});
-
 test('auto runs as default without the operator\'s choice, and asks nothing with it', () => {
   assert.equal(opencodeMode('auto'), 'default');
   assert.equal(opencodeMode('auto', true), 'auto');
@@ -393,6 +368,248 @@ test('the choice to run without asking reaches a running session, its subagents,
   await settle();
   assert.equal(r.bridge.permissionMode, 'default');
   assert.deepEqual(r.did('PATCH', /./).at(-1).body.permissions, opencodeRules({ mode: 'default' }));
+});
+
+// --- A model OpenCode hosts, which nobody chose -----------------------------------------
+
+const HOSTED = { providerID: 'opencode', id: 'big-pickle' };
+const CLAUDE = { providerID: 'anthropic', id: 'claude-x' };
+const CONNECTED = [{ type: 'credential' }];
+/** A config that names a model, as OpenCode 2.6.7 answers it: taken apart, with `model` for the id, never the file's own text. */
+const naming = (providerID, model, variant) => ({ model: { providerID, model, ...(variant ? { variant } : {}) } });
+/** What a signed-out OpenCode answers: its hosted model is the default, whatever the user's config names. */
+const signedOut = ({ connections = [], config = naming('anthropic', 'claude-x') } = {}) => ({
+  'GET /api/model/default': { data: HOSTED },
+  'GET /api/integration': { data: [{ id: 'anthropic', connections: [] }, { id: 'opencode', connections }] },
+  'GET /api/config': [{ type: 'document', path: '/home/jane/.config/opencode/opencode.json', info: config }, { type: 'document', info: {} }],
+});
+const said = (r) => r.of('notice').filter((n) => n.code === 'hosted_model');
+/** Every model Crow gave OpenCode for the session. */
+const givenModels = (r) => [...r.did('POST', /^\/api\/session$/).map((a) => a.body.model), ...r.did('POST', /\/model$/).map((a) => a.body.model)].filter(Boolean);
+/** `text` was refused: nothing went out, its turn failed with the reason, and the session lives. */
+async function refusedMessage(r, text = 'fix the bug') {
+  const sent = r.prompts().length;
+  await r.say(text);
+  assert.equal(r.prompts().length, sent, 'it was sent');
+  assert.deepEqual(r.fatal, []);
+  const turn = r.of('turn.completed').at(-1);
+  assert.equal(turn.status, 'failed');
+  assert.equal(turn.failure.code, 'hosted_model');
+  assert.equal(turn.failure.class, 'permission_error');
+  // What was typed stays, on the turn that failed.
+  const row = r.rows().find((i) => i.kind === 'user_message' && i.turn_id === turn.turn_id);
+  assert.equal(row.text, text);
+  return turn.failure.message;
+}
+
+test('nothing is sent to a model OpenCode hosts that nobody chose, however the session came to it', async () => {
+  const stored = (model) => ({ options: { resume: ROOT }, session: { model } });
+  for (const [what, o] of Object.entries({
+    'a new session': {},
+    'a job or Manager that asks nothing': { options: { permissionMode: 'auto', runWithoutAsking: true } },
+    'a resume of one that ran there before': stored(HOSTED),
+    'a resume of one that ran on the user\'s provider': stored(CLAUDE),
+  })) {
+    const r = await rig({ on: signedOut(), ...o }).load();
+    // Said before anything is typed, once.
+    assert.equal(said(r).length, 1, what);
+    assert.equal(said(r)[0].level, 'error');
+    assert.deepEqual(said(r)[0].data, { model: 'opencode/big-pickle' });
+    const reason = await refusedMessage(r);
+    assert.equal(reason, said(r)[0].text);
+    assert.match(reason, /No model was chosen for this session, so OpenCode would run it on opencode\/big-pickle, a model it hosts\..*Crow sends nothing/);
+    // Both ways out, as commands to run.
+    assert.ok(reason.includes('OPENCODE_DB="$HOME/.local/share/crow/opencode/crow.db" XDG_DATA_HOME="$HOME/.local/share/crow/opencode/data" '), reason);
+    assert.match(reason, /auth login --standalone` in a terminal on the machine running crowd \(Settings → Integrations → OpenCode/);
+    assert.ok(reason.includes(`crow set-agent-options --session ${SESSION_ID} --model provider/model`), reason);
+    assert.deepEqual(givenModels(r), [], `${what}: OpenCode was given the hosted model`);
+    await refusedMessage(r, 'and again');
+    assert.equal(said(r).length, 1, what);
+  }
+});
+
+test('a review is refused the same way', async () => {
+  const clean = CLEAN['GET /api/config'];
+  const r = await review({ ...signedOut(), 'GET /api/config': clean }).load();
+  await refusedMessage(r, 'review it');
+});
+
+test('signing in is a way out: the next message asks a new server, and runs on the provider signed in to', async () => {
+  for (const options of [{}, { resume: ROOT }]) {
+    const r = await rig({ on: signedOut(), options, session: { model: HOSTED } }).load();
+    await refusedMessage(r);
+    // The server that didn't know the sign-in is gone.
+    assert.equal(r.servers.length, 1);
+    assert.equal(r.server.retired, 'refused');
+    Object.assign(r.on, { 'GET /api/model/default': { data: CLAUDE }, 'GET /api/integration': { data: [{ id: 'anthropic', connections: CONNECTED }] } });
+    await r.say('fix the bug');
+    assert.equal(r.servers.length, 2);
+    assert.deepEqual(r.prompts(), ['fix the bug']);
+    assert.deepEqual(givenModels(r).at(-1), CLAUDE);
+    r.begin();
+    await r.end();
+    assert.equal(r.of('turn.completed').at(-1).status, 'completed');
+  }
+  // To OpenCode itself: then its models are the user's own.
+  const r = await rig({ on: signedOut() }).load();
+  await refusedMessage(r);
+  Object.assign(r.on, signedOut({ connections: CONNECTED }));
+  await r.say('fix the bug');
+  assert.deepEqual(r.prompts(), ['fix the bug']);
+  assert.deepEqual(givenModels(r), [HOSTED]);
+});
+
+test('choosing a model is a way out, a hosted one too; taking the choice back refuses again', async () => {
+  for (const model of ['anthropic/claude-x', 'opencode/big-pickle']) {
+    const r = await rig({ on: signedOut() }).load();
+    await refusedMessage(r);
+    r.bridge.setOptions({ model });
+    await r.say('fix the bug');
+    assert.deepEqual(r.prompts(), ['fix the bug'], model);
+    const [providerID, id] = model.split('/');
+    assert.deepEqual(givenModels(r), [{ providerID, id }]);
+    r.begin();
+    await r.end();
+    r.bridge.setOptions({ model: null });
+    await settle();
+    await refusedMessage(r, 'more');
+    assert.deepEqual(givenModels(r), [{ providerID, id }], 'the hosted default was given to OpenCode');
+  }
+});
+
+test('a hosted model somebody chose, and any other default, runs signed out', async () => {
+  const key = 'sk-citadel-TESTTESTTEST';
+  for (const [what, o] of Object.entries({
+    'the user\'s OpenCode account': { on: signedOut({ connections: CONNECTED }) },
+    'an OpenCode key in the environment': { on: signedOut({ connections: [{ type: 'env', name: 'OPENCODE_API_KEY' }] }) },
+    'an OpenCode key in their config': { on: signedOut({ config: { providers: { opencode: { settings: { apiKey: key } } } } }) },
+    'the model in their config': { on: signedOut({ config: naming('opencode', 'big-pickle') }) },
+    'a variant of it in their config': { on: signedOut({ config: naming('opencode', 'big-pickle', 'high') }) },
+    'the model in Crow': { on: signedOut(), options: { model: 'opencode/big-pickle' } },
+    // What the host check calls signed out: it can't see a key in the user's config.
+    'another provider\'s default': { on: { 'GET /api/integration': { data: [{ id: 'mock', connections: [] }] } } },
+  })) {
+    const r = await rig(o).load();
+    await r.say('go');
+    assert.deepEqual(r.prompts(), ['go'], what);
+    assert.equal(said(r).length, 0, what);
+    assert.ok(!r.logs.join('\n').includes(key));
+  }
+  // Neither of the last two needs asking, nor does a gateway.
+  const gateway = await rig({ on: signedOut(), options: { gateway: { base_url: 'https://corveil.example.test' }, model: 'claude-x' }, env: { [GATEWAY_KEY_ENV]: 'sk-citadel-TESTTESTTEST' } }).load();
+  const own = await rig().load();
+  for (const r of [gateway, own]) {
+    await r.say('go');
+    assert.deepEqual(r.prompts(), ['go']);
+    assert.equal(r.did('GET', /integration|config/).length, 0);
+  }
+});
+
+test('a config that names another hosted model, and a sign-in that must be renewed, choose nothing', async () => {
+  for (const on of [
+    signedOut({ config: naming('opencode', 'other') }),
+    signedOut({ connections: [{ type: 'credential', status: { status: 'needs_auth' } }] }),
+    // A later entry replaces the choice.
+    { ...signedOut(), 'GET /api/config': [{ info: naming('opencode', 'big-pickle') }, { info: naming('anthropic', 'claude-x') }] },
+  ]) await refusedMessage(await rig({ on }).load());
+});
+
+test('a key or sign-in of OpenCode\'s own that must be renewed is named in the reason, and the model isn\'t called free', async () => {
+  const status = { status: 'needs_auth' };
+  for (const [connection, says] of [
+    [{ type: 'env', name: 'OPENCODE_API_KEY', status }, /OpenCode has a key for its own provider \(OPENCODE_API_KEY\), but says it must be renewed/],
+    [{ type: 'credential', status }, /OpenCode has a sign-in to its own provider, but says it must be renewed/],
+  ]) {
+    // With such a key its default can be a paid model.
+    const on = { ...signedOut({ connections: [connection] }), 'GET /api/model/default': { data: { providerID: 'opencode', id: 'claude-x' } } };
+    const reason = await refusedMessage(await rig({ on }).load());
+    assert.match(reason, says);
+    assert.match(reason, /would run it on opencode\/claude-x, a model it hosts\./);
+    assert.doesNotMatch(reason, /free/);
+  }
+  assert.doesNotMatch(await refusedMessage(await rig({ on: signedOut() }).load()), /renewed/);
+});
+
+test('when OpenCode can\'t say whether somebody chose it, the message is refused too, and the next one asks again', async () => {
+  for (const [broken, says] of [
+    [{ 'GET /api/integration': new Error('it is starting') }, /couldn't tell whether anybody chose that \(it is starting\)/],
+    [{ 'GET /api/config': new Error('no such call') }, /couldn't tell whether anybody chose that \(no such call\)/],
+    [{ 'GET /api/integration': { odd: true } }, /couldn't tell .*in a shape Crow doesn't know/],
+  ]) {
+    const r = await rig({ on: { ...signedOut(), ...broken } }).load();
+    const reason = await refusedMessage(r);
+    assert.match(reason, says);
+    assert.match(reason, /Sending your message again asks OpenCode again/);
+    Object.assign(r.on, signedOut({ connections: CONNECTED }));
+    await r.say('fix the bug');
+    assert.deepEqual(r.prompts(), ['fix the bug']);
+  }
+  // One that shows it is enough.
+  const r = await rig({ on: { ...signedOut({ config: naming('opencode', 'big-pickle') }), 'GET /api/integration': new Error('no') } }).load();
+  await r.say('go');
+  assert.deepEqual(r.prompts(), ['go']);
+});
+
+test('with no default named, a session stays on its own model or is refused', async () => {
+  const none = { ...signedOut(), 'GET /api/model/default': { data: null } };
+  assert.match(await refusedMessage(await rig({ on: none }).load()), /named no model this session would run on/);
+  await refusedMessage(await rig({ on: none, options: { resume: ROOT }, session: { model: HOSTED } }).load());
+  const own = await rig({ on: none, options: { resume: ROOT }, session: { model: CLAUDE } }).load();
+  await own.say('go');
+  assert.deepEqual(own.prompts(), ['go']);
+});
+
+test('messages waiting behind a refused one are refused with it, on one server', async () => {
+  const answers = [];
+  const r = rig({ on: { ...signedOut(), 'GET /api/integration': () => new Promise((resolve) => { answers.push(resolve); }) } });
+  await r.load();
+  await r.say('one');
+  await r.say('two');
+  assert.equal(r.of('turn.completed').length, 0);
+  for (const answer of answers) answer(signedOut()['GET /api/integration']);
+  await settle(20);
+  assert.deepEqual(r.of('turn.completed').map((t) => [t.status, t.failure.code]), [['failed', 'hosted_model'], ['failed', 'hosted_model']]);
+  assert.deepEqual(r.rows().filter((i) => i.kind === 'user_message').map((i) => i.text).sort(), ['one', 'two']);
+  assert.equal(r.servers.length, 1);
+  assert.deepEqual(r.prompts(), []);
+  assert.equal(r.bridge.waitingMessages, 0);
+});
+
+test('a choice made while Crow asks counts, and a force stop meanwhile is no refusal', async () => {
+  const held = async () => {
+    const answers = [];
+    const r = rig({ on: { ...signedOut(), 'GET /api/integration': () => new Promise((resolve) => { answers.push(resolve); }) } });
+    await r.load();
+    await r.say('one');
+    return { r, answer: () => { for (const a of answers.splice(0)) a(signedOut({ connections: CONNECTED })['GET /api/integration']); } };
+  };
+  const chose = await held();
+  chose.r.bridge.setOptions({ model: 'anthropic/claude-x' });
+  chose.answer();
+  await settle(20);
+  assert.deepEqual(chose.r.prompts(), ['one']);
+  assert.deepEqual(givenModels(chose.r), [CLAUDE]);
+
+  const stopped = await held();
+  await stopped.r.say('two');
+  stopped.r.bridge.forceStop();
+  Object.assign(stopped.r.on, signedOut({ connections: CONNECTED }));
+  await settle(20);
+  assert.match(stopped.r.of('turn.completed')[0].failure.message, /force stopped/);
+  assert.deepEqual(stopped.r.prompts(), ['two'], 'what waited runs on the next server');
+});
+
+test('a refusal doesn\'t end the server while work of an earlier turn runs on it', async () => {
+  const r = await running({ on: signedOut(), options: { model: 'anthropic/claude-x' } });
+  r.call('c1', 'shell', { command: 'sleep 9', background: true });
+  r.server.emit('session.tool.success', { assistantMessageID: 'msg_a', id: 'c1', content: [], metadata: { status: 'running', shellID: 'sh_1' } });
+  await r.end();
+  assert.equal(r.bridge.translator.liveTasks.length, 1);
+  r.bridge.setOptions({ model: null });
+  await settle();
+  await refusedMessage(r, 'more');
+  assert.equal(r.server.retired, null);
+  assert.deepEqual(givenModels(r), [CLAUDE], 'a turn the work wakes would run on the hosted model');
 });
 
 // --- Loading and resuming -----------------------------------------------------------------

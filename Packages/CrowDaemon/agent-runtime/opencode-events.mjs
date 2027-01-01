@@ -891,8 +891,8 @@ export function createOpencodeTranslator(deps) {
   function dropDelivery(nativeId) { undelivered.delete(nativeId); }
 
   /** A message never ran: a turn of its own fails at once, naming why (inside the open turn, when there is one). */
-  function turnStartFailed(message, why) {
-    const failure = { class: 'unknown', message: oneLine(redactSecrets(why)) || 'OpenCode didn\'t start the turn.', code: 'turn_start_failed' };
+  function turnStartFailed(message, why, { class: cls = 'unknown', code = 'turn_start_failed' } = {}) {
+    const failure = { class: cls, message: oneLine(redactSecrets(why)) || 'OpenCode didn\'t start the turn.', code };
     if (!turn) {
       openTurn(opencodeIds.turn(message.commandId), message);
       closeTurn('failed', failure);

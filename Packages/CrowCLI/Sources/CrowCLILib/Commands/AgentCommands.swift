@@ -111,8 +111,9 @@ public struct AgentsRuntimeStatus: ParsableCommand {
         provider key in an environment variable) or signed_out, and the \
         providers by name. Crow asks OpenCode; it never reads or copies a \
         credential, nor asks for one. `sign_in_command` signs in to Crow's. \
-        Signed out, OpenCode still has the free models it hosts, and a session \
-        with no model chosen runs on one.
+        Signed out, with no model chosen, OpenCode would run a session on a \
+        free model it hosts. Crow sends nothing there: each message fails, and \
+        says how to sign in or choose a model.
 
         `grok_account` is Grok Build's sign-in: signed_in, environment (no \
         stored sign-in, but an API key) or signed_out. Crow asks Grok \

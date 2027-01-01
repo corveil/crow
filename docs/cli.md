@@ -470,7 +470,7 @@ crow agents runtime-status [--refresh]
 
 `codex_account` is Codex's sign-in (signed_in, signed_out or not_required) and its 5-hour and weekly usage, asked of Codex itself (`account/read`); Crow never reads Codex's credential files. Signed out, run `codex login`.
 
-`opencode_account` is the sign-in of Crow's own OpenCode, which has its own database and shares none of yours: signed_in, environment (only a provider key in an environment variable) or signed_out, and the providers by name. Crow asks OpenCode; it never reads or copies a credential, nor asks for one. `sign_in_command` signs in to Crow's. Signed out, OpenCode still has the free models it hosts, and a session with no model chosen runs on one.
+`opencode_account` is the sign-in of Crow's own OpenCode, which has its own database and shares none of yours: signed_in, environment (only a provider key in an environment variable) or signed_out, and the providers by name. Crow asks OpenCode; it never reads or copies a credential, nor asks for one. `sign_in_command` signs in to Crow's. Signed out, with no model chosen, OpenCode would run a session on a free model it hosts. Crow sends nothing there: each message fails, and says how to sign in or choose a model.
 
 `grok_account` is Grok Build's sign-in: signed_in, environment (no stored sign-in, but an API key) or signed_out. Crow asks Grok itself which sign-ins it has; it never reads or copies its credential file. Signed out, run `grok login`.
 

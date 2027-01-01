@@ -295,6 +295,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// The harnesses this runner build can start (crow#1868). Nil from a
         /// runner older than that, which starts Claude only.
         var harnesses: [String]?
+        /// It sends nothing to a model OpenCode hosts that nobody chose.
+        /// False from a runner older than that, which only warned.
+        var refusesHostedModel: Bool
         var lastSeq: Int
         var started: Bool
         var closing: Bool
@@ -320,6 +323,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             pendingRequests = (frame["pending_requests"]?.arrayValue ?? []).compactMap(\.stringValue)
             liveTasks = (frame["live_tasks"]?.arrayValue ?? []).compactMap(\.stringValue)
             harnesses = frame["harnesses"]?.arrayValue?.compactMap(\.stringValue)
+            refusesHostedModel = frame["refuses_hosted_model"]?.boolValue ?? false
             lastSeq = frame["last_seq"]?.intValue ?? 0
             started = frame["started"]?.boolValue ?? false
             closing = frame["closing"]?.boolValue ?? false
@@ -1432,6 +1436,15 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             log("agent runner for \(id.uuidString): \(why); replacing it once idle")
             replaceWhenIdle(slot)
             slot.replacesAnotherAgent = true
+            return slot
+        }
+        if !welcome.closing, Self.harness(of: record) == .opencode, !welcome.refusesHostedModel {
+            // An older build would go on sending this session's prompts to a
+            // free model OpenCode hosts, with no model chosen. It takes no
+            // new message from here on; whatever the session's model is now,
+            // it could be put back to the default later.
+            log("agent runner for \(id.uuidString): it is from before Crow refused OpenCode's hosted model; replacing it once idle")
+            replaceWhenIdle(slot)
             return slot
         }
         setState(slot, welcome.closing ? .stopping : .running)

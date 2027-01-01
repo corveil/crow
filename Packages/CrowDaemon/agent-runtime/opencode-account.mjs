@@ -43,6 +43,12 @@ const MAX_PROVIDERS = 50;
 function isRecord(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
 function records(answer) { return (isRecord(answer) && Array.isArray(answer.data) ? answer.data : []).filter(isRecord); }
 
+/** How a provider in `/api/integration` is connected. One OpenCode says must be renewed isn't a connection. */
+export function usableConnections(integration) {
+  return (Array.isArray(integration.connections) ? integration.connections : [])
+    .filter((c) => isRecord(c) && !(isRecord(c.status) && c.status.status === 'needs_auth'));
+}
+
 /**
  * `/api/integration`'s answer as the probe's sign-in fields. `state` is
  * `signed_in` (a sign-in stored in Crow's database), `environment` (none
@@ -57,8 +63,7 @@ export function integrationState(answer) {
     if (isRecord(integration.metadata) && integration.metadata.source === 'mcp') continue;
     const name = oneLine(String(integration.name || integration.id || ''), 80);
     if (!name) continue;
-    const usable = (Array.isArray(integration.connections) ? integration.connections : [])
-      .filter((c) => isRecord(c) && !(isRecord(c.status) && c.status.status === 'needs_auth'));
+    const usable = usableConnections(integration);
     if (usable.some((c) => c.type === 'credential')) { providers.push({ name, source: 'stored' }); continue; }
     const env = usable.find((c) => c.type === 'env');
     if (env) providers.push({ name, source: 'environment', ...(typeof env.name === 'string' && env.name ? { variable: oneLine(env.name, 80) } : {}) });

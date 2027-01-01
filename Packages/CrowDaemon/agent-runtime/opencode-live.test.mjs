@@ -97,18 +97,33 @@ live('a command, a subagent\'s command and an MCP server see neither the gateway
   } finally { gateway.close(); }
 });
 
-// crow#2037 review. Nothing is sent: the model is OpenCode's own, not the stand-in.
-live('signed out, a session runs on a model OpenCode hosts whatever the config names, and says so', async () => {
-  const config = { model: 'anthropic/claude-opus-5-6', provider: undefined, providers: undefined };
+// crow#2037 review. Nothing may be sent here: the model is OpenCode's own, not the stand-in.
+live('signed out, OpenCode falls back to a model it hosts whatever the config names, and Crow sends it nothing', async () => {
+  const none = { provider: undefined, providers: undefined };
+  const config = { ...none, model: 'anthropic/claude-opus-5-6' };
   const said = (l) => l.events.find((e) => e.type === 'notice' && e.payload.code === 'hosted_model');
+  let hosted;
   await run({ respond: () => [{ text: 'never' }], config }, async (l) => {
     await l.until((e) => e.type === 'notice' && e.payload.code === 'hosted_model', { since: 0 });
-    assert.match(said(l).payload.data.model, /^opencode\//);
+    hosted = said(l).payload.data.model;
+    assert.match(hosted, /^opencode\//);
+    l.send('hi');
+    const { payload } = await l.until('turn.completed');
+    assert.equal(payload.status, 'failed');
+    assert.equal(payload.failure.code, 'hosted_model');
+    assert.match(payload.failure.message, /No model was chosen/, 'OpenCode answered both questions');
   });
-  await run({ respond: () => [{ text: 'never' }], config, env: { ANTHROPIC_API_KEY: FAKE_KEY } }, async (l) => {
-    await pause(1_000);
-    assert.equal(said(l), undefined, 'the config\'s model has a key');
-  });
+  // Allowed, so not said. Never send in these: it would go to the real model.
+  for (const [why, o] of [
+    ['the config\'s model has a key', { config, env: { ANTHROPIC_API_KEY: FAKE_KEY } }],
+    ['the config names the hosted model itself', { config: { ...none, model: hosted } }],
+    ['the config names a variant of it', { config: { ...none, model: `${hosted}#high` } }],
+  ]) {
+    await run({ respond: () => [{ text: 'never' }], ...o }, async (l) => {
+      await pause(1_000);
+      assert.equal(said(l), undefined, why);
+    });
+  }
 });
 
 // Why crowd leaves that file alone when it prepares an OpenCode session (crow#2037 review).
