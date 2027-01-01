@@ -34,6 +34,7 @@ function open() {
     cut: false,       // nothing crosses the link, either way
     connect: 30,      // ms until a socket opens
     latency: 30,      // ms from a request to its answer
+    uplink: Infinity, // characters a ms; what is sent later waits behind it
     busy: false,      // handlers hang; a ping is still answered
     knowsPing: true,  // false: a crowd from before `ping`
   };
@@ -91,6 +92,7 @@ function open() {
       const msg = JSON.parse(data);
       this.sent.push(msg);
       if (this.lost || msg.id == null) return;
+      this.gone = Math.max(this.gone || 0, p.now) + data.length / p.uplink; // when it has left
       if (msg.method === 'ping') {
         this.say(p.knowsPing ? { id: msg.id, result: {} } : { id: msg.id, error: { code: -32601, message: 'Unknown method: ping' } });
       } else if (!p.busy) {
@@ -99,7 +101,7 @@ function open() {
       }
     }
     // What was on its way when the link went, or comes after, never arrives.
-    say(msg, after = p.latency) {
+    say(msg, after = p.latency + Math.max(0, (this.gone || 0) - p.now)) {
       add(() => { if (!this.lost && this.readyState === 1) this.hear(JSON.stringify(msg)); }, after);
     }
     hear(data) { if (this.onmessage) this.onmessage({ data }); }
@@ -157,6 +159,8 @@ async function settled() {
     await p.run(3000);
     check('the cover goes up after its grace', p.covered());
     check('the old socket was closed', old.closes === 1);
+    const drop = p.window.crowDiag.pending().find((e) => e.type === 'ws' && !e.connected);
+    check('the diagnostic log says the page gave up on it', !!drop && drop.code === 4000, drop);
     check('the call in flight is refused as "may have landed"', errors.length === 1 && errors[0].rpcClosed === true);
 
     p.heal();
@@ -202,6 +206,28 @@ async function settled() {
     await p.run(600000);
     check('a link that turns slow is taken for dead once, not over and over', p.rpcs().length === 2, p.rpcs().length);
     check('and is live', p.T.wsConnected);
+    p.end();
+  }
+
+  console.log('\nA big message on a slow uplink:');
+  {
+    const p = await settled();
+    const sock = p.rpc();
+    p.uplink = 40; // 320 kbps: a million characters take 25 s to leave
+    let got = null;
+    p.T.rpc('set-config', { text: 'x'.repeat(1000000) }).then(() => { got = 'ok'; }, (e) => { got = e.message; });
+    await p.run(27000);
+    check('the message gets its answer', got === 'ok', got);
+    check('on the socket it was sent on', p.rpcs().length === 1 && p.rpc() === sock && p.T.wsConnected, p.rpcs().length);
+    p.end();
+  }
+  {
+    const p = await settled();
+    p.T.rpc('set-config', { text: 'x'.repeat(100000) });
+    await p.run(10);
+    check('sending one takes the short limit away', !p.T.rpcState.ws.quick);
+    await p.run(10000);
+    check('and a quick answer brings it back', p.T.rpcState.ws.quick);
     p.end();
   }
 

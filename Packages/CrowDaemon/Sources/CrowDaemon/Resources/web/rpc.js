@@ -140,12 +140,13 @@ let remoteAccessOff = false;
 // while crowd was down — so the next open must re-fetch. A first connect that
 // simply succeeds needs nothing: boot already queued its own fetches.
 let rpcResyncOnOpen = false;
-function setWsConnected(v) {
+function setWsConnected(v, code) {
   if (!v) rpcResyncOnOpen = true;
   if (wsConnected === v) return;
   wsConnected = v;
-  // crow#1801: the diagnostic log records each /rpc open and drop.
-  if (window.crowDiag) window.crowDiag.wsChanged(v);
+  // crow#1801: the diagnostic log records each /rpc open and drop, a drop with
+  // its close code.
+  if (window.crowDiag) window.crowDiag.wsChanged(v, code);
   renderStatusBar();
   // CROW-1460: the disconnected cover hid stale content; once /rpc is back,
   // repaint from live data at once instead of waiting out the 10s/20s polls.
@@ -179,6 +180,9 @@ function setWsConnected(v) {
 // has brought all it was asked for without a long wait, which a connect makes
 // it do: every board comes whole then. Any other gets the long one, which is as
 // long as crowd itself waits before it closes a socket that answers nothing.
+// Nor can it show a big message of its own leaving, with the ping behind it, so
+// sending one (LINK_BIG_SEND) takes the short limit away until the socket has
+// shown again that it is quick.
 //
 // Time counts only while the page runs. A page that slept, or whose timers a
 // hidden tab slows to one a minute, learns nothing from how late it is.
@@ -191,6 +195,8 @@ const LINK_PROOF_MS = 5000;
 const LINK_CONNECT_LIMIT_MS = 10000;
 const LINK_LATE_TICK_MS = 5000;
 const LINK_TICK_MAX_MS = 3000;
+const LINK_BIG_SEND = 65536;    // characters
+const LINK_DEAD_CODE = 4000;    // the close code for a socket the page gave up on
 let linkConnectLost = false; // the last connect got no answer: wait longer for this one
 let linkFoundDead = false;   // until /rpc is open again
 let linkTickAt = Date.now();
@@ -268,7 +274,7 @@ function dropSocket(ws) {
   const closed = ws.onclose;
   ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
   try { ws.close(); } catch (_) { /* gone already */ }
-  if (closed) closed({ code: 4000 });
+  if (closed) closed({ code: LINK_DEAD_CODE });
 }
 
 // app.js runs linkTick.
@@ -355,7 +361,7 @@ function rpcConnect() {
     };
     ws.onclose = (event) => {
       if (rpcState.ws === ws) rpcState.ws = null;
-      setWsConnected(false);
+      setWsConnected(false, event && event.code);
       // CROW-956: 1009 is `messageTooLarge` — crowd's per-message ceiling, not a
       // dead daemon. Both used to arrive here as a bare close, so a `set-config`
       // whose JSON outgrew the frame limit reported the same "connection closed"
@@ -442,7 +448,9 @@ async function rpc(method, params, opts) {
       timer: 0,
     };
     rpcState.pending.set(id, waiter);
-    ws.send(JSON.stringify({ jsonrpc: '2.0', id, method, params: sent }));
+    const text = JSON.stringify({ jsonrpc: '2.0', id, method, params: sent });
+    if (text.length > LINK_BIG_SEND) ws.quick = false;
+    ws.send(text);
     waiter.timer = setTimeout(() => {
       const w = rpcState.pending.get(id);
       if (!w || w.settled) return;

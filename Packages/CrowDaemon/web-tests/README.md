@@ -385,11 +385,11 @@ of a link it can slow down, stall or cut. A cut link says nothing: no answer, no
 Coverage: a good link carrying no pings; a dead one noticed within 16 s, with
 the cover, the reconnect, the boards read again, the live events resumed from
 their cursor, and a write that was in flight refused and never sent again; a
-slow link keeping its socket, or losing it once and not over and over; a busy
-crowd, with and without `ping`; an hour's sleep; a hidden tab with one timer a
-minute, and coming back to it; `online` and `offline`; a connect that hangs; and
-the terminal's socket going and coming back with `/rpc`, or staying when it
-still brings something.
+slow link keeping its socket, or losing it once and not over and over; a big
+message on a slow uplink; a busy crowd, with and without `ping`; an hour's
+sleep; a hidden tab with one timer a minute, and coming back to it; `online` and
+`offline`; a connect that hangs; and the terminal's socket going and coming back
+with `/rpc`, or staying when it still brings something.
 
 ## `remote-access-off.test.js` — a remote tab when no web password is set
 
