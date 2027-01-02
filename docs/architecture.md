@@ -172,8 +172,9 @@ Every 60 seconds (crowd's board poll):
 
 ```
 EventHub pushes `changed` (up to once a second while agents work)
-  → each open tab re-reads its boards over /rpc, sending `if_digest`: the digest
-    of the reply it holds
+  → each open tab re-reads its boards over /rpc, and the release its open session
+    works on (`release-get`), sending `if_digest`: the digest of the reply it holds
+    for the same method and params
   → crowd runs each read, hashes the fresh reply, and answers `unchanged` when
     the digests match, or the whole reply with its new digest (RPCReplyDigest)
   → /rpc frames are compressed with permessage-deflate, except replies that can

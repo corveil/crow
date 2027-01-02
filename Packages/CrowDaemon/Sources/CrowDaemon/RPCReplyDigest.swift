@@ -2,13 +2,13 @@ import Crypto
 import CrowIPC
 import Foundation
 
-/// "Unchanged" answers for the board reads every open tab repeats.
+/// "Unchanged" answers for the reads every open tab repeats.
 ///
-/// Each `changed` nudge makes a browser refetch the boards below, and most
-/// replies are the same bytes as last time. A client that already holds a
-/// reply sends its digest as `if_digest`. When the fresh reply has the same
-/// digest, crowd answers `{"unchanged":true,"digest":…,"result":{}}` instead
-/// of sending the board again.
+/// Each `changed` nudge makes a browser refetch the boards below, and the
+/// release its session works on. Most replies are the same bytes as last time.
+/// A client that already holds a reply sends its digest as `if_digest`. When
+/// the fresh reply has the same digest, crowd answers
+/// `{"unchanged":true,"digest":…,"result":{}}` instead of sending it again.
 ///
 /// - The client opts in by sending `if_digest` (empty when it holds nothing).
 ///   Without it the reply is what it always was, so older clients, the CLI and
@@ -16,8 +16,12 @@ import Foundation
 /// - crowd remembers nothing: the handler runs every time, and the digest is
 ///   taken from its fresh answer. A match can therefore only mean the client
 ///   holds this exact content, whatever connection it got it on.
-/// - Only the methods in ``methods``: reads with no params and no side effect
-///   a client could miss.
+/// - Only the methods in ``methods``: reads with no side effect a client could
+///   miss. One may take params. The digest is of the reply alone, and the client
+///   sends the one it holds for the same params.
+/// - A reply with a value that moves on every call never matches. `release-get`
+///   has none: only a tag's ten-second countdown moves each second, and then it
+///   is sent (`ReleaseCardTests.aReadASecondLaterIsTheSame`).
 enum RPCReplyDigest {
     static let param = "if_digest"
 
@@ -29,6 +33,7 @@ enum RPCReplyDigest {
         "list-tickets",
         "list-reviews",
         "version-update-get",
+        "release-get",
     ]
 
     /// The digest the client sent, and the request without it. Nil when the
