@@ -110,6 +110,10 @@ public enum SettingsSecrets {
         // through `set-config`, so a config round-trip always restores the stored
         // value (a browser can neither change nor blank it here).
         result.webAuth = current?.webAuth
+        // The Tailscale switch (ADR 0056) opens this machine to the tailnet, so
+        // like the password it is changed only on the machine itself. crowd also
+        // keeps the port of its own route there.
+        result.tailscaleServe = current?.tailscaleServe
         // MCP bearer tokens (CROW-1004) follow `webAuth` exactly: they are minted and
         // revoked only through the local-only `mcp-token-*` RPCs, never `set-config`.
         //

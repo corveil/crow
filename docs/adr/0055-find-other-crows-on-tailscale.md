@@ -1,6 +1,6 @@
 # 0055 — crowd finds your other Crows through Tailscale, and a public descriptor says which Crow answers
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by [0056](./0056-crow-sets-up-tailscale-serve.md) (with its Tailscale switch on, Crow sets up `tailscale serve` for itself)
 - **Date:** 2027-01-02
 - **Deciders:** @dhilgaertner
 

@@ -159,6 +159,7 @@ public enum ParityLedger {
         "gateway-set",
         "web-password-get",
         "web-password-set",
+        "tailscale-serve-set",
         "mcp-token-list",
         "mcp-token-mint",
         "mcp-token-revoke",
@@ -705,6 +706,12 @@ public enum ParityLedger {
         .read("web-password-get", cli: "web-password status"),
         .write("web-password-set", cli: "web-password set"),
 
+        // ADR 0056: the Tailscale switch under Web access. Changing it is
+        // local-only, like the password; reading it is open to a signed-in
+        // browser. `tailscale off` is the same write.
+        .read("tailscale-serve-get", cli: "tailscale status"),
+        .write("tailscale-serve-set", cli: "tailscale on"),
+
         // MCP bearer tokens — local-socket only (CROW-1004), for the same reason as
         // the two blocks above: `mcp-token-mint` returns the plaintext token exactly
         // once, and a remote peer that could mint one would be issuing itself the
@@ -923,6 +930,13 @@ public enum ParityLedger {
         skipped or failed). Runtime bookkeeping like `lastRunAt`, not a setting.
         """
 
+    /// Why the record of crowd's own Tailscale route has no write verb (ADR 0056).
+    static let tailscaleServeRecord = """
+        crowd's own note of the route it made: the HTTPS port it found free and \
+        the port it listened on then. Without it crowd couldn't tell its route \
+        from another app's. Not a setting.
+        """
+
     public static let configFields: [ConfigEntry] = [
         // MARK: Covered — settings blocks with dedicated verbs
 
@@ -943,6 +957,10 @@ public enum ParityLedger {
         .field("webDefaultSkin", read: "skin list", write: "skin default set"),
 
         .field("publicURL", read: "mcp connect", write: "mcp public-url set"),
+
+        .field("tailscaleServe.enabled", read: "tailscale status", write: "tailscale on"),
+        .field("tailscaleServe.port", read: "tailscale status", writeNoCLI: tailscaleServeRecord),
+        .field("tailscaleServe.crowdPort", noCLI: tailscaleServeRecord),
 
         .field("switcher.enabled", read: "ui get", write: "ui set"),
         .field("switcher.binding", read: "ui get", write: "ui set"),

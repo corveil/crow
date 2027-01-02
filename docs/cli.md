@@ -261,6 +261,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow start-review`](#crow-start-review) | Start a review session for a pull request |
 | [`crow start-work`](#crow-start-work) | Set up a work session for a ticket URL, with no LLM (deterministic /crow-workspace) |
 | [`crow stop-agent-task`](#crow-stop-agent-task) | Stop one background task of an SDK session (a command, Monitor or subagent), or all of them |
+| [`crow tailscale`](#crow-tailscale) | Open this Crow to your other devices over Tailscale, or close it |
+| [`crow tailscale off`](#crow-tailscale-off) | Take this Crow's address on your tailnet away (local-only) |
+| [`crow tailscale on`](#crow-tailscale-on) | Set up this Crow's address on your tailnet and keep it working (local-only) |
+| [`crow tailscale status`](#crow-tailscale-status) | Show the address and whether it works |
 | [`crow telemetry`](#crow-telemetry) | View or change session-analytics collection |
 | [`crow telemetry get`](#crow-telemetry-get) | Show the current telemetry settings |
 | [`crow telemetry set`](#crow-telemetry-set) | Change telemetry settings |
@@ -2588,7 +2592,7 @@ List your other Crows, found on your tailnet.
 crow machines peers [--refresh]
 ```
 
-While the machines.tailnet trial flag is on, crowd reads tailscale status once a minute and asks each of your online Macs and Linux machines whether it runs Crow, at https://<its tailnet name>. Only a Crow with the flag on too, behind tailscale serve on port 443, says so. Nothing secret is sent. Needs no Corveil.
+While the machines.tailnet trial flag is on, crowd reads tailscale status once a minute and asks each of your online Macs and Linux machines whether it runs Crow, at https://<its tailnet name>. Only a Crow with the flag on too, on port 443 (crow tailscale on), says so. Nothing secret is sent. Needs no Corveil.
 
 Prints {version, flag, tailscale: {state, error, checked_at}, this_machine, peers, others}. Each peer has machine_id, label, build, protocol, web_url, node, node_id, os, owner, online, reachable, path (direct or relayed, null while idle), last_seen_at, last_ok_at and last_error. A machine that went away stays listed with reachable false until crowd restarts. others are your machines that aren't in peers, with the reason: offline, not_asked, no_answer, not_crow, this_machine_id or duplicate_machine_id. this_machine.web_url is this Crow's own tailnet address, and hint says what keeps the others from finding it. With the flag off, nothing is asked and the lists are empty.
 
@@ -2727,7 +2731,7 @@ Authorization: Bearer <token> header
 claude_connector  Claude web, Desktop or mobile: <base>/mcp over OAuth
 ```
 
-<base> comes from `crow mcp public-url set` (`base_source: "setting"`), else the last origin seen through a trusted proxy such as tailscale serve or ngrok (`"seen"`, kept in memory until crowd restarts), else a placeholder (`"placeholder"`). Crow never runs `tailscale` to find it.
+<base> comes from `crow mcp public-url set` (`base_source: "setting"`), else the last origin seen through a trusted proxy such as tailscale serve or ngrok (`"seen"`, kept in memory until crowd restarts), else the address `crow tailscale on` set up (`"tailscale"`), else a placeholder (`"placeholder"`). The connector can't use a `"tailscale"` address, which only your tailnet reaches.
 
 Each case carries a copyable `snippet` and, except the connector, a `prompt` to paste into a coding agent. Settings → Web access shows the same thing.
 
@@ -4612,6 +4616,60 @@ For a session on the SDK runtime. Stops the task named by --task (its task_id: t
 | `--session` | `<session>` | yes | Session UUID |
 | `--task` | `<task>` | no | The task's task_id |
 | `--all` | — | no | Stop every running task that isn't housekeeping |
+
+---
+
+## `crow tailscale`
+
+Open this Crow to your other devices over Tailscale, or close it.
+
+```
+crow tailscale <status|on|off>
+```
+
+crowd runs `tailscale serve`, checks that the HTTPS address reaches this Crow, and sets it up again when it is gone. The address is private to your tailnet: Crow never turns on Tailscale Funnel.
+
+Subcommands: [`status`](#crow-tailscale-status), [`on`](#crow-tailscale-on), [`off`](#crow-tailscale-off).
+
+---
+
+## `crow tailscale off`
+
+Take this Crow's address on your tailnet away (local-only).
+
+```
+crow tailscale off
+```
+
+Removes only the route that opens this Crow. Other apps' routes, also on the same port, stay.
+
+---
+
+## `crow tailscale on`
+
+Set up this Crow's address on your tailnet and keep it working (local-only).
+
+```
+crow tailscale on
+```
+
+Needs a web password (`crow web-password set`). Uses HTTPS port 443, or 8443, 9443 or 10443 when another app has it: a port another app uses is never taken. Prints what `crow tailscale status` prints. When state is problem, the switch stays on and crowd tries again every 30 seconds.
+
+---
+
+## `crow tailscale status`
+
+Show the address and whether it works.
+
+```
+crow tailscale status [--refresh]
+```
+
+Prints {version, enabled, password_set, state, reason, message, fix, url, port, port_note, checked_at}. state is off, checking (set up, no answer yet), ok (url reaches this Crow), problem (reason and message say what, fix says what to run or open) or removing. port_note is set when the address isn't on port 443, where your other Crows look.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--refresh` | — | no | Check now, instead of printing the last check |
 
 ---
 

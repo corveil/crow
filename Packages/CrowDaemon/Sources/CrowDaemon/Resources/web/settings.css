@@ -616,6 +616,12 @@
 .st-mcp-minted .st-label { margin: 6px 0 0; }
 .st-mcp-copy-line .action-btn, .st-mcp-block .action-btn { flex: 0 0 auto; }
 
+/* Settings → Web access → Tailscale (ADR 0056) */
+.st-tailscale { display: flex; flex-direction: column; gap: 8px; align-items: stretch; min-width: 0; margin-bottom: 14px; }
+.st-tailscale > .st-field, .st-tailscale > .st-perm-status { margin: 0; }
+.st-tailscale > .st-perm-status:empty { display: none; }
+.st-tailscale > .action-btn { align-self: flex-start; }
+
 .st-ci-queue-open { color: var(--accent); }
 /* Trial flags (crow#1810) */
 .st-trial { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }

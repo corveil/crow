@@ -70,6 +70,28 @@ import CrowEngine
         #expect(ConfigStore.loadConfig(devRoot: devRoot)?.publicURL == nil)
     }
 
+    /// The Tailscale switch's address (ADR 0056) comes after both, and isn't
+    /// one Claude's servers can reach.
+    @Test func connectUsesTheTailscaleAddressLast() async throws {
+        let devRoot = tempDevRoot()
+        defer { try? FileManager.default.removeItem(atPath: devRoot) }
+        try ConfigStore.saveConfig(
+            AppConfig(webAuth: PasswordHash.make(password: "pw", iterations: 1)), devRoot: devRoot)
+        let seen = MCPSeenOrigin()
+        let handlers = makeMCPConnectHandlers(
+            devRoot: devRoot, httpHost: "127.0.0.1", httpPort: 8787, seenOrigin: seen,
+            tailscaleURL: { "https://laptop.example.ts.net" })
+        let router = CommandRouter(handlers: handlers)
+        var resp = await router.handle(request: JSONRPCRequest(id: 1, method: "mcp-connect-get", params: [:]))
+        #expect(resp.result?["base_source"] == .string("tailscale"))
+        #expect(caseObject(resp, "remote_token")?["url"] == .string("https://laptop.example.ts.net/mcp"))
+        #expect(caseObject(resp, "claude_connector")?["missing"] == .array([.string("public_url")]))
+
+        seen.record(forwardedHost: "seen.example", forwardedProto: "https", peerIsLoopback: true)
+        resp = await router.handle(request: JSONRPCRequest(id: 1, method: "mcp-connect-get", params: [:]))
+        #expect(resp.result?["base_source"] == .string("seen"))
+    }
+
     @Test @MainActor func publicURLSetRefusesBadInput() async {
         let devRoot = tempDevRoot()
         defer { try? FileManager.default.removeItem(atPath: devRoot) }

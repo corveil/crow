@@ -821,6 +821,11 @@ public enum CrowDaemon {
         // `machines.tailnet` is on.
         let tailnetPeers = TailnetPeerService(devRoot: options.devRoot, httpPort: options.httpPort)
         _ = tailnetPeers.start()
+        // Settings → Web access → Tailscale: sets up `tailscale serve` for this
+        // crowd, checks it and repairs it (ADR 0056). Runs nothing while off.
+        let tailscaleServe = TailscaleServeService(
+            devRoot: options.devRoot, httpHost: options.host, httpPort: options.httpPort)
+        _ = tailscaleServe.start()
         let machineHeartbeat = MachineHeartbeatService(
             devRoot: options.devRoot, resources: { hostSampler.sample() },
             webURL: { await tailnetPeers.webURL() })
@@ -1193,6 +1198,7 @@ public enum CrowDaemon {
             machineDispatch: machineDispatch,
             hostSampler: hostSampler,
             tailnetPeers: tailnetPeers,
+            tailscaleServe: tailscaleServe,
             releases: releases,
             webPush: webPush,
             webhooks: webhooks,

@@ -21,7 +21,8 @@ enum PeerProbe {
     static let limit: TimeInterval = 5
 
     /// Nil unless `webURL` is a plain `https` origin.
-    static func request(webURL: String) -> URLRequest? {
+    /// `selfCheck`: see ``SelfCheck``, for crowd asking its own address.
+    static func request(webURL: String, selfCheck: String? = nil) -> URLRequest? {
         guard let origin = try? PublicURL.normalize(webURL),
               let url = URL(string: origin + CrowPeerDescriptor.path) else { return nil }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: limit)
@@ -29,6 +30,7 @@ enum PeerProbe {
         request.httpShouldHandleCookies = false
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("crow", forHTTPHeaderField: "User-Agent")
+        if let selfCheck { request.setValue(selfCheck, forHTTPHeaderField: SelfCheck.header.rawName) }
         return request
     }
 
@@ -39,8 +41,10 @@ enum PeerProbe {
         return .crow(found)
     }
 
-    static func ask(_ webURL: String, configuration: URLSessionConfiguration = .ephemeral) async -> Answer {
-        guard let request = request(webURL: webURL) else { return .noAnswer("not an https address") }
+    static func ask(
+        _ webURL: String, selfCheck: String? = nil, configuration: URLSessionConfiguration = .ephemeral
+    ) async -> Answer {
+        guard let request = request(webURL: webURL, selfCheck: selfCheck) else { return .noAnswer("not an https address") }
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil

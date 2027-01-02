@@ -429,9 +429,9 @@ actor TailnetPeerService {
         guard state == "Running", this != nil, readError == nil else { return nil }
         guard let ownURL else {
             return "Other machines can't reach this Crow: tailscale serve doesn't send HTTPS to port \(httpPort). "
-                + "Set a web password if there is none, then run tailscale serve --bg \(httpPort)"
+                + TailscaleServeService.turnOnHint
         }
         guard ownURL != this?.webURL else { return nil }
-        return "Other Crows look on HTTPS port 443, and this one is served on another port"
+        return TailscaleServeService.otherPortNote(ownURL)
     }
 }

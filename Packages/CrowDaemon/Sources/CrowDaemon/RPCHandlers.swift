@@ -126,6 +126,10 @@ func makeCommandRouter(
     // Finds the operator's other Crows on Tailscale (ADR 0055). Nil, the
     // default: `machines-peers-get` answers with an application error.
     tailnetPeers: TailnetPeerService? = nil,
+    // The Tailscale switch (ADR 0056). Nil, the default:
+    // `tailscale-serve-*` answer with an application error, and
+    // `mcp-connect-get` knows no Tailscale address.
+    tailscaleServe: TailscaleServeService? = nil,
     // The release records and recipes (crow#2015). Nil, the default: every
     // `release-*` RPC answers with an application error, so a test router
     // stays off the operator's records. Production passes `.live`.
@@ -202,7 +206,8 @@ func makeCommandRouter(
     handlers.merge(makeMCPTokenHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
         makeMCPConnectHandlers(
-            devRoot: devRoot, httpHost: httpHost, httpPort: httpPort, seenOrigin: seenOrigin)
+            devRoot: devRoot, httpHost: httpHost, httpPort: httpPort, seenOrigin: seenOrigin,
+            tailscaleURL: { await tailscaleServe?.checkedURL() })
     ) { existing, _ in existing }
     handlers.merge(makeCorveilHandlers(appState: appState, devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
@@ -237,6 +242,7 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeTailnetPeerHandlers(service: tailnetPeers)) { existing, _ in existing }
+    handlers.merge(makeTailscaleServeHandlers(service: tailscaleServe)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(
         devRoot: devRoot, sdkHost: { await agentRuntimeStatus?.status() })) { existing, _ in existing }

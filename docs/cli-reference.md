@@ -2088,7 +2088,7 @@ crow machines list --workspace Acme --mode manager | jq '{auto, machines: [.mach
 
 #### `crow machines peers`
 
-List your other Crows, found on your tailnet, behind the `machines.tailnet` trial flag. It needs no Corveil. Each machine needs the flag on, and `tailscale serve` in front of its Crow. Every field and reason is in [Your other Crows on Tailscale](tailnet.md#the-list).
+List your other Crows, found on your tailnet, behind the `machines.tailnet` trial flag. It needs no Corveil. Each machine needs the flag on, and its Crow on port 443 of its tailnet name ([`crow tailscale on`](#crow-tailscale-status--on--off)). Every field and reason is in [Your other Crows on Tailscale](tailnet.md#the-list).
 
 ```bash
 crow machines peers | jq '.peers[] | {label, web_url, reachable, path}'
@@ -4516,6 +4516,23 @@ There is deliberately **no `--password` flag** — a plaintext password in `argv
 
 `status` returns `{"password_set": true, "iterations": 210000}` — never the hash or salt. `set` / `clear` return `{"saved": true, "password_set": <bool>}`.
 
+### `crow tailscale status | on | off`
+
+Open this Crow to your other devices over Tailscale, the same as the **Tailscale** switch in Settings → Web access. `crowd` runs `tailscale serve`, checks that the HTTPS address reaches this Crow, and sets it up again when it is gone. It needs a web password, never takes a port another app uses, and never turns on Tailscale Funnel. `on` and `off` are **local-only**, like the web password.
+
+```bash
+crow tailscale on | jq '{state, url, message, fix}'
+crow tailscale status                                   # the last check, at most 30 seconds old
+crow tailscale status --refresh | jq -r .port_note      # check now; set when the port isn't 443
+crow tailscale off                                      # takes only Crow's own route away
+```
+
+| Flag        | Applies to | Description                                       |
+| ----------- | ---------- | ------------------------------------------------- |
+| `--refresh` | status     | Check now, instead of printing the last check     |
+
+All three print `{version, enabled, password_set, state, reason, message, fix, url, port, port_note, checked_at}`. `state` is `off`, `checking`, `ok`, `problem` or `removing`; each one and every `reason` is in [Crow on Tailscale](tailnet.md#open-crow-on-your-tailnet). `on` fails only without a web password. Any other obstacle is a `problem`, and the switch stays on while `crowd` tries again every 30 seconds.
+
 ---
 
 ## Session-Log Sync Commands
@@ -4656,7 +4673,7 @@ crow mcp connect | jq -r '.cases[] | select(.id=="remote_token") | .prompt'  # p
 | `remote_token` | another device | `<base>/mcp` plus `Authorization: Bearer <token>` |
 | `claude_connector` | Claude web, Desktop, mobile | `<base>/mcp` over OAuth; needs the web password and an `https` base |
 
-`<base>` is, in order, the `publicURL` setting (`base_source: "setting"`), the last origin seen on an authorized request through a trusted proxy, a loopback peer sending `X-Forwarded-Host` (`"seen"`, in memory until `crowd` restarts), or `<your-public-url>` (`"placeholder"`). Crow never runs `tailscale` or any other proxy CLI to find it.
+`<base>` is, in order, the `publicURL` setting (`base_source: "setting"`), the last origin seen on an authorized request through a trusted proxy, a loopback peer sending `X-Forwarded-Host` (`"seen"`, in memory until `crowd` restarts), the address [`crow tailscale on`](#crow-tailscale-status--on--off) set up while it works (`"tailscale"`), or `<your-public-url>` (`"placeholder"`). The `claude_connector` case can't use a `"tailscale"` address, which only your tailnet reaches.
 
 Returns `{"http": {"host": "127.0.0.1", "port": 8787}, "public_url": null, "seen_origin": null, "web_password_set": false, "active_tokens": 0, "base": "<your-public-url>", "base_source": "placeholder", "docs_url": "...", "cases": [...]}`. `active_tokens` counts minted, unexpired tokens; OAuth access tokens don't count.
 

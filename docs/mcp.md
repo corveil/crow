@@ -51,8 +51,7 @@ crow mcp connect | jq -r '.cases[] | select(.id=="local_stdio") | .prompt'
 ### The public URL
 
 The remote cases need the address your proxy serves Crow at, such as a
-`tailscale serve` name, an ngrok domain or a port forward. Crow never runs
-`tailscale` or any other proxy to find it. It takes the first of:
+`tailscale serve` name, an ngrok domain or a port forward. It takes the first of:
 
 1. **The Public URL setting**, typed once (`base_source: "setting"`):
 
@@ -69,7 +68,10 @@ The remote cases need the address your proxy serves Crow at, such as a
    loopback peer only. It is kept in memory, so it is empty again after `crowd`
    restarts. A request from any other peer is never recorded, since it could name
    any host it liked.
-3. **A placeholder**, `<your-public-url>` (`"placeholder"`), until one of the above
+3. **The address of the [Tailscale switch](tailnet.md#open-crow-on-your-tailnet)**
+   (`"tailscale"`), while it is on and works. Only your tailnet reaches it, so the
+   Claude connector still asks for a public URL.
+4. **A placeholder**, `<your-public-url>` (`"placeholder"`), until one of the above
    exists.
 
 If you use Funnel on its own port for Claude connectors (see below) and `tailscale
@@ -988,18 +990,17 @@ instead of a login.
    crow web-password set
    ```
 
-2. **Put `tailscale serve` in front of `crowd`**, and leave `crowd` on its loopback bind
-   (the default, `127.0.0.1:8787`). Use `serve`, which only your tailnet can reach, not
-   `funnel`, which is public. `--bg` keeps it running after a reboot.
+2. **Turn on [Tailscale](tailnet.md#open-crow-on-your-tailnet)**, and leave `crowd` on its
+   loopback bind (the default, `127.0.0.1:8787`). Only your tailnet can reach the address.
 
    ```bash
-   tailscale serve --bg 8787
-   tailscale serve status      # should say "tailnet only"
+   crow tailscale on           # "state": "ok", and the address as "url"
    ```
 
-   Then open `https://<target>.<tailnet>.ts.net` on the source. It should ask for the
-   web password.
-3. **Tell Crow that address**, so `crow mcp connect` prints it:
+   Then open that address on the source. It should ask for the web password. When it has
+   a port, such as `:8443`, keep it in every command below.
+3. **Check that `crow mcp connect` prints that address** as `base`. If it prints another
+   one, set it:
 
    ```bash
    crow mcp public-url set https://<target>.<tailnet>.ts.net
@@ -1195,8 +1196,7 @@ cd {devRoot}/.crow/managers/<session-id>      # or {devRoot}, for the primary
 claude mcp remove crow-<target>
 ```
 
-To take the target off your tailnet's HTTPS as well, run `tailscale serve --https=443
-off` there.
+To take the target off your tailnet's HTTPS as well, run `crow tailscale off` there.
 
 ## Claude connectors (Desktop, mobile, web)
 

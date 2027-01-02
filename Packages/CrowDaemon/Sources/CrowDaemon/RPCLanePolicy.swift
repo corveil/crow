@@ -268,6 +268,11 @@ enum RPCLanePolicy {
         "workspace-remove": .fixed(.config),
         "gateway-set": .fixed(.config),
         "web-password-set": .fixed(.config),
+        // ADR 0056: saves under the config lock, then waits for `tailscale` and
+        // the new address, up to half a minute, so it must not hold the config
+        // lane. `TailscaleServeService` runs one change at a time, each on what
+        // is saved by then, so the last write wins.
+        "tailscale-serve-set": .concurrent,
         "logsync-set": .fixed(.config),
         // MCP tokens live in config.json, so they share its lane — two concurrent
         // mints would otherwise read the same token array and one would lose its

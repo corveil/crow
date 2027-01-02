@@ -11,6 +11,8 @@ const { loadClientSource, loadSettingsSource } = require('./load-client');
 //     with its own origin and builds the remote URLs from it;
 //   - a saved publicURL wins over the browser's origin;
 //   - Save on Public URL goes out through `mcp-public-url-set`;
+//   - the Tailscale switch (ADR 0056) shows crowd's state, needs the password,
+//     is read-only remotely, and says what another port than 443 means;
 //   - the minted-token dialog fills the token into the snippet and drops the
 //     prompt's placeholder note.
 
@@ -118,6 +120,12 @@ function load({ local, url }) {
         return Promise.resolve({ config: JSON.stringify(state.config), dev_root: '/dev' });
       case 'mcp-connect-get':
         return Promise.resolve(connectPayload());
+      case 'tailscale-serve-get':
+        return state.tailscale ? Promise.resolve(state.tailscale) : Promise.reject(new Error('unknown method'));
+      case 'tailscale-serve-set':
+        if (state.refuse) return Promise.reject(new Error(state.refuse));
+        state.tailscale = state.next;
+        return Promise.resolve(state.next);
       case 'mcp-public-url-set':
         return Promise.resolve({ saved: true, public_url: params.url || null });
       default:
@@ -196,6 +204,72 @@ const publicURLInput = (doc) => doc.querySelector('.settings-body input[type="ur
     await settle(); await settle();
     const set = state.calls.find((c) => c.method === 'mcp-public-url-set');
     check('Save calls mcp-public-url-set', set && set.params.url === 'https://new.example');
+  }
+
+  console.log('Tailscale');
+  {
+    const ts = (over) => Object.assign({
+      version: 1, enabled: false, password_set: true, state: 'off', reason: null, message: 'Off', fix: null,
+      url: null, port: null, port_note: null, checked_at: null,
+    }, over);
+    const open = async (opts, config, tailscale) => {
+      const page = load(opts);
+      page.state.config = config;
+      page.state.tailscale = tailscale;
+      await page.T.openSettings('webaccess');
+      await settle(); await settle();
+      page.box = () => page.doc.querySelector('.st-tailscale');
+      page.toggle = () => page.box().querySelector('input[type="checkbox"]');
+      return page;
+    };
+    const webAuth = { hashB64: '', saltB64: '', iterations: 1 };
+
+    let p = await open({ local: true }, {}, ts({ password_set: false }));
+    check('cannot be turned on with no web password', p.toggle().disabled && !p.toggle().checked);
+    check('and says so', p.box().textContent.includes('Needs a web password'));
+    check('asks crowd to look now', p.state.calls.some((c) => c.method === 'tailscale-serve-get' && c.params.refresh === true));
+
+    p = await open({ local: true }, { webAuth }, ts());
+    check('can be turned on with one', !p.toggle().disabled);
+    p.state.next = ts({ enabled: true, state: 'ok', url: 'https://laptop.example.ts.net:8443', port: 8443,
+      port_note: 'not on HTTPS port 443, the only port other Crows look on', message: 'reaches this Crow' });
+    p.toggle().click();
+    await settle(); await settle();
+    const set = p.state.calls.find((c) => c.method === 'tailscale-serve-set');
+    check('turning it on calls tailscale-serve-set', !!set && set.params.enabled === true);
+    check('then shows the address', p.toggle().checked
+      && p.box().querySelector('.st-mcp-code-inline').textContent === 'https://laptop.example.ts.net:8443');
+    check('and what another port than 443 means', p.box().querySelector('.st-tailscale-port').textContent
+      .includes('the only port other Crows look on'));
+
+    p = await open({ local: true }, { webAuth }, ts());
+    p.state.refuse = 'Set a web password first';
+    p.toggle().click();
+    await settle(); await settle();
+    check('a refusal is shown and the switch goes back', !p.toggle().checked
+      && p.doc.querySelector('.modal-dialog-backdrop').textContent.includes('Set a web password first'));
+
+    p = await open({ local: true }, { webAuth }, ts({ enabled: true, state: 'problem', reason: 'https_off',
+      message: 'No certificates yet', fix: 'https://login.tailscale.com/admin/dns' }));
+    check('a problem is said', p.box().textContent.includes('No certificates yet'));
+    check('a page to open is a link', p.box().querySelector('a').href === 'https://login.tailscale.com/admin/dns');
+    p = await open({ local: true }, { webAuth }, ts({ enabled: true, state: 'problem', reason: 'not_connected',
+      message: 'Tailscale isn\'t connected', fix: 'tailscale up' }));
+    check('a command to run can be copied', !p.box().querySelector('a')
+      && p.box().querySelector('.st-mcp-code-inline').textContent === 'tailscale up');
+
+    p = await open({ local: true }, {}, ts({ enabled: true, password_set: false, state: 'problem', reason: 'no_password', message: 'm' }));
+    check('can be turned off with no web password', p.toggle().checked && !p.toggle().disabled);
+
+    p = await open({ local: false, url: 'https://laptop.example.ts.net/' }, { webAuth },
+      ts({ enabled: true, state: 'ok', url: 'https://laptop.example.ts.net', port: 443, message: 'm' }));
+    check('a remote browser sees the state and can\'t change it', p.toggle().checked && p.toggle().disabled
+      && p.box().textContent.includes('only be turned on or off from a local browser'));
+    check('port 443 needs no note', !p.box().querySelector('.st-tailscale-port'));
+
+    p = await open({ local: true }, { webAuth }, null);
+    check('a crowd that can\'t say leaves the switch alone', p.toggle().disabled
+      && p.box().textContent.includes('Could not read the Tailscale state'));
   }
 
   console.log('minted token');

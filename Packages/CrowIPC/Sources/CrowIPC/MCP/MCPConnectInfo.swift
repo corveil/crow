@@ -16,8 +16,8 @@ import Foundation
 ///
 /// `<base>` is the public origin, taken in order from the `publicURL` setting
 /// (`base_source: "setting"`), the last origin seen through a trusted proxy
-/// (`"seen"`, see ``MCPSeenOrigin``) and a placeholder (`"placeholder"`). Crow
-/// never shells out to `tailscale` or any other proxy to find it.
+/// (`"seen"`, see ``MCPSeenOrigin``), the address the Tailscale switch set up
+/// and checked (`"tailscale"`, ADR 0056) and a placeholder (`"placeholder"`).
 ///
 /// Pure: no socket, no disk, no clock beyond what the caller counted, so the
 /// daemon handler and the tests build the same payload.
@@ -33,6 +33,8 @@ public enum MCPConnectInfo {
         public var publicURL: String?
         /// The last origin seen through a trusted proxy, if any.
         public var seenOrigin: String?
+        /// The Tailscale switch's address, while it is known to reach crowd.
+        public var tailscaleURL: String?
         public var webPasswordSet: Bool
         /// Minted tokens that are not expired. OAuth access tokens don't count:
         /// they belong to a connector and can't be copied into another client.
@@ -40,12 +42,13 @@ public enum MCPConnectInfo {
 
         public init(
             boundHost: String, port: Int, publicURL: String?, seenOrigin: String?,
-            webPasswordSet: Bool, activeTokenCount: Int
+            tailscaleURL: String? = nil, webPasswordSet: Bool, activeTokenCount: Int
         ) {
             self.boundHost = boundHost
             self.port = port
             self.publicURL = publicURL
             self.seenOrigin = seenOrigin
+            self.tailscaleURL = tailscaleURL
             self.webPasswordSet = webPasswordSet
             self.activeTokenCount = activeTokenCount
         }
@@ -74,9 +77,12 @@ public enum MCPConnectInfo {
     }
 
     /// The base for the remote cases, and where it came from.
-    public static func base(publicURL: String?, seenOrigin: String?) -> (base: String, source: String) {
+    public static func base(
+        publicURL: String?, seenOrigin: String?, tailscaleURL: String? = nil
+    ) -> (base: String, source: String) {
         if let publicURL, !publicURL.isEmpty { return (publicURL, "setting") }
         if let seenOrigin, !seenOrigin.isEmpty { return (seenOrigin, "seen") }
+        if let tailscaleURL, !tailscaleURL.isEmpty { return (tailscaleURL, "tailscale") }
         return (placeholderBase, "placeholder")
     }
 
@@ -106,7 +112,8 @@ public enum MCPConnectInfo {
 
     /// The `mcp-connect-get` result, which `crow mcp connect` prints as is.
     public static func payload(_ inputs: Inputs) -> [String: JSONValue] {
-        let (base, baseSource) = base(publicURL: inputs.publicURL, seenOrigin: inputs.seenOrigin)
+        let (base, baseSource) = base(
+            publicURL: inputs.publicURL, seenOrigin: inputs.seenOrigin, tailscaleURL: inputs.tailscaleURL)
         let localURL = "http://\(localHost(boundHost: inputs.boundHost)):\(inputs.port)/mcp"
         let remoteURL = "\(base)/mcp"
         let hasToken = inputs.activeTokenCount > 0
@@ -117,10 +124,11 @@ public enum MCPConnectInfo {
         if !hasToken { remoteMissing.append(.token) }
 
         // Claude's servers reach the connector URL from the internet over TLS, so
-        // an `http` origin seen through a plain-http proxy is no base for it.
+        // an `http` origin seen through a plain-http proxy is no base for it, nor
+        // is the Tailscale switch's address, which only the tailnet reaches.
         var connectorMissing: [Missing] = []
         if !inputs.webPasswordSet { connectorMissing.append(.webPassword) }
-        if !baseKnown || !base.hasPrefix("https://") { connectorMissing.append(.publicURL) }
+        if !baseKnown || baseSource == "tailscale" || !base.hasPrefix("https://") { connectorMissing.append(.publicURL) }
 
         let cases: [JSONValue] = [
             .object(localStdioCase()),

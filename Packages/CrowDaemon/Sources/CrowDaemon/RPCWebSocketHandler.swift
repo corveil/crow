@@ -405,6 +405,12 @@ enum RPCWebSocketHandler {
         case "gateway-get", "gateway-set", "web-password-get", "web-password-set":
             // Secret reads *and* writes (CROW-815) — see the doc comment above.
             return "gateway and web-password management is local-only"
+        case "tailscale-serve-set":
+            // Opens this machine to the tailnet, or closes it (ADR 0056). A
+            // remote peer does neither, as with the web password: it would also
+            // cut itself off. `tailscale-serve-get` stays open, so a remote
+            // browser shows the state.
+            return "turning Tailscale access on or off is local-only"
         case "mcp-token-list", "mcp-token-mint", "mcp-token-revoke":
             // MCP bearer tokens (CROW-1004). `mcp-token-mint` returns the plaintext
             // token exactly once, so a remote peer that could call it would be

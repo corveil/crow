@@ -65,14 +65,110 @@
     };
     body.appendChild(S.field('Session', outBtn, 'Ends this browser’s login session on this device.'));
 
+    renderTailscale(body);
     renderMCPConnect(body);
     renderMCPTokens(body);
     renderMCPGrants(body);
 
     body.appendChild(S.group('Remote access'));
     body.appendChild(el('div', 'st-perm-status',
-      'Non-local access must go through an HTTPS proxy (Tailscale serve or ngrok) that forwards to crowd on '
+      'Non-local access must go through an HTTPS proxy (the Tailscale switch above, or your own) that forwards to crowd on '
       + 'localhost — bind crowd to loopback so the proxy is the only way in. Direct plain-http LAN access is denied.'));
+  }
+
+  // ---- Tailscale (ADR 0056) ----------------------------------------------
+  //
+  // One switch: crowd runs `tailscale serve`, checks the address and repairs
+  // it. What to show is crowd's (`tailscale-serve-get`), the same as
+  // `crow tailscale status`. Changing it is local-only, like the password.
+
+  let tailscaleInfo = null;   // last answer, so a re-render doesn't flash empty
+
+  function renderTailscale(body) {
+    body.appendChild(S.group('Tailscale'));
+    const wrap = el('div', 'st-tailscale');
+    body.appendChild(wrap);
+    drawTailscale(wrap, tailscaleInfo);
+    loadTailscale(wrap, true);
+  }
+
+  async function loadTailscale(wrap, refresh) {
+    let info;
+    try { info = await rpc('tailscale-serve-get', refresh ? { refresh: true } : {}); }
+    catch (e) { info = { failed: e.message || String(e) }; }
+    showTailscale(wrap, info);
+  }
+
+  function showTailscale(wrap, info) {
+    if (!info.failed) tailscaleInfo = info;
+    // Settings re-renders the whole tab on most actions; draw and keep asking
+    // only while this render is still on screen.
+    if (!wrap.isConnected) return;
+    drawTailscale(wrap, info);
+    if (info.state === 'checking') setTimeout(() => { if (wrap.isConnected) loadTailscale(wrap, false); }, 5000);
+  }
+
+  function drawTailscale(wrap, info) {
+    wrap.innerHTML = '';
+    const on = !!(info && info.enabled);
+    const row = el('label', 'st-switch-row');
+    const input = el('input', 'st-switch');
+    input.type = 'checkbox';
+    input.checked = on;
+    // Off always works. On needs the password, which crowd checks too.
+    input.disabled = !S.isLocal || !info || !!info.failed || (!on && !S.cfg.webAuth);
+    input.onchange = async () => {
+      const enabled = input.checked;
+      input.disabled = true;
+      line.textContent = enabled ? 'Setting up the address…' : 'Taking the address away…';
+      try { showTailscale(wrap, await rpc('tailscale-serve-set', { enabled })); }
+      catch (e) {
+        alertModal('Could not turn Tailscale ' + (enabled ? 'on' : 'off') + ': ' + (e.message || e));
+        loadTailscale(wrap, false);
+      }
+    };
+    row.appendChild(input);
+    row.appendChild(el('span', 'st-switch-label', 'Open this Crow on my tailnet'));
+    const field = el('div', 'st-field');
+    field.appendChild(row);
+    field.appendChild(el('div', 'st-help',
+      'Crow gives itself an HTTPS address that only your tailnet reaches, checks that it works, and repairs it. '
+      + 'Anyone your tailnet lets reach this machine gets the sign-in page. It is never opened to the internet. '
+      + 'Applies immediately. Same as `crow tailscale on`.'));
+    wrap.appendChild(field);
+
+    const line = el('div', 'st-perm-status', '');
+    wrap.appendChild(line);
+    if (!info) { line.textContent = 'Checking…'; return; }
+    if (info.failed) { line.textContent = 'Could not read the Tailscale state: ' + info.failed; return; }
+
+    if (info.state === 'ok') {
+      line.classList.add('st-mcp-status', 'ready');
+      line.textContent = 'Working. Open this address on any device on your tailnet:';
+    } else if (info.state !== 'off' || info.url) {
+      line.textContent = info.message + '.';
+    } else if (!S.cfg.webAuth) {
+      line.textContent = 'Needs a web password: set one above first.';
+    }
+    if (info.url) wrap.appendChild(copyLine(info.url));
+    if (info.port_note && info.state !== 'removing') {
+      wrap.appendChild(el('div', 'st-help st-tailscale-port', info.port_note + '.'));
+    }
+    if (info.fix) {
+      const isPage = /^https:\/\//.test(info.fix);
+      wrap.appendChild(S.field(isPage ? 'Open' : 'Run on this machine',
+        isPage ? docsLink(info.fix, info.fix) : copyLine(info.fix)));
+    }
+    if (!S.isLocal) {
+      wrap.appendChild(S.readonlyNote(
+        'Tailscale access can only be turned on or off from a local browser (on the machine running crowd).'));
+    }
+    if (on) {
+      const again = el('button', 'action-btn', 'Check now');
+      again.type = 'button';
+      again.onclick = () => { again.disabled = true; loadTailscale(wrap, true); };
+      wrap.appendChild(again);
+    }
   }
 
   // ---- Connect an MCP client (CROW-1705) ---------------------------------
@@ -292,6 +388,7 @@
       const source = {
         setting: 'from the Public URL setting',
         seen: 'the address this page was reached at, through your proxy',
+        tailscale: 'the address of the Tailscale switch above, which only your tailnet reaches',
         placeholder: 'a placeholder: set a public URL above',
       }[info.base_source] || '';
       wrap.appendChild(el('div', 'st-help', 'Base URL ' + info.base + ' is ' + source + '.'));
@@ -336,7 +433,8 @@
     }
     body.appendChild(S.field('Public URL', row,
       'The https address your proxy (Tailscale serve or Funnel, ngrok, a port forward) serves Crow at, '
-      + 'with no path. Remote clients and Claude connectors use it. Applies immediately — no Save needed. '
+      + 'with no path. Remote clients and Claude connectors use it. With the Tailscale switch on you can leave it empty, '
+      + 'except for Claude connectors. Applies immediately — no Save needed. '
       + 'Same as `crow mcp public-url set`.'));
     body.appendChild(msg);
   }

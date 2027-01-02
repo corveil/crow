@@ -1293,6 +1293,18 @@ import CrowPersistence
         }
     }
 
+    @Test func theTailscaleSwitchIsChangedOnTheMachineOnly() {
+        // ADR 0056: a remote peer neither opens the machine to the tailnet nor
+        // cuts itself off. It may see the state.
+        for enabled in [true, false] {
+            let req = JSONRPCRequest(id: 1, method: "tailscale-serve-set", params: ["enabled": .bool(enabled)])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "turning Tailscale access on or off is local-only")
+        }
+        let get = JSONRPCRequest(id: 1, method: "tailscale-serve-get", params: ["refresh": .bool(true)])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: get, devRoot: tempDevRoot()) == nil)
+    }
+
     @Test func previewingTheLiveStatePushIsLocalOnly() {
         // crow#1825: the preview resolves the gateway keys (possibly an
         // `op read`) to pick a destination, and prints every opted-in
