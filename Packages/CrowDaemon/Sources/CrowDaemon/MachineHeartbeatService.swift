@@ -96,6 +96,9 @@ actor MachineHeartbeatService {
     /// This machine's cores, CPU and memory (crow#1832), sent while
     /// `machines.picker` is on. crowd passes the sampler the picker shares.
     private let resources: @Sendable () -> HostResources?
+    /// This machine's tailnet address, asked for while `machines.tailnet` is
+    /// on (``TailnetPeerService/webURL()``).
+    private let webURL: @Sendable () async -> String?
     private let log: @Sendable (String) -> Void
 
     private var enabled = false
@@ -123,6 +126,7 @@ actor MachineHeartbeatService {
         },
         crowVersion: @escaping @Sendable () -> String = { CrowVersionHeader.current ?? "unknown" },
         resources: (@Sendable () -> HostResources?)? = nil,
+        webURL: @escaping @Sendable () async -> String? = { nil },
         log: @escaping @Sendable (String) -> Void = { CrowLog.info($0) }
     ) {
         self.devRoot = devRoot
@@ -138,6 +142,7 @@ actor MachineHeartbeatService {
             let sampler = HostResourceSampler.live()
             return { sampler.sample() }
         }()
+        self.webURL = webURL
         self.log = log
     }
 
@@ -208,10 +213,11 @@ actor MachineHeartbeatService {
             } else {
                 sample = nil
             }
+            let address = ExperimentFlags.isOn(.machinesTailnet, in: config) ? await webURL() : nil
             for destination in due {
                 await beat(destination, record: record, facts: facts, kinds: kinds, version: version,
                            dispatch: dispatchOn ? Self.dispatchAdvert(record.dispatch, destination: destination) : nil,
-                           resources: sample)
+                           resources: sample, webURL: address)
             }
         }
         return nextWait()
@@ -353,7 +359,7 @@ actor MachineHeartbeatService {
     private func beat(
         _ destination: Destination, record: MachineIdentityRecord, facts: MachineHostFacts,
         kinds: [String], version: String, dispatch: MachineHeartbeatBody.Capabilities.Dispatch? = nil,
-        resources: HostResources? = nil
+        resources: HostResources? = nil, webURL: String? = nil
     ) async {
         let at = now()
         // `crow machine set --always-on` (crow#1832) overrides the battery rule.
@@ -361,7 +367,7 @@ actor MachineHeartbeatService {
             label: MachineIdentity.effectiveLabel(record, defaultLabel: facts.defaultLabel),
             os: facts.os, arch: facts.arch, crowVersion: version, alwaysOn: record.alwaysOn ?? facts.alwaysOn,
             capabilities: .init(workspaces: destination.workspaces, agentKinds: kinds, dispatch: dispatch),
-            resources: resources)
+            resources: resources, webURL: webURL)
         noteTooLong(body, for: destination)
         let result: MachineHeartbeatResult
         if let request = MachineHeartbeat.makeRequest(

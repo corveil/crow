@@ -73,6 +73,9 @@
 //                Codex reads them back with `thread/turns/list`, crow#1874)
 //     message    {command_id (a UUID), content:[blocks] | text, mode: start|steer|queue,
 //                 attachments?: [{path, name}]}
+//     warm       {command_id}   the operator is typing: start Claude Code now, with no
+//                message. The others started their process at `start`. An older runner
+//                refuses it, and crowd doesn't wait for the answer
 //     respond    {command_id, request_id, decision: accept|accept_for_session|decline|cancel,
 //                 feedback?, answers?}
 //     interrupt  {command_id}
@@ -548,7 +551,11 @@ export function createRunner(deps) {
   // --- claude -----------------------------------------------------------------
 
   function spawnClaudeCodeProcess(spawnOptions) {
-    const rec = { pid: null, sawInit: false, expected: false, tracker: null, pollTimer: null, stderrTail: '' };
+    const rec = {
+      pid: null, sawInit: false, expected: false, tracker: null, pollTimer: null, stderrTail: '',
+      // Started while the operator typed (`warm`), for no message yet.
+      ahead: !!(bridge && bridge.startingAhead),
+    };
     const { child, marker } = spawnClaude(spawnOptions, {
       onStderr: (text) => {
         rec.stderrTail = (rec.stderrTail + text).slice(-2000);
@@ -578,7 +585,11 @@ export function createRunner(deps) {
         if (pids.length) log(`killed ${pids.length} process(es) claude left behind: ${pids.join(', ')}`);
       }, () => {});
     }
-    if (!rec.sawInit && !rec.expected && !closing) {
+    if (!rec.sawInit && rec.ahead) {
+      // Nobody waited for it. A message starts another, which says so if it
+      // can't start either.
+      log('claude was started ahead of a message and ended before the conversation started');
+    } else if (!rec.sawInit && !rec.expected && !closing) {
       const tail = rec.stderrTail.trim().split('\n').slice(-3).join(' ').slice(0, 500);
       notice('error', 'claude_start_failed',
         `Claude Code exited (${code != null ? 'status ' + code : signal}) before the conversation started.`
@@ -1196,9 +1207,26 @@ export function createRunner(deps) {
     return read.promise;
   }
 
+  /**
+   * The operator is typing a message: start Claude Code now, so its start-up
+   * (its settings, hooks, MCP servers and the conversation it resumes) runs
+   * while they type instead of after they press Send. Nothing goes to the
+   * model, and a start that fails is only logged. crowd asks for it only in a
+   * session it parked, whose hooks and MCP servers have run before; opening a
+   * view still starts nothing (`options`). A harness with its own bridge
+   * started its process, and loaded the conversation, at `start`.
+   */
+  function warm() {
+    if (!bridge) return fail('the runner has not been started');
+    if (closing || exitWhenIdle) return fail('the runner is shutting down');
+    if (typeof bridge.warm === 'function') bridge.warm();
+    return ok();
+  }
+
   function apply(frame) {
     switch (frame.type) {
       case 'start': return start(frame);
+      case 'warm': return warm();
       case 'message': return message(frame);
       case 'respond': return respond(frame);
       case 'interrupt': return interrupt();

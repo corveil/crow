@@ -39,8 +39,92 @@ extension IssueTracker {
         out[.mergeBlocked] = autoMerge.unsettled(
             session: session, prURL: link.url, headKey: headKey, mergeable: status.mergeable)
         if autonomy(for: session)?.mode == .ask, !mergeAsksDecided.contains(link.url) { out[.mergeAsk] = .undecided }
-        if !session.isManager, prStatus.stopsPrompting(status, prURL: link.url) { out[.reviewStopped] = .undecided }
+        // Nor is a review session prompted: its PR's changes aren't its own.
+        if !session.isManager, session.kind != .review, prStatus.stopsPrompting(status, prURL: link.url) {
+            out[.reviewStopped] = .undecided
+        }
         return out
+    }
+}
+
+// MARK: - The same question for the stuck reasons (crow#1928)
+
+/// The stuck reasons whose absence has meant something for one session's PR at
+/// least once since crowd started.
+struct StuckReasonsSettled {
+    let prURL: String
+    var reasons: Set<String> = []
+    /// When the PR was first seen read.
+    var readAt: Date?
+}
+
+extension IssueTracker {
+    /// How long after a PR was read its verdicts are waited for. Crow gives up
+    /// on a failing attempt after three, a poll apart. What takes longer may
+    /// never come: a stopped review prompt with no agent running, a merge
+    /// GitHub keeps refusing, reviews that can't be read, a hung attempt.
+    static let stuckReasonsWait: TimeInterval = 10 * 60
+
+    /// The reasons of `list_stuck_sessions` that come from a session's PR.
+    public static let prStuckReasons: Set<String> = [
+        "checks_failing", "auto_merge_stuck", "auto_rebase_stuck", "waiting_on_input",
+    ]
+
+    /// The stuck reasons whose absence says nothing yet about `session`,
+    /// because crowd hasn't worked them out since it started. The live-state
+    /// push sends no list that lacks one: Corveil reads it as final.
+    ///
+    /// Only the first answer after a start is waited for. Once a reason was
+    /// known, either way, a later attempt or a busy agent doesn't hold back
+    /// what else changed on the PR. Nor does one that never comes: all count as
+    /// known ``stuckReasonsWait`` after the PR was read. A PR that isn't read is
+    /// waited for without a limit. Reading this records what is known.
+    public func unsettledStuckReasons(for session: Session) -> [String] {
+        guard let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { return [] }
+        var unsettled: Set<String> = []
+        var isRead = true
+        for (kind, why) in unsettledNeeds(for: session) {
+            guard let reason = Self.stuckReason(for: kind) else { continue }
+            if why == .unread {
+                isRead = false
+                unsettled.formUnion([reason, "checks_failing"])
+            } else if !holdsVerdict(kind, sessionID: session.id) {
+                unsettled.insert(reason)
+            }
+        }
+        var settled = stuckReasonsSettled[session.id].flatMap { $0.prURL == link.url ? $0 : nil }
+            ?? StuckReasonsSettled(prURL: link.url)
+        if isRead {
+            let now = mergeIO.now()
+            let readAt = settled.readAt ?? now
+            settled.readAt = readAt
+            if now.timeIntervalSince(readAt) >= Self.stuckReasonsWait { unsettled = [] }
+        }
+        settled.reasons.formUnion(Self.prStuckReasons.subtracting(unsettled))
+        stuckReasonsSettled[session.id] = settled
+        return unsettled.subtracting(settled.reasons).sorted()
+    }
+
+    /// The reason `MCPToolCatalog.stuckReasons` gives for a need.
+    private static func stuckReason(for kind: SessionNeedKind) -> String? {
+        switch kind {
+        case .mergeBlocked: "auto_merge_stuck"
+        case .rebaseStuck: "auto_rebase_stuck"
+        case .mergeAsk, .reviewStopped: "waiting_on_input"
+        default: nil
+        }
+    }
+
+    /// Whether Crow has something to say about the need now, so the row's
+    /// reasons already reflect it even while Crow goes on trying.
+    private func holdsVerdict(_ kind: SessionNeedKind, sessionID: UUID) -> Bool {
+        switch kind {
+        case .mergeBlocked: appState.autoMergeState[sessionID] != nil
+        case .rebaseStuck: appState.autoRebaseState[sessionID] != nil
+        case .mergeAsk: appState.mergeAsks[sessionID] != nil
+        case .reviewStopped: appState.reviewPromptStops[sessionID] != nil
+        default: false
+        }
     }
 }
 
@@ -69,6 +153,7 @@ extension AutoMergeController {
         guard owner.autoMergeWatcherEnabledProvider(), Self.sessionEligibleForAutoMerge(session),
               owner.autonomy(for: session)?.mode == .ship else { return nil }
         if attemptsRunning.contains(prURL) || mergeFailureCounts[headKey] != nil { return .trying }
+        if judgedWithoutVerdict.contains(session.id) { return nil }
         return mergeable == .unknown || appState.autoMergeState[session.id] == nil ? .undecided : nil
     }
 

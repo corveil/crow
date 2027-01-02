@@ -400,7 +400,7 @@ The CLI half of the web Ticket Board / Reviews board buttons — drive the board
 
 ```
 crow list-tickets                               → {issues:[...], counts:{...}, done_last_24h:N, loading:bool}
-crow list-reviews                               → {reviews:[...], loading:bool, unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
+crow list-reviews                               → {reviews:[...], loading:bool, loaded:bool (false until the first poll after crowd starts), unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
 crow refresh-tickets                            → {"ok":true}   (awaits the poll; see note below)
 crow work-on-issue --url "..." [--wait] [--cascade [--cascade-flags "..."]] [--agent KIND] [--model M] [--effort E] [--permission-mode plan|default|acceptEdits|auto]
                                                 → {"ok":true,"route":"start-work","status":"dispatched"|"already_dispatching"}; with --wait the outcome: {"status":"ok","session_id","session_name"} | {"status":"error","step","message","fallback_manager":{"id","name"}?,"no_fallback_reason"?} (exit 1) | {"status":"already_dispatching"} (exit 1: another start has it)
@@ -689,6 +689,16 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 
 - A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs the SDK runtime on for work sessions).
 - `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `crow dispatch --workspace` must name a workspace configured here; the run goes only through its own gateway. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
+
+## Other Crows on Your Tailnet
+
+Your other Crows, found through Tailscale without an address or Corveil, behind the `machines.tailnet` trial flag (on at both machines, each behind `tailscale serve` on port 443).
+
+```
+crow machines peers [--refresh]                 → {version, flag, tailscale:{state, error, checked_at}, this_machine:{machine_id, label, build, protocol, node, web_url, hint}, peers:[{machine_id, label, build, protocol, web_url, node, node_id, os, owner, online, reachable, path: direct|relayed|null, last_seen_at, last_ok_at, last_error}], others:[{node, os, online, reason, error}]}
+```
+
+- `--refresh` asks every machine now; without it the answers are up to a minute old. `others` says why a machine of yours isn't a peer: `offline`, `not_asked`, `no_answer`, `not_crow` (or its trial is off), `duplicate_machine_id`, `this_machine_id`. `hint` says what keeps others from finding this one. With the flag off both lists are empty.
 
 ## Picking the Machine
 

@@ -1,0 +1,98 @@
+# Your other Crows on Tailscale
+
+Crow can find the other machines on your tailnet that run Crow, with no address typed anywhere. `crow machines peers` lists them.
+
+It is a [trial](trial-flags.md), off until you turn it on, **on each machine**:
+
+```bash
+crow flag on machines.tailnet
+```
+
+It needs no Corveil. Why it works this way is in [ADR 0055](adr/0055-find-other-crows-on-tailscale.md).
+
+## Set up a machine to be found
+
+1. Set a web password, so the address can be used: `crow web-password set`.
+2. Serve Crow on the machine's tailnet name: `tailscale serve --bg 8787`. It has to be HTTPS on port 443, the default.
+3. Turn the trial on there.
+
+`crow machines peers` on that machine then shows its own address as `this_machine.web_url`, and a `hint` while something is missing. Crow reads Tailscale but never changes its setup.
+
+## How it works
+
+Once a minute `crowd` runs `tailscale status --json` and `tailscale serve status --json`. It then asks each of your online Macs and Linux machines one question, `GET https://<tailnet name>/.well-known/crow/machine`:
+
+- **A Crow** is asked every minute.
+- **Anything else** is asked again after ten minutes, when it comes back online, or when you run `crow machines peers --refresh`.
+- **Phones, Windows machines and other people's machines** aren't asked. Yours are the machines of your own Tailscale user, and tagged ones, which belong to no user. On a machine that is itself tagged, every machine of the tailnet counts, except those shared from another one.
+
+The list is in memory. A Crow that goes away stays in it, with `reachable: false`, until `crowd` restarts or the machine leaves the tailnet.
+
+## The public descriptor
+
+`GET /.well-known/crow/machine` answers with no sign-in:
+
+```json
+{"version": 1, "machine_id": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini",
+ "build": "1.2.3+abc1234", "protocol": 1}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | The shape of this object. A new field doesn't change it, and readers ignore fields they don't know. A change that an old reader would misread gets a new path |
+| `machine_id` | The [machine id](configuration.md#machine-identity), a UUID |
+| `label` | The machine's label, or its short host name |
+| `build` | Crow's version and commit |
+| `protocol` | What this `crowd` speaks to another `crowd`. 1 is this descriptor and nothing more |
+
+Anyone who can open the address can read these five fields, so nothing else goes in. It is a 404 while the trial is off, for a host that connects directly and not through a proxy on the machine, and for a request from the public internet through Tailscale Funnel. Another public proxy, such as ngrok, does pass it on.
+
+## The list
+
+`crow machines peers` and the `machines-peers-get` RPC print:
+
+```json
+{"version": 1,
+ "flag": {"key": "machines.tailnet", "on": true},
+ "tailscale": {"state": "Running", "error": null, "checked_at": "2027-01-02T15:04:05Z"},
+ "this_machine": {"machine_id": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F", "label": "MacBook", "build": "1.2.3+abc1234",
+                  "protocol": 1, "node": "macbook", "web_url": "https://macbook.example.ts.net", "hint": null},
+ "peers": [{"machine_id": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini", "build": "1.2.3+abc1234",
+            "protocol": 1, "web_url": "https://mac-mini.example.ts.net", "node": "mac-mini", "node_id": "nAbC123CNTRL",
+            "os": "macOS", "owner": "you@example.com", "online": true, "reachable": true, "path": "direct",
+            "last_seen_at": null, "last_ok_at": "2027-01-02T15:04:05Z", "last_error": null}],
+ "others": [{"node": "nas", "os": "linux", "online": true, "reason": "not_crow", "error": null}]}
+```
+
+- **`peers`** has each machine id once, and never this machine's. `node_id` is Tailscale's id for the machine, which [a later link](#before-a-credential-is-sent) needs. `reachable` means online, and the last question got a good answer. `online`, `owner`, `path` and `last_seen_at` are Tailscale's; `path` is `direct` or `relayed`, and null while no traffic flows.
+- **`others`** are your machines that aren't in `peers`, each with a `reason`:
+
+  | `reason` | Meaning |
+  |---|---|
+  | `offline` | Tailscale says it is offline |
+  | `not_asked` | Its turn hasn't come yet |
+  | `no_answer` | Nothing answered over HTTPS on port 443; `error` says why |
+  | `not_crow` | Something else answered, or a Crow with the trial off |
+  | `duplicate_machine_id` | Another machine gave the same id, so Crow can't tell whose it is and lists neither. A cloned disk image does this, and so does a machine added to Tailscale again: remove its old entry there |
+  | `this_machine_id` | It gives this machine's own id |
+
+- **`tailscale.state`** is Tailscale's own word (`Running`, `Stopped`, `NeedsLogin`), or `not_installed`. After a failed read, `error` is set and the last list is kept.
+- **`version`** is raised only for a change that a reader of the old shape would misread.
+
+## The address in Corveil
+
+While `machines.identity` is on too, the [heartbeat](session-log-collector.md#machine-identity-and-heartbeat-crow1821) carries this machine's address as `web_url`, which Corveil shows only to the machine's owner. It is sent only when `tailscale serve` sends HTTPS traffic for the whole site to `crowd`'s port. Otherwise, and with the trial off, it is left out, and Corveil forgets it.
+
+## Before a credential is sent
+
+Finding machines sends no credential, and nothing in Crow sends a peer one yet. A machine id is public, so any machine on the tailnet can claim another's, for example while that one is asleep. The list is therefore only what machines say about themselves.
+
+Code that will send a credential must:
+
+1. Let you accept one machine, and store its `machine_id` and `node_id` from the list with the credential.
+2. Take the address from `TailnetPeerService.verifiedAddress(of: machineID, on: nodeID)` each time. It reads Tailscale again for the address that machine has now, asks there again, and gives the address only when the Crow there gives the accepted machine id.
+3. Send the credential to that address only, and follow no redirect.
+
+`node_id` is Tailscale's own id for the machine. Another machine can take its name, but not this id. A machine added to Tailscale again gets a new one, so you have to accept it again.
+
+This doesn't catch a machine of yours that someone took over. A credential for another machine should therefore be good for that one machine.

@@ -69,6 +69,11 @@ extension AutoMergeController {
     /// approved: GitHub's own decision stays empty in a repo that requires no
     /// review. At most every ``askReviewReadInterval``.
     func readReviewsForAsk(session: Session, pr: ViewerPR, prURL: String) {
+        // A provider Crow can't read them from (GitLab) never says: no ask.
+        guard codeBackend(for: session)?.capabilities.contains(.directMerge) == true else {
+            owner.mergeAsksDecided.insert(prURL)
+            return
+        }
         let now = owner.mergeIO.now()
         if let last = askReviewsReadAt[prURL], now.timeIntervalSince(last) < Self.askReviewReadInterval { return }
         askReviewsReadAt[prURL] = now

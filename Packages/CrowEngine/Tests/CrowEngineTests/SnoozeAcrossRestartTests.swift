@@ -286,6 +286,64 @@ struct SnoozeAcrossRestartTests {
         #expect(c.tracker.unsettledNeeds(for: c.session)[.secondPR] == nil)
     }
 
+    // MARK: - The live-state push's stuck reasons (crow#1928)
+
+    @Test("A rebase reads as unsettled after a restart until its first verdict, and never again after it")
+    func unsettledRebase() async {
+        let c = Crow()
+        defer { c.snooze.stop() }
+        func unsettled() -> [String] { c.tracker.unsettledStuckReasons(for: c.session) }
+        #expect(unsettled() == IssueTracker.prStuckReasons.sorted(), "unread")
+        // The poll starts a rebase, which hasn't said anything yet.
+        c.tracker.mergeIO.spawn = { _ in }
+        c.tracker.applyPRStatuses(viewerPRs: [c.pr])
+        #expect(unsettled() == ["auto_rebase_stuck"])
+        c.tracker.autoRebaseInFlight = []
+        #expect(unsettled() == [])
+        // A later attempt mustn't hold back what else changed on the PR.
+        c.tracker.autoRebaseInFlight = [c.pr.url]
+        #expect(c.tracker.unsettledNeeds(for: c.session)[.rebaseStuck] == .trying)
+        #expect(unsettled() == [])
+        // A restart starts over.
+        c.restart()
+        #expect(unsettled() == IssueTracker.prStuckReasons.sorted())
+    }
+
+    @Test("A stopped review prompt is unsettled until Crow shows it, and known after that")
+    func unsettledReviewStop() {
+        let c = Crow()
+        defer { c.snooze.stop() }
+        c.tracker.respondToChangesRequestedProvider = { true }
+        let at = c.clock.now
+        c.tracker.previousPRStatus[c.id] = PRStatus(
+            reviewStatus: .changesRequested, mergeable: .mergeable, headSha: "abc", lastChangesRequestedAt: at)
+        c.appState.links[c.id]?[0].changesRequestedPrompts = ChangesRequestedPrompts(
+            reviewedAt: at, prompts: ChangesRequestedPrompts.limit, lastPromptAt: at)
+        #expect(c.tracker.unsettledStuckReasons(for: c.session) == ["waiting_on_input"])
+        c.appState.reviewPromptStops[c.id] = ReviewPromptStop(message: "Stopped.", since: at)
+        #expect(c.tracker.unsettledStuckReasons(for: c.session) == [])
+        c.appState.reviewPromptStops[c.id] = nil
+        #expect(c.tracker.unsettledStuckReasons(for: c.session) == [], "the agent is busy: an answer, not a gap")
+    }
+
+    @Test("An Ask me PR whose provider gives no reviews is settled: nothing will ever say it is approved")
+    func askWithoutReviews() {
+        let c = Crow()
+        defer { c.snooze.stop() }
+        let url = "https://gitlab.com/acme/tools/-/merge_requests/7"
+        c.appState.sessions[0].mergeSetting = .chosen(.ask)
+        c.appState.sessions[0].provider = .gitlab
+        c.appState.links[c.id] = [SessionLink(sessionID: c.id, label: "MR !7", url: url, linkType: .pr)]
+        let green = PRRecord(
+            number: 7, url: url, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+            headRefName: "feature", headRefOid: "abc", baseRefName: "main", repoNameWithOwner: "acme/tools",
+            checksState: "SUCCESS")
+        #expect(AutoMergeController.needsReviewRead(green))
+        c.tracker.previousPRStatus[c.id] = PRStatus(mergeable: .mergeable, headSha: "abc")
+        c.tracker.applyMergeAsk(sessionID: c.id, byURL: [url: green])
+        #expect(c.tracker.unsettledStuckReasons(for: c.session) == [])
+    }
+
     @Test("An agent that had exited stays known until it is up again, and wakes it if it exits after that")
     func exitedAgent() throws {
         let c = Crow()

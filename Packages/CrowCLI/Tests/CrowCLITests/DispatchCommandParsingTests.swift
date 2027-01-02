@@ -128,3 +128,9 @@ func dispatchRefusesBadArguments(args: [String]) {
         #expect(throws: (any Error).self) { try MachinesPicks.parse(["--days", days]) }
     }
 }
+
+@Test func machinesPeersAsksAgainOnlyWithRefresh() throws {
+    #expect(try Machines.parseAsRoot(["peers"]) is MachinesPeers)
+    #expect(try MachinesPeers.parse([]).params().isEmpty)
+    #expect(try MachinesPeers.parse(["--refresh"]).params() == ["refresh": .bool(true)])
+}

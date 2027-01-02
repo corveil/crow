@@ -200,6 +200,51 @@ struct FleetSnapshotTests {
         #expect(s["pending_request"] == nil)
     }
 
+    // MARK: - Before the first board poll (crow#1928)
+
+    @Test("Stuck reasons are left out while they lack one that is unsettled, and only then")
+    func stuckReasonsWaitForTheVerdicts() throws {
+        let all: JSONValue = .array(
+            ["auto_merge_stuck", "auto_rebase_stuck", "checks_failing", "waiting_on_input"].map(JSONValue.string))
+        let merge: JSONValue = .array([.string("auto_merge_stuck")])
+        let failing: JSONValue = .object(["has_pr": .bool(true), "checks": .string("failing")])
+        let stuck: JSONValue = .object(["phase": .string("blocked")])
+        func reasons(_ row: [String: JSONValue], _ live: [String: JSONValue]) throws -> JSONValue? {
+            try #require(session(FleetSnapshot.build(
+                .init(sessions: [row], live: [Self.workID: .object(live)]), scope: scope(), now: now),
+                Self.workID))["stuck_reasons"]
+        }
+        // Left out even when another reason is known: a list without the
+        // unsettled one would close it.
+        var waiting = workingRow()
+        waiting["activity"] = .string("waiting")
+        #expect(try reasons(workingRow(), ["unsettled_reasons": all]) == nil)
+        #expect(try reasons(waiting, ["unsettled_reasons": all]) == nil)
+        #expect(try reasons(workingRow(), ["pr": failing, "unsettled_reasons": merge]) == nil)
+        // The unsettled one is there already: nothing is missing.
+        #expect(try reasons(workingRow(), ["auto_merge_state": stuck, "unsettled_reasons": merge]) == merge)
+        // All settled: the list is final, empty or not.
+        #expect(try reasons(workingRow(), ["pr": failing]) == .array([.string("checks_failing")]))
+        #expect(try reasons(workingRow(), [:]) == .array([]))
+        // Done: never stuck, whatever is unsettled.
+        var done = workingRow()
+        done["status"] = .string("completed")
+        #expect(try reasons(done, ["unsettled_reasons": all]) == .array([]))
+    }
+
+    @Test("Reviews that crowd hasn't read yet are left out, not sent empty", arguments: [false, nil] as [Bool?])
+    func unreadReviews(loaded: Bool?) async throws {
+        let invoke: MCPInvoke = { method, _ in
+            guard method == "list-reviews" else { return [:] }
+            var reply: [String: JSONValue] = ["reviews": .array([]), "loading": .bool(false)]
+            if let loaded { reply["loaded"] = .bool(loaded) }
+            return reply
+        }
+        let source = try await FleetSnapshot.read(invoke)
+        #expect(source.reviews == nil)
+        #expect(FleetSnapshot.build(source, scope: scope(), now: now)["reviews"] == nil)
+    }
+
     // MARK: - Scrubbing
 
     @Test("A gateway key, a destination key and local paths in doing_now come out redacted")
@@ -472,7 +517,7 @@ struct FleetSnapshotTests {
             case "list-sessions-live": return ["sessions": .object([:])]
             case "get-agent-snapshot": return snapshot
             case "page-list": throw CallLog.Failure()
-            case "list-reviews": return ["reviews": .array([])]
+            case "list-reviews": return ["reviews": .array([]), "loaded": .bool(true)]
             default: return [:]
             }
         }

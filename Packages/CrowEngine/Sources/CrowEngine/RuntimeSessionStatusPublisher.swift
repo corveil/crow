@@ -14,11 +14,12 @@ import Foundation
 
 extension RuntimeRunnerPhase {
     /// The phase a runner's state reads as. A runner asked to stop is going
-    /// away, so it reads as gone.
+    /// away, so it reads as gone. One starting because the operator began to
+    /// type reads as the parked session it is for: typing changes no status.
     public init(_ info: AgentRunnerInfo) {
         switch info.state {
         case .stopped, .stopping: self = .gone
-        case .starting: self = .starting
+        case .starting: self = info.warmed ? .parked : .starting
         case .running, .reconnecting, .replacing: self = .live
         }
     }

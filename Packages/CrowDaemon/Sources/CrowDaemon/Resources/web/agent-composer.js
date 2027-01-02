@@ -682,7 +682,7 @@ function agentComposerMount(root, form, input, send) {
       sendAgentMessage({ queue: true });
     }
   }, true);
-  input.addEventListener('input', () => agentComposerRender());
+  input.addEventListener('input', (e) => { agentComposerTyped(input, e); agentComposerRender(); });
   input.addEventListener('paste', (e) => {
     if (!agentComposerTakesFiles(agentView)) return;
     const files = agentComposerClipboardFiles(e.clipboardData);
@@ -703,6 +703,42 @@ function agentComposerMount(root, form, input, send) {
     e.preventDefault();
     agentComposerAddFiles(files);
   });
+}
+
+// The operator types to an agent that crowd stopped to save memory: tell crowd,
+// which starts it now, so the seconds its start-up takes are over by the time
+// they press Send (`warm-agent`). Only keys typed here count, from the second
+// one on: an `input` the browser marks as typed, which adds a character or two.
+// So a restored draft, a stray key, a paste, dictation, autofill and what the
+// page puts in the box itself start nothing, and neither does a `/` command
+// still being picked. Said at most once a minute while they type on, which
+// keeps the agent up for them. crowd decides whether anything starts. A failure
+// is silent: the send starts the agent itself and says what went wrong.
+const AGENT_TYPING_EVERY_MS = 60_000;
+const AGENT_TYPED_INPUT = new Set(['insertText', 'insertCompositionText', 'insertLineBreak']);
+const agentTypingSaidAt = new Map();
+// The keys typed since the box was last empty or changed session, and the
+// length of its text then.
+let agentTyped = { sessionId: null, keys: 0, length: 0 };
+function agentComposerTyped(input, e) {
+  const view = agentView;
+  if (!view || view.composerMode === 'question') return;
+  const length = input.value.length;
+  const text = input.value.trim();
+  // A session just opened: its draft was there before this key.
+  if (agentTyped.sessionId !== view.sessionId) agentTyped = { sessionId: view.sessionId, keys: 0, length: length - 1 };
+  // One character or none: a new message, also after a send emptied the box.
+  const fresh = text.length < 2;
+  const grew = length - (fresh ? 0 : agentTyped.length);
+  const typed = !!text && AGENT_TYPED_INPUT.has(e.inputType) && grew >= 1 && grew <= 2;
+  agentTyped.length = length;
+  agentTyped.keys = (fresh ? 0 : agentTyped.keys) + (typed ? 1 : 0);
+  if (!typed || fresh || agentTyped.keys < 2 || /^\/\S*$/.test(text)) return;
+  if (agentComposerTurnRunning(view, agentComposerRow(view.sessionId))) return;
+  const last = agentTypingSaidAt.get(view.sessionId);
+  if (last && Date.now() - last < AGENT_TYPING_EVERY_MS) return;
+  agentTypingSaidAt.set(view.sessionId, Date.now());
+  rpc('warm-agent', { session_id: view.sessionId }).catch(() => {});
 }
 
 function agentComposerToggleSheet(open) {

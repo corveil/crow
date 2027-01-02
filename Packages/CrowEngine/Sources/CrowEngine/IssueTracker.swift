@@ -342,6 +342,10 @@ public final class IssueTracker {
     /// by URL: a poll can come without the reviews that decide it (crow#1987).
     var mergeAsksDecided: Set<String> = []
 
+    /// What ``unsettledStuckReasons(for:)`` has settled for each session's PR
+    /// since crowd started. Pruned to live sessions by each poll.
+    var stuckReasonsSettled: [UUID: StuckReasonsSettled] = [:]
+
     public init(appState: AppState, providerManager: ProviderManager, store: JSONStore) {
         self.appState = appState
         self.providerManager = providerManager
@@ -749,6 +753,7 @@ public final class IssueTracker {
         let requestedURLs = Set(reviews.map(\.url))
         appState.reviewedPRs = reviewed.filter { !requestedURLs.contains($0.url) }
         appState.isLoadingReviews = false
+        appState.reviewsLoaded = true
 
         onReviewRequestsRefreshed?(reviews)
 
