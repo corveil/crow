@@ -40,9 +40,12 @@ struct MachineKeyDispatchTests {
         (request.value(forHTTPHeaderField: "Authorization") ?? "").replacingOccurrences(of: "Bearer ", with: "")
     }
 
-    static func setKey(_ key: String?, on names: [String], in config: inout AppConfig) {
+    /// Sets the key, and confirms `org` as the gateway's: `org-1` is the one
+    /// the fake Corveil names for a key it has no other org for.
+    static func setKey(_ key: String?, org: String? = "org-1", on names: [String], in config: inout AppConfig) {
         for i in config.workspaces.indices where names.contains(config.workspaces[i].name) {
             config.workspaces[i].gateway?.machineKey = key
+            config.workspaces[i].gateway?.machineKeyOrg = key == nil ? nil : org
         }
     }
 
@@ -230,6 +233,51 @@ struct MachineKeyDispatchTests {
         }
     }
 
+    /// A gateway entered by hand, whose org nobody has confirmed. The key may
+    /// well be another org's, so nothing is taken until the operator says.
+    @Test(arguments: ["org-elsewhere", "3f2b8c1e-0000-4000-8000-00000000000a", "$(rm -rf ~)"])
+    func aGatewayWhoseOrgIsUnknownTakesNoWorkUntilItIsConfirmed(_ org: String) async throws {
+        let f = try poller()
+        Self.setKey(Self.machineKey, org: nil, on: ["Acme", "Other"], in: &f.config.value)
+        f.corveil.orgByKey[Self.machineKey] = org
+        let id = Poller().queue(f, Poller.run(mode: "manager", ticketURL: nil, prompt: "Triage"))
+        f.recorder.results.value["create-manager"] = ["session_id": .string(UUID().uuidString), "name": .string("M")]
+        for _ in 0..<4 {
+            await Poller().pass(f)
+            f.advance(3600)
+        }
+        #expect(Set(f.corveil.paths("GET")) == ["/api/auth/whoami"])
+        #expect(f.corveil.claims().isEmpty && f.recorder.calls.value.isEmpty)
+        let error = try #require(await destination(f)["last_error"]?.stringValue)
+        #expect(error.contains("doesn't know which Corveil org") && error.contains(org))
+        // Only an id that can be nothing else goes into a command to paste.
+        let safe = CorveilMachineKey.orgID(org) ?? "ORG_ID"
+        #expect(error.contains("confirm-org --workspace \"Acme\" --workspace \"Other\" --org \(safe)`"))
+
+        // Confirmed as another org than the key's: refused. As the key's: taken.
+        Self.setKey(Self.machineKey, org: "org-acme", on: ["Acme", "Other"], in: &f.config.value)
+        f.advance(60)
+        await Poller().pass(f)
+        #expect(f.corveil.claims().isEmpty)
+        #expect(await destination(f)["last_error"]?.stringValue?.contains("another Corveil org") == true)
+        Self.setKey(Self.machineKey, org: org, on: ["Acme", "Other"], in: &f.config.value)
+        f.advance(60)
+        await Poller().pass(f)
+        #expect(f.corveil.claims() == ["/api/worker-runs/\(id)/claim"])
+    }
+
+    /// One workspace's confirmed org says nothing about another gateway's.
+    @Test func aConfirmedOrgCountsForItsOwnWorkspaceOnly() throws {
+        let f = try poller()
+        Self.setKey(Self.machineKey, org: nil, on: ["Other"], in: &f.config.value)
+        let (list, _) = DispatchDestination.all(in: f.config.value) { _ in nil }
+        let whoami = Data(#"{"user_id":"u","org_id":"org-1"}"#.utf8)
+        #expect(list.count == 2)
+        #expect(list.filter { $0.orgProblem(whoami: whoami) == nil }.map(\.workspaces) == [["Acme"]])
+        // An answer that names no org proves nothing.
+        #expect(list.allSatisfy { $0.orgProblem(whoami: Data("{}".utf8)) != nil })
+    }
+
     /// The gateway's org becomes known, or changes, after the key was checked.
     @Test func theOrgIsCheckedAgainOnceTheConnectionNamesAnother() async throws {
         let f = try poller()
@@ -254,13 +302,15 @@ struct MachineKeyDispatchTests {
     @Test func createManagerAndDispatchSendUseTheMachineKey() async throws {
         let f = try picker()
         let machines = Picker.machines([Picker.row()])
-        f.transport.script([.status(200, machines), .status(201, Picker.queued)])
+        f.transport.script([
+            .status(200, machines), .status(200, #"{"user_id":"u","org_id":"org-1"}"#), .status(201, Picker.queued)])
         _ = try await f.createManager(["workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hi")])
         f.transport.script([.status(200, machines), .status(201, Picker.queued)])
         _ = try await f.handlers["dispatch-send"]!([
             "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/3"),
         ])
-        #expect(f.paths() == ["/api/crow/machines", "/api/crow/dispatch", "/api/crow/machines", "/api/crow/dispatch"])
+        #expect(f.paths() == ["/api/crow/machines", "/api/auth/whoami", "/api/crow/dispatch",
+                              "/api/crow/machines", "/api/crow/dispatch"])
         #expect(f.transport.requests.allSatisfy { Self.auth($0) == Self.machineKey && Self.allowed($0) })
     }
 
@@ -291,6 +341,27 @@ struct MachineKeyDispatchTests {
         let out = try await f.handlers["machines-list"]!([:])
         #expect(Set(f.transport.requests.map(Self.auth)) == [Self.machineKey, Picker.keyA])
         #expect(out["machines"]?.arrayValue?.count == 1)
+    }
+
+    @Test func aPromptIsNeverSentWhileTheGatewaysOrgIsUnknown() async throws {
+        let f = try picker()
+        Self.setKey(Self.machineKey, org: nil, on: ["Acme"], in: &f.config.value)
+        let whoami = Picker.Transport.Answer.status(200, #"{"user_id":"u","org_id":"org-elsewhere","org_name":"Elsewhere\nInc"}"#)
+        f.transport.script([whoami])
+        do {
+            _ = try await f.handlers["dispatch-send"]!([
+                "workspace": .string("Acme"), "url": .string("https://github.com/acme/widgets/issues/3"),
+            ])
+            Issue.record("it was sent")
+        } catch {
+            #expect(error.localizedDescription.contains("org ElsewhereInc (org-elsewhere)"), "\(error.localizedDescription)")
+        }
+        #expect(f.paths() == ["/api/auth/whoami"])
+        f.transport.script([.status(200, Picker.machines([Picker.row()])), whoami])
+        await #expect(throws: (any Error).self) {
+            _ = try await f.createManager(["workspace": .string("Acme"), "host": .string("auto"), "prompt": .string("Hi")])
+        }
+        #expect(!f.paths().contains("/api/crow/dispatch"))
     }
 
     @Test func aPromptIsNeverSentToAnotherOrg() async throws {
@@ -472,6 +543,65 @@ struct MachineKeySecretsTests {
         let cleared = await f.call("gateway-set", ["workspace": .string("Beta"), "clear": .bool(true)])
         #expect(cleared.result?["machine_key_removed"] == .bool(true))
         #expect(f.stored("Beta") == nil)
+    }
+
+    static let org = "3f2b8c1e-0000-4000-8000-00000000000a"
+
+    func confirm(_ f: Fixture, _ names: [String], _ org: String) async -> JSONRPCResponse {
+        await f.call("gateway-machine-key-set", ["workspaces": .array(names.map { .string($0) }), "org": .string(org)])
+    }
+
+    @Test @MainActor func settingAKeyAsksForTheOrgAndConfirmingItStoresTheId() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.devRoot) }
+        // Nothing to confirm yet, and a name isn't an id.
+        #expect(await confirm(f, ["Acme"], Self.org).error != nil)
+        let set = await f.set(["Acme"], Self.key)
+        #expect("\(set)".contains("which Corveil org the gateway of Acme") && "\(set)".contains("machine doctor"))
+        #expect(await confirm(f, ["Acme"], "Acme Org").error != nil)
+        #expect(await confirm(f, ["Acme", "Beta"], Self.org).error != nil)
+        #expect(f.stored("Acme")?.machineKeyOrg == nil)
+
+        let done = await confirm(f, ["Acme"], Self.org.uppercased())
+        #expect(done.result?["machine_key_org"] == .string(Self.org) && done.result?["machine_key"] == .string("set"))
+        #expect(f.stored("Acme")?.machineKey == Self.key && f.stored("Acme")?.machineKeyOrg == Self.org)
+        let got = await f.call("gateway-get", ["workspace": .string("Acme")])
+        #expect(got.result?["machine_key_org"] == .string(Self.org))
+
+        // The org is the gateway's, so a new key is checked against it too.
+        let replaced = await f.set(["Acme"], MachineKeyDispatchTests.otherKey)
+        #expect(f.stored("Acme")?.machineKeyOrg == Self.org && !"\(replaced)".contains("which Corveil org"))
+        _ = await f.call("gateway-machine-key-set", ["workspaces": .array([.string("Acme")]), "clear": .bool(true)])
+        #expect(f.stored("Acme")?.machineKeyOrg == nil)
+    }
+
+    @Test @MainActor func anotherGatewayKeyNeedsTheOrgConfirmedAgain() async throws {
+        let f = try fixture()
+        defer { try? FileManager.default.removeItem(atPath: f.devRoot) }
+        _ = await f.set(["Acme"], Self.key)
+        _ = await confirm(f, ["Acme"], Self.org)
+        func edit(_ header: String) async -> JSONRPCResponse {
+            await f.call("gateway-set", ["workspace": .string("Acme"), "base_url": .string(Self.base),
+                                         "header_lines": .array([.string(header)])])
+        }
+        _ = await edit("x-citadel-api-key:")
+        #expect(f.stored("Acme")?.machineKeyOrg == Self.org)
+        let changed = await edit("x-citadel-api-key: sk-citadel-TESTROTATED")
+        #expect(f.stored("Acme")?.machineKey == Self.key && f.stored("Acme")?.machineKeyOrg == nil)
+        #expect("\(changed)".contains("confirm-org"))
+    }
+
+    @Test func connectsOrgWinsOverAConfirmedOne() throws {
+        var config = AppConfig()
+        config.corveilConnection = CorveilConnection(
+            baseURL: Self.base, clientID: "client", orgKeys: [CorveilOrgKey(orgID: "org-1")], orgKeySecrets: ["org-1": "sk-citadel-TESTNEW"])
+        let gateway = WorkspaceGateway(baseURL: Self.base, customHeaders: ["x-citadel-api-key": "sk-citadel-TESTNEW"],
+                                       machineKey: Self.key, machineKeyOrg: Self.org)
+        config.workspaces = [WorkspaceInfo(name: "Acme", uploadSessionLogs: true, gateway: gateway)]
+        #expect(DispatchDestination.expectedOrg(gateway, config) == "org-1")
+        #expect(throws: (any Error).self) {
+            _ = try SecretsRPC.applyMachineKey(.confirmOrg(Self.org), to: ["Acme"], in: &config)
+        }
     }
 
     @Test func pickingAnOrgOnTheSameCorveilKeepsItAndOnAnotherDropsIt() throws {

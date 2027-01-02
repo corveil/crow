@@ -427,7 +427,7 @@ actor MachineDispatchService {
                 return
             }
             let org = Self.orgID(reply.body)
-            if let problem = d.orgProblem(org) {
+            if let problem = d.orgProblem(whoami: reply.body) {
                 failed(d, reply: nil, message: problem)
                 return
             }
@@ -1637,10 +1637,14 @@ actor MachineDispatchService {
         return id
     }
 
-    static func orgID(_ body: Data) -> String? {
+    static func orgID(_ body: Data) -> String? { whoamiText("org_id", body) }
+
+    static func orgName(_ body: Data) -> String? { whoamiText("org_name", body) }
+
+    private static func whoamiText(_ field: String, _ body: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-              let id = object["org_id"] as? String, !id.isEmpty else { return nil }
-        return id
+              let text = object[field] as? String, !text.isEmpty else { return nil }
+        return text
     }
 
     /// The workspaces this machine's other destinations serve for the same

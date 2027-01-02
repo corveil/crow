@@ -34,6 +34,16 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     #expect(ref.opReference == "op://V/Item/key")
 }
 
+@Test func machineKeyConfirmOrgTakesAnIdNotAName() throws {
+    let org = "3f2b8c1e-0000-4000-8000-00000000000a"
+    let confirm = try #require(try Gateway.parseAsRoot(
+        ["machine-key", "confirm-org", "--workspace", "Acme", "--org", org]) as? GatewayMachineKeyConfirmOrg)
+    #expect(confirm.org == org && confirm.target.workspace == ["Acme"])
+    for bad in [["--workspace", "Acme"], ["--org", org], ["--workspace", "Acme", "--org", "Acme Org"]] {
+        #expect(throws: (any Error).self) { _ = try GatewayMachineKeyConfirmOrg.parse(bad) }
+    }
+}
+
 @Test func machineKeySetNeedsAWorkspaceAndOneSource() {
     let key = "crv_machine_" + String(repeating: "0f", count: 24)
     for bad in [

@@ -40,15 +40,24 @@ public struct WorkspaceGateway: Codable, Sendable, Equatable {
     /// used. It never means "none": dispatch then fails, and says so, rather
     /// than going back to the gateway key.
     public var machineKey: String?
+    /// The id of the Corveil org this gateway's own key belongs to, as the
+    /// operator confirmed it (`crow gateway machine-key confirm-org`, ADR
+    /// 0057). A machine key is only used when it is that org's. Corveil won't
+    /// say whose a plain gateway key is, so for a gateway the Corveil
+    /// connection doesn't manage nothing else can tell; while it is `nil`
+    /// there, dispatch takes and sends nothing with the machine key. It goes
+    /// when the gateway's key or address changes. Not a secret.
+    public var machineKeyOrg: String?
 
     public init(
         baseURL: String, customHeaders: [String: String], codexUpstream: CodexUpstream? = nil,
-        machineKey: String? = nil
+        machineKey: String? = nil, machineKeyOrg: String? = nil
     ) {
         self.baseURL = baseURL
         self.customHeaders = customHeaders
         self.codexUpstream = codexUpstream
         self.machineKey = machineKey
+        self.machineKeyOrg = machineKeyOrg
     }
 
     /// Whether this gateway has anything to apply. A gateway whose `baseURL` is
@@ -94,10 +103,12 @@ public struct WorkspaceGateway: Codable, Sendable, Equatable {
         } else {
             machineKey = nil
         }
+        // Anything but a string reads as not confirmed, which stops dispatch.
+        machineKeyOrg = (try? container.decodeIfPresent(String.self, forKey: .machineKeyOrg)).flatMap { $0 }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, customHeaders, codexUpstream, machineKey
+        case baseURL, customHeaders, codexUpstream, machineKey, machineKeyOrg
     }
 }
 
@@ -226,7 +237,8 @@ extension WorkspaceGateway {
         var headers = customHeaders
         for (name, value) in headers where value == oldSecret { headers[name] = newSecret }
         return WorkspaceGateway(
-            baseURL: baseURL, customHeaders: headers, codexUpstream: codexUpstream, machineKey: machineKey)
+            baseURL: baseURL, customHeaders: headers, codexUpstream: codexUpstream, machineKey: machineKey,
+            machineKeyOrg: machineKeyOrg)
     }
 
     /// This gateway with `stored`'s ``codexUpstream`` carried over when this one
@@ -247,13 +259,16 @@ extension WorkspaceGateway {
     /// the same writers as ``carryingCodexUpstream(from:)``. Only while the base
     /// URL stays the same: a machine key belongs to one Corveil, so it is never
     /// sent to another address because a gateway was edited. The writers say so
-    /// when it was left behind.
+    /// when it was left behind. The org the operator confirmed for the gateway
+    /// (``machineKeyOrg``) stays only while its headers do too: another key may
+    /// be another org's.
     public func carryingMachineKey(from stored: WorkspaceGateway?) -> WorkspaceGateway {
         guard machineKey == nil, let stored, let kept = stored.machineKey,
               CorveilGatewayMigration.normalizedBaseURL(stored.baseURL)
                 == CorveilGatewayMigration.normalizedBaseURL(baseURL) else { return self }
         var copy = self
         copy.machineKey = kept
+        copy.machineKeyOrg = customHeaders == stored.customHeaders ? stored.machineKeyOrg : nil
         return copy
     }
 }

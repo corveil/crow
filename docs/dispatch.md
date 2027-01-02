@@ -158,11 +158,27 @@ machine means revoking one key. Then, on that machine:
 crow gateway machine-key set --workspace Acme                  # asks for the key, without showing it
 crow gateway machine-key set --workspace Acme --workspace Beta \
   --op-reference "op://Private/Crow machine key/credential"    # or keep it in 1Password
-crow gateway get --workspace Acme                              # "machine_key": "op_reference"
+crow machine doctor --workspace Acme                           # does Corveil accept it, and is it the right org's?
 crow machine dispatch show                                     # "credential": "machine_key"
 ```
 
-Set it on every workspace that dispatches: one without a machine key still
+**Confirm the org,** for a gateway that Connect didn't make. A run queued in one
+org must never start in another org's workspace, and Corveil won't tell Crow
+which org a plain gateway key belongs to. Until you say, dispatch takes and
+sends nothing there. The doctor names the machine key's org and prints the
+command. Run it only if the workspace's own gateway key is from that org too:
+
+```bash
+crow gateway machine-key confirm-org --workspace Acme --org 3f2b8c1e-0000-4000-8000-00000000000a
+```
+
+From then on, a machine key from any other org is refused. Changing the
+gateway's key or address means confirming again. Crow can't see a change inside
+1Password: if you put another org's gateway key behind the same `op://`
+reference, confirm again yourself. A gateway from Connect needs none of this,
+because Connect knows its org.
+
+Set the key on every workspace that dispatches: one without a machine key still
 uses its gateway key. One key serves all workspaces of the same org. When all
 of them have one, replace the full-access gateway key with a plain gateway key
 and revoke the full-access one.
@@ -176,6 +192,12 @@ that file: an `op://` reference keeps the key out of it.
 the first. A key behind an `op://` reference is read again once Corveil refuses
 the old one.
 
+Let runs in progress finish first (`crow machine dispatch show` lists them).
+Crow files a run under the key it was claimed with, so a completion still
+waiting to be sent when you set, change or clear the key never goes out:
+Corveil fails that run when its lease lapses, though the session itself goes
+on. The same holds for changing a gateway key that dispatch uses.
+
 **Revoke.** Disable or delete the key in Corveil. Its next call is refused.
 **This doesn't stop a run it has already claimed:** Corveil gave that run a
 token of its own, and the session it started goes on. Cancel the run in
@@ -185,11 +207,9 @@ again.
 
 **When it doesn't work,** dispatch for that workspace stops, and `crow machine
 dispatch show` and crowd.log say why: Corveil refused the key, 1Password
-couldn't be read, the stored value isn't a machine key, or the key belongs to
-another org than the workspace's gateway. crowd never uses the gateway key in
-its place. The org is only checked for a gateway that came from Connect. For
-one you entered by hand, make sure the key is from the same org: a run queued
-in the key's org would start in that workspace.
+couldn't be read, the stored value isn't a machine key, the key belongs to
+another org than the workspace's gateway, or nobody has confirmed that
+gateway's org. crowd never uses the gateway key in its place.
 
 A gateway edit keeps the machine key while the base URL stays the same. A new
 base URL removes it, because it belongs to the old Corveil, and the answer says

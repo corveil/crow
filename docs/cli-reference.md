@@ -2032,7 +2032,7 @@ The JSON is on stdout; each problem and its fix are also on stderr, one under th
 | `build` | Whether crowd is behind `main`, by the last comparison (`crow version check` makes a new one) |
 | `heartbeat` | `machines.identity`, and each Corveil gateway's last heartbeat |
 | `dispatch` | `machines.dispatch` and this machine's opt-in (`crow machine dispatch enable`) |
-| `key` | Whether the key dispatch uses for each gateway can be read, `op://` included, and its Corveil accepts it and says whose it is. That is the [machine key](dispatch.md#the-key-it-uses) where one is set, which must also belong to the gateway's org |
+| `key` | Whether the key dispatch uses for each gateway can be read, `op://` included, and its Corveil accepts it and says whose it is. That is the [machine key](dispatch.md#the-key-it-uses) where one is set, which must also belong to the gateway's org. If nobody has said which org that is, the fix is the [`confirm-org`](#crow-gateway-machine-key-confirm-org) command to run |
 | `agent` | Whether the agents for the work this machine takes were installed when crowd started |
 | `sdk_runtime` | Whether it stops any work this machine takes (`--kinds`): a task without a ticket needs it on for work sessions, and a kind that is set to run on it needs it to start Claude Code. Other agents go back to a terminal, so they aren't stopped |
 | `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
@@ -4551,6 +4551,22 @@ crow gateway machine-key set --workspace Corveil --workspace Acme \
 | `--op-reference` | no       | Store an `op://` reference, read when the key is needed           |
 
 There is no flag for the key itself: it would be in your shell history and in `ps`. A workspace needs a Corveil gateway first. Returns `{"saved": true, "machine_key": "set", "workspaces": ["Corveil"], "warnings": []}`. A warning names a workspace where dispatch is still without one.
+
+### `crow gateway machine-key confirm-org`
+
+Say which Corveil org a workspace's gateway belongs to, by its id. Needed once for a gateway that Connect didn't make: Crow can't ask Corveil whose a plain gateway key is, and work from one org must never run in another's workspace. Until then dispatch takes and sends nothing there. `crow machine doctor --workspace NAME` names the org the machine key is of. Confirm it only if the workspace's own gateway key is from that org too.
+
+```bash
+crow machine doctor --workspace Corveil
+crow gateway machine-key confirm-org --workspace Corveil --org 3f2b8c1e-0000-4000-8000-00000000000a
+```
+
+```json
+{"saved": true, "machine_key": "set", "machine_key_org": "3f2b8c1e-0000-4000-8000-00000000000a",
+ "workspaces": ["Corveil"], "warnings": []}
+```
+
+A new machine key keeps the confirmation and is checked against it. Changing the gateway's key or base URL removes it. An org other than the one Connect made the gateway for is refused.
 
 ### `crow gateway machine-key clear`
 

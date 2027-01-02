@@ -46,6 +46,30 @@ struct CorveilMachineKeyTests {
         #expect(try decoded("null").machineKey == nil)
     }
 
+    /// The confirmed org: an id only, dropped with the key it was confirmed
+    /// for, and "not confirmed" for anything Crow can't read.
+    @Test func theConfirmedOrgIsAnIdAndGoesWithTheGatewaysKey() throws {
+        let org = "3f2b8c1e-0000-4000-8000-00000000000a"
+        #expect(CorveilMachineKey.orgID(" \(org.uppercased())\n") == org)
+        for bad in ["", "Acme Org", "$(id)", org + "x"] { #expect(CorveilMachineKey.orgID(bad) == nil) }
+
+        var stored = Self.gateway(Self.key)
+        stored.machineKeyOrg = org
+        #expect(try JSONDecoder().decode(WorkspaceGateway.self, from: JSONEncoder().encode(stored)) == stored)
+        let odd = try JSONDecoder().decode(WorkspaceGateway.self, from: Data(
+            #"{"baseURL":"https://a.example","customHeaders":{"a":"b"},"machineKeyOrg":12}"#.utf8))
+        #expect(odd.machineKeyOrg == nil)
+
+        var same = stored
+        same.machineKey = nil
+        same.machineKeyOrg = nil
+        #expect(same.carryingMachineKey(from: stored) == stored)
+        var rotated = same
+        rotated.customHeaders = ["x-citadel-api-key": "sk-citadel-TESTROTATED"]
+        #expect(rotated.carryingMachineKey(from: stored).machineKey == Self.key)
+        #expect(rotated.carryingMachineKey(from: stored).machineKeyOrg == nil)
+    }
+
     @Test func theBrowserNeverGetsItAndCantChangeIt() throws {
         var config = AppConfig()
         config.workspaces = [WorkspaceInfo(name: "Acme", gateway: Self.gateway(Self.key))]

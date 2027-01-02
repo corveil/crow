@@ -219,15 +219,15 @@ final class MachineHostPicker: @unchecked Sendable {
         reply.status == 502 || reply.status == 504
     }
 
-    /// Refuses a machine key of another org than the workspace's gateway,
-    /// before a prompt is sent with it (``DispatchDestination/orgProblem(_:)``).
-    /// Asks `whoami` once for each key, and only where the gateway's org is
-    /// known.
+    /// Refuses a machine key of another org than the workspace's gateway, or
+    /// one whose gateway's org nobody has confirmed, before a prompt is sent
+    /// with it (``DispatchDestination/orgProblem(whoami:)``). Asks `whoami`
+    /// once for each key that passes.
     func checkOrg(_ d: Destination) async throws {
-        guard d.expectedOrg != nil, !orgChecked.contains(d.id) else { return }
+        guard d.keyKind == .machine, !orgChecked.contains(d.id) else { return }
         let reply = try await perform(CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.key), d)
         guard reply.ok else { throw corveilError(reply, d, feature: nil) }
-        if let problem = d.orgProblem(MachineDispatchService.orgID(reply.body)) {
+        if let problem = d.orgProblem(whoami: reply.body) {
             throw RPCError.applicationError(problem)
         }
         orgChecked.insert(d.id)

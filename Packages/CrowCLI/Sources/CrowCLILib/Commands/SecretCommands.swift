@@ -195,7 +195,7 @@ public struct GatewayMachineKey: ParsableCommand {
         dispatch uses the gateway key. `crow gateway get` says whether one is \
         set; no command prints it.
         """,
-        subcommands: [GatewayMachineKeySet.self, GatewayMachineKeyClear.self]
+        subcommands: [GatewayMachineKeySet.self, GatewayMachineKeyConfirmOrg.self, GatewayMachineKeyClear.self]
     )
 
     public init() {}
@@ -231,7 +231,8 @@ public struct GatewayMachineKeySet: ParsableCommand {
 
         There is no flag for the key itself on purpose: a key in argv is visible \
         in shell history and to local `ps`. One key serves every workspace of \
-        the same Corveil org: repeat --workspace.
+        the same Corveil org: repeat --workspace. For a gateway that Connect \
+        didn't make, dispatch then waits for `confirm-org`.
         """
     )
 
@@ -267,6 +268,42 @@ public struct GatewayMachineKeySet: ParsableCommand {
         if let problem = CorveilMachineKey.storageProblem(key) { throw ValidationError("Nothing was saved: \(problem).") }
         var params = target.params
         params["key"] = .string(key.trimmingCharacters(in: .whitespacesAndNewlines))
+        printJSON(try rpc("gateway-machine-key-set", params: params))
+    }
+}
+
+public struct GatewayMachineKeyConfirmOrg: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "confirm-org",
+        abstract: "Say which Corveil org a workspace's gateway belongs to, so its machine key can be used",
+        discussion: """
+        Only for a gateway that Connect didn't make: Corveil won't tell Crow \
+        which org its key belongs to, and work from one org must never run in \
+        another's workspace. Until you confirm it, dispatch takes and sends \
+        nothing there. `crow machine doctor --workspace NAME` shows the machine \
+        key's org. Confirm it only if the workspace's own gateway key is from \
+        that org too. A machine key from any other org is refused. Changing the \
+        gateway's key or address means confirming again.
+        """
+    )
+
+    @OptionGroup public var target: MachineKeyWorkspaces
+
+    @Option(name: .long, help: "The id of the org the workspace's gateway key belongs to (a UUID)")
+    public var org: String
+
+    public init() {}
+
+    public func validate() throws {
+        try target.validateWorkspaces()
+        guard CorveilMachineKey.orgID(org) != nil else {
+            throw ValidationError("--org takes the org's id (a UUID), not its name.")
+        }
+    }
+
+    public func run() throws {
+        var params = target.params
+        params["org"] = .string(org)
         printJSON(try rpc("gateway-machine-key-set", params: params))
     }
 }

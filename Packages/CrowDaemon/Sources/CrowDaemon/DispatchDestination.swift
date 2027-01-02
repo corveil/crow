@@ -29,10 +29,12 @@ struct DispatchDestination: Sendable, Equatable {
     let workspaces: [String]
     /// Why `key` is empty.
     var keyProblem: String?
-    /// The Corveil org these workspaces' gateways belong to, where the Corveil
-    /// connection knows it: a machine key must be that org's. Nil when it isn't
-    /// known, and for a gateway key, which is its own org's. Part of ``id``, so
-    /// the org is checked again once it changes.
+    /// The Corveil org these workspaces' gateways belong to, from the Corveil
+    /// connection or as the operator confirmed it: a machine key must be that
+    /// org's. Nil for a gateway key, which is its own org's. Nil with a machine
+    /// key means nobody has said, and then nothing is taken or sent
+    /// (``orgProblem(whoami:)``). Part of ``id``, so the org is checked again
+    /// once it changes.
     var expectedOrg: String?
 
     // MARK: - Building
@@ -95,8 +97,11 @@ struct DispatchDestination: Sendable, Equatable {
         return (list.sorted { ($0.baseURL, $0.id) < ($1.baseURL, $1.id) }, unresolved)
     }
 
-    private static func expectedOrg(_ gateway: WorkspaceGateway, _ config: AppConfig) -> String? {
-        CorveilGatewayMigration.managedOrgKey(for: gateway, config: config)?.orgID.lowercased()
+    /// The org `gateway` belongs to: the Corveil connection's word where it
+    /// manages the gateway, else the operator's.
+    static func expectedOrg(_ gateway: WorkspaceGateway, _ config: AppConfig) -> String? {
+        let org = CorveilGatewayMigration.managedOrgKey(for: gateway, config: config)?.orgID ?? gateway.machineKeyOrg
+        return org.flatMap { $0.isEmpty ? nil : $0.lowercased() }
     }
 
     /// Whether `workspace`'s dispatch key is an `op://` reference: its machine
@@ -143,13 +148,36 @@ struct DispatchDestination: Sendable, Equatable {
             + "machine keys. Nothing is sent with the gateway key instead. \(Self.fix(workspaces.first ?? ""))"
     }
 
-    /// Why a key whose `whoami` names `orgID` can't be used here, or nil. A run
-    /// queued in one org must never start in, or be sent for, a workspace on
-    /// another org's gateway (ADR 0020), and a machine key is pasted in by hand.
-    func orgProblem(_ orgID: String?) -> String? {
-        guard let expectedOrg, orgID?.lowercased() != expectedOrg else { return nil }
-        return "the machine key of workspace \(workspaces.joined(separator: ", ")) belongs to another Corveil org "
-            + "than the workspace's gateway. Nothing is sent with the gateway key instead. "
-            + Self.fix(workspaces.first ?? "")
+    /// Why this key can't be used here, given the `whoami` answer that says
+    /// whose it is, or nil. A run queued in one org must never start in, or be
+    /// sent for, a workspace on another org's gateway (ADR 0020), and a machine
+    /// key is pasted in by hand. An org nobody has confirmed is a problem too:
+    /// Crow never guesses that the two match.
+    func orgProblem(whoami body: Data) -> String? {
+        guard keyKind == .machine else { return nil }
+        let names = workspaces.joined(separator: ", ")
+        let org = MachineDispatchService.orgID(body)
+        guard let expectedOrg else {
+            return "Crow doesn't know which Corveil org the gateway of workspace \(names) belongs to, so it takes and "
+                + "sends nothing there. The machine key belongs to \(Self.describe(org, MachineDispatchService.orgName(body))). "
+                + "If the gateway's own key is of that org too, run `\(Self.confirmOrg(workspaces, org))`"
+        }
+        guard org?.lowercased() != expectedOrg else { return nil }
+        return "the machine key of workspace \(names) belongs to another Corveil org than the workspace's gateway. "
+            + "Nothing is sent with the gateway key instead. \(Self.fix(workspaces.first ?? ""))"
+    }
+
+    /// The command that confirms a gateway's org. The id comes from a server
+    /// and the line is for pasting into a shell, so only a UUID is put in it.
+    static func confirmOrg(_ workspaces: [String], _ org: String?) -> String {
+        "crow gateway machine-key confirm-org" + workspaces.map { " --workspace \"\($0)\"" }.joined()
+            + " --org " + (org.flatMap(CorveilMachineKey.orgID) ?? "ORG_ID")
+    }
+
+    private static func describe(_ org: String?, _ name: String?) -> String {
+        guard let org else { return "an org Corveil didn't name" }
+        let shown = String((name ?? "").unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+            .map(Character.init).prefix(80))
+        return shown.isEmpty ? "org \(org.prefix(80))" : "org \(shown) (\(org.prefix(80)))"
     }
 }

@@ -29,6 +29,12 @@ public enum CorveilMachineKey {
         value.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("op://")
     }
 
+    /// `value` as a Corveil org id, lowercased, or nil when it isn't one. Org
+    /// names aren't unique, so an org is only ever confirmed by its id.
+    public static func orgID(_ value: String) -> String? {
+        UUID(uuidString: value.trimmingCharacters(in: .whitespacesAndNewlines))?.uuidString.lowercased()
+    }
+
     /// What is wrong with a value someone wants to store, or nil. Never
     /// quotes the value: it may be another secret.
     public static func storageProblem(_ value: String) -> String? {

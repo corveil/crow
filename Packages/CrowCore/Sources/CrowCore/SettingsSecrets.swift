@@ -179,6 +179,7 @@ public enum SettingsSecrets {
             codexUpstream: gateway.codexUpstream,
             // The machine key (ADR 0057): blanked, so the browser can tell one
             // is set.
-            machineKey: gateway.machineKey.map { _ in "" })
+            machineKey: gateway.machineKey.map { _ in "" },
+            machineKeyOrg: gateway.machineKeyOrg)
     }
 }

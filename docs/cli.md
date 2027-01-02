@@ -95,6 +95,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow gateway get`](#crow-gateway-get) | Show a gateway's base URL and header names |
 | [`crow gateway machine-key`](#crow-gateway-machine-key) | Manage the Corveil key a workspace's dispatch uses (local-only) |
 | [`crow gateway machine-key clear`](#crow-gateway-machine-key-clear) | Remove a workspace's machine key; dispatch uses the gateway key again |
+| [`crow gateway machine-key confirm-org`](#crow-gateway-machine-key-confirm-org) | Say which Corveil org a workspace's gateway belongs to, so its machine key can be used |
 | [`crow gateway machine-key set`](#crow-gateway-machine-key-set) | Set or replace a workspace's machine key |
 | [`crow gateway set`](#crow-gateway-set) | Set a gateway's base URL and headers |
 | [`crow generate-docs`](#crow-generate-docs) | Regenerate the generated CLI reference from ArgumentParser metadata |
@@ -1781,12 +1782,12 @@ Header values are blanked by default so the output is safe to share. Pass --reve
 Manage the Corveil key a workspace's dispatch uses (local-only).
 
 ```
-crow gateway machine-key <set|clear>
+crow gateway machine-key <set|confirm-org|clear>
 ```
 
 A machine key may only list, claim, complete and send its owner's own Crow sessions. With one set, crowd sends it on the dispatch calls in place of the gateway key, and it never reaches an agent. Without one, dispatch uses the gateway key. `crow gateway get` says whether one is set; no command prints it.
 
-Subcommands: [`set`](#crow-gateway-machine-key-set), [`clear`](#crow-gateway-machine-key-clear).
+Subcommands: [`set`](#crow-gateway-machine-key-set), [`confirm-org`](#crow-gateway-machine-key-confirm-org), [`clear`](#crow-gateway-machine-key-clear).
 
 ---
 
@@ -1806,6 +1807,23 @@ This doesn't revoke the key: do that in Corveil, also when a Mac is lost.
 
 ---
 
+## `crow gateway machine-key confirm-org`
+
+Say which Corveil org a workspace's gateway belongs to, so its machine key can be used.
+
+```
+crow gateway machine-key confirm-org [--workspace <workspace> ...] --org <org>
+```
+
+Only for a gateway that Connect didn't make: Corveil won't tell Crow which org its key belongs to, and work from one org must never run in another's workspace. Until you confirm it, dispatch takes and sends nothing there. `crow machine doctor --workspace NAME` shows the machine key's org. Confirm it only if the workspace's own gateway key is from that org too. A machine key from any other org is refused. Changing the gateway's key or address means confirming again.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` _(repeatable)_ | no | Workspace name or UUID (repeatable) |
+| `--org` | `<org>` | yes | The id of the org the workspace's gateway key belongs to (a UUID) |
+
+---
+
 ## `crow gateway machine-key set`
 
 Set or replace a workspace's machine key.
@@ -1820,7 +1838,7 @@ Prompts with echo off. For scripts, pipe the key and pass --stdin. Or keep the k
 crow gateway machine-key set --workspace Acme --op-reference "op://Private/Crow machine key/credential"
 ```
 
-There is no flag for the key itself on purpose: a key in argv is visible in shell history and to local `ps`. One key serves every workspace of the same Corveil org: repeat --workspace.
+There is no flag for the key itself on purpose: a key in argv is visible in shell history and to local `ps`. One key serves every workspace of the same Corveil org: repeat --workspace. For a gateway that Connect didn't make, dispatch then waits for `confirm-org`.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

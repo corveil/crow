@@ -341,8 +341,10 @@ struct MachineDoctor: Sendable {
                              fix: "Check that the address is Corveil's own, and that the key is yours and not a shared one: "
                                 + "crow gateway get --workspace " + Self.word(d.workspaces.first ?? ""))
             }
-            if let problem = d.orgProblem(MachineDispatchService.orgID(reply.body)) {
-                return .init(.key, .fail, subject, problem, fix: Self.machineKeyFix(d.workspaces))
+            if let problem = d.orgProblem(whoami: reply.body) {
+                return .init(.key, .fail, subject, problem, fix: d.expectedOrg == nil
+                    ? DispatchDestination.confirmOrg(d.workspaces, MachineDispatchService.orgID(reply.body))
+                    : Self.machineKeyFix(d.workspaces))
             }
             return .init(.key, .ok, subject, "Corveil accepts the \(machine ? "machine " : "")key")
         }

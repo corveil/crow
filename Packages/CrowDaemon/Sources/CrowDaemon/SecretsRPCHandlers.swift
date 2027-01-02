@@ -102,13 +102,14 @@ func makeSecretsHandlers(devRoot: String) -> [String: CommandRouter.Handler] {
                 }
             }
         },
-        // Set or remove the Corveil machine key of one or more workspaces
+        // Set or remove the Corveil machine key of one or more workspaces, or
+        // confirm the org their gateways belong to
         // (ADR 0057): what dispatch sends in place of the gateway key. All of
         // them or none. Nothing returns the key again.
         "gateway-machine-key-set": { params in
-            let (refs, key) = try SecretsRPC.decodeMachineKey(params)
+            let (refs, change) = try SecretsRPC.decodeMachineKey(params)
             return try mutateConfig(devRoot: devRoot) { config -> [String: JSONValue] in
-                try SecretsRPC.applyMachineKey(key, to: refs, in: &config)
+                try SecretsRPC.applyMachineKey(change, to: refs, in: &config)
             }
         },
         // Whether a web-access password is set, and at what PBKDF2 cost. The
