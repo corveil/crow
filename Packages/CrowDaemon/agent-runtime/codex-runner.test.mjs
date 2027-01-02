@@ -2721,6 +2721,17 @@ test('a codex start with import_history sends the thread\'s earlier turns first,
   assert.equal(r.codex.last.params('turn/start')[0].threadId, THREAD);
 });
 
+test('warm asks nothing of Codex: its start already loaded the thread', async () => {
+  const r = codexRunner();
+  r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  await flush();
+  assert.equal((await command(r, { ...RESUME_START, options: { ...RESUME_START.options, import_history: false } })).ok, true);
+  const before = [r.codex.last.sent.length, r.events().length];
+  assert.equal((await command(r, { type: 'warm', command_id: 'w1' })).ok, true);
+  await flush();
+  assert.deepEqual([r.codex.last.sent.length, r.events().length], before);
+});
+
 test('a codex start whose earlier turns can\'t be read still resumes, and a notice says why they aren\'t shown', async () => {
   const r = codexRunner({ answers: { 'thread/turns/list': () => { throw Object.assign(new Error('thread not loaded: x'), { code: -32600 }); } } });
   r.runner.handleFrame(r.conn, { type: 'hello', protocol: 1, ack_through: 0 });

@@ -383,6 +383,11 @@ public enum ParityLedger {
         .write("queue-send-now", cli: "queue send-now"),
         .read("get-agent-options", cli: "get-agent-options"),
         .write("set-agent-options", cli: "set-agent-options"),
+        .write("warm-agent", noCLI: """
+            Starts an SDK session's agent while the operator types in the web \
+            composer, so the message doesn't wait for it. `crow send` has its \
+            text already and starts the agent itself.
+            """),
         .write("close-terminal", cli: "close-terminal"),
         .write("recreate-terminal", cli: "recreate-terminal"),
         .write("relaunch-agent", cli: "relaunch-agent"),

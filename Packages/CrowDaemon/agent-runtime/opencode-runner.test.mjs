@@ -15,6 +15,8 @@ import { CROW_PLUGIN_ENV, CROW_PLUGIN_ID, CROW_PLUGIN_SOURCE } from './opencode-
 import { DECLINE_MESSAGE, QUESTION_DECLINE_MESSAGE, describeForm, describePermission, sessionRules } from './opencode-requests.mjs';
 import { OpencodeServerError } from './opencode-server.mjs';
 import { OPENCODE_BRIEF } from './question-brief.mjs';
+import { createRunner } from './runner-core.mjs';
+import { createJournal } from './runner-journal.mjs';
 import { CAPABILITIES } from './runtime-events.mjs';
 import { CONTRACT_FIXTURES, SESSION_ID, fakeClock, readContractFixture, schemaErrors } from './fixtures/harness.mjs';
 import { RUNNER_SCENARIOS, playTranscript, readTranscript } from './fixtures/opencode/replay.mjs';
@@ -1465,4 +1467,30 @@ test('classifyOpencodeError, stepTokens and the tool names', () => {
   assert.equal(opencodeTool('brand_new', {}).kind, 'other');
   assert.equal(backgroundResultText('<background-result kind="shell">\nhi\n</background-result>'), 'hi');
   assert.equal(backgroundResultText('plain'), 'plain');
+});
+
+test('warm asks nothing of OpenCode: its start already loaded the session', async () => {
+  let r;
+  const frames = [];
+  const clock = fakeClock();
+  const runner = createRunner({
+    sessionId: SESSION_ID, runnerId: 'R1', versions: {}, journal: createJournal({ path: null }),
+    harnesses: { opencode: async () => ({ createBridge: (deps) => { r = rig({ options: deps.options, deps: { emit: deps.emit } }); return r.bridge; } }) },
+    spawnClaude: () => { throw new Error('no claude in this test'); }, killGroup: () => true,
+    now: clock.now, setTimer: clock.setTimeout, clearTimer: clock.clearTimeout, cleanupFiles: () => {}, closeServer: () => {}, exit: () => {},
+    env: {}, pid: 1, chromeDefault: () => false, loadHistory: () => { throw new Error('no transcript in this test'); },
+  });
+  const conn = { send: (f) => frames.push(f), close() {} };
+  const send = async (type, more) => {
+    runner.handleFrame(conn, { type, command_id: type, ...more });
+    await settle(40);
+    return frames.find((f) => f.command_id === type);
+  };
+  runner.handleFrame(conn, { type: 'hello', protocol: 1, ack_through: 0 });
+  const started = await send('start', { options: { cwd: '/work', harness: 'opencode', binary: 'opencode', resume: ROOT } });
+  assert.equal(started.ok, true, started.error);
+  const count = () => [r.spawns.length, r.asked.length, frames.filter((f) => f.type === 'event').length];
+  const before = count();
+  assert.equal((await send('warm')).ok, true);
+  assert.deepEqual(count(), before);
 });

@@ -10,6 +10,8 @@ import { createRunner } from './runner-core.mjs';
 import { createJournal } from './runner-journal.mjs';
 import { mockSpawn } from './fixtures/acp/mock-agent.mjs';
 import { mockProfile } from './fixtures/acp/profiles.mjs';
+import { antigravityProfile } from './antigravity-profile.mjs';
+import { grokProfile } from './grok-profile.mjs';
 import { quiet, until, uuid } from './fixtures/acp/harness.mjs';
 import { SESSION_ID, fakeClock } from './fixtures/harness.mjs';
 
@@ -116,3 +118,17 @@ test('a mode the agent hasn\'t runs as default, and the notice doesn\'t blame a 
   await sandboxed.send('start', start({ permission_mode: 'auto' }));
   assert.match(sandboxed.events().find((e) => e.payload.code === 'permission_mode').payload.text, /has no sandbox, so Auto is off unless you choose it/);
 });
+
+for (const [profile, version] of [[grokProfile, '2.1.0'], [antigravityProfile, '1.6.5']]) {
+  test(`warm asks nothing of ${profile.name}: its start already opened the session`, async () => {
+    const r = rig({ version }, { ...profile, versionOf: undefined });
+    const started = await r.send('start', start({ resume: 's9' }));
+    assert.equal(started.ok, true, JSON.stringify(started));
+    await quiet();
+    const count = () => [r.mock.spawns.length, r.mock.last.agent.received.length, r.events().length];
+    const before = count();
+    assert.equal((await r.send('warm')).ok, true);
+    await quiet();
+    assert.deepEqual(count(), before);
+  });
+}

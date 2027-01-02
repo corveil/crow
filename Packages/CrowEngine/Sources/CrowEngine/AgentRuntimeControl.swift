@@ -609,6 +609,9 @@ public struct AgentRunnerInfo: Sendable, Equatable {
     public var context: AgentContextUsage?
     /// The model Claude Code said it runs (`session.started`).
     public var model: String?
+    /// It runs only because the operator began to type, and nothing has
+    /// reached its agent: the session still counts as parked.
+    public var warmed: Bool
 
     /// How long a limit the runtime gave no reset time for holds Crow's
     /// prompts: a bare rate limit may lift on its own.
@@ -619,7 +622,8 @@ public struct AgentRunnerInfo: Sendable, Equatable {
         protocolVersion: Int? = nil, versions: [String: String] = [:], turnState: String? = nil,
         pendingRequests: [String] = [], liveTasks: [String] = [], usageLimit: AgentUsageLimit? = nil,
         usageLimitReportedAt: Date? = nil,
-        stop: AgentStopState? = nil, context: AgentContextUsage? = nil, model: String? = nil
+        stop: AgentStopState? = nil, context: AgentContextUsage? = nil, model: String? = nil,
+        warmed: Bool = false
     ) {
         self.state = state
         self.pid = pid
@@ -635,6 +639,7 @@ public struct AgentRunnerInfo: Sendable, Equatable {
         self.stop = stop
         self.context = context
         self.model = model
+        self.warmed = warmed
     }
 
     /// The runner's usage limit while it lasts, counted from its latest
@@ -703,6 +708,12 @@ public enum AgentRuntimeError: Error, LocalizedError, Equatable {
 public protocol AgentRuntimeControl: AnyObject, Sendable {
     /// Start the session's runner, or return the one already serving it.
     func start(session: UUID) async throws -> AgentRunnerInfo
+    /// The operator is typing to a parked session: start its runner and its
+    /// agent for the message to come, or keep the ones typing started. Nothing
+    /// goes to the model, a start that fails is only logged, and one no
+    /// message uses is parked again. False when typing starts nothing here.
+    @discardableResult
+    func warm(session: UUID) async -> Bool
     /// Send an operator message. `commandID` is also the message's id in the
     /// conversation: its item and turn ids derive from it, and a resend with
     /// the same id is applied once. `attachments` are files the runner reads
@@ -762,6 +773,9 @@ public protocol AgentRuntimeControl: AnyObject, Sendable {
 extension AgentRuntimeControl {
     /// Nothing to open.
     public func openEventStore() async throws {}
+
+    /// Typing starts nothing.
+    public func warm(session: UUID) async -> Bool { false }
 
     /// A message with no attachments.
     public func send(session: UUID, content: [AgentRuntimeContentBlock], commandID: UUID, mode: AgentRuntimeSendMode) async throws {
