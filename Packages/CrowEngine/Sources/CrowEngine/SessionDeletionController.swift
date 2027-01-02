@@ -206,8 +206,8 @@ final class SessionDeletionController {
 
     /// Run the on-disk portion of session deletion. Safe to call from any thread —
     /// touches no MainActor state. Returns `nil` on success, or a short error
-    /// string describing the first fatal failure (a worktree that could be removed
-    /// neither by `git worktree remove` nor by direct directory removal).
+    /// string describing the first fatal failure (a folder that could not be
+    /// removed, or a locked worktree). The next delete then tries again.
     /// A soft failure (the branch delete) is only logged.
     ///
     /// What is at a path decides what happens to it (``SessionFolder``), not
@@ -287,25 +287,27 @@ final class SessionDeletionController {
                 continue
             }
 
+            // The files first, and git's record of them only once they are gone.
+            // `git worktree remove` drops the record, and can delete the `.git`
+            // file, when it fails half way. The next delete could then no
+            // longer tell that this is a worktree, and would leave the rest.
+            let path = StartWorkCloneScan.realPath(item.worktreePath)
+            if folder == .worktree,
+               let problem = WorktreeTrash.remove(path, keepingLink: true, retryPause: trash?.retryPause ?? 1) {
+                CrowLog.info("[SessionService] Failed to remove worktree \(item.worktreePath): \(problem)")
+                if firstFatalError == nil {
+                    firstFatalError = "Could not remove worktree at \(item.worktreePath): \(problem)"
+                }
+                continue
+            }
             do {
-                // Drops git's record of it too, also when the folder is gone.
-                try SessionService.runShellSync(["git", "-C", item.repoPath, "worktree", "remove", "--force", item.worktreePath])
+                // Git makes no new worktree at the path while it has the record.
+                try SessionService.runShellSync(["git", "-C", item.repoPath, "worktree", "remove", "--force", path])
                 CrowLog.info("Removed worktree: \(item.worktreePath)")
-                // The path is free here too.
                 deleteBranch(of: item)
             } catch {
-                CrowLog.info("[SessionService] Failed to remove worktree \(item.worktreePath): \(error)")
-                // Its clone or its record there is gone, or git stopped half
-                // way. It is known to be a worktree, so remove what is left.
-                guard folder == .worktree, FileManager.default.fileExists(atPath: item.worktreePath) else { continue }
-                do {
-                    try FileManager.default.removeItem(atPath: item.worktreePath)
-                } catch {
-                    CrowLog.info("[SessionService] Failed to remove directory \(item.worktreePath): \(error)")
-                    if firstFatalError == nil {
-                        firstFatalError = "Could not remove worktree at \(item.worktreePath): \(error.localizedDescription)"
-                    }
-                }
+                // The clone, or its record of this worktree, is gone.
+                CrowLog.info("[SessionService] Removed \(item.worktreePath), but git could not forget it: \(error)")
             }
         }
 

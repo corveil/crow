@@ -197,6 +197,12 @@ import Testing
     #expect(store.data.remainingSessionIDs == nil)
     #expect(JSONStore(directory: dir).data.remainingSessionIDs == nil)
 
+    // The two ways out that docs/agent-event-store.md gives.
+    let lines = try String(contentsOf: storeFile, encoding: .utf8).split(separator: "\n")
+    try lines.filter { !$0.contains("\"sessionsLostAt\"") }.joined(separator: "\n")
+        .write(to: storeFile, atomically: true, encoding: .utf8)
+    #expect(JSONStore(directory: dir).data.remainingSessionIDs == Set(store.data.sessions.map(\.id)))
+
     try whole.write(to: storeFile)
     #expect(JSONStore(directory: dir).data.remainingSessionIDs == [session.id])
 }

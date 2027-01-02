@@ -76,9 +76,10 @@ public struct StoreData: Codable, Sendable {
     public var inboxDismissals: [String: InboxDismissal]?
     /// When `store.json` could not be read and Crow started with an empty one.
     /// The sessions it held may come back with `store.json.bak`, so none is
-    /// taken for deleted (``remainingSessionIDs``). Restoring the backup, which
-    /// has no such date, ends that. Optional for the same backward-compat
-    /// reason as `hookStates`.
+    /// taken for deleted (``remainingSessionIDs``). Nothing in Crow clears the
+    /// date. Restoring the backup, once repaired, ends that, and so does
+    /// removing this field (`docs/agent-event-store.md`). Optional for the same
+    /// backward-compat reason as `hookStates`.
     public var sessionsLostAt: Date?
 
     /// The sessions Crow still has, for deciding whose data to delete; `nil`

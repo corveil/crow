@@ -183,6 +183,36 @@ extension WorktreeTrashTests {
         #expect(f.outsideSurvived)
     }
 
+    /// A file in the way stops a removal in place half way. What is left is
+    /// still known to be a worktree, so the delete that is tried again after
+    /// the cause is fixed removes it. Many names, because what goes first
+    /// depends on the order of the directory; without its record in the clone,
+    /// only the `.git` file tells what the folder is.
+    @Test(arguments: [false, true])
+    func aRemovalThatStoppedHalfWayIsFinishedByTheNextDelete(pruned: Bool) throws {
+        guard getuid() != 0 else { return } // root ignores folder permissions
+        let f = try Fixture()
+        let folders = ["vendor", "q2", "cache", "a", "zz", "build", "dist", "x1", "m", "logs", "tmp", "pods"]
+        for (index, folder) in folders.enumerated() {
+            let name = "repo-26-\(index)"
+            let path = try f.addWorktree(name, in: f.base) // the trash doesn't take it from here
+            try f.write("x", to: path + "/\(folder)/file")
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: path + "/" + folder)
+            if pruned { try FileManager.default.removeItem(atPath: f.clone + "/.git/worktrees/" + name) }
+
+            let error = f.delete(path, branch: "feature/" + name, trash: f.trash)
+            #expect(try #require(error, "\(folder)").contains(path + "/" + folder))
+            #expect(f.names(path) == [".git", folder], "\(folder)")
+
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path + "/" + folder)
+            #expect(f.delete(path, branch: "feature/" + name, trash: f.trash) == nil)
+            #expect(!f.exists(path), "\(folder)")
+            #expect(try f.git("branch", "--list", "feature/" + name).isEmpty == !pruned)
+        }
+        #expect(try !f.git("worktree", "list").contains("repo-26"))
+        #expect(f.outsideSurvived)
+    }
+
     /// The folder is already gone: git's record of it and the branch go too.
     @Test func aWorktreeWhoseFolderIsGoneIsForgotten() throws {
         let f = try Fixture()

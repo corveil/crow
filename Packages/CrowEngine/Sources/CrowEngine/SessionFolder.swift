@@ -38,7 +38,8 @@ enum SessionFolder: Equatable {
             guard let gitdir = worktreeRecord(namedBy: path) ?? worktreeRecord(of: path, in: clone) else { return .other }
             record = gitdir
         case nil:
-            // `git worktree remove` can lose this file before the rest.
+            // `git worktree remove`, run by hand say, can lose this file before
+            // the rest. Crow's own removal keeps it until the end.
             guard let gitdir = worktreeRecord(of: path, in: clone) else { return .other }
             record = gitdir
         default:
