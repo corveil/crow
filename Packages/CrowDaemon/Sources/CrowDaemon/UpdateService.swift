@@ -189,6 +189,9 @@ actor UpdateService {
             throw UpdateError("\(target.prefix(7)) is older than this Crow (\(host.build.gitSha)). To go back, roll back.")
         }
         try await run(["git", "checkout", "--quiet", "--force", "--detach", target], in: source, orSay: "\(target.prefix(7)) couldn't be checked out.")
+        // SwiftPM's build plan from last time. With it, a file that the new
+        // version adds or removes under `Packages/` fails the build.
+        try? files.removeItem(at: source.appendingPathComponent(".build/\(host.configuration).yaml"))
         try await run(
             ["nice", "-n", "10", "make", "daemon", "CONFIG=\(host.configuration)"], in: source,
             orSay: "Crow \(target.prefix(7)) couldn't be built.")

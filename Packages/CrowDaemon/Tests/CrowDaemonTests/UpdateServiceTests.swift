@@ -50,7 +50,11 @@ import Testing
             lock.withLock { commands.append(command) }
             switch command.prefix(2).joined(separator: " ") {
             case "git clone":
-                try? FileManager.default.createDirectory(atPath: command.last! + "/.git", withIntermediateDirectories: true)
+                for name in [".git", ".build"] {
+                    try? FileManager.default.createDirectory(atPath: command.last! + "/" + name, withIntermediateDirectories: true)
+                }
+                // As the update before this one left it.
+                try? Data().write(to: URL(fileURLWithPath: command.last! + "/.build/debug.yaml"))
                 return (0, "")
             case "git rev-parse":
                 let asked = command.last!.replacingOccurrences(of: "^{commit}", with: "")
@@ -62,7 +66,8 @@ import Testing
                 let of = command[4] == "origin/main" ? 2 : order.firstIndex(of: command[4])!
                 return (target <= of ? 0 : 1, "")
             case "nice -n":
-                guard builds else { return (2, "") }
+                let plan = directory!.appendingPathComponent(".build/debug.yaml").path
+                guard builds, !FileManager.default.fileExists(atPath: plan) else { return (2, "") }
                 try? Self.makeBuild(directory!.appendingPathComponent(".build/debug"), sha: UpdateServiceTests.newest, runtime: builds)
                 return (0, "")
             default: return (0, "")
