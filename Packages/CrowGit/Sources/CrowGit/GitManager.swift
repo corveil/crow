@@ -1186,7 +1186,6 @@ public actor GitManager {
     private func createWorktreeWithRetry(
         repoPath: String, worktreePath: String, args: [String], branch: String
     ) async throws {
-        defer { FreshGitIndex.settleSoon(checkout: worktreePath) }
         do {
             _ = try await run(args)
         } catch let error as GitError {
@@ -1198,6 +1197,9 @@ public actor GitManager {
             _ = try await run(["git", "-C", repoPath, "branch", "-D", branch])
             _ = try await run(args)
         }
+        // Only what git made here: after a failure, `worktreePath` can be
+        // somebody's checkout that was in the way.
+        FreshGitIndex.settleSoon(checkout: worktreePath)
     }
 
     /// Run a git command that talks to a remote (`git -C <path> <verb> …`), and
