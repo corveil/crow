@@ -23,6 +23,7 @@ let package = Package(
     dependencies: [
         .package(path: "Packages/CrowCLI"),
         .package(path: "Packages/CrowDaemon"),
+        .package(path: "Packages/CrowUpdate"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
     ],
     targets: [
@@ -30,6 +31,7 @@ let package = Package(
             name: "CrowCLI",
             dependencies: [
                 .product(name: "CrowCLILib", package: "CrowCLI"),
+                .product(name: "CrowUpdate", package: "CrowUpdate"),
             ],
             path: "Sources/CrowCLI",
             linkerSettings: linuxObservationLinkerSettings

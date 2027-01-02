@@ -891,6 +891,23 @@ crow terminal set --agent-wheel-notches 2
 
 The web terminal routes the wheel by surface (ADR 0013): a plain shell owns its own scrollback, so its knob is *lines per notch*; an agent TUI owns its scrolling, so its knob is how many *notches* Crow forwards per physical notch — raise it if agent scrolling feels sluggish. `get` returns `{"terminal":{"wheel_scroll_lines":…,"agent_wheel_notches":…}}`. Both floor at 1 (a value of 0 would disable wheel scrolling on that surface); the daemon and the CLI both reject a lower value. The change is live — connected browsers apply the new speed on their next scroll, no reload.
 
+### `crow update status | start | rollback`
+
+Update this machine's Crow with a trial start, or go back to the build before ([Updating Crow](updates.md)). `start` and `rollback` work only on the machine itself.
+
+```bash
+crow update start --wait                 # build the newest main, try it, keep it or go back
+crow update start --commit 1a2b3c4       # another commit of main, newer than this build
+crow update start --build .build/debug   # try a build you made yourself
+crow update status | jq '{running, previous, last}'
+crow update rollback --wait              # back to the build before; also with crowd down
+```
+
+- `start` returns at once with the update's `id`, since building takes minutes. `--wait` follows it and exits 1 when Crow didn't end up on the new build.
+- `last.phase` goes through `building`, `stopping`, `snapshotting`, `preparing` (a rollback), `trial` and `watching`, to `done`, `failed` (nothing was changed) or `rolled_back`. `watching` has passed its trial; a crash or a hang in the next 10 minutes still goes back by itself.
+- `last.automatic` is true when Crow went back by itself after the trial. `last.reason` says why, and `last.notes` what a rollback couldn't keep.
+- `cannot_update_reason` and `cannot_roll_back_reason` say why it can't.
+
 ### `crow version` / `crow version check` / `crow version get | set`
 
 Compare the running build against `corveil/crow` `main` (CROW-938). The daemon owns the GitHub compare call and caches the result; the CLI and Settings → About read it back.
@@ -2141,6 +2158,19 @@ crow machines peers | jq '.this_machine | {web_url, hint}'               # can t
 - `peers` are the Crows found, each machine id once. One that went away stays with `reachable: false` until crowd restarts.
 - `others` are your machines that aren't in `peers`, with the reason: `offline`, `not_asked`, `no_answer`, `not_crow`, `duplicate_machine_id` or `this_machine_id`.
 - With the flag off, nothing is asked and both lists are empty.
+
+#### `crow machines builds`
+
+Show which Crow build each of your machines runs, and how far behind `main` it is. It joins this machine, `crow machines peers` and the machines registered in Corveil. See [Updating Crow](updates.md#which-build-each-machine-runs).
+
+```bash
+crow machines builds | jq '.machines[] | {label, sha, commit_date, state, behind_by, stale}'
+crow machines builds --refresh   # ask every machine, Corveil and GitHub now
+```
+
+- `stale` is true for a build that is behind and more than a week old.
+- `unknown` are machines on your tailnet whose build can't be read, with the reason `crow machines peers` gives. `not_crow` is also what a Crow too old to answer looks like.
+- A source that can't be read is in `errors`, and hides nothing the others found.
 
 #### `crow machines weight`
 

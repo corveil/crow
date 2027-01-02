@@ -705,6 +705,27 @@ crow machines peers [--refresh]                 → {version, flag, tailscale:{s
 
 - `--refresh` asks every machine now; without it the answers are up to a minute old. `others` says why a machine of yours isn't a peer: `offline`, `not_asked`, `no_answer`, `not_crow` (or its trial is off), `duplicate_machine_id`, `this_machine_id`. `hint` says what keeps others from finding this one. With the flag off both lists are empty.
 
+Each machine's Crow build (this one, those on the tailnet, those registered in Corveil) and how far behind `main` it is:
+
+```
+crow machines builds [--refresh]                → {version, machines:[{machine_id, label, this_machine, online, last_seen_at, sources:[this|tailscale|corveil], version, sha, commit_date, state: up_to_date|behind|unknown, behind_by, stale, compare_url, reason}], unknown:[{node, online, reason}], errors, checked_at}
+```
+
+- `stale`: behind, and more than a week old. `unknown`: tailnet machines whose build can't be read; `not_crow` is also what a too old Crow looks like.
+
+## Updating Crow
+
+On this machine only, and only when the operator asks: crowd restarts. Sessions keep running.
+
+```
+crow update status                              → {running, can_update, cannot_update_reason, can_roll_back, cannot_roll_back_reason, previous, last:{id, kind: update|rollback, automatic, phase, from, to, reason, notes, started_at, updated_at}, log, log_line}
+crow update start [--commit SHA | --build DIR] [--wait]   → the same plus id; builds newest main (minutes), tries it, keeps it or goes back by itself
+crow update rollback [--wait]                   → the same plus id; back to the build before the last update, keeping what happened since. With crowd down it waits for the next start
+```
+
+- `phase`: `building` → `stopping` → `snapshotting` → (`preparing`) → `trial` → `watching` → `done`, or `failed` (nothing changed), `rolled_back` (the trial failed). `--wait` exits 1 on those two.
+- `--build` takes a folder with a finished build. A Crow app from a release can't be updated this way.
+
 ## Picking the Machine
 
 Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent (or, this machine, whose own dispatch policy would refuse the run: `refused_here`), is over 95% CPU, has ≤5% memory free, is Manual only, whose sample is over 90 s old, or whose dispatch opt-in Corveil doesn't report (`dispatch_unconfirmed`: today every other machine's). A machine that stays up beats one that doesn't; a tie goes to this machine.

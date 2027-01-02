@@ -174,7 +174,7 @@ struct MachineDoctor: Sendable {
         }
         let by = update.behindBy.map { "\($0) commit\($0 == 1 ? "" : "s") behind main" } ?? "behind main"
         return .init(.build, .warn, "crowd \(version) is \(by): it may refuse what a newer Crow sends",
-                     fix: "Update Crow on this machine and restart crowd"
+                     fix: "Update Crow on this machine"
                         + (update.updateCommand.map { ": \($0)" } ?? ""))
     }
 

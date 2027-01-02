@@ -14,6 +14,7 @@ import CrowGit
 import CrowTerminal
 import CrowIPC
 import CrowPersistence
+import CrowUpdate
 #if canImport(Network)
 import CrowTelemetry
 #endif
@@ -71,6 +72,11 @@ public enum CrowDaemon {
         extensions: [WebSocketDeflate.factory(maxMessageSize: maxWebSocketFrameSize)])
 
     public static func run(arguments: [String] = CommandLine.arguments) async throws {
+        // Before anything can start a process that would inherit it (ADR 0058).
+        updateLaunch = UpdateLaunch.take()
+        stopWithSupervisor()
+        // As it is on disk now, so a later rebuild by hand is noticed.
+        let launchedBinary = ActiveBuildLauncher.ownPath().flatMap(BaseBinary.read)
         let options = DaemonOptions.parse(arguments)
 
         // CROW-1458: every gateway request a Crow-launched agent makes carries
@@ -118,6 +124,11 @@ public enum CrowDaemon {
 
         log("started: pid \(getpid()); socket \(options.socketPath); store \(storeDirectory.appendingPathComponent("store.json").path)")
         if let warning = options.unconfiguredDevRootWarning { log(warning) }
+
+        // An update cut short is finished here, and a build on trial checks
+        // that it can read the state, both before any of it is opened.
+        recoverUpdate()
+        await checkStateOnTrial(options, storeDirectory: storeDirectory, build: buildInfo)
 
         let store = JSONStore()
         let git = GitManager()
@@ -187,6 +198,10 @@ public enum CrowDaemon {
                     GrokAgent(pinAskPermissionMode: true), available: true)
             }
         }
+
+        // A build on trial goes no further until the supervisor commits it:
+        // everything below writes outside Crow's state or acts on sessions.
+        await holdOnTrial(options, store: store, build: buildInfo)
 
         // Refresh the dev-root scaffold — bundled skills, CLAUDE.md,
         // settings.local.json, .claude/bin symlinks — on every launch, the way
@@ -1066,6 +1081,14 @@ public enum CrowDaemon {
         startVersionUpdatePoll(
             service: versionUpdateService, devRoot: options.devRoot, eventHub: eventHub)
 
+        // Every machine's build, and updating this one (ADR 0058).
+        let machineBuilds = MachineBuildsService.live(
+            build: buildInfo, devRoot: options.devRoot, peers: tailnetPeers, versions: versionUpdateService)
+        _ = machineBuilds.start(changed: { await eventHub.broadcast() })
+        let updates = UpdateService(host: .live(
+            options: options, arguments: arguments, build: buildInfo, launched: launchedBinary,
+            changed: { await eventHub.broadcast() }))
+
         let corveilManagedRoot = JSONStore.defaultDirectory
             .appendingPathComponent("bin", isDirectory: true)
             .appendingPathComponent("corveil", isDirectory: true)
@@ -1193,6 +1216,8 @@ public enum CrowDaemon {
             machineDispatch: machineDispatch,
             hostSampler: hostSampler,
             tailnetPeers: tailnetPeers,
+            machineBuilds: machineBuilds,
+            updates: updates,
             releases: releases,
             webPush: webPush,
             webhooks: webhooks,
@@ -1251,6 +1276,8 @@ public enum CrowDaemon {
         // HTTP router: web UI, xterm assets, health.
         let httpRouter = Router(context: CrowHTTPContext.self)
         httpRouter.get("/health") { _, _ in "ok" }
+        // Through the main actor, where a hang would stop everything else.
+        httpRouter.get(RouterPath(HealthProbe.path)) { _, _ in await MainActor.run { "ok" } }
         // Web-access password gate + /login + /logout (CROW-593). Added before the
         // asset/board routes so the middleware wraps them.
         WebAuthRoutes.mount(on: httpRouter, sessions: sessions, loginLimiter: loginLimiter, devRoot: options.devRoot, webDir: options.webDir)
@@ -1396,6 +1423,7 @@ public enum CrowDaemon {
         // startup (CROW-605). Hummingbird's runService() returns cleanly on
         // SIGTERM (NIO closes the TCP listener → port freed); we then drop the
         // flock and execv the same binary/args.
+        if let record = Self.pendingUpdate { Self.handOver(record, arguments) }
         if Self.pendingReexec {
             Self.reexec(arguments)
         }
@@ -1414,7 +1442,7 @@ public enum CrowDaemon {
         pendingReexec = true
         Task {
             try? await Task.sleep(for: .milliseconds(250))
-            raise(SIGTERM)
+            kill(getpid(), SIGTERM)
         }
     }
 
@@ -1428,17 +1456,9 @@ public enum CrowDaemon {
     /// install flow) would hit ENOENT and the daemon would `exit(1)` after the
     /// first-run wizard instead of restarting (review Yellow #2 / CROW-605).
     static func reexec(_ argv: [String]) {
-        if singleInstanceLockFD >= 0 {
-            close(singleInstanceLockFD)
-            singleInstanceLockFD = -1
-        }
-        // Same rationale for the store lock (#759): an inherited fd keeps the
-        // flock held, so the re-exec'd image's fail-closed store guard would
-        // refuse to start.
-        if storeWriterLockFD >= 0 {
-            close(storeWriterLockFD)
-            storeWriterLockFD = -1
-        }
+        releaseLocks()
+        // The new image still has its supervisor (ADR 0058).
+        if updateLaunch.isSupervised { setenv(UpdateSupervisor.supervisedVariable, "\(getppid())", 1) }
         guard let argv0 = argv.first, !argv0.isEmpty else {
             logAndExit("re-exec failed: empty argv")
         }
@@ -1465,6 +1485,20 @@ public enum CrowDaemon {
         }
         CrowLog.flush(timeout: 1.0)
         exit(1)
+    }
+
+    static func releaseLocks() {
+        if singleInstanceLockFD >= 0 {
+            close(singleInstanceLockFD)
+            singleInstanceLockFD = -1
+        }
+        // Same rationale for the store lock (#759): an inherited fd keeps the
+        // flock held, so the re-exec'd image's fail-closed store guard would
+        // refuse to start.
+        if storeWriterLockFD >= 0 {
+            close(storeWriterLockFD)
+            storeWriterLockFD = -1
+        }
     }
 
     /// Decode a null-terminated `[CChar]` C-string buffer into a `String`,

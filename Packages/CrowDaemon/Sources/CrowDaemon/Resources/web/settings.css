@@ -376,6 +376,14 @@
 .st-about-update.st-update-ok { color: var(--text-muted); }
 .st-about-update.st-update-behind { color: var(--accent); }
 .st-about-update.st-update-unknown { color: var(--text-muted); font-style: italic; }
+.st-update-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.st-update-log { font-family: var(--font-mono, monospace); overflow-wrap: anywhere; }
+.st-update-log:empty, .st-update-line:empty { display: none; }
+.st-machine-list { list-style: none; margin: 6px 0; padding: 0; }
+.st-machine-build { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.st-machine-name { flex: 0 1 200px; font-weight: 600; overflow-wrap: anywhere; }
+.st-machine-state { flex: 1 1 220px; color: var(--text-muted); overflow-wrap: anywhere; }
+.st-machine-stale .st-machine-state { color: var(--accent); }
 
 /* Settings → About → Agent SDK runtime (crow#1615). Two columns that wrap their
    values rather than overflow, so a long problem line or version fits a phone. */

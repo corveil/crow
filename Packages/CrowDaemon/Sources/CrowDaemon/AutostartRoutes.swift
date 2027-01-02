@@ -1,5 +1,6 @@
 import CrowAutostart
 import CrowCore
+import CrowUpdate
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -64,7 +65,8 @@ enum AutostartRoutes {
             throw AutostartError.binaryNotFound("Could not determine this crowd's own path.")
         }
         return AutostartSpec(
-            binaryPath: executable,
+            // Not a build an update put in place: those are removed one day.
+            binaryPath: ActiveBuildLauncher.launchPath(for: executable),
             host: options.host,
             httpPort: options.httpPort,
             devRoot: options.devRoot,

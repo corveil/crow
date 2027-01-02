@@ -643,7 +643,27 @@ function hideVersionUpdateBanner(banner, text) {
   syncUpdateBannerLayout(banner);
 }
 
-function renderVersionUpdateBanner(status) {
+// Another machine whose Crow is behind and more than a week old (ADR 0058).
+// Shown when this one has nothing to say: a machine nobody looks at would
+// otherwise go on missing what this one has.
+function staleMachinesNotice(machines) {
+  const stale = machines || [];
+  if (!stale.length) return null;
+  const first = stale[0];
+  const n = first.behind_by || 0;
+  const text = stale.length === 1
+    ? first.label + ' runs a Crow from ' + first.commit_date + ', ' + n + ' commit' + (n === 1 ? '' : 's')
+      + ' behind origin/main.'
+    : stale.length + ' of your machines run an old Crow: '
+      + stale.map((m) => m.label + ' (' + m.commit_date + ')').join(', ') + '.';
+  return {
+    text: text + ' Settings \u2192 About lists them.',
+    // Until one of them changes.
+    key: stale.map((m) => m.machine_id + '@' + m.sha).sort().join(','),
+  };
+}
+
+function renderVersionUpdateBanner(status, staleMachines) {
   const banner = document.getElementById('update-banner');
   if (!banner) return;
   const text = banner.querySelector('.update-banner-text');
@@ -666,7 +686,13 @@ function renderVersionUpdateBanner(status) {
   };
 
   if (!status || status.state !== 'behind') {
+    const notice = staleMachinesNotice(staleMachines);
     hideVersionUpdateBanner(banner, text);
+    if (!notice || isDismissedSha(notice.key)) return;
+    dismissRemoteSha = notice.key;
+    banner.hidden = false;
+    text.textContent = notice.text;
+    syncUpdateBannerLayout(banner);
     return;
   }
   const remoteSha = status.remote_sha || '';
@@ -705,7 +731,7 @@ async function refreshVersionUpdateBanner(cachedStatus) {
       return;
     }
     const res = await rpc('version-update-get');
-    renderVersionUpdateBanner(res && res.status);
+    renderVersionUpdateBanner(res && res.status, res && res.stale_machines);
   } catch (_) {
     const banner = document.getElementById('update-banner');
     if (banner) {

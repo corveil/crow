@@ -163,8 +163,10 @@ public struct MachineDispatchDecline: ParsableCommand {
 public struct Machines: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "machines",
-        abstract: "Your machines: those registered in Corveil, how the machine picker weighs them, and the Crows on your tailnet",
-        subcommands: [MachinesList.self, MachinesWeight.self, MachinesPicks.self, MachinesPeers.self]
+        abstract: "Your machines: those registered in Corveil, how the machine picker weighs them, the Crows on your tailnet, and each one's build",
+        subcommands: [
+            MachinesList.self, MachinesWeight.self, MachinesPicks.self, MachinesPeers.self, MachinesBuilds.self,
+        ]
     )
 
     public init() {}
@@ -350,6 +352,39 @@ public struct MachinesPeers: ParsableCommand {
     func params() -> [String: JSONValue] { refresh ? ["refresh": .bool(true)] : [:] }
 
     public func run() throws { printJSON(try rpc("machines-peers-get", params: params(), timeoutSeconds: 60)) }
+}
+
+public struct MachinesBuilds: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "builds",
+        abstract: "Show which Crow build each of your machines runs, and how far behind main it is",
+        discussion: """
+        Joins this machine, the Crows found on your tailnet (machines.tailnet) \
+        and the machines registered in Corveil. Prints {version, machines, \
+        unknown, errors, checked_at}. Each machine has machine_id, label, \
+        this_machine, online, last_seen_at, sources (this, tailscale, corveil), \
+        version, sha, commit_date, state (up_to_date, behind or unknown), \
+        behind_by, stale, compare_url and reason. stale is true for a build \
+        that is behind and more than a week old; the web UI then says so at the \
+        top. unknown lists the machines on your tailnet whose build can't be \
+        read, with the reason crow machines peers gives: not_crow is also what \
+        a Crow too old to answer looks like. A source that can't be read is in \
+        errors and hides nothing else.
+
+        crowd looks once an hour while the version check is on, and keeps an \
+        answer for five minutes. --refresh asks every machine, Corveil and \
+        GitHub now.
+        """
+    )
+
+    @Flag(name: .customLong("refresh"), help: "Ask everything again, instead of printing the last answers")
+    var refresh = false
+
+    public init() {}
+
+    func params() -> [String: JSONValue] { refresh ? ["refresh": .bool(true)] : [:] }
+
+    public func run() throws { printJSON(try rpc("machines-builds-get", params: params(), timeoutSeconds: 120)) }
 }
 
 // MARK: - crow dispatch

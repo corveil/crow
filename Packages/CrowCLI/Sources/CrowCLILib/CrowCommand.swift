@@ -130,6 +130,7 @@ public struct CrowCommand: ParsableCommand {
             HookEventCmd.self,
             GenerateDocs.self,
             Version.self,
+            Update.self,
         ]
     )
 

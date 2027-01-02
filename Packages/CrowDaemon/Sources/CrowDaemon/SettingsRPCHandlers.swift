@@ -11,6 +11,7 @@ import Foundation
 /// Extracted from `makeCommandRouter`'s dictionary literal (CROW-1134).
 func makeSettingsHandlers(
     versionUpdateService: VersionUpdateService?,
+    machineBuilds: MachineBuildsService? = nil,
     corveilAutoUpdateService: CorveilAutoUpdateService? = nil,
     devRoot: String,
     soundLibrary: CustomSoundLibrary = .live
@@ -165,6 +166,9 @@ func makeSettingsHandlers(
                 // gateways. Present even when the update check is off or hasn't
                 // run, which is when `status` is null; `setup.sh` reads it.
                 "crow_version_header": CrowVersionHeader.current.map { .string($0) } ?? .null,
+                // Your other machines that run a build more than a week old,
+                // for the banner (ADR 0058).
+                "stale_machines": await machineBuilds?.staleMachines() ?? .array([]),
             ]
         },
         "version-update-set": { params in

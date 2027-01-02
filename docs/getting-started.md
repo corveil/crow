@@ -187,6 +187,8 @@ Re-run `make install` only when:
 - You switch debug ↔ release: `make daemon CONFIG=release && make install CONFIG=release`.
 - You ran `make clean`, which deletes `.build/` and leaves the symlinks dangling until the next build.
 
+To get a newer Crow later, run `crow update start --wait`: it builds the newest `main` in a clone of its own, tries it, and goes back if it doesn't work ([Updating Crow](updates.md)). Pulling and building here by hand still works too.
+
 Remove the symlinks at any time:
 
 ```bash

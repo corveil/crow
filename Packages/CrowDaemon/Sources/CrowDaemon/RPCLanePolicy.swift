@@ -345,6 +345,10 @@ enum RPCLanePolicy {
         // Already single-flight: a second caller awaits the in-flight compare
         // instead of spawning another `gh auth token` subprocess + GitHub call.
         "version-update-check": .concurrent,
+        // ADR 0058: the update service takes one at a time and refuses the
+        // next, which is the answer a second caller should get.
+        "update-start": .concurrent,
+        "update-rollback": .concurrent,
 
         // MARK: Corveil CLI binary (CROW-1011)
         // Both run `defaults.binaries["corveil"]` in a detached subprocess and

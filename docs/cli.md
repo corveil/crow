@@ -144,7 +144,8 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
 | [`crow machine set`](#crow-machine-set) | Say whether this machine stays up, for the machine picker |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
-| [`crow machines`](#crow-machines) | Your machines: those registered in Corveil, how the machine picker weighs them, and the Crows on your tailnet |
+| [`crow machines`](#crow-machines) | Your machines: those registered in Corveil, how the machine picker weighs them, the Crows on your tailnet, and each one's build |
+| [`crow machines builds`](#crow-machines-builds) | Show which Crow build each of your machines runs, and how far behind main it is |
 | [`crow machines list`](#crow-machines-list) | List your registered machines: online, workspaces, agents and whether each takes dispatch |
 | [`crow machines peers`](#crow-machines-peers) | List your other Crows, found on your tailnet |
 | [`crow machines picks`](#crow-machines-picks) | Sum the machine picks of the last few days: each machine's share |
@@ -299,6 +300,10 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow ui get`](#crow-ui-get) | Show the current UI display preferences |
 | [`crow ui set`](#crow-ui-set) | Change UI display preferences |
 | [`crow unsnooze-session`](#crow-unsnooze-session) | End a session's snooze now |
+| [`crow update`](#crow-update) | Update this machine's Crow with a trial start, or go back to the build before |
+| [`crow update rollback`](#crow-update-rollback) | Go back to the build before the last update |
+| [`crow update start`](#crow-update-start) | Build the newest Crow here, try it, and keep it if it works |
+| [`crow update status`](#crow-update-status) | Show the running build, the one before it, and the last update |
 | [`crow version`](#crow-version) | Show the local build and check for upstream updates |
 | [`crow version check`](#crow-version-check) | Compare this build against corveil/crow main |
 | [`crow version get`](#crow-version-get) | Show version-update settings and the cached check result |
@@ -2571,13 +2576,31 @@ Prints {machine_id, label, label_source, always_on, always_on_source, flag, inte
 
 ## `crow machines`
 
-Your machines: those registered in Corveil, how the machine picker weighs them, and the Crows on your tailnet.
+Your machines: those registered in Corveil, how the machine picker weighs them, the Crows on your tailnet, and each one's build.
 
 ```
-crow machines <list|weight|picks|peers>
+crow machines <list|weight|picks|peers|builds>
 ```
 
-Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [`picks`](#crow-machines-picks), [`peers`](#crow-machines-peers).
+Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [`picks`](#crow-machines-picks), [`peers`](#crow-machines-peers), [`builds`](#crow-machines-builds).
+
+---
+
+## `crow machines builds`
+
+Show which Crow build each of your machines runs, and how far behind main it is.
+
+```
+crow machines builds [--refresh]
+```
+
+Joins this machine, the Crows found on your tailnet (machines.tailnet) and the machines registered in Corveil. Prints {version, machines, unknown, errors, checked_at}. Each machine has machine_id, label, this_machine, online, last_seen_at, sources (this, tailscale, corveil), version, sha, commit_date, state (up_to_date, behind or unknown), behind_by, stale, compare_url and reason. stale is true for a build that is behind and more than a week old; the web UI then says so at the top. unknown lists the machines on your tailnet whose build can't be read, with the reason crow machines peers gives: not_crow is also what a Crow too old to answer looks like. A source that can't be read is in errors and hides nothing else.
+
+crowd looks once an hour while the version check is on, and keeps an answer for five minutes. --refresh asks every machine, Corveil and GitHub now.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--refresh` | — | no | Ask everything again, instead of printing the last answers |
 
 ---
 
@@ -5210,6 +5233,72 @@ The session goes back to Needs you or Working in the sidebar. This is your choic
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
 | `--session` | `<session>` | yes | Session UUID |
+
+---
+
+## `crow update`
+
+Update this machine's Crow with a trial start, or go back to the build before.
+
+```
+crow update <status|start|rollback>
+```
+
+crowd builds the new version while it keeps working, copies its state, and starts the new build on trial. A build that doesn't start, can't read the state or doesn't answer is taken back by itself, with the state as it was. Sessions keep running through all of it. crow machines builds shows your other machines.
+
+Subcommands: [`status`](#crow-update-status), [`start`](#crow-update-start), [`rollback`](#crow-update-rollback).
+
+---
+
+## `crow update rollback`
+
+Go back to the build before the last update.
+
+```
+crow update rollback [--wait]
+```
+
+Needs no network and no build. What happened since the update is kept: only what the newer build changed in Crow's files so that it could read them is taken back. Where the older build can't read a file that way, it gets the copy from the update plus the sessions, workspaces and jobs added since, and notes in crow update status says so. The older build gets a trial too, and the newer one comes back if it fails.
+
+It works with crowd down: Crow then goes back when you next start it. One build is kept to go back to, so after a rollback there is none.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--wait` | — | no | Wait until the older build runs |
+
+---
+
+## `crow update start`
+
+Build the newest Crow here, try it, and keep it if it works.
+
+```
+crow update start [--commit <commit>] [--build <build>] [--wait]
+```
+
+Builds the newest main in a clone of Crow's own, which takes minutes, so this returns at once with crow update status's answer and the update's id. --wait follows it to the end and exits 1 when Crow didn't end up on the new build. The clone you built Crow from isn't touched, and building there again by hand puts that build back in charge.
+
+--commit takes another commit of main, not one older than this Crow: for that there is crow update rollback. --build tries a build you made yourself: the folder with crowd, crow and their bundles, such as .build/debug. A Crow app from a release can't be updated this way.
+
+Only for this machine, and only from it.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--commit` | `<commit>` | no | A commit of main to update to, by its hash (default: the newest) |
+| `--build` | `<build>` | no | A folder with a finished build to try, instead of building |
+| `--wait` | — | no | Wait until the new build is kept or taken back |
+
+---
+
+## `crow update status`
+
+Show the running build, the one before it, and the last update.
+
+```
+crow update status
+```
+
+Prints {running, can_update, cannot_update_reason, can_roll_back, cannot_roll_back_reason, previous, last, log, log_line}. last is the last update or rollback: {id, kind, automatic, phase, from, to, reason, notes, started_at, updated_at}, or null. Its phase goes through building, stopping, snapshotting, preparing (a rollback), trial and watching (passed; a crash or a hang in the next 10 minutes still goes back by itself), to done, failed (nothing was changed) or rolled_back. automatic means that Crow went back by itself after the trial. notes says what a rollback couldn't keep. log_line is the build's last line of output while it builds.
 
 ---
 

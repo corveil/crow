@@ -95,10 +95,10 @@ public final class SocketServer: @unchecked Sendable {
 
         running = true
 
-        // Accept loop on background queue
-        queue.async { [weak self] in
-            self?.acceptLoop()
-        }
+        // Accept loop on background queue. It keeps the server alive until
+        // `stop()`: crowd holds no reference after `start()`, and a loop that
+        // began late would find it gone, with the socket bound and unanswered.
+        queue.async { self.acceptLoop() }
     }
 
     public func stop() {

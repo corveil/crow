@@ -186,6 +186,8 @@ public enum ParityLedger {
         "webhook-set",
         "aws-profile-set",
         "aws-profile-remove",
+        "update-start",
+        "update-rollback",
     ]
 
     /// Why the Claude sign-in writes have no `crow` verb (crow#1616).
@@ -812,6 +814,14 @@ public enum ParityLedger {
         // ADR 0055: the operator's other Crows, found on Tailscale. A read with
         // no secret in it, open to a signed-in browser.
         .read("machines-peers-get", cli: "machines peers"),
+
+        // ADR 0058: every machine's build, a read like the two lists it joins.
+        // Updating this machine and going back run a build and replace crowd,
+        // so both are local-only. None is exported over MCP.
+        .read("machines-builds-get", cli: "machines builds"),
+        .read("update-get", cli: "update status"),
+        .write("update-start", cli: "update start"),
+        .write("update-rollback", cli: "update rollback"),
 
         // Jobs
         .read("job-list", cli: "job list"),

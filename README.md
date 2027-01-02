@@ -198,6 +198,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Dispatch**](docs/dispatch.md) — Sending a session to another of your machines through Corveil (trial)
 - [**The Machines page**](docs/machines-map.md) — A map of your machines, how each is reached, and the sessions on each (trial)
 - [**Your other Crows on Tailscale**](docs/tailnet.md) — Finding the Crows on your other machines without typing an address (trial)
+- [**Updating Crow, and going back**](docs/updates.md) — Which build each machine runs, updating with a trial start, and rolling back
 
 **Development**
 
