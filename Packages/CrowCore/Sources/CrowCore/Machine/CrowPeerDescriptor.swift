@@ -8,7 +8,7 @@ import Foundation
 /// one. Nothing about sessions, workspaces, repos or the operator goes here.
 ///
 /// A reader treats every field as a claim by whoever answered, not as proof.
-/// See `TailnetPeerService.verifiedAddress(of:)` for the check that comes
+/// See `TailnetPeerService.verifiedAddress(of:on:)` for the check that comes
 /// before a credential is sent.
 public struct CrowPeerDescriptor: Codable, Sendable, Equatable {
     /// Where crowd serves it.

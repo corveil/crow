@@ -2590,7 +2590,7 @@ crow machines peers [--refresh]
 
 While the machines.tailnet trial flag is on, crowd reads tailscale status once a minute and asks each of your online Macs and Linux machines whether it runs Crow, at https://<its tailnet name>. Only a Crow with the flag on too, behind tailscale serve on port 443, says so. Nothing secret is sent. Needs no Corveil.
 
-Prints {version, flag, tailscale: {state, error, checked_at}, this_machine, peers, others}. Each peer has machine_id, label, build, protocol, web_url, node, os, owner, online, reachable, path (direct or relayed, null while idle), last_seen_at, last_ok_at and last_error. A machine that went away stays listed with reachable false until crowd restarts. others are your machines that aren't in peers, with the reason: offline, not_asked, no_answer, not_crow, this_machine_id or duplicate_machine_id. this_machine.web_url is this Crow's own tailnet address, and hint says what keeps the others from finding it. With the flag off, nothing is asked and the lists are empty.
+Prints {version, flag, tailscale: {state, error, checked_at}, this_machine, peers, others}. Each peer has machine_id, label, build, protocol, web_url, node, node_id, os, owner, online, reachable, path (direct or relayed, null while idle), last_seen_at, last_ok_at and last_error. A machine that went away stays listed with reachable false until crowd restarts. others are your machines that aren't in peers, with the reason: offline, not_asked, no_answer, not_crow, this_machine_id or duplicate_machine_id. this_machine.web_url is this Crow's own tailnet address, and hint says what keeps the others from finding it. With the flag off, nothing is asked and the lists are empty.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

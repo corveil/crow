@@ -54,9 +54,8 @@ public struct TailscaleStatus: Sendable, Equatable {
         public var owner: String?
         /// Nil while no traffic flows, when Tailscale hasn't picked one.
         public var path: Path?
-        /// Whether it may be one of the operator's: their own user's, or a
-        /// tagged machine, which belongs to no user. Not one shared from
-        /// another tailnet.
+        /// Whether it may be one of the operator's: on this machine's own
+        /// tailnet, and their own user's or tagged, which belongs to no user.
         public var isOperators: Bool
 
         public init(
@@ -105,6 +104,7 @@ public struct TailscaleStatus: Sendable, Equatable {
         let own = object["Self"] as? [String: Any]
         let ownUser = own.flatMap { userID($0) }
         let thisIsTagged = own.map(isTagged) ?? false
+        let ownTailnet = (own?["DNSName"] as? String).flatMap(hostName).map(tailnet)
 
         func node(_ raw: [String: Any]) -> Node? {
             guard let id = raw["ID"] as? String, !id.isEmpty,
@@ -112,6 +112,9 @@ public struct TailscaleStatus: Sendable, Equatable {
             let online = raw["Online"] as? Bool ?? false
             let tagged = isTagged(raw)
             let user = userID(raw)
+            // A machine shared from another tailnet keeps that one's name.
+            // (`ShareeNode` marks the people a machine of ours is shared to.)
+            let here = tailnet(dnsName) == ownTailnet
             // A tagged machine of ours doesn't know whose it is, so any
             // machine of this tailnet may be the operator's.
             let sameUser = thisIsTagged || tagged || (user != nil && user == ownUser)
@@ -121,7 +124,7 @@ public struct TailscaleStatus: Sendable, Equatable {
                 lastSeen: online ? nil : (raw["LastSeen"] as? String).flatMap(date),
                 owner: tagged ? nil : user.flatMap { (users[$0] as? [String: Any])?["LoginName"] as? String },
                 path: path(raw),
-                isOperators: sameUser && !(raw["ShareeNode"] as? Bool ?? false))
+                isOperators: here && sameUser)
         }
         let peers = (object["Peer"] as? [String: Any] ?? [:]).values
             .compactMap { ($0 as? [String: Any]).flatMap(node) }
@@ -175,6 +178,11 @@ public struct TailscaleStatus: Sendable, Equatable {
                   !part.isEmpty && part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
               }) else { return nil }
         return name
+    }
+
+    /// `example.ts.net` of `mac-mini.example.ts.net`.
+    private static func tailnet(_ dnsName: String) -> Substring {
+        dnsName.drop { $0 != "." }.dropFirst()
     }
 
     private static func isTagged(_ raw: [String: Any]) -> Bool {

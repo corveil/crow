@@ -315,7 +315,7 @@ public struct MachinesPeers: ParsableCommand {
 
         Prints {version, flag, tailscale: {state, error, checked_at}, \
         this_machine, peers, others}. Each peer has machine_id, label, \
-        build, protocol, web_url, node, os, owner, online, reachable, path \
+        build, protocol, web_url, node, node_id, os, owner, online, reachable, path \
         (direct or relayed, null while idle), last_seen_at, last_ok_at and \
         last_error. A machine that went away stays listed with reachable \
         false until crowd restarts. others are your machines that aren't in \

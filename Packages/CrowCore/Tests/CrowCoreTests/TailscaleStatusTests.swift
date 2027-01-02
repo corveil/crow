@@ -26,7 +26,7 @@ struct TailscaleStatusTests {
         "nodekey:e": {"ID": "nOTHER", "HostName": "theirs", "DNSName": "theirs.example.ts.net.", "OS": "macOS",
           "UserID": 42, "Online": true},
         "nodekey:f": {"ID": "nSHARED", "HostName": "shared", "DNSName": "shared.other.ts.net.", "OS": "linux",
-          "UserID": 2123389015752787, "ShareeNode": true, "Online": true},
+          "UserID": 2123389015752787, "Online": true},
         "nodekey:g": {"ID": "nBAD", "HostName": "bad", "DNSName": "bad.example.ts.net/x@evil", "OS": "linux",
           "UserID": 2123389015752787, "Online": true},
         "nodekey:h": {"HostName": "no id"}
@@ -67,6 +67,8 @@ struct TailscaleStatusTests {
         #expect(byID["nSHARED"]?.isOperators == false)
     }
 
+    /// A machine shared from another tailnet carries nothing that says so but
+    /// its name.
     @Test func aTaggedMachineTakesItsTailnetsMachinesAsTheOperators() throws {
         let text = Self.status.replacingOccurrences(of: #""ID": "nSELF","#, with: #""ID": "nSELF", "Tags": ["tag:mac"],"#)
         let found = try #require(TailscaleStatus.parse(Data(text.utf8)))

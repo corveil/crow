@@ -15,7 +15,7 @@ import Foundation
 ///
 /// - **Nothing secret is sent.** Each question is a plain `GET` (``PeerProbe``).
 ///   Code that later sends a credential to a peer gets the address from
-///   ``verifiedAddress(of:)``, which asks again first.
+///   ``verifiedAddress(of:on:)``, which asks again first.
 /// - **The list is in memory.** It is a minute old at most, and the first pass
 ///   after a start fills it. With the flag off it is dropped.
 /// - **Records are kept by Tailscale's id for the machine,** not its name or
@@ -40,7 +40,7 @@ actor TailnetPeerService {
         case notCrow = "not_crow"
         /// It gives this machine's own id.
         case thisMachineID = "this_machine_id"
-        /// Another machine gives the same id, so neither can be told apart.
+        /// Another machine gave the same id, so crowd can't tell whose it is.
         case duplicateMachineID = "duplicate_machine_id"
     }
 
@@ -60,7 +60,7 @@ actor TailnetPeerService {
         }
     }
 
-    /// Why ``verifiedAddress(of:)`` gives no address.
+    /// Why ``verifiedAddress(of:on:)`` gives no address.
     enum VerifyError: Error, Equatable, LocalizedError {
         case off
         case unknown
@@ -70,9 +70,9 @@ actor TailnetPeerService {
         var errorDescription: String? {
             switch self {
             case .off: return "\(ExperimentSpec.machinesTailnet.key) is off"
-            case .unknown: return "no Crow with that machine id was found on your tailnet"
+            case .unknown: return "that machine isn't on your tailnet"
             case .unreachable(let why): return "the machine can't be reached now: \(why)"
-            case .otherMachine: return "another machine answers at that address now"
+            case .otherMachine: return "another Crow, or something else, answers on that machine now"
             }
         }
     }
@@ -322,13 +322,10 @@ actor TailnetPeerService {
         }
         var peers: [(Record, CrowPeerDescriptor)] = []
         for group in byID.values {
-            // A machine added to Tailscale again leaves its old entry behind,
-            // offline. Two that answer at once are two machines.
-            let answering = group.filter { $0.0.reachable }
-            if answering.count <= 1, let best = answering.first
-                ?? group.max(by: { ($0.0.lastOKAt ?? .distantPast) < ($1.0.lastOKAt ?? .distantPast) }) {
-                peers.append(best)
-                others += group.filter { $0.0.node.id != best.0.node.id }.map { ($0.0, .duplicateMachineID) }
+            // Two machines gave this id. The one that answers now isn't
+            // therefore the right one: the other may only be asleep.
+            if group.count == 1 {
+                peers += group
             } else {
                 others += group.map { ($0.0, .duplicateMachineID) }
             }
@@ -337,38 +334,34 @@ actor TailnetPeerService {
                 others.sorted { $0.0.node.dnsName < $1.0.node.dnsName })
     }
 
-    /// The address of the Crow with `machineID`, checked now: call this before
-    /// sending that machine any credential, and send it to this address only,
-    /// following no redirect.
+    /// The address of the Crow with `machineID` on the Tailscale machine with
+    /// `nodeID`, checked now: call this before sending that machine any
+    /// credential, and send it to this address only, following no redirect.
     ///
-    /// It reads Tailscale again, so the address still belongs to the machine
-    /// that was found there, and asks for its descriptor again, so the same
-    /// Crow answers. An address that was given to another machine fails here.
+    /// Both ids come from what the operator accepted when they linked the two
+    /// machines, stored with the credential: `machine_id` and `node_id` in
+    /// ``snapshot()``. Never look the node up by machine id at the time of
+    /// sending. A machine id is public, so any machine can claim it, while the
+    /// one it belongs to is asleep or after crowd forgot the list.
     ///
-    /// The machine id itself is public, so this proves which tailnet machine
-    /// answers (its HTTPS certificate is for that name) and that it claims the
-    /// right id. It doesn't prove that a machine of the operator's wasn't taken
-    /// over. A credential should be good for one machine only.
-    func verifiedAddress(of machineID: String) async throws -> String {
+    /// It reads Tailscale again for the address the accepted machine has now,
+    /// and asks there again, so the expected Crow answers. A machine added to
+    /// Tailscale again has a new node id, and has to be accepted again.
+    ///
+    /// It doesn't prove that the accepted machine wasn't taken over. A
+    /// credential should be good for one machine only.
+    func verifiedAddress(of machineID: String, on nodeID: String) async throws -> String {
         guard updateEnabled() else { throw VerifyError.off }
         guard let id = UUID(uuidString: machineID)?.uuidString else { throw VerifyError.unknown }
-        func find() -> Record? { sorted().peers.first { $0.1.machineID == id }?.0 }
-        guard let before = find() else { throw VerifyError.unknown }
         guard await readTailscale() else {
             throw VerifyError.unreachable(readError ?? "tailscale status couldn't be read")
         }
-        // Gone, or renamed: `readTailscale` forgot what it was.
-        guard let node = records[before.node.id]?.node, node.dnsName == before.node.dnsName else {
-            throw VerifyError.otherMachine
-        }
+        guard let node = records[nodeID]?.node else { throw VerifyError.unknown }
         guard node.online else { throw VerifyError.unreachable("it is offline") }
         let answer = await ask(node.webURL)
         note(answer, from: node)
         switch answer {
-        case .crow(let found) where found.machineID == id:
-            // Not while a second machine gives the same id.
-            guard find()?.node.id == node.id else { throw VerifyError.otherMachine }
-            return node.webURL
+        case .crow(let found) where found.machineID == id: return node.webURL
         case .crow, .notCrow: throw VerifyError.otherMachine
         case .noAnswer(let why): throw VerifyError.unreachable(why)
         }
@@ -408,6 +401,7 @@ actor TailnetPeerService {
                     "protocol": .int(found.protocolVersion),
                     "web_url": .string(record.node.webURL),
                     "node": .string(record.node.name),
+                    "node_id": .string(record.node.id),
                     "os": .string(record.node.os),
                     "owner": text(record.node.owner),
                     "online": .bool(record.node.online),

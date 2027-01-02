@@ -58,13 +58,13 @@ Anyone who can open the address can read these five fields, so nothing else goes
  "this_machine": {"machine_id": "6F1C2A3B-0D4E-4F50-8A61-7B82C93D0E1F", "label": "MacBook", "build": "1.2.3+abc1234",
                   "protocol": 1, "node": "macbook", "web_url": "https://macbook.example.ts.net", "hint": null},
  "peers": [{"machine_id": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini", "build": "1.2.3+abc1234",
-            "protocol": 1, "web_url": "https://mac-mini.example.ts.net", "node": "mac-mini", "os": "macOS",
-            "owner": "you@example.com", "online": true, "reachable": true, "path": "direct",
+            "protocol": 1, "web_url": "https://mac-mini.example.ts.net", "node": "mac-mini", "node_id": "nAbC123CNTRL",
+            "os": "macOS", "owner": "you@example.com", "online": true, "reachable": true, "path": "direct",
             "last_seen_at": null, "last_ok_at": "2027-01-02T15:04:05Z", "last_error": null}],
  "others": [{"node": "nas", "os": "linux", "online": true, "reason": "not_crow", "error": null}]}
 ```
 
-- **`peers`** has each machine id once, and never this machine's. `reachable` means online, and the last question got a good answer. `online`, `owner`, `path` and `last_seen_at` are Tailscale's; `path` is `direct` or `relayed`, and null while no traffic flows.
+- **`peers`** has each machine id once, and never this machine's. `node_id` is Tailscale's id for the machine, which [a later link](#before-a-credential-is-sent) needs. `reachable` means online, and the last question got a good answer. `online`, `owner`, `path` and `last_seen_at` are Tailscale's; `path` is `direct` or `relayed`, and null while no traffic flows.
 - **`others`** are your machines that aren't in `peers`, each with a `reason`:
 
   | `reason` | Meaning |
@@ -73,7 +73,7 @@ Anyone who can open the address can read these five fields, so nothing else goes
   | `not_asked` | Its turn hasn't come yet |
   | `no_answer` | Nothing answered over HTTPS on port 443; `error` says why |
   | `not_crow` | Something else answered, or a Crow with the trial off |
-  | `duplicate_machine_id` | Another machine gives the same id, as a cloned disk image can |
+  | `duplicate_machine_id` | Another machine gave the same id, so Crow can't tell whose it is and lists neither. A cloned disk image does this, and so does a machine added to Tailscale again: remove its old entry there |
   | `this_machine_id` | It gives this machine's own id |
 
 - **`tailscale.state`** is Tailscale's own word (`Running`, `Stopped`, `NeedsLogin`), or `not_installed`. After a failed read, `error` is set and the last list is kept.
@@ -85,12 +85,14 @@ While `machines.identity` is on too, the [heartbeat](session-log-collector.md#ma
 
 ## Before a credential is sent
 
-Finding machines sends no credential, and nothing in Crow sends a peer one yet. A name on the tailnet can be given to another machine, so code that will must take the address from `TailnetPeerService.verifiedAddress(of: machineID)` each time. It reads Tailscale again and asks again, and gives an address only when:
+Finding machines sends no credential, and nothing in Crow sends a peer one yet. A machine id is public, so any machine on the tailnet can claim another's, for example while that one is asleep. The list is therefore only what machines say about themselves.
 
-- the same Tailscale machine still has that name;
-- the Crow there gives the expected machine id;
-- no other machine gives that id too.
+Code that will send a credential must:
 
-Send the credential to that address only, and follow no redirect.
+1. Let you accept one machine, and store its `machine_id` and `node_id` from the list with the credential.
+2. Take the address from `TailnetPeerService.verifiedAddress(of: machineID, on: nodeID)` each time. It reads Tailscale again for the address that machine has now, asks there again, and gives the address only when the Crow there gives the accepted machine id.
+3. Send the credential to that address only, and follow no redirect.
 
-A machine id is public, so this check catches an address that changed hands, not a machine of yours that someone took over. A credential for another machine should therefore be good for that one machine.
+`node_id` is Tailscale's own id for the machine. Another machine can take its name, but not this id. A machine added to Tailscale again gets a new one, so you have to accept it again.
+
+This doesn't catch a machine of yours that someone took over. A credential for another machine should therefore be good for that one machine.

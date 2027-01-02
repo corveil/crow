@@ -258,8 +258,12 @@ struct TailnetPeerServiceTests {
         #expect(await f.others() == [
             "one": "duplicate_machine_id", "two": "duplicate_machine_id", "clone": "this_machine_id",
         ])
-        // One of the two is an old entry of the same machine, now offline.
+        // One of them goes to sleep. That doesn't make the other one right.
         f.world.machines[0].online = false
+        await f.service.tick()
+        #expect(await f.list("peers").isEmpty)
+        // The old entry of a machine added to Tailscale again is removed there.
+        f.world.machines.remove(at: 0)
         await f.service.tick()
         #expect(await f.list("peers").map { $0["node"] } == [.string("two")])
     }
@@ -276,9 +280,11 @@ struct TailnetPeerServiceTests {
     }
 
     /// Why no address was given; nil when one was.
-    private func refusal(_ f: Fixture, _ id: String = TailnetPeerServiceTests.mini) async -> TailnetPeerService.VerifyError? {
+    private func refusal(
+        _ f: Fixture, _ id: String = TailnetPeerServiceTests.mini, on node: String = "nMINI"
+    ) async -> TailnetPeerService.VerifyError? {
         do {
-            _ = try await f.service.verifiedAddress(of: id)
+            _ = try await f.service.verifiedAddress(of: id, on: node)
             return nil
         } catch {
             return error as? TailnetPeerService.VerifyError
@@ -287,10 +293,16 @@ struct TailnetPeerServiceTests {
 
     @Test func theAddressIsCheckedAgainBeforeItIsGiven() async throws {
         let f = await found()
-        #expect(try await f.service.verifiedAddress(of: Self.mini.lowercased()) == "https://mac-mini.example.ts.net")
+        #expect(await f.list("peers").first?["node_id"] == .string("nMINI"))
+        #expect(try await f.service.verifiedAddress(of: Self.mini.lowercased(), on: "nMINI")
+            == "https://mac-mini.example.ts.net")
         #expect(f.world.asked == ["https://mac-mini.example.ts.net"])
-        #expect(await refusal(f, Self.box) == .unknown)
         #expect(await refusal(f, "mini") == .unknown)
+        #expect(await refusal(f, on: "nOTHER") == .unknown)
+        // Renamed in Tailscale: the same machine, at the address it has now.
+        f.world.machines[0].name = "studio"
+        f.world.answers = ["https://studio.example.ts.net": Self.crow(Self.mini)]
+        #expect(try await f.service.verifiedAddress(of: Self.mini, on: "nMINI") == "https://studio.example.ts.net")
     }
 
     @Test func anAddressAnotherMachineTookIsNotGiven() async {
@@ -303,11 +315,34 @@ struct TailnetPeerServiceTests {
         f.world.answers = ["https://mac-mini.example.ts.net": .notCrow]
         #expect(await refusal(f) == .otherMachine)
         // A new tailnet machine has the name, and even claims the same id: it
-        // isn't the one that was found, and it isn't asked.
+        // isn't the one that was accepted, and it isn't asked.
         f = await found()
         f.world.machines = [.init(id: "nNEW", name: "mac-mini")]
-        #expect(await refusal(f) == .otherMachine)
+        #expect(await refusal(f) == .unknown)
         #expect(f.world.asked.isEmpty)
+    }
+
+    /// Anyone on the tailnet can read a machine id, and claim it while the
+    /// machine it belongs to is asleep.
+    @Test func aMachineThatClaimsASleepingOnesIDGetsNothing() async throws {
+        let f = await found()
+        f.world.machines[0].online = false
+        f.world.machines.append(.init(id: "nEVIL", name: "evil"))
+        f.world.answers["https://evil.example.ts.net"] = Self.crow(Self.mini)
+        await f.service.tick()
+        #expect(await refusal(f) == .unreachable("it is offline"))
+        #expect(await f.list("peers").isEmpty)
+        #expect(await f.others() == ["mac-mini": "duplicate_machine_id", "evil": "duplicate_machine_id"])
+        // Nor after a restart of crowd, which knows only the claim.
+        let restarted = Fixture()
+        restarted.world.machines = f.world.machines
+        restarted.world.answers = f.world.answers
+        await restarted.service.tick()
+        #expect(await restarted.list("peers").map { $0["node_id"] } == [.string("nEVIL")])
+        #expect(await refusal(restarted) == .unreachable("it is offline"))
+        // Awake, the accepted machine gets its credential whatever others claim.
+        f.world.machines[0].online = true
+        #expect(try await f.service.verifiedAddress(of: Self.mini, on: "nMINI") == "https://mac-mini.example.ts.net")
     }
 
     @Test func noAddressWhileItCannotBeChecked() async {
