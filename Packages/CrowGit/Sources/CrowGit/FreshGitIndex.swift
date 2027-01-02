@@ -18,6 +18,12 @@ import Foundation
 /// file put in its place has another inode, which git compares too. When
 /// anything differs, is missing or can't be told, the index stays as it is, and
 /// git reads the files as before. The index's contents never change.
+///
+/// Only on a disk of this machine. A network drive answers from a cache, so the
+/// times of a file another machine has just edited can be the old ones.
+///
+/// To make git read every file again, give the index an old time:
+/// `touch -t 200001010000 "$(git rev-parse --git-path index)"`.
 public enum FreshGitIndex {
     enum Outcome: Equatable {
         case settled
@@ -32,9 +38,12 @@ public enum FreshGitIndex {
     /// agent that runs `git status` sooner gets what it gets today. Safe for
     /// any path and at any time.
     public static func settleSoon(checkout: String) {
-        Task.detached(priority: .high) {
-            if case .left(let why) = await settle(checkout: checkout) {
-                CrowLog.info("[FreshGitIndex] \(checkout): left as it is, \(why)")
+        // It waits, runs git and looks at files, so not on Swift's shared threads.
+        DispatchQueue.global(qos: .userInitiated).async {
+            switch settle(checkout: checkout) {
+            case .settled: CrowLog.info("[FreshGitIndex] \(checkout): settled")
+            case .nothingToDo: break
+            case .left(let why): CrowLog.info("[FreshGitIndex] \(checkout): left as it is, \(why)")
             }
         }
     }
@@ -43,11 +52,13 @@ public enum FreshGitIndex {
     @discardableResult
     static func settle(
         checkout: String, now: (String) -> timespec? = fileSystemTime,
-        gitComparesAll: (String) -> Bool = gitComparesAll
-    ) async -> Outcome {
+        gitComparesAll: (String) -> Bool = { gitComparesAll(checkout: $0) },
+        isOnLocalDisk: (String) -> Bool = isOnLocalDisk
+    ) -> Outcome {
         guard let index = indexPath(checkout: checkout), let first = Times(path: index) else {
             return .left("it has no index")
         }
+        guard isOnLocalDisk(checkout) else { return .left("it isn't on a disk Crow knows to be this machine's") }
         guard gitComparesAll(checkout) else { return .left("git is set to compare less of each file, or can't say") }
         // Wait until the index's second is over: only then does every later
         // write get a later one.
@@ -55,7 +66,7 @@ public enum FreshGitIndex {
         var clock = now(dotGit)
         for _ in 0..<3 {
             guard let time = clock, time.tv_sec <= first.modified.tv_sec else { break }
-            try? await Task.sleep(nanoseconds: UInt64(max(0, 1_000_000_000 - time.tv_nsec)) + 5_000_000)
+            Thread.sleep(forTimeInterval: 1.005 - Double(time.tv_nsec) / 1e9)
             clock = now(dotGit)
         }
 
@@ -115,7 +126,7 @@ public enum FreshGitIndex {
 
     /// The file system's own clock, read by touching `.git`, whose time git
     /// doesn't use. It can trail the system's clock: by some milliseconds on
-    /// Linux, by any amount on a network drive.
+    /// Linux.
     static func fileSystemTime(dotGit: String) -> timespec? {
         guard utimensat(AT_FDCWD, dotGit, nil, AT_SYMLINK_NOFOLLOW) == 0 else { return nil }
         var st = stat()
@@ -126,10 +137,31 @@ public enum FreshGitIndex {
     /// otherwise. Without them, a file written in the index's second and put in
     /// place later, with its time kept, looks like the one git recorded. Either
     /// setting counts whatever its value: almost nobody sets one to the default.
-    static func gitComparesAll(checkout: String) -> Bool {
-        guard case .success(let names) = TrackedLocalSettings.runGit(
-            ["-C", checkout, "config", "--list", "--name-only", "-z"]) else { return false }
-        return !names.split(separator: "\0").contains { ["core.trustctime", "core.checkstat"].contains($0) }
+    /// A git that says nothing for `limit` seconds is stopped; it only reads.
+    static func gitComparesAll(checkout: String, limit: TimeInterval = 10) -> Bool {
+        guard let output = try? GitProcess.run(
+            ["git", "-C", checkout, "config", "--list", "--name-only", "-z"],
+            environment: ShellEnvironment.shared.env, silenceLimit: limit),
+            output.end == .exited(0) else { return false }
+        return !String(decoding: output.stdout, as: UTF8.self).split(separator: "\0")
+            .contains { ["core.trustctime", "core.checkstat"].contains($0) }
+    }
+
+    /// Whether `path` is on a file system this machine keeps itself, so `lstat`
+    /// says what is so now. One that isn't named here counts as a network drive.
+    static func isOnLocalDisk(_ path: String) -> Bool {
+        #if canImport(Darwin)
+        var info = statfs()
+        guard statfs(path, &info) == 0 else { return false }
+        return withUnsafeBytes(of: info.f_fstypename) { $0.prefix { $0 != 0 }.elementsEqual("apfs".utf8) }
+        #else
+        // Swift's Glibc has no `statfs`. coreutils calls ext4 `ext2/ext3`.
+        guard let output = try? GitProcess.run(
+            ["stat", "-f", "-c", "%T", path], environment: ShellEnvironment.shared.env, silenceLimit: 10),
+            output.end == .exited(0) else { return false }
+        return ["ext2/ext3", "xfs", "btrfs", "f2fs", "zfs", "tmpfs", "overlayfs"]
+            .contains(String(decoding: output.stdout, as: UTF8.self).trimmingCharacters(in: .newlines))
+        #endif
     }
 
     // MARK: - Times
