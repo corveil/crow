@@ -144,8 +144,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
 | [`crow machine set`](#crow-machine-set) | Say whether this machine stays up, for the machine picker |
 | [`crow machine show`](#crow-machine-show) | Show the machine id, the label and each heartbeat destination's last result |
-| [`crow machines`](#crow-machines) | Your machines registered in Corveil, and how the machine picker weighs them |
+| [`crow machines`](#crow-machines) | Your machines: those registered in Corveil, how the machine picker weighs them, and the Crows on your tailnet |
 | [`crow machines list`](#crow-machines-list) | List your registered machines: online, workspaces, agents and whether each takes dispatch |
+| [`crow machines peers`](#crow-machines-peers) | List your other Crows, found on your tailnet |
 | [`crow machines picks`](#crow-machines-picks) | Sum the machine picks of the last few days: each machine's share |
 | [`crow machines weight`](#crow-machines-weight) | Set how much this machine's picker likes sending work to a machine |
 | [`crow mark-in-review`](#crow-mark-in-review) | Move a session to In Review |
@@ -2570,13 +2571,13 @@ Prints {machine_id, label, label_source, always_on, always_on_source, flag, inte
 
 ## `crow machines`
 
-Your machines registered in Corveil, and how the machine picker weighs them.
+Your machines: those registered in Corveil, how the machine picker weighs them, and the Crows on your tailnet.
 
 ```
-crow machines <list|weight|picks>
+crow machines <list|weight|picks|peers>
 ```
 
-Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [`picks`](#crow-machines-picks).
+Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [`picks`](#crow-machines-picks), [`peers`](#crow-machines-peers).
 
 ---
 
@@ -2597,6 +2598,24 @@ With the machines.picker trial on, each machine also has its score inputs (cores
 | `--workspace` | `<workspace>` | no | Score for a session in this workspace (machines.picker) |
 | `--agent` | `<agent>` | no | Score for a session with this agent kind (machines.picker) |
 | `--mode` | `<mode>` | no | work, explore, review or manager (machines.picker) |
+
+---
+
+## `crow machines peers`
+
+List your other Crows, found on your tailnet.
+
+```
+crow machines peers [--refresh]
+```
+
+While the machines.tailnet trial flag is on, crowd reads tailscale status once a minute and asks each of your online Macs and Linux machines whether it runs Crow, at https://<its tailnet name>. Only a Crow with the flag on too, behind tailscale serve on port 443, says so. Nothing secret is sent. Needs no Corveil.
+
+Prints {version, flag, tailscale: {state, error, checked_at}, this_machine, peers, others}. Each peer has machine_id, label, build, protocol, web_url, node, node_id, os, owner, online, reachable, path (direct or relayed, null while idle), last_seen_at, last_ok_at and last_error. A machine that went away stays listed with reachable false until crowd restarts. others are your machines that aren't in peers, with the reason: offline, not_asked, no_answer, not_crow, this_machine_id or duplicate_machine_id. this_machine.web_url is this Crow's own tailnet address, and hint says what keeps the others from finding it. With the flag off, nothing is asked and the lists are empty.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--refresh` | — | no | Ask every machine now, instead of printing the last answers |
 
 ---
 

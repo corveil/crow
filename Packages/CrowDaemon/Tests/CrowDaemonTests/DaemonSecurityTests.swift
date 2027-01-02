@@ -1276,7 +1276,7 @@ import CrowPersistence
                 == "setting whether this machine stays up is local-only")
         }
         // Weights stay on this machine and spend no key; the pick log is a read.
-        for method in ["machines-weight-set", "machines-picks-get"] {
+        for method in ["machines-weight-set", "machines-picks-get", "machines-peers-get"] {
             let req = JSONRPCRequest(id: 1, method: method, params: ["machine": .string("this"), "weight": .string("prefer")])
             #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
         }

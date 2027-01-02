@@ -89,7 +89,9 @@ func makeBoardHandlers(
             if tracker != nil {
                 return await MainActor.run { ReviewsPayload.build(appState: appState) }
             }
-            let empty: [String: JSONValue] = ["reviews": .array([]), "loading": .bool(false), "unseen": .int(0)]
+            let empty: [String: JSONValue] = [
+                "reviews": .array([]), "loading": .bool(false), "loaded": .bool(false), "unseen": .int(0),
+            ]
             return empty
         },
 

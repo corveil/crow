@@ -127,7 +127,7 @@ struct FleetPushServiceTests {
                 return ["sessions": .array(rows.value.map(JSONValue.object))]
             case "list-sessions-live": return ["sessions": .object([:])]
             case "page-list": return ["pages": .array([])]
-            case "list-reviews": return ["reviews": .array([])]
+            case "list-reviews": return ["reviews": .array([]), "loaded": .bool(true)]
             default: return [:]
             }
         }

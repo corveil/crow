@@ -130,6 +130,9 @@ public enum ReviewsPayload {
         return [
             "reviews": .array(reviews),
             "loading": .bool(appState.isLoadingReviews),
+            // False until the first poll that read the reviews since crowd
+            // started: until then an empty list isn't an answer (crow#1928).
+            "loaded": .bool(appState.reviewsLoaded),
             "unseen": .int(appState.unseenReviewCount),
             "group_counts": .object(groupCounts),
             "group_order": .array(ReviewGroup.displayOrder.map { .string($0.rawValue) }),

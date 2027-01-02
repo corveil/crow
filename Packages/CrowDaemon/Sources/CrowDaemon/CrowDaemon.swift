@@ -816,8 +816,14 @@ public enum CrowDaemon {
         // to average CPU over.
         let hostSampler = HostResourceSampler.live()
         hostSampler.prime()
+        // Finds the operator's other Crows on Tailscale, and this machine's own
+        // address there, which the heartbeat sends (ADR 0055). Idle until
+        // `machines.tailnet` is on.
+        let tailnetPeers = TailnetPeerService(devRoot: options.devRoot, httpPort: options.httpPort)
+        _ = tailnetPeers.start()
         let machineHeartbeat = MachineHeartbeatService(
-            devRoot: options.devRoot, resources: { hostSampler.sample() })
+            devRoot: options.devRoot, resources: { hostSampler.sample() },
+            webURL: { await tailnetPeers.webURL() })
         _ = machineHeartbeat.start()
 
         // The live-state push (crow#1825). Idle until `machines.fleet` and
@@ -1186,6 +1192,7 @@ public enum CrowDaemon {
             fleetPush: fleetPush,
             machineDispatch: machineDispatch,
             hostSampler: hostSampler,
+            tailnetPeers: tailnetPeers,
             releases: releases,
             webPush: webPush,
             webhooks: webhooks,
@@ -1334,6 +1341,8 @@ public enum CrowDaemon {
             // of the web UI.
             consentLimiter: LoginRateLimiter(),
             registrationLimiter: LoginRateLimiter(max: 20, window: 60))
+        // Who this machine is, for the operator's other Crows (ADR 0055).
+        MachineDescriptorRoute.mount(on: httpRouter, devRoot: options.devRoot)
         let brandDevRoot = options.devRoot
         StaticAssets.mount(
             on: httpRouter, webDir: options.webDir, skins: skinSources,

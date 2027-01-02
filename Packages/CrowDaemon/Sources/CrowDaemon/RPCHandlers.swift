@@ -123,6 +123,9 @@ func makeCommandRouter(
     // Nil, the default: the picker scores this machine with no sample, so
     // Automatic passes it over.
     hostSampler: HostResourceSampler? = nil,
+    // Finds the operator's other Crows on Tailscale (ADR 0055). Nil, the
+    // default: `machines-peers-get` answers with an application error.
+    tailnetPeers: TailnetPeerService? = nil,
     // The release records and recipes (crow#2015). Nil, the default: every
     // `release-*` RPC answers with an application error, so a test router
     // stays off the operator's records. Production passes `.live`.
@@ -164,7 +167,7 @@ func makeCommandRouter(
     handlers.merge(
         makeSnapshotHandlers(
             appState: appState, store: store, rebuildScorecard: rebuildScorecard, devRoot: devRoot,
-            ciQueue: ciQueue, mergeTrain: mergeTrain)
+            ciQueue: ciQueue, mergeTrain: mergeTrain, tracker: tracker)
     ) { existing, _ in existing }
     handlers.merge(makeSecretsHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
@@ -238,6 +241,7 @@ func makeCommandRouter(
         host: .live(
             devRoot: devRoot, heartbeat: machineHeartbeat, runtime: agentRuntimeStatus, update: versionUpdateService)
     ))) { existing, _ in existing }
+    handlers.merge(makeTailnetPeerHandlers(service: tailnetPeers)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(
         devRoot: devRoot, sdkHost: { await agentRuntimeStatus?.status() })) { existing, _ in existing }
