@@ -21,7 +21,7 @@ extension ExperimentSpec {
         metric: "Of the operator's machines that run Crow, the share crow machines peers lists as reachable while "
             + "they are online (target: all), and addresses typed by hand (target: none).",
         scope: .global,
-        issue: 2113)
+        issue: 2117)
 }
 
 /// What `tailscale status --json` says, cut to what Crow uses.
