@@ -310,14 +310,26 @@ struct TerminalCockpit: Sendable {
     /// the wheel deterministically, independent of tmux's per-client delta. The
     /// sequence is inert on a plain-shell surface — `swallowMouseMode` drops DECSET
     /// 1000–1016 there — so it is safe to emit on every `select-window`.
-    func mouseModeReArmData(group: String, index: Int) -> Data? {
+    ///
+    /// `isShell` comes in the same tmux call: the window option crowd sets for an
+    /// agent, which is also where `list-terminals` gets `agent_surface`, so the
+    /// page and the daemon agree. A failed read is not a shell.
+    func selectedPane(group: String, index: Int) -> (mouseModes: Data?, isShell: Bool) {
         guard let raw = try? controller.displayMessage(
             target: "\(group):\(index)",
             // Order: standard(1000) button(1002) any(1003) utf8(1005) sgr(1006).
-            format: "#{mouse_standard_flag}#{mouse_button_flag}#{mouse_any_flag}#{mouse_utf8_flag}#{mouse_sgr_flag}")
-        else { return nil }
-        return Self.mouseModeReArmSequence(flags: raw.trimmingCharacters(in: .whitespacesAndNewlines))
-            .map { Data($0.utf8) }
+            format: "#{mouse_standard_flag}#{mouse_button_flag}#{mouse_any_flag}#{mouse_utf8_flag}#{mouse_sgr_flag}"
+                + " #{alternate-screen}")
+        else { return (nil, false) }
+        return Self.parseSelectedPane(raw)
+    }
+
+    /// Parse `"<five mouse flags> <alternate-screen>"`. Pure, so it's
+    /// unit-testable. Anything but a clear "off" is not a shell.
+    static func parseSelectedPane(_ raw: String) -> (mouseModes: Data?, isShell: Bool) {
+        let parts = raw.split(whereSeparator: \.isWhitespace)
+        let modes = parts.first.flatMap { mouseModeReArmSequence(flags: String($0)) }
+        return (modes.map { Data($0.utf8) }, parts.count == 2 && parts[1] == "0")
     }
 
     /// Build the DECSET enables for a `#{mouse_*_flag}` string. Pure (no tmux) so
