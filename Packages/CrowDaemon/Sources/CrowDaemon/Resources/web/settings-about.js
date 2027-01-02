@@ -105,7 +105,7 @@
   // Every machine's build, and how far behind it is.
   function machinesSection() {
     const box = el('div', 'st-machine-builds');
-    const head = el('div', 'st-row');
+    const head = el('div', 'st-field');
     const again = el('button', 'action-btn', 'Ask again');
     again.type = 'button';
     head.append(el('div', 'st-label', 'Your machines'), again);
