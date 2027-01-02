@@ -2033,13 +2033,13 @@ The JSON is on stdout; each problem and its fix are also on stderr, one under th
 | `heartbeat` | `machines.identity`, and each Corveil gateway's last heartbeat |
 | `dispatch` | `machines.dispatch` and this machine's opt-in (`crow machine dispatch enable`) |
 | `key` | Whether each gateway's key can be read, `op://` included, and its Corveil accepts it |
-| `sdk_runtime` | Whether it is on for work sessions and can start Claude Code; a task without a ticket needs it |
+| `sdk_runtime` | Whether it stops any work this machine takes (`--kinds`): a task without a ticket needs it on for work sessions, and a kind that is set to run on it needs it to start Claude Code. Other agents go back to a terminal, so they aren't stopped |
 | `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
 | `clone` | Whether an issue for each repo the workspace names (always-include and auto-review) opens in a clone here, by the rule `start-work` uses: a fork in the repo's folder, or a clone outside the dev root, doesn't count. Also where its Jira tickets open, clones no workspace tracks, and repos that open in another workspace. A pattern such as `acme/*` names no one repo, so it isn't checked |
 | `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. When port 443 already serves something else, the fix uses another port |
 
 - `fail`: no work starts here, or none for that workspace or gateway. `warn`: some work is refused, or your other machines can't open this Crow.
-- Without `--workspace` it checks the workspaces dispatch is on for, or those that upload session logs when dispatch was never set up.
+- Without `--workspace` it checks the workspaces dispatch is on for, with their gateways' keys and heartbeats, or those that upload session logs when dispatch was never set up. Another workspace's locked key isn't a finding.
 - Corveil doesn't tell a machine whether its `crow_dispatch` switch is on for the org. `crow dispatch` says so when you send.
 
 #### `crow machine label`

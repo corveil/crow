@@ -141,13 +141,16 @@ struct MachineDoctor: Sendable {
         }
 
         async let build = Self.build(host.build(), update: host.update())
-        async let keys = keyChecks(config, only: only == nil ? nil : names.first)
-        async let runtime = runtimeChecks(config)
+        // Nothing chosen yet: as if every kind that works on a repo were.
+        let chosen = settings?.kinds ?? []
+        let kinds = chosen.isEmpty ? [.work, .explore, .review] : chosen
+        async let keys = keyChecks(config, names: names)
+        async let runtime = runtimeChecks(config, kinds: kinds)
         async let tailscale = tailscaleChecks(config)
 
         var checks = [await build]
         checks += Self.heartbeat(
-            config: config, statuses: await host.heartbeats(), only: only == nil ? nil : names.first, now: host.now())
+            config: config, statuses: await host.heartbeats(), names: names, now: host.now())
         checks.append(Self.dispatch(config: config, settings: settings, only: only == nil ? nil : names.first))
         let (keyResults, secrets) = await keys
         checks += keyResults
@@ -157,7 +160,7 @@ struct MachineDoctor: Sendable {
                 .workspace, .fail, "no workspace uploads session logs to a Corveil gateway, so no run can reach this machine",
                 fix: "crow workspace edit --workspace <name> --upload-session-logs true (this also uploads its sessions' transcripts)"))
         }
-        for name in names { checks += workspaceChecks(name, config: config, kinds: settings?.kinds) }
+        for name in names { checks += workspaceChecks(name, config: config, kinds: kinds) }
         checks += await tailscale
         // A server can echo a key back in its error.
         return checks.map { check in
@@ -189,13 +192,13 @@ struct MachineDoctor: Sendable {
     // MARK: Heartbeat and opt-in
 
     static func heartbeat(
-        config: AppConfig, statuses: [MachineHeartbeatService.DestinationStatus], only: String?, now: Date
+        config: AppConfig, statuses: [MachineHeartbeatService.DestinationStatus], names: [String], now: Date
     ) -> [MachineDoctorCheck] {
         guard ExperimentFlags.isOn(.machinesIdentity, in: config) else {
             return [.init(.heartbeat, .fail, "machines.identity is off, so Corveil doesn't know this machine",
                           fix: "crow flag on machines.identity")]
         }
-        let mine = statuses.filter { only.map($0.workspaces.contains) ?? true }
+        let mine = statuses.filter { !Set($0.workspaces).isDisjoint(with: names) }
         guard !mine.isEmpty else {
             return [.init(.heartbeat, .fail, "no heartbeat goes to Corveil: no workspace's gateway could be used yet",
                           fix: "Fix the key and workspace checks below, wait 30 s and run this again")]
@@ -273,13 +276,14 @@ struct MachineDoctor: Sendable {
 
     // MARK: Keys
 
-    /// Each gateway's key: readable, and accepted by its Corveil. Gateways
+    /// The key of each gateway that serves one of `names`: readable, and
+    /// accepted by its Corveil. Gateways
     /// are asked at once, each reading its own key, so one locked reference
     /// or silent gateway costs only its own wait. Returns the keys too, for
     /// redacting.
-    private func keyChecks(_ config: AppConfig, only: String?) async -> ([MachineDoctorCheck], [String]) {
+    private func keyChecks(_ config: AppConfig, names: [String]) async -> ([MachineDoctorCheck], [String]) {
         var scoped = config
-        if let only { scoped.workspaces = config.workspaces.filter { $0.name == only } }
+        scoped.workspaces = config.workspaces.filter { names.contains($0.name) }
         // Read anew, not from the picker's cache: the operator may have just fixed it.
         let secrets = DispatchSecretCache(resolve: host.resolveSecret)
         let tasks = dispatchKeyGroups(scoped).map { group in
@@ -346,32 +350,80 @@ struct MachineDoctor: Sendable {
 
     // MARK: SDK runtime
 
-    private func runtimeChecks(_ config: AppConfig) async -> [MachineDoctorCheck] {
-        guard config.sdkRuntime.runtime(for: .work) == .sdk else {
-            return [.init(.sdkRuntime, .warn, "off for work sessions, so a task sent here without a ticket is refused",
-                          fix: "crow agents set --sdk-runtime true --work-runtime sdk")]
-        }
-        return [Self.runtime(await host.runtime())]
+    /// Work this machine takes, and the session it would start.
+    private struct Taken {
+        var what: String
+        var kind: SessionKind
+        var agent: AgentKind
+        /// Whether it is refused while the runtime is off for its kind.
+        /// Otherwise it starts in a terminal then.
+        var needsSDK = false
     }
 
-    static func runtime(_ status: AgentRuntimeStatus?) -> MachineDoctorCheck {
-        guard let status else {
-            return .init(.sdkRuntime, .warn, "on for work sessions, but this crowd can't check whether it runs",
-                         fix: "crow agents runtime-status --refresh")
+    private static func taken(_ kinds: [MachineDispatchMode], config: AppConfig) -> [Taken] {
+        var out: [Taken] = []
+        let coding = config.agentKind(for: .work)
+        // Antigravity is refused behind any gateway (`workspaceChecks`),
+        // whatever the runtime.
+        if kinds.contains(.work) || kinds.contains(.explore), coding != .antigravity {
+            out.append(Taken(what: "work on an issue", kind: .work, agent: coding))
         }
-        // `spawn-child` starts Claude Code for a dispatched task.
-        guard status.ready(for: .claude) else {
-            return .init(.sdkRuntime, .fail, "on for work sessions, but it can't start Claude Code here: "
-                + status.problems(for: .claude).joined(separator: " "),
-                         fix: "Fix what it names, then check with crow agents runtime-status --refresh")
+        // `spawn-child` starts Claude Code for it, whatever the coding agent.
+        if kinds.contains(.work) {
+            out.append(Taken(what: "tasks without a ticket", kind: .work, agent: .claudeCode, needsSDK: true))
         }
-        return .init(.sdkRuntime, .ok, "on for work sessions, and it can start Claude Code here")
+        if kinds.contains(.review) {
+            out.append(Taken(what: "reviews", kind: .review, agent: config.agentKind(for: .review)))
+        }
+        if kinds.contains(.manager) {
+            out.append(Taken(what: "Managers", kind: .manager, agent: config.agentKind(for: .manager)))
+        }
+        return out
+    }
+
+    /// What the SDK runtime stops, of the work this machine takes. Each kind
+    /// of session has its own runtime setting and agent. An agent that
+    /// `SDKRuntimeSettings.needsHostCheck` names goes to a terminal when this
+    /// host can't start it on the SDK, so only Claude Code is stopped by that.
+    private func runtimeChecks(_ config: AppConfig, kinds: [MachineDispatchMode]) async -> [MachineDoctorCheck] {
+        let taken = Self.taken(kinds, config: config)
+        guard !taken.isEmpty else { return [] }
+        let sdk = config.sdkRuntime
+        let off = taken.filter { $0.needsSDK && sdk.runtime(for: $0.kind) != .sdk }
+        let held = taken.filter {
+            sdk.runtime(for: $0.kind) == .sdk && SDKRuntimeSettings.supports(agent: $0.agent, kind: $0.kind)
+                && !SDKRuntimeSettings.needsHostCheck(agent: $0.agent)
+        }
+        let host = held.isEmpty ? nil : await self.host.runtime()
+        let stopped = host?.ready(for: .claude) == false ? held : []
+        // A fail only when nothing this machine takes can start.
+        let status: MachineDoctorCheck.Status = off.count + stopped.count == taken.count ? .fail : .warn
+        func list(_ items: [Taken]) -> String { items.map(\.what).joined(separator: ", ") }
+
+        var out: [MachineDoctorCheck] = []
+        if !off.isEmpty {
+            out.append(.init(.sdkRuntime, status, "off for work sessions, so \(list(off)) are refused. The fix also starts "
+                + "every new coding session here on it",
+                             fix: "crow agents set --sdk-runtime true --work-runtime sdk"))
+        }
+        if let host, !stopped.isEmpty {
+            out.append(.init(.sdkRuntime, status, "it can't start Claude Code here, which stops \(list(stopped)): "
+                + host.problems(for: .claude).joined(separator: " "),
+                             fix: "Fix what it names, then check with crow agents runtime-status --refresh"))
+        }
+        if !held.isEmpty, host == nil {
+            out.append(.init(.sdkRuntime, .warn, "this crowd can't check whether it can start \(list(held))",
+                             fix: "crow agents runtime-status --refresh"))
+        }
+        guard out.isEmpty else { return out }
+        return [.init(.sdkRuntime, .ok, held.isEmpty
+            ? "nothing this machine takes needs it" : "it can start Claude Code here, for \(list(held))")]
     }
 
     // MARK: Workspaces and clones
 
     private func workspaceChecks(
-        _ name: String, config: AppConfig, kinds: [MachineDispatchMode]?
+        _ name: String, config: AppConfig, kinds: [MachineDispatchMode]
     ) -> [MachineDoctorCheck] {
         guard let workspace = config.workspaces.first(where: { $0.name == name }) else {
             return [.init(.workspace, .fail, name, "dispatch is on for it, but it isn't configured on this machine",
@@ -394,11 +446,16 @@ struct MachineDoctor: Sendable {
                 fix: "crow workspace edit --workspace \(Self.word(name)) --upload-session-logs true "
                     + "(this also uploads its sessions' transcripts)"))
         }
-        // Nothing chosen yet: as if every kind were.
-        let kinds = (kinds ?? []).isEmpty ? [.work, .explore, .review] : kinds ?? []
         // A Manager needs no repo, and a review gets a clone of its own.
         let takesRepos = kinds.contains { $0 != .manager }
         let needsClones = kinds.contains(.work) || kinds.contains(.explore)
+        if needsClones, let why = AgentRuntimeEnvironment.noRouteRefusal(
+            for: workspace.gateway, agent: config.agentKind(for: .work)) {
+            // Tasks without a ticket, reviews and Managers don't use the coding agent.
+            problems.append(.init(.workspace, kinds.allSatisfy { $0 == .explore } ? .fail : .warn, name,
+                                  "work on an issue for it is refused: \(why)",
+                                  fix: "Choose another agent for coding sessions: crow agents set --work claude-code"))
+        }
         let clones = needsClones && hasFolder ? host.clones(folder) : []
         let jira = needsClones ? jiraTickets(workspace, clones: clones, config: config) : .none
         if takesRepos, (workspace.alwaysInclude + workspace.autoReviewRepos).isEmpty,

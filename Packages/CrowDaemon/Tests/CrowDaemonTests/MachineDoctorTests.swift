@@ -189,6 +189,7 @@ struct MachineDoctorTests {
             [Status(baseURL: "https://corveil.example", workspaces: ["Acme"], lastError: "HTTP 500", consecutiveFailures: 2),
              Status(baseURL: "https://other.example", workspaces: ["Beta"])]
         }
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme", "Beta"], kinds: [.review]))
         #expect(try await f.checks(.heartbeat).map(\.status) == [.fail, .warn])
     }
 
@@ -246,6 +247,22 @@ struct MachineDoctorTests {
 
     // MARK: Keys
 
+    /// A locked key or silent heartbeat of a workspace dispatch isn't on for
+    /// stops no run, so it isn't asked about.
+    @Test func onlyTheGatewaysOfTheCheckedWorkspacesAreAsked() async throws {
+        var f = try fixture()
+        f.config.value.workspaces.append(WorkspaceInfo(
+            name: "Beta", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: "https://other.example", customHeaders: ["x-citadel-api-key": "op://Vault/locked/key"])))
+        f.host.heartbeats = {
+            [Status(baseURL: "https://corveil.example", workspaces: ["Acme"], lastOKAt: Self.t0),
+             Status(baseURL: "https://other.example", workspaces: ["Beta"], lastError: "HTTP 500", consecutiveFailures: 2)]
+        }
+        let checks = try await f.checks()
+        #expect(checks.allSatisfy { $0.status == .ok }, "\(checks)")
+        #expect(try await f.checks("Beta").contains { $0.area == .key && $0.status == .fail })
+    }
+
     @Test func aKeyThatCantBeReadAsksNobody() async throws {
         var f = try fixture()
         f.host.resolveSecret = { _ in nil }
@@ -269,20 +286,90 @@ struct MachineDoctorTests {
 
     // MARK: SDK runtime
 
-    @Test func theSDKRuntimeOffWarnsAndOneThatCantStartFails() async throws {
+    /// Claude Code can't start: Node is missing.
+    static func noNode() -> AgentRuntimeStatus {
+        var status = ready()
+        status.node = .init(found: false, ok: false, problem: "Node.js was not found.")
+        return status
+    }
+
+    /// `fail` only when nothing this machine takes can start.
+    @Test func theSDKRuntimeIsJudgedByTheWorkThisMachineTakes() async throws {
+        typealias Case = (kinds: [MachineDispatchMode], sdk: [String: AgentRuntime], coding: AgentKind, status: MachineDoctorCheck.Status)
+        let cases: [Case] = [
+            // On for work sessions, which it takes: nothing starts.
+            ([.work], ["work": .sdk], .claudeCode, .fail),
+            ([.explore], ["work": .sdk], .claudeCode, .fail),
+            // Its reviews still start, in a terminal.
+            ([.work, .review], ["work": .sdk], .claudeCode, .warn),
+            // Codex works on an issue in a terminal; a task without one needs Claude Code.
+            ([.work], ["work": .sdk], .codex, .warn),
+            ([.explore], ["work": .sdk], .codex, .ok),
+            // Reviews and Managers have a runtime of their own.
+            ([.review], ["work": .sdk], .claudeCode, .ok),
+            ([.manager], ["work": .sdk], .claudeCode, .ok),
+            ([.review], ["review": .sdk], .claudeCode, .fail),
+            ([.manager], ["manager": .sdk], .claudeCode, .fail),
+            ([.review, .manager], ["manager": .sdk], .claudeCode, .warn),
+            // Off for work sessions: only a task without a ticket is refused.
+            ([.work], [:], .claudeCode, .warn),
+            ([.review, .manager, .explore], [:], .claudeCode, .ok),
+        ]
         var f = try fixture()
-        f.host.runtime = {
-            var status = Self.ready()
-            status.node = .init(found: false, ok: false, problem: "Node.js was not found.")
-            return status
+        f.host.runtime = { Self.noNode() }
+        for c in cases {
+            try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: c.kinds))
+            f.config.value.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: c.sdk)
+            f.config.value.agentsByKind = ["work": c.coding]
+            #expect(try await f.checks(.sdkRuntime).map(\.status) == [c.status], "\(c)")
         }
+    }
+
+    @Test func theSDKRuntimeSaysWhatItStopsAndHowToFixIt() async throws {
+        var f = try fixture()
+        f.host.runtime = { Self.noNode() }
         let broken = try #require(try await f.checks(.sdkRuntime).first)
-        #expect(broken.status == .fail)
-        #expect(broken.text.contains("Node.js was not found."))
+        #expect(broken.text == "it can't start Claude Code here, which stops work on an issue, tasks without a ticket: Node.js was not found.")
         f.config.value.sdkRuntime.enabled = false
         let off = try #require(try await f.checks(.sdkRuntime).first)
-        #expect(off.status == .warn)
+        #expect(off.text.contains("tasks without a ticket are refused"))
         #expect(off.fix == "crow agents set --sdk-runtime true --work-runtime sdk")
+        // A crowd with no host check says so, and doesn't call it broken.
+        f.config.value.sdkRuntime.enabled = true
+        f.host.runtime = { nil }
+        #expect(try await f.checks(.sdkRuntime).map(\.status) == [.warn])
+    }
+
+    /// What the doctor calls fine for a review-only machine, the policy starts.
+    @Test func aReviewOnlyMachineWithoutNodePassesAsThePolicyDoes() async throws {
+        var f = try fixture()
+        f.host.runtime = { Self.noNode() }
+        let settings = MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.review])
+        try f.identity.setDispatch(settings)
+        #expect(try await f.checks().allSatisfy { $0.status == .ok })
+        let run = CrowSessionRun(
+            id: "0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10", kind: CrowSessionRun.kind, status: "queued", attempts: 0,
+            workspace: "Acme", mode: "review", prURL: "https://github.com/acme/widgets/pull/3")
+        let refusal = policyRefusalHere(
+            run, settings: settings, machineID: "m",
+            destination: .init(id: "d", baseURL: "https://corveil.example", apiKey: Self.key, workspaces: ["Acme"]),
+            config: f.config.value, placement: DispatchPlacement(workspaceForIssue: { _ in nil }, hasClone: { _, _ in false }),
+            installedAgents: [], startsLastHour: 0)
+        #expect(refusal == nil)
+    }
+
+    /// `start-work` refuses Antigravity behind a gateway, which every
+    /// workspace a run reaches has.
+    @Test func aCodingAgentTheGatewayCantRouteIsTold() async throws {
+        let f = try fixture()
+        f.config.value.agentsByKind = ["work": .antigravity]
+        let row = try #require(try await f.checks(.workspace).first)
+        #expect(row.status == .warn && row.text.contains("work on an issue for it is refused"))
+        #expect(row.fix?.contains("crow agents set --work claude-code") == true)
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.explore]))
+        #expect(try await f.checks(.workspace).map(\.status) == [.fail])
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.review]))
+        #expect(try await f.checks(.workspace).map(\.status) == [.ok])
     }
 
     // MARK: Workspaces and clones
