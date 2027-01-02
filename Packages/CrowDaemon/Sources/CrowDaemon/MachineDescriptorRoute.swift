@@ -1,6 +1,9 @@
 import CrowCore
 import CrowPersistence
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import HTTPTypes
 import Hummingbird
 import NIOCore
