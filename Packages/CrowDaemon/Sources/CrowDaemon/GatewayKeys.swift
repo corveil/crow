@@ -29,6 +29,8 @@ final class GatewayKeys: @unchecked Sendable {
     private var rejected: Set<String> = []
     /// When each reference's last read failed.
     private var failedAt: [String: Date] = [:]
+    /// When each reference was last read.
+    private var readAt: [String: Date] = [:]
     private let resolve: @Sendable (String) -> String?
     private let now: @Sendable () -> Date
     let retry: TimeInterval
@@ -42,8 +44,8 @@ final class GatewayKeys: @unchecked Sendable {
         self.retry = retry
     }
 
-    struct Resolution {
-        var list: [MachineHeartbeatService.Destination]
+    struct Resolution<Destination> {
+        var list: [Destination]
         /// An opted-in workspace has no key because its `op://` read failed.
         var unresolved: Bool
         /// The references to read now: never read, or a rejected key's, and
@@ -54,12 +56,35 @@ final class GatewayKeys: @unchecked Sendable {
         var unread: Bool
     }
 
-    /// The destinations of `config` from the keys read so far. Reads nothing.
-    func destinations(in config: AppConfig) -> Resolution {
+    /// The heartbeat's destinations of `config` from the keys read so far.
+    /// Reads nothing.
+    func destinations(in config: AppConfig) -> Resolution<MachineHeartbeatService.Destination> {
+        resolution { MachineHeartbeatService.destinations(in: config, resolveSecret: $0).0 }
+    }
+
+    /// Dispatch's destinations of `config` (``DispatchDestination``), the same
+    /// way. A machine key's reference that holds something else is read again
+    /// every ``retry``: fixing the item in 1Password is enough.
+    func dispatchDestinations(in config: AppConfig) -> Resolution<DispatchDestination> {
+        var out = resolution { DispatchDestination.all(in: config, resolveSecret: $0).0 }
+        let at = now()
+        for workspace in config.workspaces where workspace.uploadSessionLogs {
+            guard let stored = workspace.gateway?.machineKey, CorveilMachineKey.isReference(stored) else { continue }
+            let reference = stored.trimmingCharacters(in: .whitespacesAndNewlines)
+            let due = lock.withLock {
+                guard let key = known[reference], !CorveilMachineKey.isKey(Self.bare(key)) else { return false }
+                return at.timeIntervalSince(readAt[reference] ?? .distantPast) >= retry
+            }
+            if due { out.toRead.insert(reference) }
+        }
+        return out
+    }
+
+    private func resolution<D>(_ build: ((String) -> String?) -> [D]) -> Resolution<D> {
         let at = now()
         var toRead: Set<String> = []
         var failed = false, unread = false
-        let (list, _) = MachineHeartbeatService.destinations(in: config) { reference in
+        let list = build { reference in
             lock.withLock {
                 let due = failedAt[reference].map { at.timeIntervalSince($0) >= retry } ?? true
                 if let key = known[reference] {
@@ -91,6 +116,7 @@ final class GatewayKeys: @unchecked Sendable {
             let key = resolve(reference)
             let at = now()
             lock.withLock {
+                readAt[reference] = at
                 if let key {
                     known[reference] = key
                     rejected.remove(Self.bare(key))

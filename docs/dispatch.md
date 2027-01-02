@@ -130,6 +130,91 @@ With two gateways, the machine can start up to twice each limit.
 While the flag is on, the heartbeat also carries `capabilities.dispatch:
 {enabled, workspaces, kinds}` for the workspaces that destination serves.
 
+## The key it uses
+
+Corveil refuses a gateway key on the dispatch calls. So dispatch needs one of:
+
+- **A machine key** (recommended, [ADR 0057](adr/0057-machine-key-for-dispatch.md)). It may
+  only list, claim, complete and send its owner's own Crow sessions. crowd
+  sends it on the dispatch calls alone: to list, read, claim, heartbeat and
+  complete a run, to send one, to list your machines, and to ask whose key it
+  is. Registering this machine, its heartbeat, the live-session push and log
+  uploads keep using the gateway key, and so do your agents. No agent ever
+  gets the machine key.
+- **A full-access key as the workspace's gateway key.** This is what dispatch
+  uses when no machine key is set. Every agent in the workspace has that key
+  in its environment, and it can read and change your whole org.
+
+**Before you start:** every server of your Corveil must support machine keys.
+An older one refuses them, and so can one that is only partly updated. Create
+no machine key before then.
+
+**Create.** In Corveil, as yourself: `POST /api/keys` with `"kind":
+"machine"`, or the `corveil` CLI. Nobody can create one for you, and Crow's
+Connect can't create one yet. Make one for each machine, so that losing a
+machine means revoking one key. Then, on that machine:
+
+```bash
+crow gateway machine-key set --workspace Acme                  # asks for the key, without showing it
+crow gateway machine-key set --workspace Acme --workspace Beta \
+  --op-reference "op://Private/Crow machine key/credential"    # or keep it in 1Password
+crow machine doctor --workspace Acme                           # does Corveil accept it, and is it the right org's?
+crow machine dispatch show                                     # "credential": "machine_key"
+```
+
+**Confirm the org,** for a gateway that Connect didn't make. A run queued in one
+org must never start in another org's workspace, and Corveil won't tell Crow
+which org a plain gateway key belongs to. Until you say, dispatch takes and
+sends nothing there. The doctor names the machine key's org and prints the
+command. Run it only if the workspace's own gateway key is from that org too:
+
+```bash
+crow gateway machine-key confirm-org --workspace Acme --org 3f2b8c1e-0000-4000-8000-00000000000a
+```
+
+From then on, a machine key from any other org is refused. Changing the
+gateway's key or address means confirming again. Crow can't see a change inside
+1Password: if you put another org's gateway key behind the same `op://`
+reference, confirm again yourself. A gateway from Connect needs none of this,
+because Connect knows its org.
+
+Set the key on every workspace that dispatches: one without a machine key still
+uses its gateway key. One key serves all workspaces of the same org. When all
+of them have one, replace the full-access gateway key with a plain gateway key
+and revoke the full-access one.
+
+The key is stored in `config.json` beside the gateway key, and no command, page
+or log shows it again. An agent runs as your own user, so it could still read
+that file: an `op://` reference keeps the key out of it.
+
+**Replace.** Create a second key, run `crow gateway machine-key set` again
+(or change the 1Password item), check `crow machine dispatch show`, then revoke
+the first. A key behind an `op://` reference is read again once Corveil refuses
+the old one.
+
+Let runs in progress finish first (`crow machine dispatch show` lists them).
+Crow files a run under the key it was claimed with, so a completion still
+waiting to be sent when you set, change or clear the key never goes out:
+Corveil fails that run when its lease lapses, though the session itself goes
+on. The same holds for changing a gateway key that dispatch uses.
+
+**Revoke.** Disable or delete the key in Corveil. Its next call is refused.
+**This doesn't stop a run it has already claimed:** Corveil gave that run a
+token of its own, and the session it started goes on. Cancel the run in
+Corveil and stop the session in Crow. `crow gateway machine-key clear` only
+removes the key from this machine, and dispatch then uses the gateway key
+again.
+
+**When it doesn't work,** dispatch for that workspace stops, and `crow machine
+dispatch show` and crowd.log say why: Corveil refused the key, 1Password
+couldn't be read, the stored value isn't a machine key, the key belongs to
+another org than the workspace's gateway, or nobody has confirmed that
+gateway's org. crowd never uses the gateway key in its place.
+
+A gateway edit keeps the machine key while the base URL stays the same. A new
+base URL removes it, because it belongs to the old Corveil, and the answer says
+so.
+
 ## The checks
 
 Before claiming, crowd checks every run against this machine's own settings,
@@ -137,7 +222,7 @@ read as they are at that moment:
 
 | Check | A run fails it when |
 |---|---|
-| `requester` | `requested_by` isn't the user this machine's Corveil key belongs to (`/api/auth/whoami`). While that user isn't known (the gateway's `whoami` hasn't answered since the key was read or rejected, or since dispatch was turned back on), no run is checked at all: each stays queued, neither claimed nor failed, until a poll has the answer, since Corveil gives a run one attempt. An Approve then says so and leaves the card up. |
+| `requester` | `requested_by` isn't the user the workspace's dispatch key belongs to (`/api/auth/whoami`). While that user isn't known (the gateway's `whoami` hasn't answered since the key was read or rejected, or since dispatch was turned back on), no run is checked at all: each stays queued, neither claimed nor failed, until a poll has the answer, since Corveil gives a run one attempt. An Approve then says so and leaves the card up. |
 | `workspace` | The workspace isn't allowlisted, isn't configured here, or isn't served by the Corveil gateway the run was queued on. Each gateway is one org's, so a run queued in one org never starts a session in a workspace on another org's gateway, even when it is pinned to this machine. Two workspaces of one org can each carry their own key on the same Corveil: Corveil lists a run under every key of the org, so a key that doesn't serve the run's workspace leaves it for the key that does (same base URL, same `org_id` by `whoami`) and doesn't fail it. While the other key's org isn't known (its `whoami` hasn't answered, its `op://` key hasn't been read yet, or Corveil sends no `org_id`) the run stays queued; it is never started through a key that doesn't serve its workspace. |
 | `mode` | The mode is unknown or not allowlisted. |
 | `agent` | It names an agent that isn't installed or allowlisted, names one for a review run (`start-review` picks the review's agent itself, and with cross-model review it can take the other model family from the pull request's work session), or names one other than this machine's for a work run (a ticketless one starts Claude Code). Only a manager run chooses its agent. |
@@ -289,8 +374,8 @@ crow dispatch --host "Mac mini" --workspace Acme --repo acme/widgets \
 crow dispatch-status 0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10
 ```
 
-`crow dispatch` queues the run with the Corveil key of the workspace's own
-gateway, and no other: the workspace must be configured on the sending
+`crow dispatch` queues the run with the workspace's own [key](#the-key-it-uses)
+(its machine key, else its gateway's), and no other: the workspace must be configured on the sending
 machine, and if its gateway can't be used there (no session-log upload, or
 an `op://` key that didn't resolve), the send is refused with the reason and
 nothing goes to Corveil. Only that workspace's key is read: another

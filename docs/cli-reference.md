@@ -2032,7 +2032,7 @@ The JSON is on stdout; each problem and its fix are also on stderr, one under th
 | `build` | Whether crowd is behind `main`, by the last comparison (`crow version check` makes a new one) |
 | `heartbeat` | `machines.identity`, and each Corveil gateway's last heartbeat |
 | `dispatch` | `machines.dispatch` and this machine's opt-in (`crow machine dispatch enable`) |
-| `key` | Whether each gateway's key can be read, `op://` included, and its Corveil accepts it and says whose it is |
+| `key` | Whether the key dispatch uses for each gateway can be read, `op://` included, and its Corveil accepts it and says whose it is. That is the [machine key](dispatch.md#the-key-it-uses) where one is set, which must also belong to the gateway's org. If nobody has said which org that is, the fix is the [`confirm-org`](#crow-gateway-machine-key-confirm-org) command to run |
 | `agent` | Whether the agents for the work this machine takes were installed when crowd started |
 | `sdk_runtime` | Whether it stops any work this machine takes (`--kinds`): a task without a ticket needs it on for work sessions, and a kind that is set to run on it needs it to start Claude Code. Other agents go back to a terminal, so they aren't stopped |
 | `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
@@ -2113,7 +2113,7 @@ crow machines list --sessions | jq '.machines[] | {label, sessions: [.sessions[]
 - `dispatch_unconfirmed`: Corveil doesn't report another machine's dispatch opt-in, and a machine that isn't opted in never polls, so a run pinned to it would wait unclaimed until it expires. Automatic never picks such a machine; you can pick it by hand. One that also sends no fresh load sample shows the sample's reason as its `skip`, with `dispatch_confirmed: false`. A machine whose heartbeat's dispatch block reaches here is checked against it instead (`dispatch_off`).
 - A sample's age is counted from the earlier of its `sampled_at` and Corveil's `last_seen_at`, so a machine whose clock runs ahead isn't skipped as `future_sample`.
 - `--workspace` asks only that workspace's gateway and scores each machine for a session there: `--agent` and `--mode` narrow it, and `auto` is the machine Automatic would pick now (`null`, with `auto_error`, when none fits). `--mode manager` scores this machine as a Manager started here; `work`, `explore` and `review` score it as `crow dispatch` does, through its own opt-in, so `auto` is what `crow dispatch --host auto` picks, and `auto_routing: "corveil"` (with `auto: null`) says it would leave the run to Corveil's routing. `best_unconfirmed` names the machine that would have ranked first but was passed over because its opt-in is unknown, with its `skip` and `sampled`. `sampled: false` means it sends no fresh load sample, so it can't be scored and might rank first: it is named unless the best machine that can take the session stays up and it doesn't. The RPC also takes `has_prompt` and `prompt_bytes` (New sends them): without a first message another machine can't take a Manager (`needs_prompt`), and over 16 KB it can't take one at all (`prompt_too_long`). The flags are ignored while the trial is off.
-- `--sessions` adds to each machine the live sessions Corveil has for it, as the [Machines page](machines-map.md) shows them: `id`, `name`, `kind`, `status`, `agent_kind`, `activity`, `activity_since`, `stuck_reasons`, `repo`, `workspace`, `ticket_url`, `pr_url`, `last_seen_at` and `stale`, never what was said in them. They are read only while the `machines.fleet` and `machines.identity` trial flags are on here (`sessions_flag.on` says so; without them no row has `sessions`). An empty list means that none was reported, not that none runs: a machine that doesn't send its sessions looks the same. `sessions` is null, and `sessions_errors` says why, when a gateway couldn't say. It doesn't go with `--workspace`.
+- `--sessions` adds to each machine the live sessions Corveil has for it, as the [Machines page](machines-map.md) shows them: `id`, `name`, `kind`, `status`, `agent_kind`, `activity`, `activity_since`, `stuck_reasons`, `repo`, `workspace`, `ticket_url`, `pr_url`, `last_seen_at` and `stale`, never what was said in them. They are read only while the `machines.fleet` and `machines.identity` trial flags are on here (`sessions_flag.on` says so; without them no row has `sessions`). An empty list means that none was reported, not that none runs: a machine that doesn't send its sessions looks the same. `sessions` is null, and `sessions_errors` says why, when a gateway couldn't say, or its workspace uses a [machine key](dispatch.md#the-key-it-uses), which Corveil doesn't let read sessions. It doesn't go with `--workspace`.
 
 ```json
 {"machines": [
@@ -4468,7 +4468,7 @@ crow gateway get --workspace Corveil --reveal
 | `--workspace` | one of   | Target a workspace's gateway (name or UUID)          |
 | `--reveal`    | no       | Print header values instead of blanking them         |
 
-Returns `{"gateway_set": true, "base_url": "...", "headers": {...}, "codex_upstream": "off"}`, plus `workspace_id` / `workspace_name` for a workspace target.
+Returns `{"gateway_set": true, "base_url": "...", "headers": {...}, "codex_upstream": "off", "machine_key": "none"}`, plus `workspace_id` / `workspace_name` for a workspace target.
 
 ### `crow gateway set`
 
@@ -4519,9 +4519,11 @@ crow gateway set --workspace corveil --base-url https://corveil.io \
 
 Returns `{"saved": true, "gateway_set": true, "codex_upstream": "…"}`. `crow gateway get` reports `codex_upstream` too (`off` when Codex is not routed); it is not a secret, so it is never blanked.
 
+A workspace's [machine key](#crow-gateway-machine-key-set) is kept while the base URL stays the same. A new base URL removes it, and the answer then has `"machine_key_removed": true` and a warning.
+
 ### `crow gateway clear`
 
-Remove a gateway. Agents launched afterwards fall back to vanilla Anthropic (the env vars are explicitly unset, so a global `~/.zshrc` export cannot leak in).
+Remove a gateway, and its machine key with it. Agents launched afterwards fall back to vanilla Anthropic (the env vars are explicitly unset, so a global `~/.zshrc` export cannot leak in).
 
 ```bash
 crow gateway clear --manager
@@ -4532,6 +4534,53 @@ crow gateway clear --workspace Corveil
 | ------------- | -------- | ------------------------------------------- |
 | `--manager`   | one of   | Target the Manager AI gateway               |
 | `--workspace` | one of   | Target a workspace's gateway (name or UUID) |
+
+### `crow gateway machine-key set`
+
+Set or replace the Corveil machine key `crowd` sends on the dispatch calls in place of the gateway key. What it may do, and how to create, replace and revoke one, is in [Dispatch](dispatch.md#the-key-it-uses). No agent gets it, and no command prints it: `crow gateway get` shows `machine_key` as `none`, `set`, `op_reference` or `unusable` (a hand-edited value), also with `--reveal`.
+
+```bash
+crow gateway machine-key set --workspace Corveil            # asks for the key, without showing it
+printf '%s' "$KEY" | crow gateway machine-key set --workspace Corveil --stdin
+crow gateway machine-key set --workspace Corveil --workspace Acme \
+  --op-reference "op://Private/Crow machine key/credential"
+```
+
+| Flag             | Required | Description                                                       |
+| ---------------- | -------- | ----------------------------------------------------------------- |
+| `--workspace`    | yes      | Workspace name or UUID (repeatable). All are changed, or none     |
+| `--stdin`        | no       | Read the key from stdin instead of asking                         |
+| `--op-reference` | no       | Store an `op://` reference, read when the key is needed           |
+
+There is no flag for the key itself: it would be in your shell history and in `ps`. A workspace needs a Corveil gateway first. Returns `{"saved": true, "machine_key": "set", "workspaces": ["Corveil"], "warnings": []}`. A warning names a workspace where dispatch is still without one.
+
+### `crow gateway machine-key confirm-org`
+
+Say which Corveil org a workspace's gateway belongs to, by its id. Needed once for a gateway that Connect didn't make: Crow can't ask Corveil whose a plain gateway key is, and work from one org must never run in another's workspace. Until then dispatch takes and sends nothing there. `crow machine doctor --workspace NAME` names the org the machine key is of. Confirm it only if the workspace's own gateway key is from that org too.
+
+```bash
+crow machine doctor --workspace Corveil
+crow gateway machine-key confirm-org --workspace Corveil --org 3f2b8c1e-0000-4000-8000-00000000000a
+```
+
+```json
+{"saved": true, "machine_key": "set", "machine_key_org": "3f2b8c1e-0000-4000-8000-00000000000a",
+ "workspaces": ["Corveil"], "warnings": []}
+```
+
+A new machine key keeps the confirmation and is checked against it. Changing the gateway's key or base URL removes it. An org other than the one Connect made the gateway for is refused.
+
+### `crow gateway machine-key clear`
+
+Remove the machine key from this machine. Dispatch uses the gateway key again. This doesn't revoke the key: do that in Corveil.
+
+```bash
+crow gateway machine-key clear --workspace Corveil
+```
+
+| Flag          | Required | Description                         |
+| ------------- | -------- | ----------------------------------- |
+| `--workspace` | yes      | Workspace name or UUID (repeatable) |
 
 Returns `{"saved": true, "gateway_set": false}`.
 

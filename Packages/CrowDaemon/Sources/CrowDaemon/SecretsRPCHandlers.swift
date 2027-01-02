@@ -90,13 +90,26 @@ func makeSecretsHandlers(devRoot: String) -> [String: CommandRouter.Handler] {
                         let index = try SecretsRPC.resolveWorkspace(ref, in: config)
                         let merged = applyingCodex(try SecretRoutes.mergingPreservedHeaders(
                             incoming: incoming, stored: config.workspaces[index].gateway).get())
+                        let notes = SecretsRPC.machineKeyNotes(
+                            from: config.workspaces[index].gateway, to: merged)
                         config.workspaces[index].gateway = merged
                         return ["saved": .bool(true), "gateway_set": .bool(merged != nil),
                                 "codex_upstream": .string(merged?.codexUpstream?.rawValue ?? "off"),
                                 "workspace_id": .string(config.workspaces[index].id.uuidString),
                                 "workspace_name": .string(config.workspaces[index].name)]
+                            .merging(notes) { old, _ in old }
                     }
                 }
+            }
+        },
+        // Set or remove the Corveil machine key of one or more workspaces, or
+        // confirm the org their gateways belong to
+        // (ADR 0057): what dispatch sends in place of the gateway key. All of
+        // them or none. Nothing returns the key again.
+        "gateway-machine-key-set": { params in
+            let (refs, change) = try SecretsRPC.decodeMachineKey(params)
+            return try mutateConfig(devRoot: devRoot) { config -> [String: JSONValue] in
+                try SecretsRPC.applyMachineKey(change, to: refs, in: &config)
             }
         },
         // Whether a web-access password is set, and at what PBKDF2 cost. The

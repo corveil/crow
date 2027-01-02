@@ -1087,6 +1087,8 @@ test('results are classified into the contract\'s failure classes', () => {
   // Failure text never carries a credential.
   assert.equal(oneLine('bad key sk-ant-api03-SECRETSECRET\nretry'), 'bad key [redacted] retry');
   assert.equal(oneLine('Authorization: Bearer abcdefghijkl'), 'Authorization: [redacted]');
+  assert.equal(oneLine(`bad key crv_machine_${'0f'.repeat(24)} refused`), 'bad key [redacted] refused');
+  assert.equal(oneLine('bad key sk-citadel-TESTTESTTEST refused'), 'bad key [redacted] refused');
 });
 
 test('a turn in which Claude ended the conversation fails and says so (Agent SDK 0.3.357)', async () => {

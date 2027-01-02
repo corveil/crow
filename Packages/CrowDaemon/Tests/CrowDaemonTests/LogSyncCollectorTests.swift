@@ -728,7 +728,7 @@ import SQLite3
         let claudeRoot: URL
         let codexRoot: URL
 
-        init(gatewayKey: String = "Bearer sk-test") throws {
+        init(gatewayKey: String = "Bearer sk-test", machineKey: String? = nil) throws {
             root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("logsync-1394-\(UUID().uuidString)", isDirectory: true)
             devRoot = root.appendingPathComponent("dev").path
@@ -741,7 +741,7 @@ import SQLite3
                 name: "Corveil", uploadSessionLogs: true,
                 gateway: WorkspaceGateway(
                     baseURL: "https://corveil.example",
-                    customHeaders: ["x-citadel-api-key": gatewayKey]))
+                    customHeaders: ["x-citadel-api-key": gatewayKey], machineKey: machineKey))
         }
 
         var worktreePath: String { devRoot + "/Corveil/crow-1394-thing" }
@@ -1132,6 +1132,28 @@ import SQLite3
         #expect(body.components(separatedBy: TranscriptRedactor.replacement).count - 1 == 2)
         #expect(body.contains("env | grep ANTHROPIC"))
         #expect(body.split(separator: "\n").count == 3)
+    }
+
+    /// ADR 0057: the upload never carries the machine key, as its credential or
+    /// in the transcript: by shape, and by value when it is stored in an odd form.
+    @Test(arguments: ["crv_machine_" + String(repeating: "0f", count: 24), "odd-hand-edited-value"])
+    @MainActor func uploadedTranscriptHasTheMachineKeyRedacted(_ machineKey: String) async throws {
+        let f = try Fixture(gatewayKey: "Bearer sk-citadel-TESTTESTTEST", machineKey: machineKey)
+        defer { try? FileManager.default.removeItem(at: f.root) }
+        let dir = f.claudeDir(f.worktreePath)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try (#"{"type":"tool_result","text":"machineKey: \#(machineKey)"}"# + "\n").write(
+            to: dir.appendingPathComponent("c1.jsonl"), atomically: true, encoding: .utf8)
+        let transport = RecordingTransport()
+        let session = Session(name: "thing", status: .active, kind: .work, agentKind: .claudeCode)
+        await f.collector(transport: transport).uploadBeforeDelete(sessionID: session.id, appState: f.appState(with: session))
+
+        let request = try #require(transport.requests.first)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-citadel-TESTTESTTEST")
+        let sent = try #require(request.httpBody)
+        let body = String(decoding: try #require(Gzip.decompress(sent)), as: UTF8.self)
+        #expect(!body.contains(machineKey))
+        #expect(body.contains("machineKey: \(TranscriptRedactor.replacement)"))
     }
 
     /// Same rule on the per-conversation path a Manager uploads through.

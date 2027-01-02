@@ -92,11 +92,13 @@ struct BackfillService: Sendable {
     /// Upload one reconstructed session through the live path, gating the ticket
     /// REFERENCE on provider validation (decision #3). `upload` is the resolved
     /// `(baseURL, apiKey)` from the chosen workspace's gateway — the same
-    /// destination + credential the live collector uses.
+    /// destination + credential the live collector uses. `machineKeys` are only
+    /// redacted from the transcript (ADR 0057).
     func upload(
         session: BackfillSession,
         upload: (baseURL: String, apiKey: String),
-        maxUploadBytes: Int
+        maxUploadBytes: Int,
+        machineKeys: [String] = []
     ) async -> BackfillUploadOutcome {
         let store = LogSyncLedgerStore.shared(devRoot: devRoot)
         let uid = session.claudeSessionUID
@@ -139,7 +141,7 @@ struct BackfillService: Sendable {
             let file = URL(fileURLWithPath: session.filePath)
             raw = TranscriptNormalizer.normalize(files: [file], format: format, maxBytes: budget)
         }
-        guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: cap, redacting: [upload.apiKey]) }) else {
+        guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: cap, redacting: [upload.apiKey] + machineKeys) }) else {
             return BackfillUploadOutcome(
                 claudeSessionUID: uid, result: .skipped, harness: harness,
                 ownerRepo: session.ownerRepo, reason: "empty_or_unreadable")

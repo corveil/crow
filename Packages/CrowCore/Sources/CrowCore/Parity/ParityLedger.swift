@@ -157,6 +157,7 @@ public enum ParityLedger {
         "open-terminal",
         "gateway-get",
         "gateway-set",
+        "gateway-machine-key-set",
         "web-password-get",
         "web-password-set",
         "mcp-token-list",
@@ -703,6 +704,8 @@ public enum ParityLedger {
         // `gateway clear` and `web-password clear` reuse the same write RPC with a
         // clearing payload, so only the `set` verb is named here.
         .write("gateway-set", cli: "gateway set"),
+        // ADR 0057. `gateway machine-key clear` and `confirm-org` reuse it too.
+        .write("gateway-machine-key-set", cli: "gateway machine-key set"),
         .read("web-password-get", cli: "web-password status"),
         .write("web-password-set", cli: "web-password set"),
 
@@ -997,9 +1000,21 @@ public enum ParityLedger {
         .field("managerGateway.baseURL", read: "gateway get", write: "gateway set"),
         .field("managerGateway.customHeaders", read: "gateway get", write: "gateway set"),
         .field("managerGateway.codexUpstream", read: "gateway get", write: "gateway set"),
+        .field("managerGateway.machineKey", noCLI: """
+            Always unset: dispatch runs for workspaces, never for the Manager \
+            gateway, so nothing reads a machine key here. The field exists only \
+            because both gateways share one type (ADR 0057).
+            """),
+        .field("managerGateway.machineKeyOrg", noCLI: """
+            Always unset, like the Manager gateway's machineKey: it confirms the \
+            org a machine key is checked against (ADR 0057).
+            """),
         .field("workspaces[].gateway.baseURL", read: "gateway get", write: "gateway set"),
         .field("workspaces[].gateway.customHeaders", read: "gateway get", write: "gateway set"),
         .field("workspaces[].gateway.codexUpstream", read: "gateway get", write: "gateway set"),
+        // ADR 0057. The read names its kind, never the key.
+        .field("workspaces[].gateway.machineKey", read: "gateway get", write: "gateway machine-key set"),
+        .field("workspaces[].gateway.machineKeyOrg", read: "gateway get", write: "gateway machine-key confirm-org"),
 
         // Session-log collector behavior knobs (CROW-1056; slimmed in CROW-1070).
         // No longer local-only: the block holds no credential and no opt-in (both

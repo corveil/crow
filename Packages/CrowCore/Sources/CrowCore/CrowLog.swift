@@ -182,7 +182,12 @@ public enum CrowLog {
 
     // MARK: - Producer
 
-    private static func emit(_ message: String, level: Level, fileDirectory: URL?) {
+    private static func emit(_ raw: String, level: Level, fileDirectory: URL?) {
+        // No Corveil credential reaches any copy of the log, whoever built the
+        // line (ADR 0057). By shape, so it holds for a key this process never
+        // stored. Bounded work on the caller: a substring check, and a scan of
+        // the line only when that hits.
+        let message = TranscriptRedactor.redact(raw)
         #if canImport(Darwin)
         // On the CALLER, before enqueue — see the type doc. `privacy: .public`
         // is mandatory, not decorative: `Logger` renders dynamic (non-literal)

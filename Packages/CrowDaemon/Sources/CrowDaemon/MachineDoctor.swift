@@ -266,9 +266,10 @@ struct MachineDoctor: Sendable {
 
     // MARK: Keys
 
-    /// The key of each gateway that serves one of `names`: readable, and
-    /// accepted by its Corveil. Gateways
-    /// are asked at once, each reading its own key, so one locked reference
+    /// The key dispatch uses for each of `names`' gateways: readable, and
+    /// accepted by its Corveil. That is the machine key where one is set (ADR
+    /// 0057); the gateway key beside it shows in the heartbeat. Gateways are
+    /// asked at once, each reading its own key, so one locked reference
     /// or silent gateway costs only its own wait. Returns the keys too, for
     /// redacting.
     private func keyChecks(_ config: AppConfig, names: [String]) async -> ([MachineDoctorCheck], [String]) {
@@ -277,23 +278,25 @@ struct MachineDoctor: Sendable {
         // Read anew, not from the picker's cache: the operator may have just fixed it.
         let secrets = DispatchSecretCache(resolve: host.resolveSecret)
         let tasks = dispatchKeyGroups(scoped).map { group in
-            Task { () -> (MachineDoctorCheck, String?) in
+            Task { () -> ([MachineDoctorCheck], [String]) in
                 let (list, unresolved) = await withCheckedContinuation { continuation in
                     DispatchQueue.global(qos: .userInitiated).async {
-                        continuation.resume(returning: MachineHeartbeatService.destinations(
+                        continuation.resume(returning: DispatchDestination.all(
                             in: group, resolveSecret: secrets.resolveSecret))
                     }
                 }
-                guard let d = list.first else { return (Self.unreadableKey(group, unresolved: unresolved), nil) }
-                return (await self.keyCheck(d), d.apiKey)
+                guard !list.isEmpty else { return ([Self.unreadableKey(group, unresolved: unresolved)], []) }
+                var found: [MachineDoctorCheck] = []
+                for d in list { found.append(await self.keyCheck(d)) }
+                return (found, list.map(\.key))
             }
         }
         var checks: [MachineDoctorCheck] = []
         var keys: [String] = []
         for task in tasks {
-            let (check, key) = await task.value
-            checks.append(check)
-            if let key { keys.append(key) }
+            let (found, read) = await task.value
+            checks += found
+            keys += read
         }
         return (checks, keys)
     }
@@ -301,19 +304,26 @@ struct MachineDoctor: Sendable {
     private static func unreadableKey(_ group: AppConfig, unresolved: Bool) -> MachineDoctorCheck {
         let subject = gatewayName(group.workspaces.first?.gateway?.baseURL ?? "", group.workspaces.map(\.name))
         if unresolved {
-            return .init(.key, .fail, subject, "the key is an op:// reference that didn't resolve",
+            let machine = group.workspaces.contains { $0.gateway?.machineKey != nil }
+            return .init(.key, .fail, subject,
+                         "the \(machine ? "machine " : "")key is an op:// reference that didn't resolve",
                          fix: "Unlock 1Password on this machine, check that op read works there for the reference "
-                            + "in the gateway, and run this again")
+                            + (machine ? "given to crow gateway machine-key set" : "in the gateway")
+                            + ", and run this again")
         }
         return .init(.key, .fail, subject, "the gateway has no Corveil key (an x-citadel-api-key header)",
                      fix: keyFix(group.workspaces.map(\.name)))
     }
 
-    private func keyCheck(_ d: MachineHeartbeatService.Destination) async -> MachineDoctorCheck {
+    private func keyCheck(_ d: DispatchDestination) async -> MachineDoctorCheck {
         let subject = Self.gatewayName(d.baseURL, d.workspaces)
         let addressFix = "Check the gateway's address and this machine's network: crow gateway get --workspace "
             + Self.word(d.workspaces.first ?? "")
-        guard let request = CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.apiKey) else {
+        let machine = d.keyKind == .machine
+        if let problem = d.keyProblem {
+            return .init(.key, .fail, subject, problem, fix: Self.machineKeyFix(d.workspaces))
+        }
+        guard let request = CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.key) else {
             return .init(.key, .fail, subject, "the gateway's base URL is not an http(s) URL", fix: addressFix)
         }
         let reply: CorveilReply
@@ -331,11 +341,16 @@ struct MachineDoctor: Sendable {
                              fix: "Check that the address is Corveil's own, and that the key is yours and not a shared one: "
                                 + "crow gateway get --workspace " + Self.word(d.workspaces.first ?? ""))
             }
-            return .init(.key, .ok, subject, "Corveil accepts the key")
+            if let problem = d.orgProblem(whoami: reply.body) {
+                return .init(.key, .fail, subject, problem, fix: d.expectedOrg == nil
+                    ? DispatchDestination.confirmOrg(d.workspaces, MachineDispatchService.orgID(reply.body))
+                    : Self.machineKeyFix(d.workspaces))
+            }
+            return .init(.key, .ok, subject, "Corveil accepts the \(machine ? "machine " : "")key")
         }
         if reply.status == 401 || reply.status == 403 {
-            return .init(.key, .fail, subject, "Corveil refuses the key (\(reply.errorText))",
-                         fix: Self.keyFix(d.workspaces))
+            return .init(.key, .fail, subject, machine ? d.errorText(reply) : "Corveil refuses the key (\(reply.errorText))",
+                         fix: machine ? Self.machineKeyFix(d.workspaces) : Self.keyFix(d.workspaces))
         }
         return .init(.key, .fail, subject, "Corveil answered \(reply.errorText)", fix: addressFix)
     }
@@ -344,6 +359,10 @@ struct MachineDoctor: Sendable {
     /// history and transcripts.
     private static func keyFix(_ workspaces: [String]) -> String {
         "Set a working Corveil key in Settings → Workspaces → \(workspaces.joined(separator: ", ")) → AI gateway"
+    }
+
+    private static func machineKeyFix(_ workspaces: [String]) -> String {
+        "crow gateway machine-key set" + workspaces.map { " --workspace " + word($0) }.joined()
     }
 
     // MARK: Agents and the SDK runtime

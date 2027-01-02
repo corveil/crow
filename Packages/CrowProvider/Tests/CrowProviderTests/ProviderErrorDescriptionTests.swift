@@ -71,6 +71,7 @@ struct ProviderErrorDescriptionTests {
             "github_pat_" + String(repeating: "b", count: 40),
             "glpat-" + String(repeating: "c", count: 20),
             "sk-citadel-" + String(repeating: "d", count: 24),
+            "crv_machine_" + String(repeating: "0f", count: 24),
         ]
         for secret in secrets {
             let description = ProviderError.commandFailed("gh: auth failed for \(secret)").localizedDescription

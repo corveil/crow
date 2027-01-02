@@ -316,6 +316,22 @@ struct FleetPushServiceTests {
         }
     }
 
+    @Test("A machine key is neither the credential nor in the snapshot (ADR 0057)",
+          arguments: ["crv_machine_" + String(repeating: "0f", count: 24), "odd-hand-edited-value"])
+    func noMachineKeyInTheSnapshot(_ machineKey: String) async throws {
+        let f = try await fixture()
+        for i in f.config.value.workspaces.indices { f.config.value.workspaces[i].gateway?.machineKey = machineKey }
+        f.rows.value = f.rows.value.map { $0.merging(["name": .string("use \(machineKey) now")]) { _, new in new } }
+        await f.service.tick()
+        #expect(!f.transport.requests.isEmpty)
+        for request in f.transport.requests {
+            #expect(["Bearer \(Self.keyA)", "Bearer \(Self.keyB)"]
+                .contains(request.value(forHTTPHeaderField: "Authorization") ?? ""))
+            let body = String(decoding: try #require(request.httpBody), as: UTF8.self)
+            #expect(!body.contains(machineKey) && body.contains("use "))
+        }
+    }
+
     // MARK: - Preview
 
     @Test("The preview is exactly the body the next push sends, and sends nothing")

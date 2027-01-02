@@ -38,6 +38,37 @@ import CrowCore
         #expect(text(out.data) == #"{"key_prefix":"\#(TranscriptRedactor.replacement)"}"#)
     }
 
+    // MARK: The crv_ family (ADR 0057)
+
+    @Test(arguments: [
+        "crv_machine_" + String(repeating: "0f", count: 24), "crv_run_TESTTESTTESTTEST", "crv_agent_0123456789abcdef",
+        "crv_at_TEST-TEST_TEST.TEST",
+    ])
+    func redactsEveryCorveilCredentialKind(_ credential: String) {
+        let line = #"{"content":"Authorization: Bearer \#(credential)\nX-Crow-Version: 1.0"}"#
+        let out = TranscriptRedactor.redact(Data(line.utf8), secrets: [])
+        #expect(out.count == 1)
+        #expect(text(out.data) == #"{"content":"Authorization: Bearer \#(TranscriptRedactor.replacement)\nX-Crow-Version: 1.0"}"#)
+    }
+
+    @Test(arguments: [
+        "crv_machine_…", "crv_machine_<key>", "crv_", "crv_machine_", "crv_agent_key_prefix", "the crv_run_ token",
+        "crv_Machine_0123456789abcdef", "crv-machine-0123456789abcdef",
+    ])
+    func leavesNamesAndProseAboutTheFamilyAlone(_ prose: String) {
+        let data = Data(#"{"text":"\#(prose)"}"#.utf8)
+        let out = TranscriptRedactor.redact(data, secrets: [])
+        #expect(out.count == 0 && out.data == data)
+        #expect(TranscriptRedactor.redact(prose) == prose)
+    }
+
+    @Test func aLineOfTextIsRedactedByShapeAndByValue() {
+        let key = "crv_machine_" + String(repeating: "0f", count: 24)
+        #expect(TranscriptRedactor.redact("a \(key) b") == "a \(TranscriptRedactor.replacement) b")
+        #expect(TranscriptRedactor.redact("a odd-stored-value b", secrets: ["odd-stored-value", ""])
+            == "a \(TranscriptRedactor.replacement) b")
+    }
+
     @Test func leavesProseAboutKeysAlone() {
         for prose in ["sk-citadel-…", "sk-citadel-<key>", "sk-citadel-", "the sk-citadel- prefix", "sk-citadel-abc"] {
             let data = Data(#"{"text":"\#(prose)"}"#.utf8)

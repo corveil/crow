@@ -216,7 +216,9 @@ SessionService.deleteSession (CLI, web UI, cleanup reaper)
   `TranscriptRedactor`: the workspace's own key (the same key the upload
   authenticates with) is replaced wherever it appears, and so is anything shaped
   `sk-citadel-` plus 8 or more key characters, which catches other workspaces'
-  and rotated keys. Both become `[REDACTED:gateway-key]`. The replacement has no
+  and rotated keys. So are Corveil's other credentials, `crv_<kind>_` plus 16 or
+  more characters (machine keys, run tokens), and every stored
+  [machine key](dispatch.md#the-key-it-uses) by value. They all become `[REDACTED:gateway-key]`. The replacement has no
   quote or backslash, so every NDJSON line stays valid JSON. Redaction only
   covers the upload: the transcript on disk keeps what was printed, and a key
   that was printed also went out in later request bodies through the gateway, so

@@ -289,6 +289,36 @@ struct MachineDoctorTests {
         let silent = try #require(try await fixture(answers: [.failure(.cannotFindHost)]).checks(.key).first)
         #expect(silent.text.contains("host not found"))
         #expect(silent.fix?.contains("crow gateway get --workspace Acme") == true)
+        // ADR 0057: the key dispatch uses is the one that is checked.
+        let org = "3f2b8c1e-0000-4000-8000-00000000000a"
+        func machine(
+            _ key: String, org confirmed: String? = org, _ answer: Transport.Answer
+        ) async throws -> (MachineDoctorCheck, Transport) {
+            let f = try fixture(answers: [answer])
+            f.config.value.workspaces[0].gateway?.machineKey = key
+            f.config.value.workspaces[0].gateway?.machineKeyOrg = confirmed
+            return (try #require(try await f.checks(.key).first), f.transport)
+        }
+        let machineKey = "crv_machine_" + String(repeating: "0f", count: 24)
+        let whoami = #"{"user_id":"u","org_id":"\#(org)","org_name":"Acme Org"}"#
+        let (good, asked) = try await machine(machineKey, .status(200, whoami))
+        #expect(good.status == .ok && good.text.contains("machine key"))
+        #expect(asked.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer \(machineKey)"])
+        let (old, _) = try await machine(machineKey, .status(401, "{}"))
+        #expect(old.status == .fail && old.text.contains("refused the machine key") && !old.text.contains(machineKey))
+        #expect(old.fix == "crow gateway machine-key set --workspace Acme")
+        let (other, _) = try await machine(machineKey, org: "3f2b8c1e-0000-4000-8000-00000000000b", .status(200, whoami))
+        #expect(other.status == .fail && other.text.contains("another Corveil org"))
+        #expect(other.fix == "crow gateway machine-key set --workspace Acme")
+        let (unknown, _) = try await machine(machineKey, org: nil, .status(200, whoami))
+        #expect(unknown.status == .fail && unknown.text.contains("org Acme Org (\(org))"))
+        #expect(unknown.fix == "crow gateway machine-key confirm-org --workspace \"Acme\" --org \(org)")
+        for unusable in ["crv_machine_short", "op://Vault/locked/key"] {
+            let (bad, transport) = try await machine(unusable, .status(200, #"{"user_id":"u"}"#))
+            #expect(bad.status == .fail && bad.text.contains("machine key"))
+            #expect(transport.requests.isEmpty)
+        }
+
         // The poller takes no run while it doesn't know whose the key is.
         let nobody = try #require(try await fixture(answers: [.status(200, "{}")]).checks(.key).first)
         #expect(nobody.status == .fail && nobody.text.contains("whose the key is"))
@@ -384,7 +414,7 @@ struct MachineDoctorTests {
             workspace: "Acme", mode: "review", prURL: "https://github.com/acme/widgets/pull/3")
         let refusal = policyRefusalHere(
             run, settings: settings, machineID: "m",
-            destination: .init(id: "d", baseURL: "https://corveil.example", apiKey: Self.key, workspaces: ["Acme"]),
+            destination: .init(id: "d", baseURL: "https://corveil.example", key: Self.key, keyKind: .gateway, workspaces: ["Acme"]),
             config: f.config.value, placement: DispatchPlacement(workspaceForIssue: { _ in nil }, hasClone: { _, _ in false }),
             installedAgents: [], startsLastHour: 0)
         #expect(refusal == nil)

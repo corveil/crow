@@ -49,6 +49,19 @@ struct CrowLogTests {
         }
     }
 
+    /// ADR 0057: whatever a caller logs, no Corveil credential is written.
+    @Test func noLineHoldsACorveilCredential() throws {
+        try withTempLogDirectory { _ in
+            let machine = "crv_machine_" + String(repeating: "0f", count: 24)
+            CrowLog.automation("dispatch: refused \(machine) and sk-citadel-TESTTESTTEST")
+            #expect(CrowLog.flush(timeout: 5))
+            let contents = try String(contentsOf: CrowLog.fileURL, encoding: .utf8)
+            #expect(contents.contains("dispatch: refused"))
+            #expect(!contents.contains(machine))
+            #expect(!contents.contains("sk-citadel-TEST"))
+        }
+    }
+
     @Test func fileURLLivesUnderTheConfiguredDirectory() {
         withTempLogDirectory { dir in
             #expect(CrowLog.fileURL == dir.appendingPathComponent("crowd-automation.log"))

@@ -137,6 +137,8 @@ struct LogSyncCollector: Sendable {
 
         var nowEpoch: Double { nowDate.timeIntervalSince1970 }
         var cap: Int { max(1, config.maxUploadBytes) }
+        /// Every stored machine key, redacted by value too (ADR 0057).
+        var machineKeys: [String] { DispatchDestination.storedMachineKeys(appConfig) }
     }
 
     /// One collection pass. Reads config fresh so a Settings edit applies within
@@ -447,7 +449,7 @@ struct LogSyncCollector: Sendable {
         } else {
             raw = TranscriptNormalizer.normalize(files: files, format: format, maxBytes: budget)
         }
-        guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: pass.cap, redacting: [upload.apiKey]) }) else {
+        guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: pass.cap, redacting: [upload.apiKey] + pass.machineKeys) }) else {
             await pass.inFlight?.end(ledgerKey)
             skip(session, harness: harness, "empty-transcript",
                  "\(agentKind.rawValue) transcript normalized to nothing (\(files.count) file(s) under \(Self.describe(sources)))")
@@ -578,7 +580,7 @@ struct LogSyncCollector: Sendable {
             let raw = TranscriptNormalizer.normalize(
                 files: [file], format: located.format,
                 maxBytes: TranscriptNormalizer.rawReadBudget(forCompressedCap: pass.cap))
-            guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: pass.cap, redacting: [upload.apiKey]) }) else {
+            guard let transcript = raw.flatMap({ TranscriptNormalizer.gzipForUpload($0, maxBytes: pass.cap, redacting: [upload.apiKey] + pass.machineKeys) }) else {
                 await pass.inFlight?.end(ledgerKey)
                 skip(session, harness: harness, scope: ref.id, "empty-transcript",
                      "\(ref.agentKind.rawValue) transcript for conversation \(ref.id) normalized to nothing (\(Self.displayPath(located.path)))")

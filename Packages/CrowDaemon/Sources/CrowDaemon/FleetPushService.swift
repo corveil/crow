@@ -276,7 +276,8 @@ actor FleetPushService {
     ) -> FleetSnapshot.Fitted {
         let scope = Self.scope(
             for: destination.workspaces, source: source, config: config, devRoot: devRoot,
-            secrets: destinations.map(\.apiKey), homeDirectory: homeDirectory)
+            secrets: destinations.map(\.apiKey) + DispatchDestination.storedMachineKeys(config),
+            homeDirectory: homeDirectory)
         return FleetSnapshot.fit(FleetSnapshot.build(source, scope: scope, now: at))
     }
 
@@ -527,7 +528,7 @@ actor FleetPushService {
         }
         let scope = Self.scope(
             for: destination.workspaces, source: source, config: config, devRoot: devRoot,
-            secrets: all.map(\.apiKey), homeDirectory: homeDirectory)
+            secrets: all.map(\.apiKey) + DispatchDestination.storedMachineKeys(config), homeDirectory: homeDirectory)
         let fitted = FleetSnapshot.fit(FleetSnapshot.build(source, scope: scope, now: at))
         return Preview(baseURL: destination.baseURL, workspaces: destination.workspaces, flagOn: flagOn, fitted: fitted)
     }

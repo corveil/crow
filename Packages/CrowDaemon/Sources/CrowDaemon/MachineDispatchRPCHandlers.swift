@@ -92,22 +92,22 @@ func makeMachineDispatchHandlers(
     // its own task, so a slow or locked reference holds up no other gateway's
     // request), a request, an error, and one destination's machines.
     @Sendable func destinations(of group: AppConfig) async
-        -> (list: [MachineHeartbeatService.Destination], unresolved: Bool) {
+        -> (list: [DispatchDestination], unresolved: Bool) {
         await picker.destinations(of: group)
     }
 
-    @Sendable func perform(_ request: URLRequest?, _ d: MachineHeartbeatService.Destination) async throws
+    @Sendable func perform(_ request: URLRequest?, _ d: DispatchDestination) async throws
         -> CorveilReply {
         try await picker.perform(request, d)
     }
 
     @Sendable func corveilError(
-        _ reply: CorveilReply, _ d: MachineHeartbeatService.Destination, feature: CorveilFeature?
+        _ reply: CorveilReply, _ d: DispatchDestination, feature: CorveilFeature?
     ) -> RPCError {
         picker.corveilError(reply, d, feature: feature)
     }
 
-    @Sendable func machines(_ d: MachineHeartbeatService.Destination) async throws -> [[String: Any]] {
+    @Sendable func machines(_ d: DispatchDestination) async throws -> [[String: Any]] {
         try await picker.machines(d)
     }
 
@@ -175,7 +175,7 @@ func makeMachineDispatchHandlers(
                 // Which workspaces upload to a gateway with a key, without
                 // reading any `op://` reference: the warning is about upload,
                 // and `crow machine dispatch show` reports unread keys.
-                let (dests, _) = MachineHeartbeatService.destinations(in: config, resolveSecret: { _ in "unread" })
+                let (dests, _) = DispatchDestination.all(in: config, resolveSecret: { _ in "unread" })
                 let served = Set(dests.flatMap(\.workspaces))
                 let unserved = settings.workspaces.filter { !served.contains($0) }
                 if !unserved.isEmpty {
@@ -285,6 +285,8 @@ func makeMachineDispatchHandlers(
                 // the only one left.
                 let (workspaceName, d) = try dispatchSendDestination(
                     workspace: workspace, config: config, resolveSecret: secrets.resolveSecret)
+                // Before anything about the run is sent.
+                try await picker.checkOrg(d)
                 let host = params["host"]?.stringValue?.trimmingCharacters(in: .whitespaces) ?? "auto"
                 // crow#1832: with the picker on, `auto` is the scorer's pick
                 // among the machines this gateway lists (this one included,
@@ -389,7 +391,7 @@ func makeMachineDispatchHandlers(
                 let reply: CorveilReply
                 do {
                     reply = try await perform(
-                        CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+                        CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.key, body: body), d)
                 } catch {
                     recordPick("failed", error: error.localizedDescription)
                     throw error
@@ -452,7 +454,7 @@ func makeMachineDispatchHandlers(
                             let reply: CorveilReply
                             do {
                                 reply = try await perform(
-                                    CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID), d)
+                                    CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.key, runID: runID), d)
                             } catch {
                                 lastError = error.localizedDescription
                                 continue
@@ -508,12 +510,13 @@ func makeMachineDispatchHandlers(
 
 /// Where `dispatch-send` queues a run for `workspace`: the workspace as
 /// configured here, and its own gateway's destination (ADR 0020: one key per
-/// workspace). Never another gateway's, so a workspace's name and prompt only
-/// go to its own org's Corveil. Throws, saying why, when the workspace isn't
-/// configured here or its gateway can't be used; nothing is sent then.
+/// workspace), with its machine key when it has one (ADR 0057). Never another
+/// gateway's, so a workspace's name and prompt only go to its own org's
+/// Corveil. Throws, saying why, when the workspace isn't configured here or
+/// its gateway can't be used; nothing is sent then.
 func dispatchSendDestination(
     workspace name: String, config: AppConfig, resolveSecret: (String) -> String?
-) throws -> (workspace: String, destination: MachineHeartbeatService.Destination) {
+) throws -> (workspace: String, destination: DispatchDestination) {
     guard let workspace = config.workspaces.first(where: { $0.name == name })
         ?? config.workspaces.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
         throw RPCError.invalidParams("workspace \(name) isn't configured on this machine, so Crow can't tell which "
@@ -523,15 +526,15 @@ func dispatchSendDestination(
     // `op://` reference never holds a send up.
     var own = config
     own.workspaces = [workspace]
-    let (list, _) = MachineHeartbeatService.destinations(in: own, resolveSecret: resolveSecret)
+    let (list, _) = DispatchDestination.all(in: own, resolveSecret: resolveSecret)
     if let d = list.first { return (workspace.name, d) }
     let why: String
     if let gateway = workspace.gateway, !gateway.baseURL.trimmingCharacters(in: .whitespaces).isEmpty {
         if !workspace.uploadSessionLogs {
             why = "doesn't upload session logs to its Corveil gateway, so Crow has no Corveil key for it here "
                 + "(turn on session-log upload for it)"
-        } else if MachineHeartbeatService.hasKeyReference(gateway) {
-            why = "names its Corveil key by an op:// reference that didn't resolve (is 1Password unlocked?)"
+        } else if DispatchDestination.hasKeyReference(workspace) {
+            why = "names its Corveil \(gateway.machineKey == nil ? "" : "machine ")key by an op:// reference that didn't resolve (is 1Password unlocked?)"
         } else {
             why = "has no Corveil key Crow can read on its gateway"
         }
@@ -606,7 +609,9 @@ func dispatchKeyGroups(_ config: AppConfig, baseURL: String? = nil) -> [AppConfi
         guard let gateway = workspace.gateway else { continue }
         let at = base(gateway.baseURL)
         if let wanted, at != wanted { continue }
-        let headers = gateway.customHeaders.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
+        // The key dispatch sends: the machine key when one is set (ADR 0057).
+        let headers = gateway.machineKey.map { ["machine-key: \($0)"] }
+            ?? gateway.customHeaders.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
         let key = ([at] + headers).joined(separator: "\n")
         if members[key] == nil { order.append(key) }
         members[key, default: []].append(workspace)
@@ -679,7 +684,7 @@ final class DispatchSecretCache: @unchecked Sendable {
 /// is the owner, as for any run it sends; the run is its own request.
 func policyRefusalHere(
     _ run: CrowSessionRun, settings: MachineDispatchSettings, machineID: String,
-    destination d: MachineHeartbeatService.Destination, config: AppConfig, placement: DispatchPlacement,
+    destination d: DispatchDestination, config: AppConfig, placement: DispatchPlacement,
     installedAgents: [String], startsLastHour: Int
 ) -> String? {
     var asSent = run

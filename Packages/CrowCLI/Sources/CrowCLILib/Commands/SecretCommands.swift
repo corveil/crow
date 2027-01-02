@@ -1,4 +1,5 @@
 import ArgumentParser
+import CrowCore
 import CrowIPC
 import Foundation
 
@@ -56,7 +57,7 @@ public struct Gateway: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "gateway",
         abstract: "Manage AI gateways (local-only)",
-        subcommands: [GatewayGet.self, GatewaySet.self, GatewayClear.self]
+        subcommands: [GatewayGet.self, GatewaySet.self, GatewayClear.self, GatewayMachineKey.self]
     )
 
     public init() {}
@@ -177,6 +178,155 @@ public struct GatewayClear: ParsableCommand {
         var params = target.params
         params["clear"] = .bool(true)
         printJSON(try rpc("gateway-set", params: params))
+    }
+}
+
+/// Parent command for a workspace's Corveil machine key (ADR 0057):
+/// `crow gateway machine-key <subcommand>`. There is no `get`: `crow gateway
+/// get` says whether one is set, and nothing prints the key.
+public struct GatewayMachineKey: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "machine-key",
+        abstract: "Manage the Corveil key a workspace's dispatch uses (local-only)",
+        discussion: """
+        A machine key may only list, claim, complete and send its owner's own \
+        Crow sessions. With one set, crowd sends it on the dispatch calls in \
+        place of the gateway key, and it never reaches an agent. Without one, \
+        dispatch uses the gateway key. `crow gateway get` says whether one is \
+        set; no command prints it.
+        """,
+        subcommands: [GatewayMachineKeySet.self, GatewayMachineKeyConfirmOrg.self, GatewayMachineKeyClear.self]
+    )
+
+    public init() {}
+}
+
+/// The workspaces a `crow gateway machine-key` call changes.
+public struct MachineKeyWorkspaces: ParsableArguments {
+    @Option(name: .long, parsing: .singleValue, help: "Workspace name or UUID (repeatable)")
+    public var workspace: [String] = []
+
+    public init() {}
+
+    public func validateWorkspaces() throws {
+        guard !workspace.isEmpty else { throw ValidationError("At least one --workspace is required.") }
+        guard workspace.allSatisfy({ !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
+            throw ValidationError("--workspace must not be blank.")
+        }
+    }
+
+    public var params: [String: JSONValue] { ["workspaces": .array(workspace.map { .string($0) })] }
+}
+
+public struct GatewayMachineKeySet: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "set",
+        abstract: "Set or replace a workspace's machine key",
+        discussion: """
+        Prompts with echo off. For scripts, pipe the key and pass --stdin. Or \
+        keep the key in 1Password and store only its reference, so the key never \
+        rests in config.json:
+
+          crow gateway machine-key set --workspace Acme --op-reference "op://Private/Crow machine key/credential"
+
+        There is no flag for the key itself on purpose: a key in argv is visible \
+        in shell history and to local `ps`. One key serves every workspace of \
+        the same Corveil org: repeat --workspace. For a gateway that Connect \
+        didn't make, dispatch then waits for `confirm-org`.
+        """
+    )
+
+    @OptionGroup public var target: MachineKeyWorkspaces
+
+    @Flag(name: .long, help: "Read the key from stdin instead of prompting")
+    public var stdin: Bool = false
+
+    @Option(name: .customLong("op-reference"), help: "Store an op:// 1Password reference instead of the key")
+    public var opReference: String?
+
+    public init() {}
+
+    public func validate() throws {
+        try target.validateWorkspaces()
+        guard let opReference else { return }
+        guard !stdin else { throw ValidationError("--stdin and --op-reference are mutually exclusive.") }
+        // Never echo the value: it may be the key itself.
+        guard CorveilMachineKey.isReference(opReference) else {
+            throw ValidationError("--op-reference takes an op:// reference. Give the key itself at the prompt or with --stdin.")
+        }
+    }
+
+    public func run() throws {
+        let key: String
+        if let opReference {
+            key = opReference
+        } else if stdin {
+            key = readLine(strippingNewline: true) ?? ""
+        } else {
+            key = try SecretArgs.prompted("Corveil machine key: ")
+        }
+        if let problem = CorveilMachineKey.storageProblem(key) { throw ValidationError("Nothing was saved: \(problem).") }
+        var params = target.params
+        params["key"] = .string(key.trimmingCharacters(in: .whitespacesAndNewlines))
+        printJSON(try rpc("gateway-machine-key-set", params: params))
+    }
+}
+
+public struct GatewayMachineKeyConfirmOrg: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "confirm-org",
+        abstract: "Say which Corveil org a workspace's gateway belongs to, so its machine key can be used",
+        discussion: """
+        Only for a gateway that Connect didn't make: Corveil won't tell Crow \
+        which org its key belongs to, and work from one org must never run in \
+        another's workspace. Until you confirm it, dispatch takes and sends \
+        nothing there. `crow machine doctor --workspace NAME` shows the machine \
+        key's org. Confirm it only if the workspace's own gateway key is from \
+        that org too. A machine key from any other org is refused. Changing the \
+        gateway's key or address means confirming again.
+        """
+    )
+
+    @OptionGroup public var target: MachineKeyWorkspaces
+
+    @Option(name: .long, help: "The id of the org the workspace's gateway key belongs to (a UUID)")
+    public var org: String
+
+    public init() {}
+
+    public func validate() throws {
+        try target.validateWorkspaces()
+        guard CorveilMachineKey.orgID(org) != nil else {
+            throw ValidationError("--org takes the org's id (a UUID), not its name.")
+        }
+    }
+
+    public func run() throws {
+        var params = target.params
+        params["org"] = .string(org)
+        printJSON(try rpc("gateway-machine-key-set", params: params))
+    }
+}
+
+public struct GatewayMachineKeyClear: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "clear",
+        abstract: "Remove a workspace's machine key; dispatch uses the gateway key again",
+        discussion: """
+        This doesn't revoke the key: do that in Corveil, also when a Mac is lost.
+        """
+    )
+
+    @OptionGroup public var target: MachineKeyWorkspaces
+
+    public init() {}
+
+    public func validate() throws { try target.validateWorkspaces() }
+
+    public func run() throws {
+        var params = target.params
+        params["clear"] = .bool(true)
+        printJSON(try rpc("gateway-machine-key-set", params: params))
     }
 }
 
