@@ -242,7 +242,7 @@
       // gateway on set-config, so the blank header the org path leaves is never
       // written back).
       // The write says when the workspace's machine key went with the old
-      // gateway (ADR 0056). It is set and replaced only with the crow CLI.
+      // gateway (ADR 0057). It is set and replaced only with the crow CLI.
       const keyNote = S.readonlyNote('The machine key of this workspace was removed with its old gateway. '
         + 'To set one again, run crow gateway machine-key set.');
       keyNote.hidden = machineKeyRemovedFor !== d.id;

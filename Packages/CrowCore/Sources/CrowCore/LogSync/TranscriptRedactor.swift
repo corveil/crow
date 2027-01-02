@@ -12,7 +12,7 @@ import Foundation
 /// 2. **The Corveil credential shapes.** `sk-citadel-` followed by at least
 ///    ``minimumTokenLength`` key characters (`[A-Za-z0-9_-]`) is replaced, so a
 ///    key from another workspace, or a rotated one, is caught too. So is the
-///    `crv_` family (ADR 0056): `crv_`, a kind in lowercase letters and digits,
+///    `crv_` family (ADR 0057): `crv_`, a kind in lowercase letters and digits,
 ///    `_`, and at least ``minimumFamilyTokenLength`` of `[A-Za-z0-9._-]`. That
 ///    covers machine keys, agent keys, run tokens and OAuth tokens, the rule
 ///    Corveil redacts by.

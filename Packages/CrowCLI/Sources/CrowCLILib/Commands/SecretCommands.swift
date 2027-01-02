@@ -181,7 +181,7 @@ public struct GatewayClear: ParsableCommand {
     }
 }
 
-/// Parent command for a workspace's Corveil machine key (ADR 0056):
+/// Parent command for a workspace's Corveil machine key (ADR 0057):
 /// `crow gateway machine-key <subcommand>`. There is no `get`: `crow gateway
 /// get` says whether one is set, and nothing prints the key.
 public struct GatewayMachineKey: ParsableCommand {

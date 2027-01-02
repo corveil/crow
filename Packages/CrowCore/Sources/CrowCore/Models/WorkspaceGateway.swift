@@ -27,7 +27,7 @@ public struct WorkspaceGateway: Codable, Sendable, Equatable {
     /// only through the local-only gateway doors, like the rest of the struct.
     public var codexUpstream: CodexUpstream?
     /// The workspace's Corveil **machine key**, or an `op://` reference to one
-    /// (ADR 0056): what crowd sends on the dispatch calls in place of the key
+    /// (ADR 0057): what crowd sends on the dispatch calls in place of the key
     /// in ``customHeaders``. `nil` means none is set, and dispatch uses that
     /// key as before.
     ///
@@ -243,7 +243,7 @@ extension WorkspaceGateway {
         return copy
     }
 
-    /// This gateway with `stored`'s ``machineKey`` carried over (ADR 0056), for
+    /// This gateway with `stored`'s ``machineKey`` carried over (ADR 0057), for
     /// the same writers as ``carryingCodexUpstream(from:)``. Only while the base
     /// URL stays the same: a machine key belongs to one Corveil, so it is never
     /// sent to another address because a gateway was edited. The writers say so

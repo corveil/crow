@@ -1,7 +1,7 @@
 import CrowCore
 import Foundation
 
-/// One place dispatch asks for runs and sends them (crow#1824, ADR 0056): a
+/// One place dispatch asks for runs and sends them (crow#1824, ADR 0057): a
 /// Corveil base URL and the key for the dispatch calls.
 ///
 /// The key is the workspace's **machine key** when one is set, else its

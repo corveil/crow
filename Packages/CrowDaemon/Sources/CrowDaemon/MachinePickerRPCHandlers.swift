@@ -331,7 +331,7 @@ final class MachineHostPicker: @unchecked Sendable {
             all.unresolved = all.unresolved || part.unresolved
         }
         // Two keys on one Corveil list the same machines: a workspace with a
-        // machine key beside one still on the gateway key (ADR 0056), say.
+        // machine key beside one still on the gateway key (ADR 0057), say.
         var listed: Set<String> = []
         all.rows = all.rows.filter { row in
             guard let id = row.machine["id"] as? String else { return true }

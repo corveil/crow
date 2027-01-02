@@ -9,10 +9,10 @@ import Testing
 import FoundationNetworking
 #endif
 
-/// ADR 0056: dispatch sends the workspace's machine key, and everything else
+/// ADR 0057: dispatch sends the workspace's machine key, and everything else
 /// sends the gateway key. Same fakes as the dispatch poller's and the machine
 /// picker's tests. Every key is a fake.
-@Suite("Machine key for dispatch (ADR 0056)")
+@Suite("Machine key for dispatch (ADR 0057)")
 struct MachineKeyDispatchTests {
     typealias Poller = MachineDispatchServiceTests
     typealias Picker = MachinePickerDaemonTests
@@ -361,7 +361,7 @@ struct MachineKeyDispatchTests {
 /// The local doors that store a machine key: `gateway-machine-key-set`, and the
 /// gateway writes that keep or drop it. Through the real router, on a temp
 /// `config.json` (ADR 0012).
-@Suite("Storing a machine key (ADR 0056)")
+@Suite("Storing a machine key (ADR 0057)")
 struct MachineKeySecretsTests {
     static let key = MachineKeyDispatchTests.machineKey
     static let base = "https://corveil.example"

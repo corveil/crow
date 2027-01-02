@@ -1,4 +1,4 @@
-# 0056 — crowd dispatches with a key of its own, and no agent ever holds it
+# 0057 — crowd dispatches with a key of its own, and no agent ever holds it
 
 - **Status:** Accepted
 - **Date:** 2027-01-02

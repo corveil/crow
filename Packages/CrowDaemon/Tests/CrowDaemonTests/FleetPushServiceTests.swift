@@ -316,7 +316,7 @@ struct FleetPushServiceTests {
         }
     }
 
-    @Test("A machine key is neither the credential nor in the snapshot (ADR 0056)",
+    @Test("A machine key is neither the credential nor in the snapshot (ADR 0057)",
           arguments: ["crv_machine_" + String(repeating: "0f", count: 24), "odd-hand-edited-value"])
     func noMachineKeyInTheSnapshot(_ machineKey: String) async throws {
         let f = try await fixture()

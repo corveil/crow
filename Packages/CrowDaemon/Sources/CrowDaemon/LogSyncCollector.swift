@@ -137,7 +137,7 @@ struct LogSyncCollector: Sendable {
 
         var nowEpoch: Double { nowDate.timeIntervalSince1970 }
         var cap: Int { max(1, config.maxUploadBytes) }
-        /// Every stored machine key, redacted by value too (ADR 0056).
+        /// Every stored machine key, redacted by value too (ADR 0057).
         var machineKeys: [String] { DispatchDestination.storedMachineKeys(appConfig) }
     }
 

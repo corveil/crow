@@ -504,7 +504,7 @@ func makeMachineDispatchHandlers(
 
 /// Where `dispatch-send` queues a run for `workspace`: the workspace as
 /// configured here, and its own gateway's destination (ADR 0020: one key per
-/// workspace), with its machine key when it has one (ADR 0056). Never another gateway's, so a workspace's name and prompt only
+/// workspace), with its machine key when it has one (ADR 0057). Never another gateway's, so a workspace's name and prompt only
 /// go to its own org's Corveil. Throws, saying why, when the workspace isn't
 /// configured here or its gateway can't be used; nothing is sent then.
 func dispatchSendDestination(
@@ -600,7 +600,7 @@ func dispatchKeyGroups(_ config: AppConfig, baseURL: String? = nil) -> [AppConfi
         guard let gateway = workspace.gateway else { continue }
         let at = base(gateway.baseURL)
         if let wanted, at != wanted { continue }
-        // The key dispatch sends: the machine key when one is set (ADR 0056).
+        // The key dispatch sends: the machine key when one is set (ADR 0057).
         let headers = gateway.machineKey.map { ["machine-key: \($0)"] }
             ?? gateway.customHeaders.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" }
         let key = ([at] + headers).joined(separator: "\n")

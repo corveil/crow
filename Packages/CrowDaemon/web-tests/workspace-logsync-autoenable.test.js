@@ -234,7 +234,7 @@ const check = (name, cond) => {
     if (branch) { branch.value = 'x/'; if (branch.oninput) branch.oninput(); }
   }
 
-  console.log('\nA gateway change that also removed the machine key says so (ADR 0056):');
+  console.log('\nA gateway change that also removed the machine key says so (ADR 0057):');
   for (const removed of [true, false]) {
     const h = load({ config: connectedConfig(), machineKeyRemoved: removed });
     await openWorkspaceForm(h);

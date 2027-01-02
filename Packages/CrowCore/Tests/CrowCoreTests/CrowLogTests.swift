@@ -49,7 +49,7 @@ struct CrowLogTests {
         }
     }
 
-    /// ADR 0056: whatever a caller logs, no Corveil credential is written.
+    /// ADR 0057: whatever a caller logs, no Corveil credential is written.
     @Test func noLineHoldsACorveilCredential() throws {
         try withTempLogDirectory { _ in
             let machine = "crv_machine_" + String(repeating: "0f", count: 24)

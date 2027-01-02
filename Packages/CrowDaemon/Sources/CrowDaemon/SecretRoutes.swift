@@ -144,7 +144,7 @@ enum SecretRoutes {
                     guard r.found else { return json(["error": "workspace not found"], status: .notFound) }
                     return json([
                         "saved": true, "gateway_set": r.set, "log_sync_enabled": r.logSync,
-                        // ADR 0056: another Corveil, or no gateway, so the
+                        // ADR 0057: another Corveil, or no gateway, so the
                         // workspace's machine key went too. The page says so.
                         "machine_key_removed": r.keyGone,
                     ])
@@ -439,7 +439,7 @@ enum SecretRoutes {
             // CROW-1407: a base-URL or header edit keeps the Codex opt-in; only an
             // explicit change (`crow gateway set --codex-upstream`) moves it.
             .carryingCodexUpstream(from: incoming.codexUpstream == nil ? stored : incoming)
-            // ADR 0056: so does the machine key, while the base URL stays the same.
+            // ADR 0057: so does the machine key, while the base URL stays the same.
             .carryingMachineKey(from: stored))
     }
 

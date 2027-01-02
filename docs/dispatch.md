@@ -124,7 +124,7 @@ While the flag is on, the heartbeat also carries `capabilities.dispatch:
 
 Corveil refuses a gateway key on the dispatch calls. So dispatch needs one of:
 
-- **A machine key** (recommended, [ADR 0056](adr/0056-machine-key-for-dispatch.md)). It may
+- **A machine key** (recommended, [ADR 0057](adr/0057-machine-key-for-dispatch.md)). It may
   only list, claim, complete and send its owner's own Crow sessions. crowd
   sends it on the dispatch calls alone: to list, read, claim, heartbeat and
   complete a run, to send one, to list your machines, and to ask whose key it

@@ -22,7 +22,7 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     #expect(try WebPassword.parseAsRoot(["clear"]) is WebPasswordClear)
 }
 
-// MARK: - Machine key (ADR 0056)
+// MARK: - Machine key (ADR 0057)
 
 @Test func machineKeyGroupRoutesToSubcommands() throws {
     let set = try #require(try Gateway.parseAsRoot(

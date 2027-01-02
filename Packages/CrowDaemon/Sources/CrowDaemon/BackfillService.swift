@@ -93,7 +93,7 @@ struct BackfillService: Sendable {
     /// REFERENCE on provider validation (decision #3). `upload` is the resolved
     /// `(baseURL, apiKey)` from the chosen workspace's gateway — the same
     /// destination + credential the live collector uses. `machineKeys` are only
-    /// redacted from the transcript (ADR 0056).
+    /// redacted from the transcript (ADR 0057).
     func upload(
         session: BackfillSession,
         upload: (baseURL: String, apiKey: String),

@@ -12,7 +12,7 @@ import FoundationNetworking
 /// opted this machine in (`crow machine dispatch enable`), every 15 s it asks
 /// each Corveil destination (``DispatchDestination``: a gateway an uploading
 /// workspace sends to, asked with the workspace's machine key when it has one,
-/// ADR 0056) for claimable `crow-session` runs, reads each one, and
+/// ADR 0057) for claimable `crow-session` runs, reads each one, and
 /// runs ``MachineDispatchPolicy`` on it. Each destination is polled by its
 /// own task, so one gateway's queue or slow answers never delay another's:
 ///
@@ -1474,7 +1474,7 @@ actor MachineDispatchService {
             .object([
                 "base_url": .string(s.baseURL),
                 "workspaces": .array(s.workspaces.map(JSONValue.string)),
-                // Which key its calls carry, never the key (ADR 0056).
+                // Which key its calls carry, never the key (ADR 0057).
                 "credential": .string(s.keyKind.rawValue),
                 "last_poll_at": Self.iso(s.lastPollAt),
                 "last_ok_at": Self.iso(s.lastOKAt),

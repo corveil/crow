@@ -121,7 +121,7 @@ enum SecretsRPC {
             "headers": .object(headers),
             // CROW-1407: not a secret, so never redacted. `off` = Codex not routed.
             "codex_upstream": .string(gateway.codexUpstream?.rawValue ?? "off"),
-            // ADR 0056: which kind is stored. The key itself is never returned,
+            // ADR 0057: which kind is stored. The key itself is never returned,
             // `reveal` or not: nothing needs to read it back.
             "machine_key": .string(machineKeyState(gateway.machineKey)),
         ]
@@ -159,7 +159,7 @@ enum SecretsRPC {
         return out
     }
 
-    // MARK: - gateway-machine-key-set (ADR 0056)
+    // MARK: - gateway-machine-key-set (ADR 0057)
 
     /// Decode `gateway-machine-key-set`: one or more workspaces, and a key or
     /// `clear: true`. An error never quotes the key.

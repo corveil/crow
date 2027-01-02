@@ -703,7 +703,7 @@ public enum ParityLedger {
         // `gateway clear` and `web-password clear` reuse the same write RPC with a
         // clearing payload, so only the `set` verb is named here.
         .write("gateway-set", cli: "gateway set"),
-        // ADR 0056. `gateway machine-key clear` reuses it too.
+        // ADR 0057. `gateway machine-key clear` reuses it too.
         .write("gateway-machine-key-set", cli: "gateway machine-key set"),
         .read("web-password-get", cli: "web-password status"),
         .write("web-password-set", cli: "web-password set"),
@@ -999,12 +999,12 @@ public enum ParityLedger {
         .field("managerGateway.machineKey", noCLI: """
             Always unset: dispatch runs for workspaces, never for the Manager \
             gateway, so nothing reads a machine key here. The field exists only \
-            because both gateways share one type (ADR 0056).
+            because both gateways share one type (ADR 0057).
             """),
         .field("workspaces[].gateway.baseURL", read: "gateway get", write: "gateway set"),
         .field("workspaces[].gateway.customHeaders", read: "gateway get", write: "gateway set"),
         .field("workspaces[].gateway.codexUpstream", read: "gateway get", write: "gateway set"),
-        // ADR 0056. The read names its kind, never the key.
+        // ADR 0057. The read names its kind, never the key.
         .field("workspaces[].gateway.machineKey", read: "gateway get", write: "gateway machine-key set"),
 
         // Session-log collector behavior knobs (CROW-1056; slimmed in CROW-1070).

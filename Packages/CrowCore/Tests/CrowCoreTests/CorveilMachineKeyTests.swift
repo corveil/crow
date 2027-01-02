@@ -2,8 +2,8 @@ import CrowCore
 import Foundation
 import Testing
 
-/// ADR 0056: a workspace gateway's Corveil machine key. Every key is a fake.
-@Suite("Corveil machine key (ADR 0056)")
+/// ADR 0057: a workspace gateway's Corveil machine key. Every key is a fake.
+@Suite("Corveil machine key (ADR 0057)")
 struct CorveilMachineKeyTests {
     static let key = "crv_machine_" + String(repeating: "0f", count: 24)
 

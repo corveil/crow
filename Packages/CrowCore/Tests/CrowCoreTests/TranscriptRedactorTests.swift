@@ -38,7 +38,7 @@ import CrowCore
         #expect(text(out.data) == #"{"key_prefix":"\#(TranscriptRedactor.replacement)"}"#)
     }
 
-    // MARK: The crv_ family (ADR 0056)
+    // MARK: The crv_ family (ADR 0057)
 
     @Test(arguments: [
         "crv_machine_" + String(repeating: "0f", count: 24), "crv_run_TESTTESTTESTTEST", "crv_agent_0123456789abcdef",

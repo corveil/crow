@@ -6,12 +6,12 @@ import Testing
 
 @testable import CrowEngine
 
-/// ADR 0056: a workspace's Corveil machine key can start sessions on its
+/// ADR 0057: a workspace's Corveil machine key can start sessions on its
 /// owner's machines, so no agent may hold it. Each test builds what one kind
 /// of launch gives an agent, for a gateway with a machine key and the same
 /// gateway without one, and expects the same bytes. So a later change that
 /// passes any part of the field on fails here, in whatever form.
-@Suite("Machine key: never reaches an agent (ADR 0056)")
+@Suite("Machine key: never reaches an agent (ADR 0057)")
 struct MachineKeyIsolationTests {
     static let machineKey = "crv_machine_" + String(repeating: "0f", count: 24)
     static let session = UUID(uuidString: "6FC520BF-2E48-4EA8-9346-1A211D6C9221")!

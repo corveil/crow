@@ -10,7 +10,7 @@ import Foundation
 ///   - `jiraCredential.tokenRef` (Jira API token — `op://` ref or plaintext)
 ///   - `managerGateway.customHeaders` values (AI-gateway auth headers)
 ///   - each `workspaces[].gateway.customHeaders` value (per-workspace gateway auth)
-///   - each `workspaces[].gateway.machineKey` (the Corveil machine key, ADR 0056)
+///   - each `workspaces[].gateway.machineKey` (the Corveil machine key, ADR 0057)
 ///   - `corveilConnection.oauth` token strings (Corveil OAuth access / refresh /
 ///     registration-access tokens — CROW-1118)
 ///   - `corveilConnection.orgKeySecrets` values (per-org `sk-citadel-…` gateway
@@ -177,7 +177,7 @@ public enum SettingsSecrets {
             customHeaders: gateway.customHeaders.mapValues { _ in "" },
             // Not a secret (CROW-1407) — kept so the browser can show it.
             codexUpstream: gateway.codexUpstream,
-            // The machine key (ADR 0056): blanked, so the browser can tell one
+            // The machine key (ADR 0057): blanked, so the browser can tell one
             // is set.
             machineKey: gateway.machineKey.map { _ in "" })
     }

@@ -1134,7 +1134,7 @@ import SQLite3
         #expect(body.split(separator: "\n").count == 3)
     }
 
-    /// ADR 0056: the upload never carries the machine key, as its credential or
+    /// ADR 0057: the upload never carries the machine key, as its credential or
     /// in the transcript: by shape, and by value when it is stored in an odd form.
     @Test(arguments: ["crv_machine_" + String(repeating: "0f", count: 24), "odd-hand-edited-value"])
     @MainActor func uploadedTranscriptHasTheMachineKeyRedacted(_ machineKey: String) async throws {
@@ -1150,7 +1150,8 @@ import SQLite3
 
         let request = try #require(transport.requests.first)
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-citadel-TESTTESTTEST")
-        let body = String(decoding: try #require(Gzip.decompress(try #require(request.httpBody))), as: UTF8.self)
+        let sent = try #require(request.httpBody)
+        let body = String(decoding: try #require(Gzip.decompress(sent)), as: UTF8.self)
         #expect(!body.contains(machineKey))
         #expect(body.contains("machineKey: \(TranscriptRedactor.replacement)"))
     }

@@ -184,7 +184,7 @@ public enum CrowLog {
 
     private static func emit(_ raw: String, level: Level, fileDirectory: URL?) {
         // No Corveil credential reaches any copy of the log, whoever built the
-        // line (ADR 0056). By shape, so it holds for a key this process never
+        // line (ADR 0057). By shape, so it holds for a key this process never
         // stored. Bounded work on the caller: a substring check, and a scan of
         // the line only when that hits.
         let message = TranscriptRedactor.redact(raw)

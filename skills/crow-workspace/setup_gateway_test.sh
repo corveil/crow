@@ -113,7 +113,7 @@ check "auto-mode server stays off settings.local.json (CROW-1426)" "0" "$(grep -
 # store for re-runs) but the bearer reference scheme must be gone.
 contains "resolved secret in env" "$(cat "$settings")" "RESOLVED-SECRET-for-op://Vault/Citadel/api_key"
 contains "both headers serialized in env" "$(cat "$settings")" "x-plain: literal-value"
-# ADR 0056: the workspace's machine key never reaches an agent.
+# ADR 0057: the workspace's machine key never reaches an agent.
 check "no machine key in settings.local.json" "0" "$(grep -ciE 'machine' "$settings" || true)"
 check "no machine key in the resolved headers or launch line" "0" \
   "$([[ "$WS_CUSTOM_HEADERS$prefix" == *[Mm]achine* ]] && echo 1 || echo 0)"

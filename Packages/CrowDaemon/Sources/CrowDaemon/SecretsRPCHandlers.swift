@@ -103,7 +103,7 @@ func makeSecretsHandlers(devRoot: String) -> [String: CommandRouter.Handler] {
             }
         },
         // Set or remove the Corveil machine key of one or more workspaces
-        // (ADR 0056): what dispatch sends in place of the gateway key. All of
+        // (ADR 0057): what dispatch sends in place of the gateway key. All of
         // them or none. Nothing returns the key again.
         "gateway-machine-key-set": { params in
             let (refs, key) = try SecretsRPC.decodeMachineKey(params)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A Corveil **machine key** (ADR 0056): an API key that may only list, claim,
+/// A Corveil **machine key** (ADR 0057): an API key that may only list, claim,
 /// complete and send its owner's own Crow sessions. crowd sends it on the
 /// dispatch calls, in place of the workspace's gateway key.
 ///
