@@ -369,6 +369,9 @@ struct ParityGateTests {
         // it without sending it — a read — but `-preview` isn't
         // `get-`/`list-` shaped, so the heuristic presumes a write (crow#1825).
         "machine-fleet-preview",
+        // `machine-doctor` checks this machine and changes nothing, but the
+        // name isn't `get-`/`list-` shaped, so the heuristic presumes a write.
+        "machine-doctor",
         // `agent-runtime-status` reports whether the host can run the Agent SDK
         // runtime — a read; `refresh` reruns the check but mutates nothing — but
         // `-status` isn't `get-`/`list-` shaped, so the heuristic presumes a

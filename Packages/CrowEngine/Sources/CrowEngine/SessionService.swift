@@ -403,6 +403,7 @@ public final class SessionService {
     /// buffer fills (~64KB on macOS): the child blocks in `write()`, never
     /// exits, and the waiter never reaches the read (CROW-1323). Stdin is
     /// `/dev/null` so a git/gh prompt cannot inherit crowd's TTY and hang.
+    @discardableResult
     nonisolated static func runShellSync(_ args: [String]) throws -> String {
         let process = Process()
         let stdoutPipe = Pipe()

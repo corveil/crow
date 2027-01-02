@@ -979,6 +979,42 @@ struct MachineHeartbeatServiceTests {
         #expect(!"\(out)".contains("TESTTESTTEST"))
     }
 
+    /// Corveil answers the same `feature_disabled` for every switch, so the
+    /// error names the one behind the route that was asked.
+    @Test func anErrorNamesTheCorveilSwitchThatIsOff() async throws {
+        let machine = #"{"machines":[{"machine_uid":"AAAA0000-0000-4000-8000-000000000001","label":"Studio"}]}"#
+        func handlers(_ answers: [Transport.Answer]) throws -> [String: CommandRouter.Handler] {
+            let f = try fixture(flagOn: false, answers: answers)
+            let config = f.config
+            return makeMachineDispatchHandlers(
+                identity: f.identity, service: nil, devRoot: "/nonexistent", transport: f.transport,
+                loadConfig: { _ in config.value }, resolveSecret: { _ in nil })
+        }
+        func message(_ body: () async throws -> [String: JSONValue]) async -> String {
+            do { return "no error: \(try await body())" } catch { return error.localizedDescription }
+        }
+        let off = Transport.Answer.status(404, Self.featureDisabled)
+        let send: [String: JSONValue] = [
+            "workspace": .string("Acme"), "host": .string("Studio"), "url": .string("https://github.com/acme/widgets/pull/3"),
+        ]
+        // The registry is off: looking the label up fails, before any send.
+        let registry = try handlers([off])
+        var text = await message { try await registry["dispatch-send"]!(send) }
+        #expect(text.contains("crow_machines") && !text.contains("dispatch"), "\(text)")
+        let listed = try await registry["machines-list"]!([:])
+        #expect("\(listed["errors"] ?? .null)".contains("crow_machines"))
+        // The registry is on and dispatch is off.
+        let dispatch = try handlers([.status(200, machine), off])
+        text = await message { try await dispatch["dispatch-send"]!(send) }
+        #expect(text.contains("crow_dispatch") && !text.contains("crow_machines"), "\(text)")
+        // Reading a run is behind no switch of its own, and a 404 there means unknown.
+        let forbidden = try handlers([.status(403, Self.featureDisabled)])
+        text = await message {
+            try await forbidden["dispatch-get"]!(["run_id": .string("0b5c6a52-5f0e-4a43-9a51-6f1f0c2d9e10")])
+        }
+        #expect(text.contains("a Corveil feature") && !text.contains("crow_"), "\(text)")
+    }
+
     @Test func dispatchSendQueuesARunForAMachineByLabel() async throws {
         let f = try fixture(flagOn: false, answers: [
             .status(200, #"{"machines":[{"id":"m1","machine_uid":"AAAA0000-0000-4000-8000-000000000001","label":"Studio","online":true,"capabilities":{"workspaces":["Acme"],"agent_kinds":["codex"]}}]}"#),

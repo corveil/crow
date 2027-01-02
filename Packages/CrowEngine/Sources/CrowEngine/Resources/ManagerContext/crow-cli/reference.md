@@ -22,7 +22,7 @@ crow set-locked --session <uuid> true|false     → exempt a session from (or re
 crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question/approve_request/interrupt_session/set_session_status on it; on the primary also start_work, on a live Scratch Manager also explore_todo/ticket_todo
 crow handoff-agent --session <uuid> --agent cursor [--note "..."] → {"session_id":"...","agent_kind":"...","terminal_id":"..."}
 crow set-runtime --session <uuid> terminal|sdk [--force] → {"session_id":"...","agent_runtime":"...","conversation_id":"...","changed":true,"terminal_id":"..."}  move a Claude Code or Codex work session, review or Manager between the terminal and the SDK runtime, resuming the same conversation by id; changed:false if already there
-crow delete-session --session <uuid>            → {"deleted":true}
+crow delete-session --session <uuid>            → {"deleted":true}  an error when its folder could not be removed: the session stays
 crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"session_id":"...","order":["..."]}
 ```
 
@@ -665,7 +665,10 @@ crow machine label "<name>" | --clear           → same JSON; local-only; --cle
 crow machine set --always-on true|false|auto    → same JSON; local-only; whether this machine stays up (auto: no battery = stays up)
 crow machine fleet-preview [--destination <base URL>] [--workspace NAME]
                                                 → the exact {sessions, pages, reviews} body the next live-state push sends there; sends nothing; local-only
+crow machine doctor [--workspace NAME]          → {ok, failures, warnings, checks:[{check: config|build|heartbeat|dispatch|key|agent|sdk_runtime|workspace|clone|tailscale, status: ok|warn|fail, subject, text, fix}]}; problems and fixes also on stderr; exit 1 when one failed; changes nothing; local-only
 ```
+
+- `doctor` says why this machine can't take work, before you send it some: run it on the machine that should do the work. `warn` is some work refused, or other machines that can't open this Crow; `fail` is no work at all, or none for that workspace or gateway. Run a `fix` only when the operator wants that setting changed.
 
 - `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or its own workspaces' config changes, or crowd restarts; `feature_disabled` is also checked hourly.
 - Live state (crow#1825): while `machines.fleet` (and `machines.identity`) is on, each destination gets its own workspaces' sessions within 15 s of a change and every 5 minutes. `machine show` adds `fleet:{flag, debounce_seconds, keep_alive_seconds, destinations:[{base_url, workspaces, last_ok_at, last_error, paused, sessions_sent, content_dropped, …}]}`. `fleet-preview` works with the flag off; with several destinations it needs `--destination` or `--workspace`.
