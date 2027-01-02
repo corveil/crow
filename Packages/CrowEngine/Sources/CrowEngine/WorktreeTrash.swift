@@ -13,9 +13,10 @@ import Glibc
 /// one level deeper than any scan of the dev root reads, under a hidden name.
 ///
 /// It takes only what it can name for certain: a real folder exactly two
-/// levels under the dev root and, for a worktree, one git itself has registered
-/// at that path for that clone and that isn't locked. For anything else it
-/// returns `false` having changed nothing, and the caller deletes in place.
+/// levels under the dev root that is a review clone by its place and name, or a
+/// worktree that git itself has registered at that path for that clone and that
+/// isn't locked. For anything else it returns `false` having changed nothing,
+/// and the caller decides (``SessionFolder``).
 public struct WorktreeTrash: Sendable {
     static let folderName = ".crow-trash"
     /// Marks a folder that two starts could not empty. It is reported at each
@@ -43,11 +44,13 @@ public struct WorktreeTrash: Sendable {
     // MARK: - Deleting
 
     /// Move the folder at `path` out of the way and remove its files in the
-    /// background. `clone` is the repository it must be a linked worktree of;
-    /// `nil` for a review clone, which belongs to no other.
+    /// background. `clone` is the repository it must be a linked worktree of,
+    /// and which forgets it; `nil` for a review clone, which belongs to no
+    /// other.
     func discard(_ path: String, linkedTo clone: String?) -> Bool {
         guard let source = folder(at: path) else { return false }
-        if let clone, !Self.isLinkedWorktree(source, of: clone) { return false }
+        let record = clone.flatMap { Self.record(ofWorktree: source, in: $0) }
+        guard clone == nil ? SessionFolder.isReviewClone(source) : record != nil else { return false }
 
         let trash = Self.join((source as NSString).deletingLastPathComponent, Self.folderName)
         let target = Self.join(trash, UUID().uuidString)
@@ -62,11 +65,16 @@ public struct WorktreeTrash: Sendable {
             CrowLog.info("[WorktreeTrash] Could not rename \(source) (\(String(cString: strerror(failure)))); deleting it in place")
             return false
         }
-        if clone != nil {
+        if let record {
             // Until its terminal closes, an agent may still be working in this
             // folder. Its git must not reach the metadata of a worktree that is
             // created again under the same name.
             try? "gitdir: /dev/null\n".write(toFile: Self.join(target, ".git"), atomically: true, encoding: .utf8)
+            // Only this worktree's. `git worktree prune` would also drop every
+            // other one whose folder is away, on an unmounted disk say.
+            do { try FileManager.default.removeItem(atPath: record) } catch {
+                CrowLog.info("[WorktreeTrash] Could not remove git's record of \(source) at \(record): \(error)")
+            }
         }
         CrowLog.info("[WorktreeTrash] Moved \(source) to \(target)")
         Self.queue.async { [self] in
@@ -222,9 +230,10 @@ public struct WorktreeTrash: Sendable {
         return Self.isRealFolder(source) ? source : nil
     }
 
-    /// Whether git has `path` registered as a linked worktree of `clone`, and
-    /// not locked: what `git worktree remove` checks before it deletes one.
-    private static func isLinkedWorktree(_ path: String, of clone: String) -> Bool {
+    /// Git's record of `path`, a folder in `clone`'s `.git/worktrees`, when it
+    /// is a linked worktree of `clone` and not locked: what `git worktree
+    /// remove` checks before it deletes one.
+    private static func record(ofWorktree path: String, in clone: String) -> String? {
         let link = join(path, ".git")
         guard mode(of: link) == S_IFREG,
               case .clone(let owner) = StartWorkCloneScan.linkedClone(ofWorktree: path),
@@ -233,21 +242,19 @@ public struct WorktreeTrash: Sendable {
               // Git's own record of where this worktree is. A copy of a
               // worktree's folder points at the original's.
               let recorded = try? String(contentsOfFile: join(gitdir, "gitdir"), encoding: .utf8)
-        else { return false }
+        else { return nil }
         let back = recorded.trimmingCharacters(in: .whitespacesAndNewlines)
-        return realPath(back.hasPrefix("/") ? back : join(gitdir, back)) == realPath(link)
-            && mode(of: join(gitdir, "locked")) == nil
+        guard realPath(back.hasPrefix("/") ? back : join(gitdir, back)) == realPath(link),
+              mode(of: join(gitdir, "locked")) == nil
+        else { return nil }
+        return gitdir
     }
 
     // MARK: - Files
 
     private static func isRealFolder(_ path: String) -> Bool { mode(of: path) == S_IFDIR }
 
-    /// The file type at `path`, of a symlink itself; `nil` when nothing is there.
-    private static func mode(of path: String) -> mode_t? {
-        var info = stat()
-        return lstat(path, &info) == 0 ? info.st_mode & S_IFMT : nil
-    }
+    private static func mode(of path: String) -> mode_t? { SessionFolder.mode(of: path) }
 
     private static func realPath(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }

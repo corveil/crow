@@ -48,6 +48,9 @@ const RPC_TIMEOUTS_MS = {
   'todo-work': 60000,
   'get-state': 60000,
   'mark-issue-done': 60000,
+  // Uploads the session's log, then removes its folder: at once when it can be
+  // renamed, else file by file. CLI: 300s.
+  'delete-session': 300000,
   'add-merge-label': 60000,
   // The label, ci:full, GitHub auto-merge, then a fresh read of the PR.
   'set-autonomy': 60000,

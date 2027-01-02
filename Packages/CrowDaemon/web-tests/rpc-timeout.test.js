@@ -129,6 +129,8 @@ const deliver = (msg) => cur().deliver(msg);
   check('run-job 120s (web wire name)', T.rpcTimeoutFor('run-job') === 120000);
   check('add-merge-label 60s', T.rpcTimeoutFor('add-merge-label') === 60000);
   check('mark-issue-done 60s', T.rpcTimeoutFor('mark-issue-done') === 60000);
+  // A worktree that is removed file by file can outlast the default by far.
+  check('delete-session 300s', T.rpcTimeoutFor('delete-session') === 300000);
   check('quick-action 60s', T.rpcTimeoutFor('quick-action') === 60000);
   check('get-state 60s', T.rpcTimeoutFor('get-state') === 60000);
   check('batch-work-on-issues 60s', T.rpcTimeoutFor('batch-work-on-issues') === 60000);

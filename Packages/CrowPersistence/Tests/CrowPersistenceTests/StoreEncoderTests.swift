@@ -358,7 +358,7 @@ private enum Fixture {
         todos: [TodoItem(text: "idea", createdAt: date, updatedAt: date)],
         reviewRounds: [prURL: ReviewRoundLedger(started: 2, updatedAt: date)],
         prRoundHistory: [prURL: rounds], mergeSettingsMigratedAt: date, terminalVisitsSince: date,
-        inboxDismissals: ["merge_alert:acme/app": InboxDismissal(at: date, ids: ["a"])])
+        inboxDismissals: ["merge_alert:acme/app": InboxDismissal(at: date, ids: ["a"])], sessionsLostAt: date)
 
     /// The fields of `store` that are nil or empty, and every such value
     /// anywhere inside the history.
