@@ -128,7 +128,8 @@ jobs:
 
       # CrowTerminal + the root `crowd`/`crow` binaries (CROW-645). Tmux
       # integration tests need a real server and run on macOS in release.yml;
-      # SmartDetect is pure and runs here on Linux.
+      # SmartDetect is pure and runs here on Linux. LinuxProcessRelease needs no
+      # tmux either, and compiles only on Linux, so this is where it runs.
       - name: Build crowd daemon + CLI on Linux (CROW-645)
         # Same build folder and coverage flag as the step above, so the modules
         # it compiled are reused. Plain `swift`, not swift-pkg.sh: a filtered run
@@ -138,7 +139,7 @@ jobs:
         run: |
           SHARED=(--enable-code-coverage --scratch-path .build/packages --disable-build-manifest-caching)
           swift build "${SHARED[@]}" --package-path Packages/CrowTerminal
-          swift test --no-parallel "${SHARED[@]}" --package-path Packages/CrowTerminal --filter SmartDetect
+          swift test --no-parallel "${SHARED[@]}" --package-path Packages/CrowTerminal --filter 'SmartDetect|LinuxProcessRelease'
           swift build "${SHARED[@]}" --product crowd
           swift build "${SHARED[@]}" --product crow
 

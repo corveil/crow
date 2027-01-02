@@ -79,7 +79,7 @@ public struct TmuxController: Sendable {
         let group = DispatchGroup()
         drain(stdout.fileHandleForReading, into: stdoutBox, group: group)
         drain(stderr.fileHandleForReading, into: stderrBox, group: group)
-        let watchdog = ProcessWatchdog(p, timeout: timeout)
+        let watchdog = ProcessWatchdog(p, done: done, timeout: timeout)
         done.wait()
         watchdog.cancel()
         let drainIncomplete = group.wait(timeout: .now() + Self.drainGrace) == .timedOut
@@ -145,7 +145,7 @@ public struct TmuxController: Sendable {
         p.standardError = errFH
         let done = makeTerminationSignal(for: p)
         try p.run()
-        let watchdog = ProcessWatchdog(p, timeout: timeout)
+        let watchdog = ProcessWatchdog(p, done: done, timeout: timeout)
         done.wait()
         watchdog.cancel()
         try? errFH.close()
@@ -478,7 +478,7 @@ public struct TmuxController: Sendable {
         let group = DispatchGroup()
         drain(stderr.fileHandleForReading, into: stderrBox, group: group)
 
-        let watchdog = ProcessWatchdog(p, timeout: timeout)
+        let watchdog = ProcessWatchdog(p, done: done, timeout: timeout)
         do {
             try stdin.fileHandleForWriting.write(contentsOf: data)
             try stdin.fileHandleForWriting.close()
@@ -625,7 +625,7 @@ public struct TmuxController: Sendable {
         drain(out.fileHandleForReading, into: outBox, group: group)
         drain(err.fileHandleForReading, into: errBox, group: group)
 
-        let watchdog = ProcessWatchdog(p, timeout: defaultTimeout)
+        let watchdog = ProcessWatchdog(p, done: done, timeout: defaultTimeout)
         done.wait()
         watchdog.cancel()
         _ = group.wait(timeout: .now() + drainGrace)
@@ -741,9 +741,21 @@ public enum TmuxError: Error, CustomStringConvertible {
 /// `ProcessWatchdog`'s `terminate()` still unblocks the wait — the killed
 /// child's termination fires the handler. Same pattern as
 /// `SessionService`'s `terminationHandler` continuation.
+///
+/// On Linux the handler also lets go of the process. Foundation there frees a
+/// finished `Process` only in `waitUntilExit()`; without it the process and our
+/// ends of its pipes stay for good, two open files for every `run()`. In the
+/// handler the exit is already known, so the call returns at once and spins no
+/// run loop, and a command that was stopped or ended late is let go of too.
+/// macOS frees the process by itself, so it never makes the call (#653).
 private func makeTerminationSignal(for p: Process) -> DispatchSemaphore {
     let done = DispatchSemaphore(value: 0)
-    p.terminationHandler = { _ in done.signal() }
+    p.terminationHandler = { ended in
+        #if os(Linux)
+        ended.waitUntilExit()
+        #endif
+        done.signal()
+    }
     return done
 }
 
@@ -758,22 +770,34 @@ private func makeTerminationSignal(for p: Process) -> DispatchSemaphore {
 /// the next tick. Without that, `done.wait()` is bounded only in theory: the
 /// semaphore is signalled by `terminationHandler`, which needs the child to
 /// actually die (CROW-874).
+///
+/// One tick after SIGKILL it signals `done` itself. Foundation on Linux reports
+/// an exit only when everything the child started is gone too, and a tmux
+/// server started by `new-session -d` outlives its client. The process
+/// may still count as running then, so check `didFire` before reading
+/// `terminationStatus`, which traps on a running process.
 private final class ProcessWatchdog: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private let lock = NSLock()
     private var fired = false
+    /// Read and written only by the timer's handler.
+    private var killed = false
 
-    init(_ p: Process, timeout: TimeInterval, killAfter: TimeInterval = 1.0) {
+    init(_ p: Process, done: DispatchSemaphore, timeout: TimeInterval, killAfter: TimeInterval = 1.0) {
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now() + timeout, repeating: killAfter)
         self.timer = timer
         timer.setEventHandler { [weak p, weak self] in
             guard let self else { return }
             guard let p, p.isRunning else { self.timer.cancel(); return }
-            if self.didFire {
-                // Second tick: SIGTERM was ignored or the child is wedged.
-                kill(p.processIdentifier, SIGKILL)
+            if self.killed {
+                // Third tick: no exit was reported. Stop waiting for it.
                 self.timer.cancel()
+                done.signal()
+            } else if self.didFire {
+                // Second tick: SIGTERM was ignored or the child is wedged.
+                self.killed = true
+                kill(p.processIdentifier, SIGKILL)
             } else {
                 self.fire()
                 p.terminate()
