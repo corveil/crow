@@ -110,7 +110,7 @@ extension CrowDaemon {
         Task.detached {
             while updateLaunch.isSupervised { try? await Task.sleep(for: .seconds(2)) }
             log("update: the supervisor is gone, stopping")
-            raise(SIGTERM)
+            kill(getpid(), SIGTERM)
         }
     }
 
@@ -220,7 +220,8 @@ extension CrowDaemon {
         pendingUpdate = record
         Task.detached {
             try? await Task.sleep(for: .milliseconds(400))
-            raise(SIGTERM)
+            // Not `raise`: that signals this thread, which may block it.
+            kill(getpid(), SIGTERM)
         }
         Thread.detachNewThread {
             Thread.sleep(forTimeInterval: 20)

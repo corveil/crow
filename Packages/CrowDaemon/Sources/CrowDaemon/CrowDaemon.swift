@@ -1442,7 +1442,7 @@ public enum CrowDaemon {
         pendingReexec = true
         Task {
             try? await Task.sleep(for: .milliseconds(250))
-            raise(SIGTERM)
+            kill(getpid(), SIGTERM)
         }
     }
 
