@@ -1,5 +1,6 @@
 import ArgumentParser
 import CrowAutostart
+import CrowUpdate
 import Foundation
 
 // MARK: - Autostart Commands
@@ -41,7 +42,7 @@ extension AutostartCommand {
 
         func spec() throws -> AutostartSpec {
             AutostartSpec(
-                binaryPath: try CrowdBinaryResolver.resolve(override: binary),
+                binaryPath: ActiveBuildLauncher.launchPath(for: try CrowdBinaryResolver.resolve(override: binary)),
                 host: host,
                 httpPort: port,
                 devRoot: devRoot.map { ($0 as NSString).expandingTildeInPath },
@@ -99,7 +100,7 @@ extension AutostartCommand {
             // unresolvable binary just means no stale comparison. When the
             // binary can't be resolved but a `--socket` was given, still carry
             // the socket so the liveness probe targets it.
-            let resolved = try? CrowdBinaryResolver.resolve(override: binary)
+            let resolved = (try? CrowdBinaryResolver.resolve(override: binary)).map { ActiveBuildLauncher.launchPath(for: $0) }
             let expected: AutostartSpec? = (resolved != nil || socket != nil)
                 ? AutostartSpec(binaryPath: resolved ?? "",
                                 socketPath: socket.map { ($0 as NSString).expandingTildeInPath })

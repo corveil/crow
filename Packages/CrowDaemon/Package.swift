@@ -15,6 +15,8 @@ let package = Package(
         // Login-item installer shared with the crow CLI (CROW-769).
         .package(path: "../CrowAutostart"),
         .package(path: "../CrowTerminal"),
+        // Updating with a trial start and a way back (ADR 0056).
+        .package(path: "../CrowUpdate"),
         // The headless engine (IssueTracker) + its provider
         // layer, so the daemon owns the board reads with the app down (CROW-581).
         .package(path: "../CrowEngine"),
@@ -50,6 +52,7 @@ let package = Package(
                 .product(name: "CrowIPC", package: "CrowIPC"),
                 .product(name: "CrowAutostart", package: "CrowAutostart"),
                 .product(name: "CrowTerminal", package: "CrowTerminal"),
+                .product(name: "CrowUpdate", package: "CrowUpdate"),
                 .product(name: "CrowEngine", package: "CrowEngine"),
                 .product(name: "CrowProvider", package: "CrowProvider"),
                 .product(name: "CrowClaude", package: "CrowClaude"),
@@ -84,6 +87,7 @@ let package = Package(
                 "CrowDaemon",
                 .product(name: "CrowCore", package: "CrowCore"),
                 .product(name: "CrowAutostart", package: "CrowAutostart"),
+                .product(name: "CrowUpdate", package: "CrowUpdate"),
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
                 // Live-server WebSocket client for the /rpc frame-size tests
                 // (CROW-956). Requires `.test(.live)`; HummingbirdWSClient is

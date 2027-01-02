@@ -511,6 +511,12 @@ enum RPCWebSocketHandler {
             // remote peer doesn't get to start that. `machine-get`'s fleet
             // status stays un-gated, like the heartbeat's.
             return "previewing the live-state push is local-only"
+        case "update-start", "update-rollback":
+            // Each runs a build or replaces the running crowd (ADR 0056). A
+            // web password isn't enough for that: an update asked for from
+            // another machine waits for a key that may do only this.
+            // `update-get` is a read and stays un-gated.
+            return "updating Crow and going back are local-only"
         case "aws-profile-set", "aws-profile-remove":
             // Which AWS profiles Crow asks about, and the account each should
             // reach (crow#2014). Set once, on the machine whose profiles they

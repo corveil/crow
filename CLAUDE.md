@@ -27,7 +27,7 @@ Architectural decisions live in [`docs/adr/`](docs/adr/). Read [`docs/adr/README
 
 ## Layout
 
-- `Packages/`: the Swift packages. `CrowDaemon` is `crowd` (RPC server; web UI assets under `Sources/CrowDaemon/Resources/web`; the Agent SDK runtime sidecar's source under `agent-runtime/`, bundled into `Resources/agent-runtime` by `scripts/build-agent-runtime.sh`), `CrowCLI` is `crow`, `CrowEngine` is the headless session engine and the `Scaffolder`, and `CrowClaude`, `CrowCodex`, `CrowCursor` and the rest are the per-harness adapters.
+- `Packages/`: the Swift packages. `CrowDaemon` is `crowd` (RPC server; web UI assets under `Sources/CrowDaemon/Resources/web`; the Agent SDK runtime sidecar's source under `agent-runtime/`, bundled into `Resources/agent-runtime` by `scripts/build-agent-runtime.sh`), `CrowCLI` is `crow`, `CrowEngine` is the headless session engine and the `Scaffolder`, `CrowUpdate` replaces a running `crowd` and can go back ([ADR 0056](docs/adr/0056-update-with-a-trial-and-a-way-back.md)), and `CrowClaude`, `CrowCodex`, `CrowCursor` and the rest are the per-harness adapters.
 - `crow-desktop/`: the Tauri shell that runs `crowd` as a sidecar ([ADR 0024](docs/adr/0024-tauri-sidecar-app.md)).
 - `skills/` and `Resources/*.template`: the bundled skills scaffolded into `{devRoot}/.claude/skills/`.
 - `spikes/`, when one is open: throwaway spikes behind flags, deleted when their ADR is decided. None is open now: the Agent SDK chat spike ([ADR 0033](docs/adr/0033-agent-sdk-chat-typescript-sidecar.md)) became the SDK runtime ([`docs/agent-runtime.md`](docs/agent-runtime.md)) and was removed.

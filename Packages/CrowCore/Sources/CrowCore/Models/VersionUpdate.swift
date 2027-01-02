@@ -75,6 +75,8 @@ public struct VersionUpdateStatus: Codable, Sendable, Equatable {
     public var localVersion: String
     public var localSha: String
     public var buildDate: String
+    /// When the build's commit was made (`2026-12-10`).
+    public var localDate: String?
     public var remoteSha: String?
     public var remoteDate: String?
     public var behindBy: Int?
@@ -92,6 +94,7 @@ public struct VersionUpdateStatus: Codable, Sendable, Equatable {
         localVersion: String,
         localSha: String,
         buildDate: String,
+        localDate: String? = nil,
         remoteSha: String? = nil,
         remoteDate: String? = nil,
         behindBy: Int? = nil,
@@ -105,6 +108,7 @@ public struct VersionUpdateStatus: Codable, Sendable, Equatable {
         self.localVersion = localVersion
         self.localSha = localSha
         self.buildDate = buildDate
+        self.localDate = localDate
         self.remoteSha = remoteSha
         self.remoteDate = remoteDate
         self.behindBy = behindBy

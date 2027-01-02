@@ -56,7 +56,7 @@ final class VersionUpdateService {
         self.buildInfo = buildInfo
         self.shell = shell
         self.transport = transport
-        self.updateCommand = "git -C <clone> pull && make install"
+        self.updateCommand = "crow update start"
     }
 
     func replaceBuildInfo(_ info: BuildInfo) {
@@ -104,6 +104,30 @@ final class VersionUpdateService {
         }
         inFlight = task
         return await task.value
+    }
+
+    /// How old another build's compare may be before it is asked again.
+    static let otherBuildsInterval: TimeInterval = 3600
+    private var others: [String: (status: VersionUpdateStatus, at: Date)] = [:]
+
+    /// Other machines' builds against `main` (ADR 0056), from a cache of an
+    /// hour; forced ones at most every ``minimumForcedSpacing``.
+    func statuses(of builds: [BuildInfo], force: Bool) async -> [VersionUpdateStatus] {
+        let maxAge = force ? Self.minimumForcedSpacing : Self.otherBuildsInterval
+        let due = builds.filter { build in
+            guard let known = others[build.gitSha] else { return true }
+            return Date().timeIntervalSince(known.at) >= maxAge
+        }
+        if !due.isEmpty {
+            let token = await Self.githubAuthToken(shell: shell)
+            for build in due {
+                let status = await VersionUpdateClient.check(
+                    build: build, updateCommand: updateCommand, authToken: token,
+                    transport: transport ?? { try await URLSession.shared.data(for: $0) })
+                others[build.gitSha] = (status, Date())
+            }
+        }
+        return builds.compactMap { others[$0.gitSha]?.status }
     }
 
     private static func githubAuthToken(shell: ShellRunner) async -> String? {

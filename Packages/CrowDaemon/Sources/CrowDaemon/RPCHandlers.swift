@@ -126,6 +126,11 @@ func makeCommandRouter(
     // Finds the operator's other Crows on Tailscale (ADR 0055). Nil, the
     // default: `machines-peers-get` answers with an application error.
     tailnetPeers: TailnetPeerService? = nil,
+    // Every machine's build, and updating this one (ADR 0056). Nil, the
+    // default: `machines-builds-get` and the `update-*` RPCs answer with an
+    // application error.
+    machineBuilds: MachineBuildsService? = nil,
+    updates: UpdateService? = nil,
     // The release records and recipes (crow#2015). Nil, the default: every
     // `release-*` RPC answers with an application error, so a test router
     // stays off the operator's records. Production passes `.live`.
@@ -192,6 +197,7 @@ func makeCommandRouter(
     handlers.merge(
         makeSettingsHandlers(
             versionUpdateService: versionUpdateService,
+            machineBuilds: machineBuilds,
             corveilAutoUpdateService: corveilAutoUpdateService,
             devRoot: devRoot,
             soundLibrary: soundLibrary)
@@ -237,6 +243,8 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeTailnetPeerHandlers(service: tailnetPeers)) { existing, _ in existing }
+    handlers.merge(makeMachineBuildsRPCHandlers(service: machineBuilds)) { existing, _ in existing }
+    handlers.merge(makeUpdateHandlers(service: updates)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(
         devRoot: devRoot, sdkHost: { await agentRuntimeStatus?.status() })) { existing, _ in existing }

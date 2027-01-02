@@ -1,6 +1,7 @@
 import CrowCore
 import CrowIPC
 import CrowPersistence
+import CrowUpdate
 import Foundation
 import HTTPTypes
 import Hummingbird
@@ -168,7 +169,7 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
 
     static func isAuthExempt(path: String) -> Bool {
         if isBundledFont(path: path) { return true }
-        return path == "/login" || path == "/logout" || path == "/health" || path == "/brand.svg"
+        return path == "/login" || path == "/logout" || path == "/health" || path == HealthProbe.path || path == "/brand.svg"
             || path == "/theme.css" || path == "/theme.js" || path == "/skins.json"
             || isSkinCSS(path: path)
             || path == "/manifest.webmanifest" || path == "/icon-192.png"

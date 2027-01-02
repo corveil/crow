@@ -12,6 +12,7 @@ let package = Package(
         .package(path: "../CrowCore"),
         .package(path: "../CrowCodex"),
         .package(path: "../CrowAutostart"),
+        .package(path: "../CrowUpdate"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
     ],
     targets: [
@@ -25,6 +26,9 @@ let package = Package(
                 "CrowCore",
                 "CrowCodex",
                 "CrowAutostart",
+                // `crow` becomes the active build's, and `crow update rollback`
+                // works with crowd down (ADR 0056).
+                "CrowUpdate",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]
         ),

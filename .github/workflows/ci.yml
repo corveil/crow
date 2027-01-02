@@ -107,7 +107,8 @@ jobs:
       - name: Build & test Linux packages
         run: |
           LINUX_PACKAGES=(CrowCore CrowIPC CrowClaude CrowCodex CrowCursor \
-                          CrowAntigravity CrowGit CrowOpenCode CrowGrok CrowMuse CrowPersistence CrowProvider CrowCLI CrowAutostart)
+                          CrowAntigravity CrowGit CrowOpenCode CrowGrok CrowMuse CrowPersistence CrowProvider CrowCLI CrowAutostart \
+                          CrowUpdate)
           for pkg in "${LINUX_PACKAGES[@]}"; do
             echo "==> Building & testing $pkg on Linux..."
             # --enable-code-coverage on BOTH invocations, deliberately: toggling

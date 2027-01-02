@@ -27,7 +27,7 @@ public enum VersionUpdateClient {
     /// indeterminate cases — those return `.unknown` with a reason.
     public static func check(
         build: BuildInfo,
-        updateCommand: String = "git -C <clone> pull && make install",
+        updateCommand: String = "crow update start",
         authToken: String? = nil,
         transport: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse) = {
             try await URLSession.shared.data(for: $0)
@@ -90,6 +90,7 @@ public enum VersionUpdateClient {
         let behindBy = json["behind_by"] as? Int ?? 0
         let aheadBy = json["ahead_by"] as? Int ?? 0
         let status = json["status"] as? String ?? ""
+        let localDate = (json["base_commit"] as? [String: Any]).flatMap(parseCommitNode)?.date
 
         // For `compare/{local}...{main}`, GitHub's `ahead_by` is how many commits
         // on `main` the local build lacks (i.e. how far behind we are); `behind_by`
@@ -111,6 +112,7 @@ public enum VersionUpdateClient {
                 localVersion: build.version,
                 localSha: build.gitSha,
                 buildDate: build.buildDate,
+                localDate: localDate,
                 remoteSha: remoteSha,
                 remoteDate: remoteDate,
                 behindBy: behindBy,
@@ -126,6 +128,7 @@ public enum VersionUpdateClient {
                 localVersion: build.version,
                 localSha: build.gitSha,
                 buildDate: build.buildDate,
+                localDate: localDate,
                 remoteSha: remoteSha,
                 remoteDate: remoteDate,
                 behindBy: aheadBy,
@@ -142,6 +145,7 @@ public enum VersionUpdateClient {
             localVersion: build.version,
             localSha: build.gitSha,
             buildDate: build.buildDate,
+            localDate: localDate,
             remoteSha: remoteSha,
             remoteDate: remoteDate,
             behindBy: 0,
@@ -256,6 +260,7 @@ public enum VersionUpdateRPC {
             "local_version": .string(status.localVersion),
             "local_sha": .string(status.localSha),
             "build_date": .string(status.buildDate),
+            "local_date": status.localDate.map { .string($0) } ?? .null,
             "remote_sha": status.remoteSha.map { .string($0) } ?? .null,
             "remote_date": status.remoteDate.map { .string($0) } ?? .null,
             "behind_by": status.behindBy.map { .int($0) } ?? .null,
