@@ -2565,15 +2565,18 @@ Subcommands: [`list`](#crow-machines-list), [`weight`](#crow-machines-weight), [
 List your registered machines: online, workspaces, agents and whether each takes dispatch.
 
 ```
-crow machines list [--workspace <workspace>] [--agent <agent>] [--mode <mode>]
+crow machines list [--sessions] [--workspace <workspace>] [--agent <agent>] [--mode <mode>]
 ```
 
 Prints {machines, errors}. Each machine has id, machine_uid, label, os, arch, crow_version, always_on, online, last_seen_at, workspaces, agent_kinds, dispatch (null when Corveil doesn't report it), this_machine and base_url. Asks each Corveil destination of the workspaces that upload session logs; one that fails is listed in errors.
 
 With the machines.picker trial on, each machine also has its score inputs (cores, cpu, free_memory, sampled_at, weight, always_on) and its score, or skip with the reason the picker passes it over (offline, busy, low_memory, stale_sample, manual_only, dispatch_unconfirmed, …), pickable (whether you can still pick it by hand) and dispatch_confirmed. Automatic never picks a machine whose dispatch opt-in Corveil doesn't report (dispatch_confirmed false); you still can. This machine is listed from its own sample, even when no gateway answers. --workspace asks only that workspace's gateway, scores each machine for a session there (--agent and --mode narrow it), and adds auto: the machine Automatic would pick now, or auto_error when none fits, and best_unconfirmed when it passed over a better machine whose opt-in is unknown. --mode work, explore or review scores this machine as crow dispatch does, through its own opt-in, so auto is what crow dispatch --host auto picks; auto_routing corveil means it would leave the run to Corveil's routing.
 
+--sessions adds to each machine the live sessions Corveil has for it: {id, name, kind, status, agent_kind, activity, activity_since, stuck_reasons, repo, workspace, ticket_url, pr_url, last_seen_at, stale}. They are read only while machines.fleet and machines.identity are on here (sessions_flag says so), and a machine sends its own only with both on there, for workspaces that upload session logs. So an empty list means none was reported, not that none runs. sessions is null, and sessions_errors says why, when a gateway couldn't say. It doesn't go with --workspace.
+
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |
+| `--sessions` | — | no | Add each machine's live sessions, as Corveil has them (machines.fleet) |
 | `--workspace` | `<workspace>` | no | Score for a session in this workspace (machines.picker) |
 | `--agent` | `<agent>` | no | Score for a session with this agent kind (machines.picker) |
 | `--mode` | `<mode>` | no | work, explore, review or manager (machines.picker) |

@@ -122,6 +122,35 @@ struct MachineDispatchTests {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.key)")
     }
 
+    @Test func fleetAsksForTheCallersOwnMachines() throws {
+        let request = try #require(CorveilDispatchAPI.fleet(baseURL: Self.base, apiKey: Self.key))
+        #expect(request.httpMethod == "GET")
+        #expect(request.url?.absoluteString == "https://corveil.example/api/crow/fleet?scope=mine&window=5m")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(Self.key)")
+    }
+
+    @Test func fleetSessionsKeepNoConversationAndNoOneElsesMachines() throws {
+        let body = #"""
+        {"machines":[
+          {"id":"AB1","is_yours":true,"sessions":[
+            {"session_uid":"S1","name":"fix-it","activity":"working","stale":false,"pr_url":null,
+             "last_user_message":"secret","current_tool":"secret"},
+            {"session_uid":"S2","name":"no activity"}, {"name":"no id","activity":"idle"}, 7]},
+          {"id":"AB2","is_yours":true},
+          {"id":"AB3","is_yours":false,"sessions":[{"session_uid":"S3","activity":"working"}]},
+          {"id":"AB4","sessions":[{"session_uid":"S4","activity":"working"}]}]}
+        """#
+        let sessions = try #require(CorveilDispatchAPI.parseFleetSessions(Data(body.utf8)))
+        #expect(sessions.keys.sorted() == ["ab1", "ab2"])
+        #expect(sessions["ab2"]?.isEmpty == true)
+        #expect(sessions["ab1"]?.count == 1)
+        let row = try #require(sessions["ab1"]?.first)
+        #expect(row.keys.sorted() == ["activity", "id", "name", "stale"])
+        #expect(row["id"] as? String == "S1")
+        #expect(CorveilDispatchAPI.parseFleetSessions(Data("<html>".utf8)) == nil)
+        #expect(CorveilDispatchAPI.parseFleetSessions(Data("{}".utf8)) == nil)
+    }
+
     @Test func claimCompleteAndHeartbeatBodies() throws {
         func body(_ r: URLRequest?) throws -> [String: Any] {
             let data = try #require(r?.httpBody)

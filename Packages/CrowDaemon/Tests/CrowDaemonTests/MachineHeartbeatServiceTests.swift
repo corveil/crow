@@ -35,18 +35,22 @@ struct MachineHeartbeatServiceTests {
         private let lock = NSLock()
         private var answers: [Answer]
         private var byKey: [String: Answer] = [:]
+        private var byPath: [String: Answer] = [:]
         private var _requests: [URLRequest] = []
         init(_ answers: [Answer]) { self.answers = answers }
         var requests: [URLRequest] { lock.withLock { _requests } }
         func script(_ answers: [Answer]) { lock.withLock { self.answers = answers } }
         /// Answer every request sent with `key` this way, whatever the script says.
         func answer(key: String, with answer: Answer) { lock.withLock { byKey["Bearer \(key)"] = answer } }
+        /// Answer every request for `path` this way: for requests sent at once.
+        func answer(path: String, with answer: Answer) { lock.withLock { byPath[path] = answer } }
         func requests(key: String) -> [URLRequest] {
             requests.filter { $0.value(forHTTPHeaderField: "Authorization") == "Bearer \(key)" }
         }
         func perform(_ request: URLRequest) async throws -> (status: Int, body: Data) {
             let answer: Answer = lock.withLock {
                 _requests.append(request)
+                if let path = request.url?.path, let fixed = byPath[path] { return fixed }
                 if let auth = request.value(forHTTPHeaderField: "Authorization"), let fixed = byKey[auth] {
                     return fixed
                 }

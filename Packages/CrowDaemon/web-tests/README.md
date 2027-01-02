@@ -24,6 +24,10 @@ state, theme and size, open and closed: it fits, every text on it has a
 contrast of at least 4.5, it leaves the session room, it stays while the log
 scrolls, the keyboard reaches everything on it, and a terminal session has it.
 
+The Machines page, with nothing else on and with everything on, as a map and as
+a list: no card, label or chip covers another or is cut off, text has a contrast
+of at least 4.5, pointing at a machine lights one hop, and a phone gets the list.
+
 It uses `$CROW_WEB_TEST_CHROME`, else a Playwright headless shell, else an
 installed Chrome or Chromium. With none it is skipped, except in CI, where that
 fails. `CROW_WEB_TEST_SHOTS=<dir> node layout.test.js` also saves a screenshot
@@ -52,6 +56,15 @@ answers: each PR's place, state, reasons and next step, the plan beside what
 happened, the page while the trial is off or the verb is missing, no button on
 it but Refresh, and the sidebar pill. `ci-queue.test.js` covers the CI queue's
 view on the same page, and `layout.test.js` how it fits.
+
+## `machines-map.test.js` — the Machines page
+
+`machines-graph.js` and `machines-map.js` against the made-up machines in
+`fixtures/machines.js`: the page and pill while the trial is off, one machine
+with nothing else on, each machine once whoever knows it, every wire's state,
+when sessions are "not known" and why, what to do next, what a poll keeps, how
+often Corveil is asked, and a geometry where nothing overlaps and no two wires
+of one node cross. `layout.test.js` covers how it looks.
 
 ## `board.test.js` — Ticket Board (CROW-751)
 

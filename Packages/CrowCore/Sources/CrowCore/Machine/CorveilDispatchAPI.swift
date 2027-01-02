@@ -268,6 +268,43 @@ public enum CorveilDispatchAPI {
         request(baseURL: baseURL, path: "/api/crow/machines", method: "GET", bearer: apiKey)
     }
 
+    /// `GET {base}/api/crow/fleet?scope=mine`: the live sessions each of the
+    /// caller's own machines pushed (crow#1825). `window` bounds only the
+    /// activity history, which Crow doesn't read, so it is the shortest Corveil
+    /// takes.
+    public static func fleet(baseURL: String, apiKey: String) -> URLRequest? {
+        request(baseURL: baseURL, path: "/api/crow/fleet", query: [("scope", "mine"), ("window", "5m")],
+                method: "GET", bearer: apiKey)
+    }
+
+    /// The session fields read from a fleet answer. What a session asks or is
+    /// doing now is conversation content, so it is not among them.
+    static let fleetSessionFields = [
+        "name", "kind", "status", "agent_kind", "activity", "activity_since", "stuck_reasons", "repo", "workspace",
+        "ticket_url", "pr_url", "last_seen_at", "stale",
+    ]
+
+    /// The live sessions of the caller's own machines in a ``fleet`` answer, by
+    /// the machine's registry id, lowercased (`id` in ``machines``). Nil when
+    /// the body isn't one. A machine with none is listed with an empty array,
+    /// and Corveil can't say whether that means idle or not sending.
+    public static func parseFleetSessions(_ body: Data) -> [String: [[String: Any]]]? {
+        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let machines = object["machines"] as? [Any] else { return nil }
+        var out: [String: [[String: Any]]] = [:]
+        for case let machine as [String: Any] in machines {
+            guard let id = machine["id"] as? String, machine["is_yours"] as? Bool == true else { continue }
+            out[id.lowercased()] = (machine["sessions"] as? [Any] ?? []).compactMap { any in
+                guard let s = any as? [String: Any], let uid = s["session_uid"] as? String,
+                      s["activity"] is String else { return nil }
+                var row: [String: Any] = ["id": uid]
+                for key in fleetSessionFields { if let value = s[key], !(value is NSNull) { row[key] = value } }
+                return row
+            }
+        }
+        return out
+    }
+
     /// What `crow dispatch` asks Corveil to queue: `POST /api/crow/dispatch`'s
     /// body. Corveil decodes it strictly, so only these keys are sent, and an
     /// absent one is left out rather than sent as null.

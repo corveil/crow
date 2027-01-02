@@ -41,6 +41,8 @@ async function refreshBoard(key) {
   if (key === 'new-session') { refreshQuickSpawnDraft(); return; }
   // The Merge train page reads three things at once (merge-train.js).
   if (key === 'merge-train') { refreshMergeTrain(); return; }
+  // The Machines page reads its own, on its own clock (machines-map.js).
+  if (key === 'machines') { refreshMachines(); return; }
   const method = key === 'tickets' ? 'list-tickets'
     : key === 'reviews' ? 'list-reviews'
     : key === 'scratch' ? 'todo-list'
@@ -78,6 +80,8 @@ function renderBoard() {
   if (selectedBoard === 'new-session') { renderQuickSpawnDraft(root); return; }
   // The Manager's list redraws only what changed (manager-list.js).
   if (selectedBoard === 'manager') { renderManagerList(root); return; }
+  // And the Machines page, so a poll keeps the focus and what is open.
+  if (selectedBoard === 'machines') { renderMachinesBoard(root); return; }
   root.innerHTML = '';
   if (selectedBoard === 'tickets') renderTicketBoard(root);
   else if (selectedBoard === 'reviews') renderReviewBoard(root);

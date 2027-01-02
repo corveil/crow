@@ -263,16 +263,37 @@ final class MachineHostPicker: @unchecked Sendable {
         return (object?["machines"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
     }
 
+    /// The key ``allRows(_:sessions:)`` adds to a machine's row: its live
+    /// sessions as Corveil has them, or null when they couldn't be read.
+    static let sessionsKey = "_sessions"
+
+    /// One destination's live sessions, by the machine's registry id.
+    func fleetSessions(_ d: Destination) async throws -> [String: [[String: Any]]] {
+        let reply = try await perform(CorveilDispatchAPI.fleet(baseURL: d.baseURL, apiKey: d.apiKey), d)
+        guard reply.ok else { throw corveilError(reply, d) }
+        guard let sessions = CorveilDispatchAPI.parseFleetSessions(reply.body) else {
+            throw RPCError.applicationError("\(d.baseURL) sent an answer Crow can't read")
+        }
+        return sessions
+    }
+
     /// Every gateway's machines, asked at once, each reading its own key: one
     /// slow, locked or silent gateway costs the listing its own wait only.
+    /// With `sessions`, each row also gets ``sessionsKey``.
     struct AllRows: @unchecked Sendable {
         var rows: [(baseURL: String, machine: [String: Any])] = []
         var errors: [JSONValue] = []
+        /// The destinations whose sessions couldn't be read, as `errors`.
+        var sessionErrors: [JSONValue] = []
         var asked = 0
         var unresolved = false
     }
 
-    func allRows(_ config: AppConfig) async -> AllRows {
+    private struct FleetRead: @unchecked Sendable {
+        var byMachine: [String: [[String: Any]]]
+    }
+
+    func allRows(_ config: AppConfig, sessions: Bool = false) async -> AllRows {
         let seen = DispatchSeenDestinations()
         let tasks = dispatchKeyGroups(config).map { group in
             Task { () -> AllRows in
@@ -280,9 +301,30 @@ final class MachineHostPicker: @unchecked Sendable {
                 var out = AllRows(unresolved: unresolved)
                 for d in list where seen.first(d.id) {
                     out.asked += 1
+                    // Asked beside the machines, so they wait for no second request.
+                    let fleet = sessions ? Task { () -> Result<FleetRead, any Error> in
+                        do { return .success(FleetRead(byMachine: try await self.fleetSessions(d))) }
+                        catch { return .failure(error) }
+                    } : nil
                     do {
-                        for m in try await self.machines(d) { out.rows.append((d.baseURL, m)) }
+                        var rows = try await self.machines(d)
+                        if let fleet {
+                            switch await fleet.value {
+                            case .success(let read):
+                                for i in rows.indices {
+                                    let id = (rows[i]["id"] as? String)?.lowercased() ?? ""
+                                    rows[i][Self.sessionsKey] = read.byMachine[id] ?? []
+                                }
+                            case .failure(let error):
+                                for i in rows.indices { rows[i][Self.sessionsKey] = NSNull() }
+                                out.sessionErrors.append(.object([
+                                    "base_url": .string(d.baseURL), "error": .string(error.localizedDescription),
+                                ]))
+                            }
+                        }
+                        for m in rows { out.rows.append((d.baseURL, m)) }
                     } catch {
+                        fleet?.cancel()
                         out.errors.append(.object([
                             "base_url": .string(d.baseURL), "error": .string(error.localizedDescription),
                         ]))
@@ -296,6 +338,7 @@ final class MachineHostPicker: @unchecked Sendable {
             let part = await task.value
             all.rows += part.rows
             all.errors += part.errors
+            all.sessionErrors += part.sessionErrors
             all.asked += part.asked
             all.unresolved = all.unresolved || part.unresolved
         }
@@ -583,6 +626,31 @@ func makeMachinePickerHandlers(picker: MachineHostPicker) -> [String: CommandRou
     ]
 }
 
+/// `sessions: true` on `machines-list`: whether to read each machine's live
+/// sessions from Corveil, or nil when it wasn't asked. Read only while this
+/// machine shares its own (``FleetPush/isOn(in:)``), and only for every gateway
+/// at once: scoring for one workspace has no use for them.
+func machinesListSessions(_ params: [String: JSONValue], config: AppConfig) throws -> Bool? {
+    switch params["sessions"] {
+    case nil, .null?, .bool(false)?: return nil
+    case .bool(true)?:
+        guard (params["workspace"]?.stringValue ?? "").isEmpty else {
+            throw RPCError.invalidParams("sessions doesn't go with workspace")
+        }
+        return FleetPush.isOn(in: config)
+    default: throw RPCError.invalidParams("sessions must be true or false")
+    }
+}
+
+/// What `machines-list` adds for `sessions: true`: whether they were read, and
+/// the gateways that couldn't say.
+func machinesListSessionsJSON(_ on: Bool, errors: [JSONValue]) -> [String: JSONValue] {
+    [
+        "sessions_flag": .object(["key": .string(ExperimentSpec.machinesFleet.key), "on": .bool(on)]),
+        "sessions_errors": .array(errors),
+    ]
+}
+
 /// `machines-list` with `machines.picker` on (crow#1832). With `workspace`,
 /// only that workspace's gateway is asked, each machine is scored for a
 /// session there (`agent`, `mode`, `has_prompt` and `prompt_bytes` narrow
@@ -645,6 +713,8 @@ func machinesListWithScores(
             agent, mode: mode, ticketless: request.ticketless, settings: settings, config: config)
     }
     let now = picker.now()
+    let sessions = try machinesListSessions(params, config: config)
+    var sessionErrors: [JSONValue] = []
 
     var rows: [(baseURL: String?, machine: [String: Any])] = []
     var errors: [JSONValue] = []
@@ -660,8 +730,9 @@ func machinesListWithScores(
             errors.append(.object(["base_url": base, "error": .string(problem)]))
         }
     } else {
-        let all = await picker.allRows(config)
+        let all = await picker.allRows(config, sessions: sessions == true)
         rows = all.rows.map { ($0.baseURL, $0.machine) }
+        sessionErrors = all.sessionErrors
         errors = all.errors
         if all.asked == 0 {
             warning = all.unresolved
@@ -729,6 +800,7 @@ func machinesListWithScores(
         }
     }
     if let warning { out["warning"] = .string(warning) }
+    if let sessions { out.merge(machinesListSessionsJSON(sessions, errors: sessionErrors)) { $1 } }
     return out
 }
 
