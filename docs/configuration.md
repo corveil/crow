@@ -765,3 +765,7 @@ A loading overlay shows "Waiting for terminal..." or "Shell starting..." until `
 ## Safe Deletion
 
 Deleting a session whose worktree is on a protected branch (`main`, `master`, `develop`) only removes the session metadata — the repo folder and branch are preserved. The delete confirmation dialog reflects this by showing "Remove Session" instead of "Delete Everything".
+
+Otherwise Crow renames the session's folder to `{devRoot}/{workspace}/.crow-trash/<UUID>` and removes its files in the background, one folder at a time, so the path and the branch are free at once and the disk space a little later. `.crow-trash` goes when it is empty. Files left by a crash go at crowd's next start. If a file can't be removed (its folder is read-only, or the file is locked), Crow says so in `crowd.log`, tries once more at the next start, then renames the leftover to `stuck-<UUID>` and leaves it for you to delete.
+
+Crow removes a folder in place instead, and the delete waits for it, when it can't be sure of the rename: the folder isn't directly inside a folder of the dev root, a symlink leads to it, git doesn't have it registered as a worktree of that clone or has it locked, or it can't be renamed.
