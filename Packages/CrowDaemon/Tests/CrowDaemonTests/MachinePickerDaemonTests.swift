@@ -665,6 +665,84 @@ struct MachinePickerDaemonTests {
         #expect(out["warning"]?.stringValue?.contains("only this machine is listed") == true)
     }
 
+    // MARK: machines-list with sessions (the Machines page)
+
+    static let fleetPath = "/api/crow/fleet"
+
+    /// One gateway that knows this machine and the Mini, and what the Mini runs.
+    func sessionsFixture(pickerOn: Bool, fleetOn: Bool = true) throws -> Fixture {
+        let f = try fixture(pickerOn: pickerOn)
+        f.config.value.workspaces = f.config.value.workspaces.filter { $0.name == "Acme" }
+        if fleetOn {
+            try ExperimentFlags.startTrial(.machinesIdentity, now: Date(), in: &f.config.value)
+            try ExperimentFlags.startTrial(.machinesFleet, now: Date(), in: &f.config.value)
+        }
+        var mini = Self.row()
+        mini["id"] = "R1"
+        f.transport.answer(path: "/api/crow/machines", with: .status(200, Self.machines([Self.row(f.me, label: "laptop"), mini])))
+        f.transport.answer(path: Self.fleetPath, with: .status(200, #"""
+        {"machines":[{"id":"r1","is_yours":true,"sessions":[
+          {"session_uid":"S1","name":"nightly-import","activity":"working","last_user_message":"secret"}]}]}
+        """#))
+        return f
+    }
+
+    static func rows(_ out: [String: JSONValue]) -> [String: [String: JSONValue]] {
+        Dictionary(uniqueKeysWithValues: (out["machines"]?.arrayValue ?? []).compactMap(\.objectValue)
+            .compactMap { row in row["label"]?.stringValue.map { ($0, row) } })
+    }
+
+    @Test(arguments: [true, false])
+    func sessionsAreAddedToEachMachinesRow(pickerOn: Bool) async throws {
+        let f = try sessionsFixture(pickerOn: pickerOn)
+        let out = try await f.handlers["machines-list"]!(["sessions": .bool(true)])
+        let rows = Self.rows(out)
+        #expect(rows["Mini"]?["sessions"] == .array([.object([
+            "id": .string("S1"), "name": .string("nightly-import"), "activity": .string("working"),
+        ])]))
+        #expect(rows["laptop"]?["sessions"] == .array([]))
+        #expect(out["sessions_flag"]?.objectValue?["on"] == .bool(true))
+        #expect(out["sessions_errors"] == .array([]))
+        #expect(rows["Mini"]?["score"] != nil || !pickerOn)
+        #expect(f.paths().sorted() == [Self.fleetPath, "/api/crow/machines"])
+    }
+
+    @Test(arguments: [true, false])
+    func sessionsACorveilWontGiveAreNullWithTheReason(pickerOn: Bool) async throws {
+        let f = try sessionsFixture(pickerOn: pickerOn)
+        f.transport.answer(path: Self.fleetPath, with: .status(403, #"{"error":{"message":"Not for this key","type":"forbidden"}}"#))
+        let out = try await f.handlers["machines-list"]!(["sessions": .bool(true)])
+        #expect(Self.rows(out)["Mini"]?["sessions"] == .null)
+        let error = out["sessions_errors"]?.arrayValue?.first?.objectValue
+        #expect(error?["base_url"] == .string("https://corveil.example"))
+        #expect(error?["error"]?.stringValue?.contains("Not for this key") == true)
+        // The machines themselves were read.
+        #expect(out["errors"] == .array([]))
+
+        // Off for the org: the switch it names is the sessions' own.
+        f.transport.answer(path: Self.fleetPath, with: .status(403, MachineHeartbeatServiceTests.featureDisabled))
+        let off = try await f.handlers["machines-list"]!(["sessions": .bool(true)])
+        #expect(off["sessions_errors"]?.arrayValue?.first?.objectValue?["error"]?.stringValue?.contains("crow_fleet") == true)
+    }
+
+    @Test(arguments: [true, false])
+    func sessionsAreReadOnlyWhenAskedForAndWhileTheFleetFlagIsOn(pickerOn: Bool) async throws {
+        let off = try sessionsFixture(pickerOn: pickerOn, fleetOn: false)
+        let out = try await off.handlers["machines-list"]!(["sessions": .bool(true)])
+        #expect(out["sessions_flag"]?.objectValue?["on"] == .bool(false))
+        #expect(Self.rows(out)["Mini"] != nil && Self.rows(out)["Mini"]?["sessions"] == nil)
+        #expect(!off.paths().contains(Self.fleetPath))
+
+        let on = try sessionsFixture(pickerOn: pickerOn)
+        let plain = try await on.handlers["machines-list"]!([:])
+        #expect(plain["sessions_flag"] == nil && Self.rows(plain)["Mini"]?["sessions"] == nil)
+        #expect(!on.paths().contains(Self.fleetPath))
+
+        for bad: [String: JSONValue] in [["sessions": .string("yes")], ["sessions": .bool(true), "workspace": .string("Acme")]] {
+            await #expect(throws: (any Error).self) { _ = try await on.handlers["machines-list"]!(bad) }
+        }
+    }
+
     // MARK: Weights and the pick log
 
     @Test func weightsAreSetPerMachineAndSteerAutomatic() async throws {

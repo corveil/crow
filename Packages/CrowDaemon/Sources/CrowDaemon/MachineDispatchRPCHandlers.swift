@@ -20,7 +20,8 @@ import FoundationNetworking
 ///   exported over MCP.
 /// - `machines-list` (read, `crow machines list`): the owner's machines in
 ///   Corveil. With `machines.picker` on (crow#1832), each one's score inputs
-///   and score (``machinesListWithScores``).
+///   and score (``machinesListWithScores``). `sessions: true` adds the live
+///   sessions each one pushed to Corveil, while `machines.fleet` is on here.
 /// - `dispatch-send` (write, `crow dispatch`): queue a session for one of
 ///   them. Local-only: it spends the Corveil key. With `machines.picker` on,
 ///   `--host auto` is picked by the scorer, and every send is logged as a pick.
@@ -227,7 +228,8 @@ func makeMachineDispatchHandlers(
                 // Every gateway at once, each reading its own key: one that
                 // is slow, locked or silent costs the listing its own wait,
                 // not one on top of every other's.
-                let all = await picker.allRows(config)
+                let sessions = try machinesListSessions(params, config: config)
+                let all = await picker.allRows(config, sessions: sessions == true)
                 let rows = all.rows.map { machineRowJSON($0.machine, baseURL: $0.baseURL, thisMachineID: me) }
                 let errors = all.errors, unresolved = all.unresolved
                 guard all.asked > 0 else { throw noDestination(unresolved: unresolved) }
@@ -236,6 +238,7 @@ func makeMachineDispatchHandlers(
                     out["warning"] = .string("a workspace's Corveil key is an op:// reference that didn't resolve, "
                         + "so the machines on its gateway aren't listed")
                 }
+                if let sessions { out.merge(machinesListSessionsJSON(sessions, errors: all.sessionErrors)) { $1 } }
                 return out
             }
         },
@@ -564,6 +567,8 @@ func machineRowJSON(_ m: [String: Any], baseURL: String, thisMachineID: String) 
     row["agent_kinds"] = caps?["agent_kinds"].map(dispatchJSONValue) ?? .array([])
     // Corveil may not keep the heartbeat's dispatch block; null when it doesn't.
     row["dispatch"] = caps?["dispatch"].map(dispatchJSONValue) ?? .null
+    // Only when the caller asked for them and they were read (`sessions`).
+    if let sessions = m[MachineHostPicker.sessionsKey] { row["sessions"] = dispatchJSONValue(sessions) }
     row["this_machine"] = .bool((m["machine_uid"] as? String)?.lowercased() == thisMachineID)
     return .object(row)
 }

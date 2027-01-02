@@ -144,8 +144,8 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .machinesTailnet, .ciFullChip,
-        .mergeTrainShadow, .releaseApprovals, .managerOpenList, .sessionWebhooks,
+        .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .machinesTailnet, .machinesMap,
+        .ciFullChip, .mergeTrainShadow, .releaseApprovals, .managerOpenList, .sessionWebhooks,
     ]
 
     /// A flag for tests only: it is never in ``all``, so no build can turn it
@@ -250,4 +250,18 @@ extension ExperimentSpec {
         metric: "On how many days of the trial someone opened Corveil's Crows page.",
         scope: .global,
         issue: 1825)
+
+    /// The Machines page (#/machines, machines-map.js): this window, each of
+    /// your machines and Corveil, with one wire per route. Read by the web UI
+    /// alone, from `list-sessions`. It draws what the other `machines.*` flags
+    /// already collect and turns none of them on. Global: it is one page.
+    public static let machinesMap = ExperimentSpec(
+        key: "machines.map",
+        summary: "Show a Machines page in the sidebar: a map, or a list, of this window, your machines and Corveil, "
+            + "how each reaches the others, and the sessions on each machine.",
+        owner: "dhilgaertner",
+        metric: "On how many days of the trial the operator opened it after the first (target: most), and how often "
+            + "they had to open another machine's own page to find out whether it was up (target: none).",
+        scope: .global,
+        issue: 2122)
 }
