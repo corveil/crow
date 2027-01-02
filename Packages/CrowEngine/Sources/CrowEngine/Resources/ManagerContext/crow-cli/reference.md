@@ -22,7 +22,7 @@ crow set-locked --session <uuid> true|false     → exempt a session from (or re
 crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question/approve_request/interrupt_session/set_session_status on it; on the primary also start_work, on a live Scratch Manager also explore_todo/ticket_todo
 crow handoff-agent --session <uuid> --agent cursor [--note "..."] → {"session_id":"...","agent_kind":"...","terminal_id":"..."}
 crow set-runtime --session <uuid> terminal|sdk [--force] → {"session_id":"...","agent_runtime":"...","conversation_id":"...","changed":true,"terminal_id":"..."}  move a Claude Code or Codex work session, review or Manager between the terminal and the SDK runtime, resuming the same conversation by id; changed:false if already there
-crow delete-session --session <uuid>            → {"deleted":true}
+crow delete-session --session <uuid>            → {"deleted":true}  an error when its folder could not be removed: the session stays
 crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"session_id":"...","order":["..."]}
 ```
 

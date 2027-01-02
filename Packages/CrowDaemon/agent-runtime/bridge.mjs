@@ -760,6 +760,9 @@ export function createCanonicalBridge({
   // to the next query, which resumes the conversation by id. Sent into the
   // ending query, they would be cancelled with it.
   let holding = null; // { query, messages: [] }
+  // The query `warm` started while the operator typed, until Claude Code takes
+  // the conversation up (its init frame): the messages it was given since.
+  let aheadOf = null; // { messages: [] }
   // The live query's `initializationResult()`, read once per query.
   let initInfo = null; // { query, promise }
   // The permission mode Claude Code last reported, for `onPermissionMode`.
@@ -993,9 +996,22 @@ export function createCanonicalBridge({
     const done = { finished: false };
     q = liveQuery;
     q.done = done;
+    const ahead = aheadOf;
     let error = null;
+    let again = [];
     try {
       for await (const msg of liveQuery) {
+        if (ahead && aheadOf === ahead) {
+          // Claude Code took the conversation up: from here on this is a
+          // query like any other.
+          if (msg && msg.type === 'system' && msg.subtype === 'init') aheadOf = null;
+          // It can't, and says so. With a message in, that is the message's
+          // answer; with none, nobody asked.
+          else if (msg && msg.type === 'result') {
+            if (!ahead.messages.length) continue;
+            aheadOf = null;
+          }
+        }
         translator.frame(msg);
         checkComponentServer(msg);
         const mode = translator.permissionMode;
@@ -1008,7 +1024,16 @@ export function createCanonicalBridge({
       error = e;
     } finally {
       done.finished = true;
-      translator.queryEnded({ error, stopping });
+      if (ahead && aheadOf === ahead && !stopping && !holding) {
+        // Started while the operator typed, and it ended before it took the
+        // conversation up. Nothing ran and nobody waited for it, so nothing
+        // is said; a message it was given goes to a new one, which reports
+        // its own trouble.
+        again = ahead.messages;
+      } else {
+        translator.queryEnded({ error, stopping });
+      }
+      if (aheadOf === ahead) aheadOf = null;
       // A call that died mid-question can't be answered any more.
       for (const id of Array.from(pending.keys())) {
         settle(id, { status: 'cancelled' }, { behavior: 'deny', message: 'The session ended.' });
@@ -1017,16 +1042,36 @@ export function createCanonicalBridge({
       clearEscalation();
       if (stallStop && stallStop.query === liveQuery) clearStallStop();
     }
+    return again;
   }
 
   function ensureRunning() {
     if (running) return;
     input = createInputQueue();
-    running = run(input).finally(() => {
+    let again = [];
+    running = run(input).then((messages) => { again = messages; }).finally(() => {
       running = null;
       input = null;
+      if (again.length) {
+        if (stopping) translator.queryEnded({ stopping });
+        else {
+          ensureRunning();
+          for (const msg of again) input.push(msg);
+        }
+      }
       releaseHeld();
     });
+  }
+
+  /**
+   * Start Claude Code ahead of the message the operator is typing (`warm`),
+   * so that its start-up runs meanwhile. Nothing goes to the model. Nothing
+   * happens when a query runs, or is still ending.
+   */
+  function warm() {
+    if (stopping || holding || running) return;
+    aheadOf = { messages: [] };
+    ensureRunning();
   }
 
   /** A checked message into the query: a new turn, a steer or a queued one. */
@@ -1042,6 +1087,7 @@ export function createCanonicalBridge({
     };
     if (delivery === 'steer') msg.priority = 'next';
     else if (delivery === 'queue') msg.priority = 'later';
+    if (aheadOf) aheadOf.messages.push(msg);
     input.push(msg);
   }
 
@@ -1123,6 +1169,7 @@ export function createCanonicalBridge({
         const liveQuery = q;
         if (!turnId || !liveQuery) return null; // nothing is running
         translator.interruptRequested();
+        aheadOf = null; // a stopped message is never sent again
         Promise.resolve()
           .then(() => liveQuery.interrupt())
           .then((receipt) => translator.interruptReceipt(receipt),
@@ -1281,6 +1328,9 @@ export function createCanonicalBridge({
     shutdown,
     /** The live query is being killed (Force stop): messages wait for its end. */
     holdUntilQueryEnds() { holdUntilEnded(q); },
+    warm,
+    /** The query `warm` started runs, and hasn't taken the conversation up yet. */
+    get startingAhead() { return !!aheadOf; },
     initializationResult,
     stopTask,
     stopAllTasks,

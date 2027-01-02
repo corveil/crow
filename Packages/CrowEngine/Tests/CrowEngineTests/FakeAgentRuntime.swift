@@ -43,6 +43,7 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
     private var _onSend: (@Sendable (UUID) async -> Void)?
     private var _onSetOptions: (@Sendable (UUID, AgentRuntimeOptionsChange) async -> Void)?
     private var _starts: [UUID] = []
+    private var _warms: [UUID] = []
     private var _stops: [(session: UUID, reason: String)] = []
     private var _startError: Error?
     private var _startErrorCount: Int?
@@ -214,6 +215,11 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         }
     }
 
+    /// A runner on its way up: for the operator's typing, or for another call.
+    func starting(_ session: UUID, warmed: Bool) {
+        locked { infos[session] = AgentRunnerInfo(state: .starting, connected: false, warmed: warmed) }
+    }
+
     /// No runner connected: reconnecting, or none at all.
     func detach(_ session: UUID, state: AgentRunnerState = .reconnecting) {
         locked {
@@ -234,6 +240,14 @@ final class FakeAgentRuntime: AgentRuntimeControl, @unchecked Sendable {
         if let error { throw error }
         if attach { self.attach(session) }
         return runnerInfo(session: session)
+    }
+
+    /// Every `warm`, in order.
+    var warms: [UUID] { locked { _warms } }
+
+    func warm(session: UUID) async -> Bool {
+        locked { _warms.append(session) }
+        return true
     }
 
     func send(

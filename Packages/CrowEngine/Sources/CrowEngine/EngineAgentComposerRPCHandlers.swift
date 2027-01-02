@@ -7,7 +7,8 @@ import Foundation
 /// for each SDK session (`queue-list`, `queue-remove`, `queue-send-now`), and
 /// the model, effort and permission mode it runs with (`get-agent-options`,
 /// `set-agent-options`). `send` (mode `queue`) adds to the queue; `interrupt`
-/// holds it. All five are operator verbs: none has an MCP tool.
+/// holds it. `warm-agent` is the page saying that the operator types. All six
+/// are operator verbs: none has an MCP tool.
 @MainActor
 func makeEngineAgentComposerHandlers(
     appState: AppState,
@@ -94,6 +95,19 @@ func makeEngineAgentComposerHandlers(
             return agentOptionsJSON(
                 session: session, info: info, catalog: catalog, source: source, coderAuto: coderAuto,
                 managerAuto: managerAuto, withoutAsking: withoutAsking)
+        },
+
+        // The operator types in the composer's box. Answers at once, with
+        // whether a parked agent is being started for the message, or kept up.
+        "warm-agent": { @Sendable params in
+            let sessionID = try parseComposerSession(params)
+            return try await MainActor.run {
+                do {
+                    return ["warming": .bool(try queue.router.operatorIsTyping(sessionID: sessionID) != nil)]
+                } catch {
+                    throw RPCError.applicationError(error.localizedDescription)
+                }
+            }
         },
 
         "set-agent-options": { @Sendable params in

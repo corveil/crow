@@ -79,6 +79,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// before it is parked anyway (crow#1818): someone looking at the
         /// session keeps it warm, but not for days.
         var viewedIdle: TimeInterval = 4 * 60 * 60
+        /// How long an agent that typing started (``warm(session:)``) waits
+        /// for its message after the last typing, whether or not the view is
+        /// open, before it is parked again.
+        var warmedIdle: TimeInterval = 5 * 60
     }
 
     /// What a runner is started with. `tools(harness)` only returns it when
@@ -270,6 +274,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         /// completed session's runner idle since long enough is retired
         /// (crow#1685), and an open one's parked (crow#1818).
         var lastActivity: Date
+        /// Set while the runner is up only because the operator began to type
+        /// (``warm(session:)``) and nothing has reached its agent yet: when
+        /// they last typed. The session stays recorded as parked meanwhile.
+        var warmedAt: Date?
 
         init(session: UUID, record: AgentRunnerRecord, state: AgentRunnerState, spawned: Bool, at: Date) {
             self.session = session
@@ -413,6 +421,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private var slots: [UUID: Slot] = [:]
     private var tails: [UUID: Task<Void, Never>] = [:]
     private var failures: [UUID: [Date]] = [:]
+    /// Sessions whose agent typing started for nothing: no message came, or
+    /// it didn't start. Typing starts it again only after the next message, so
+    /// a SessionStart hook runs at most once more than without this.
+    private var warmedForNothing: Set<UUID> = []
     private var reaper: Task<Void, Never>?
     private var detached = false
     /// Told when a runner exits without being asked to, after the crash-loop
@@ -447,7 +459,63 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     // MARK: - AgentRuntimeControl
 
     func start(session: UUID) async throws -> AgentRunnerInfo {
-        try await inOrder(session) { try await self.startNow(session) }
+        try await inOrder(session) {
+            let info = try await self.startNow(session)
+            await self.warmedIsUsed(session)
+            return info
+        }
+    }
+
+    @discardableResult
+    func warm(session id: UUID) async -> Bool {
+        // They type on: the agent this started waits on.
+        if let slot = slots[id], slot.warmedAt != nil, [.starting, .running, .reconnecting].contains(slot.state) {
+            slot.warmedAt = now()
+            return true
+        }
+        guard !warmedForNothing.contains(id) else { return false }
+        return (try? await inOrder(id) { await self.warmNow(id) }) ?? false
+    }
+
+    /// Start a parked session's runner, then `claude` in it, which otherwise
+    /// starts with the first message. Everything is checked here, in the
+    /// session's order: a message that came first has started its own, and a
+    /// runner that runs for any other reason is left as it is.
+    private func warmNow(_ id: UUID) async -> Bool {
+        if let slot = slots[id], ![.stopping, .stopped].contains(slot.state) {
+            guard slot.warmedAt != nil else { return false }
+            slot.warmedAt = now()
+            return true
+        }
+        guard !warmedForNothing.contains(id), let session = await sessions.session(id),
+              session.agentStartsWhileTyping else { return false }
+        log("agent runner for \(id.uuidString): the operator is typing; starting it for their message")
+        do {
+            _ = try await startNow(id, warming: true)
+        } catch {
+            // The message starts it again, and says what is wrong.
+            log("agent runner for \(id.uuidString): not started while the operator types: \(error.localizedDescription)")
+            warmedForNothing.insert(id)
+            return false
+        }
+        guard let slot = slots[id], slot.state == .running, slot.warmedAt != nil else { return false }
+        // Not awaited, so no message waits behind it. A runner from before
+        // `warm` refuses it: its `claude` starts with the message, as before.
+        try? slot.connection?.send([
+            "type": .string("warm"), "command_id": .string("warm-\(UUID().uuidString.lowercased())"),
+        ])
+        return true
+    }
+
+    /// Something reaches the agent that typing started: from here on its
+    /// runner is like any other, and the park is over.
+    private func warmedIsUsed(_ id: UUID) async {
+        warmedForNothing.remove(id)
+        guard let slot = slots[id], slot.warmedAt != nil else { return }
+        slot.warmedAt = nil
+        slot.lastActivity = now()
+        publish(slot)
+        if await sessions.session(id)?.agentParkedAt != nil { await sessions.setParked(id, nil) }
     }
 
     func send(
@@ -473,7 +541,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         // sees a runner that isn't idle (crow#1685).
         noteActivity(session)
         _ = try await inOrder(session) {
-            try await self.command(session, "message", frame, commandID: commandID.uuidString.lowercased())
+            await self.warmedIsUsed(session)
+            return try await self.command(session, "message", frame, commandID: commandID.uuidString.lowercased())
         }
     }
 
@@ -691,7 +760,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 log("agent runner for \(id.uuidString): \(why); stopping it")
                 Task { try? await self.stop(session: id, reason: "stopped") }
             case .whenIdle?, .park?:
-                guard idleLongEnough(slot, for: idleWindow(session)) else { continue }
+                guard idleLongEnough(slot, for: idleWindow(session, slot)) else { continue }
                 if retirement == .park, let session {
                     guard await parkHold(session, slot) == nil else { continue }
                 }
@@ -761,17 +830,20 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     /// How long a session's runner must sit idle before it goes: not at all
     /// for an open snoozed session (crow#1828), whose runner parks as soon as
-    /// the guards allow, else ``Timing/completedIdle``.
-    private func idleWindow(_ session: Session?) -> TimeInterval {
-        Self.retirement(session) == .park && session?.isSnoozed == true ? 0 : timing.completedIdle
+    /// the guards allow, else ``Timing/completedIdle``. One that typing
+    /// started and nothing used goes sooner (``Timing/warmedIdle``).
+    private func idleWindow(_ session: Session?, _ slot: Slot) -> TimeInterval {
+        if Self.retirement(session) == .park && session?.isSnoozed == true { return 0 }
+        return slot.warmedAt == nil ? timing.completedIdle : min(timing.warmedIdle, timing.completedIdle)
     }
 
     /// No turn runs, nothing waits on the operator, no Stop is in progress,
     /// no task that isn't ambient runs on past its turn (crow#1696: stopping
-    /// the runner would end it), and nothing has happened for `window`.
+    /// the runner would end it), and nothing has happened for `window`: for
+    /// one that typing started, no typing.
     private func idleLongEnough(_ slot: Slot, for window: TimeInterval) -> Bool {
         slot.turnState != "running" && slot.openRequests.isEmpty && slot.stop == nil && slot.liveTasks.isEmpty
-            && now().timeIntervalSince(slot.lastActivity) >= window
+            && now().timeIntervalSince(slot.warmedAt ?? slot.lastActivity) >= window
     }
 
     /// What keeps an idle runner from being parked (crow#1818) beyond
@@ -780,15 +852,16 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// a message queued for the next turn that isn't paused, an auto-respond
     /// prompt in flight or held for a reason other than the runner, or the
     /// session's SDK view open in a browser, until the runner has been idle
-    /// for ``Timing/viewedIdle``. Nil when it may park; else why not, for the
-    /// log.
+    /// for ``Timing/viewedIdle``. An open view doesn't keep an agent that
+    /// typing started and no message used. Nil when it may park; else why not,
+    /// for the log.
     private func parkHold(_ session: Session, _ slot: Slot) async -> String? {
         if slot.schedules.isArmed(at: now()) { return "a wakeup or cron its agent scheduled is still armed" }
         if let queue = session.agentQueue, !queue.paused, !queue.entries.isEmpty {
             return "a queued message waits for the next turn"
         }
         if await sessions.autoRespondKeepsRunner(session.id) { return "an auto-respond prompt is on its way" }
-        if await sessions.viewers(session.id) > 0, !idleLongEnough(slot, for: timing.viewedIdle) {
+        if slot.warmedAt == nil, await sessions.viewers(session.id) > 0, !idleLongEnough(slot, for: timing.viewedIdle) {
             return "its SDK view is open"
         }
         return nil
@@ -813,7 +886,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     private func retireIdle(_ id: UUID, token: UUID) async {
         let session = await sessions.session(id)
         let retirement = Self.retirement(session)
-        let window = idleWindow(session)
+        guard let window = slots[id].map({ idleWindow(session, $0) }) else { return }
         let why: String
         switch retirement {
         case .whenIdle(let reason)?: why = reason
@@ -830,7 +903,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         guard stillIdle(), let slot = slots[id] else { return }
         if retirement == .park, let session {
-            guard await parkHold(session, slot) == nil else { return }
+            guard await parkHold(session, slot) == nil, stillIdle() else { return }
+            if slot.warmedAt != nil {
+                // It never stopped being recorded as parked.
+                log("agent runner for \(id.uuidString): the operator typed and sent nothing; parking it again")
+                await stopRunner(slot, reason: "stopped")
+                return
+            }
             // Recorded before the runner stops, so a message that finds it
             // gone knows it was parked and starts a new one. Checked again
             // after: a message that came in meanwhile keeps the runner.
@@ -851,6 +930,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
     /// A message or answer is on its way to the session's runner.
     private func noteActivity(_ id: UUID) {
         slots[id]?.lastActivity = now()
+        if slots[id]?.warmedAt != nil { slots[id]?.warmedAt = now() }
     }
 
     // MARK: - Ordering
@@ -867,7 +947,9 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
     // MARK: - Start
 
-    private func startNow(_ id: UUID) async throws -> AgentRunnerInfo {
+    /// `warming`: for the operator's typing (``warmNow(_:)``), not for input.
+    /// The session stays recorded as parked until something uses the runner.
+    private func startNow(_ id: UUID, warming: Bool = false) async throws -> AgentRunnerInfo {
         if let slot = slots[id] {
             switch slot.state {
             case .running, .replacing:
@@ -909,10 +991,12 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         }
         let started: AgentRunnerInfo
         if let adopted {
+            if warming { adopted.warmedAt = now() }
             started = info(adopted)
         } else {
-            started = try await spawn(session, tools: tools)
+            started = try await spawn(session, tools: tools, warming: warming)
         }
+        if warming { return started }
         // A runner runs again: the park is over (crow#1818).
         if session.agentParkedAt != nil { await sessions.setParked(id, nil) }
         // So is a crash limit's stop: nothing of Crow's own starts one of those.
@@ -978,7 +1062,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         return "\(bundle.versions.sdkVersion)-\(hash)"
     }
 
-    private func spawn(_ session: Session, tools: Tools) async throws -> AgentRunnerInfo {
+    private func spawn(_ session: Session, tools: Tools, warming: Bool) async throws -> AgentRunnerInfo {
         let id = session.id
         let socket = directory.socketPath(id)
         do {
@@ -1048,6 +1132,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
 
         let slot = Slot(session: id, record: record, state: .starting, spawned: true, at: now())
         slot.connecting = true
+        if warming { slot.warmedAt = now() }
         slots[id] = slot
         publish(slot)
         await loadSchedules(slot)
@@ -1070,7 +1155,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             slots[id] = nil
             publish(id, nil)
             directory.removeRunnerFiles(id)
-            noteFailureLater(id, "The runner didn't start: \(error.localizedDescription)")
+            // Typing never counts toward the crash limit; the message's own start does.
+            if !warming { noteFailureLater(id, "The runner didn't start: \(error.localizedDescription)") }
             throw AgentRuntimeError.refused("Can't start the runner: \(error.localizedDescription)")
         }
         record.pid = pid
@@ -1090,7 +1176,7 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 slot.expectedExit = true
                 await terminate(slot)
                 await handleExit(slot, status: nil)
-                noteFailureLater(id, "The runner never answered on its socket.")
+                if !warming { noteFailureLater(id, "The runner never answered on its socket.") }
             }
             throw AgentRuntimeError.unavailable(
                 "The SDK runtime didn't come up for \(session.name). See \(directory.logPath(id)).")
@@ -1659,7 +1745,10 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
                 let id = slot.session
                 Task { _ = try? await self.catalog(session: id) }
             }
-        case "turn.started": slot.turnState = "running"
+        case "turn.started":
+            slot.turnState = "running"
+            // A turn nobody sent a message for (a hook started it): it is in use.
+            await warmedIsUsed(slot.session)
         case "turn.completed":
             let status = payload["status"]?.stringValue ?? "completed"
             slot.turnState = status == "interrupted" ? "interrupted" : "idle"
@@ -2156,6 +2245,13 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
         slot.exitHandled = true
         slot.exited = true
         let id = slot.session
+        if slot.warmedAt != nil {
+            // Nobody waited for it: no crash, no recovery. The session is
+            // still recorded as parked, and its next input starts another.
+            log("agent runner for \(id.uuidString): gone before the operator sent what they were typing")
+            slot.expectedExit = true
+            warmedForNothing.insert(id)
+        }
         slot.reconnecting?.cancel()
         slot.reconnecting = nil
         slot.connection?.close()
@@ -2393,7 +2489,8 @@ actor AgentRuntimeSupervisor: AgentRuntimeControl {
             protocolVersion: slot.welcome?.protocolVersion ?? slot.record.protocolVersion, versions: versions,
             turnState: slot.turnState, pendingRequests: slot.openRequests.sorted(),
             liveTasks: slot.liveTasks.sorted(), usageLimit: slot.usageLimit,
-            usageLimitReportedAt: slot.usageLimitReportedAt, stop: slot.stop, context: slot.context, model: slot.model)
+            usageLimitReportedAt: slot.usageLimitReportedAt, stop: slot.stop, context: slot.context, model: slot.model,
+            warmed: slot.warmedAt != nil)
     }
 
     // MARK: - Helpers

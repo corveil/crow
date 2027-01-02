@@ -177,6 +177,36 @@ import Testing
     #expect(backupContent == "not valid json{{{")
 }
 
+/// After an unreadable `store.json`, Crow makes a new Manager, so the list of
+/// sessions isn't empty. The old sessions may come back with the backup: none
+/// of them counts as deleted, also after another start.
+@Test func sessionsOfAnUnreadableStoreDoNotCountAsDeleted() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let storeFile = dir.appendingPathComponent("store.json")
+    let old = JSONStore(directory: dir)
+    #expect(old.data.remainingSessionIDs == [])
+    let session = Session(name: "old")
+    old.mutate { $0.sessions.append(session) }
+    #expect(old.data.remainingSessionIDs == [session.id])
+    let whole = try Data(contentsOf: storeFile)
+
+    try whole.dropLast(20).write(to: storeFile)
+    let store = JSONStore(directory: dir)
+    store.mutate { $0.sessions.append(Session(name: "Manager")) }
+    #expect(store.data.remainingSessionIDs == nil)
+    #expect(JSONStore(directory: dir).data.remainingSessionIDs == nil)
+
+    // The two ways out that docs/agent-event-store.md gives.
+    let lines = try String(contentsOf: storeFile, encoding: .utf8).split(separator: "\n")
+    try lines.filter { !$0.contains("\"sessionsLostAt\"") }.joined(separator: "\n")
+        .write(to: storeFile, atomically: true, encoding: .utf8)
+    #expect(JSONStore(directory: dir).data.remainingSessionIDs == Set(store.data.sessions.map(\.id)))
+
+    try whole.write(to: storeFile)
+    #expect(JSONStore(directory: dir).data.remainingSessionIDs == [session.id])
+}
+
 @Test func filePermissionsAreOwnerOnly() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: dir) }

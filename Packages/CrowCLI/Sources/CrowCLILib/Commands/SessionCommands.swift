@@ -447,7 +447,9 @@ public struct DeleteSession: ParsableCommand {
     }
 
     public func run() throws {
-        let result = try rpc("delete-session", params: ["session_id": .string(session)])
+        // Mirrored in rpc.js. A large worktree that can't be renamed is removed
+        // while this waits.
+        let result = try rpc("delete-session", params: ["session_id": .string(session)], timeoutSeconds: 300)
         printJSON(result)
     }
 }

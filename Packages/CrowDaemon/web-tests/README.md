@@ -400,12 +400,15 @@ of a link it can slow down, stall or cut. A cut link says nothing: no answer, no
 
 Coverage: a good link carrying no pings; a dead one noticed within 16 s, with
 the cover, the reconnect, the boards read again, the live events resumed from
-their cursor, and a write that was in flight refused and never sent again; a
-slow link keeping its socket, or losing it once and not over and over; a big
-message on a slow uplink; a busy crowd, with and without `ping`; an hour's
+their cursor, and a write that was in flight never sent again, and called failed
+only after a minute; a slow link keeping its socket, or losing it once and not
+over and over; a big message on a slow uplink; a link or a crowd that stalls,
+where the page goes on with the socket it had and the write gets its answer; one
+big reply on a good link, where a second socket takes over, the first stays only
+to answer the write, and asking again for the big one works; a busy crowd, with and without `ping`; an hour's
 sleep; a hidden tab with one timer a minute, and coming back to it; `online` and
-`offline`; a connect that hangs; and the terminal's socket going and coming back
-with `/rpc`, or staying when it still brings something.
+`offline`; a connect that hangs; and the terminal's socket starting over once
+`/rpc` is back, or staying when it still brings something.
 
 ## `remote-access-off.test.js` — a remote tab when no web password is set
 
@@ -737,7 +740,10 @@ sends), moves with ↑/↓ (wrapping) and names the active row as the box's
 nothing), closes on Esc without the key reaching the page, leaves ⌘+Enter to
 the queue, closes after a send, stays closed (and isn't asked again at once)
 when the list fails or is unsupported, stays out of an approval's feedback, and
-reads the new session's list after a switch. The phone
+reads the new session's list after a switch. Typing (`warm-agent`) is said on
+the second typed key, once a minute for each session, and not for a stray key,
+a draft, a paste, dictation, autofill, the page's own edits, a `/` command
+being picked, an answer or a running turn; a failure shows nothing. The phone
 rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
 meter, 16 px text, 44 px `/` menu rows) are checked in the stylesheet, and
 `agent-composer.js` and `agent-slash.js` call none of `chat.js`'s functions.

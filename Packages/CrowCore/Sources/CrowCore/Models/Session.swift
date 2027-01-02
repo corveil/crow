@@ -403,6 +403,16 @@ public struct Session: Identifiable, Codable, Sendable {
         agentParkedAt != nil && agentRuntime == .sdk && status != .completed && status != .archived
     }
 
+    /// Whether the operator's typing may start this session's agent before
+    /// they send: only one crowd parked (so Crow ran it here, and nothing but
+    /// the wait ended it), with a conversation its agent resumes (so its hooks
+    /// and MCP servers have started here before). Not one the operator put
+    /// aside, whose runner goes at once, nor one the crash limit stopped.
+    public var agentStartsWhileTyping: Bool {
+        isAgentParked && [.active, .inReview].contains(status) && !isSnoozed && !isAgentCrashStopped
+            && harnessConversationID?.isEmpty == false
+    }
+
     /// Whether the crash limit stopped this SDK session's agent (crow#2037).
     /// Until a message from the operator, or from another session, starts it,
     /// Crow doesn't: restart recovery leaves it, and Crow's own messages wait.

@@ -334,6 +334,92 @@ struct AgentInputRouterTests {
         #expect(f.appState.sessions.first { $0.id == f.sdk.id }?.status == .active, "parking leaves the status alone")
     }
 
+    /// The parked session, as it can be started for typing.
+    static func typable(_ change: (inout Session) -> Void = { _ in }) -> Fixture {
+        let f = fixture()
+        park(f)
+        f.appState.sessions[0].harnessConversationID = "conv-1"
+        change(&f.appState.sessions[0])
+        return f
+    }
+
+    @Test("Typing to a parked session starts its agent and is nothing else: no message, no touch, no change")
+    func typingStartsParkedSession() async throws {
+        let f = Self.typable { $0.status = .inReview }
+        f.appState.agentStoppedAt[f.sdk.id] = Date(timeIntervalSince1970: 1_500)
+        let before = f.appState.sessions[0]
+        let start = try #require(try f.router.operatorIsTyping(sessionID: f.sdk.id))
+        #expect(await start.value)
+        #expect(f.runtime.warms == [f.sdk.id])
+        #expect(f.runtime.starts.isEmpty && f.runtime.attempts.isEmpty && f.runtime.interrupts.isEmpty)
+        let after = f.appState.sessions[0]
+        let coder = JSONEncoder()
+        coder.outputFormatting = .sortedKeys
+        #expect(try coder.encode(after) == coder.encode(before))
+        #expect(f.appState.agentStoppedAt[f.sdk.id] == Date(timeIntervalSince1970: 1_500), "their Stop holds")
+    }
+
+    @Test("A message sent while typing's runner starts waits for it, from any origin, and goes once",
+          arguments: [AgentInputOrigin.operatorSend, .autoRespond])
+    func messageWaitsForStartingRunner(origin: AgentInputOrigin) async throws {
+        let f = Self.typable()
+        f.runtime.starting(f.sdk.id, warmed: true)
+        f.runtime.attachOnStart = true
+        #expect(f.router.isParked(f.sdk.id))
+        try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: origin)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map(\.text) == ["hi"])
+    }
+
+    @Test("A runner starting for anything else refuses a message, as before")
+    func otherStartsRefuse() async {
+        let f = Self.fixture()
+        f.runtime.starting(f.sdk.id, warmed: false)
+        await #expect(throws: AgentInputError.runnerDetached(name: "sdk-work")) {
+            try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        }
+        #expect(f.runtime.starts.isEmpty)
+    }
+
+    @Test("The agent typing started is parked again just as the message goes: it starts another and goes once")
+    func messageMeetsTheParkOfAWarmedRunner() async throws {
+        let f = Self.typable()
+        f.runtime.attach(f.sdk.id)
+        f.runtime.attachOnStart = true
+        f.runtime.stopBeforeNextSends(1)
+        try await f.router.deliver(sessionID: f.sdk.id, text: "hi", origin: .operatorSend)
+        #expect(f.runtime.starts == [f.sdk.id])
+        #expect(f.runtime.sent.map(\.text) == ["hi"])
+    }
+
+    @Test("Typing starts nothing for a session that is put aside, over, stopped, not parked or in a terminal")
+    func typingLeavesTheRestAlone() throws {
+        let at = Date(timeIntervalSince1970: 2_000)
+        let changes: [(String, (inout Session) -> Void)] = [
+            ("paused", { $0.status = .paused }), ("completed", { $0.status = .completed }),
+            ("archived", { $0.status = .archived }), ("snoozed", { $0.snoozedUntil = SessionSnooze.indefiniteUntil }),
+            ("crash-stopped", { $0.agentCrashStoppedAt = at }), ("not parked", { $0.agentParkedAt = nil }),
+            ("never ran", { $0.harnessConversationID = nil }), ("in a terminal", { $0.agentRuntime = .terminal }),
+        ]
+        for (why, change) in changes {
+            let f = Self.typable(change)
+            let before = f.appState.sessions[0]
+            #expect(try f.router.operatorIsTyping(sessionID: f.sdk.id) == nil, "\(why)")
+            #expect(f.runtime.warms.isEmpty && f.runtime.starts.isEmpty, "\(why)")
+            #expect(f.appState.sessions[0].status == before.status, "\(why)")
+            #expect(f.appState.sessions[0].snoozedUntil == before.snoozedUntil, "\(why)")
+        }
+        let limited = Self.typable()
+        limited.appState.hookState(for: limited.sdk.id).runtimeStatus = RuntimeSessionStatus(
+            runner: .parked, activity: .idle, agentState: .usageLimited)
+        #expect(try limited.router.operatorIsTyping(sessionID: limited.sdk.id) == nil)
+        #expect(limited.runtime.warms.isEmpty)
+        let f = Self.typable()
+        #expect(try f.router.operatorIsTyping(sessionID: f.term.id) == nil)
+        #expect(throws: AgentInputError.sessionNotFound) { try f.router.operatorIsTyping(sessionID: UUID()) }
+        #expect(f.runtime.warms.isEmpty)
+    }
+
     /// crow#2037 review: only a message from a person or another session runs
     /// a crash-looping agent again; Crow's own, a child's news included, doesn't.
     @Test("A session the crash limit stopped is started only by somebody's message",
