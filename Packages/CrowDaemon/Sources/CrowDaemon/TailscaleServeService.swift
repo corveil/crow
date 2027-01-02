@@ -280,11 +280,15 @@ actor TailscaleServeService {
                 + "and doesn't change it", url: holder == .crowd ? url : nil,
                            fix: Self.command(TailscaleCLI.serveOnArguments(httpsPort: port, target: target)))
         }
-        guard remember(port) else {
+        // The old route's record stays until the new one is there: should the
+        // move fail, crowd still knows the old one as its own.
+        guard holder == .stale && settings.port == port || remember(port) else {
             return problem(.configFailed, "config.json couldn't be saved, so Crow didn't touch Tailscale")
         }
         if holder != .crowd {
             guard await publish(port, target: target, dnsName: own.dnsName) else { return }
+            // Not saved now, it is at the next full look.
+            _ = remember(port)
             log("[tailscale] \(url) goes to this Crow")
             // A new address gets its time, also when the old one was silent.
             silentSince = nil

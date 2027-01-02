@@ -421,6 +421,20 @@ struct TailscaleServeServiceTests {
         #expect(next.saved == TailscaleServeSettings(enabled: true, port: 443, crowdPort: 9000))
     }
 
+    @Test func aFailedMoveStillKnowsItsOldRoute() async throws {
+        let f = try Fixture()
+        try await f.service.set(enabled: true)
+        let next = try Fixture(port: 9000, after: f)
+        (f.world.change, f.world.takesEffect) = (.failed("tailscale serve failed (exit code 1)"), false)
+        for _ in 0..<2 { await next.service.tick() }
+        #expect(await next.reason() == "tailscale_failed")
+        (f.world.change, f.world.takesEffect) = (.done, true)
+        await next.service.tick()
+        #expect(await next.state() == "ok")
+        #expect(f.world.sites == [443: ["/": "http://127.0.0.1:9000"]])
+        #expect(next.saved == TailscaleServeSettings(enabled: true, port: 443, crowdPort: 9000))
+    }
+
     @Test func aPortAnAppTookMeanwhileIsLeftToIt() async throws {
         let f = try Fixture()
         try await f.service.set(enabled: true)
