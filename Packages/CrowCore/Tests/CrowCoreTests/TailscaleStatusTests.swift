@@ -108,6 +108,10 @@ struct TailscaleStatusTests {
         // Port 443 wins, where other Crows look.
         #expect(url(serve([("laptop.example.ts.net:443", "/", "http://127.0.0.1:8787"),
                            ("laptop.example.ts.net:10000", "/", "http://127.0.0.1:8787")])) == "https://laptop.example.ts.net")
+        #expect(TailscaleServe.parse(
+            Data(serve([("laptop.example.ts.net:10000", "/", "http://127.0.0.1:8787"), ("laptop.example.ts.net:443", "/", "http://127.0.0.1:8787"),
+                        ("laptop.example.ts.net:8443", "/", "http://127.0.0.1:3000")]).utf8))?
+            .crowdPorts(dnsName: "laptop.example.ts.net", crowdPort: 8787) == [443, 10000])
         // `tailscale serve` without --bg.
         let inner = serve([("laptop.example.ts.net:443", "/", "http://127.0.0.1:8787")])
         #expect(url(#"{"Foreground":{"session":\#(inner)}}"#) == "https://laptop.example.ts.net")

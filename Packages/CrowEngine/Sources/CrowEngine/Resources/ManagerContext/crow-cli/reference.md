@@ -675,7 +675,10 @@ crow machine label "<name>" | --clear           → same JSON; local-only; --cle
 crow machine set --always-on true|false|auto    → same JSON; local-only; whether this machine stays up (auto: no battery = stays up)
 crow machine fleet-preview [--destination <base URL>] [--workspace NAME]
                                                 → the exact {sessions, pages, reviews} body the next live-state push sends there; sends nothing; local-only
+crow machine doctor [--workspace NAME]          → {ok, failures, warnings, checks:[{check: config|build|heartbeat|dispatch|key|agent|sdk_runtime|workspace|clone|tailscale, status: ok|warn|fail, subject, text, fix}]}; problems and fixes also on stderr; exit 1 when one failed; changes nothing; local-only
 ```
+
+- `doctor` says why this machine can't take work, before you send it some: run it on the machine that should do the work. `warn` is some work refused, or other machines that can't open this Crow; `fail` is no work at all, or none for that workspace or gateway. Run a `fix` only when the operator wants that setting changed.
 
 - `destinations` is `[]` while the flag is off. A `paused` destination waits until the flag or its own workspaces' config changes, or crowd restarts; `feature_disabled` is also checked hourly.
 - Live state (crow#1825): while `machines.fleet` (and `machines.identity`) is on, each destination gets its own workspaces' sessions within 15 s of a change and every 5 minutes. `machine show` adds `fleet:{flag, debounce_seconds, keep_alive_seconds, destinations:[{base_url, workspaces, last_ok_at, last_error, paused, sessions_sent, content_dropped, …}]}`. `fleet-preview` works with the flag off; with several destinations it needs `--destination` or `--workspace`.

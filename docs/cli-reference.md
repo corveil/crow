@@ -2003,6 +2003,46 @@ crow machine fleet-preview --destination https://corveil.example | jq '.sessions
 - stdout is the body alone; stderr says which destination it is for, its size, and whether content fields were dropped to fit Corveil's caps (300 sessions, 256 KB) or the flag is off.
 - With several destinations, pick one with `--destination <base URL>` or `--workspace <name>`; otherwise it fails and lists them.
 
+#### `crow machine doctor`
+
+Says why this machine can't take work before you send it some, with what fixes each problem. Run it on the machine that should do the work. It changes nothing and logs nothing, and it never prints a key. Local-only.
+
+```bash
+crow machine doctor                                          # the workspaces dispatch is on for
+crow machine doctor --workspace Acme                         # only what concerns this one
+crow machine doctor 2>/dev/null | jq -r '.checks[] | select(.status != "ok") | .fix'
+```
+
+```json
+{"ok": false, "failures": 1, "warnings": 1, "checks": [
+   {"check": "build", "status": "ok", "subject": null, "fix": null,
+    "text": "crowd 0.3.0+b09e2f4, up to date with main"},
+   {"check": "heartbeat", "status": "fail", "subject": "https://corveil.example (Acme)",
+    "text": "Corveil's crow_machines switch (the machine registry) is off for this org",
+    "fix": "Have a Corveil admin turn crow_machines on for the org. crowd checks again within the hour, or at once when it restarts"},
+   {"check": "clone", "status": "warn", "subject": "Acme: acme/api",
+    "text": "it isn't cloned in the workspace's folder, so work for it is refused",
+    "fix": "gh repo clone acme/api /Users/jane/Dev/Acme/api"}]}
+```
+
+The JSON is on stdout; each problem and its fix are also on stderr, one under the other. It exits 1 when a check failed.
+
+| `check` | What it looks at |
+|---|---|
+| `build` | Whether crowd is behind `main`, by the last comparison (`crow version check` makes a new one) |
+| `heartbeat` | `machines.identity`, and each Corveil gateway's last heartbeat |
+| `dispatch` | `machines.dispatch` and this machine's opt-in (`crow machine dispatch enable`) |
+| `key` | Whether each gateway's key can be read, `op://` included, and its Corveil accepts it and says whose it is |
+| `agent` | Whether the agents for the work this machine takes were installed when crowd started |
+| `sdk_runtime` | Whether it stops any work this machine takes (`--kinds`): a task without a ticket needs it on for work sessions, and a kind that is set to run on it needs it to start Claude Code. Other agents go back to a terminal, so they aren't stopped |
+| `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
+| `clone` | Whether an issue for each repo the workspace names (always-include and auto-review) opens in a clone here, by the rule `start-work` uses: a fork in the repo's folder, or a clone outside the dev root, doesn't count. Also where its Jira tickets open, clones no workspace tracks, and repos that open in another workspace. A pattern such as `acme/*` names no one repo, so it isn't checked |
+| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. An address counts by the same rule as in [`crow machines peers`](tailnet.md), so one under a name the machine no longer has doesn't. The fix is `crow tailscale on`, which uses another port when port 443 already serves something else. Your other Crows look only on 443, so with `machines.tailnet` on, another port is a warning |
+
+- `fail`: no work starts here, or none for that workspace or gateway. `warn`: some work is refused, or your other machines can't open this Crow.
+- Without `--workspace` it checks the workspaces dispatch is on for, with their gateways' keys and heartbeats, or those that upload session logs when dispatch was never set up. Another workspace's locked key isn't a finding.
+- Corveil doesn't tell a machine whether its `crow_dispatch` switch is on for the org. `crow dispatch` says so when you send.
+
 #### `crow machine label`
 
 Name the machine in Corveil. It defaults to the short host name, and the next heartbeat carries the new name. Local-only.
