@@ -39,7 +39,7 @@ and an opt-in on each machine. Both are off by default.
    runs only, never another gateway's. A run waiting on the hourly budget or
    the concurrency cap isn't read again until that gateway's count is below
    its limit.
-   `feature_disabled` (Corveil's dispatch is off for that org) is checked
+   `feature_disabled` (a Corveil feature is off for that org) is checked
    once an hour. An `op://` Corveil key is read once and kept until the
    gateway it serves answers 401 to it; then only that reference is read
    again, never another gateway's, the old key is used until the read

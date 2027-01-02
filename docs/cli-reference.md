@@ -2034,9 +2034,9 @@ The JSON is on stdout; each problem and its fix are also on stderr, one under th
 | `dispatch` | `machines.dispatch` and this machine's opt-in (`crow machine dispatch enable`) |
 | `key` | Whether each gateway's key can be read, `op://` included, and its Corveil accepts it |
 | `sdk_runtime` | Whether it is on for work sessions and can start Claude Code; a task without a ticket needs it |
-| `workspace` | The folder, the gateway, session-log upload and a tracked repo |
-| `clone` | Tracked repos that aren't cloned here, clones no workspace tracks, and repos that open in another workspace. A pattern such as `acme/*` names no one repo, so it isn't checked |
-| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in |
+| `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
+| `clone` | Whether an issue for each repo the workspace names (always-include and auto-review) opens in a clone here, by the rule `start-work` uses: a fork in the repo's folder, or a clone outside the dev root, doesn't count. Also where its Jira tickets open, clones no workspace tracks, and repos that open in another workspace. A pattern such as `acme/*` names no one repo, so it isn't checked |
+| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. When port 443 already serves something else, the fix uses another port |
 
 - `fail`: no work starts here, or none for that workspace or gateway. `warn`: some work is refused, or your other machines can't open this Crow.
 - Without `--workspace` it checks the workspaces dispatch is on for, or those that upload session logs when dispatch was never set up.

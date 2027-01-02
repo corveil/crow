@@ -43,11 +43,11 @@ struct MachineDoctorTests {
         }
     }
 
-    static func clone(_ slug: String, usable: Bool = true) -> StartWorkClone {
-        let name = (slug as NSString).lastPathComponent
+    static func clone(_ slug: String, usable: Bool = true, folder: String? = nil) -> StartWorkClone {
+        let name = folder ?? (slug as NSString).lastPathComponent
         return StartWorkClone(
             name: name, path: "\(devRoot)/Acme/\(name)", remote: .init(host: "github.com", slug: slug),
-            found: usable ? .inFolder : .unreadable(worktrees: []))
+            found: usable ? .inFolder : .unreadable(worktrees: ["\(devRoot)/Acme/\(name)-7-fix"]))
     }
 
     static func ready() -> AgentRuntimeStatus {
@@ -192,6 +192,16 @@ struct MachineDoctorTests {
         #expect(try await f.checks(.heartbeat).map(\.status) == [.fail, .warn])
     }
 
+    @Test func anOldHeartbeatWithNoFailureIsTold() async throws {
+        var f = try fixture()
+        for (age, status) in [(150.0, MachineDoctorCheck.Status.ok), (151, .warn)] {
+            f.host.heartbeats = {
+                [Status(baseURL: "https://corveil.example", workspaces: ["Acme"], lastOKAt: Self.t0.addingTimeInterval(-age))]
+            }
+            #expect(try await f.checks(.heartbeat).map(\.status) == [status])
+        }
+    }
+
     @Test func eachSwitchThatIsOffHereNamesItsOwnCommand() async throws {
         let f = try fixture()
         ExperimentFlags.turnOff(.machinesDispatch, in: &f.config.value)
@@ -208,12 +218,28 @@ struct MachineDoctorTests {
         #expect(check.fix == "crow machine dispatch enable --workspaces Acme --kinds work,review")
     }
 
+    /// `disable` keeps the allowlist, so turning it on again must not let in
+    /// a workspace the operator had left out.
+    @Test func turningDispatchOnAgainKeepsTheSavedAllowlist() async throws {
+        let f = try fixture()
+        f.config.value.workspaces.append(WorkspaceInfo(name: "Secret", uploadSessionLogs: true))
+        // "Gone" was removed from the config, and `enable` would refuse its name.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme", "Gone"], kinds: [.review]))
+        #expect(try await f.checks(.dispatch).first?.fix == "crow machine dispatch enable --workspaces Acme --kinds review")
+        let asked = try #require(try await f.checks("Acme").first { $0.area == .dispatch })
+        #expect(asked.fix == "crow machine dispatch enable --workspaces Acme --kinds review")
+    }
+
     @Test func aWorkspaceDispatchIsNotOnForSaysSoWhenAsked() async throws {
         let f = try fixture()
         f.config.value.workspaces.append(WorkspaceInfo(name: "Beta"))
         let check = try #require(try await f.checks("Beta").first { $0.area == .dispatch })
         #expect(check.status == .fail)
         #expect(check.fix == "crow machine dispatch enable --workspaces Acme,Beta --kinds review,work")
+        // While dispatch is off too, asking about Beta adds it to what was saved.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: false, workspaces: ["Acme"], kinds: [.review]))
+        let disabled = try #require(try await f.checks("Beta").first { $0.area == .dispatch })
+        #expect(disabled.fix == "crow machine dispatch enable --workspaces Acme,Beta --kinds review")
         // Acme's gateway isn't asked about Beta.
         #expect(f.transport.requests.isEmpty)
     }
@@ -277,8 +303,7 @@ struct MachineDoctorTests {
     @Test func aMissingCloneNamesTheCloneCommand() async throws {
         var f = try fixture()
         f.config.value.workspaces[0].alwaysInclude = ["acme/widgets", "acme/api", "acme/*", "bare"]
-        // A clone whose worktrees point nowhere doesn't count.
-        f.host.clones = { _ in [Self.clone("acme/widgets"), Self.clone("acme/api", usable: false)] }
+        f.host.clones = { _ in [Self.clone("acme/widgets")] }
         let checks = try await f.checks(.clone)
         #expect(checks.map(\.subject) == ["Acme: acme/api", "Acme: bare", "Acme"])
         #expect(checks.map(\.status) == [.warn, .warn, .ok])
@@ -286,6 +311,109 @@ struct MachineDoctorTests {
         let gitlab = WorkspaceInfo(name: "Acme", provider: "gitlab", cli: "glab", host: "git.example.com")
         #expect(MachineDoctor.cloneCommand("acme/sub/api", workspace: gitlab, folder: "/d/Acme")
             == "GITLAB_HOST=git.example.com glab repo clone acme/sub/api /d/Acme/api")
+    }
+
+    /// `ok` means an issue opens here, by `start-work`'s own rule: a folder
+    /// with the repo's name isn't enough when its `origin` is another repo.
+    @Test func aCloneAnIssueWouldNotOpenInIsTold() async throws {
+        var f = try fixture()
+        // A fork in the folder: `git clone` can't go there either.
+        f.host.clones = { _ in [Self.clone("me/widgets", folder: "widgets")] }
+        let fork = try #require(try await f.checks(.clone).first { $0.subject == "Acme: acme/widgets" })
+        #expect(fork.status == .warn)
+        #expect(fork.text == "/dev root/Acme/widgets has another origin (me/widgets on github.com), so an issue sent for it is refused")
+        #expect(fork.fix?.contains("move the folder away and then run gh repo clone acme/widgets") == true)
+        #expect(!(try await f.checks(.clone)).contains { $0.status == .ok })
+
+        // The clone its worktrees belong to sits outside the dev root.
+        var outside = Self.clone("acme/widgets")
+        outside.path = "/elsewhere/widgets"
+        outside.found = .throughWorktrees(["/dev root/Acme/widgets-7-fix"])
+        f.host.clones = { [outside] _ in [outside] }
+        let far = try #require(try await f.checks(.clone).first)
+        #expect(far.text.contains("an issue sent for it is refused"))
+        #expect(far.fix?.contains("outside /dev root") == true)
+
+        // Its worktrees point to a clone that is gone: cloning again would split them.
+        f.host.clones = { _ in [Self.clone("acme/widgets", usable: false)] }
+        let gone = try #require(try await f.checks(.clone).first)
+        #expect(gone.status == .warn && gone.text.contains("work for it is refused"))
+        #expect(gone.fix?.contains("don't clone the repo again") == true)
+    }
+
+    /// The policy counts an auto-review repo as tracked, so the doctor looks
+    /// for its clone too, and for one named in both lists once.
+    @Test func anAutoReviewRepoNeedsACloneToo() async throws {
+        let f = try fixture()
+        f.config.value.workspaces[0].autoReviewRepos = ["acme/api", "Acme/Widgets"]
+        let checks = try await f.checks(.clone)
+        #expect(checks.map(\.subject) == ["Acme: acme/api", "Acme"])
+        #expect(checks.first?.fix == "gh repo clone acme/api '/dev root/Acme/api'")
+    }
+
+    @Test func aGitLabCloneIsMatchedByItsHost() async throws {
+        var f = try fixture()
+        f.config.value.workspaces[0].provider = "gitlab"
+        f.config.value.workspaces[0].host = "git.example.com"
+        f.host.clones = { _ in [StartWorkClone(
+            name: "widgets", path: "/dev root/Acme/widgets", remote: .init(host: "git.example.com", slug: "acme/widgets"))] }
+        #expect(try await f.checks(.clone).map(\.status) == [.ok])
+        // The same repo name on github.com is another repo.
+        f.host.clones = { _ in [Self.clone("acme/widgets")] }
+        #expect(try await f.checks(.clone).first?.text.contains("has another origin") == true)
+    }
+
+    // MARK: Jira
+
+    func jiraFixture() throws -> Fixture {
+        var f = try fixture()
+        f.config.value.workspaces[0].alwaysInclude = []
+        f.config.value.workspaces[0].taskProvider = "jira"
+        f.config.value.workspaces[0].jiraSite = "https://acme.atlassian.net/"
+        f.config.value.workspaces[0].jiraProjectKey = "ACME"
+        f.host.clones = { _ in [Self.clone("acme/app")] }
+        return f
+    }
+
+    /// Its tickets go by project key, so listing no repo isn't a failure.
+    /// What is refused is named, and its clone isn't called useless.
+    @Test func aJiraWorkspaceThatListsNoRepoStillTakesItsTickets() async throws {
+        let f = try jiraFixture()
+        let checks = try await f.checks()
+        #expect(!checks.contains { $0.status == .fail }, "\(checks)")
+        #expect(!checks.contains { $0.area == .clone }, "\(checks)")
+        let row = try #require(checks.first { $0.area == .workspace })
+        #expect(row.text == "it lists no repo, so it takes only Jira tickets: pull requests and tasks without a ticket are refused")
+        #expect(row.fix == "crow workspace edit --workspace Acme --always-include acme/app")
+        // The policy and `start-work` agree that the ticket is taken.
+        let url = "https://acme.atlassian.net/browse/ACME-3"
+        #expect(MachineDispatchPolicy.trackedURL(url, kind: .issue, workspace: "Acme", config: f.config.value) == .success(url))
+        // With only explore runs, nothing it is sent is refused.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.explore]))
+        #expect(try await f.checks(.workspace).map(\.status) == [.ok])
+        // With only reviews, its tickets don't count: no pull request is taken.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.review]))
+        #expect(try await f.checks(.workspace).map(\.status) == [.fail])
+    }
+
+    @Test func aJiraWorkspaceSaysWhyItsTicketsAreRefused() async throws {
+        var f = try jiraFixture()
+        // Two clones, and nothing says which one a ticket is for.
+        f.host.clones = { _ in [Self.clone("acme/app"), Self.clone("acme/web")] }
+        let ambiguous = try #require(try await f.checks(.clone).first)
+        #expect(ambiguous.text.contains("its Jira tickets are refused") && ambiguous.text.contains("ambiguous"))
+        f.config.value.workspaces[0].jiraProjectKey = nil
+        let noKey = try await f.checks(.workspace)
+        #expect(noKey.map(\.status) == [.fail, .warn])
+        #expect(noKey.last?.fix == "crow workspace edit --workspace Acme --jira-site <site> --jira-project-key <KEY>")
+    }
+
+    @Test func aMachineThatTakesOnlyManagersNeedsNoRepo() async throws {
+        var f = try fixture()
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.manager]))
+        f.config.value.workspaces[0].alwaysInclude = ["bare"]
+        f.host.clones = { _ in [] }
+        #expect(try await f.checks().filter { $0.area == .clone || $0.area == .workspace }.map(\.status) == [.ok])
     }
 
     @Test func anUntrackedCloneKeepsTheListItAddsTo() async throws {
@@ -327,10 +455,16 @@ struct MachineDoctorTests {
 
     @Test(arguments: [
         ("{}", "tailscale serve --bg 8787"),
-        // Another port, plain HTTP, or only a path: none opens this Crow.
-        (MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"), "tailscale serve --bg 8787"),
-        (MachineDoctorTests.served.replacingOccurrences(of: "HTTPS", with: "HTTP"), "tailscale serve --bg 8787"),
-        (MachineDoctorTests.served.replacingOccurrences(of: #""/""#, with: #""/mcp""#), "tailscale serve --bg 8787"),
+        // Plain HTTP on 80 leaves 443 free.
+        (#"{"TCP":{"80":{"HTTP":true}},"Web":{"mini.tail.example:80":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8787"}}}}}"#,
+         "tailscale serve --bg 8787"),
+        // 443 is in use, by another service or for one path: it is left
+        // alone, since `serve` would replace it.
+        (MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"), "tailscale serve --https=8443 --bg 8787"),
+        (MachineDoctorTests.served.replacingOccurrences(of: #""/""#, with: #""/mcp""#), "tailscale serve --https=8443 --bg 8787"),
+        (#"{"TCP":{"443":{"TCPForward":"127.0.0.1:22"},"8443":{"HTTPS":true}}}"#, "tailscale serve --https=8444 --bg 8787"),
+        (#"{"Foreground":{"a":\#(MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"))}}"#,
+         "tailscale serve --https=8443 --bg 8787"),
         ("no serve config", "Run tailscale serve status to see why"),
     ])
     func anAddressThatDoesntOpenThisCrowIsTold(serve: String, fix: String) async throws {

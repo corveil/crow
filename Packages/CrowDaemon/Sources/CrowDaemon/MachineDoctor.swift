@@ -219,7 +219,14 @@ struct MachineDoctor: Sendable {
             guard let at = s.lastOKAt else {
                 return .init(.heartbeat, .warn, subject, "no heartbeat was sent yet", fix: "Wait 30 s and run this again")
             }
-            return .init(.heartbeat, .ok, subject, "last accepted \(max(0, Int(now.timeIntervalSince(at)))) s ago")
+            let age = max(0, Int(now.timeIntervalSince(at)))
+            // No failure was recorded, yet several are missing: the sender is stuck.
+            guard Double(age) <= 5 * MachineHeartbeat.interval else {
+                return .init(.heartbeat, .warn, subject, "the last accepted heartbeat was \(age) s ago, and one goes every "
+                    + "\(Int(MachineHeartbeat.interval)) s",
+                             fix: "Wait 30 s and run this again. If it is still old, restart crowd")
+            }
+            return .init(.heartbeat, .ok, subject, "last accepted \(age) s ago")
         }
     }
 
@@ -232,21 +239,32 @@ struct MachineDoctor: Sendable {
             } else if !ExperimentFlags.isOn(.machinesIdentity, in: config) {
                 fix = "crow flag on machines.identity"
             } else {
-                let names = only.map { [$0] } ?? config.workspaces.filter(\.uploadSessionLogs).map(\.name)
-                fix = enable(names, settings)
+                // `disable` keeps its allowlist for the next `enable`, so a saved one
+                // is restated: a workspace left out of it isn't let in by this.
+                let saved = settings?.workspaces ?? []
+                let names = saved.isEmpty && only == nil
+                    ? config.workspaces.filter(\.uploadSessionLogs).map(\.name)
+                    : saved + (only.map { saved.contains($0) ? [] : [$0] } ?? [])
+                fix = enable(names, settings, config)
             }
             return .init(.dispatch, .fail, reason, fix: fix)
         }
         guard let settings else { return .init(.dispatch, .ok, "on") }
         if let only, !settings.workspaces.contains(only) {
             return .init(.dispatch, .fail, only, "this machine doesn't take dispatched sessions for it",
-                         fix: enable(settings.workspaces + [only], settings))
+                         fix: enable(settings.workspaces + [only], settings, config))
         }
         return .init(.dispatch, .ok, "takes \(settings.kinds.map(\.rawValue).joined(separator: ", ")) for "
             + settings.workspaces.joined(separator: ", "))
     }
 
-    private static func enable(_ workspaces: [String], _ settings: MachineDispatchSettings?) -> String {
+    /// A flag `enable` isn't given keeps its value, so the limits and the
+    /// approval setting stay as they were. It refuses a workspace that isn't
+    /// configured here.
+    private static func enable(
+        _ names: [String], _ settings: MachineDispatchSettings?, _ config: AppConfig
+    ) -> String {
+        let workspaces = names.filter { name in config.workspaces.contains { $0.name == name } }
         let kinds = settings?.kinds.map(\.rawValue) ?? []
         let list = workspaces.isEmpty ? "<workspace>" : word(workspaces.joined(separator: ","))
         return "crow machine dispatch enable --workspaces \(list) --kinds "
@@ -376,61 +394,177 @@ struct MachineDoctor: Sendable {
                 fix: "crow workspace edit --workspace \(Self.word(name)) --upload-session-logs true "
                     + "(this also uploads its sessions' transcripts)"))
         }
-        // A Manager needs no repo; a review gets a clone of its own.
-        let takesRepos = kinds.map { $0.contains { $0 != .manager } } ?? true
-        let needsClones = kinds.map { $0.contains(.work) || $0.contains(.explore) } ?? true
-        let tracked = workspace.alwaysInclude + workspace.autoReviewRepos
-        if takesRepos, tracked.isEmpty {
-            problems.append(.init(.workspace, .fail, name, "it tracks no repo, so every ticket and pull request sent for it is refused",
-                                  fix: "crow workspace edit --workspace \(Self.word(name)) --always-include <owner/repo>"))
+        // Nothing chosen yet: as if every kind were.
+        let kinds = (kinds ?? []).isEmpty ? [.work, .explore, .review] : kinds ?? []
+        // A Manager needs no repo, and a review gets a clone of its own.
+        let takesRepos = kinds.contains { $0 != .manager }
+        let needsClones = kinds.contains(.work) || kinds.contains(.explore)
+        let clones = needsClones && hasFolder ? host.clones(folder) : []
+        let jira = needsClones ? jiraTickets(workspace, clones: clones, config: config) : .none
+        if takesRepos, (workspace.alwaysInclude + workspace.autoReviewRepos).isEmpty,
+           let problem = Self.noRepos(name, kinds: kinds, jira: jira) {
+            problems.append(problem)
+        }
+        if case .untracked(let reason) = jira {
+            problems.append(.init(.workspace, .warn, name, "its Jira tickets are refused: \(reason)",
+                                  fix: "crow workspace edit --workspace \(Self.word(name)) --jira-site <site> --jira-project-key <KEY>"))
         }
         if problems.isEmpty {
             problems.append(.init(.workspace, .ok, name, "its folder, gateway and session-log upload are in place"))
         }
-        guard needsClones, hasFolder else { return problems }
-        return problems + cloneChecks(workspace, folder: folder, config: config)
+        guard hasFolder, takesRepos else { return problems }
+        if case .unplaced(let reason) = jira {
+            problems.append(.init(.clone, .warn, name, "its Jira tickets are refused: \(reason)",
+                                  fix: "Keep one clone in \(folder), or name exactly one of several in the workspace's repos"))
+        }
+        return problems + repoChecks(
+            workspace, folder: folder, clones: clones, needsClones: needsClones,
+            ticketless: kinds.contains(.work), jira: jira, config: config)
     }
 
-    /// What `MachineDispatchPolicy` refuses a work run for: a repo that isn't
-    /// cloned here, one no workspace tracks, and one that opens elsewhere.
-    private func cloneChecks(_ workspace: WorkspaceInfo, folder: String, config: AppConfig) -> [MachineDoctorCheck] {
-        let clones = host.clones(folder)
+    /// Whether this machine takes the workspace's Jira tickets. They go by
+    /// project key and site, not by the repo list.
+    private enum JiraTickets: Equatable {
+        /// Its tasks aren't on Jira.
+        case none
+        case untracked(String)
+        case unplaced(String)
+        /// They open in the clone whose `origin` this is.
+        case taken(slug: String)
+    }
+
+    private func jiraTickets(_ workspace: WorkspaceInfo, clones: [StartWorkClone], config: AppConfig) -> JiraTickets {
+        guard workspace.derivedTaskProvider.lowercased() == "jira" else { return .none }
+        let site = MCPSpawnURL.normalizedHost(workspace.jiraSite ?? "")
+        let key = (workspace.jiraProjectKey ?? "").trimmingCharacters(in: .whitespaces).uppercased()
+        guard !site.isEmpty, !key.isEmpty else { return .untracked("it has no Jira site or no project key") }
+        switch MachineDispatchPolicy.trackedURL(
+            "https://\(site)/browse/\(key)-1", kind: .issue, workspace: workspace.name, config: config) {
+        case .failure(let refusal): return .untracked(refusal.message)
+        case .success(let url):
+            do {
+                guard case .placed(let placed) = try locate(url, in: workspace, clones: clones, config: config),
+                      placed.workspace.name == workspace.name
+                else { return .unplaced("start-work opens them in another workspace") }
+                return .taken(slug: placed.code.slug)
+            } catch {
+                return .unplaced((error as? StartWorkFailure)?.message ?? "\(error)")
+            }
+        }
+    }
+
+    /// What a workspace that lists no repo refuses. Nil: nothing it is sent.
+    private static func noRepos(_ name: String, kinds: [MachineDispatchMode], jira: JiraTickets) -> MachineDoctorCheck? {
+        var repo = "<owner/repo>"
+        let fix = { "crow workspace edit --workspace \(word(name)) --always-include \(repo)" }
+        switch jira {
+        case .none, .untracked:
+            return .init(.workspace, .fail, name, "it tracks no repo, so every ticket and pull request sent for it is refused",
+                         fix: fix())
+        case .taken(let slug): repo = word(slug)
+        case .unplaced: break
+        }
+        var refused: [String] = []
+        if kinds.contains(.review) { refused.append("pull requests") }
+        if kinds.contains(.work) { refused.append("tasks without a ticket") }
+        guard !refused.isEmpty else { return nil }
+        return .init(.workspace, .warn, name, "it lists no repo, so it takes only Jira tickets: "
+            + refused.joined(separator: " and ") + " are refused", fix: fix())
+    }
+
+    /// Where `start-work` places the issue at `url`, with only this
+    /// workspace's clones to choose from. For a repo this workspace claims
+    /// that is the whole answer: a clone in another workspace's folder opens
+    /// the issue there, and the run is refused.
+    private func locate(
+        _ url: String, in workspace: WorkspaceInfo, clones: [StartWorkClone], config: AppConfig
+    ) throws -> StartWorkPlacement.Location {
+        try DispatchPlacement.locateIssue(url, config: config, devRoot: devRoot, clones: [workspace.id: clones])
+    }
+
+    /// Each repo the workspace names, put to the rules a run meets: an issue
+    /// for it is tracked here (`MachineDispatchPolicy.trackedURL`) and placed
+    /// here (`start-work`'s own rule), and a task with no issue finds a clone
+    /// (`DispatchPlacement.holds`, which takes every clone the other does).
+    private func repoChecks(
+        _ workspace: WorkspaceInfo, folder: String, clones: [StartWorkClone], needsClones: Bool, ticketless: Bool,
+        jira: JiraTickets, config: AppConfig
+    ) -> [MachineDoctorCheck] {
         let name = workspace.name
         var out: [MachineDoctorCheck] = []
         var cloned = 0
+        var seen: Set<String> = []
         // A pattern such as `acme/*` names no one repo to look for.
-        for repo in workspace.alwaysInclude where !repo.contains("*") {
+        for repo in workspace.alwaysInclude + workspace.autoReviewRepos
+        where !repo.contains("*") && seen.insert(repo.lowercased()).inserted {
+            func warn(_ text: String, fix: String) {
+                out.append(.init(.clone, .warn, "\(name): \(repo)", text, fix: fix))
+            }
             guard repo.contains("/") else {
-                out.append(.init(.clone, .warn, "\(name): \(repo)", "it names no owner, so it matches no repo and work for it is refused",
-                                 fix: "Write it as owner/repo in the workspace's always-include list"))
+                warn("it names no owner, so it matches no repo and work for it is refused",
+                     fix: "Write it as owner/repo in the workspace's repos")
                 continue
             }
-            if let owner = config.workspace(forRepoSlug: repo), owner.name != name {
-                out.append(.init(.clone, .warn, "\(name): \(repo)", "work for it opens in workspace \(owner.name), so a run sent "
-                    + "for \(name) is refused", fix: "Send it to \(owner.name), or take it off that workspace's list"))
+            let url: String
+            switch MachineDispatchPolicy.trackedURL(
+                Self.issueURL(repo, workspace: workspace), kind: .issue, workspace: name, config: config) {
+            case .success(let tracked): url = tracked
+            case .failure(let refusal):
+                if let owner = config.workspace(forRepoSlug: repo), owner.name != name {
+                    warn("an issue or pull request for it opens in workspace \(owner.name), so one sent for \(name) is refused",
+                         fix: "Send it to \(owner.name), or take it off that workspace's repos")
+                } else {
+                    warn("work for it is refused: \(refusal.message)", fix: "Correct it in the workspace's repos")
+                }
                 continue
             }
-            guard DispatchPlacement.holds(clones, repo: repo) else {
-                out.append(.init(.clone, .warn, "\(name): \(repo)", "it isn't cloned in the workspace's folder, so work for it is refused",
-                                 fix: Self.cloneCommand(repo, workspace: workspace, folder: folder)))
+            guard needsClones else { continue }
+            let refused = ticketless && !DispatchPlacement.holds(clones, repo: repo) ? "work for it" : "an issue sent for it"
+            do {
+                if case .placed = try locate(url, in: workspace, clones: clones, config: config) {
+                    cloned += 1
+                    continue
+                }
+            } catch {
+                // It says which clone, and what to do about it.
+                warn("\(refused) is refused: start-work can't use the clone it finds here",
+                     fix: (error as? StartWorkFailure)?.message ?? "\(error)")
                 continue
             }
-            cloned += 1
+            let clone = Self.cloneCommand(repo, workspace: workspace, folder: folder)
+            let folderName = (repo as NSString).lastPathComponent.lowercased()
+            if let taken = clones.first(where: { $0.isInFolder && $0.name.lowercased() == folderName }) {
+                let origin = taken.remote.map { "\($0.slug) on \($0.host)" } ?? "unreadable"
+                warn("\(taken.path) has another origin (\(origin)), so \(refused) is refused",
+                     fix: "Make \(repo) that folder's origin, or move the folder away and then run \(clone)")
+            } else {
+                warn("it isn't cloned in the workspace's folder, so \(refused) is refused", fix: clone)
+            }
         }
-        let untracked = Set(clones.filter(\.isUsable).compactMap(\.remote?.slug))
-            .filter { config.workspace(forRepoSlug: $0) == nil }.sorted()
+        guard needsClones else { return out }
+        var untracked = Set(clones.filter(\.isUsable).compactMap(\.remote?.slug))
+            .filter { config.workspace(forRepoSlug: $0) == nil }
+        // The workspace's Jira tickets do open in this one.
+        if case .taken(let slug) = jira { untracked.remove(slug) }
         if !untracked.isEmpty {
+            let repos = untracked.sorted()
             // `--always-include` replaces the list, so the fix restates it.
-            let list = (workspace.alwaysInclude + untracked).map { "--always-include \(Self.word($0))" }
+            let list = (workspace.alwaysInclude + repos).map { "--always-include \(Self.word($0))" }
             out.append(.init(
                 .clone, .warn, name, "cloned here but tracked by no workspace, so work for them is refused: "
-                    + untracked.joined(separator: ", "),
+                    + repos.joined(separator: ", "),
                 fix: "crow workspace edit --workspace \(Self.word(name)) " + list.joined(separator: " ")))
         }
         if cloned > 0 {
             out.append(.init(.clone, .ok, name, "\(cloned) tracked repo\(cloned == 1 ? " is" : "s are") cloned here"))
         }
         return out
+    }
+
+    /// An issue's URL in `repo`, as a run would name it.
+    private static func issueURL(_ repo: String, workspace: WorkspaceInfo) -> String {
+        guard workspace.provider.lowercased() == "gitlab" else { return "https://github.com/\(repo)/issues/1" }
+        return "https://\(MCPSpawnURL.normalizedHost(workspace.host ?? "gitlab.com"))/\(repo)/-/issues/1"
     }
 
     static func cloneCommand(_ repo: String, workspace: WorkspaceInfo, folder: String) -> String {
@@ -466,7 +600,7 @@ struct MachineDoctor: Sendable {
         }
         // A `tailscale serve` left running in a terminal is under `Foreground`.
         let configs = [serve] + ((serve["Foreground"] as? [String: Any])?.values.compactMap { $0 as? [String: Any] } ?? [])
-        var found: (address: String, https: String, isPublic: Bool)?
+        var found: (address: String, https: String, isPublic: Bool, shared: Bool)?
         for config in configs {
             let tcp = config["TCP"] as? [String: Any] ?? [:]
             for (address, web) in (config["Web"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
@@ -477,17 +611,26 @@ struct MachineDoctor: Sendable {
                       (tcp[https] as? [String: Any])?["HTTPS"] as? Bool == true else { continue }
                 // A funnel can be listed apart from the address it opens.
                 let isPublic = configs.contains { ($0["AllowFunnel"] as? [String: Any])?[address] as? Bool == true }
-                if found == nil || isPublic { found = (address, https, isPublic) }
+                if found == nil || isPublic { found = (address, https, isPublic, (handlers?.count ?? 0) > 1) }
             }
         }
         guard let found else {
-            return [.init(.tailscale, .warn, "tailscale serve doesn't pass HTTPS to this Crow, so your other machines can't open it",
-                          fix: "tailscale serve --bg \(port)")]
+            // `serve` replaces what `/` on its port opens, and ends a Funnel
+            // there, so an address in use is left to what has it.
+            let used = Set(configs.flatMap { ($0["TCP"] as? [String: Any] ?? [:]).keys })
+            let text = "tailscale serve doesn't pass HTTPS to this Crow, so your other machines can't open it"
+            guard used.contains("443") else {
+                return [.init(.tailscale, .warn, text, fix: "tailscale serve --bg \(port)")]
+            }
+            let free = (8443...9443).first { $0 != port && !used.contains(String($0)) } ?? 8443
+            return [.init(.tailscale, .warn, text + ". Port 443 already serves something else, so the fix uses another port",
+                          fix: "tailscale serve --https=\(free) --bg \(port)")]
         }
         let url = "https://" + (found.https == "443" ? String(found.address.dropLast(4)) : found.address)
         var out: [MachineDoctorCheck] = []
         if found.isPublic {
-            out.append(.init(.tailscale, .warn, "\(url) is open to the internet through Tailscale Funnel",
+            out.append(.init(.tailscale, .warn, "\(url) is open to the internet through Tailscale Funnel"
+                + (found.shared ? ". The fix also takes the other paths on that address off the internet" : ""),
                              fix: "tailscale serve --https=\(found.https) --bg \(port), which keeps it on your tailnet"))
         }
         if !hasPassword {
