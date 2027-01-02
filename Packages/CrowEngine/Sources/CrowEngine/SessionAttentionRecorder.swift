@@ -131,30 +131,37 @@ public final class SessionAttentionRecorder {
     public func snapshot(sessionID: UUID) {
         guard let session = appState.sessions.first(where: { $0.id == sessionID }),
               let snapshot = SessionAttentionSnapshot(session, at: now()) else { return }
-        save(snapshot)
+        save([sessionID.uuidString: snapshot])
     }
 
     /// Snapshot every session a merged PR names whose last copy predates the
     /// merge Crow saw. Called whenever the PR attributions change; a session
     /// already copied since its merge is left alone.
     public func snapshotMerged(_ attributions: [PRSessionAttribution]) {
+        // Attributions outlive their sessions, so most ids here name one that
+        // is gone: look each up once, not by walking every session.
+        let sessions = Dictionary(
+            appState.sessions.filter { $0.attention != nil }.map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        guard !sessions.isEmpty else { return }
+        var taken: [String: SessionAttentionSnapshot] = [:]
         for attribution in attributions where attribution.state == "MERGED" {
             guard let mergedAt = attribution.mergedAt else { continue }
             for id in attribution.sessionIDs {
-                if let held = appState.attentionSnapshots[id.uuidString], held.capturedAt >= mergedAt { continue }
-                snapshot(sessionID: id)
+                guard let session = sessions[id] else { continue }
+                let key = id.uuidString
+                if let held = taken[key] ?? appState.attentionSnapshots[key], held.capturedAt >= mergedAt { continue }
+                taken[key] = SessionAttentionSnapshot(session, at: now())
             }
         }
+        save(taken)
     }
 
-    private func save(_ snapshot: SessionAttentionSnapshot) {
-        let key = snapshot.sessionID.uuidString
-        appState.attentionSnapshots[key] = snapshot
-        store?.mutate { data in
-            var snapshots = data.attentionSnapshots ?? [:]
-            snapshots[key] = snapshot
-            data.attentionSnapshots = snapshots
-        }
+    /// Keep `taken`, by session UUID string, in one store write.
+    private func save(_ taken: [String: SessionAttentionSnapshot]) {
+        guard !taken.isEmpty else { return }
+        appState.attentionSnapshots.merge(taken) { _, new in new }
+        store?.mutate { $0.attentionSnapshots = ($0.attentionSnapshots ?? [:]).merging(taken) { _, new in new } }
     }
 
     // MARK: - Store

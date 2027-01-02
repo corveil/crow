@@ -233,6 +233,9 @@ public final class IssueTracker {
     /// prompts), so auto-rebase hands the head off again. Defaults to `false`.
     public var modernizePromptQueuedProvider: (UUID, String) -> Bool = { _, _ in false }
 
+    /// Who links each PR, held only while ``withPRSharingIndex(_:)`` runs.
+    var prSharingIndex: PRSharingIndex?
+
     /// Gives a session's agent its merge setting's contract, its seed
     /// (crow#1817), and says what became of it: crowd wires it to
     /// ``AutoRespondCoordinator/dispatchAutonomySeed(sessionID:mode:)``.
