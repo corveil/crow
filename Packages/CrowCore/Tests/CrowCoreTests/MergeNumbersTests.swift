@@ -22,6 +22,13 @@ struct MergeNumbersTests {
         .init(at: at(minutes), name: name, added: on)
     }
 
+    static func review(
+        _ minutes: Double, _ verdict: MergeNumbers.Review.Verdict = .approved, by reviewer: String = "kim",
+        on commit: String? = nil
+    ) -> MergeNumbers.Review {
+        .init(at: at(minutes), reviewer: reviewer, verdict: verdict, commit: commit)
+    }
+
     static func count(
         _ runs: [MergeNumbers.Run], _ prs: [MergeNumbers.PR], gated: Bool = true, held: [MergeNumbers.SettingSpan] = [],
         heldSince: Date? = start.addingTimeInterval(-86_400), now: Date = later
@@ -39,7 +46,7 @@ struct MergeNumbersTests {
                 Self.label(1, "crow:merge"), Self.label(20, "ci:full"), Self.label(25, "docs"),
                 Self.label(30, "ci:full", on: false),
             ],
-            pushes: ["a": .init(at: Self.at(0), isBranchUpdate: false)], approvals: [Self.at(19), Self.at(40)])
+            pushes: ["a": .init(at: Self.at(0), isBranchUpdate: false)], reviews: [Self.review(19), Self.review(40)])
         let day = Self.count([Self.run(1, 0), Self.run(2, 1), Self.run(3, 20), Self.run(4, 25), Self.run(5, 30)], [pr])
         #expect(day.suites == 2)
         #expect(day.merged == 1)
@@ -142,7 +149,7 @@ struct MergeNumbersTests {
     ) -> MergeNumbers.PR {
         .init(
             number: 7, branch: "b1", createdAt: at(0), mergedAt: at(400), labelEvents: labels,
-            approvals: [at(100), at(200)], draftEvents: drafts)
+            reviews: [review(100), review(200)], draftEvents: drafts)
     }
 
     static func waits(_ pr: MergeNumbers.PR, shipped: [MergeNumbers.SettingSpan] = []) -> [Double?] {
@@ -183,6 +190,163 @@ struct MergeNumbersTests {
         ])) == [180, 120])
     }
 
+    // MARK: Another review
+
+    /// On Ship from the start, first approved at minute 100 and merged at 400.
+    static func shipped(
+        reviews: [MergeNumbers.Review], pushes: [String: MergeNumbers.Push] = [:],
+        requests: [MergeNumbers.ReviewRequest] = []
+    ) -> MergeNumbers.PR {
+        .init(
+            number: 7, branch: "b1", createdAt: at(0), mergedAt: at(400), labelEvents: [label(0, "crow:merge")],
+            pushes: pushes.merging(["a": push(0, place: 0)]) { a, _ in a }, reviews: reviews, reviewRequests: requests)
+    }
+
+    static func push(_ minutes: Double, update: Bool = false, work: Double? = nil, place: Int? = nil)
+        -> MergeNumbers.Push {
+        .init(at: at(minutes), isBranchUpdate: update, workAt: work.map(at), place: place)
+    }
+
+    static func request(_ minutes: Double, _ reviewer: String? = "kim", removed: Bool = false)
+        -> MergeNumbers.ReviewRequest {
+        .init(at: at(minutes), reviewer: reviewer, removed: removed)
+    }
+
+    @Test func newWorkAfterAnApprovalWaitsForThePersonWhoReviewsIt() {
+        // A red check's fix at 150, asked for at 160, approved at 250.
+        let pr = Self.shipped(
+            reviews: [Self.review(100, on: "a"), Self.review(250, on: "b")], pushes: ["b": Self.push(150)],
+            requests: [Self.request(160)])
+        #expect(Self.waits(pr) == [200, 100])
+        // Crow's own clock covers the red check, the suite, the queue and the merge.
+        #expect(Self.waits(Self.shipped(reviews: [Self.review(100, on: "a")])) == [300, 0])
+    }
+
+    @Test func aBranchUpdateWaitsForNobodyWhileGitHubKeepsTheApproval() {
+        let updates = ["u1": Self.push(150, update: true), "u2": Self.push(300, update: true)]
+        #expect(Self.waits(Self.shipped(reviews: [Self.review(100, on: "u2")], pushes: updates)) == [300, 0])
+        // Kept through the first and not the second, as the gate would see it.
+        #expect(Self.waits(Self.shipped(reviews: [Self.review(100, on: "u1")], pushes: updates)) == [200, 100])
+        // Even a push that looks like new work, when GitHub kept it.
+        #expect(Self.waits(Self.shipped(reviews: [Self.review(100, on: "b")], pushes: ["b": Self.push(150)])) == [300, 0])
+    }
+
+    @Test func anApprovalOfACommitWeDontKnowEndsWithNewWorkOnly() {
+        for commit in [nil, "gone"] {
+            let reviews = [Self.review(100, on: commit)]
+            #expect(Self.waits(Self.shipped(reviews: reviews, pushes: ["u": Self.push(150, update: true)])) == [300, 0])
+            #expect(Self.waits(Self.shipped(reviews: reviews, pushes: ["b": Self.push(150)])) == [50, 250])
+        }
+    }
+
+    /// An agent writes a fix, Crow updates the branch and GitHub keeps the
+    /// approval, and the agent replays its fix on top: the fix is older than
+    /// the update by its author date, and nobody reviewed it.
+    @Test func aCommitAfterTheApprovedOneEndsTheApprovalWhateverItsDate() {
+        let update = Self.push(150, update: true, place: 1)
+        let pr = Self.shipped(
+            reviews: [Self.review(100, on: "u")], pushes: ["u": update, "b": Self.push(160, work: 140, place: 2)])
+        #expect(Self.waits(pr) == [60, 240])
+        // The update itself may carry a later time than the commit on top.
+        let late = Self.shipped(
+            reviews: [Self.review(100, on: "u")], pushes: ["u": update, "b": Self.push(149, work: 149, place: 2)])
+        #expect(Self.waits(late) == [49, 251])
+        // Commits under the kept head came with it, whatever their dates.
+        let under = Self.shipped(
+            reviews: [Self.review(100, on: "u")], pushes: ["b": Self.push(155, place: 1), "u": Self.push(150, place: 2)])
+        #expect(Self.waits(under) == [300, 0])
+        // A head pushed after the kept one and replaced since has no place.
+        let replaced = Self.shipped(
+            reviews: [Self.review(100, on: "u")],
+            pushes: ["u": update, "old": Self.push(160), "new": Self.push(200, place: 2)])
+        #expect(Self.waits(replaced) == [60, 240])
+    }
+
+    /// A rebase gives the commits under the newest new times, and they never
+    /// were the head.
+    @Test func aRebasedOlderCommitIsNotNewWork() {
+        let rebased = ["b": Self.push(150, work: 0), "c": Self.push(151, update: true)]
+        #expect(Self.waits(Self.shipped(reviews: [Self.review(100)], pushes: rebased)) == [300, 0])
+        let objection = [Self.review(100), Self.review(120, .changesRequested)]
+        #expect(Self.waits(Self.shipped(reviews: objection, pushes: rebased)) == [300, 0])
+    }
+
+    @Test func afterAChangeRequestTheFixIsTheAgentsTime() {
+        let reviews = [Self.review(100, on: "a"), Self.review(120, .changesRequested, on: "a"), Self.review(300, on: "b")]
+        // The branch update at 130 answers nothing. Fixed at 180, approved at 300.
+        let pushes = ["u": Self.push(130, update: true), "b": Self.push(180)]
+        #expect(Self.waits(Self.shipped(reviews: reviews, pushes: pushes)) == [180, 120])
+        // Asked again with nothing pushed.
+        let asked = [Self.review(100, on: "a"), Self.review(120, .changesRequested, on: "a"), Self.review(300, on: "a")]
+        for reviewer in ["kim", nil] {
+            #expect(Self.waits(Self.shipped(reviews: asked, requests: [Self.request(140, reviewer)])) == [140, 160])
+        }
+        #expect(Self.waits(Self.shipped(reviews: asked, requests: [Self.request(140, "lee")])) == [200, 100],
+                "the fix stays the agent's, and then lee's review is missing")
+    }
+
+    @Test func oneReviewersApprovalDoesNotAnswerAnothersChangeRequest() {
+        let reviews = [
+            Self.review(100, on: "a"), Self.review(120, .changesRequested, by: "lee", on: "a"), Self.review(200, on: "b"),
+            Self.review(260, by: "lee", on: "b"),
+        ]
+        #expect(Self.waits(Self.shipped(reviews: reviews, pushes: ["b": Self.push(150)])) == [190, 110])
+    }
+
+    @Test func aReviewAskedForHoldsThePRUntilItIsGiven() {
+        let approval = Self.review(100, on: "a")
+        let asked = [Self.request(50, "kim"), Self.request(50, "lee")]
+        #expect(Self.waits(Self.shipped(reviews: [approval], requests: asked)) == [nil, 300], "merged without it")
+        // A comment answers a person's request, as on GitHub, and not a team's.
+        let comment = Self.review(150, .comment, by: "lee")
+        #expect(Self.waits(Self.shipped(reviews: [approval, comment], requests: asked)) == [250, 50])
+        #expect(Self.waits(Self.shipped(reviews: [approval, comment], requests: [Self.request(110, nil)])) == [10, 290])
+        #expect(Self.waits(Self.shipped(
+            reviews: [approval, Self.review(160, by: "lee", on: "a")], requests: [Self.request(110, nil)])) == [250, 50])
+        #expect(Self.waits(Self.shipped(
+            reviews: [approval], requests: [Self.request(110, "lee"), Self.request(130, "lee", removed: true)])) == [280, 20])
+        // Two teams, one no longer asked; then the other isn't either.
+        let teams = [Self.request(110, nil), Self.request(110, nil), Self.request(120, nil, removed: true)]
+        #expect(Self.waits(Self.shipped(reviews: [approval], requests: teams)) == [10, 290])
+        #expect(Self.waits(Self.shipped(
+            reviews: [approval], requests: teams + [Self.request(200, nil, removed: true)])) == [210, 90])
+    }
+
+    @Test func aDismissedReviewNoLongerCounts() {
+        var approval = Self.review(100, on: "a")
+        approval.dismissedAt = Self.at(150)
+        #expect(Self.waits(Self.shipped(reviews: [approval, Self.review(250, on: "a")])) == [200, 100])
+        var objection = Self.review(120, .changesRequested, by: "lee", on: "a")
+        objection.dismissedAt = Self.at(200)
+        #expect(Self.waits(Self.shipped(
+            reviews: [Self.review(100, on: "a"), objection], pushes: ["u": Self.push(130, update: true)])) == [100, 200],
+            "then the update the approval wasn't kept through still needs a review")
+        #expect(Self.waits(Self.shipped(reviews: [Self.review(100, on: "a"), objection])) == [300, 0])
+    }
+
+    @Test func notOnShipStaysAPersonsTimeDuringAFix() {
+        var pr = Self.shipped(
+            reviews: [Self.review(100, on: "a"), Self.review(120, .changesRequested, on: "a"), Self.review(300, on: "b")],
+            pushes: ["b": Self.push(180)])
+        pr.labelEvents = [Self.label(150, "crow:merge")]
+        #expect(Self.waits(pr) == [130, 170])
+    }
+
+    /// There the gate judges an approval of an older commit as no review.
+    @Test func aRepoThatMergesWithoutReviewWaitsOnlyForAskedOrObjectingReviewers() {
+        func waits(_ pr: MergeNumbers.PR) -> [Double?] {
+            pr.waits(shipped: [], mergesWithoutReview: true).map { [$0.crow, $0.person] } ?? []
+        }
+        let approval = Self.review(100, on: "a")
+        let fix = ["b": Self.push(150)]
+        #expect(waits(Self.shipped(reviews: [approval], pushes: fix)) == [300, 0])
+        var required = Self.shipped(reviews: [approval], pushes: fix)
+        required.hasReviewDecision = true
+        #expect(waits(required) == [50, 250], "the gate never skips a review GitHub requires")
+        #expect(waits(Self.shipped(reviews: [approval], pushes: fix, requests: [Self.request(160)])) == [60, 240])
+        #expect(waits(Self.shipped(reviews: [approval, Self.review(120, .changesRequested, on: "a")], pushes: fix)) == [50, 250])
+    }
+
     @Test func aPersonsWaitIsShownAndNeverAlerts() {
         // Six quick days, then one on which every PR waited ten hours for Ship.
         let days = MergeNumbers.days(endingAt: Self.start, count: 7).enumerated().map { i, day in
@@ -202,8 +366,8 @@ struct MergeNumbersTests {
         #expect(MergeNumbers.alerts(slow, standing: [], now: Self.evening).map(\.metric) == [.wait])
     }
 
-    /// A day counted before the split has both waits in one number.
-    @Test func aWaitFromBeforeTheSplitIsUnknownNotZero() {
+    /// A day counted by an older rule has some of a person's time in `waits`.
+    @Test func aWaitCountedByAnOlderRuleIsUnknownNotZero() {
         let old = MergeNumbers.Day(day: "2026-03-09", suites: 6, merged: 3, waits: [840], personWaits: nil)
         let new = MergeNumbers.Day(day: Self.day, suites: 2, merged: 2, waits: [9, 9], personWaits: [0, 5])
         for days in [[old], [old, new]] {

@@ -67,10 +67,55 @@ public enum MergeNumbers {
         public var at: Date
         /// It only brought the branch up to date with its base.
         public var isBranchUpdate: Bool
+        /// When new work arrived with it: `at`, or for a commit a force-push
+        /// only moved, when it was written.
+        public var workAt: Date
+        /// Its place among the PR's commits, the head last; nil for one a
+        /// force-push replaced.
+        public var place: Int?
 
-        public init(at: Date, isBranchUpdate: Bool) {
+        public init(at: Date, isBranchUpdate: Bool, workAt: Date? = nil, place: Int? = nil) {
             self.at = at
             self.isBranchUpdate = isBranchUpdate
+            self.workAt = workAt ?? at
+            self.place = place
+        }
+    }
+
+    public struct Review: Sendable, Equatable {
+        public enum Verdict: Sendable, Equatable { case approved, changesRequested, comment }
+
+        public var at: Date
+        public var reviewer: String
+        public var verdict: Verdict
+        /// The commit it stands on. GitHub moves an approval to the new head
+        /// when it keeps it through an update, so this is the last head the
+        /// approval held for, which can be newer than `at`.
+        public var commit: String?
+        public var dismissedAt: Date?
+
+        public init(
+            at: Date, reviewer: String, verdict: Verdict = .approved, commit: String? = nil, dismissedAt: Date? = nil
+        ) {
+            self.at = at
+            self.reviewer = reviewer
+            self.verdict = verdict
+            self.commit = commit
+            self.dismissedAt = dismissedAt
+        }
+    }
+
+    /// A person or team asked for a review, or no longer asked.
+    public struct ReviewRequest: Sendable, Equatable {
+        public var at: Date
+        /// Nil for a team: GitHub doesn't say who is in it.
+        public var reviewer: String?
+        public var removed: Bool
+
+        public init(at: Date, reviewer: String?, removed: Bool = false) {
+            self.at = at
+            self.reviewer = reviewer
+            self.removed = removed
         }
     }
 
@@ -85,14 +130,20 @@ public enum MergeNumbers {
         public var labelEvents: [LabelEvent]
         /// By commit id.
         public var pushes: [String: Push]
-        public var approvals: [Date]
+        /// Oldest first.
+        public var reviews: [Review]
+        /// Oldest first.
+        public var reviewRequests: [ReviewRequest]
         /// Oldest first.
         public var draftEvents: [DraftEvent]
+        /// GitHub has a review decision on it, which it gives only where the
+        /// base branch requires reviews.
+        public var hasReviewDecision: Bool
 
         public init(
             number: Int, branch: String, fromFork: Bool = false, createdAt: Date, mergedAt: Date? = nil,
-            closedAt: Date? = nil, labelEvents: [LabelEvent] = [], pushes: [String: Push] = [:], approvals: [Date] = [],
-            draftEvents: [DraftEvent] = []
+            closedAt: Date? = nil, labelEvents: [LabelEvent] = [], pushes: [String: Push] = [:], reviews: [Review] = [],
+            reviewRequests: [ReviewRequest] = [], draftEvents: [DraftEvent] = [], hasReviewDecision: Bool = false
         ) {
             self.number = number
             self.branch = branch
@@ -102,8 +153,10 @@ public enum MergeNumbers {
             self.closedAt = closedAt
             self.labelEvents = labelEvents.sorted { $0.at < $1.at }
             self.pushes = pushes
-            self.approvals = approvals
+            self.reviews = reviews.sorted { $0.at < $1.at }
+            self.reviewRequests = reviewRequests.sorted { $0.at < $1.at }
             self.draftEvents = draftEvents.sorted { $0.at < $1.at }
+            self.hasReviewDecision = hasReviewDecision
         }
 
         public var usesFullSuiteLabel: Bool { labelEvents.contains(where: \.isFullSuite) }
@@ -123,18 +176,90 @@ public enum MergeNumbers {
             return draftEvents.first.map { !$0.draft } ?? false
         }
 
+        /// Whether `reviewer` was asked for a review at `date` and hadn't given
+        /// one. Any review of theirs answers, a comment too, as on GitHub.
+        private func isAsked(_ reviewer: String, at date: Date) -> Bool {
+            guard let last = reviewRequests.last(where: { $0.reviewer == reviewer && $0.at <= date }),
+                  !last.removed else { return false }
+            return !reviews.contains { $0.at > last.at && $0.at <= date && $0.reviewer == reviewer }
+        }
+
+        /// The same for any team. Which team an event or a review is for isn't
+        /// known, so requests are counted, each removal takes one back, and
+        /// the next verdict of anyone answers them all.
+        private func isTeamAsked(at date: Date) -> Bool {
+            let answered = reviews.last { $0.at <= date && $0.verdict != .comment }?.at ?? .distantPast
+            return reviewRequests.filter { $0.reviewer == nil && $0.at > answered && $0.at <= date }
+                .reduce(0) { max(0, $0 + ($1.removed ? -1 : 1)) } > 0
+        }
+
+        /// Whether an approval still counted at `date`: the head was one
+        /// GitHub kept it for. A commit after that one in the PR was pushed
+        /// later, whatever its dates say, because work can be written before
+        /// an update and replayed on top of it. Dates tell only for a commit
+        /// that was replaced since.
+        ///
+        /// On a commit we don't know, only new work ends it, since GitHub
+        /// usually keeps an approval through a branch update.
+        private func holds(_ approval: Review, at date: Date) -> Bool {
+            guard let commit = approval.commit, let last = pushes[commit] else {
+                return !hasNewWork(after: approval.at, until: date)
+            }
+            return !pushes.contains { id, push in
+                guard id != commit else { return false }
+                if let place = push.place, let lastPlace = last.place { return place > lastPlace && push.at <= date }
+                return push.workAt > last.at && push.workAt <= date
+            }
+        }
+
+        private func hasNewWork(after start: Date, until date: Date) -> Bool {
+            pushes.values.contains { !$0.isBranchUpdate && $0.workAt > start && $0.workAt <= date }
+        }
+
+        /// Whether the PR couldn't merge at `date` because someone had to
+        /// review it: the review half of the merge gate for a PR on Ship
+        /// (`MergeGate.unattendedApprovalHolds`), read back from the timeline.
+        /// An approval must be of the head, and no review may be asked for.
+        ///
+        /// False while the next step after a change request is the agent's:
+        /// until it pushes new work, or its reviewer is asked again.
+        ///
+        /// - Parameter mergesWithoutReview: the repo is on that list, so the
+        ///   gate takes an approval that no longer counts for none, and needs
+        ///   none unless GitHub requires a review.
+        func needsReview(at date: Date, mergesWithoutReview: Bool = false) -> Bool {
+            var verdicts: [String: Review] = [:]
+            for review in reviews where review.at <= date && review.verdict != .comment {
+                verdicts[review.reviewer] = review
+            }
+            let standing = verdicts.values.filter { ($0.dismissedAt ?? .distantFuture) > date }
+            let objections = standing.filter { $0.verdict == .changesRequested }
+            if !objections.isEmpty {
+                return objections.allSatisfy { objection in
+                    isAsked(objection.reviewer, at: date) || isTeamAsked(at: date)
+                        || hasNewWork(after: objection.at, until: date)
+                }
+            }
+            if isTeamAsked(at: date) { return true }
+            if Set(reviewRequests.compactMap(\.reviewer)).contains(where: { isAsked($0, at: date) }) { return true }
+            return !(mergesWithoutReview && !hasReviewDecision) && !standing.contains { holds($0, at: date) }
+        }
+
         /// The time from first approval to merge, split by who it waited for,
-        /// in minutes. Crow can merge a PR only while it is on Ship and not a
-        /// draft, so its clock runs then and stops otherwise: the rest is time
-        /// a person took to choose Ship or to mark the PR ready.
+        /// in minutes. Crow can merge a PR only while it is on Ship, not a
+        /// draft and needs no review, so its clock runs then and stops
+        /// otherwise: the rest is time a person took to choose Ship, to mark
+        /// the PR ready or to review it again.
         ///
         /// Ship is `crow:merge` on the PR, or a stretch crowd noted in
         /// `shipped`: the label stays off a Ship PR that has `ci:full`.
         ///
-        /// Nil without an approval before the merge. `crow` is nil for a PR a
-        /// person merged without ever choosing Ship, as with **Merge PR**.
-        func waits(shipped: [SettingSpan]) -> (crow: Double?, person: Double)? {
-            guard let merged = mergedAt, let approved = approvals.min(), approved <= merged else { return nil }
+        /// Nil without an approval before the merge. `crow` is nil for a PR
+        /// whose merge never was Crow's to make, as when a person pressed
+        /// **Merge PR** on Ask me, or on an approval of an older commit.
+        func waits(shipped: [SettingSpan], mergesWithoutReview: Bool = false) -> (crow: Double?, person: Double)? {
+            guard let merged = mergedAt, let approved = reviews.first(where: { $0.verdict == .approved })?.at,
+                  approved <= merged else { return nil }
             let shipped = shipped.filter { $0.pr == number }
             func onShip(at date: Date) -> Bool {
                 hadLabel(MergeNumbers.shipLabel, at: date)
@@ -142,21 +267,22 @@ public enum MergeNumbers {
             }
             var marks = labelEvents.filter { $0.isNamed(MergeNumbers.shipLabel) }.map(\.at)
             marks += draftEvents.map(\.at) + shipped.map(\.from) + shipped.compactMap(\.to)
+            marks += reviews.map(\.at) + reviews.compactMap(\.dismissedAt) + reviewRequests.map(\.at)
+            marks += pushes.values.flatMap { [$0.at, $0.workAt] }
             marks = [approved] + marks.filter { $0 > approved && $0 < merged }.sorted() + [merged]
             var crow: TimeInterval = 0
             var person: TimeInterval = 0
-            var everShipped = false
+            var crowsTurn = false
             for (from, to) in zip(marks, marks.dropFirst()) {
-                let ship = onShip(at: from)
-                everShipped = everShipped || ship
-                if ship, !wasDraft(at: from) {
+                if onShip(at: from), !wasDraft(at: from), !needsReview(at: from, mergesWithoutReview: mergesWithoutReview) {
+                    crowsTurn = true
                     crow += to.timeIntervalSince(from)
                 } else {
                     person += to.timeIntervalSince(from)
                 }
             }
             func minutes(_ seconds: TimeInterval) -> Double { (seconds / 6).rounded() / 10 }
-            return (everShipped ? minutes(crow) : nil, minutes(person))
+            return (crowsTurn ? minutes(crow) : nil, minutes(person))
         }
 
         func isOpen(at date: Date) -> Bool {
@@ -206,6 +332,11 @@ public enum MergeNumbers {
 
     // MARK: Days
 
+    /// The rule ``Day/waits`` and ``Day/personWaits`` were counted by. Raise it
+    /// when ``PR/waits(shipped:mergesWithoutReview:)`` changes, and kept days
+    /// are counted again. 1 had no split, 2 left a later review in `waits`.
+    public static let waitRule = 3
+
     public struct UnaskedSuite: Codable, Sendable, Equatable {
         public var pr: Int
         public var at: Date
@@ -225,13 +356,14 @@ public enum MergeNumbers {
         public var suites: Int
         public var merged: Int
         public var branchUpdates: Int
-        /// Minutes each PR merged this day was approved, on Ship and not a
-        /// draft: what Crow, CI and the agents took. None for a PR a person
-        /// merged without choosing Ship.
+        /// Minutes each PR merged this day was on Ship, not a draft and in
+        /// need of no review, from its first approval on: what Crow, CI and
+        /// the agents took. None for a PR that never was all three, which a
+        /// person merged.
         public var waits: [Double]
         /// Minutes each approved PR merged this day waited for a person, 0 for
-        /// one that needed nobody. Nil on a day counted before crowd told the
-        /// two apart: its `waits` then hold both together.
+        /// one that needed nobody. Nil on a day counted by an older rule
+        /// (``waitRule``): its `waits` then hold some of a person's time.
         public var personWaits: [Double]?
         /// Nil for a day with no held PR, or before crowd began noting them.
         public var unasked: [UnaskedSuite]?
@@ -256,8 +388,8 @@ public enum MergeNumbers {
             self.complete = complete
         }
 
-        /// Whether who its PRs waited for is known. Not on a day counted
-        /// before the split, unless nothing merged.
+        /// Whether who its PRs waited for is known. Not on a day counted by
+        /// an older rule, unless nothing merged.
         public var hasSplitWaits: Bool { personWaits != nil || merged == 0 }
     }
 
@@ -320,12 +452,13 @@ public enum MergeNumbers {
 
     /// Counts `days`. `prs` must hold every PR updated since the first of them.
     ///
+    /// - Parameter mergesWithoutReview: see ``PR/needsReview(at:mergesWithoutReview:)``.
     /// - Parameter labelGated: the repo runs its suite only while a PR carries
     ///   `ci:full` (``CIGateConvention``), and `runs` holds only that
     ///   workflow's. Elsewhere every workflow one event starts is one suite.
     public static func count(
         runs: [Run], prs: [PR], labelGated: Bool, held: [SettingSpan], shipped: [SettingSpan] = [],
-        heldSince: Date?, days: [String], now: Date
+        mergesWithoutReview: Bool = false, heldSince: Date?, days: [String], now: Date
     ) -> [Day] {
         var result: [String: Day] = [:]
         for day in days {
@@ -376,7 +509,7 @@ public enum MergeNumbers {
             guard let merged = pr.mergedAt else { continue }
             let day = day(of: merged)
             result[day]?.merged += 1
-            if let waits = pr.waits(shipped: shipped) {
+            if let waits = pr.waits(shipped: shipped, mergesWithoutReview: mergesWithoutReview) {
                 if let crow = waits.crow { result[day]?.waits.append(crow) }
                 result[day]?.personWaits?.append(waits.person)
             }
@@ -390,7 +523,8 @@ public enum MergeNumbers {
         case suites = "suites_per_merged_pr"
         case unasked = "unasked_suites"
         case branchUpdates = "branch_updates_per_merge"
-        /// Crow's part of the wait from approval to merge: the PR was on Ship.
+        /// Crow's part of the wait from approval to merge: the PR was on Ship
+        /// and needed no review.
         case wait = "ship_to_merge_minutes"
         /// A person's part of it, over the PRs that had one.
         case personWait = "person_wait_minutes"
@@ -399,8 +533,8 @@ public enum MergeNumbers {
         /// a merge, none on a held PR nobody asked for. The next two are set
         /// here: one update brings a PR that is next in line up to date, and a
         /// PR approved with nothing ahead of it waits for one suite. How long
-        /// a person takes to choose Ship is theirs, so that has no target and
-        /// never alerts.
+        /// a person takes to choose Ship or review again is theirs, so that
+        /// has no target and never alerts.
         public var target: Double? {
             switch self {
             case .suites: 1.5
@@ -424,7 +558,7 @@ public enum MergeNumbers {
 
     /// One number over some days. Nil when those days can't give it: no merge,
     /// none that was approved and on Ship, none that waited for a person, or a
-    /// wait that was counted before it was split.
+    /// wait that was counted by an older rule.
     /// Never 0 for "nothing to count".
     public static func value(_ metric: Metric, over days: [Day]) -> Double? {
         let merged = Double(days.reduce(0) { $0 + $1.merged })

@@ -78,7 +78,7 @@ function pipelineCardEl(pipeline) {
   if (repos.length) {
     body.push(el('div', 'score-muted merge-how',
       'Counted from GitHub about every 15 minutes, by UTC day. The numbers are the repo\'s, whoever opened the PRs. '
-      + '“Ship to merge” runs only while a PR is approved and on Ship. Before that it waits for a person, which never raises an alert. '
+      + '“Ship to merge” runs only while a PR is approved and on Ship. Waiting for Ship or for another review is a person\'s time, which never raises an alert. '
       + '“' + NO_NUMBER + '” means too little to go on, such as a day with no merges, or with no held PR.'));
   }
   const card = scoreCard(body);

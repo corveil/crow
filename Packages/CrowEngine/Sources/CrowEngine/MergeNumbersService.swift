@@ -55,13 +55,15 @@ public final class MergeNumbersService {
         var gatedWorkflows: [String] = []
         var gateCheckedAt: Date?
         var readAt: Date?
+        /// ``MergeNumbers/waitRule`` of the crowd that wrote this.
+        private var waitRule = MergeNumbers.waitRule
 
         init() {}
 
-        /// Reads the file an older crowd wrote, whose only wait was from
-        /// approval to merge, a person's time included. Its days keep their
-        /// other counts, and the next read counts them again. An alert on a
-        /// number that is gone goes with it.
+        /// Reads the file an older crowd wrote, whose days count some of a
+        /// person's time as Crow's. They keep their other counts, and the next
+        /// read counts them again. An alert on the wait goes, because it holds
+        /// the old rule's normal, and so does one on a number that is gone.
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             days = try c.decode([MergeNumbers.Day].self, forKey: .days)
@@ -71,6 +73,9 @@ public final class MergeNumbersService {
             gatedWorkflows = try c.decode([String].self, forKey: .gatedWorkflows)
             gateCheckedAt = try c.decodeIfPresent(Date.self, forKey: .gateCheckedAt)
             readAt = try c.decodeIfPresent(Date.self, forKey: .readAt)
+            guard try c.decodeIfPresent(Int.self, forKey: .waitRule) != MergeNumbers.waitRule else { return }
+            for i in days.indices { days[i].personWaits = nil }
+            alerts.removeAll { $0.metric == .wait }
         }
 
         /// Nil for a value this build can't read.
@@ -327,7 +332,7 @@ public final class MergeNumbersService {
         }
         let counted = MergeNumbers.count(
             runs: runs, prs: prs, labelGated: !gated.isEmpty, held: next.held, shipped: next.shipped,
-            heldSince: state.heldSince, days: missing, now: now)
+            mergesWithoutReview: configProvider()?.mergesWithoutReview(repoSlug: repo) ?? false, heldSince: state.heldSince, days: missing, now: now)
         next.days = (kept + counted).sorted { $0.day < $1.day }
         next.gatedWorkflows = gated
         next.gateCheckedAt = checkedAt
@@ -581,15 +586,17 @@ extension MergeNumbersService.IO {
 enum MergeNumbersParse {
     /// No nested connection inside the timeline (a commit's parents would be
     /// one): each would cost a GraphQL point per 100 events, 50 times this.
+    /// Reviews are a list of their own, so they don't push labels and commits
+    /// out of the newest 100.
     static let prQuery = """
     query($search: String!, $after: String) {
       search(type: ISSUE, first: 25, after: $after, query: $search) {
         issueCount
         pageInfo { hasNextPage endCursor }
         nodes { ... on PullRequest {
-          number headRefName isCrossRepository createdAt updatedAt mergedAt closedAt
+          number headRefName isCrossRepository createdAt updatedAt mergedAt closedAt reviewDecision
           timelineItems(last: 100, itemTypes: [
-            LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_REVIEW,
+            LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT,
             CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT
           ]) { nodes {
             __typename
@@ -597,13 +604,22 @@ enum MergeNumbersParse {
             ... on UnlabeledEvent { createdAt lbl: label { name } }
             ... on PullRequestCommit { commit { ...C } }
             ... on HeadRefForcePushedEvent { createdAt beforeCommit { ...C } afterCommit { ...C } }
-            ... on PullRequestReview { state submittedAt }
             ... on ConvertToDraftEvent { createdAt }
             ... on ReadyForReviewEvent { createdAt }
+          } }
+          reviewItems: timelineItems(last: 100, itemTypes: [
+            PULL_REQUEST_REVIEW, REVIEW_DISMISSED_EVENT, REVIEW_REQUESTED_EVENT, REVIEW_REQUEST_REMOVED_EVENT
+          ]) { nodes {
+            __typename
+            ... on PullRequestReview { id state submittedAt author { login } commit { oid } }
+            ... on ReviewDismissedEvent { createdAt previousReviewState review { id } }
+            ... on ReviewRequestedEvent { createdAt requestedReviewer { ...R } }
+            ... on ReviewRequestRemovedEvent { createdAt requestedReviewer { ...R } }
           } }
         } }
       }
     }
+    fragment R on RequestedReviewer { __typename ... on User { login } ... on Mannequin { login } }
     fragment C on Commit { oid authoredDate committedDate messageHeadline additions deletions }
     """
 
@@ -664,6 +680,10 @@ enum MergeNumbersParse {
             pr.pushes[oid] = .init(
                 at: at, isBranchUpdate: MergeNumbers.isMergeSubject(commit["messageHeadline"] as? String ?? ""))
         }
+        // The PR's commits as they are now, in order, and the heads that
+        // force-pushes made.
+        var listed: [(id: String, authored: Date?)] = []
+        var forced = Set<String>()
         for event in CIQueueGitHubParse.nodes(node["timelineItems"]) {
             let at = CIQueueGitHubParse.date(event["createdAt"])
             switch event["__typename"] as? String {
@@ -671,7 +691,9 @@ enum MergeNumbersParse {
                 guard let at, let name = (event["lbl"] as? [String: Any])?["name"] as? String else { continue }
                 labels.append(.init(at: at, name: name, added: event["__typename"] as? String == "LabeledEvent"))
             case "PullRequestCommit":
-                if let commit = event["commit"] as? [String: Any] { note(commit) }
+                guard let commit = event["commit"] as? [String: Any], let oid = commit["oid"] as? String else { continue }
+                note(commit)
+                listed.append((oid, CIQueueGitHubParse.date(commit["authoredDate"])))
             case "HeadRefForcePushedEvent":
                 // The replaced commit is in no other event, so note it too.
                 let before = event["beforeCommit"] as? [String: Any]
@@ -680,19 +702,63 @@ enum MergeNumbersParse {
                 else { continue }
                 let rebased = before.map { MergeNumbers.isRebase(before: identity($0), after: identity(after)) } ?? false
                 pr.pushes[oid] = .init(at: at, isBranchUpdate: rebased)
-            case "PullRequestReview":
-                if event["state"] as? String == "APPROVED", let at = CIQueueGitHubParse.date(event["submittedAt"]) {
-                    pr.approvals.append(at)
-                }
+                forced.insert(oid)
             case "ConvertToDraftEvent", "ReadyForReviewEvent":
                 guard let at else { continue }
                 drafts.append(.init(at: at, draft: event["__typename"] as? String == "ConvertToDraftEvent"))
             default: continue
             }
         }
+        let lastForced = listed.lastIndex { forced.contains($0.id) } ?? 0
+        for (place, commit) in listed.enumerated() {
+            pr.pushes[commit.id]?.place = place
+            // Under a force-pushed head, so that push may only have moved it.
+            if place < lastForced, !forced.contains(commit.id), let authored = commit.authored {
+                pr.pushes[commit.id]?.workAt = authored
+            }
+        }
+        pr.hasReviewDecision = node["reviewDecision"] is String
         pr.labelEvents = labels.sorted { $0.at < $1.at }
         pr.draftEvents = drafts.sorted { $0.at < $1.at }
+        (pr.reviews, pr.reviewRequests) = reviews(CIQueueGitHubParse.nodes(node["reviewItems"]))
         return pr
+    }
+
+    private static func reviews(_ events: [[String: Any]]) -> ([MergeNumbers.Review], [MergeNumbers.ReviewRequest]) {
+        var reviews: [MergeNumbers.Review] = []
+        var requests: [MergeNumbers.ReviewRequest] = []
+        // A dismissed review no longer says what it was; its dismissal does.
+        var dismissed: [String: (state: String?, at: Date)] = [:]
+        for event in events where event["__typename"] as? String == "ReviewDismissedEvent" {
+            guard let id = (event["review"] as? [String: Any])?["id"] as? String,
+                  let at = CIQueueGitHubParse.date(event["createdAt"]) else { continue }
+            dismissed[id] = (event["previousReviewState"] as? String, at)
+        }
+        for event in events {
+            switch event["__typename"] as? String {
+            case "PullRequestReview":
+                guard let at = CIQueueGitHubParse.date(event["submittedAt"]) else { continue }
+                let dismissal = (event["id"] as? String).flatMap { dismissed[$0] }
+                let verdict: MergeNumbers.Review.Verdict = switch dismissal?.state ?? event["state"] as? String {
+                case "APPROVED": .approved
+                case "CHANGES_REQUESTED": .changesRequested
+                default: .comment
+                }
+                reviews.append(.init(
+                    at: at, reviewer: (event["author"] as? [String: Any])?["login"] as? String ?? "", verdict: verdict,
+                    commit: (event["commit"] as? [String: Any])?["oid"] as? String, dismissedAt: dismissal?.at))
+            case "ReviewRequestedEvent", "ReviewRequestRemovedEvent":
+                let reviewer = event["requestedReviewer"] as? [String: Any]
+                // An App that is asked isn't a person to wait for.
+                guard let at = CIQueueGitHubParse.date(event["createdAt"]), reviewer?["__typename"] as? String != "Bot"
+                else { continue }
+                requests.append(.init(
+                    at: at, reviewer: reviewer?["login"] as? String,
+                    removed: event["__typename"] as? String == "ReviewRequestRemovedEvent"))
+            default: continue
+            }
+        }
+        return (reviews.sorted { $0.at < $1.at }, requests.sorted { $0.at < $1.at })
     }
 
     private static func identity(_ commit: [String: Any])
