@@ -177,6 +177,7 @@ public enum ParityLedger {
         "machine-set-label",
         "machine-set",
         "machine-fleet-preview",
+        "machine-doctor",
         "machine-dispatch-set",
         "dispatch-send",
         "notifications-add-sound",
@@ -773,6 +774,9 @@ public enum ParityLedger {
         // crow#1825: the next live-state push, built and not sent. A read,
         // local-only (it may run `op read` to group workspaces by key).
         .read("machine-fleet-preview", cli: "machine fleet-preview"),
+        // Why this machine can't take work. Local-only: it reads the gateway
+        // keys (`op read`) and names folders on this machine.
+        .read("machine-doctor", cli: "machine doctor"),
         .write("machine-set-label", cli: "machine label"),
 
         // crow#1824: sending a session to another of your machines. The

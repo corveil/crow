@@ -96,7 +96,17 @@ crow flag on machines.dispatch
 crow machine dispatch enable --workspaces Acme,Corveil --kinds work,review \
   --max-concurrent 2 --per-hour 6
 crow machine dispatch show
+crow machine doctor                # what would still refuse a run here, and the fix for each
 ```
+
+The [doctor](cli-reference.md#crow-machine-doctor) finds a missing clone, a
+repo no workspace tracks, a key Corveil refuses or the SDK runtime being off
+before a run does.
+
+Two Corveil switches, per org, are involved: `crow_machines` (the machine
+registry, which the heartbeat and the machine list need) and `crow_dispatch`
+(sending). An error names the one that is off. A machine can't see whether
+`crow_dispatch` is on, so only sending tells.
 
 The opt-in is kept in `machine.json` beside the machine id, not in
 `config.json`, so copying a config to another machine doesn't open that

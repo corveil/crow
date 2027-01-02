@@ -1295,6 +1295,16 @@ import CrowPersistence
         }
     }
 
+    @Test func checkingTheMachineIsLocalOnly() {
+        // The doctor reads every gateway's key (possibly an `op read`) and
+        // names folders on this machine.
+        for params: [String: JSONValue] in [[:], ["workspace": .string("RadiusMethod")]] {
+            let req = JSONRPCRequest(id: 1, method: "machine-doctor", params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "checking this machine is local-only")
+        }
+    }
+
     @Test func logsyncMethodsAreNotLocalOnly() {
         // CROW-1070 removed the credential + opt-in from the `logSync` block — it
         // now holds only behavior knobs (retention / quiet period / upload cap), and

@@ -68,12 +68,18 @@ struct DispatchPlacement: Sendable {
                     ticket: ticket, config: config, devRoot: devRoot, clones: clones))?.workspace.name
             },
             hasClone: { workspace, repo in
-                let folder = (repo as NSString).lastPathComponent.lowercased()
-                return StartWorkCloneScan.scan("\(devRoot)/\(workspace)").contains { clone in
-                    guard clone.isUsable else { return false }
-                    return clone.name.lowercased() == folder || clone.remote?.slug == repo.lowercased()
-                }
+                holds(StartWorkCloneScan.scan("\(devRoot)/\(workspace)"), repo: repo)
             })
+    }
+
+    /// Whether `clones` has one `spawn-child` takes for `repo`. `crow machine
+    /// doctor` asks it too, so the two agree on what counts as cloned.
+    static func holds(_ clones: [StartWorkClone], repo: String) -> Bool {
+        let folder = (repo as NSString).lastPathComponent.lowercased()
+        return clones.contains { clone in
+            guard clone.isUsable else { return false }
+            return clone.name.lowercased() == folder || clone.remote?.slug == repo.lowercased()
+        }
     }
 }
 
