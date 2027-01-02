@@ -840,6 +840,11 @@ final class AutoRebaseController {
         case .upToDate:
             recordRebaseNoOp(headKey: headKey, session: session, pr: pr, source: "pre-check")
             return
+        case .timedOut(let msg):
+            // One failed attempt, for the bounded retries below. Not a fall
+            // through: the rebase's own fetch would wait just as long again.
+            applyUpdateOutcome(.failed(msg), headKey: headKey, session: session, pr: pr)
+            return
         case .unknown(let msg):
             // Fall through on purpose: `rebaseOntoBase` re-runs the same
             // commands and will report a real `.failed`, which feeds the
