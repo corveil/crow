@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
@@ -56,6 +57,9 @@ const epilogue = `
     selectSession = function (id) { opened.push(id); };
   },
   setRpc(fn) { rpc = fn; },
+  reconnect() { rpcState.ready = null; },
+  held: () => (rpcState.ws ? rpcState.ws.heldReplies.size : 0),
+  pickRelease: (id) => pickRelease(id),
   uiConfig,
 };
 `;
@@ -107,11 +111,37 @@ function needing(s, releases, sessions) {
     ? [{ kind: 'release', message: row.repo + ' ' + row.version + ': ' + row.waits_on_you.text, since: row.waits_on_you.since }] : [] });
 }
 
+// A /rpc socket with crowd behind it: it runs every read, and says `unchanged`
+// when the reply has the digest that came with the call, for the methods in
+// `digests` (RPCReplyDigest.swift). `sent` has what went over the wire.
+function fakeCrowd(crowd, sockets) {
+  const ws = { readyState: 1, sent: [], close() { ws.onclose && ws.onclose({ code: 1006 }); },
+    async send(text) {
+      const { id, method, params } = JSON.parse(text);
+      let msg;
+      try {
+        const result = JSON.parse(JSON.stringify(await crowd.answer(method, params)));
+        msg = { result };
+        if (crowd.digests.includes(method) && 'if_digest' in params) {
+          msg.digest = crypto.createHash('sha256').update(JSON.stringify(result)).digest('hex').slice(0, 32);
+          if (msg.digest === params.if_digest) Object.assign(msg, { unchanged: true, result: {} });
+        }
+      } catch (e) { msg = { error: { code: -32602, message: e.message } }; }
+      ws.sent.push({ method, release: params.release, unchanged: !!msg.unchanged, error: !!msg.error });
+      if (ws.onmessage) ws.onmessage({ data: JSON.stringify({ jsonrpc: '2.0', id, ...msg }) });
+    } };
+  Object.defineProperty(ws, 'onopen', { set(open) { open(); } });
+  sockets.push(ws);
+  return ws;
+}
+
 function load(options = {}) {
   const dom = new JSDOM(`<!doctype html><html>${BODY}</html>`,
     { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
   const { window } = dom;
-  window.WebSocket = function () {
+  const sockets = [];
+  window.WebSocket = function (url) {
+    if (options.crowd && /\/rpc$/.test(url)) return fakeCrowd(options.crowd, sockets);
     return { send() {}, close() {}, set onopen(v) {}, set onmessage(v) {}, set onclose(v) {}, set onerror(v) {}, set binaryType(v) {} };
   };
   window.WebSocket.OPEN = 1;
@@ -135,7 +165,7 @@ function load(options = {}) {
   T.calls = [];
   T.session = { id: SESSION, name: 'ship-v0.6', status: 'active', kind: 'work', agent_runtime: 'sdk' };
   T.server = { sessions: [PRIMARY, T.session], releases: [], aws_waits: [], records: {} };
-  T.setRpc(async (method, params) => {
+  const answer = async (method, params) => {
     T.calls.push({ method, params });
     if (method === 'list-sessions') {
       if (T.server.down) throw new Error('the connection is closed');
@@ -149,7 +179,10 @@ function load(options = {}) {
     }
     if (typeof T.server[method] === 'function') return T.server[method](params);
     return {};
-  });
+  };
+  // With `crowd`, the client's own rpc.js talks to a socket that answers so.
+  if (options.crowd) Object.assign(options.crowd, { answer }); else T.setRpc(answer);
+  T.sockets = sockets;
   T.called = (m) => T.calls.filter((c) => c.method === m);
   T.$ = (sel) => T.doc.querySelector(sel);
   T.$$ = (sel) => [...T.doc.querySelectorAll(sel)];
@@ -487,6 +520,78 @@ async function run() {
     await T.land();
     check('a first read that fails still names the release, and why', T.text('.release-name') === 'acme/api v0.6.0'
       && T.text('.release-headline') === 'Ready to tag' && /can’t read this release/.test(T.text('.release-age')) && !T.$('.release-toggle'));
+  }
+
+  // -------------------------------------------------------------------------
+  console.log('\nRead over /rpc, where crowd sends a release again only when it changed');
+  const API = 'acme/api@v0.6.0';
+  const BOARDS = ['list-sessions', 'list-sessions-live', 'list-tickets', 'list-reviews', 'version-update-get'];
+  const reads = (T) => T.sockets.flatMap((s) => s.sent).filter((m) => m.method === 'release-get')
+    .map((m) => (m.error ? 'error' : m.unchanged ? 'unchanged' : 'whole'));
+  const age = (T) => T.text('.release-age');
+  {
+    const T = load({ crowd: { digests: [...BOARDS, 'release-get'] } });
+    const at = state('approve_tag');
+    await T.land(at);
+    await T.land();
+    await T.land();
+    eq('it is asked each time, and sent once', reads(T), ['whole', 'unchanged', 'unchanged']);
+    check('an unchanged one still shows, and counts as read just now', T.text('.release-headline') === 'Ready to tag'
+      && !!T.$('[data-offer^="tag"]:not([disabled])') && Date.now() - T.releaseReads.get(API).at < 5000);
+
+    // Each of these lands right after an unchanged read, with the row as it was.
+    await T.land(Object.assign(state('approve_locked'), { row: at.row }));
+    check('a tag that is locked now can\'t be pressed', T.$('[data-offer^="tag"]').disabled && /isn't tried on a copy/.test(T.text('.release-locks')));
+    await T.land();
+    await T.land(Object.assign(state('approve_stopped'), { row: at.row }));
+    check('a stop shows at once', /^Stopped by Sam Doe/.test(T.text('.release-approvals .release-note')) && !T.$('[data-offer^="tag"]'));
+    await T.land();
+    await T.land(Object.assign(state('no_live_check'), { row: at.row }));
+    check('so does a test that failed', /^✗ Failed: /.test(T.facts().Tests[1]));
+    await T.land();
+    eq('…and only those were sent', reads(T).slice(3), ['whole', 'unchanged', 'whole', 'unchanged', 'whole', 'unchanged']);
+
+    const good = T.server.records[API];
+    T.server.records[API] = () => { throw new Error('its file is damaged'); };
+    await T.land();
+    check('a read that fails says so, over what is held', /^⚠\uFE0E Crow can’t read this release: its file is damaged/.test(age(T)));
+    await T.land();
+    check('…for as long as it does', /its file is damaged/.test(age(T)));
+    T.server.records[API] = good;
+    await T.land();
+    check('…and stops once it can be read', reads(T).slice(-3).join() === 'error,error,unchanged' && !/damaged/.test(T.root().textContent));
+
+    // The link drops, and the release changes meanwhile.
+    T.sockets[0].close();
+    await settle();
+    T.reconnect();
+    await T.land(state('approve_deploy_failed'));
+    eq('after a reconnect it is read whole', [T.sockets.length, T.sockets[1].sent.filter((m) => m.method === 'release-get').map((m) => m.unchanged),
+      T.text('.release-headline')], [2, [false], 'The deploy failed']);
+  }
+  {
+    // Two releases, one at a time.
+    const T = load({ crowd: { digests: [...BOARDS, 'release-get'] } });
+    const two = { row: { id: 'acme/infra@v2.0', repo: 'acme/infra', version: 'v2.0' }, release: { id: 'acme/infra@v2.0', repo: 'acme/infra', version: 'v2.0' } };
+    const other = state('deploying', two);
+    await T.land(state('tested'), other);
+    const shows = async (id) => { T.pickRelease(id); await settle(); return [T.text('.release-name'), T.text('.release-headline')]; };
+    eq('one', await shows(API), ['acme/api v0.6.0', 'Live and tested']);
+    eq('the other', await shows(other.row.id), ['acme/infra v2.0', 'Deploying']);
+    eq('the first again, from what is held', [await shows(API), reads(T).pop()], [['acme/api v0.6.0', 'Live and tested'], 'unchanged']);
+    T.server.records[other.row.id] = state('deploy_failed', two).release;
+    eq('one that changed while the other showed', [await shows(other.row.id), reads(T).pop()], [['acme/infra v2.0', 'The deploy failed'], 'whole']);
+
+    check('something is held', T.held() > 0);
+    T.expire();
+    eq('the login expires: nothing stays, in rpc.js either', [T.held(), T.releaseMemory().reads, T.root().childNodes.length], [0, 0, 0]);
+  }
+  for (const [what, digests] of [['knows no digest at all', []], ['has none for a release', BOARDS]]) {
+    const T = load({ crowd: { digests } });
+    await T.land(state('ready'));
+    await T.land();
+    await T.land(state('deploying'));
+    eq('a crowd that ' + what + ' sends it whole each time', [reads(T), T.text('.release-headline')], [['whole', 'whole', 'whole'], 'Deploying']);
   }
 
   // -------------------------------------------------------------------------

@@ -137,6 +137,10 @@ enum RPCLanePolicy {
         "queue-remove": .on("session_id"),
         "queue-send-now": .on("session_id"),
         "set-agent-options": .on("session_id"),
+        // The operator types to a parked session. It answers at once, and the
+        // supervisor orders the start with the session's input, so nothing
+        // waits for it in a lane, a Stop least of all.
+        "warm-agent": .concurrent,
         // Claude sign-in (crow#1616). One flow per account, so a start and a
         // sign-out for the same account run in the order sent; a start that
         // replaces a running flow can't interleave with it. A code and a

@@ -369,6 +369,9 @@ struct ParityGateTests {
         // it without sending it — a read — but `-preview` isn't
         // `get-`/`list-` shaped, so the heuristic presumes a write (crow#1825).
         "machine-fleet-preview",
+        // `machine-doctor` checks this machine and changes nothing, but the
+        // name isn't `get-`/`list-` shaped, so the heuristic presumes a write.
+        "machine-doctor",
         // `agent-runtime-status` reports whether the host can run the Agent SDK
         // runtime — a read; `refresh` reruns the check but mutates nothing — but
         // `-status` isn't `get-`/`list-` shaped, so the heuristic presumes a
@@ -451,6 +454,9 @@ struct ParityGateTests {
         "run-setup",
         "set-config",
         "set-pinned",
+        // Starts the agent while the operator types in the web composer; a
+        // `crow send` has its text already.
+        "warm-agent",
         // crow#1801: the web client's own diagnostic batches. Only the page can
         // measure what it sends; `crow web-diag tail` reads the log back.
         "web-diag",

@@ -1424,6 +1424,47 @@ import Testing
         }
     }
 
+    /// A session that starts while crowd reads which sessions it still has is
+    /// not in that list. It isn't gone.
+    @Test func aSessionThatStartsWhileThePruneBeginsIsKept() async throws {
+        let store = try AgentEventStore.inMemory()
+        let kept = UUID()
+        // The prune goes by id. The new one first, so that it is gone before
+        // `gone` if it goes at all.
+        let ids = [UUID(), UUID()].sorted { $0.uuidString < $1.uuidString }
+        let (new, gone) = (ids[0], ids[1])
+        for session in [kept, gone] { try await Self.appendLong(store, session, turns: 1) }
+        let asked = Collected<Bool>()
+        let maintenance = Task {
+            await store.runMaintenance(every: .seconds(600)) {
+                try? await Self.appendLong(store, new, turns: 1)
+                await asked.add(true)
+                return [kept]
+            }
+        }
+        while try await Self.rowCounts(store, gone).values.contains(where: { $0 > 0 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        maintenance.cancel()
+        await maintenance.value
+        #expect(await asked.values.count == 1)
+        #expect(try await Self.rowCounts(store, new)["agent_events"] == 11)
+        #expect(try await Self.rowCounts(store, kept)["agent_events"] == 11)
+    }
+
+    /// An id the store doesn't know: nothing goes, and nothing is left.
+    @Test func deletingAnUnknownSessionTouchesNoRow() async throws {
+        let store = try AgentEventStore.inMemory()
+        try await Self.appendLong(store, Self.session)
+        let before = try await Self.rowCounts(store, Self.session)
+        let unknown = UUID()
+        await store.setSteps(time: .zero)
+        try await store.deleteSession(unknown)
+        #expect(try await Self.rowCounts(store, Self.session) == before)
+        #expect(try await Self.rowCounts(store, unknown).values.allSatisfy { $0 == 0 })
+        #expect(try await store.snapshot(session: Self.session).items.count == 60)
+    }
+
     @Test func aCancelledDeleteStopsAtTheNextStepAndTheNextPruneFinishes() async throws {
         let store = try AgentEventStore.inMemory()
         let kept = UUID()

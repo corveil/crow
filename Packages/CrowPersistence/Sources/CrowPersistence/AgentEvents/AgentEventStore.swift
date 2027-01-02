@@ -769,12 +769,21 @@ public actor AgentEventStore {
     /// its task is cancelled between two steps; the next prune finishes.
     @discardableResult
     public func prune(liveSessionIDs: Set<UUID>? = nil) async throws -> AgentPruneReport {
+        try await prune { liveSessionIDs }
+    }
+
+    /// As above, but asks for the live sessions itself, after it has listed
+    /// those it holds rows of. The other way round, a session that starts in
+    /// between looks gone, and its first events are deleted.
+    @discardableResult
+    func prune(liveSessionIDs: @Sendable () async -> Set<UUID>?) async throws -> AgentPruneReport {
         let at = now()
         let eventCutoff = at.addingTimeInterval(-retention.eventAge).timeIntervalSince1970
         let receiptCutoff = at.addingTimeInterval(-retention.receiptAge).timeIntervalSince1970
         var report = AgentPruneReport()
-        if let live = liveSessionIDs, !live.isEmpty {
-            for session in try withDB({ try knownSessions($0) }) where !live.contains(session) {
+        let known = try withDB { try knownSessions($0) }
+        if let live = await liveSessionIDs(), !live.isEmpty {
+            for session in known where !live.contains(session) {
                 try await deleteSession(session)
                 report.sessionsDeleted.append(session)
                 // Many short sessions, each gone in one step, would otherwise
@@ -947,9 +956,8 @@ public actor AgentEventStore {
         while !Task.isCancelled, !isClosed {
             await buildMissingQueryIndexes()
             if Task.isCancelled { return }
-            let live = await liveSessionIDs()
             do {
-                let report = try await prune(liveSessionIDs: live)
+                let report = try await prune(liveSessionIDs: liveSessionIDs)
                 if report.eventsDeleted > 0 || report.receiptsDeleted > 0 || !report.sessionsDeleted.isEmpty {
                     CrowLog.info("[AgentEventStore] pruned \(report.eventsDeleted) events, "
                         + "\(report.receiptsDeleted) receipts, \(report.sessionsDeleted.count) gone sessions")

@@ -1118,6 +1118,17 @@ import CrowPersistence
         }
     }
 
+    @Test func typingHasTheSameAccessAsSending() {
+        // The composer says that the operator types (`warm-agent`) to whoever
+        // may send the message, from a phone too. An outside page that
+        // couldn't send can't start an agent either: both pass one gate.
+        let params: [String: JSONValue] = ["session_id": .string(UUID().uuidString)]
+        for method in ["send", "warm-agent"] {
+            let req = JSONRPCRequest(id: 1, method: method, params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
+        }
+    }
+
     @Test func secretMethodsAreLocalOnly() {
         // Gateways and the web password are the CLI's route to the same secrets
         // `SecretRoutes` guards for the browser (CROW-815). Reads are gated too:
@@ -1292,6 +1303,16 @@ import CrowPersistence
             let req = JSONRPCRequest(id: 1, method: "machine-fleet-preview", params: params)
             #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
                 == "previewing the live-state push is local-only")
+        }
+    }
+
+    @Test func checkingTheMachineIsLocalOnly() {
+        // The doctor reads every gateway's key (possibly an `op read`) and
+        // names folders on this machine.
+        for params: [String: JSONValue] in [[:], ["workspace": .string("RadiusMethod")]] {
+            let req = JSONRPCRequest(id: 1, method: "machine-doctor", params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "checking this machine is local-only")
         }
     }
 

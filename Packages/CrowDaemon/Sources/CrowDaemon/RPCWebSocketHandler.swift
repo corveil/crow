@@ -517,6 +517,10 @@ enum RPCWebSocketHandler {
             // another machine waits for a key that may do only this.
             // `update-get` is a read and stays un-gated.
             return "updating Crow and going back are local-only"
+        case "machine-doctor":
+            // Reads every gateway's key, which can run `op read` on this
+            // machine, and names folders on it: a remote peer starts neither.
+            return "checking this machine is local-only"
         case "aws-profile-set", "aws-profile-remove":
             // Which AWS profiles Crow asks about, and the account each should
             // reach (crow#2014). Set once, on the machine whose profiles they

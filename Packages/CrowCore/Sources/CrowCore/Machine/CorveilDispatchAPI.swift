@@ -158,6 +158,31 @@ public struct CrowSessionRun: Sendable, Equatable {
     }
 }
 
+/// A switch Corveil keeps per org that a request here needs on. With it off,
+/// Corveil answers `feature_disabled` and doesn't say which switch it was, so
+/// the caller names the one behind the route it asked.
+public enum CorveilFeature: String, Sendable, CaseIterable {
+    /// `/api/crow/machines`: registering, the heartbeat and the list.
+    case machines = "crow_machines"
+    /// `POST /api/crow/dispatch`: queueing a session for a machine.
+    case dispatch = "crow_dispatch"
+
+    /// What it switches on, in words.
+    public var summary: String {
+        switch self {
+        case .machines: return "the machine registry"
+        case .dispatch: return "sending sessions to machines"
+        }
+    }
+
+    /// "Corveil's crow_machines switch (the machine registry) is off for this
+    /// org". Nil, a route Crow knows no switch for, names none.
+    public static func offText(_ feature: CorveilFeature?) -> String {
+        guard let feature else { return "a Corveil feature this needs is off for this org" }
+        return "Corveil's \(feature.rawValue) switch (\(feature.summary)) is off for this org"
+    }
+}
+
 /// A Corveil HTTP answer: the status and the body, with Corveil's error
 /// envelope (`{"error":{"message","type"}}`) read out.
 public struct CorveilReply: Sendable, Equatable {
@@ -176,7 +201,8 @@ public struct CorveilReply: Sendable, Equatable {
     public var errorType: String? { MachineHeartbeat.errorType(body) }
     /// Corveil's error message, control characters dropped and cut short.
     public var errorMessage: String? { MachineHeartbeat.errorMessage(body) }
-    /// The dispatch or registry feature is off for the key's org.
+    /// A Corveil feature is off for the key's org: which one depends on the
+    /// route that was asked (``CorveilFeature``).
     public var featureDisabled: Bool { (status == 403 || status == 404) && errorType == "feature_disabled" }
 
     /// One line for a log or an error: never holds a credential.

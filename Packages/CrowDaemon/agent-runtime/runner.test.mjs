@@ -1077,6 +1077,113 @@ test('a model change that drops auto mode: the mode Claude Code reports next is 
   assertContract(c);
 });
 
+test('warm starts Claude Code with nothing sent, and the message after it goes to the same one', async () => {
+  const env = setup();
+  const { runner, fake } = env;
+  const c = await connect(runner);
+  const early = await command(runner, c, { type: 'warm', command_id: 'w0' });
+  assert.equal(early.ok, false);
+  await command(runner, c, START);
+  assert.equal(fake.state.calls, 0);
+  assert.equal((await command(runner, c, { type: 'warm', command_id: 'w1' })).ok, true);
+  await command(runner, c, { type: 'warm', command_id: 'w2' });
+  await flush();
+  assert.equal(fake.state.calls, 1);
+  assert.equal(ofType(c, 'turn.started').length, 0, 'nothing went to the model');
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  await flush();
+  assert.equal(fake.state.calls, 1, 'the same Claude Code');
+  assertContract(c);
+});
+
+test('a warm Claude Code that can\'t start says nothing; the message starts another, which does', async () => {
+  const { spawnClaude, exits } = fakeClaude();
+  const env = setup({ spawnClaude });
+  const { runner, fake } = env;
+  const c = await connect(runner);
+  await command(runner, c, START);
+  await command(runner, c, { type: 'warm', command_id: 'w1' });
+  const failed = { type: 'result', subtype: 'error_during_execution', is_error: true, errors: ['No conversation found'], uuid: uuid(90), session_id: CONV };
+  spawnFromSdk(fake);
+  exits[0](1, null);
+  await fake.push(failed);
+  await fake.push(new Error('No conversation found'));
+  await flush();
+  assert.deepEqual(sent(c), [], 'typing leaves nothing in the view, and nothing crowd counts as a failure');
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+  assert.equal(fake.state.calls, 2, 'the message starts a new one');
+  spawnFromSdk(fake);
+  exits[1](1, null);
+  await fake.push(failed);
+  await fake.push(new Error('No conversation found'));
+  await flush();
+  assert.deepEqual(codes(c), ['claude_start_failed', 'query_error']);
+  assert.equal(ofType(c, 'turn.completed')[0].payload.status, 'failed');
+  assertContract(c);
+});
+
+test('a message given to a warm Claude Code that dies before it took the conversation up goes to a new one, once', async () => {
+  const { spawnClaude, exits } = fakeClaude();
+  const env = setup({ spawnClaude });
+  const { runner, fake } = env;
+  const c = await connect(runner);
+  await command(runner, c, START);
+  await command(runner, c, { type: 'warm', command_id: 'w1' });
+  spawnFromSdk(fake);
+  await command(runner, c, { type: 'message', command_id: uuid(1), text: 'first' });
+  await command(runner, c, { type: 'message', command_id: uuid(2), text: 'second', mode: 'queue' });
+  exits[0](null, 'SIGKILL');
+  await fake.push(new Error('Claude Code process terminated by signal SIGKILL'));
+  await flush();
+  assert.equal(fake.state.calls, 2);
+  const again = fake.state.prompts.slice(2);
+  assert.deepEqual(again.map((m) => [m.uuid, m.priority]), [[uuid(1), undefined], [uuid(2), 'later']], 'both, in order');
+  assert.deepEqual(codes(c), [], 'no failure to report');
+  await fake.push(sdk.init());
+  await flush();
+  assert.equal(ofType(c, 'turn.started').length, 1, 'the turn the message opened goes on');
+  assert.equal(ofType(c, 'turn.completed').length, 0);
+  // The new one is a query like any other: its death ends the turn.
+  await fake.push(new Error('boom'));
+  await flush();
+  assert.equal(fake.state.calls, 2, 'never a third');
+  assert.equal(ofType(c, 'turn.completed')[0].payload.status, 'failed');
+  assertContract(c);
+});
+
+test('a warm Claude Code that took the conversation up fails as any does, and a stopped message isn\'t sent again', async () => {
+  for (const take of [
+    async ({ fake }) => fake.push(sdk.init()),
+    async ({ runner }, c) => command(runner, c, { type: 'interrupt', command_id: 'i1' }),
+  ]) {
+    const env = setup();
+    const c = await connect(env.runner);
+    await command(env.runner, c, START);
+    await command(env.runner, c, { type: 'warm', command_id: 'w1' });
+    await command(env.runner, c, { type: 'message', command_id: uuid(1), text: 'go' });
+    await take(env, c);
+    await env.fake.push(new Error('boom'));
+    await flush();
+    assert.equal(env.fake.state.calls, 1);
+    assert.equal(ofType(c, 'turn.completed').length, 1);
+  }
+});
+
+test('a runner that is stopping refuses warm, and one stopped while warm ends cleanly', async () => {
+  const env = setup();
+  const c = await connect(env.runner);
+  await command(env.runner, c, START);
+  await command(env.runner, c, { type: 'warm', command_id: 'w1' });
+  await command(env.runner, c, { type: 'shutdown', command_id: 'x', reason: 'stopped', when: 'now' });
+  const late = await command(env.runner, c, { type: 'warm', command_id: 'w2' });
+  assert.equal(late.ok, false);
+  env.runner.handleFrame(c, { type: 'ack', through: c.events().at(-1).runner_seq });
+  await env.clock.advance(10_000);
+  assert.deepEqual(env.exits, [0]);
+  assert.deepEqual(sent(c).map((e) => e.type), ['session.ended'], 'an unused start leaves only the end');
+  assert.equal(env.fake.state.calls, 1);
+});
+
 test('options reports the models from initializationResult() while Claude Code runs, and never starts the session\'s', async () => {
   const env = setup();
   const { runner, fake } = env;

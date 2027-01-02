@@ -534,7 +534,7 @@ public enum CrowDaemon {
         let agentEventStore = await AgentEventStoreHost.start(
             directory: storeDirectory,
             sdkRuntimeEnabled: ConfigStore.loadConfig(devRoot: options.devRoot)?.sdkRuntime.enabled ?? false,
-            liveSessionIDs: { Set(store.data.sessions.map(\.id)) },
+            liveSessionIDs: { store.data.remainingSessionIDs },
             log: { log($0) })
         // Live SDK session events for the browsers that follow a session
         // (crow#1620): committed events fan out per session over `/rpc`.

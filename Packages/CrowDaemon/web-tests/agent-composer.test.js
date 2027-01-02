@@ -47,6 +47,10 @@ const { loadClientSource, WEB } = require('./load-client');
 //     `with_children`) and Only this one (nothing more); no question
 //     with no child working, on a repeat Stop, or for a session
 //     that only records its parent (`notify_parent` null);
+//   - typing (`warm-agent`): the second typed key says so, once a minute for
+//     each session; a stray key, a draft, a paste, dictation, autofill, the
+//     page's own edits, a `/` command being picked, an answer and a running
+//     turn say nothing, and a failure shows nothing;
 //   - isolation: agent-composer.js and agent-slash.js call none of chat.js's
 //     functions.
 const epilogue = `
@@ -543,6 +547,135 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
   }
 
   // -------------------------------------------------------------------------
+  console.log('\nTyping to a parked agent:');
+  {
+    // What a browser sends for a typed key, and for text put in another way.
+    const edit = (T, text, inputType) => {
+      const input = T.$('agent-input');
+      input.value = text;
+      input.dispatchEvent(new T.window.InputEvent('input', { bubbles: true, inputType }));
+    };
+    const keys = (T, text, inputType) => { for (const c of text) edit(T, T.$('agent-input').value + c, inputType || 'insertText'); };
+    const said = (T) => T.called('warm-agent').length;
+
+    let T = load();
+    await open(T, []);
+    eq('opening the view says nothing', said(T), 0);
+    keys(T, 'h');
+    eq('nor does one stray key', said(T), 0);
+    edit(T, '', 'deleteContentBackward');
+    keys(T, 'x');
+    eq('nor a second one after the box was emptied', said(T), 0);
+    keys(T, 'y');
+    eq('the second typed key does', T.called('warm-agent').map((c) => c.params), [{ session_id: SDK_ID }]);
+    keys(T, ' and more');
+    eq('once', said(T), 1);
+    T.setNow(BASE + 59000);
+    keys(T, 'a');
+    eq('not again within a minute', said(T), 1);
+    T.setNow(BASE + 61000);
+    keys(T, 'b');
+    eq('typing on says it again after one', said(T), 2);
+    eq('and sends nothing', T.called('send').length, 0);
+
+    T = load();
+    await open(T, []);
+    keys(T, 'h  ');
+    eq('spaces after one letter say nothing', said(T), 0);
+
+    T = load();
+    await open(T, []);
+    keys(T, 'hi', 'insertCompositionText');
+    eq('an input method\'s keys count', said(T), 1);
+
+    for (const [name, inputType] of [['a paste', 'insertFromPaste'], ['a drop', 'insertFromDrop'],
+      ['autofill', 'insertReplacementText'], ['the system\'s dictation', 'insertDictationResult'], ['undo', 'historyUndo'], ['text with no type', '']]) {
+      T = load();
+      await open(T, []);
+      edit(T, 'fix', inputType);
+      edit(T, 'fix i', inputType);
+      edit(T, 'fix it', inputType);
+      eq(name + ' says nothing', said(T), 0);
+      keys(T, '!');
+      eq('  nor with one key after it', said(T), 0);
+      keys(T, '!');
+      eq('  but with two', said(T), 1);
+    }
+
+    T = load();
+    await open(T, []);
+    edit(T, 'fix the', 'insertText');
+    edit(T, 'fix the build', 'insertText');
+    eq('whole words at once say nothing', said(T), 0);
+    type(T, 'put here by the page');
+    type(T, 'put here by the page.');
+    eq('nor does an edit the page makes', said(T), 0);
+
+    T = load();
+    T.agentDrafts.set(SDK_ID, 'a draft from before');
+    await open(T, []);
+    eq('a restored draft fills the box', T.$('agent-input').value, 'a draft from before');
+    eq('and says nothing', said(T), 0);
+    keys(T, '.');
+    eq('nor does one key added to it', said(T), 0);
+    keys(T, '.');
+    eq('two do', said(T), 1);
+
+    T = load();
+    await open(T, []);
+    keys(T, '/compact');
+    eq('a / command being picked says nothing', said(T), 0);
+    keys(T, ' k');
+    eq('its argument does', said(T), 1);
+
+    T = load();
+    const stream = await open(T, [started('turn:w', 0)]);
+    keys(T, 'hello');
+    eq('a running turn has its agent up: nothing is said', said(T), 0);
+    live(stream, completed('turn:w', 10));
+    keys(T, '!');
+    eq('after it, the next key says it', said(T), 1);
+
+    T = load();
+    await open(T, []);
+    T.agentView.composerMode = 'question';
+    keys(T, 'hello');
+    eq('an answer to a question says nothing', said(T), 0);
+
+    T = load({ row: {} });
+    T.server.sessions.push(Object.assign(sdkRow(), { id: 'sess-two', name: 'sdk-two' }));
+    await open(T, []);
+    keys(T, 'a');
+    await T.selectSession('sess-two');
+    await settle();
+    keys(T, 'b');
+    eq('one key in each of two sessions says nothing', said(T), 0);
+    keys(T, 'c');
+    eq('two in one say it for that one', T.called('warm-agent').map((c) => c.params.session_id), ['sess-two']);
+    await T.selectSession(SDK_ID);
+    await settle();
+    keys(T, 'bc');
+    eq('and each has its own minute', T.called('warm-agent').map((c) => c.params.session_id), ['sess-two', SDK_ID]);
+
+    T = load();
+    T.server['warm-agent'] = () => { throw new Error('unknown method'); };
+    await open(T, []);
+    const before = T.doc.body.textContent;
+    keys(T, 'hi');
+    await settle();
+    eq('a crowd that doesn\'t know it is asked once', said(T), 1);
+    check('and nothing shows', T.doc.body.textContent === before);
+    T.sendAgentMessage();
+    await settle();
+    eq('and the message goes as it does without it', lastSend(T) && lastSend(T).text, 'hi');
+    T.setNow(BASE + 70000);
+    keys(T, 'n');
+    eq('after a send, one key says nothing again', said(T), 1);
+    keys(T, 'o');
+    eq('two do', said(T), 2);
+  }
+
+  // -------------------------------------------------------------------------
   console.log('\nPickers:');
   // The model switcher's rows, by its old pickers' names.
   const LIST = { 'agent-model': '.agent-model-row', 'agent-effort': '.agent-effort-row' };
@@ -590,6 +723,7 @@ const lastSend = (T) => { const s = T.called('send'); return s.length ? s[s.leng
       note ? { note } : {});
     };
     await open(T, []);
+    check('opening the view starts no agent', T.called('warm-agent').length === 0);
     check('options come from get-agent-options', T.called('get-agent-options').length === 1);
     T.agentComposerOnSessions();
     await settle();

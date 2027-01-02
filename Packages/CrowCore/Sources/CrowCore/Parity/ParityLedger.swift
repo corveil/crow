@@ -177,6 +177,7 @@ public enum ParityLedger {
         "machine-set-label",
         "machine-set",
         "machine-fleet-preview",
+        "machine-doctor",
         "machine-dispatch-set",
         "dispatch-send",
         "notifications-add-sound",
@@ -385,6 +386,11 @@ public enum ParityLedger {
         .write("queue-send-now", cli: "queue send-now"),
         .read("get-agent-options", cli: "get-agent-options"),
         .write("set-agent-options", cli: "set-agent-options"),
+        .write("warm-agent", noCLI: """
+            Starts an SDK session's agent while the operator types in the web \
+            composer, so the message doesn't wait for it. `crow send` has its \
+            text already and starts the agent itself.
+            """),
         .write("close-terminal", cli: "close-terminal"),
         .write("recreate-terminal", cli: "recreate-terminal"),
         .write("relaunch-agent", cli: "relaunch-agent"),
@@ -775,6 +781,9 @@ public enum ParityLedger {
         // crow#1825: the next live-state push, built and not sent. A read,
         // local-only (it may run `op read` to group workspaces by key).
         .read("machine-fleet-preview", cli: "machine fleet-preview"),
+        // Why this machine can't take work. Local-only: it reads the gateway
+        // keys (`op read`) and names folders on this machine.
+        .read("machine-doctor", cli: "machine doctor"),
         .write("machine-set-label", cli: "machine label"),
 
         // crow#1824: sending a session to another of your machines. The

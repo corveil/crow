@@ -6,7 +6,8 @@ import Foundation
 // `machine-get`; `label` writes through `machine-set-label`, which is
 // local-only, like the Corveil connection verbs. Settings → Integrations
 // shows the same id, label and destinations. `fleet-preview` (crow#1825)
-// prints the next live-state push without sending it.
+// prints the next live-state push without sending it, and `doctor` says why
+// this machine can't take work.
 
 // MARK: - crow machine
 
@@ -24,7 +25,7 @@ public struct Machine: ParsableCommand {
         workspaces that upload session logs, with a heartbeat every 30 s, and \
         each session-log upload carries the machine id.
         """,
-        subcommands: [MachineShow.self, MachineLabel.self, MachineSet.self, MachineFleetPreview.self, MachineDispatch.self]
+        subcommands: [MachineShow.self, MachineLabel.self, MachineSet.self, MachineFleetPreview.self, MachineDoctor.self, MachineDispatch.self]
     )
 
     public init() {}
@@ -174,5 +175,58 @@ public struct MachineFleetPreview: ParsableCommand {
         }
         FileHandle.standardError.write(Data("crow: \(note)\n".utf8))
         printJSON(result["body"]?.objectValue ?? [:])
+    }
+}
+
+public struct MachineDoctor: ParsableCommand {
+    public static let configuration = CommandConfiguration(
+        commandName: "doctor",
+        abstract: "Check whether this machine can take work sent from another, and say what fixes each problem",
+        discussion: """
+        Run it on the machine that should do the work, before you send it \
+        some. It checks the crowd build, the heartbeat to each Corveil \
+        gateway, the dispatch opt-in, whether each gateway's key can be read \
+        and is accepted, the agents and the SDK runtime, each workspace's folder, gateway and \
+        upload, which tracked repos are cloned, and whether tailscale serve \
+        gives this Crow an address. It changes nothing.
+
+        Prints {ok, failures, warnings, checks:[{check, status, subject, text, \
+        fix}]} on stdout, and each problem with its fix on stderr. A fail \
+        means no work starts here, or none for that workspace or gateway; a \
+        warn that some work is refused, or that your other machines can't \
+        open this Crow. Exits 1 when anything failed. No key is printed.
+
+        Without --workspace it checks the workspaces dispatch is on for, or \
+        those that upload session logs when dispatch was never set up. \
+        Corveil doesn't tell a machine whether its crow_dispatch switch is \
+        on: crow dispatch says so when you send. Local-only.
+        """
+    )
+
+    @Option(name: .customLong("workspace"), help: "Check only what concerns this workspace")
+    var workspace: String?
+
+    public init() {}
+
+    func params() -> [String: JSONValue] {
+        workspace.map { ["workspace": .string($0)] } ?? [:]
+    }
+
+    /// One line per problem, and its fix under it.
+    static func problemLines(_ result: [String: JSONValue]) -> [String] {
+        (result["checks"]?.arrayValue ?? []).compactMap(\.objectValue).flatMap { check -> [String] in
+            guard let status = check["status"]?.stringValue, status != "ok" else { return [] }
+            let about = check["subject"]?.stringValue.map { " \($0):" } ?? ""
+            let line = "\(status.uppercased()) \(check["check"]?.stringValue ?? "?"):\(about) \(check["text"]?.stringValue ?? "")"
+            return [line] + (check["fix"]?.stringValue.map { ["     fix: \($0)"] } ?? [])
+        }
+    }
+
+    public func run() throws {
+        // `op read` and Corveil's answer can each take 15 s.
+        let result = try rpc("machine-doctor", params: params(), timeoutSeconds: 60)
+        for line in Self.problemLines(result) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
+        printJSON(result)
+        if result["ok"]?.boolValue != true { throw ExitCode.failure }
     }
 }

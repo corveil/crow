@@ -364,15 +364,17 @@ argument at all, which is exactly why `app.js` guards on `!!event` before readin
 
 ## `rpc-digest.test.js` — board reads answered "unchanged"
 
-`rpc.js` sends the board reads that every `changed` nudge repeats with the digest
-of the reply it holds, and crowd answers `unchanged` when nothing moved
-(`RPCReplyDigest.swift`).
+`rpc.js` sends the board reads that every `changed` nudge repeats, and the open
+release's, with the digest of the reply it holds, and crowd answers `unchanged`
+when nothing moved (`RPCReplyDigest.swift`).
 
 Coverage: `unchanged` giving back the content whose digest *that request* sent, as
 crowd sent it and in a new object, even after the caller changed its copy or
 another reply landed in between; a late `unchanged` reaching `onLate`; no digest
-for methods off the list or calls with params; a crowd that sends no digests; and
-a new socket starting with nothing held.
+for methods off the list; a read with params held apart from the same read with
+others, and an error over what is held; the limit on how many are held; a crowd
+that sends no digests; a new socket starting with nothing held; and nothing held
+once the login expires, also by a call under way.
 
 ## `disconnect-cover.test.js` — disconnected cover and session-expiry clearing (CROW-1460)
 
@@ -400,12 +402,15 @@ of a link it can slow down, stall or cut. A cut link says nothing: no answer, no
 
 Coverage: a good link carrying no pings; a dead one noticed within 16 s, with
 the cover, the reconnect, the boards read again, the live events resumed from
-their cursor, and a write that was in flight refused and never sent again; a
-slow link keeping its socket, or losing it once and not over and over; a big
-message on a slow uplink; a busy crowd, with and without `ping`; an hour's
+their cursor, and a write that was in flight never sent again, and called failed
+only after a minute; a slow link keeping its socket, or losing it once and not
+over and over; a big message on a slow uplink; a link or a crowd that stalls,
+where the page goes on with the socket it had and the write gets its answer; one
+big reply on a good link, where a second socket takes over, the first stays only
+to answer the write, and asking again for the big one works; a busy crowd, with and without `ping`; an hour's
 sleep; a hidden tab with one timer a minute, and coming back to it; `online` and
-`offline`; a connect that hangs; and the terminal's socket going and coming back
-with `/rpc`, or staying when it still brings something.
+`offline`; a connect that hangs; and the terminal's socket starting over once
+`/rpc` is back, or staying when it still brings something.
 
 ## `remote-access-off.test.js` — a remote tab when no web password is set
 
@@ -737,7 +742,10 @@ sends), moves with ↑/↓ (wrapping) and names the active row as the box's
 nothing), closes on Esc without the key reaching the page, leaves ⌘+Enter to
 the queue, closes after a send, stays closed (and isn't asked again at once)
 when the list fails or is unsupported, stays out of an approval's feedback, and
-reads the new session's list after a switch. The phone
+reads the new session's list after a switch. Typing (`warm-agent`) is said on
+the second typed key, once a minute for each session, and not for a stray key,
+a draft, a paste, dictation, autofill, the page's own edits, a `/` command
+being picked, an answer or a running turn; a failure shows nothing. The phone
 rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
 meter, 16 px text, 44 px `/` menu rows) are checked in the stylesheet, and
 `agent-composer.js` and `agent-slash.js` call none of `chat.js`'s functions.
@@ -861,7 +869,10 @@ and after the tag; a repo that publishes, and a tag that starts nothing; the AWS
 block with the Inbox's own sign-in controls; no other button that acts; text an
 agent wrote drawn as text; redrawing in place; what it says when its data is old
 or can't be read; several releases in one session; and the release's one Inbox
-entry and its session's row.
+entry and its session's row. With the client's own `rpc.js` and a made-up crowd
+behind the socket: a change, a stop or a failed read right after an `unchanged`
+one; a reconnect; two releases in turn; a login that expires; and a crowd that
+has no digest for a release.
 
 With the trial `release.approvals` on (crow#2018, `release-approve.js`): what each
 button's dialog lists and sends back; the tag dialog opening on Cancel; a refusal

@@ -132,6 +132,12 @@ import Testing
         #expect(RPCLanePolicy.lane(for: request("flag-list")) == nil, "reads take no lane")
     }
 
+    /// It starts a process: in the session's lane a Stop or a message would
+    /// wait for it.
+    @Test func typingHoldsUpNoStopAndNoMessage() {
+        #expect(RPCLanePolicy.lane(for: request("warm-agent", ["session_id": .string(UUID().uuidString)])) == nil)
+    }
+
     @Test func selfGuardingMethodsAreDeliberatelyConcurrent() {
         // `IssueTracker.refresh()` early-returns on `isRefreshing` and
         // `ScorecardRebuilder` coalesces, so laning either would turn an
