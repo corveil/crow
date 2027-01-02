@@ -2495,7 +2495,7 @@ Check whether this machine can take work sent from another, and say what fixes e
 crow machine doctor [--workspace <workspace>]
 ```
 
-Run it on the machine that should do the work, before you send it some. It checks the crowd build, the heartbeat to each Corveil gateway, the dispatch opt-in, whether each gateway's key can be read and is accepted, the SDK runtime, each workspace's folder, gateway and upload, which tracked repos are cloned, and whether tailscale serve gives this Crow an address. It changes nothing.
+Run it on the machine that should do the work, before you send it some. It checks the crowd build, the heartbeat to each Corveil gateway, the dispatch opt-in, whether each gateway's key can be read and is accepted, the agents and the SDK runtime, each workspace's folder, gateway and upload, which tracked repos are cloned, and whether tailscale serve gives this Crow an address. It changes nothing.
 
 Prints {ok, failures, warnings, checks:[{check, status, subject, text, fix}]} on stdout, and each problem with its fix on stderr. A fail means no work starts here, or none for that workspace or gateway; a warn that some work is refused, or that your other machines can't open this Crow. Exits 1 when anything failed. No key is printed.
 

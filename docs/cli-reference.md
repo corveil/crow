@@ -2032,11 +2032,12 @@ The JSON is on stdout; each problem and its fix are also on stderr, one under th
 | `build` | Whether crowd is behind `main`, by the last comparison (`crow version check` makes a new one) |
 | `heartbeat` | `machines.identity`, and each Corveil gateway's last heartbeat |
 | `dispatch` | `machines.dispatch` and this machine's opt-in (`crow machine dispatch enable`) |
-| `key` | Whether each gateway's key can be read, `op://` included, and its Corveil accepts it |
+| `key` | Whether each gateway's key can be read, `op://` included, and its Corveil accepts it and says whose it is |
+| `agent` | Whether the agents for the work this machine takes were installed when crowd started |
 | `sdk_runtime` | Whether it stops any work this machine takes (`--kinds`): a task without a ticket needs it on for work sessions, and a kind that is set to run on it needs it to start Claude Code. Other agents go back to a terminal, so they aren't stopped |
 | `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
 | `clone` | Whether an issue for each repo the workspace names (always-include and auto-review) opens in a clone here, by the rule `start-work` uses: a fork in the repo's folder, or a clone outside the dev root, doesn't count. Also where its Jira tickets open, clones no workspace tracks, and repos that open in another workspace. A pattern such as `acme/*` names no one repo, so it isn't checked |
-| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. When port 443 already serves something else, the fix uses another port |
+| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. An address counts by the same rule as in [`crow machines peers`](tailnet.md), so one under a name the machine no longer has doesn't. When port 443 already serves something else, the fix uses another port. Your other Crows look only on 443, so with `machines.tailnet` on, another port is a warning |
 
 - `fail`: no work starts here, or none for that workspace or gateway. `warn`: some work is refused, or your other machines can't open this Crow.
 - Without `--workspace` it checks the workspaces dispatch is on for, with their gateways' keys and heartbeats, or those that upload session logs when dispatch was never set up. Another workspace's locked key isn't a finding.

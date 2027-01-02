@@ -17,7 +17,7 @@ import Foundation
 /// One finding: what was checked, how it is, and what fixes it.
 struct MachineDoctorCheck: Sendable, Equatable {
     enum Area: String, Sendable {
-        case config, build, heartbeat, dispatch, key
+        case config, build, heartbeat, dispatch, key, agent
         case sdkRuntime = "sdk_runtime"
         case workspace, clone, tailscale
     }
@@ -75,9 +75,10 @@ struct MachineDoctorHost: Sendable {
     var runtime: @Sendable () async -> AgentRuntimeStatus?
     var clones: @Sendable (_ folder: String) -> [StartWorkClone]
     var folderExists: @Sendable (_ path: String) -> Bool
-    /// `tailscale <args>`'s output: nil when it isn't installed, "" when it
-    /// didn't answer.
-    var tailscale: @Sendable (_ args: [String]) async -> String?
+    /// The agent kinds installed when crowd started.
+    var installedAgents: @Sendable () -> [AgentKind]
+    /// The reader `crow machines peers` uses too (ADR 0055).
+    var tailscale: TailscaleCLI
     var now: @Sendable () -> Date = { Date() }
 
     static func live(
@@ -97,26 +98,14 @@ struct MachineDoctorHost: Sendable {
                 var isDir: ObjCBool = false
                 return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
             },
-            tailscale: { await Self.runTailscale($0) })
-    }
-
-    /// The Mac app's own binary is the CLI too, when told so.
-    private static let macAppBinary = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-
-    private static func runTailscale(_ args: [String]) async -> String? {
-        let found = ShellEnvironment.shared.findExecutable("tailscale")
-            ?? (FileManager.default.isExecutableFile(atPath: macAppBinary) ? macAppBinary : nil)
-        guard let found else { return nil }
-        return await BinaryIdentityProbe.run(
-            arguments: ["TAILSCALE_BE_CLI=1", found] + args, runner: ProcessShellRunner(),
-            timeoutNanos: 5_000_000_000)
+            installedAgents: { AgentRegistry.shared.allKnownAgents().filter(\.available).map(\.agent.kind) },
+            tailscale: .live())
     }
 }
 
 struct MachineDoctor: Sendable {
     let devRoot: String
     let identity: MachineIdentityStore
-    let httpHost: String
     let httpPort: Int
     let host: MachineDoctorHost
 
@@ -217,7 +206,8 @@ struct MachineDoctor: Sendable {
             }
             if s.consecutiveFailures > 0 {
                 return .init(.heartbeat, .fail, subject, "the last heartbeat failed: \(s.lastError ?? "unknown error")",
-                             fix: "See this gateway's key check below. crowd keeps trying")
+                             fix: "If this gateway's key check below fails, fix that. If it is ok, the key isn't the cause: crowd keeps "
+                                + "trying, so run this again in a few minutes")
             }
             guard let at = s.lastOKAt else {
                 return .init(.heartbeat, .warn, subject, "no heartbeat was sent yet", fix: "Wait 30 s and run this again")
@@ -334,7 +324,15 @@ struct MachineDoctor: Sendable {
             return .init(.key, .fail, subject, "Corveil didn't answer: \(MachineHeartbeatService.describe(error))",
                          fix: addressFix)
         }
-        if reply.ok { return .init(.key, .ok, subject, "Corveil accepts the key") }
+        if reply.ok {
+            // The poller needs to know whose the key is, or it takes no run.
+            guard MachineDispatchService.userID(reply.body) != nil else {
+                return .init(.key, .fail, subject, "Corveil answered, but didn't say whose the key is, so this machine takes no run",
+                             fix: "Check that the address is Corveil's own, and that the key is yours and not a shared one: "
+                                + "crow gateway get --workspace " + Self.word(d.workspaces.first ?? ""))
+            }
+            return .init(.key, .ok, subject, "Corveil accepts the key")
+        }
         if reply.status == 401 || reply.status == 403 {
             return .init(.key, .fail, subject, "Corveil refuses the key (\(reply.errorText))",
                          fix: Self.keyFix(d.workspaces))
@@ -348,7 +346,7 @@ struct MachineDoctor: Sendable {
         "Set a working Corveil key in Settings → Workspaces → \(workspaces.joined(separator: ", ")) → AI gateway"
     }
 
-    // MARK: SDK runtime
+    // MARK: Agents and the SDK runtime
 
     /// Work this machine takes, and the session it would start.
     private struct Taken {
@@ -381,7 +379,7 @@ struct MachineDoctor: Sendable {
         return out
     }
 
-    /// What the SDK runtime stops, of the work this machine takes. Each kind
+    /// What a missing agent or the SDK runtime stops, of the work this machine takes. Each kind
     /// of session has its own runtime setting and agent. An agent that
     /// `SDKRuntimeSettings.needsHostCheck` names goes to a terminal when this
     /// host can't start it on the SDK, so only Claude Code is stopped by that.
@@ -390,33 +388,47 @@ struct MachineDoctor: Sendable {
         guard !taken.isEmpty else { return [] }
         let sdk = config.sdkRuntime
         let off = taken.filter { $0.needsSDK && sdk.runtime(for: $0.kind) != .sdk }
+        let installed = host.installedAgents()
+        let missing = taken.filter { !installed.contains($0.agent) }
         let held = taken.filter {
-            sdk.runtime(for: $0.kind) == .sdk && SDKRuntimeSettings.supports(agent: $0.agent, kind: $0.kind)
+            installed.contains($0.agent) && sdk.runtime(for: $0.kind) == .sdk && SDKRuntimeSettings.supports(agent: $0.agent, kind: $0.kind)
                 && !SDKRuntimeSettings.needsHostCheck(agent: $0.agent)
         }
-        let host = held.isEmpty ? nil : await self.host.runtime()
-        let stopped = host?.ready(for: .claude) == false ? held : []
+        let runtime = held.isEmpty ? nil : await host.runtime()
+        let stopped = runtime?.ready(for: .claude) == false ? held : []
         // A fail only when nothing this machine takes can start.
-        let status: MachineDoctorCheck.Status = off.count + stopped.count == taken.count ? .fail : .warn
+        let refused = Set((off + missing + stopped).map(\.what))
+        let status: MachineDoctorCheck.Status = refused.count == taken.count ? .fail : .warn
         func list(_ items: [Taken]) -> String { items.map(\.what).joined(separator: ", ") }
 
+        var agents: [MachineDoctorCheck] = []
+        for agent in Set(missing.map(\.agent)).sorted(by: { $0.rawValue < $1.rawValue }) {
+            let stops = missing.filter { $0.agent == agent }
+            agents.append(.init(.agent, status, "\(agent.rawValue) wasn't installed here when crowd started, which stops \(list(stops))",
+                                fix: "Install it and restart crowd"
+                                    + (stops.allSatisfy(\.needsSDK) ? "" : ", or choose another agent with crow agents set")))
+        }
+        if agents.isEmpty {
+            let names = Set(taken.map(\.agent.rawValue)).sorted().joined(separator: ", ")
+            agents.append(.init(.agent, .ok, "installed, for the work this machine takes: \(names)"))
+        }
         var out: [MachineDoctorCheck] = []
         if !off.isEmpty {
             out.append(.init(.sdkRuntime, status, "off for work sessions, so \(list(off)) are refused. The fix also starts "
                 + "every new coding session here on it",
                              fix: "crow agents set --sdk-runtime true --work-runtime sdk"))
         }
-        if let host, !stopped.isEmpty {
+        if let runtime, !stopped.isEmpty {
             out.append(.init(.sdkRuntime, status, "it can't start Claude Code here, which stops \(list(stopped)): "
-                + host.problems(for: .claude).joined(separator: " "),
+                + runtime.problems(for: .claude).joined(separator: " "),
                              fix: "Fix what it names, then check with crow agents runtime-status --refresh"))
         }
-        if !held.isEmpty, host == nil {
+        if !held.isEmpty, runtime == nil {
             out.append(.init(.sdkRuntime, .warn, "this crowd can't check whether it can start \(list(held))",
                              fix: "crow agents runtime-status --refresh"))
         }
-        guard out.isEmpty else { return out }
-        return [.init(.sdkRuntime, .ok, held.isEmpty
+        guard out.isEmpty else { return agents + out }
+        return agents + [.init(.sdkRuntime, .ok, held.isEmpty
             ? "nothing this machine takes needs it" : "it can start Claude Code here, for \(list(held))")]
     }
 
@@ -634,79 +646,104 @@ struct MachineDoctor: Sendable {
     // MARK: Tailscale
 
     private func tailscaleChecks(_ config: AppConfig) async -> [MachineDoctorCheck] {
-        guard let status = await host.tailscale(["status", "--json", "--peers=false"]) else {
-            return [.init(.tailscale, .warn, "Tailscale isn't installed, so your other machines can't open this Crow",
-                          fix: "Install it from https://tailscale.com/download and run tailscale up")]
+        func warn(_ text: String, fix: String) -> [MachineDoctorCheck] { [.init(.tailscale, .warn, text, fix: fix)] }
+        let status: TailscaleStatus
+        switch await host.tailscale.status() {
+        case .failure(.notInstalled):
+            return warn("Tailscale isn't installed, so your other machines can't open this Crow",
+                        fix: "Install it from https://tailscale.com/download and run tailscale up")
+        case .failure(.failed(let why)):
+            return warn("Tailscale can't be read: \(why)", fix: "Start Tailscale, then run this again")
+        case .success(let data):
+            guard let parsed = TailscaleStatus.parse(data) else {
+                return warn("tailscale status printed something Crow can't read", fix: "Update Tailscale, then run this again")
+            }
+            status = parsed
         }
-        guard let state = Self.jsonObject(status)?["BackendState"] as? String else {
-            return [.init(.tailscale, .warn, "Tailscale didn't answer", fix: "Start Tailscale, then run this again")]
+        guard status.isRunning else {
+            return warn("Tailscale isn't connected (\(status.state))", fix: "tailscale up")
         }
-        guard state == "Running" else {
-            return [.init(.tailscale, .warn, "Tailscale isn't connected (\(state))", fix: "tailscale up")]
+        guard let this = status.this else {
+            return warn("Tailscale gives this machine no DNS name, so it has no address to open",
+                        fix: "Turn on MagicDNS in Tailscale's admin console, then run this again")
         }
-        let serve = Self.jsonObject(await host.tailscale(["serve", "status", "--json"]) ?? "")
-        return Self.serve(serve, httpHost: httpHost, port: httpPort, hasPassword: config.webAuth != nil)
+        switch await host.tailscale.serveStatus() {
+        case .failure(let failure):
+            var why = "tailscale isn't installed"
+            if case .failed(let text) = failure { why = text }
+            return warn("what tailscale serve does can't be read: \(why)", fix: "Run tailscale serve status to see why")
+        case .success(let data):
+            return Self.serve(
+                data, dnsName: this.dnsName, port: httpPort, hasPassword: config.webAuth != nil,
+                findsPeers: ExperimentFlags.isOn(.machinesTailnet, in: config))
+        }
     }
 
     /// Whether `tailscale serve` gives crowd's web UI an HTTPS address on
-    /// the tailnet, and only there. `serve` is its `status --json`.
-    static func serve(_ serve: [String: Any]?, httpHost: String, port: Int, hasPassword: Bool) -> [MachineDoctorCheck] {
-        guard let serve else {
+    /// the tailnet, and only there. What counts as one is
+    /// `TailscaleStatus.servedPorts`' rule, so this and `crow machines peers`
+    /// agree. `data` is `tailscale serve status --json`.
+    static func serve(
+        _ data: Data, dnsName: String, port: Int, hasPassword: Bool, findsPeers: Bool
+    ) -> [MachineDoctorCheck] {
+        guard let serve = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return [.init(.tailscale, .warn, "tailscale serve status gave no answer Crow can read",
                           fix: "Run tailscale serve status to see why")]
         }
         // A `tailscale serve` left running in a terminal is under `Foreground`.
-        let configs = [serve] + ((serve["Foreground"] as? [String: Any])?.values.compactMap { $0 as? [String: Any] } ?? [])
-        var found: (address: String, https: String, isPublic: Bool, shared: Bool)?
-        for config in configs {
-            let tcp = config["TCP"] as? [String: Any] ?? [:]
-            for (address, web) in (config["Web"] as? [String: Any] ?? [:]).sorted(by: { $0.key < $1.key }) {
-                let handlers = (web as? [String: Any])?["Handlers"] as? [String: Any]
-                let https = String(address.split(separator: ":").last ?? "")
-                guard let proxy = (handlers?["/"] as? [String: Any])?["Proxy"] as? String,
-                      reaches(proxy, httpHost: httpHost, port: port),
-                      (tcp[https] as? [String: Any])?["HTTPS"] as? Bool == true else { continue }
-                // A funnel can be listed apart from the address it opens.
-                let isPublic = configs.contains { ($0["AllowFunnel"] as? [String: Any])?[address] as? Bool == true }
-                if found == nil || isPublic { found = (address, https, isPublic, (handlers?.count ?? 0) > 1) }
-            }
-        }
-        guard let found else {
+        let foreground = (serve["Foreground"] as? [String: Any])?.values.compactMap { $0 as? [String: Any] } ?? []
+        let configs = [serve] + foreground
+        func ports(_ config: [String: Any]) -> [String: Any] { config["TCP"] as? [String: Any] ?? [:] }
+        func sites(_ config: [String: Any]) -> [String: Any] { config["Web"] as? [String: Any] ?? [:] }
+
+        guard let url = TailscaleStatus.serveURL(data, dnsName: dnsName, port: port) else {
+            var text = "tailscale serve doesn't pass HTTPS to this Crow, so your other machines can't open it"
+            // Tailscale keeps an entry under the name the machine had.
+            let old = configs.flatMap { sites($0).keys }
+                .map { String($0.prefix(upTo: $0.lastIndex(of: ":") ?? $0.endIndex)).lowercased() }
+                .first { $0 != dnsName && TailscaleStatus.serveURL(data, dnsName: $0, port: port) != nil }
+            if let old { text += ". It still serves it as \(old), and this machine is now \(dnsName)" }
             // `serve` replaces what `/` on its port opens, and ends a Funnel
-            // there, so an address in use is left to what has it.
-            let used = Set(configs.flatMap { ($0["TCP"] as? [String: Any] ?? [:]).keys })
-            let text = "tailscale serve doesn't pass HTTPS to this Crow, so your other machines can't open it"
-            guard used.contains("443") else {
-                return [.init(.tailscale, .warn, text, fix: "tailscale serve --bg \(port)")]
-            }
+            // there, so an address in use is left to what has it. An entry
+            // under another name isn't touched, and one that tries to reach
+            // this Crow and misses may be replaced.
+            let taken = foreground.contains { ports($0)["443"] != nil }
+                || (ports(serve)["443"].map { ($0 as? [String: Any])?["HTTPS"] as? Bool != true } ?? false)
+                || (sites(serve)["\(dnsName):443"].map { !onlyMisses($0, port: port) } ?? false)
+            guard taken else { return [.init(.tailscale, .warn, text, fix: "tailscale serve --bg \(port)")] }
+            let used = Set(configs.flatMap { ports($0).keys })
             let free = (8443...9443).first { $0 != port && !used.contains(String($0)) } ?? 8443
-            return [.init(.tailscale, .warn, text + ". Port 443 already serves something else, so the fix uses another port",
+            return [.init(.tailscale, .warn, text + ". Port 443 already serves something else, so the fix uses another port, "
+                + "where crow machines peers on your other machines doesn't look",
                           fix: "tailscale serve --https=\(free) --bg \(port)")]
         }
-        let url = "https://" + (found.https == "443" ? String(found.address.dropLast(4)) : found.address)
         var out: [MachineDoctorCheck] = []
-        if found.isPublic {
-            out.append(.init(.tailscale, .warn, "\(url) is open to the internet through Tailscale Funnel"
-                + (found.shared ? ". The fix also takes the other paths on that address off the internet" : ""),
-                             fix: "tailscale serve --https=\(found.https) --bg \(port), which keeps it on your tailnet"))
+        for served in TailscaleStatus.servedPorts(data, dnsName: dnsName, port: port) {
+            let site = "\(dnsName):\(served)"
+            // A funnel can be listed apart from the address it opens.
+            guard configs.contains(where: { ($0["AllowFunnel"] as? [String: Any])?[site] as? Bool == true }) else { continue }
+            let shared = configs.contains { ((sites($0)[site] as? [String: Any])?["Handlers"] as? [String: Any])?.count ?? 0 > 1 }
+            out.append(.init(.tailscale, .warn, "\(TailscaleStatus.siteURL(dnsName, port: served)) is open to the internet "
+                + "through Tailscale Funnel" + (shared ? ". The fix also takes the other paths on that address off the internet" : ""),
+                             fix: "tailscale serve --https=\(served) --bg \(port), which keeps it on your tailnet"))
         }
         if !hasPassword {
             out.append(.init(.tailscale, .warn, "\(url) reaches this Crow, but with no web password it refuses every other machine",
                              fix: "crow web-password set"))
         }
+        if findsPeers, url != TailscaleStatus.siteURL(dnsName, port: 443) {
+            out.append(.init(.tailscale, .warn, "\(url) reaches this Crow, but your other Crows look for it on port 443",
+                             fix: "Move what uses port 443 to another port, then run tailscale serve --bg \(port)"))
+        }
         return out.isEmpty ? [.init(.tailscale, .ok, "\(url) reaches this Crow on your tailnet")] : out
     }
 
-    private static func reaches(_ proxy: String, httpHost: String, port: Int) -> Bool {
-        guard let url = URLComponents(string: proxy), url.port == port, let target = url.host else { return false }
-        return ["127.0.0.1", "localhost", "[::1]", "::1", httpHost].contains(target)
-    }
-
-    /// The JSON object in a command's output, which may begin with a warning
-    /// line (the CLI and its daemon at different versions, say).
-    static func jsonObject(_ output: String) -> [String: Any]? {
-        guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"), start < end else { return nil }
-        return try? JSONSerialization.jsonObject(with: Data(output[start...end].utf8)) as? [String: Any]
+    /// Whether a site has only `/`, sent to crowd's port in a way that doesn't
+    /// reach it (another scheme, or a path), so replacing it loses nothing.
+    private static func onlyMisses(_ site: Any, port: Int) -> Bool {
+        guard let handlers = (site as? [String: Any])?["Handlers"] as? [String: Any], handlers.count == 1,
+              let proxy = (handlers["/"] as? [String: Any])?["Proxy"] as? String else { return false }
+        return URLComponents(string: proxy).map { $0.port == port && ["127.0.0.1", "localhost"].contains($0.host ?? "") } ?? false
     }
 
     // MARK: Words

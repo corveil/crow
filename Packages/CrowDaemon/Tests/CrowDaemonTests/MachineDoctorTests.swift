@@ -34,7 +34,7 @@ struct MachineDoctorTests {
 
         func checks(_ workspace: String? = nil) async throws -> [MachineDoctorCheck] {
             try await MachineDoctor(
-                devRoot: MachineDoctorTests.devRoot, identity: identity, httpHost: "127.0.0.1", httpPort: 8787,
+                devRoot: MachineDoctorTests.devRoot, identity: identity, httpPort: 8787,
                 host: host).run(workspace: workspace)
         }
 
@@ -56,8 +56,15 @@ struct MachineDoctorTests {
             claude: .init(found: true, ok: true))
     }
 
-    static func tailscale(_ serve: String, state: String = "Running") -> @Sendable ([String]) async -> String? {
-        { $0.first == "serve" ? serve : #"{"BackendState":"\#(state)"}"# }
+    /// This machine is mini.tail.example, and `serve` is what it serves.
+    static func tailscale(_ serve: String, state: String = "Running", dnsName: String = "mini.tail.example.") -> TailscaleCLI {
+        TailscaleCLI(
+            status: { .success(Data(#"{"BackendState":"\#(state)","Self":{"ID":"n1","DNSName":"\#(dnsName)"}}"#.utf8)) },
+            serveStatus: { .success(Data(serve.utf8)) })
+    }
+
+    static func tailscale(failing: TailscaleCLI.Failure) -> TailscaleCLI {
+        TailscaleCLI(status: { .failure(failing) }, serveStatus: { .failure(failing) })
     }
 
     /// A machine with everything in place: Acme, one repo, cloned.
@@ -85,7 +92,7 @@ struct MachineDoctorTests {
                         lastOKAt: Self.t0.addingTimeInterval(-12))]
             },
             runtime: { Self.ready() }, clones: { _ in [Self.clone("acme/widgets")] }, folderExists: { _ in true },
-            tailscale: Self.tailscale(Self.served), now: { Self.t0 }))
+            installedAgents: { [.claudeCode, .codex, .antigravity] }, tailscale: Self.tailscale(Self.served), now: { Self.t0 }))
     }
 
     // MARK: The whole run
@@ -95,7 +102,7 @@ struct MachineDoctorTests {
         let checks = try await f.checks()
         #expect(checks.allSatisfy { $0.status == .ok && $0.fix == nil }, "\(checks)")
         #expect(checks.map(\.area) == [
-            .build, .heartbeat, .dispatch, .key, .sdkRuntime, .workspace, .clone, .tailscale,
+            .build, .heartbeat, .dispatch, .key, .agent, .sdkRuntime, .workspace, .clone, .tailscale,
         ])
         // The one request is a read, sent with the key the reference holds.
         #expect(f.transport.requests.map { $0.url?.path } == ["/api/auth/whoami"])
@@ -108,7 +115,7 @@ struct MachineDoctorTests {
         f.config.value = AppConfig(workspaces: [WorkspaceInfo(name: "Acme")])
         f.host.build = { nil }
         f.host.folderExists = { _ in false }
-        f.host.tailscale = { _ in nil }
+        f.host.tailscale = Self.tailscale(failing: .notInstalled)
         let problems = try await f.checks().filter { $0.status != .ok }
         #expect(Set(problems.map(\.area)) == [.build, .heartbeat, .dispatch, .sdkRuntime, .workspace, .tailscale])
         #expect(problems.allSatisfy { $0.fix?.isEmpty == false }, "\(problems)")
@@ -124,10 +131,10 @@ struct MachineDoctorTests {
 
     @Test func theRPCCountsProblemsAndRefusesAnUnknownWorkspace() async throws {
         var f = try fixture()
-        f.host.tailscale = { _ in nil }
+        f.host.tailscale = Self.tailscale(failing: .notInstalled)
         f.host.heartbeats = { [] }
         let handlers = makeMachineDoctorHandlers(doctor: MachineDoctor(
-            devRoot: Self.devRoot, identity: f.identity, httpHost: "127.0.0.1", httpPort: 8787, host: f.host))
+            devRoot: Self.devRoot, identity: f.identity, httpPort: 8787, host: f.host))
         let out = try await handlers["machine-doctor"]!(["workspace": .string("acme")])
         #expect(out["ok"] == .bool(false))
         #expect(out["failures"] == .int(1))
@@ -282,6 +289,9 @@ struct MachineDoctorTests {
         let silent = try #require(try await fixture(answers: [.failure(.cannotFindHost)]).checks(.key).first)
         #expect(silent.text.contains("host not found"))
         #expect(silent.fix?.contains("crow gateway get --workspace Acme") == true)
+        // The poller takes no run while it doesn't know whose the key is.
+        let nobody = try #require(try await fixture(answers: [.status(200, "{}")]).checks(.key).first)
+        #expect(nobody.status == .fail && nobody.text.contains("whose the key is"))
     }
 
     // MARK: SDK runtime
@@ -338,6 +348,28 @@ struct MachineDoctorTests {
         f.config.value.sdkRuntime.enabled = true
         f.host.runtime = { nil }
         #expect(try await f.checks(.sdkRuntime).map(\.status) == [.warn])
+    }
+
+    /// An agent that isn't installed stops its own work, in a terminal too.
+    @Test func anAgentThatIsntInstalledIsJudgedByTheWorkItWouldDo() async throws {
+        var f = try fixture()
+        f.config.value.agentsByKind = ["work": .codex]
+        f.config.value.sdkRuntime = SDKRuntimeSettings()
+        f.host.installedAgents = { [.claudeCode] }
+        let row = try #require(try await f.checks(.agent).first)
+        #expect(row.status == .warn)
+        #expect(row.text == "codex wasn't installed here when crowd started, which stops work on an issue")
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.explore]))
+        #expect(try await f.checks(.agent).map(\.status) == [.fail])
+        // Together with the runtime being off, nothing of `work` starts.
+        try f.identity.setDispatch(MachineDispatchSettings(enabled: true, workspaces: ["Acme"], kinds: [.work]))
+        #expect(try await f.checks().filter { $0.area == .agent || $0.area == .sdkRuntime }.map(\.status) == [.fail, .fail])
+        // A missing Claude Code stops the task without a ticket, once.
+        f.config.value.sdkRuntime = SDKRuntimeSettings(enabled: true, byKind: ["work": .sdk])
+        f.host.installedAgents = { [.codex] }
+        let rows = try await f.checks().filter { $0.area == .agent || $0.area == .sdkRuntime }
+        #expect(rows.map(\.status) == [.warn, .ok])
+        #expect(rows.first?.fix == "Install it and restart crowd")
     }
 
     /// What the doctor calls fine for a review-only machine, the policy starts.
@@ -552,6 +584,10 @@ struct MachineDoctorTests {
         (#"{"TCP":{"443":{"TCPForward":"127.0.0.1:22"},"8443":{"HTTPS":true}}}"#, "tailscale serve --https=8444 --bg 8787"),
         (#"{"Foreground":{"a":\#(MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"))}}"#,
          "tailscale serve --https=8443 --bg 8787"),
+        // A proxy that only misses this Crow (it speaks plain HTTP, at the
+        // root) opens nothing, so the address may be taken.
+        (MachineDoctorTests.served.replacingOccurrences(of: "http://", with: "https+insecure://"), "tailscale serve --bg 8787"),
+        (MachineDoctorTests.served.replacingOccurrences(of: ":8787", with: ":8787/foo"), "tailscale serve --bg 8787"),
         ("no serve config", "Run tailscale serve status to see why"),
     ])
     func anAddressThatDoesntOpenThisCrowIsTold(serve: String, fix: String) async throws {
@@ -562,15 +598,47 @@ struct MachineDoctorTests {
         #expect(checks.first?.fix == fix)
     }
 
-    @Test func aServedAddressIsReadPastAWarningLineAndInTheForeground() async throws {
+    /// Tailscale keeps an entry under the name a machine had, and neither
+    /// address opens then.
+    @Test func anAddressUnderTheMachinesOldNameIsTold() async throws {
         var f = try fixture()
-        for serve in ["Warning: client version differs from the daemon's\n" + Self.served,
-                      #"{"Foreground":{"abc":\#(Self.served)}}"#] {
-            f.host.tailscale = Self.tailscale(serve)
-            let check = try #require(try await f.checks(.tailscale).first)
-            #expect(check.status == .ok, "\(serve)")
-            #expect(check.text.contains("https://mini.tail.example reaches"))
+        f.host.tailscale = Self.tailscale(Self.served.replacingOccurrences(of: "mini.", with: "oldname."))
+        let check = try #require(try await f.checks(.tailscale).first)
+        #expect(check.status == .warn)
+        #expect(check.text.contains("It still serves it as oldname.tail.example, and this machine is now mini.tail.example"))
+        #expect(check.fix == "tailscale serve --bg 8787")
+    }
+
+    /// The doctor is fine with an address exactly when `crow machines peers`
+    /// has one.
+    @Test func theDoctorAndThePeerListAgreeOnWhatReachesThisCrow() async throws {
+        var f = try fixture()
+        func at(_ site: String, _ proxy: String, https: Bool = true) -> String {
+            let port = site.split(separator: ":").last!
+            return #"{"TCP":{"\#(port)":{"\#(https ? "HTTPS" : "HTTP")":true}},"Web":{"\#(site)":{"Handlers":{"/":{"Proxy":"\#(proxy)"}}}}}"#
         }
+        for serve in [
+            Self.served, #"{"Foreground":{"abc":\#(Self.served)}}"#, "{}",
+            at("mini.tail.example:8443", "http://localhost:8787/"), at("mini.tail.example:443", "http://127.0.0.1:3000"),
+            at("mini.tail.example:443", "https+insecure://127.0.0.1:8787"), at("mini.tail.example:443", "http://127.0.0.1:8787/foo"),
+            at("mini.tail.example:443", "http://192.0.2.4:8787"), at("oldname.tail.example:443", "http://127.0.0.1:8787"),
+            at("mini.tail.example:80", "http://127.0.0.1:8787", https: false),
+        ] {
+            f.host.tailscale = Self.tailscale(serve)
+            let url = TailscaleStatus.serveURL(Data(serve.utf8), dnsName: "mini.tail.example", port: 8787)
+            let check = try #require(try await f.checks(.tailscale).first)
+            #expect((check.status == .ok) == (url != nil), "\(serve)")
+            if let url { #expect(check.text == "\(url) reaches this Crow on your tailnet") }
+        }
+    }
+
+    @Test func anotherPortIsToldOnlyWhereOtherCrowsLookForThisOne() async throws {
+        var f = try fixture()
+        f.host.tailscale = Self.tailscale(Self.served.replacingOccurrences(of: "443", with: "8443"))
+        #expect(try await f.checks(.tailscale).map(\.status) == [.ok])
+        try ExperimentFlags.startTrial(.machinesTailnet, now: Self.t0, in: &f.config.value)
+        let check = try #require(try await f.checks(.tailscale).first)
+        #expect(check.status == .warn && check.text.contains("look for it on port 443"))
     }
 
     @Test func aFunnelAndAMissingWebPasswordAreTold() async throws {
@@ -587,11 +655,13 @@ struct MachineDoctorTests {
 
     @Test func aTailscaleThatIsMissingSilentOrStoppedIsTold() async throws {
         var f = try fixture()
-        f.host.tailscale = { _ in nil }
+        f.host.tailscale = Self.tailscale(failing: .notInstalled)
         #expect(try await f.checks(.tailscale).first?.text.contains("isn't installed") == true)
-        f.host.tailscale = { _ in "" }
-        #expect(try await f.checks(.tailscale).first?.text.contains("didn't answer") == true)
+        f.host.tailscale = Self.tailscale(failing: .failed("tailscale status didn't answer in time"))
+        #expect(try await f.checks(.tailscale).first?.text.contains("didn't answer in time") == true)
         f.host.tailscale = Self.tailscale(Self.served, state: "Stopped")
         #expect(try await f.checks(.tailscale).first?.fix == "tailscale up")
+        f.host.tailscale = Self.tailscale(Self.served, dnsName: "")
+        #expect(try await f.checks(.tailscale).first?.text.contains("no DNS name") == true)
     }
 }

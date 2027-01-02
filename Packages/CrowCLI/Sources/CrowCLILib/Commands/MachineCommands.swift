@@ -186,7 +186,7 @@ public struct MachineDoctor: ParsableCommand {
         Run it on the machine that should do the work, before you send it \
         some. It checks the crowd build, the heartbeat to each Corveil \
         gateway, the dispatch opt-in, whether each gateway's key can be read \
-        and is accepted, the SDK runtime, each workspace's folder, gateway and \
+        and is accepted, the agents and the SDK runtime, each workspace's folder, gateway and \
         upload, which tracked repos are cloned, and whether tailscale serve \
         gives this Crow an address. It changes nothing.
 

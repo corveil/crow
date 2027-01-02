@@ -665,7 +665,7 @@ crow machine label "<name>" | --clear           → same JSON; local-only; --cle
 crow machine set --always-on true|false|auto    → same JSON; local-only; whether this machine stays up (auto: no battery = stays up)
 crow machine fleet-preview [--destination <base URL>] [--workspace NAME]
                                                 → the exact {sessions, pages, reviews} body the next live-state push sends there; sends nothing; local-only
-crow machine doctor [--workspace NAME]          → {ok, failures, warnings, checks:[{check: config|build|heartbeat|dispatch|key|sdk_runtime|workspace|clone|tailscale, status: ok|warn|fail, subject, text, fix}]}; problems and fixes also on stderr; exit 1 when one failed; changes nothing; local-only
+crow machine doctor [--workspace NAME]          → {ok, failures, warnings, checks:[{check: config|build|heartbeat|dispatch|key|agent|sdk_runtime|workspace|clone|tailscale, status: ok|warn|fail, subject, text, fix}]}; problems and fixes also on stderr; exit 1 when one failed; changes nothing; local-only
 ```
 
 - `doctor` says why this machine can't take work, before you send it some: run it on the machine that should do the work. `warn` is some work refused, or other machines that can't open this Crow; `fail` is no work at all, or none for that workspace or gateway. Run a `fix` only when the operator wants that setting changed.

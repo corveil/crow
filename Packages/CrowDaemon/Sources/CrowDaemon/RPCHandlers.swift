@@ -237,7 +237,7 @@ func makeCommandRouter(
     ) { existing, _ in existing }
     handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
     handlers.merge(makeMachineDoctorHandlers(doctor: MachineDoctor(
-        devRoot: devRoot, identity: .shared, httpHost: httpHost, httpPort: httpPort,
+        devRoot: devRoot, identity: .shared, httpPort: httpPort,
         host: .live(
             devRoot: devRoot, heartbeat: machineHeartbeat, runtime: agentRuntimeStatus, update: versionUpdateService)
     ))) { existing, _ in existing }
