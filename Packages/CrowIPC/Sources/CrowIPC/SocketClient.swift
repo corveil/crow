@@ -48,23 +48,13 @@ public struct SocketClient: Sendable {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         // Read response until newline (with size limit and timeout awareness)
-        var responseData = Data()
-        var byte: UInt8 = 0
-        while true {
-            let bytesRead = read(fd, &byte, 1)
-            if bytesRead < 0 {
-                if errno == EINTR { continue }  // interrupted by signal; retry
-                if errno == EAGAIN || errno == EWOULDBLOCK {
-                    throw SocketError.timeout
-                }
-                throw SocketError.readFailed(errno)
-            }
-            if bytesRead == 0 { break }
-            if byte == UInt8(ascii: "\n") { break }
-            responseData.append(byte)
-            if responseData.count >= SocketServer.maxMessageSize {
-                throw SocketError.responseTooLarge
-            }
+        let responseData: Data
+        switch SocketLine.read(from: fd, limit: SocketServer.maxMessageSize) {
+        case .line(let data), .closed(let data): responseData = data
+        case .tooLong: throw SocketError.responseTooLarge
+        case .failed(let code):
+            if code == EAGAIN || code == EWOULDBLOCK { throw SocketError.timeout }
+            throw SocketError.readFailed(code)
         }
 
         let decoder = JSONDecoder()
@@ -81,12 +71,12 @@ public struct SocketClient: Sendable {
     /// burst of hook-events) can no longer stall the agent waiting for a reply
     /// the fire-and-forget path discards (#903).
     ///
-    /// This bounds the wait to the `write()`, not a full round-trip. For the
-    /// measured `PreToolUse:Bash` payloads that returns immediately, but no send
-    /// timeout is set (only `SO_RCVTIMEO`), so a payload larger than the socket
-    /// send buffer — e.g. a `Write`/`Edit` hook forwarding a whole file body —
-    /// can still block in `write()` until the daemon drains it. The agent's own
-    /// hook timeout bounds that worst case.
+    /// This bounds the wait to the `write()`, not a full round-trip. The send
+    /// buffer holds the largest request on macOS, so the write returns at once.
+    /// No send timeout is set (only `SO_RCVTIMEO`), so a payload past the buffer
+    /// can still block until the daemon drains it: Linux caps the buffer at
+    /// twice `net.core.wmem_max`, which older kernels set to about 200 KB. The
+    /// agent's own hook timeout bounds that worst case.
     ///
     /// The connection is closed as soon as the request is written. Data already
     /// accepted into a Unix stream socket's buffer is delivered to the peer
@@ -120,6 +110,13 @@ public struct SocketClient: Sendable {
         // Hand the fd back on success; close it on any throw below.
         var keepOpen = false
         defer { if !keepOpen { close(fd) } }
+
+        // Room for the largest request, so a hook that carries a whole file is
+        // handed to the kernel at once. With macOS's default 8 KB, `write` waits
+        // until crowd reads, and an agent's tool call waits with it. If this
+        // fails, the default stays and only that wait comes back.
+        var room = Int32(SocketServer.maxMessageSize)
+        setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &room, socklen_t(MemoryLayout<Int32>.size))
 
         // Connect
         var addr = sockaddr_un()
