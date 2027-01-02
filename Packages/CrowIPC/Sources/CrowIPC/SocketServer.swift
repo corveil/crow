@@ -85,8 +85,10 @@ public final class SocketServer: @unchecked Sendable {
         // Restrict socket to owner-only access
         chmod(socketPath, 0o600)
 
-        // Listen
-        guard listen(serverFD, 5) == 0 else {
+        // Listen. On macOS a connect past the backlog is refused, which the CLI
+        // takes for "crowd isn't running" and a hook drops its event; on Linux
+        // it waits. Leave room for many agents at once. 128 is macOS's own cap.
+        guard listen(serverFD, 128) == 0 else {
             close(serverFD)
             throw SocketError.listenFailed(errno)
         }
@@ -131,23 +133,14 @@ public final class SocketServer: @unchecked Sendable {
         defer { close(fd) }
 
         // Read until newline (with size limit to prevent memory exhaustion)
-        var buffer = Data()
-        var byte: UInt8 = 0
-
-        while true {
-            let bytesRead = read(fd, &byte, 1)
-            if bytesRead < 0 {
-                if errno == EINTR { continue }  // interrupted by signal; retry
-                return
-            }
-            if bytesRead == 0 { return }
-            if byte == UInt8(ascii: "\n") { break }
-            buffer.append(byte)
-            if buffer.count >= Self.maxMessageSize {
-                let errorResponse = JSONRPCResponse.error(id: 0, code: RPCErrorCode.parseError, message: "Message too large")
-                writeResponse(errorResponse, to: fd)
-                return
-            }
+        let buffer: Data
+        switch SocketLine.read(from: fd, limit: Self.maxMessageSize) {
+        case .line(let data): buffer = data
+        case .closed, .failed: return
+        case .tooLong:
+            let errorResponse = JSONRPCResponse.error(id: 0, code: RPCErrorCode.parseError, message: "Message too large")
+            writeResponse(errorResponse, to: fd)
+            return
         }
 
         guard !buffer.isEmpty else { return }
