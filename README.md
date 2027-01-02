@@ -62,7 +62,7 @@ To start `crowd` automatically at login, see `crow autostart install` in the [CL
 
 ### Remote access
 
-`crowd` binds `127.0.0.1:8787` by default, so it's reachable only from the machine it runs on. To reach it from another device, front it with an HTTPS reverse proxy (e.g. [`tailscale serve`](https://tailscale.com/kb/1242/tailscale-serve)) and set a **web password** under **Settings → Web Access** or with `crow web-password set`. Until a password is set, `crowd` refuses every remote web request; once one is set, a remote request needs HTTPS and a login. Requests from the machine itself never need the password. `/mcp` takes a [bearer token](docs/mcp.md) instead of the password.
+`crowd` binds `127.0.0.1:8787` by default, so it's reachable only from the machine it runs on. To reach it from another device, set a **web password** under **Settings → Web access** or with `crow web-password set`, then turn on **Tailscale** there or with `crow tailscale on` ([how it works](docs/tailnet.md#open-crow-on-your-tailnet)). Any other HTTPS reverse proxy on the machine works too; on another port than 443 it has to send that port in `X-Forwarded-Host`. Until a password is set, `crowd` refuses every remote web request; once one is set, a remote request needs HTTPS and a login. Requests from the machine itself never need the password. `/mcp` takes a [bearer token](docs/mcp.md) instead of the password.
 
 To start work on one machine from another, such as a desktop from your laptop, see [Send work to another machine](docs/mcp.md#send-work-to-another-machine).
 
@@ -197,7 +197,7 @@ Working on the desktop shell or the web UI? See [docs/development.md](docs/devel
 - [**Harness transcript locations**](docs/harness-transcript-locations.md) — Where each agent writes its transcripts on disk
 - [**Dispatch**](docs/dispatch.md) — Sending a session to another of your machines through Corveil (trial)
 - [**The Machines page**](docs/machines-map.md) — A map of your machines, how each is reached, and the sessions on each (trial)
-- [**Your other Crows on Tailscale**](docs/tailnet.md) — Finding the Crows on your other machines without typing an address (trial)
+- [**Crow on Tailscale**](docs/tailnet.md) — An HTTPS address for your phone and other machines, and finding the Crows on them (trial)
 
 **Development**
 

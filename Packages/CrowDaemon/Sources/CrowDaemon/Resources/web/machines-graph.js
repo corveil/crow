@@ -361,8 +361,8 @@ function machinesNextSteps(data, here, graph) {
       if (!(peers.peers || []).length) {
         steps.push({
           title: 'Let another machine be found',
-          text: 'On that machine, set a web password (crow web-password set), serve Crow with the command below, and turn the trial on there too (crow flag on machines.tailnet).',
-          command: 'tailscale serve --bg 8787',
+          text: 'On that machine, set a web password (crow web-password set), give Crow its address with the command below, and turn the trial on there too (crow flag on machines.tailnet).',
+          command: 'crow tailscale on',
         });
       }
       if (hint) steps.push({ title: 'Let the others find this machine', text: hint + '.' });

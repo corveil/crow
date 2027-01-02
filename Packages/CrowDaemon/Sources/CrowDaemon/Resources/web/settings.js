@@ -101,7 +101,7 @@
       'Branch Rebased', 'Rebase Conflicts', 'Rebase Stuck', 'Claude Outside Reads Blocked', 'CI Queue Needs You', 'Review Failed',
       'Agent Exited', 'SDK Runtime Fell Back', 'Config Reloaded', 'Play sound', 'System notification',
       'Spoken text'],
-    webaccess: ['Web access password', 'Password', 'Session', 'Sign out', 'Connect an MCP client', 'MCP',
+    webaccess: ['Web access password', 'Password', 'Tailscale', 'Open this Crow on my tailnet', 'Session', 'Sign out', 'Connect an MCP client', 'MCP',
       'Public URL', 'Claude Code', 'MCP client config', 'Header', 'MCP access tokens',
       'Connected apps (OAuth)', 'Remote access'],
     integrations: ['AWS', 'Profile name', 'Account number', 'Add profile', 'Releases', 'Version URL', 'Corveil', 'Connect', 'Organization', 'Gateway', 'Claude Code', 'Codex', 'OpenCode', 'Grok Build', 'Antigravity', 'Sign in', 'Sign out',

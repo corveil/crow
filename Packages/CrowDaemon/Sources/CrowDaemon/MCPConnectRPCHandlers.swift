@@ -20,7 +20,8 @@ func makeMCPConnectHandlers(
     devRoot: String,
     httpHost: String,
     httpPort: Int,
-    seenOrigin: MCPSeenOrigin
+    seenOrigin: MCPSeenOrigin,
+    tailscaleURL: @escaping @Sendable () async -> String? = { nil }
 ) -> [String: CommandRouter.Handler] {
     [
         "mcp-connect-get": { _ in
@@ -33,6 +34,7 @@ func makeMCPConnectHandlers(
                 port: httpPort,
                 publicURL: publicURL,
                 seenOrigin: seenOrigin.current,
+                tailscaleURL: await tailscaleURL(),
                 webPasswordSet: !(config.webAuth?.hashB64.isEmpty ?? true),
                 activeTokenCount: MCPConnectInfo.activeTokenCount(config.mcpTokens)))
         },

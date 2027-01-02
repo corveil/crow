@@ -674,76 +674,70 @@ struct MachineDoctor: Sendable {
             return warn("what tailscale serve does can't be read: \(why)", fix: "Run tailscale serve status to see why")
         case .success(let data):
             return Self.serve(
-                data, dnsName: this.dnsName, port: httpPort, hasPassword: config.webAuth != nil,
-                findsPeers: ExperimentFlags.isOn(.machinesTailnet, in: config))
+                data, dnsName: this.dnsName, port: httpPort, hasPassword: WebAuthGuard.hasPassword(config),
+                switchOn: identity.current().tailscale?.enabled == true, findsPeers: ExperimentFlags.isOn(.machinesTailnet, in: config))
         }
     }
 
     /// Whether `tailscale serve` gives crowd's web UI an HTTPS address on
-    /// the tailnet, and only there. What counts as one is
-    /// `TailscaleStatus.servedPorts`' rule, so this and `crow machines peers`
-    /// agree. `data` is `tailscale serve status --json`.
+    /// the tailnet, and only there. `TailscaleServe` says what counts as one
+    /// and whose port 443 is, as it does for `crow machines peers` and for the
+    /// Tailscale switch (ADR 0056), which is the fix. `data` is
+    /// `tailscale serve status --json`.
     static func serve(
-        _ data: Data, dnsName: String, port: Int, hasPassword: Bool, findsPeers: Bool
+        _ data: Data, dnsName: String, port: Int, hasPassword: Bool, switchOn: Bool, findsPeers: Bool
     ) -> [MachineDoctorCheck] {
-        guard let serve = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let serve = TailscaleServe.parse(data) else {
             return [.init(.tailscale, .warn, "tailscale serve status gave no answer Crow can read",
                           fix: "Run tailscale serve status to see why")]
         }
-        // A `tailscale serve` left running in a terminal is under `Foreground`.
-        let foreground = (serve["Foreground"] as? [String: Any])?.values.compactMap { $0 as? [String: Any] } ?? []
-        let configs = [serve] + foreground
-        func ports(_ config: [String: Any]) -> [String: Any] { config["TCP"] as? [String: Any] ?? [:] }
-        func sites(_ config: [String: Any]) -> [String: Any] { config["Web"] as? [String: Any] ?? [:] }
-
-        guard let url = TailscaleStatus.serveURL(data, dnsName: dnsName, port: port) else {
+        let served = serve.crowdPorts(dnsName: dnsName, crowdPort: port)
+        guard let first = served.first else {
             var text = "tailscale serve doesn't pass HTTPS to this Crow, so your other machines can't open it"
             // Tailscale keeps an entry under the name the machine had.
-            let old = configs.flatMap { sites($0).keys }
-                .map { String($0.prefix(upTo: $0.lastIndex(of: ":") ?? $0.endIndex)).lowercased() }
-                .first { $0 != dnsName && TailscaleStatus.serveURL(data, dnsName: $0, port: port) != nil }
+            let old = serve.routes.map(\.host)
+                .first { $0 != dnsName && !serve.crowdPorts(dnsName: $0, crowdPort: port).isEmpty }
             if let old { text += ". It still serves it as \(old), and this machine is now \(dnsName)" }
-            // `serve` replaces what `/` on its port opens, and ends a Funnel
-            // there, so an address in use is left to what has it. An entry
-            // under another name isn't touched, and one that tries to reach
-            // this Crow and misses may be replaced.
-            let taken = foreground.contains { ports($0)["443"] != nil }
-                || (ports(serve)["443"].map { ($0 as? [String: Any])?["HTTPS"] as? Bool != true } ?? false)
-                || (sites(serve)["\(dnsName):443"].map { !onlyMisses($0, port: port) } ?? false)
-            guard taken else { return [.init(.tailscale, .warn, text, fix: "tailscale serve --bg \(port)")] }
-            let used = Set(configs.flatMap { ports($0).keys })
-            let free = (8443...9443).first { $0 != port && !used.contains(String($0)) } ?? 8443
-            return [.init(.tailscale, .warn, text + ". Port 443 already serves something else, so the fix uses another port, "
-                + "where crow machines peers on your other machines doesn't look",
-                          fix: "tailscale serve --https=\(free) --bg \(port)")]
+            guard hasPassword else {
+                return [.init(.tailscale, .warn, text + ". Crow sets that up only with a web password",
+                              fix: switchOn ? "crow web-password set" : "crow web-password set, then crow tailscale on")]
+            }
+            if switchOn {
+                return [.init(.tailscale, .warn, text + ". The Tailscale switch is on, so Crow tries to set it up",
+                              fix: "Run crow tailscale status --refresh to see what is in the way")]
+            }
+            if serve.holder(of: 443, dnsName: dnsName, crowdPort: port) == .other {
+                text += ". Port 443 already serves something else, so the fix uses another port, "
+                    + "where crow machines peers on your other machines doesn't look"
+            }
+            return [.init(.tailscale, .warn, text, fix: "crow tailscale on")]
         }
+        let url = TailscaleServe.url(dnsName: dnsName, port: first)
         var out: [MachineDoctorCheck] = []
-        for served in TailscaleStatus.servedPorts(data, dnsName: dnsName, port: port) {
-            let site = "\(dnsName):\(served)"
-            // A funnel can be listed apart from the address it opens.
-            guard configs.contains(where: { ($0["AllowFunnel"] as? [String: Any])?[site] as? Bool == true }) else { continue }
-            let shared = configs.contains { ((sites($0)[site] as? [String: Any])?["Handlers"] as? [String: Any])?.count ?? 0 > 1 }
-            out.append(.init(.tailscale, .warn, "\(TailscaleStatus.siteURL(dnsName, port: served)) is open to the internet "
+        for open in served where serve.publicPorts.contains(open) {
+            // The switch leaves a Funnel alone, so this one is by hand.
+            let shared = serve.routes.filter { $0.port == open }.count > 1
+            out.append(.init(.tailscale, .warn, "\(TailscaleServe.url(dnsName: dnsName, port: open)) is open to the internet "
                 + "through Tailscale Funnel" + (shared ? ". The fix also takes the other paths on that address off the internet" : ""),
-                             fix: "tailscale serve --https=\(served) --bg \(port), which keeps it on your tailnet"))
+                             fix: "tailscale serve --https=\(open) --bg \(port), which keeps it on your tailnet"))
+        }
+        let shared = serve.otherPaths(on: first, dnsName: dnsName, crowdPort: port)
+        if !shared.isEmpty {
+            out.append(.init(.tailscale, .warn, TailscaleServeService.sharedNote(url, shared),
+                             fix: "Move that app to another port (tailscale serve status shows it)"))
         }
         if !hasPassword {
             out.append(.init(.tailscale, .warn, "\(url) reaches this Crow, but with no web password it refuses every other machine",
                              fix: "crow web-password set"))
         }
-        if findsPeers, url != TailscaleStatus.siteURL(dnsName, port: 443) {
+        if findsPeers, first != 443 {
+            // `on` keeps an address set up by hand, so that one goes by hand.
+            let off = switchOn ? "crow tailscale off"
+                : "tailscale " + TailscaleCLI.serveOffArguments(httpsPort: first).joined(separator: " ")
             out.append(.init(.tailscale, .warn, "\(url) reaches this Crow, but your other Crows look for it on port 443",
-                             fix: "Move what uses port 443 to another port, then run tailscale serve --bg \(port)"))
+                             fix: "Free port 443 (tailscale serve status shows what has it), then run \(off) and crow tailscale on"))
         }
         return out.isEmpty ? [.init(.tailscale, .ok, "\(url) reaches this Crow on your tailnet")] : out
-    }
-
-    /// Whether a site has only `/`, sent to crowd's port in a way that doesn't
-    /// reach it (another scheme, or a path), so replacing it loses nothing.
-    private static func onlyMisses(_ site: Any, port: Int) -> Bool {
-        guard let handlers = (site as? [String: Any])?["Handlers"] as? [String: Any], handlers.count == 1,
-              let proxy = (handlers["/"] as? [String: Any])?["Proxy"] as? String else { return false }
-        return URLComponents(string: proxy).map { $0.port == port && ["127.0.0.1", "localhost"].contains($0.host ?? "") } ?? false
     }
 
     // MARK: Words

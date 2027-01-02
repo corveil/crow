@@ -73,6 +73,9 @@ public struct TailscaleStatus: Sendable, Equatable {
             self.isOperators = isOperators
         }
 
+        /// The tailnet it is on: `example.ts.net`.
+        public var tailnet: String { String(TailscaleStatus.tailnet(dnsName)) }
+
         /// crowd runs on macOS and Linux only.
         public var canRunCrow: Bool { ["macos", "linux"].contains(os.lowercased()) }
 
@@ -86,13 +89,22 @@ public struct TailscaleStatus: Sendable, Equatable {
     /// This machine.
     public var this: Node?
     public var peers: [Node]
+    /// Whether the tailnet gives out HTTPS certificates, which `tailscale
+    /// serve` needs. Nil when this Tailscale doesn't say.
+    public var httpsEnabled: Bool?
+    /// This machine's IPv4 addresses on the tailnet.
+    public var addresses: [String]
 
     public var isRunning: Bool { state == "Running" }
 
-    public init(state: String, this: Node?, peers: [Node]) {
+    public init(
+        state: String, this: Node?, peers: [Node], httpsEnabled: Bool? = nil, addresses: [String] = []
+    ) {
         self.state = state
         self.this = this
         self.peers = peers
+        self.httpsEnabled = httpsEnabled
+        self.addresses = addresses
     }
 
     /// Nil when it isn't Tailscale's JSON. A machine with no id or no usable
@@ -129,7 +141,10 @@ public struct TailscaleStatus: Sendable, Equatable {
         let peers = (object["Peer"] as? [String: Any] ?? [:]).values
             .compactMap { ($0 as? [String: Any]).flatMap(node) }
             .sorted { ($0.dnsName, $0.id) < ($1.dnsName, $1.id) }
-        return TailscaleStatus(state: state, this: own.flatMap(node), peers: peers)
+        return TailscaleStatus(
+            state: state, this: own.flatMap(node), peers: peers,
+            httpsEnabled: (own?["CapMap"] as? [String: Any]).map { $0["https"] != nil },
+            addresses: (own?["TailscaleIPs"] as? [Any] ?? []).compactMap { $0 as? String }.filter { $0.contains(".") })
     }
 
     /// The address at which `tailscale serve` sends HTTPS traffic for `dnsName`
@@ -137,45 +152,8 @@ public struct TailscaleStatus: Sendable, Equatable {
     /// doesn't. Only a whole site counts, since Crow's pages need the root
     /// path. Port 443 first, where other Crows look.
     public static func serveURL(_ data: Data, dnsName: String, port: Int) -> String? {
-        let ports = servedPorts(data, dnsName: dnsName, port: port)
-        return (ports.contains(443) ? 443 : ports.first).map { siteURL(dnsName, port: $0) }
-    }
-
-    /// `https://<dnsName>`, with the port when it isn't HTTPS's own.
-    public static func siteURL(_ dnsName: String, port: Int) -> String {
-        "https://\(dnsName)" + (port == 443 ? "" : ":\(port)")
-    }
-
-    /// Every port on which ``serveURL(_:dnsName:port:)``'s rule holds, lowest
-    /// first.
-    public static func servedPorts(_ data: Data, dnsName: String, port: Int) -> [Int] {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
-        // `tailscale serve` without `--bg` keeps its setup under `Foreground`,
-        // one per running command.
-        let configs = [object] + (object["Foreground"] as? [String: Any] ?? [:]).values.compactMap { $0 as? [String: Any] }
-        var ports: Set<Int> = []
-        for config in configs {
-            let tcp = config["TCP"] as? [String: Any] ?? [:]
-            for (site, value) in config["Web"] as? [String: Any] ?? [:] {
-                guard let colon = site.lastIndex(of: ":"), let served = Int(site[site.index(after: colon)...]),
-                      hostName(String(site[..<colon])) == dnsName,
-                      (tcp[String(served)] as? [String: Any])?["HTTPS"] as? Bool == true,
-                      let handlers = (value as? [String: Any])?["Handlers"] as? [String: Any],
-                      let proxy = (handlers["/"] as? [String: Any])?["Proxy"] as? String,
-                      isCrowd(proxy, port: port)
-                else { continue }
-                ports.insert(served)
-            }
-        }
-        return ports.sorted()
-    }
-
-    /// Whether a serve target is crowd: plain HTTP to this machine, on its port.
-    private static func isCrowd(_ target: String, port: Int) -> Bool {
-        guard let url = URLComponents(string: target.contains("://") ? target : "http://\(target)"),
-              url.scheme?.lowercased() == "http", url.port == port, url.path.isEmpty || url.path == "/",
-              let host = url.host?.lowercased() else { return false }
-        return ["localhost", "127.0.0.1", "::1", "[::1]"].contains(host)
+        TailscaleServe.parse(data)?.crowdPorts(dnsName: dnsName, crowdPort: port).first
+            .map { TailscaleServe.url(dnsName: dnsName, port: $0) }
     }
 
     /// A DNS name in lower case with no final dot, or nil when it isn't one. It
@@ -192,7 +170,7 @@ public struct TailscaleStatus: Sendable, Equatable {
     }
 
     /// `example.ts.net` of `mac-mini.example.ts.net`.
-    private static func tailnet(_ dnsName: String) -> Substring {
+    static func tailnet(_ dnsName: String) -> Substring {
         dnsName.drop { $0 != "." }.dropFirst()
     }
 

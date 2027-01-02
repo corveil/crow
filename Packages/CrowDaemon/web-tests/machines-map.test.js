@@ -402,6 +402,11 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('Tailscale stopped', first((d) => { d.peers.tailscale.state = 'Stopped'; }) === 'Connect Tailscale');
     check('Tailscale unreadable', first((d) => { d.peers.tailscale.error = 'no'; }) === 'Tailscale can’t be read');
     check('no other machine', first((d) => { d.peers.peers = []; }) === 'Let another machine be found');
+    check('which the Tailscale switch sets up, not a command that could take another app\'s port', (() => {
+      const d = JSON.parse(JSON.stringify(F.FULL));
+      d.peers.peers = [];
+      return T.steps(d, here(F.FULL.flags))[0].command === 'crow tailscale on';
+    })());
     check('this one can’t be found', first((d) => { d.peers.this_machine.hint = 'Serve it'; }) === 'Let the others find this machine');
     check('no workspace checks in', first((d) => { d.machine.destinations = []; }) === 'No workspace checks in with Corveil');
     check('fleet off', first(() => {}, { ...F.FULL.flags, 'machines.fleet': false }) === 'See what your other machines are running');

@@ -27,10 +27,14 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
     /// id in lowercase (crow#1832): `crow machines weight`. A machine with
     /// none is Normal. Nil when none was ever set.
     public var weights: [String: MachineWeight]?
+    /// The Tailscale switch and crowd's own routes (ADR 0056). Nil while it is
+    /// off and no route is left to remove.
+    public var tailscale: TailscaleServeSettings?
 
     public init(
         machineID: String, hw: String, label: String? = nil, dispatch: MachineDispatchSettings? = nil,
-        alwaysOn: Bool? = nil, weights: [String: MachineWeight]? = nil
+        alwaysOn: Bool? = nil, weights: [String: MachineWeight]? = nil,
+        tailscale: TailscaleServeSettings? = nil
     ) {
         self.machineID = machineID
         self.hw = hw
@@ -38,6 +42,7 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
         self.dispatch = dispatch
         self.alwaysOn = alwaysOn
         self.weights = weights
+        self.tailscale = tailscale
     }
 
     enum CodingKeys: String, CodingKey {
@@ -47,10 +52,11 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
         case dispatch
         case alwaysOn = "always_on"
         case weights
+        case tailscale
     }
 
-    /// The id, hash and label as before; a `dispatch`, `always_on` or
-    /// `weights` value that doesn't decode reads as none (and a weight that
+    /// The id, hash and label as before; a `dispatch`, `always_on`,
+    /// `weights` or `tailscale` value that doesn't decode reads as none (and a weight that
     /// isn't one of the four is dropped), so none can make the file
     /// unreadable (which would mint a new machine id).
     public init(from decoder: Decoder) throws {
@@ -63,6 +69,7 @@ public struct MachineIdentityRecord: Codable, Sendable, Equatable {
         let rawWeights = (try? c.decodeIfPresent([String: String].self, forKey: .weights)) ?? nil
         let parsed = rawWeights?.compactMapValues(MachineWeight.init(rawValue:))
         weights = (parsed?.isEmpty ?? true) ? nil : parsed
+        tailscale = (try? c.decodeIfPresent(TailscaleServeSettings.self, forKey: .tailscale)) ?? nil
     }
 
     /// This crowd's weight for the machine `machineID`: Normal when none was set.

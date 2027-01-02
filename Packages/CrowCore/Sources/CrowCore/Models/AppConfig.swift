@@ -199,8 +199,8 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// The address Crow is reached at from off this machine (CROW-1705): an
     /// `https` origin with no path, such as `https://crow.example.ts.net`, typed
     /// once by the operator. `crow mcp connect` and Settings → Web access build
-    /// the remote MCP URLs from it. Crow never detects a proxy itself, so this is
-    /// the first source; the last origin seen through a trusted proxy and a
+    /// the remote MCP URLs from it. This is the first source; the last origin
+    /// seen through a trusted proxy, the address of the Tailscale switch and a
     /// placeholder follow (``MCPConnectInfo``). Not a secret. Validated by
     /// ``PublicURL/normalize(_:)`` on every write: `crow mcp public-url set`,
     /// the `mcp-public-url-set` RPC and `set-config`.

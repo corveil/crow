@@ -209,8 +209,10 @@ public struct MCPConnect: ParsableCommand {
 
         <base> comes from `crow mcp public-url set` (`base_source: "setting"`), \
         else the last origin seen through a trusted proxy such as tailscale \
-        serve or ngrok (`"seen"`, kept in memory until crowd restarts), else a \
-        placeholder (`"placeholder"`). Crow never runs `tailscale` to find it.
+        serve or ngrok (`"seen"`, kept in memory until crowd restarts), else \
+        the address `crow tailscale on` set up (`"tailscale"`), else a \
+        placeholder (`"placeholder"`). The connector can't use a \
+        `"tailscale"` address, which only your tailnet reaches.
 
         Each case carries a copyable `snippet` and, except the connector, a \
         `prompt` to paste into a coding agent. Settings → Web access shows the \

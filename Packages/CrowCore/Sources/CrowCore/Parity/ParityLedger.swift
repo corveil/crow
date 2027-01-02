@@ -159,6 +159,7 @@ public enum ParityLedger {
         "gateway-set",
         "web-password-get",
         "web-password-set",
+        "tailscale-serve-set",
         "mcp-token-list",
         "mcp-token-mint",
         "mcp-token-revoke",
@@ -705,6 +706,12 @@ public enum ParityLedger {
         .write("gateway-set", cli: "gateway set"),
         .read("web-password-get", cli: "web-password status"),
         .write("web-password-set", cli: "web-password set"),
+
+        // ADR 0056: the Tailscale switch under Web access. Changing it is
+        // local-only, like the password; reading it is open to a signed-in
+        // browser. `tailscale off` is the same write.
+        .read("tailscale-serve-get", cli: "tailscale status"),
+        .write("tailscale-serve-set", cli: "tailscale on"),
 
         // MCP bearer tokens — local-socket only (CROW-1004), for the same reason as
         // the two blocks above: `mcp-token-mint` returns the plaintext token exactly

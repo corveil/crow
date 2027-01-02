@@ -635,6 +635,16 @@ crow web-password clear                                                 → {"sa
 
 `gateway set --codex-upstream auto|chatgpt_codex|openai_api|off` opts **Codex** launches into the same Corveil gateway (CROW-1407, ADR 0030; default off — omitted keeps the stored value); the key is exported into the pane at paste time, never argv. `gateway get` blanks header values unless `--reveal`. A `--header` with a blank value (`--header "X-Api-Key:"`) keeps the stored secret — that's how to change a base URL without restating credentials. A header value must not be wrapped in literal quotes (`--header 'X-Api-Key: "Bearer sk-…"'`) — they'd be sent as part of the credential and the gateway would reject the request; quote the whole `Name: Value` pair in your shell, not inside it. `web-password set` prompts twice with echo off; pipe with `--stdin` for scripts. There is no `--password` flag on purpose (shell history / `ps`).
 
+**This Crow's address on the tailnet** (the Tailscale switch in Settings → Web access). `on` and `off` are local-only. Turn it on or off only when the operator asks: it opens the sign-in page to their tailnet, or cuts off their phone.
+
+```
+crow tailscale status [--refresh]   → {"version":1,"enabled":true,"password_set":true,"state":"off|checking|ok|problem|removing","reason":null,"message":"…","fix":null,"url":"https://mac.example.ts.net","port":443,"port_note":null,"shared_note":null,"checked_at":"…"}
+crow tailscale on                   → the same; fails without a web password
+crow tailscale off                  → the same; takes only Crow's own route away
+```
+
+crowd runs `tailscale serve` itself, checks the address every 30 s and repairs it. Don't run `tailscale serve` or `tailscale funnel` for Crow by hand. With `state: "problem"` the switch stays on and crowd tries again; `fix` is a command or a page for the operator. `port_note` is set when another app has port 443: the address works, but the operator's other Crows won't find this one. `shared_note` is set when another app is on a path of Crow's address, and so can act as the operator. The switch is for the tailnet it was turned on for; on another one (`reason: "other_tailnet"`) don't turn it on again unless the operator asks.
+
 **Showing routing without leaking the key (CROW-1484).** `crow gateway get` (no `--reveal`) is the redaction-safe way to show which gateway a Manager or workspace uses. Don't print `ANTHROPIC_CUSTOM_HEADERS` or `CROW_CORVEIL_GATEWAY_KEY`, don't run `env` / `printenv` / `set` to look for them, and don't dump `settings.local.json`'s `env` block or `config.json`'s `workspaces[].gateway` / `managerGateway`: a printed key is in the transcript (uploaded by log sync) and in every later request body sent through the gateway. To check the variable is present, test it: `[ -n "$ANTHROPIC_CUSTOM_HEADERS" ] && echo set`. `crow workspace get` never includes the gateway. How Crow keeps the key out of tool subprocesses: Claude sessions behind a gateway get `CLAUDE_ENV_FILE` pointing at `crow-claude-tool-env.sh` in Crow's app-support dir, which unsets `ANTHROPIC_CUSTOM_HEADERS` before every Bash tool command (Claude itself keeps it), and the launch line no longer carries the headers. Log sync redacts the workspace's own key and anything shaped `sk-citadel-…` before upload.
 
 ## Session-Log Sync
@@ -697,7 +707,7 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 
 ## Other Crows on Your Tailnet
 
-Your other Crows, found through Tailscale without an address or Corveil, behind the `machines.tailnet` trial flag (on at both machines, each behind `tailscale serve` on port 443).
+Your other Crows, found through Tailscale without an address or Corveil, behind the `machines.tailnet` trial flag (on at both machines, each with `crow tailscale on` and its address on port 443).
 
 ```
 crow machines peers [--refresh]                 → {version, flag, tailscale:{state, error, checked_at}, this_machine:{machine_id, label, build, protocol, node, web_url, hint}, peers:[{machine_id, label, build, protocol, web_url, node, node_id, os, owner, online, reachable, path: direct|relayed|null, last_seen_at, last_ok_at, last_error}], others:[{node, os, online, reason, error}]}
@@ -748,7 +758,7 @@ Crow's MCP surface (CROW-1004) — nine read tools over ten read RPCs, plus `add
 crow mcp serve [--scope sessions:read] [--scope board:read] [--scope todos:read] [--scope todos:write] [--scope transcripts:read] [--scope sessions:prompt] [--scope sessions:status] [--scope sessions:spawn] [--scope sessions:merge]
                                                               → speaks MCP on stdin/stdout; for a LOCAL client, no token
 crow mcp connect                                              → {"http":{host,port},"public_url","seen_origin","web_password_set","active_tokens",
-                                                                 "base","base_source":"setting|seen|placeholder","docs_url",
+                                                                 "base","base_source":"setting|seen|tailscale|placeholder","docs_url",
                                                                  "cases":[{id:"local_stdio|local_http|remote_token|claude_connector",title,summary,
                                                                  ready,missing:["token","public_url","web_password"],url?,header?,claude_add?,snippet?,prompt?,steps?,docs}]}
 crow mcp public-url set https://crow.example.ts.net           → {"saved":true,"public_url":"https://crow.example.ts.net"}
@@ -761,7 +771,7 @@ crow mcp token revoke --id <uuid> | --name N                  → {"revoked":tru
 ```
 
 - **Two transports, two trust models.** `crow mcp serve` bridges stdio to the Unix socket with **no token** — a caller who can run it can already run every other `crow` verb. Off-box clients POST to `/mcp` with `Authorization: Bearer <token>`.
-- **Where to connect:** `mcp connect` answers it per case. A client on this machine that can launch a command uses `crow mcp serve` (no URL). `local_http` carries the port `crowd` actually bound. Remote URLs use `<base>`: the `public-url` setting, else the last origin seen through a trusted proxy, else `<your-public-url>`. Each case's `prompt` is ready to paste into the agent being connected. `mcp connect` is local-only on `/rpc`; `public-url set` takes an `https` origin with no path.
+- **Where to connect:** `mcp connect` answers it per case. A client on this machine that can launch a command uses `crow mcp serve` (no URL). `local_http` carries the port `crowd` actually bound. Remote URLs use `<base>`: the `public-url` setting, else the last origin seen through a trusted proxy, else the address of `crow tailscale on` (not for the connector), else `<your-public-url>`. Each case's `prompt` is ready to paste into the agent being connected. `mcp connect` is local-only on `/rpc`; `public-url set` takes an `https` origin with no path.
 - `mcp serve` is the one verb whose **stdout is not a single JSON object**: it streams framed JSON-RPC. Diagnostics go to stderr.
 - The three `token` verbs are **local-only** (like `gateway`/`web-password`) — a remote peer must not mint the credential that gates remote access. Settings → Web access has the same controls, local browser only.
 - Scopes are `sessions:read`, `board:read`, `todos:read`, `transcripts:read`, and the writes `todos:write` (`add_todo`), `sessions:prompt` (`send_prompt`, `answer_question`, `approve_request`, `interrupt_session`), `sessions:status` (`set_session_status`, `retry_auto_merge`), `sessions:merge` (`set_merge_setting`) and `sessions:spawn` (`create_manager`, `start_work`, `start_review`, `explore_todo`, `ticket_todo`, `spawn_child`). `tools/list` is filtered **by the token**, so a `board:read` client never learns the session tools exist.

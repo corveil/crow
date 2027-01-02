@@ -406,7 +406,8 @@ Each install of Crow has a stable **machine id** (crow#1821), minted once and ke
 - **Read it** with `crow machine show` or Settings → Integrations → This machine.
 - **Dispatch opt-in.** `crow machine dispatch enable` (crow#1824) stores this machine's dispatch allowlists in `machine.json` too, as `dispatch: {enabled, workspaces, kinds, agents, max_concurrent, per_hour, require_approval}`, so they never travel with a copied `config.json`. A file copied to other hardware gets a new id and loses them. The runs it claimed are kept in `dispatch-runs.json` beside it. See [Dispatch](dispatch.md).
 - **Always on and weights.** `crow machine set --always-on true|false` (crow#1832) stores `always_on`, which the heartbeat sends instead of the battery rule (a machine with no battery stays up); `auto` removes it. `crow machines weight <machine> prefer|less|manual` stores this machine's weight for another (or itself) in `weights: {"<machine id>": "prefer"|"less"|"manual"}`; `normal` is the default and isn't stored. Both stay with the machine id, so a copy to other hardware loses them. See [picking the machine](dispatch.md#picking-the-machine).
-- **Other Crows on your tailnet.** Only while the `machines.tailnet` trial flag is on (off by default): crowd finds your other Crows through Tailscale (`crow machines peers`), and answers `GET /.well-known/crow/machine` with this machine's id, label and build, with no sign-in. Nothing is stored. See [Your other Crows on Tailscale](tailnet.md).
+- **Crow's address on your tailnet.** With the Tailscale switch on (off by default; `crow tailscale on`), crowd runs `tailscale serve` for itself. `machine.json` has `tailscale: {enabled, tailnet, routes}`, so a copied `config.json` doesn't open another machine: the switch, the tailnet it was turned on for, and crowd's own note of each route it made (`{tailnet, port, crowd_port}`). Don't edit it: the notes tell crowd which routes are its own. See [Crow on Tailscale](tailnet.md#open-crow-on-your-tailnet).
+- **Other Crows on your tailnet.** Only while the `machines.tailnet` trial flag is on (off by default): crowd finds your other Crows through Tailscale (`crow machines peers`), and answers `GET /.well-known/crow/machine` with this machine's id, label and build, with no sign-in. Nothing is stored. See [Your other Crows](tailnet.md#your-other-crows).
 - **The Machines page.** With the `machines.map` trial flag on (off by default), the sidebar has **Machines**: a map or a list of this window, your machines and Corveil, with the sessions on each. It shows what the other `machines.*` flags collect and turns none of them on. See [The Machines page](machines-map.md).
 
 ## Jira MCP
@@ -638,7 +639,7 @@ Every other key you leave out — of `notifications` or of an individual event e
 
 Sounds and system notifications need an open Crow page. Push reaches a phone or browser with Crow closed.
 
-1. Open Crow over HTTPS. Put a proxy such as `tailscale serve` in front of `crowd` and set a web password first (see the [README](../README.md)).
+1. Open Crow over HTTPS. Set a web password and turn on **Tailscale** in **Settings → Web access** ([how](tailnet.md#open-crow-on-your-tailnet)), or use another HTTPS proxy.
 2. On an iPhone or iPad (iOS 16.4 or newer), tap **Share → Add to Home Screen** and open Crow from there. Safari has no push for a normal tab.
 3. In **Settings → Notifications → Push**, choose **Turn on for this device** and allow notifications. **Test** sends one.
 

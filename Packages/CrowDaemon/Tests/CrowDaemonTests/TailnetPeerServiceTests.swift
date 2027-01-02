@@ -6,6 +6,7 @@ import Foundation
 import HTTPTypes
 import Hummingbird
 import HummingbirdTesting
+import NIOConcurrencyHelpers
 import Testing
 @testable import CrowDaemon
 
@@ -366,7 +367,7 @@ struct TailnetPeerServiceTests {
         #expect(await f.service.webURL() == nil)
         await f.service.tick()
         #expect(await f.service.snapshot()["this_machine"]?.objectValue?["hint"]?.stringValue?
-            .contains("tailscale serve --bg 8787") == true)
+            .contains("crow tailscale on") == true)
         f.world.serve = Self.served
         await f.service.tick()
         #expect(await f.service.webURL() == "https://laptop.example.ts.net")
@@ -552,6 +553,36 @@ struct MachineDescriptorRouteTests {
         }
     }
 
+    /// The Tailscale switch checks its address this way (ADR 0056) with the
+    /// trial off. Only while crowd asks, and only with the value it sent.
+    @Test func offItStillAnswersCrowdItself() async throws {
+        let (app, id) = try app(flagOn: false)
+        try await app.test(.live) { client in
+            let port = try #require(client.port)
+            func status(_ value: String) async throws -> HTTPResponse.Status {
+                var headers = Self.proxied
+                headers[SelfCheck.header] = value
+                return try await client.execute(uri: CrowPeerDescriptor.path, method: .get, headers: headers) { $0.status }
+            }
+            #expect(try await status("") == .notFound)
+            #expect(try await status(UUID().uuidString) == .notFound)
+            // The address is HTTPS; a stub carries each question to the live app.
+            let configuration = URLSessionConfiguration.ephemeral
+            SelfCheckStub.port.withLockedValue { $0 = port }
+            configuration.protocolClasses = [SelfCheckStub.self]
+            let answer = await SelfCheck.shared.ask(
+                "https://laptop.example.ts.net:8443", configuration: configuration)
+            guard case .crow(let found) = answer else {
+                Issue.record("crowd didn't recognise itself: \(answer)")
+                return
+            }
+            #expect(found.machineID == id)
+            // The value is spent.
+            let used = try #require(SelfCheckStub.value.withLockedValue { $0 })
+            #expect(try await status(used) == .notFound)
+        }
+    }
+
     @Test func offItIsNotThere() async throws {
         try await app(flagOn: false).0.test(.live) { client in
             for headers in [Self.proxied, [:]] {
@@ -575,5 +606,32 @@ struct MachineDescriptorRouteTests {
         try await app.test(.router) { client in
             try await client.execute(uri: CrowPeerDescriptor.path, method: .get) { #expect($0.status == .notFound) }
         }
+    }
+}
+
+/// Passes a question for an https tailnet address on to the app under test, as
+/// `tailscale serve` does.
+private final class SelfCheckStub: URLProtocol, @unchecked Sendable {
+    static let port = NIOLockedValueBox<Int>(0)
+    static let value = NIOLockedValueBox<String?>(nil)
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        Self.value.withLockedValue { $0 = request.value(forHTTPHeaderField: SelfCheck.header.rawName) }
+        var inner = URLRequest(url: URL(string: "http://localhost:\(Self.port.withLockedValue { $0 })\(CrowPeerDescriptor.path)")!)
+        inner.allHTTPHeaderFields = request.allHTTPHeaderFields
+        inner.setValue("100.64.0.7", forHTTPHeaderField: "X-Forwarded-For")
+        inner.setValue("https", forHTTPHeaderField: "X-Forwarded-Proto")
+        URLSession(configuration: .ephemeral).dataTask(with: inner) { [self] data, response, error in
+            guard let data, let response else {
+                client?.urlProtocol(self, didFailWithError: error ?? URLError(.unknown))
+                return
+            }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }.resume()
     }
 }

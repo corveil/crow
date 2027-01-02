@@ -572,30 +572,45 @@ struct MachineDoctorTests {
 
     // MARK: Tailscale
 
+    /// The fix is the Tailscale switch (ADR 0056), which finds a free port.
+    /// The bool: whether the text says it won't be 443.
     @Test(arguments: [
-        ("{}", "tailscale serve --bg 8787"),
+        ("{}", false), ("null", false),
         // Plain HTTP on 80 leaves 443 free.
-        (#"{"TCP":{"80":{"HTTP":true}},"Web":{"mini.tail.example:80":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8787"}}}}}"#,
-         "tailscale serve --bg 8787"),
-        // 443 is in use, by another service or for one path: it is left
-        // alone, since `serve` would replace it.
-        (MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"), "tailscale serve --https=8443 --bg 8787"),
-        (MachineDoctorTests.served.replacingOccurrences(of: #""/""#, with: #""/mcp""#), "tailscale serve --https=8443 --bg 8787"),
-        (#"{"TCP":{"443":{"TCPForward":"127.0.0.1:22"},"8443":{"HTTPS":true}}}"#, "tailscale serve --https=8444 --bg 8787"),
-        (#"{"Foreground":{"a":\#(MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"))}}"#,
-         "tailscale serve --https=8443 --bg 8787"),
-        // A proxy that only misses this Crow (it speaks plain HTTP, at the
-        // root) opens nothing, so the address may be taken.
-        (MachineDoctorTests.served.replacingOccurrences(of: "http://", with: "https+insecure://"), "tailscale serve --bg 8787"),
-        (MachineDoctorTests.served.replacingOccurrences(of: ":8787", with: ":8787/foo"), "tailscale serve --bg 8787"),
-        ("no serve config", "Run tailscale serve status to see why"),
+        (#"{"TCP":{"80":{"HTTP":true}},"Web":{"mini.tail.example:80":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:8787"}}}}}"#, false),
+        // 443 is in use, by another service or for one path.
+        (MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"), true),
+        (MachineDoctorTests.served.replacingOccurrences(of: #""/""#, with: #""/mcp""#).replacingOccurrences(of: "8787", with: "3000"), true),
+        (#"{"TCP":{"443":{"TCPForward":"127.0.0.1:22"},"8443":{"HTTPS":true}}}"#, true),
+        (#"{"Foreground":{"a":\#(MachineDoctorTests.served.replacingOccurrences(of: "8787", with: "3000"))}}"#, true),
+        (MachineDoctorTests.served.replacingOccurrences(of: "http://", with: "https+insecure://"), true),
+        // Crow's own port at a path: nothing of another app's.
+        (MachineDoctorTests.served.replacingOccurrences(of: ":8787", with: ":8787/foo"), false),
     ])
-    func anAddressThatDoesntOpenThisCrowIsTold(serve: String, fix: String) async throws {
+    func anAddressThatDoesntOpenThisCrowIsTold(serve: String, onAnotherPort: Bool) async throws {
         var f = try fixture()
         f.host.tailscale = Self.tailscale(serve)
         let checks = try await f.checks(.tailscale)
         #expect(checks.map(\.status) == [.warn])
-        #expect(checks.first?.fix == fix)
+        #expect(checks.first?.fix == "crow tailscale on")
+        #expect(checks.first?.text.contains("Port 443 already serves something else") == onAnotherPort)
+        // With the switch on already, what is in its way.
+        try f.identity.updateTailscale { $0.enabled = true }
+        #expect(try await f.checks(.tailscale).first?.fix?.contains("crow tailscale status --refresh") == true)
+        // It needs the web password first.
+        f.config.value.webAuth = nil
+        #expect(try await f.checks(.tailscale).first?.fix == "crow web-password set")
+        try f.identity.updateTailscale { $0.enabled = false }
+        #expect(try await f.checks(.tailscale).first?.fix == "crow web-password set, then crow tailscale on")
+    }
+
+    @Test(arguments: ["no serve config", #"{"TCP":[]}"#])
+    func aServeConfigThatCantBeReadIsTold(serve: String) async throws {
+        var f = try fixture()
+        f.host.tailscale = Self.tailscale(serve)
+        let checks = try await f.checks(.tailscale)
+        #expect(checks.map(\.status) == [.warn])
+        #expect(checks.first?.fix == "Run tailscale serve status to see why")
     }
 
     /// Tailscale keeps an entry under the name a machine had, and neither
@@ -606,7 +621,7 @@ struct MachineDoctorTests {
         let check = try #require(try await f.checks(.tailscale).first)
         #expect(check.status == .warn)
         #expect(check.text.contains("It still serves it as oldname.tail.example, and this machine is now mini.tail.example"))
-        #expect(check.fix == "tailscale serve --bg 8787")
+        #expect(check.fix == "crow tailscale on")
     }
 
     /// The doctor is fine with an address exactly when `crow machines peers`
@@ -639,6 +654,19 @@ struct MachineDoctorTests {
         try ExperimentFlags.startTrial(.machinesTailnet, now: Self.t0, in: &f.config.value)
         let check = try #require(try await f.checks(.tailscale).first)
         #expect(check.status == .warn && check.text.contains("look for it on port 443"))
+        // An address set up by hand goes by hand: the switch would keep it.
+        #expect(check.fix?.contains("tailscale serve --https=8443 --set-path=/ off and crow tailscale on") == true)
+        try f.identity.updateTailscale { $0.enabled = true }
+        #expect(try await f.checks(.tailscale).first?.fix?.contains("crow tailscale off and crow tailscale on") == true)
+    }
+
+    @Test func anAppOnCrowsOwnAddressIsTold() async throws {
+        var f = try fixture()
+        f.host.tailscale = Self.tailscale(Self.served.replacingOccurrences(
+            of: #"{"/":"#, with: #"{"/grafana":{"Proxy":"http://127.0.0.1:3000"},"/":"#))
+        let checks = try await f.checks(.tailscale)
+        #expect(checks.map(\.status) == [.warn])
+        #expect(checks.first?.text.contains("https://mini.tail.example/grafana") == true)
     }
 
     @Test func aFunnelAndAMissingWebPasswordAreTold() async throws {

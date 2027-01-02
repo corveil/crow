@@ -143,8 +143,8 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
     ///
     /// `CrowPeerDescriptor.path` is exempt because the operator's other Crows ask
     /// for it, and have no cookie (ADR 0055). `MachineDescriptorRoute` answers only
-    /// while its trial flag is on, and with nothing but this machine's id, label
-    /// and build.
+    /// while its trial flag is on, or to crowd's own check of its address
+    /// (ADR 0056), and with nothing but this machine's id, label and build.
     ///
     /// `/fonts/<face>` is only a single safe component that is a font or the OFL
     /// text. A traversal or a script under that prefix stays gated.

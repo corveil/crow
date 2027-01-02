@@ -89,6 +89,21 @@ import CrowPersistence
             forwardedHost: "host.example.ts.net.", peerIsLoopback: true))
     }
 
+    /// Another app on another port of the same name (ADR 0056) gets the same
+    /// cookie, so only the port tells its pages from Crow's.
+    @Test func anotherPortOfTheSameHostIsAnotherOrigin() {
+        func allowed(_ origin: String, at forwardedHost: String) -> Bool {
+            WebSocketOriginGuard.isAllowedOrigin(origin, forwardedHost: forwardedHost, peerIsLoopback: true)
+        }
+        #expect(allowed("https://laptop.example.ts.net:8443", at: "laptop.example.ts.net:8443"))
+        #expect(allowed("https://laptop.example.ts.net:443", at: "laptop.example.ts.net"))
+        #expect(allowed("https://laptop.example.ts.net.:8443", at: "LAPTOP.example.ts.net:8443, 10.0.0.1"))
+        #expect(!allowed("https://laptop.example.ts.net", at: "laptop.example.ts.net:8443"))
+        #expect(!allowed("https://laptop.example.ts.net:8443", at: "laptop.example.ts.net"))
+        #expect(!allowed("https://laptop.example.ts.net:9443", at: "laptop.example.ts.net:8443"))
+        #expect(!allowed("http://laptop.example.ts.net", at: "laptop.example.ts.net"))
+    }
+
     @Test func rejectsProxiedOriginMismatchOrUntrustedPeer() {
         // Cross-site page routed through the proxy: Origin != forwarded host → rejected.
         #expect(!WebSocketOriginGuard.isAllowedOrigin(
@@ -1291,6 +1306,18 @@ import CrowPersistence
             let req = JSONRPCRequest(id: 1, method: method, params: ["machine": .string("this"), "weight": .string("prefer")])
             #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
         }
+    }
+
+    @Test func theTailscaleSwitchIsChangedOnTheMachineOnly() {
+        // ADR 0056: a remote peer neither opens the machine to the tailnet nor
+        // cuts itself off. It may see the state.
+        for enabled in [true, false] {
+            let req = JSONRPCRequest(id: 1, method: "tailscale-serve-set", params: ["enabled": .bool(enabled)])
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot())
+                == "turning Tailscale access on or off is local-only")
+        }
+        let get = JSONRPCRequest(id: 1, method: "tailscale-serve-get", params: ["refresh": .bool(true)])
+        #expect(RPCWebSocketHandler.localOnlyDenial(for: get, devRoot: tempDevRoot()) == nil)
     }
 
     @Test func previewingTheLiveStatePushIsLocalOnly() {

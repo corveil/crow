@@ -75,6 +75,10 @@ const RPC_TIMEOUTS_MS = {
   // --version` (20 s), then their sign-in probes (15 s, Grok Build's 35 s,
   // Antigravity's 25 s; crow#1875, crow#2037, crow#2042, crow#2044). CLI: 60s.
   'agent-runtime-status': 60000,
+  // Up to four runs of `tailscale` and a web request, maybe behind a check
+  // that is under way (ADR 0056). CLI: 90s.
+  'tailscale-serve-get': 90000,
+  'tailscale-serve-set': 90000,
   // What New shows before Start (crow#1988): a gh, glab or Jira read, and the
   // same host check.
   'start-preview': 60000,

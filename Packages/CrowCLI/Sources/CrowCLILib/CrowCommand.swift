@@ -89,6 +89,7 @@ public struct CrowCommand: ParsableCommand {
             DispatchStatus.self,
             Gateway.self,
             WebPassword.self,
+            Tailscale.self,
             Logsync.self,
             Backfill.self,
             MCP.self,

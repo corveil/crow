@@ -2037,7 +2037,7 @@ The JSON is on stdout; each problem and its fix are also on stderr, one under th
 | `sdk_runtime` | Whether it stops any work this machine takes (`--kinds`): a task without a ticket needs it on for work sessions, and a kind that is set to run on it needs it to start Claude Code. Other agents go back to a terminal, so they aren't stopped |
 | `workspace` | The folder, the gateway, session-log upload, and a tracked repo or Jira project |
 | `clone` | Whether an issue for each repo the workspace names (always-include and auto-review) opens in a clone here, by the rule `start-work` uses: a fork in the repo's folder, or a clone outside the dev root, doesn't count. Also where its Jira tickets open, clones no workspace tracks, and repos that open in another workspace. A pattern such as `acme/*` names no one repo, so it isn't checked |
-| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. An address counts by the same rule as in [`crow machines peers`](tailnet.md), so one under a name the machine no longer has doesn't. When port 443 already serves something else, the fix uses another port. Your other Crows look only on 443, so with `machines.tailnet` on, another port is a warning |
+| `tailscale` | Whether `tailscale serve` gives this Crow an HTTPS address on your tailnet, and a web password lets another machine in. An address counts by the same rule as in [`crow machines peers`](tailnet.md), so one under a name the machine no longer has doesn't. The fix is `crow tailscale on`, which uses another port when port 443 already serves something else. Your other Crows look only on 443, so with `machines.tailnet` on, another port is a warning |
 
 - `fail`: no work starts here, or none for that workspace or gateway. `warn`: some work is refused, or your other machines can't open this Crow.
 - Without `--workspace` it checks the workspaces dispatch is on for, with their gateways' keys and heartbeats, or those that upload session logs when dispatch was never set up. Another workspace's locked key isn't a finding.
@@ -2130,7 +2130,7 @@ crow machines list --sessions | jq '.machines[] | {label, sessions: [.sessions[]
 
 #### `crow machines peers`
 
-List your other Crows, found on your tailnet, behind the `machines.tailnet` trial flag. It needs no Corveil. Each machine needs the flag on, and `tailscale serve` in front of its Crow. Every field and reason is in [Your other Crows on Tailscale](tailnet.md#the-list).
+List your other Crows, found on your tailnet, behind the `machines.tailnet` trial flag. It needs no Corveil. Each machine needs the flag on, and its Crow on port 443 of its tailnet name ([`crow tailscale on`](#crow-tailscale-status--on--off)). Every field and reason is in [Your other Crows on Tailscale](tailnet.md#the-list).
 
 ```bash
 crow machines peers | jq '.peers[] | {label, web_url, reachable, path}'
@@ -4558,6 +4558,23 @@ There is deliberately **no `--password` flag** — a plaintext password in `argv
 
 `status` returns `{"password_set": true, "iterations": 210000}` — never the hash or salt. `set` / `clear` return `{"saved": true, "password_set": <bool>}`.
 
+### `crow tailscale status | on | off`
+
+Open this Crow to your other devices over Tailscale, the same as the **Tailscale** switch in Settings → Web access. `crowd` runs `tailscale serve`, checks that the HTTPS address reaches this Crow, and sets it up again when it is gone. It needs a web password, never takes a port another app uses, and never turns on Tailscale Funnel. `on` and `off` are **local-only**, like the web password.
+
+```bash
+crow tailscale on | jq '{state, url, message, fix}'
+crow tailscale status                                   # the last check, at most 30 seconds old
+crow tailscale status --refresh | jq -r .port_note      # check now; set when the port isn't 443
+crow tailscale off                                      # takes only Crow's own route away
+```
+
+| Flag        | Applies to | Description                                       |
+| ----------- | ---------- | ------------------------------------------------- |
+| `--refresh` | status     | Check now, instead of printing the last check     |
+
+All three print `{version, enabled, password_set, state, reason, message, fix, url, port, port_note, shared_note, checked_at}`. `state` is `off`, `checking`, `ok`, `problem` or `removing`; each one and every `reason` is in [Crow on Tailscale](tailnet.md#open-crow-on-your-tailnet). The switch is for the tailnet the machine is on when you turn it on. `on` fails without a web password, or when `machine.json` can't be saved. Any other obstacle is a `problem`, and the switch stays on while `crowd` tries again every 30 seconds.
+
 ---
 
 ## Session-Log Sync Commands
@@ -4698,7 +4715,7 @@ crow mcp connect | jq -r '.cases[] | select(.id=="remote_token") | .prompt'  # p
 | `remote_token` | another device | `<base>/mcp` plus `Authorization: Bearer <token>` |
 | `claude_connector` | Claude web, Desktop, mobile | `<base>/mcp` over OAuth; needs the web password and an `https` base |
 
-`<base>` is, in order, the `publicURL` setting (`base_source: "setting"`), the last origin seen on an authorized request through a trusted proxy, a loopback peer sending `X-Forwarded-Host` (`"seen"`, in memory until `crowd` restarts), or `<your-public-url>` (`"placeholder"`). Crow never runs `tailscale` or any other proxy CLI to find it.
+`<base>` is, in order, the `publicURL` setting (`base_source: "setting"`), the last origin seen on an authorized request through a trusted proxy, a loopback peer sending `X-Forwarded-Host` (`"seen"`, in memory until `crowd` restarts), the address [`crow tailscale on`](#crow-tailscale-status--on--off) set up while it works (`"tailscale"`), or `<your-public-url>` (`"placeholder"`). The `claude_connector` case can't use a `"tailscale"` address, which only your tailnet reaches.
 
 Returns `{"http": {"host": "127.0.0.1", "port": 8787}, "public_url": null, "seen_origin": null, "web_password_set": false, "active_tokens": 0, "base": "<your-public-url>", "base_source": "placeholder", "docs_url": "...", "cases": [...]}`. `active_tokens` counts minted, unexpired tokens; OAuth access tokens don't count.
 

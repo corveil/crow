@@ -10,7 +10,8 @@ import Foundation
 ///   - absent/empty — a native, non-browser client (the `crow` CLI, `websocat`,
 ///     a test harness); browsers always send `Origin` on a WS handshake; or
 ///   - a loopback host — the only origins that can legitimately have served the
-///     bundled web UI in a default deployment.
+///     bundled web UI in a default deployment; or
+///   - the address a proxy on this machine served the page at, port included.
 ///
 /// This guard checks only where a page came from, not who is asking. Whether the
 /// peer may connect at all is `WebAuthGuard`'s decision, and both must pass: a
@@ -48,7 +49,12 @@ enum WebSocketOriginGuard {
         // assumption `WebAuthGuard` makes — so a direct (non-loopback) client
         // can't forge it, and a cross-site page routed through the proxy carries a
         // different Origin than the forwarded host and is still rejected (CROW-593).
-        if peerIsLoopback, let forwarded = forwardedHostName(forwardedHost), host == forwarded {
+        //
+        // The port counts too. Another app may have another port of the same name
+        // (ADR 0056), and nothing else tells its pages from Crow's: a cookie goes
+        // to every port of a host, and for `SameSite` they are one site.
+        if peerIsLoopback, let served = forwardedHostAndPort(forwardedHost),
+           served == (host, originPort(origin)) {
             return true
         }
         let bound = boundHost.lowercased()
@@ -94,15 +100,24 @@ enum WebSocketOriginGuard {
         return normalized.hasSuffix(".") ? String(normalized.dropLast()) : normalized
     }
 
-    /// Host from an `X-Forwarded-Host` value — the first entry when a proxy chain
-    /// sends a comma list — normalized like `originHost` (port/brackets/trailing
-    /// dot stripped, lowercased). Returns nil when absent/empty, so a request with
-    /// no trusted proxy falls through to the caller's normal origin checks.
-    static func forwardedHostName(_ value: String?) -> String? {
+    /// The port of an `Origin` value: its scheme's own when it names none.
+    private static func originPort(_ origin: String) -> Int? {
+        guard let url = URL(string: origin) else { return nil }
+        return url.port ?? ["https": 443, "http": 80][url.scheme?.lowercased() ?? ""]
+    }
+
+    /// Host and port from an `X-Forwarded-Host` value, the first entry when a
+    /// proxy chain sends a comma list, with the host normalized like
+    /// `originHost`. No port means 443: remote access is HTTPS only
+    /// (`WebAuthGuard`), so a proxy on another port has to forward it, as
+    /// `tailscale serve` does. Returns nil when absent/empty, so a request with no
+    /// trusted proxy falls through to the caller's normal origin checks.
+    private static func forwardedHostAndPort(_ value: String?) -> (String, Int?)? {
         guard let first = value?.split(separator: ",").first
-                .map({ $0.trimmingCharacters(in: .whitespaces) }), !first.isEmpty
+                .map({ $0.trimmingCharacters(in: .whitespaces) }), !first.isEmpty,
+              let host = originHost("https://\(first)")
         else { return nil }
-        return originHost("http://\(first)")
+        return (host, originPort("https://\(first)"))
     }
 
     /// Whether `host` (a daemon `--host` bind value) is a loopback address.

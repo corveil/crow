@@ -204,6 +204,28 @@ struct RemoteAccessOffTests {
         #expect(try await upgradeStatus("/rpc", headers: Self.proxied, devRoot: withPassword, sessions: sessions) == .badRequest)
     }
 
+    /// ADR 0056: Crow on 8443, and another app on 443 of the same name. A page of
+    /// that app has the operator's cookie.
+    @Test("A page on another port of Crow's own host can't use the session", arguments: ["/rpc", "/terminal"])
+    func anotherPortOfTheHostIsRefused(path: String) async throws {
+        let sessions = SessionStore()
+        let root = try tempDevRoot(webPassword: "pw")
+        var headers = Self.proxied
+        headers[.cookie] = "crow_session=\(sessions.issue())"
+        headers[HTTPField.Name("x-forwarded-host")!] = "laptop.example.ts.net:8443"
+        headers[.origin] = "https://laptop.example.ts.net"
+        #expect(try await upgradeStatus(path, headers: headers, devRoot: root, sessions: sessions) == .badRequest)
+        guard path == "/rpc" else { return }
+        let foreign = headers
+        headers[.origin] = "https://laptop.example.ts.net:8443"
+        let own = headers
+        #expect(try await upgradeStatus(path, headers: own, devRoot: root, sessions: sessions) == .switchingProtocols)
+        try await makeApp(devRoot: root, sessions: sessions).test(.live) { client in
+            try await client.execute(uri: path, method: .post, headers: foreign, body: Self.ping) { #expect($0.status == .forbidden) }
+            try await client.execute(uri: path, method: .post, headers: own, body: Self.ping) { #expect($0.status == .ok) }
+        }
+    }
+
     // MARK: - Startup log
 
     @Test("Startup says remote access is off, and never UNAUTHENTICATED")

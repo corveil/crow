@@ -265,6 +265,20 @@ public final class MachineIdentityStore: @unchecked Sendable {
         return record
     }
 
+    /// Change the Tailscale switch or crowd's record of its routes (ADR 0056).
+    /// Writes only when something changed, and keeps nothing for a switch that
+    /// is off with no route left.
+    public func updateTailscale(_ change: (inout TailscaleServeSettings) -> Void) throws {
+        lock.lock(); defer { lock.unlock() }
+        var record = cached ?? loadLocked()
+        var settings = record.tailscale ?? TailscaleServeSettings()
+        change(&settings)
+        record.tailscale = settings.enabled || !settings.routes.isEmpty ? settings : nil
+        guard record != cached else { return }
+        try write(record)
+        cached = record
+    }
+
     private func loadLocked() -> MachineIdentityRecord {
         let exists = FileManager.default.fileExists(atPath: url.path)
         let stored = exists

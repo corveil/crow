@@ -325,7 +325,7 @@ public struct MachinesPeers: ParsableCommand {
         While the machines.tailnet trial flag is on, crowd reads tailscale \
         status once a minute and asks each of your online Macs and Linux \
         machines whether it runs Crow, at https://<its tailnet name>. Only a \
-        Crow with the flag on too, behind tailscale serve on port 443, says \
+        Crow with the flag on too, on port 443 (crow tailscale on), says \
         so. Nothing secret is sent. Needs no Corveil.
 
         Prints {version, flag, tailscale: {state, error, checked_at}, \
