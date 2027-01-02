@@ -749,6 +749,7 @@ public final class IssueTracker {
         let requestedURLs = Set(reviews.map(\.url))
         appState.reviewedPRs = reviewed.filter { !requestedURLs.contains($0.url) }
         appState.isLoadingReviews = false
+        appState.reviewsLoaded = true
 
         onReviewRequestsRefreshed?(reviews)
 

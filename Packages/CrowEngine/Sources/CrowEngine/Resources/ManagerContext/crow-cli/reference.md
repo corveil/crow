@@ -400,7 +400,7 @@ The CLI half of the web Ticket Board / Reviews board buttons — drive the board
 
 ```
 crow list-tickets                               → {issues:[...], counts:{...}, done_last_24h:N, loading:bool}
-crow list-reviews                               → {reviews:[...], loading:bool, unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
+crow list-reviews                               → {reviews:[...], loading:bool, loaded:bool (false until the first poll after crowd starts), unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
 crow refresh-tickets                            → {"ok":true}   (awaits the poll; see note below)
 crow work-on-issue --url "..." [--wait] [--cascade [--cascade-flags "..."]] [--agent KIND] [--model M] [--effort E] [--permission-mode plan|default|acceptEdits|auto]
                                                 → {"ok":true,"route":"start-work","status":"dispatched"|"already_dispatching"}; with --wait the outcome: {"status":"ok","session_id","session_name"} | {"status":"error","step","message","fallback_manager":{"id","name"}?,"no_fallback_reason"?} (exit 1) | {"status":"already_dispatching"} (exit 1: another start has it)

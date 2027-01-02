@@ -200,6 +200,49 @@ struct FleetSnapshotTests {
         #expect(s["pending_request"] == nil)
     }
 
+    // MARK: - Before the first board poll (crow#1928)
+
+    @Test("Stuck reasons are left out while the linked PR is unread, and only then")
+    func stuckReasonsWaitForThePR() throws {
+        let link: JSONValue = .object(["label": .string("PR #40"), "url": .string("https://github.com/acme/api/pull/40")])
+        let unread: JSONValue = .object(["has_pr": .bool(false)])
+        func built(_ row: [String: JSONValue], _ live: [String: JSONValue]) throws -> [String: JSONValue] {
+            try #require(session(FleetSnapshot.build(
+                .init(sessions: [row], live: [Self.workID: .object(live)]), scope: scope(), now: now), Self.workID))
+        }
+        // Linked and unread: no key, even for a reason already known, since a
+        // list without the PR's reasons would close them.
+        var waiting = workingRow()
+        waiting["activity"] = .string("waiting")
+        for row in [workingRow(), waiting] {
+            let s = try built(row, ["pr": unread, "pr_link": link])
+            #expect(s["stuck_reasons"] == nil)
+            #expect(s["pr_url"] == .string("https://github.com/acme/api/pull/40"))
+        }
+        // Read and healthy: an empty list, which is final.
+        #expect(try built(workingRow(), ["pr": .object(["has_pr": .bool(true), "checks": .string("passing")]),
+                                         "pr_link": link])["stuck_reasons"] == .array([]))
+        // No PR: nothing to wait for.
+        #expect(try built(waiting, ["pr": unread])["stuck_reasons"] == .array([.string("waiting_on_input")]))
+        // Done: never stuck, whatever its PR says.
+        var done = workingRow()
+        done["status"] = .string("completed")
+        #expect(try built(done, ["pr": unread, "pr_link": link])["stuck_reasons"] == .array([]))
+    }
+
+    @Test("Reviews that crowd hasn't read yet are left out, not sent empty", arguments: [false, nil] as [Bool?])
+    func unreadReviews(loaded: Bool?) async throws {
+        let invoke: MCPInvoke = { method, _ in
+            guard method == "list-reviews" else { return [:] }
+            var reply: [String: JSONValue] = ["reviews": .array([]), "loading": .bool(false)]
+            if let loaded { reply["loaded"] = .bool(loaded) }
+            return reply
+        }
+        let source = try await FleetSnapshot.read(invoke)
+        #expect(source.reviews == nil)
+        #expect(FleetSnapshot.build(source, scope: scope(), now: now)["reviews"] == nil)
+    }
+
     // MARK: - Scrubbing
 
     @Test("A gateway key, a destination key and local paths in doing_now come out redacted")
@@ -472,7 +515,7 @@ struct FleetSnapshotTests {
             case "list-sessions-live": return ["sessions": .object([:])]
             case "get-agent-snapshot": return snapshot
             case "page-list": throw CallLog.Failure()
-            case "list-reviews": return ["reviews": .array([])]
+            case "list-reviews": return ["reviews": .array([]), "loaded": .bool(true)]
             default: return [:]
             }
         }

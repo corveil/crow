@@ -520,7 +520,7 @@ Per session:
 | `session_uid` | Crow's session id, the same one session-log uploads carry |
 | `name`, `kind`, `status`, `agent_kind` | as `crow list-sessions` has them |
 | `activity` | `working`, `waiting_input`, `needs_approval`, `idle` or `done` (below) |
-| `stuck_reasons` | the reasons `list_stuck_sessions` gives: `waiting_on_input`, `idle_too_long` (an hour), `checks_failing`, `auto_merge_stuck`, `auto_rebase_stuck`; empty once done |
+| `stuck_reasons` | the reasons `list_stuck_sessions` gives: `waiting_on_input`, `idle_too_long` (an hour), `checks_failing`, `auto_merge_stuck`, `auto_rebase_stuck`; empty once done. Left out while the session links a PR whose status crowd hasn't read since it started |
 | `ticket_url`, `pr_url`, `repo` | the session's ticket, its PR (the live PR link, else its `pr` link) and repo |
 | `workspace` | the workspace the opt-in matched |
 | `parent_session_uid` | the session that spawned it, if any |
@@ -543,6 +543,12 @@ each with its title, URL and the number of items waiting on a person (at most
 on this user's review (`crow list-reviews`), with URL, title, repo and when the
 review was requested (at most 200). Either section is left out when crowd
 couldn't read it; Corveil ignores the sections it doesn't store.
+
+**Just after a start.** crowd keeps the reviews and each PR's status in memory
+only, so until its first board poll it doesn't know them. Until then it leaves
+out `reviews`, and `stuck_reasons` for a session that links a PR. Corveil keeps
+what it last had for anything left out, and takes an empty list as final:
+nothing is stuck, or every review is done.
 
 **Scrubbing.** Every string in the snapshot goes through the `ActivityScrubber`
 the MCP tools use, with every destination's key added: a gateway key anywhere is
