@@ -199,7 +199,7 @@ import Testing
         let idle = try Self.functionBody("hydrateWhenIdle", in: source)
         #expect(
             idle.contains("if (activeSurfaceIsAgent()) return;"),
-            "idle hydrate must skip every agent surface, not only fireScrollbackCapture (CROW-1047)")
+            "idle hydrate must skip every agent surface, not only healScrollback (CROW-1047)")
         // Touch must not diverge from the wheel — #777's shim and #824's wheel
         // routing have to agree about who owns the surface.
         #expect(
@@ -273,13 +273,13 @@ import Testing
     }
 
     /// CROW-1048: mid-session capture-pane replay onto an inline agent TUI
-    /// stacks the idle chrome. `fireScrollbackCapture` / `maybeHydrateScrollback`
+    /// stacks the idle chrome. `healScrollback` / `maybeHydrateScrollback`
     /// skip every agent surface; the first-attach heal still runs for inline
     /// agents (`verifyScrollbackAfterAttach`) because that path resizes first.
     /// Scrollback stays at 50k — do not re-introduce the #1008/#1009 cap.
     @Test func inlineAgentSkipsMidSessionHydrateWithoutCappingScrollback() throws {
         let source = try Self.webClientJS()
-        let capture = Self.stripComments(String(try Self.functionBody("fireScrollbackCapture", in: source)))
+        let capture = Self.stripComments(String(try Self.functionBody("healScrollback", in: source)))
         #expect(
             capture.contains("if (activeSurfaceIsAgent()) return;"),
             "mid-session hydrate must skip every agent surface, not only alt-buffer")
@@ -290,6 +290,15 @@ import Testing
         #expect(
             maybe.contains("if (activeSurfaceIsAgent()) return;"),
             "onScroll must not arm the idle heal on an agent TUI")
+        let all = Self.stripComments(String(try Self.functionBody("withAllScrollback", in: source)))
+        #expect(
+            all.contains("if (activeSurfaceIsAgent()) { fn(); return; }"),
+            "search and Select all must not re-capture an agent either")
+        // So an agent can't fetch older lines later: its attach asks for them all.
+        let attach = Self.stripComments(String(try Self.functionBody("attachReplayLines", in: source)))
+        #expect(
+            attach.contains("if (activeSurfaceIsAgent()) return undefined;"),
+            "a short first replay would lose an agent's older lines for good")
         let heal = try Self.functionBody("verifyScrollbackAfterAttach", in: source)
         #expect(
             heal.contains("activeSurfaceIsAgent()") && heal.contains("activeSurfaceUsesAltScreen()"),

@@ -29,9 +29,26 @@ const SIDEBAR_CACHE_KEY = 'crow.sidebar.cache';
 // True when boot restored a cache entry (including an empty sessions list) —
 // distinguishes "remembered empty" from a cold start that should show skeletons.
 let sidebarCacheHit = false;
-// Also called at both auth boundaries (logout, cookie death), so one user's
-// workspace doesn't leak to the next on a shared browser.
+// Every write costs its full size in the browser's storage log, so changes are
+// gathered for this long and written once (crow#2104). The cache only fills the
+// first paint after a launch, so being this old is fine.
+const SIDEBAR_CACHE_WRITE_MS = 60 * 1000;
+// Set while a change waits to be written.
+let sidebarCacheTimer = null;
+// Set by clearSidebarCache: this page writes no cache again until it reloads.
+// A poll that lands between sign-out and the reload would otherwise put the
+// cache back when the page goes away.
+let sidebarCacheClosed = false;
+function cancelSidebarCacheWrite() {
+  if (sidebarCacheTimer) clearTimeout(sidebarCacheTimer);
+  sidebarCacheTimer = null;
+}
+// Called at every auth boundary (both Log out buttons, cookie death), so one
+// user's workspace doesn't leak to the next on a shared browser. Boot also
+// calls it on a cache it can't paint, and then opens the cache again (app.js).
 function clearSidebarCache() {
+  sidebarCacheClosed = true;
+  cancelSidebarCacheWrite();
   try { localStorage.removeItem(SIDEBAR_CACHE_KEY); } catch (_) {}
   sidebarCacheHit = false;
 }
@@ -71,24 +88,52 @@ function restoreSidebarCache() {
     if (data.reviews) boardData.reviews = data.reviews;
     // `loading` is runtime-only and never survives a reload meaningfully: a
     // cache written mid-fetch would otherwise boot showing a spinner that only
-    // a successful `list-tickets` could clear. Also scrubs legacy caches
-    // written before `persistSidebarCache` started stripping it (CROW-771).
+    // a successful `list-tickets` could clear. The cache no longer holds it;
+    // this scrubs one an older build wrote (CROW-771).
     if (boardData.tickets) boardData.tickets.loading = false;
     sidebarCacheHit = true;
   } catch (_) { /* corrupt cache — start empty */ }
 }
+// Something the cache holds may have changed: write it within a minute, or when
+// the page is hidden, whichever comes first.
 function persistSidebarCache() {
+  if (sidebarCacheClosed || sidebarCacheTimer) return;
+  sidebarCacheTimer = setTimeout(writeSidebarCache, SIDEBAR_CACHE_WRITE_MS);
+}
+// Only what the first paint draws: the session rows and the badge counts. The
+// tickets and reviews themselves were most of the cache, and their pages say
+// "Loading…" until the first read (crow#2104). Left out because they move on
+// their own: `loading`, which must not bring a spinner back on the next boot
+// (CROW-771), and `idle_seconds` (sessionsSignatureView).
+function sidebarCacheView() {
+  const { tickets, reviews } = boardData;
+  return {
+    sessions: sessionsSignatureView(sessions),
+    tickets: tickets && { counts: tickets.counts, done_last_24h: tickets.done_last_24h },
+    reviews: reviews && { unseen: reviews.unseen },
+  };
+}
+function writeSidebarCache() {
+  cancelSidebarCacheWrite();
+  // Before the first list-sessions of a cold start the list is empty because
+  // nothing has answered, not because there are no sessions.
+  if (sidebarCacheClosed || (!sessionsLoaded && !sidebarCacheHit)) return;
   try {
-    localStorage.setItem(SIDEBAR_CACHE_KEY, JSON.stringify({
-      sessions,
-      // Strip the runtime-only in-flight flag — a cache written mid-fetch must
-      // not resurrect a spinner on the next boot (CROW-771).
-      tickets: boardData.tickets && Object.assign({}, boardData.tickets, { loading: false }),
-      reviews: boardData.reviews,
-    }));
+    const value = JSON.stringify(sidebarCacheView());
+    if (value !== localStorage.getItem(SIDEBAR_CACHE_KEY)) localStorage.setItem(SIDEBAR_CACHE_KEY, value);
     sidebarCacheHit = true;
   } catch (_) { /* quota / private mode */ }
 }
+// The page may not come back from being hidden, so write what waits. `pagehide`
+// too: not every browser reports a closing page as hidden.
+function flushSidebarCache() { if (sidebarCacheTimer) writeSidebarCache(); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushSidebarCache(); });
+window.addEventListener('pagehide', flushSidebarCache);
+// Another tab signed out and removed the cache: this one must not put it back.
+// `key` is null when all of localStorage was cleared.
+window.addEventListener('storage', (e) => {
+  if (e.key === null || (e.key === SIDEBAR_CACHE_KEY && e.newValue === null)) clearSidebarCache();
+});
 let ticketFilter = 'Backlog'; // pipeline segment ('All' or a status rawValue); default to Backlog so the Tickets view opens on the intake queue (CROW-795). 'All' stays a selectable tab.
 let ticketSearch = ''; // #714: case-insensitive substring on ticket text, composed with ticketFilter
 let reviewSearch = ''; // #714: case-insensitive substring across review text

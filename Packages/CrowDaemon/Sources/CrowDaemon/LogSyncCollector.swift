@@ -231,16 +231,16 @@ struct LogSyncCollector: Sendable {
         _ appState: AppState, only id: UUID?, managerDevRoot: String?
     ) async -> [SessionSnapshot] {
         await MainActor.run {
-            appState.sessions
-                .filter { id == nil || $0.id == id }
-                .map { session in
-                    let managerCwd = session.isManager
-                        ? Self.managerCwd(session, appState: appState, devRoot: managerDevRoot)
-                        : nil
-                    return SessionSnapshot(
-                        session: session, worktrees: appState.worktrees(for: session.id),
-                        producedPR: appState.producedPR(for: session), managerCwd: managerCwd)
-                }
+            let sessions = appState.sessions.filter { id == nil || $0.id == id }
+            let producedPRs = appState.producedPRLookup(for: sessions)
+            return sessions.map { session in
+                let managerCwd = session.isManager
+                    ? Self.managerCwd(session, appState: appState, devRoot: managerDevRoot)
+                    : nil
+                return SessionSnapshot(
+                    session: session, worktrees: appState.worktrees(for: session.id),
+                    producedPR: producedPRs.producedPR(for: session), managerCwd: managerCwd)
+            }
         }
     }
 

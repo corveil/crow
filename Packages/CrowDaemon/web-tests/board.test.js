@@ -25,7 +25,6 @@ const epilogue = `
   ticketsRefreshing(){ return ticketsRefreshing(); },
   get sidebarCacheKey(){return SIDEBAR_CACHE_KEY;},
   clearDaemonRefreshFlag(){ return clearDaemonRefreshFlag(); },
-  persistSidebarCache(){ return persistSidebarCache(); },
   restoreSidebarCache(){ return restoreSidebarCache(); },
   // CROW-982: the reviews board must not chime for the viewer's own approvals.
   // _soundArmed is normally set by a 2.5s timer the harness stubs out, so the
@@ -385,22 +384,15 @@ T.clearDaemonRefreshFlag();
 check('clearing the daemon flag stops the indicator', T.ticketsRefreshing() === false);
 check('clear is idempotent when already false', (() => { T.clearDaemonRefreshFlag(); return T.ticketsRefreshing() === false; })());
 
+// What the cache holds and when it is written: sidebar-cache.test.js.
 console.log('\nSidebar cache never resurrects a spinner across a reload:');
-T.boardData.tickets = Object.assign({}, payload, { loading: true });
-T.persistSidebarCache();                       // cache written mid-fetch
-check('persisted payload has loading stripped',
-  JSON.parse(window.localStorage.getItem(T.sidebarCacheKey) || '{}').tickets.loading === false);
-T.boardData.tickets = { counts: {}, issues: [] };
-T.restoreSidebarCache();                       // …and read back on the next boot
-check('restored payload is not refreshing', T.ticketsRefreshing() === false);
-check('restore kept the rest of the payload', T.boardData.tickets.issues.length === 3);
-
-// A legacy cache written before the strip landed must also be scrubbed.
+// A cache an older build wrote mid-fetch must be scrubbed.
 window.localStorage.setItem(T.sidebarCacheKey, JSON.stringify({
   sessions: [], tickets: Object.assign({}, payload, { loading: true }), reviews: { reviews: [] },
 }));
 T.restoreSidebarCache();
 check('legacy cache with loading:true is scrubbed on restore', T.ticketsRefreshing() === false);
+check('restore kept the rest of the payload', T.boardData.tickets.issues.length === 3);
 
 // ---------------------------------------------------------------------------
 // Reviews board — four groups (CROW-982, CROW-990)

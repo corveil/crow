@@ -137,9 +137,11 @@ extension AutoMergeController {
     func mergeSettingWork(
         sessionID: UUID, byURL: [String: ViewerPR], now: Bool = false
     ) -> (@MainActor (AutoMergeController) async -> Void)? {
-        guard let session = appState.sessions.first(where: { $0.id == sessionID }),
-              let link = appState.links(for: sessionID).first(where: { $0.linkType == .pr }),
-              let pr = byURL[link.url] else { return nil }
+        // The session last: most finished ones' PRs aren't in the poll, and
+        // finding it walks them all.
+        guard let link = appState.links(for: sessionID).first(where: { $0.linkType == .pr }),
+              let pr = byURL[link.url],
+              let session = appState.sessions.first(where: { $0.id == sessionID }) else { return nil }
         guard pr.state == "OPEN" else {
             settingInLine(sessionID: sessionID, prURL: link.url)
             return nil

@@ -958,8 +958,21 @@ function handleTerminalKey(e) {
     e.preventDefault();
     e.stopPropagation();
     textPrompt('Find in terminal', '', { okLabel: 'Find' }).then((q) => {
-      if (q && searchAddon) { try { searchAddon.findNext(q); } catch (_) {} }
+      if (!q || !searchAddon) return;
+      const find = () => { try { return searchAddon.findNext(q); } catch (_) { return false; } };
+      // With the older lines here, a match costs no download. Only a miss does:
+      // the text may be in lines the live stream dropped.
+      if (scrollbackPartial || !find()) withAllScrollback(find);
     });
+    return false;
+  }
+  // Cmd+A on a Mac is xterm's own "select all", which can only select the lines
+  // it has. Fetch the older ones first, like the menu's Select all.
+  if (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'a' || e.key === 'A')
+      && scrollbackIncomplete() && forceSelectModifierLabel() === '⌥') {
+    e.preventDefault();
+    e.stopPropagation();
+    withAllScrollback(() => term.selectAll());
     return false;
   }
   if (switcherBindingOpens(e, uiConfig.switcherBinding)) {
@@ -998,8 +1011,13 @@ function showTerminalMenu(e) {
   if (sel) items.push({ label: 'Copy', action: () => copyToClipboard(sel) });
   items.push({ label: 'Paste', action: pasteIntoTerminal });
   if (selectedId) items.push({ label: 'Attach file…', action: openTerminalFilePicker });
-  items.push({ label: 'Select all', action: () => term.selectAll() });
-  items.push({ label: 'Clear', action: () => term.clear() });
+  items.push({ label: 'Select all', action: () => withAllScrollback(() => term.selectAll()) });
+  items.push({ label: 'Clear', action: () => {
+    term.clear();
+    scrollbackPartial = false;
+    scrollbackDirty = false;
+    scrollbackCleared = true;
+  } });
   items.push({ label: 'Reload terminal', action: reloadTerminalWithFreshFlags });
   if (typeof appendTuiMenuItems === 'function') appendTuiMenuItems(items);
   const menu = el('div', 'ctx-menu');
@@ -1064,23 +1082,63 @@ function terminalSocketPath() {
 // has been parsed, put them back at that distance. Use distance from the bottom,
 // not the absolute line: a hydrate can bring back older lines at the top, which
 // moves every absolute index while the tail stays put.
-let replayScrollAnchor = null; // { linesFromBottom } between an ED3 and the end of its message
+//
+// The distance alone is right only while xterm holds every line the pane does.
+// The live stream is thinned (CROW-934), so after a burst the same text sits
+// further up in the replay than it did in xterm. So remember the rows the reader
+// had in front of them too, and look for those first. This is what lets a reader
+// at the very top ask for older lines and stay on the line they were reading:
+// without the text, a few hundred thinned rows would put them near the bottom of
+// a 20k history (#1435 review), which is why line 1 used to be left alone.
+let replayScrollAnchor = null; // { linesFromBottom, viewportY, rows, selection } between an ED3 and the end of its message
+const ANCHOR_ROWS = 10; // rows compared: enough to tell one build-log line from the next
+
+function bufferRowText(buf, row) {
+  const line = typeof buf.getLine === 'function' ? buf.getLine(row) : null;
+  return line ? line.translateToString(true) : null;
+}
 
 function noteScrollbackClear(params) {
   const arr = params && params.params ? params.params : params; // same shapes swallowMouseMode takes
   const first = arr && arr.length ? arr[0] : 0;
   if ((Array.isArray(first) ? first[0] : first) !== 3) return false;
   const buf = term && term.buffer && term.buffer.active;
-  // `viewportY > 0`: a reader parked on line 1 is the CROW-934 arrival-at-top
-  // hydrate asking for OLDER lines, and the rebuild already leaves them on the
-  // oldest ones (ydisp stays 0). Anchoring there would keep "how tall the local
-  // buffer was" from the live edge. A shell's local buffer is thinned (a few
-  // hundred of 20k lines), so that would park the reader near the bottom of the
-  // real history instead of at what they asked for (#1435 review).
-  if (replayScrollAnchor === null && buf && buf.viewportY > 0 && buf.viewportY < buf.baseY) {
-    replayScrollAnchor = { linesFromBottom: buf.baseY - buf.viewportY };
+  if (replayScrollAnchor === null && buf && buf.viewportY < buf.baseY) {
+    const rows = [];
+    for (let i = 0; i < ANCHOR_ROWS; i++) rows.push(bufferRowText(buf, buf.viewportY + i));
+    replayScrollAnchor = {
+      linesFromBottom: buf.baseY - buf.viewportY,
+      viewportY: buf.viewportY,
+      rows,
+      selection: typeof term.getSelectionPosition === 'function' ? term.getSelectionPosition() : null,
+    };
   }
   return false; // xterm still performs the clear
+}
+
+// The row of `buf` where the anchor's rows start, or null when they are gone.
+// Searches outward from `near`, and wants the longest run of matching rows, so
+// a blank or repeated first row doesn't win over the real place. The rows after
+// the first may differ: thinned output has lines missing between them.
+function findAnchorRows(buf, rows, near) {
+  if (!rows.some((t) => t)) return null; // nothing but blank rows: no place to recognize
+  let best = null;
+  let bestRun = 0;
+  const last = buf.baseY;
+  for (let d = 0; d <= last; d++) {
+    for (const row of d === 0 ? [near] : [near - d, near + d]) {
+      if (row < 0 || row > last) continue;
+      let run = 0;
+      let text = false;
+      while (run < rows.length && rows[run] !== null && bufferRowText(buf, row + run) === rows[run]) {
+        text = text || rows[run] !== '';
+        run += 1;
+      }
+      if (run === rows.length) return row;
+      if (text && run > bestRun) { best = row; bestRun = run; }
+    }
+  }
+  return best;
 }
 
 // Write callback for every socket message. A no-op unless that message carried
@@ -1091,7 +1149,37 @@ function restoreReplayScroll() {
   if (!anchor || !term || typeof term.scrollToLine !== 'function') return;
   const buf = term.buffer && term.buffer.active;
   if (!buf) return;
-  term.scrollToLine(Math.max(0, buf.baseY - anchor.linesFromBottom));
+  const byDistance = Math.max(0, buf.baseY - anchor.linesFromBottom);
+  const found = findAnchorRows(buf, anchor.rows, byDistance);
+  term.scrollToLine(found === null ? byDistance : found);
+  // The rebuild drops xterm's selection. Put it back on the same text, so
+  // selecting upward past the lines we have doesn't lose what was selected.
+  const sel = anchor.selection;
+  if (!sel || found === null || typeof term.select !== 'function') return;
+  const startRow = sel.start.y + found - anchor.viewportY;
+  const length = (sel.end.y - sel.start.y) * term.cols + sel.end.x - sel.start.x;
+  if (startRow >= 0 && length > 0) term.select(sel.start.x, startRow, length);
+}
+
+// Synchronized output (DEC 2026): xterm draws nothing between the two. A replay
+// rebuilds the buffer from its first line, so without this a scrolled-up reader
+// watches the oldest lines flash past before they are put back.
+const SYNC_OUTPUT_ON = '\x1b[?2026h';
+const SYNC_OUTPUT_OFF = '\x1b[?2026l';
+
+// Hand one socket message to xterm.
+function writeTerminalFrame(data) {
+  const bytes = new Uint8Array(data);
+  const replay = isReplayFrame(bytes);
+  noteTerminalFrame(replay, bytes);
+  const buf = term.buffer && term.buffer.active;
+  const hold = replay && !!buf && buf.viewportY < buf.baseY;
+  if (hold) term.write(SYNC_OUTPUT_ON);
+  term.write(bytes, () => {
+    restoreReplayScroll();
+    if (hold) term.write(SYNC_OUTPUT_OFF);
+    if (replay) noteReplayDrawn();
+  });
 }
 
 function connectTerminalWs() {
@@ -1127,7 +1215,7 @@ function connectTerminalWs() {
     applyTermFit();
     if (typeof tuiBindOnOpen === 'function') tuiBindOnOpen();
     if (activeTerminal) {
-      selectWindow(activeTerminal.window);
+      requestReplay(attachReplayLines());
       // Keep the attach bookkeeping truthful after any (re)connect — initial
       // connect, reloadTerminal, or a dropped-socket auto-reconnect (#673).
       attachedWindow = activeTerminal.window;
@@ -1144,8 +1232,7 @@ function connectTerminalWs() {
     // select-window. Drop those frames while the empty state is up.
     if (terminalDetached) return;
     if (event.data instanceof ArrayBuffer) {
-      term.write(new Uint8Array(event.data), restoreReplayScroll);
-      noteTerminalFrame(); // CROW-934 scrollback re-sync bookkeeping
+      writeTerminalFrame(event.data);
       // Fade the skeleton out once the first real content has landed — rAF so
       // the hide follows the paint, not precedes it.
       if (!painted) { painted = true; requestAnimationFrame(hideTerminalSkeleton); }
@@ -1301,77 +1388,76 @@ function selectWindow(win, opts) {
     const msg = { type: 'select-window', window: win };
     if (opts && opts.replay === false) msg.replay = false;
     if (opts && opts.repaint) msg.repaint = true;
+    if (opts && opts.lines) msg.lines = opts.lines;
     termWs.send(JSON.stringify(msg));
   }
 }
 
-// CROW-934: re-sync a scrollback surface's history from tmux's pane.
+// CROW-934: keep a shell's local history true to tmux's pane.
 //
-// tmux collapses pane redraws when the attached client can't drain them fast
-// enough, and the browser IS that slow client. Measured against the bundled
-// config: `seq 1 20000` leaves all 19 989 lines in the pane's own history, but
-// a browser-paced reader receives only ~337 of them (a raw reader gets 19 768).
-// So the local xterm buffer is NOT a faithful copy of the pane — scroll-up hits
-// its top after a few screens while tmux still holds the rest, and the middle
-// grows holes as thinned live output accumulates (CROW-1026).
+// Two things leave xterm with less than the pane holds.
 //
-// crowd's `select-window` reply carries the authoritative copy
-// (`capture-pane -pe -S -50000`, CROW-606) and REBUILDS the buffer in place, so
-// re-requesting it is idempotent. It already ran on connect and on a tab CHANGE
-// (attachWindow → reload for shells, in-place select-window for agents),
-// which is why switching away and back "fixed" the history — but the tab
-// you sit on never re-synced.
+//   * The attach asks only for the newest ATTACH_REPLAY_LINES. A full history is
+//     megabytes, it arrives as one message, and everything typed waits behind it
+//     on the same socket. On a slow link that left the terminal dead for tens of
+//     seconds after every page load and reconnect.
+//   * tmux collapses pane redraws when the attached client can't drain them fast
+//     enough, and the browser IS that slow client. Measured against the bundled
+//     config: `seq 1 20000` leaves all 19 989 lines in the pane's own history,
+//     but a browser-paced reader receives only ~337 of them (a raw reader gets
+//     19 768). So output that arrived live may have holes (CROW-1026).
 //
-// Two triggers: reaching the top of the local buffer (asking for older lines)
-// and, since CROW-1026, going idle parked on a hole mid-buffer. Only a PLAIN
-// SHELL is eligible. An agent surface — alt-buffer OR inline — must not
-// mid-session re-capture (CROW-1048). Cursor never issues smcup; its live
-// bytes ARE the transcript. Re-injecting capture-pane onto that already-painted
-// chrome is how the idle/prompt tip, model line, and cwd stack after every
-// tool call (and when scrolling history). #1010 kept the unified 50k so the
-// wheel still works; connect/reload and in-place agent switches still restore
-// that history through select-window (CROW-606; switches replay again since
-// CROW-1403). Only a true alt-buffer agent was already excluded server-side
-// (capture returns just the viewport); CROW-1048 extends the skip to inline
-// agents for a different reason: the replay is harmful, not empty.
+// crowd's `select-window` reply carries the authoritative copy (`capture-pane`,
+// CROW-606) and REBUILDS the buffer in place, so asking again is idempotent.
+// There are three reasons to ask:
 //
-// Two independent brakes, because `onScroll` is NOT a user-scroll event: xterm's
-// BufferService.scroll ends in an unconditional `this._onScroll.fire(ydisp)`, so
-// it fires for every line pushed at the bottom, and a viewport the user parked
-// at the top stays pinned at `ydisp === 0` (`Math.max(ydisp - 1, 0)` once the
-// buffer is full). Reading early output while a build keeps printing therefore
-// satisfies every guard on every output line. Without a brake each capture
-// re-armed the next one — two tmux spawns and the whole 50k history per round
-// trip, indefinitely (#935 review).
+//   * The reader reached the top and lines are missing: fetch all of it.
+//   * The reader scrolled up into live output: fetch the newest lines again,
+//     which fills the holes (`healScrollback`).
+//   * ⌘F and Select all work on the lines xterm has, so they fetch what is
+//     missing first (`withAllScrollback`).
 //
-//   * Arriving at the top is a TRANSITION, not a position. xterm pins a
-//     top-parked viewport at `ydisp === 0` while output streams, so "still at
-//     the top" fires forever; "just got here" fires once per visit and covers
-//     the wheel, touch, the scrollbar and Shift+PageUp alike.
-//   * `lastHydrateAt` is the backstop if that ever fires more than expected.
-//   * `scrollbackFullySynced` latches off entirely once a capture comes back
-//     with nothing new, until the viewport leaves the top. That is also what
-//     keeps the one speculative capture per tab (the connect replay already left
-//     the buffer authoritative, but we can't tell that without asking) from
-//     repeating.
+// Nothing is fetched for a reader at the live edge. Until this was so, a
+// command whose output scrolled was followed 400 ms later by the full history.
+//
+// Only a PLAIN SHELL is eligible. An agent surface, alt-buffer OR inline, must
+// not mid-session re-capture (CROW-1048). Cursor never issues smcup; its live
+// bytes ARE the transcript, and re-injecting capture-pane onto that already-
+// painted chrome is how the idle prompt tip, model line, and cwd stacked after
+// every tool call. So an agent can't fetch older lines later, and its attach
+// still asks for everything (`attachReplayLines`).
+//
+// `onScroll` is NOT a user-scroll event: xterm fires it for every line pushed at
+// the bottom, and a viewport the user parked at the top stays pinned at
+// `ydisp === 0`. Three brakes keep that from becoming a capture per output line
+// (#935 review):
+//
+//   * One replay at a time (`replayWait`).
+//   * A heal needs output with possible holes (`scrollbackDirty`) in view: rows
+//     down to `scrollbackSyncMark` came from a replay and have no holes.
+//   * Heals are HYDRATE_MIN_INTERVAL_MS apart, and so is a fetch of everything
+//     because of holes, which also happens only once per arrival at the top.
+//     Fetching the lines a short replay left out isn't held to that: once it
+//     lands, there are none left to fetch.
+const ATTACH_REPLAY_LINES = 2000;
 const HYDRATE_MIN_INTERVAL_MS = 5000;
-// A flight ends this long after the last frame, but never later than
-// HYDRATE_MAX_FLIGHT_MS after it armed. The cap is load-bearing: frames are not
-// batched (one WS binary frame per PTY read chunk), so on a shell printing more
-// often than the quiet window, an extend-only settle would never fire and
-// `hydratingScrollback` would latch true for the life of the socket — silently
-// disabling the feature on exactly the workload it exists for (#935 review).
-const HYDRATE_QUIET_MS = 150;
-const HYDRATE_MAX_FLIGHT_MS = 3000;
-let scrollbackDirty = true; // live output may have dropped lines since the last sync
-let hydratingScrollback = false;
-let hydrateSettleTimer = null;
-let hydrateArmedAt = 0; // start of the current flight, for the absolute deadline
-let hydrateBaseY = 0; // scrollback depth when the capture was armed
-let hydrateSawReplay = false; // did any bytes actually land during the flight?
-let scrollbackFullySynced = false; // last capture returned nothing new
+// How long to wait for a replay that never comes: crowd sends none when tmux
+// can't be read. Long, because a full history takes over a minute at 50 KB/s and
+// asking twice only makes it later.
+const REPLAY_WAIT_MAX_MS = 120000;
+let replayWait = null; // { lines, then } while a replay we asked for is on its way
+let replayWaitTimer = null;
+let scrollbackPartial = false; // the last replay stopped short of the pane's oldest line
+let scrollbackDirty = true; // live output since the last replay may have lines missing
+let scrollbackSyncMark = null; // xterm marker: every row down to it came from a replay
+// The menu's Clear emptied this page's buffer, and no replay has filled it since.
+// The pane still holds what was cleared, so a fetch would bring all of it back:
+// Select all would copy 50,000 old lines instead of the last command's output.
+let scrollbackCleared = false;
+let topFetchDue = false; // the reader reached the top while lines were missing
 let lastHydrateAt = 0;
 let lastViewportY = 0; // previous scroll position, to detect arrival at the top
+let lastAtLiveEdge = true; // ...and leaving the bottom
 
 // CROW-1027: post-attach scrollback self-heal. The reload/attach fits (resizes)
 // the pane immediately before select-window replays it, so `capture-pane` can run
@@ -1385,77 +1471,145 @@ const SCROLLBACK_HEAL_MAX = 2; // bounded re-captures — accept a genuine one-s
 let scrollbackHealTimer = null;
 let scrollbackHealLeft = 0;
 
-// CROW-1026: arrival-at-top is not the only place a hole appears — the thinned
-// live stream drops lines anywhere in the middle, and the user may be parked on
-// one. Debounce off `onScroll` (which also fires for every line pushed at the
-// bottom): the timer re-arms on each scroll AND each output frame, so it fires
-// exactly once, only after scrolling AND output have both gone quiet. During a
-// streaming build it never fires; when the user stops on a mid-buffer hole it
-// re-captures once, subject to every brake the arrival path uses.
+// CROW-1026: the reader can stop on a hole anywhere. Debounce off `onScroll`:
+// the timer re-arms on each scroll AND each output line, so it fires once, only
+// after both have gone quiet.
 const HYDRATE_SCROLL_IDLE_MS = 400;
 let hydrateIdleTimer = null;
 
-// The flight ends this long after the last frame, but never later than the
-// arm-time deadline. There is deliberately NO viewport restore here: the replay
-// rebuilds the buffer while `isUserScrolling` is true (which the trigger's
-// `viewportY === 0 && baseY > 0` guards imply), and every write then takes
-// `isUserScrolling || i.ydisp++` / `isUserScrolling && (ydisp = max(ydisp-1,0))`,
-// so `ydisp` stays pinned at 0 — the rebuild leaves the user on the oldest lines
-// by itself. A `scrollToTop()` here would be `Viewport.scrollLines(-0)`, the same
-// scrollTop, hence a no-op on that path; the ONLY way to reach it non-inert is
-// the user leaving the top mid-flight (the #668 pill calls `scrollToBottom()`,
-// clearing `isUserScrolling` so `ydisp` tracks the bottom), where it would yank
-// them off the live prompt to line 1 of a 20k buffer. It never helps and acts
-// only when acting is wrong, so it is gone (#935 review round 3). The CROW-1403
-// replay anchor (noteScrollbackClear) also leaves this path alone: it does not
-// anchor a reader on line 1, so the arrival hydrate still lands on the oldest
-// lines.
-function scheduleHydrateSettle(ms) {
-  clearTimeout(hydrateSettleTimer);
-  const remaining = hydrateArmedAt + HYDRATE_MAX_FLIGHT_MS - Date.now();
-  hydrateSettleTimer = setTimeout(() => {
-    hydratingScrollback = false;
-    const buf = term && term.buffer && term.buffer.active;
-    if (hydrateSawReplay) {
-      // Nothing deeper came back → the local buffer already matches the pane, so
-      // stop asking until the viewport moves off the top.
-      if (buf && buf.baseY <= hydrateBaseY) scrollbackFullySynced = true;
-    } else {
-      // An empty flight proves nothing — neither that we synced (so no latch)
-      // nor that the buffer is clean. Arming cleared `scrollbackDirty` on the
-      // premise of a sync that never happened; put it back so a retry is
-      // possible without waiting for live output.
-      scrollbackDirty = true;
-    }
-  }, Math.max(0, Math.min(ms, remaining)));
+// How much history an attach asks for: ATTACH_REPLAY_LINES further up than the
+// reader, which leaves room for output printed while disconnected. undefined is
+// all of it, for an agent. A reader far up must not cost the whole history again
+// on every reconnect: crowd closes a socket whose ping waits more than 30
+// seconds, so on a very slow link each of those replays ended in the next one.
+function attachReplayLines() {
+  if (activeSurfaceIsAgent()) return undefined;
+  const buf = term && term.buffer && term.buffer.active;
+  return ATTACH_REPLAY_LINES + (buf ? buf.baseY - buf.viewportY : 0);
 }
 
-// The socket's per-frame bookkeeping, named so the tests can drive the real
-// thing rather than a stand-in (the extend-forever bug above lived here and the
-// suite modelled only the `else` branch, so it couldn't see it).
-function noteTerminalFrame() {
-  // While a re-sync is in flight these bytes are (or accompany) the replay —
-  // record that one landed and hold the settle open until the rebuild is quiet.
-  // Otherwise they're live output, which tmux may again have thinned, so the
-  // next arrival at the top should re-sync.
-  if (hydratingScrollback) { hydrateSawReplay = true; scheduleHydrateSettle(HYDRATE_QUIET_MS); }
-  else scrollbackDirty = true;
+// Ask crowd for the pane's newest `lines` rows of history (all of it without).
+// `then` runs once they are drawn.
+function requestReplay(lines, then) {
+  if (!activeTerminal || activeTerminal.window == null) return;
+  if (!termWs || termWs.readyState !== WebSocket.OPEN) return;
+  replayWait = { lines, then: then ? [then] : [] };
+  clearTimeout(replayWaitTimer);
+  replayWaitTimer = setTimeout(finishReplayWait, REPLAY_WAIT_MAX_MS);
+  setHistoryLoading(!activeSurfaceIsAgent());
+  selectWindow(activeTerminal.window, { lines });
+}
+
+function finishReplayWait() {
+  const wait = replayWait;
+  replayWait = null;
+  clearTimeout(replayWaitTimer);
+  replayWaitTimer = null;
+  setHistoryLoading(false);
+  if (wait) for (const fn of wait.then) fn();
+}
+
+// Shows "Loading earlier output…" over the top rows. CSS waits a moment before
+// it appears, so a fast link never flashes it.
+function setHistoryLoading(on) {
+  const wrap = document.getElementById('terminal-wrap');
+  if (wrap) wrap.classList.toggle('history-loading', on);
+}
+
+// Every replay starts with TERM_BUFFER_CLEAR, and nothing else on this socket
+// does: tmux never forwards an ED3 (see noteScrollbackClear).
+function isReplayFrame(bytes) {
+  for (let i = 0; i < TERM_BUFFER_CLEAR.length; i++) {
+    if (bytes[i] !== TERM_BUFFER_CLEAR.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+// Output that stays on one row: what typing and editing a command line looks
+// like. Text, CR, BS, BEL, and the sequences tmux uses for them.
+const ROW_TEXT = /^(?:[\x08\x0d\x07\x20-\x7e\x80-\xff]|\x1b\[[0-9;]*[@CDGKPXm]|\x1b\[\?(?:12|25|2026)[hl]|\x1b\(B)*$/;
+
+// Whether a message may mean lines left the screen, which are the only ones that
+// can be missing. That takes a line feed, a scroll, or a redraw that visits other
+// rows, so anything not known to stay on the cursor's row counts. A wrong guess
+// costs one fetch too many, never a line missing without a word. What the screen
+// looks like afterwards says nothing: Ctrl-L leaves the same prompt whatever was
+// printed before it. Nor does how far the buffer grew: tmux repaints instead of
+// scrolling, so a burst of 2,000 lines adds 0 to 6 rows.
+function mayLeaveCursorRow(bytes) {
+  let text = '';
+  for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+  return !ROW_TEXT.test(text);
+}
+
+// Per-message bookkeeping, in the order the messages arrive. A replay was
+// captured after everything sent before it, so only later output can have holes.
+function noteTerminalFrame(replay, bytes) {
+  if (replay) scrollbackDirty = false;
+  else if (!scrollbackDirty) scrollbackDirty = mayLeaveCursorRow(bytes);
+}
+
+// A replay is in the buffer and the reader is back in place.
+function noteReplayDrawn() {
+  const buf = term && term.buffer && term.buffer.active;
+  if (!buf) return;
+  // A cut-off replay is exactly `lines` of history plus the pane's screen. An
+  // older crowd ignores `lines` and sends everything; that reads as cut off too,
+  // and costs one more fetch if the reader goes to the top.
+  const lines = replayWait && replayWait.lines;
+  scrollbackPartial = !!lines && buf.baseY + term.rows >= lines;
+  scrollbackCleared = false;
+  // On the last row of history, not on the screen: xterm drops a marker when its
+  // row is erased, and tmux erases the screen's rows all the time.
+  if (scrollbackSyncMark) scrollbackSyncMark.dispose();
+  scrollbackSyncMark = buf.baseY > 0 && typeof term.registerMarker === 'function'
+    ? term.registerMarker(-buf.cursorY - 1) : null;
+  topFetchDue = false;
+  lastViewportY = buf.viewportY;
+  lastAtLiveEdge = buf.viewportY >= buf.baseY;
+  finishReplayWait();
+  // The attach check waits for this rather than asking again while the first
+  // replay is still on its way.
+  if (scrollbackHealLeft > 0 && scrollbackHealTimer === null) verifyScrollbackAfterAttach();
+  // They may have reached the top while this was on its way.
+  if (scrollbackPartial && buf.viewportY === 0) maybeHydrateScrollback();
+}
+
+function fetchAllScrollback(then) {
+  scrollbackPartial = false; // so a wait that gives up doesn't ask again
+  requestReplay(undefined, then);
+}
+
+// Whether a shell's buffer may lack lines the pane has: older ones not fetched
+// yet, or live output that came thinned. What the user cleared isn't missing.
+function scrollbackIncomplete() {
+  return !activeSurfaceIsAgent() && !scrollbackCleared && (scrollbackPartial || scrollbackDirty);
+}
+
+// Run `fn` once xterm holds the pane's whole history: right away when it does.
+function withAllScrollback(fn) {
+  if (activeSurfaceIsAgent()) { fn(); return; }
+  if (replayWait) {
+    replayWait.then.push(replayWait.lines ? () => withAllScrollback(fn) : fn);
+    return;
+  }
+  if (!scrollbackIncomplete() || !termWs || termWs.readyState !== WebSocket.OPEN) { fn(); return; }
+  fetchAllScrollback(fn);
 }
 
 // Shared by reloadTerminal and the onclose auto-reconnect: both tear the socket
-// down, and a sync left in flight across one would have the fresh attach's own
-// replay consumed as its replay.
+// down, and a replay still on its way is lost with it.
 function resetScrollbackSync() {
-  clearTimeout(hydrateSettleTimer);
-  hydrateSettleTimer = null;
   clearTimeout(hydrateIdleTimer); // CROW-1026: drop a pending mid-buffer re-sync too
   hydrateIdleTimer = null;
-  hydratingScrollback = false;
-  hydrateSawReplay = false;
-  scrollbackFullySynced = false;
+  if (replayWait) replayWait.then = []; // meant for the buffer being left
+  finishReplayWait();
   scrollbackDirty = true;
+  scrollbackCleared = false;
+  topFetchDue = false;
   lastHydrateAt = 0; // the new surface gets its own budget, not the old one's
   lastViewportY = 0; // ...and its own scroll history, not the old one's position
+  lastAtLiveEdge = true;
   // CROW-1027: drop any pending self-heal — a fresh attach arms its own.
   clearTimeout(scrollbackHealTimer);
   scrollbackHealTimer = null;
@@ -1477,6 +1631,10 @@ function armScrollbackHeal() {
 // full history and the wheel comes back. A healthy buffer (`baseY > 0`) sends
 // nothing. Bounded by scrollbackHealLeft so a genuinely one-screen pane is accepted
 // rather than re-captured forever.
+//
+// Only a replay that has been drawn can be judged. `baseY === 0` while the first
+// one is still on its way is not a one-screen pane, and asking again then only
+// makes the wait longer.
 function verifyScrollbackAfterAttach() {
   scrollbackHealTimer = null;
   if (!term || !activeTerminal) return;
@@ -1485,95 +1643,90 @@ function verifyScrollbackAfterAttach() {
   // agent — Cursor, or an inline-rendering Claude build (CROW-1023) — keeps the
   // unified 50k and CAN land on a one-screen buffer after a resize-then-capture
   // attach, so connect/reload still heals. This is NOT the same gate as
-  // fireScrollbackCapture: that skip is mid-session (CROW-1048); this heal is
+  // maybeHydrateScrollback: that skip is mid-session (CROW-1048); this heal is
   // first-attach only and is not armed from switchAgentWindow.
   if (activeSurfaceIsAgent() && activeSurfaceUsesAltScreen()) return;
   if (activeTerminal.window == null) return;
   if (!termWs || termWs.readyState !== WebSocket.OPEN) return;
   const buf = term.buffer && term.buffer.active;
   if (!buf || buf.type === 'alternate') return;
-  if (buf.baseY > 0) return; // scrollback present → healthy, stop
-  if (scrollbackHealLeft <= 0) return; // exhausted → accept a real one-screen pane
+  if (replayWait) return; // noteReplayDrawn calls back
+  if (buf.baseY > 0 || scrollbackHealLeft <= 0) { // healthy, or a real one-screen pane
+    scrollbackHealLeft = 0;
+    return;
+  }
   scrollbackHealLeft -= 1;
-  selectWindow(activeTerminal.window); // re-capture against the now-settled pane
+  requestReplay(attachReplayLines()); // re-capture against the now-settled pane
   scrollbackHealTimer = setTimeout(verifyScrollbackAfterAttach, SCROLLBACK_HEAL_MS);
 }
 
-// Shared arm tail for both hydrate triggers (arrival-at-top and the CROW-1026
-// scroll-idle mid-buffer heal). The caller has already decided this surface has a
-// hole worth re-fetching; here we apply the surface/socket/cooldown brakes and, if
-// they pass, arm exactly one authoritative re-capture.
-function fireScrollbackCapture(buf) {
-  if (!activeTerminal || activeTerminal.window == null) return;
-  // Agent TUIs must not mid-session re-capture (CROW-1048). An alt-buffer
-  // Claude has nothing to fetch (capture is the live frame). An inline agent
-  // (Cursor) keeps the unified 50k, but replaying that pane onto an already-
-  // painted TUI deposits a second chrome copy — the #1014 sediment. Shells
-  // still hydrate: their live stream is a thinned log, not a repainting TUI.
-  if (activeSurfaceIsAgent()) return;
-  if (!termWs || termWs.readyState !== WebSocket.OPEN) return;
+// Fill holes the thinned live stream left where the reader is looking. Asks for
+// the newest lines only, at least down from where they are, so it costs the same
+// whatever the pane holds. Older lines they had fetched go with it; the top
+// fetches those again.
+function healScrollback() {
+  if (activeSurfaceIsAgent()) return; // CROW-1048
+  if (replayWait || !scrollbackDirty) return;
+  const buf = term.buffer.active;
+  const mark = scrollbackSyncMark;
+  if (mark && !mark.isDisposed && buf.viewportY + term.rows <= mark.line + 1) return;
   const now = Date.now();
-  if (now - lastHydrateAt < HYDRATE_MIN_INTERVAL_MS) return;
+  const wait = lastHydrateAt + HYDRATE_MIN_INTERVAL_MS - now;
+  if (wait > 0) { scheduleHydrateIdle(wait); return; }
   lastHydrateAt = now;
-  hydratingScrollback = true;
-  scrollbackDirty = false;
-  hydrateArmedAt = now;
-  hydrateBaseY = buf.baseY;
-  hydrateSawReplay = false;
-  scheduleHydrateSettle(2000);
-  selectWindow(activeTerminal.window);
+  requestReplay(Math.max(ATTACH_REPLAY_LINES, buf.baseY - buf.viewportY + term.rows));
 }
 
-// CROW-1026: (re)arm the scroll-idle mid-buffer heal. Debounced off `onScroll`,
-// which also fires for every line pushed at the bottom — so a streaming build
-// keeps pushing the deadline out and this never fires mid-stream; it fires once
-// when scrolling AND output have both gone quiet.
-function scheduleHydrateIdle() {
+// The reader is at the top: fetch everything when lines are missing.
+function hydrateTop() {
+  if (replayWait) return; // noteReplayDrawn looks again
+  if (!scrollbackPartial) {
+    if (!topFetchDue) return;
+    const now = Date.now();
+    const wait = lastHydrateAt + HYDRATE_MIN_INTERVAL_MS - now;
+    if (wait > 0) { scheduleHydrateIdle(wait); return; }
+    lastHydrateAt = now;
+  }
+  topFetchDue = false;
+  fetchAllScrollback();
+}
+
+function scheduleHydrateIdle(ms) {
   clearTimeout(hydrateIdleTimer);
-  hydrateIdleTimer = setTimeout(hydrateWhenIdle, HYDRATE_SCROLL_IDLE_MS);
+  hydrateIdleTimer = setTimeout(hydrateWhenIdle, ms);
 }
 
-// Heal a hole the user parked on mid-buffer, without a trip to line 1. The arrival
-// path owns viewportY 0; this owns everything below it. Every brake the arrival
-// path uses still applies (in-flight, latch, dirty, cooldown, settle), so #935's
-// extend-forever cannot return: a heal that finds new lines leaves scrollbackDirty
-// false until fresh output dirties it, and one that finds nothing new latches via
-// the unchanged settle. Unlike the arrival path, the reader is not on line 1, so
-// the CROW-1403 replay anchor puts them back at the same distance from the live
-// edge after the rebuild, instead of at the top of the healed history.
 function hydrateWhenIdle() {
   if (!term) return;
   if (activeSurfaceIsAgent()) return; // defense in depth (CROW-1048 / #1047)
   const buf = term.buffer.active;
-  if (buf.viewportY === 0) return; // the top is the arrival path's job
-  if (hydratingScrollback) return;
-  if (scrollbackFullySynced || !scrollbackDirty) return;
-  if (buf.baseY === 0) return;
-  fireScrollbackCapture(buf);
+  if (buf.viewportY >= buf.baseY) return; // nobody is reading history
+  if (buf.viewportY === 0 && !scrollbackCleared) hydrateTop(); // arrived during the cooldown
+  else healScrollback();
 }
 
 function maybeHydrateScrollback() {
   if (!term) return;
-  // CROW-1048: don't even arm the idle timer on an agent TUI. fireScrollbackCapture
-  // would no-op, but onScroll fires per output line and a 400ms timer per line
+  // CROW-1048: don't even arm the idle timer on an agent TUI. Agents never
+  // re-capture, but onScroll fires per output line and a 400ms timer per line
   // is wasted work — and a future edit that widened the capture gate would
   // silently re-stack Cursor chrome after every tool call.
   if (activeSurfaceIsAgent()) return;
-  scheduleHydrateIdle(); // CROW-1026: any scroll/frame re-arms the mid-buffer heal
   const buf = term.buffer.active;
+  const atLiveEdge = buf.viewportY >= buf.baseY;
   const arrivedAtTop = buf.viewportY === 0 && lastViewportY !== 0;
+  const leftLiveEdge = lastAtLiveEdge && !atLiveEdge;
   lastViewportY = buf.viewportY;
-  if (hydratingScrollback) return;
-  // Leaving the top re-arms the latch — there is new ground to cover next time.
-  if (buf.viewportY !== 0) { scrollbackFullySynced = false; return; }
-  // Parked at the top rather than newly arrived: xterm fires onScroll for every
-  // line pushed at the bottom, and pins ydisp at 0 while the user sits there.
-  if (!arrivedAtTop) return;
-  if (scrollbackFullySynced || !scrollbackDirty) return;
-  // `baseY > 0` is load-bearing: on a tab that has printed less than one screen
-  // viewportY is permanently 0, so there is no scrollback to go fetch.
-  if (buf.baseY === 0) return;
-  fireScrollbackCapture(buf);
+  lastAtLiveEdge = atLiveEdge;
+  if (atLiveEdge) return; // includes `baseY === 0`: no history to look at
+  scheduleHydrateIdle(HYDRATE_SCROLL_IDLE_MS);
+  if (buf.viewportY === 0 && !scrollbackCleared) {
+    if (arrivedAtTop) topFetchDue = scrollbackIncomplete();
+    hydrateTop();
+  } else {
+    topFetchDue = false;
+    if (leftLiveEdge || arrivedAtTop) healScrollback();
+  }
 }
 
 // Which tmux window this shared surface shows changes on both a terminal-tab

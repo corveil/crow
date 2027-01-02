@@ -418,7 +418,7 @@ func snapshotLiveSessions(
         // agree by construction (CROW-1439). Never an all-zeros aggregate — the
         // web renders the strip only when this key is present.
         let analytics: SessionAnalyticsDTO?
-        if appState.isManagerSession(id) {
+        if session.isManager {
             if let week = appState.currentManagerWeek(for: id, now: now), !week.analytics.isEmpty {
                 analytics = SessionAnalyticsDTO(managerWeek: week)
             } else {

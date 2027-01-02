@@ -108,8 +108,21 @@ final class PRStatusController {
     /// Per PR, not per session: two sessions on one PR share it, as they share
     /// the cooldown.
     private func changesRequestedPrompts(prURL: String) -> ChangesRequestedPrompts? {
-        prLinks(url: prURL).compactMap(\.changesRequestedPrompts)
-            .max { ($0.reviewedAt, $0.prompts) < ($1.reviewedAt, $1.prompts) }
+        Self.latest(prLinks(url: prURL).compactMap(\.changesRequestedPrompts))
+    }
+
+    /// ``changesRequestedPrompts(prURL:)`` of every PR, from one pass over the
+    /// links. Don't keep it past the main-actor turn that built it.
+    private func changesRequestedPromptsByPR() -> [String: ChangesRequestedPrompts] {
+        var records: [String: [ChangesRequestedPrompts]] = [:]
+        for link in appState.links.values.joined() where link.linkType == .pr {
+            if let record = link.changesRequestedPrompts { records[link.url, default: []].append(record) }
+        }
+        return records.compactMapValues(Self.latest)
+    }
+
+    private static func latest(_ records: [ChangesRequestedPrompts]) -> ChangesRequestedPrompts? {
+        records.max { ($0.reviewedAt, $0.prompts) < ($1.reviewedAt, $1.prompts) }
     }
 
     /// Whether `status`'s change request has had every prompt it gets, so Crow
@@ -160,23 +173,26 @@ final class PRStatusController {
     }
 
     /// Show the session as waiting on the operator, or take that back
-    /// (`stopped` false), and tell the operator once per review.
+    /// (`stopped` false), and tell the operator once per review. Returns
+    /// whether it told them just now, which the PR's prompt record then says.
+    @discardableResult
     private func publishReviewPromptStop(
         stopped: Bool, record: ChangesRequestedPrompts?, sessionID: UUID, prURL: String, prNumber: Int
-    ) {
+    ) -> Bool {
         guard stopped, var record else {
             if appState.reviewPromptStops[sessionID] != nil { appState.reviewPromptStops[sessionID] = nil }
-            return
+            return false
         }
         let stop = ReviewPromptStop(
             message: "Crow asked the agent \(record.prompts) times to address the changes requested on this PR, "
                 + "and no new commit followed. Crow has stopped asking until there is a new review.",
             since: record.lastPromptAt)
         if appState.reviewPromptStops[sessionID] != stop { appState.reviewPromptStops[sessionID] = stop }
-        guard !record.operatorNotified else { return }
+        guard !record.operatorNotified else { return false }
         record.operatorNotified = true
         setChangesRequestedPrompts(record, prURL: prURL)
         owner.onReviewPromptsStopped?(sessionID, prNumber, stop)
+        return true
     }
 
     /// Re-emit an unchanged steady-state line at most this often.
@@ -237,6 +253,7 @@ final class PRStatusController {
         // matches the documented "first poll for a PR never dispatches"
         // behavior precisely. (PR #509 review.)
         let seenPRsAtStart = seenPRs
+        var promptRecords = changesRequestedPromptsByPR()
         let sessionsWithPRs = appState.sessions
         // Collect live PR URLs as we go so we can drop stale entries at the
         // end of the pass. Without this, deleting a session (or its `.pr`
@@ -311,7 +328,7 @@ final class PRStatusController {
             let firstObservation = !seenPRsAtStart.contains(prLink.url)
             // The prompts this review submission has had (crow#1919). A newer
             // review isn't covered by the record, so it starts at zero.
-            let promptRecord = changesRequestedPrompts(prURL: prLink.url)
+            let promptRecord = promptRecords[prLink.url]
             let reviewRecord = newStatus.lastChangesRequestedAt.flatMap { at in
                 promptRecord.flatMap { $0.covers(reviewAt: at) ? $0 : nil }
             }
@@ -332,9 +349,11 @@ final class PRStatusController {
                 promptQueued: promptQueued,
                 promptsForReview: reviewRecord?.prompts ?? 0
             )
-            publishReviewPromptStop(
+            let toldOperator = publishReviewPromptStop(
                 stopped: refineGate == .promptLimit, record: reviewRecord,
                 sessionID: session.id, prURL: prLink.url, prNumber: pr.number)
+            // Another session on this PR must not tell them again.
+            if toldOperator { promptRecords[prLink.url] = changesRequestedPrompts(prURL: prLink.url) }
             if refineGate == nil {
                 lastRefineDispatchAt[prLink.url] = now
                 // Same-review cooldown re-fire suppresses the macOS
@@ -425,7 +444,7 @@ final class PRStatusController {
             owner.onPRStatusTransitions?(transitions)
         }
 
-        owner.autoMerge.applyAutoMerge(viewerPRs: viewerPRs)
+        owner.withPRSharingIndex { owner.autoMerge.applyAutoMerge(viewerPRs: viewerPRs) }
         owner.autoRebase.applyAutoRebase(viewerPRs: viewerPRs)
         owner.autoReReview.applyAutoReRequestReview(viewerPRs: viewerPRs)
     }

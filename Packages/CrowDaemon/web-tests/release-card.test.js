@@ -240,7 +240,8 @@ async function run() {
     eq('how many changes ship', facts.Ships, '9 changes since v0.5.9');
     eq('the risky ones, and why', facts.Risky, ['#12 Move the sessions table: It rewrites every session row']);
     eq('nothing held', facts['Held or unanswered'], 'None');
-    eq('the last checks, each with when', facts['Last checks'].map((c) => c.replace(/\d.*$/, '')),
+    // Just after midnight these are from yesterday, and read "Dec 31, 11:58 PM".
+    eq('the last checks, each with when', facts['Last checks'].map((c) => c.replace(/, .*\d\d:\d\d.*$/, ', ')),
       ['✓ Passed: CI on the commit, ', '✓ Passed: Nothing deploys to acme-prod, ', '✓ The tag is free, ']);
     eq('the baselines', facts.Baselines, '4 of 4 taken');
     eq('the release\'s page; no run or tag yet', T.links(), { 'Release page': 'https://claude.ai/artifact/example' });
@@ -807,7 +808,8 @@ async function run() {
       'Invite someone: Mails an invitation to the test inbox [writes data, reaches people]']);
     await answerDialog(T, false);
     const facts = T.facts();
-    eq('what was approved, by whom and when', facts.Approved.map((a) => a.replace(/, [^,]*\d\d:\d\d.*?\. /, '. ')),
+    // As above: a date comes before the time just after midnight.
+    eq('what was approved, by whom and when', facts.Approved.map((a) => a.replace(/, .*?\d\d:\d\d.*?\. /, '. ')),
       ['The recipe: Sam Doe. In force', 'Checks that only read (1): Sam Doe. In force', 'The tag: Sam Doe. Used: the tag was pushed']);
     eq('what was found', facts.Found, ['○ Not filed: The total is off by a cent (File it in acme/web)']);
     eq('what ran without an approval', facts['Not approved'], ['Ran without your approval: The new version answers']);

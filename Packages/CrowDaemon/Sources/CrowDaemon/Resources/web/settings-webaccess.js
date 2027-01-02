@@ -60,6 +60,7 @@
     outBtn.type = 'button';
     outBtn.onclick = async () => {
       try { await fetch('/logout', { method: 'POST' }); } catch (_) {}
+      clearSidebarCache(); // as the status bar's Log out does (sidebar-chrome.js)
       location.reload();
     };
     body.appendChild(S.field('Session', outBtn, 'Ends this browser’s login session on this device.'));
