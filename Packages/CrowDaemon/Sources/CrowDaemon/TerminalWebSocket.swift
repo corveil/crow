@@ -26,7 +26,8 @@ enum TerminalWebSocket {
         boundHost: String,
         sessions: SessionStore,
         devRoot: String,
-        tuiRecorder: TuiRecorder? = nil
+        tuiRecorder: TuiRecorder? = nil,
+        makeOutbox: @escaping @Sendable () -> TerminalOutbox = { TerminalOutbox() }
     ) {
         router.ws("/terminal") { request, context in
             // Reject cross-site upgrades AND unauthenticated non-local access — a
@@ -71,8 +72,12 @@ enum TerminalWebSocket {
             // output is delivered synchronously on the PTY read queue and bridged
             // into this async task via the outbox.
             let pty = PTYProcess(deliverOnMainQueue: false)
-            let outbox = TerminalOutbox()
-            pty.onOutput = { data in outbox.append(data) }
+            let outbox = makeOutbox()
+            pty.onOutput = { [weak pty] data in
+                outbox.append(data)
+                // Nothing will be sent any more, so stop tmux from drawing for it.
+                if outbox.overflowed { pty?.terminate() }
+            }
             pty.onExit = { _ in outbox.finish() }
 
             do {
@@ -97,6 +102,10 @@ enum TerminalWebSocket {
                     if let tee = slot.tee { tee.yieldOutput(chunk) }
                     try await outbound.write(.binary(ByteBuffer(bytes: chunk)))
                 }
+                if outbox.overflowed {
+                    CrowDaemon.log("WARNING: /terminal client fell too far behind and was disconnected")
+                    try await outbound.close(.goingAway, reason: "too far behind")
+                }
             }
             defer {
                 pty.terminate()
@@ -113,6 +122,15 @@ enum TerminalWebSocket {
                 outbox.limited = showsShell && slot.tee == nil
                 outbox.joinsReads = slot.tee == nil
             }
+            // Drop what waits and have tmux draw the screen again. Asks tmux what
+            // is on screen at that moment: the last `select-window` can be out of
+            // date, and an agent's output must never be dropped.
+            func skipAhead() {
+                guard outbox.canSkip else { return }
+                showsShell = cockpit.showsShell(group: group)
+                updateLimit()
+                if outbox.skipBacklog() { pty.redraw() }
+            }
 
             // Inbound: binary = keystrokes → PTY; text = JSON control frame.
             do {
@@ -124,7 +142,7 @@ enum TerminalWebSocket {
                         pty.write(bytes)
                         // Ctrl-C: don't make the user sit through output that
                         // was waiting for a slow link.
-                        if bytes == Self.interrupt, outbox.skipBacklog() { pty.redraw() }
+                        if bytes == Self.interrupt { skipAhead() }
                     case .text(let text):
                         guard let data = text.data(using: .utf8),
                               let control = try? JSONDecoder().decode(TerminalControl.self, from: data) else { continue }
@@ -145,6 +163,7 @@ enum TerminalWebSocket {
                             updateLimit()
                         case "ack":
                             if let bytes = control.bytes { outbox.acked(bytes) }
+                            if outbox.isFarBehind { skipAhead() }
                         case "tui-sample":
                             if slot.tee != nil, let recorder = tuiRecorder,
                                let id = slot.recordingID, let sample = control.sample {

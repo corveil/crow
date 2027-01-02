@@ -13,6 +13,9 @@ import NIOCore
 /// Holding back loses nothing and never stops the PTY from being read. Only
 /// `skipBacklog` drops output, and only for a client that is `limited` and has
 /// acked. Any other client gets every byte as fast as the socket takes it.
+///
+/// The queue has an end for every client. A shell that `isFarBehind` is skipped
+/// forward. One that can't be, or doesn't answer, is given up at `hardLimit`.
 final class TerminalOutbox: @unchecked Sendable {
     /// Least in flight, whatever the link. Must stay well above `ackSize`, or the
     /// page would wait for output that is held back here.
@@ -38,6 +41,14 @@ final class TerminalOutbox: @unchecked Sendable {
     static let roundTripAge: TimeInterval = 2
     /// A smaller backlog isn't worth a full redraw. Fast links stay below it.
     static let minSkip = 16 * 1024
+    /// A shell's page this far behind is skipped forward without a Ctrl-C. Its
+    /// pings get through, because little is in flight, so nothing else would end
+    /// this queue: a program that prints faster than the link carries grew it for
+    /// as long as it ran. About 100,000 lines of log, twice what tmux keeps.
+    static let maxBacklog = 8 * 1024 * 1024
+    /// Live output queued for any one client. Past it the queue is dropped and
+    /// the socket closed, and the page connects again and gets what tmux has.
+    static let hardLimit = 64 * 1024 * 1024
     /// Reads are often a few bytes each. Queued ones are joined up to this size:
     /// as frames of their own they cost far more memory than their text.
     static let frameSize = 4096
@@ -66,11 +77,14 @@ final class TerminalOutbox: @unchecked Sendable {
 
     private let now: @Sendable () -> TimeInterval
     private let ackPatience: TimeInterval
+    private let maxBacklog: Int
+    private let hardLimit: Int
     private let lock = NSLock()
     private var queue = CircularBuffer<Item>()
     private var queuedLive = 0
     private var finished = false
     private var closed = false
+    private var _overflowed = false
     private var waiter: CheckedContinuation<Data?, Never>?
 
     private var _limited = false
@@ -99,9 +113,13 @@ final class TerminalOutbox: @unchecked Sendable {
 
     init(
         ackPatience: TimeInterval = TerminalOutbox.ackPatience,
+        maxBacklog: Int = TerminalOutbox.maxBacklog,
+        hardLimit: Int = TerminalOutbox.hardLimit,
         now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     ) {
         self.ackPatience = ackPatience
+        self.maxBacklog = maxBacklog
+        self.hardLimit = hardLimit
         self.now = now
     }
 
@@ -123,10 +141,26 @@ final class TerminalOutbox: @unchecked Sendable {
     /// Whether a frame is waiting for the page's ack.
     var isHolding: Bool { lock.withLock { heldSince != nil } }
 
+    /// Whether `skipBacklog` would drop anything.
+    var canSkip: Bool { lock.withLock { mayDrop && queuedLive > Self.minSkip } }
+
+    /// Whether the page is so far behind that it should be skipped forward.
+    var isFarBehind: Bool { lock.withLock { mayDrop && queuedLive > maxBacklog } }
+
+    /// Whether the queue reached `hardLimit` and was given up.
+    var overflowed: Bool { lock.withLock { _overflowed } }
+
+    private var mayDrop: Bool { _limited && acks && !closed }
+
     func append(_ data: Data, live: Bool = true) {
         change {
             guard !closed else { return }
             if live { queuedLive += data.count }
+            guard queuedLive <= hardLimit else {
+                _overflowed = true
+                discardAll()
+                return
+            }
             if _joinsReads, live, let last = queue.last, last.live, last.data.count + data.count <= Self.frameSize {
                 queue[queue.index(before: queue.endIndex)].data.append(data)
             } else {
@@ -139,12 +173,12 @@ final class TerminalOutbox: @unchecked Sendable {
     func finish() { change { finished = true } }
 
     /// Drop everything and end `next` now.
-    func close() {
-        change {
-            closed = true
-            queue.removeAll()
-            queuedLive = 0
-        }
+    func close() { change { discardAll() } }
+
+    private func discardAll() {
+        closed = true
+        queue.removeAll()
+        queuedLive = 0
     }
 
     /// The next frame to send, or nil when there are none to come. Waits while
@@ -203,7 +237,7 @@ final class TerminalOutbox: @unchecked Sendable {
     /// and its modes again, since the dropped bytes changed both.
     func skipBacklog() -> Bool {
         lock.lock()
-        guard _limited, acks, !closed, queuedLive > Self.minSkip else {
+        guard mayDrop, queuedLive > Self.minSkip else {
             lock.unlock()
             return false
         }

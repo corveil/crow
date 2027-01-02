@@ -325,6 +325,16 @@ struct TerminalCockpit: Sendable {
         return Self.parseSelectedPane(raw)
     }
 
+    /// Whether the window a view has on screen now is a shell. A failed read is
+    /// not. See `selectedPane`, which reads the same option for a window by index.
+    /// The window id shows that there is a view: for one that is gone, tmux
+    /// answers with the server's default, which is a shell's.
+    func showsShell(group: String) -> Bool {
+        let raw = try? controller.displayMessage(target: group, format: "#{window_id} #{alternate-screen}")
+        let parts = (raw ?? "").split(whereSeparator: \.isWhitespace)
+        return parts.count == 2 && parts[1] == "0"
+    }
+
     /// Parse `"<five mouse flags> <alternate-screen>"`. Pure, so it's
     /// unit-testable. Anything but a clear "off" is not a shell.
     static func parseSelectedPane(_ raw: String) -> (mouseModes: Data?, isShell: Bool) {

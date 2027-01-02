@@ -960,17 +960,16 @@ function handleTerminalKey(e) {
     e.stopPropagation();
     textPrompt('Find in terminal', '', { okLabel: 'Find' }).then((q) => {
       if (!q || !searchAddon) return;
-      const find = () => { try { return searchAddon.findNext(q); } catch (_) { return false; } };
-      // With the older lines here, a match costs no download. Only a miss does:
-      // the text may be in lines the live stream dropped.
-      if (scrollbackPartial || !find()) withAllScrollback(find);
+      // Every line first, also when the lines here have a match: an earlier one
+      // may be in lines the live stream dropped, and nothing would say so.
+      withAllScrollback(() => { try { searchAddon.findNext(q); } catch (_) {} });
     });
     return false;
   }
   // Cmd+A on a Mac is xterm's own "select all", which can only select the lines
   // it has. Fetch the older ones first, like the menu's Select all.
   if (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'a' || e.key === 'A')
-      && scrollbackIncomplete() && forceSelectModifierLabel() === '⌥') {
+      && (scrollbackIncomplete() || clearedWithGaps()) && forceSelectModifierLabel() === '⌥') {
     e.preventDefault();
     e.stopPropagation();
     withAllScrollback(() => term.selectAll());
@@ -1309,6 +1308,10 @@ function connectTerminalWs() {
     if (event && event.code === 1009) {
       alertModal('That paste was too large for the terminal — send it in smaller pieces.');
     }
+    // A search or Select all was waiting for lines that won't come now.
+    if (replayWait && replayWait.then.length) {
+      showNoticeToast('The connection dropped while earlier output was loading. Try again once the terminal is back.');
+    }
     // CROW-934: this path reconnects WITHOUT going through reloadTerminal, so it
     // needs the same teardown — a sync left in flight across the drop would have
     // the fresh attach's own replay consumed as its replay (#935 review).
@@ -1462,7 +1465,7 @@ function selectWindow(win, opts) {
 //   * The reader scrolled up into live output: fetch the newest lines again,
 //     which fills the holes (`healScrollback`).
 //   * ⌘F and Select all work on the lines xterm has, so they fetch what is
-//     missing first (`withAllScrollback`).
+//     missing first (`withAllScrollback`). When it can't be fetched, they say so.
 //
 // Nothing is fetched for a reader at the live edge. Until this was so, a
 // command whose output scrolled was followed 400 ms later by the full history.
@@ -1542,7 +1545,7 @@ function requestReplay(lines, then) {
   if (!termWs || termWs.readyState !== WebSocket.OPEN) return;
   replayWait = { lines, then: then ? [then] : [] };
   clearTimeout(replayWaitTimer);
-  replayWaitTimer = setTimeout(finishReplayWait, REPLAY_WAIT_MAX_MS);
+  replayWaitTimer = setTimeout(giveUpReplay, REPLAY_WAIT_MAX_MS);
   setHistoryLoading(!activeSurfaceIsAgent());
   selectWindow(activeTerminal.window, { lines });
 }
@@ -1554,6 +1557,14 @@ function finishReplayWait() {
   replayWaitTimer = null;
   setHistoryLoading(false);
   if (wait) for (const fn of wait.then) fn();
+}
+
+// No replay came. What waited for it runs on the lines that are here, and says so.
+function giveUpReplay() {
+  if (replayWait && replayWait.then.length) {
+    showNoticeToast('Couldn’t load earlier output. This covers only the lines already here.');
+  }
+  finishReplayWait();
 }
 
 // Shows "Loading earlier output…" over the top rows. CSS waits a moment before
@@ -1602,9 +1613,9 @@ function noteReplayDrawn() {
   if (!buf) return;
   // A cut-off replay is exactly `lines` of history plus the pane's screen. An
   // older crowd ignores `lines` and sends everything; that reads as cut off too,
-  // and costs one more fetch if the reader goes to the top.
-  const lines = replayWait && replayWait.lines;
-  scrollbackPartial = !!lines && buf.baseY + term.rows >= lines;
+  // and costs one more fetch if the reader goes to the top. One that comes after
+  // the page gave up on it proves nothing about what is missing.
+  if (replayWait) scrollbackPartial = !!replayWait.lines && buf.baseY + term.rows >= replayWait.lines;
   scrollbackCleared = false;
   // On the last row of history, not on the screen: xterm drops a marker when its
   // row is erased, and tmux erases the screen's rows all the time.
@@ -1622,8 +1633,10 @@ function noteReplayDrawn() {
   if (scrollbackPartial && buf.viewportY === 0) maybeHydrateScrollback();
 }
 
+// `scrollbackPartial` stays as it is until the lines are here. If none come, the
+// page still knows that it lacks them, and asks again after REPLAY_WAIT_MAX_MS
+// at the soonest.
 function fetchAllScrollback(then) {
-  scrollbackPartial = false; // so a wait that gives up doesn't ask again
   requestReplay(undefined, then);
 }
 
@@ -1633,9 +1646,18 @@ function scrollbackIncomplete() {
   return !activeSurfaceIsAgent() && !scrollbackCleared && (scrollbackPartial || scrollbackDirty);
 }
 
+// Whether lines printed since the menu's Clear may be missing. They can't be
+// fetched without bringing back what was cleared, so the reader is told instead.
+function clearedWithGaps() {
+  return !activeSurfaceIsAgent() && scrollbackCleared && scrollbackDirty;
+}
+
 // Run `fn` once xterm holds the pane's whole history: right away when it does.
 function withAllScrollback(fn) {
   if (activeSurfaceIsAgent()) { fn(); return; }
+  if (clearedWithGaps()) {
+    showNoticeToast('Some output since you cleared may be missing here. “Reload terminal” brings all of it back.');
+  }
   if (replayWait) {
     replayWait.then.push(replayWait.lines ? () => withAllScrollback(fn) : fn);
     return;

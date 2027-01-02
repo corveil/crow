@@ -29,6 +29,7 @@ const epilogue = `
   set termWs(v){ termWs = v; },
   set searchAddon(v){ searchAddon = v; },
   set textPrompt(v){ textPrompt = v; },
+  set showNoticeToast(v){ showNoticeToast = v; },
   set activeTerminal(v){ activeTerminal = v; },
   get scrollbackDirty(){ return scrollbackDirty; },
   get scrollbackPartial(){ return scrollbackPartial; },
@@ -90,6 +91,8 @@ const bytes = (s) => window.Uint8Array.from(Buffer.from(s, 'latin1')).buffer;
 // `baseY` to what `pane` holds, capped at the lines the page asked for. `moves`
 // counts calls that would move the viewport: the bookkeeping must never make one.
 let sends, fake, pane;
+let notices = [];
+T.showNoticeToast = (text) => notices.push(text);
 const wrap = window.document.createElement('div');
 wrap.id = 'terminal-wrap';
 window.document.body.appendChild(wrap);
@@ -97,6 +100,7 @@ window.document.body.appendChild(wrap);
 function setup({ agentSurface = false, usesAltScreen = false, baseY = 0, viewportY = baseY,
                  readyState = 1, window: win = 7, history = 20000 } = {}) {
   sends = [];
+  notices = [];
   timers.clear();
   pane = history;
   fake = {
@@ -484,6 +488,24 @@ console.log('\n  search and select all work on the whole history');
   T.withAllScrollback(() => { ran += 1; });
   advance(T.REPLAY_WAIT_MAX_MS);
   check('a replay that never comes does not swallow the search', ran === 1 && T.replayWait === null);
+  check('  ... and the reader is told that lines are missing', notices.length === 1 && /only the lines already here/.test(notices[0]));
+  T.withAllScrollback(() => { ran += 1; });
+  check('  ... and the page has not forgotten it: the next one asks again', ran === 1 && selects().length === 3 && asked().lines === undefined);
+  advance(T.REPLAY_WAIT_MAX_MS);
+
+  attach();
+  scrollTo(0);
+  advance(T.REPLAY_WAIT_MAX_MS);
+  check('a top fetch that never comes says nothing: nobody asked', notices.length === 0);
+  for (let i = 0; i < 50; i++) output(1);
+  check('  ... and is asked for again once, not per line', selects().length === 3);
+
+  attach();
+  scrollTo(0);
+  advance(T.REPLAY_WAIT_MAX_MS);
+  fake.buffer.active.baseY = 2000;
+  T.writeTerminalFrame(bytes(CLEAR));
+  check('a replay that comes after the page gave up does not count as all of it', T.scrollbackPartial === true);
 
   ran = 0;
   attach();
@@ -573,8 +595,11 @@ function menu(label) {
   output(60);
   menu('Select all');
   check('  ... and after a command that scrolled', fake.selectedAll === 2 && selects().length === 1);
+  check('  ... and says that lines may be missing, which it did not before any scrolled',
+    notices.length === 1 && /may be missing/.test(notices[0]));
   const e = { type: 'keydown', key: 'a', metaKey: true, preventDefault() {}, stopPropagation() {} };
-  check('  ... and so does ⌘A', T.handleTerminalKey(e) === true && selects().length === 1);
+  check('  ... and so does ⌘A', T.handleTerminalKey(e) === false && fake.selectedAll === 3
+    && selects().length === 1 && notices.length === 2);
 
   attach(); // older lines left out
   menu('Clear');
@@ -594,7 +619,7 @@ function menu(label) {
 
 // ---- ⌘F --------------------------------------------------------------------
 
-console.log('\n  a search downloads only when the lines here have no match');
+console.log('\n  a search runs on every line, and downloads only when some may be missing');
 async function findKey(hit) {
   const at = [];
   T.searchAddon = { findNext() { at.push(edge()); return hit(edge()); } };
@@ -611,20 +636,20 @@ async function findTests() {
   land();
   check('  ... then searched', at.length === 1 && at[0] === 20000);
 
+  at = await findKey(() => true);
+  check('with every line here it costs nothing', at.length === 1 && selects().length === 2);
   burst(500, 3);
   at = await findKey(() => true);
-  check('all here but for holes: a match costs nothing', at.length === 1 && selects().length === 2);
-  at = await findKey((n) => n > 20100);
-  check('  ... a miss fetches', at.length === 1 && selects().length === 3 && asked().lines === undefined);
+  check('all here but for holes: a match may not be the next one, so they are filled first',
+    at.length === 0 && selects().length === 3 && asked().lines === undefined);
   land();
-  check('  ... and searches again', at.length === 2 && at[1] === 20500);
-  at = await findKey(() => false);
-  check('a miss with every line here fetches nothing', selects().length === 3);
+  check('  ... then it searches once', at.length === 1 && at[0] === 20500);
 
   menu('Clear');
   output(60);
   at = await findKey(() => false);
-  check('nor does a miss after Clear', at.length === 2 && selects().length === 3);
+  check('after Clear it searches what is here, and says that lines may be missing',
+    at.length === 1 && selects().length === 3 && notices.length === 1);
 }
 
 findTests().then(() => {
