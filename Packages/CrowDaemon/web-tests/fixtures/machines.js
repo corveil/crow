@@ -52,7 +52,8 @@ const FULL = {
     row(ME, 'Laptop', { this_machine: true, always_on: false, cpu: 0.72, free_memory: 0.2 }),
     row(MINI, 'Mac mini', { sessions: [
       session('R1', 'nightly-import', 'working', { pr_url: 'https://github.com/acme/api/pull/12', ticket_url: 'javascript:alert(1)' }),
-      session('R2', 'refund-flow', 'needs_approval'), session('R3', 'count-stock', 'working'), session('R4', 'gone', 'done')] }),
+      session('R2', 'refund-flow', 'needs_approval'), session('R3', 'count-stock', 'working'), session('R4', 'gone', 'done'),
+      session('R5', 'rename-field', 'idle', { stuck_reasons: ['auto_merge_stuck'] }), session('R6', 'tidy-docs', 'idle')] }),
     row(STUDIO, 'Studio', { online: false, last_seen_at: ago(60 * 50), cpu: 0.1, sessions: [session('R9', 'left-open', 'working', { stale: true, last_seen_at: ago(60 * 50) })] }),
   ] },
 };

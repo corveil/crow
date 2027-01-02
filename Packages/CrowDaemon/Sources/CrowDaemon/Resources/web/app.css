@@ -2855,7 +2855,7 @@ select.text-prompt-input { cursor: pointer; }
 .mmap-line { flex: none; display: block; font-size: 12px; line-height: 17px; color: var(--text-secondary); }
 .mmap .mmap-name, .mmap .mmap-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mmap-list .mmap-name, .mmap-list .mmap-line { overflow-wrap: anywhere; }
-.mmap-chips { flex: none; display: flex; gap: 5px; margin-top: 7px; overflow: hidden; }
+.mmap-chips { flex: none; display: flex; flex-wrap: wrap; gap: 4px 5px; margin-top: 7px; overflow: hidden; }
 .mmap-chip { flex: none; padding: 0 7px; border-radius: 5px; font-size: 12px; line-height: 20px; white-space: nowrap; background: var(--bg-deep); color: var(--text-secondary); }
 .mmap-chip.needs { color: var(--orange); font-weight: 600; }
 .mmap-chip.working { color: var(--green); font-weight: 600; }

@@ -21,6 +21,7 @@ globalThis.__t = {
   layout: (g, w) => machinesLayout(g, w),
   hood: (g, id) => [...machinesNeighborhood(g, id)],
   route: (h) => machinesClientRoute(h),
+  rows: (chips, w) => mmapChipRows(chips, w),
   expire() { clearPageDataOnExpiry(); },
   held: () => [machinesPage, machinesGraphNow].filter(Boolean).length,
   get selectedBoard() { return selectedBoard; },
@@ -160,7 +161,7 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
       [...board.querySelectorAll('.mmap-node.machine .mmap-name')].map(text).join() === 'Laptop,Mac mini,Linux box in the closet,Studio');
     check('a dash of its own for each state', ['live', 'ready', 'control', 'down'].every((s) => board.querySelector('.mmap-wires .' + s)));
     check('the summary says what it leaves out', text(board.querySelector('.mmap-summary'))
-      === '2 of 4 machines up · 4 working · 2 need you (not counting 2 machines whose sessions aren’t known)');
+      === '2 of 4 machines up · 4 working · 2 need you · 1 stuck (not counting 2 machines whose sessions aren’t known)');
     check('Corveil is asked with the sessions', called('machines-list').length === 1 && called('machines-list')[0][1].sessions === true);
 
     let detail = pick(board, 'Mac mini');
@@ -270,6 +271,23 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('and is then ready again', !board.querySelector('[data-refresh]').disabled);
   }
 
+  console.log('A session that waits for more than its agent');
+  {
+    const scene = copy(F.FULL);
+    const mac = scene.list.machines.find((m) => m.machine_uid === F.MINI);
+    mac.sessions = [F.session('R1', 'busy', 'working', { stuck_reasons: ['checks_failing'] }), F.session('R2', 'wedged', 'idle', { stuck_reasons: ['auto_merge_stuck'] }),
+      F.session('R3', 'ship-or-hold', 'idle', { stuck_reasons: ['waiting_on_input'] })];
+    scene.list.errors = [{ base_url: 'https://other.example.com', error: 'HTTP 502' }];
+    const { T, board } = load(scene);
+    await T.refreshSessions();
+    T.selectBoard('machines');
+    await settle();
+    const rows = [...pick(board, 'Mac mini').querySelectorAll('.mmap-session')].map(text);
+    check('each says why, what waits for you first', rows.join('|') === 'ship-or-holdNeeds you|wedgedMerge stuck|busyWorkingChecks failing');
+    check('the summary counts them', text(board.querySelector('.mmap-summary')).includes('2 need you · 1 stuck'));
+    check('and another Corveil that failed is named', text(board.querySelector('.mmap-detail')).includes('Corveil couldn’t be read: HTTP 502. It may have more.'));
+  }
+
   console.log('A flag turned on while the page is open');
   {
     const off = copy(F.FULL);
@@ -323,6 +341,14 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('no sessions reported is not "none"', why((d) => { mini(d).sessions = []; }).includes('Either none is open'));
     check('a failed read gives its error', why((d) => { mini(d).sessions = null; d.list.sessions_errors = [{ base_url: F.BASE + '/', error: 'HTTP 403' }]; }) === 'Corveil couldn’t say: HTTP 403');
     check('with machines.fleet off, it says so', why((d) => { d.list.sessions_flag.on = false; delete mini(d).sessions; }, { ...all, 'machines.fleet': false }).includes('off here'));
+    const one = (over) => { const s = nodeNamed(draw((d) => { mini(d).sessions = [F.session('R1', 'one', 'idle', over)]; }), 'Mac mini'); return s.chips.map((c) => c.text).join(); };
+    check('idle, with a PR that waits for Ship or Hold, needs you', one({ stuck_reasons: ['waiting_on_input'] }) === '1 needs you');
+    check('so does one that works meanwhile', one({ activity: 'working', stuck_reasons: ['waiting_on_input'] }) === '1 needs you');
+    check('idle with a stuck merge or rebase is stuck, not idle', one({ stuck_reasons: ['auto_merge_stuck'] }) === '1 stuck' && one({ stuck_reasons: ['checks_failing', 'auto_rebase_stuck'] }) === '1 stuck');
+    check('a working one stays working', one({ activity: 'working', stuck_reasons: ['auto_rebase_stuck'] }) === '1 working');
+    check('failing checks alone leave it idle, as on its own machine', one({ stuck_reasons: ['checks_failing'] }) === '1 idle');
+    check('only finished sessions reported: none is open', one({ activity: 'done', status: 'completed' }) === 'No open sessions');
+    check('finished and old is still not known', one({ activity: 'done', status: 'completed', stale: true }) === 'Sessions not known');
     const refusal = F.BASE + ' answered HTTP 401: This API key is gateway-only: it works for model requests under /v1';
     const noList = (over) => (d) => Object.assign(d.list, { machines: [] }, over);
     check('a Corveil that failed is not one that doesn’t list it', why(noList({ errors: [{ base_url: F.BASE, error: 'HTTP 502' }] })) === 'Corveil couldn’t be read: HTTP 502');
@@ -403,6 +429,9 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
       }));
       check(width + ' px: no two wires of one node cross', !crossed);
     }
+    const chips = (...texts) => T.rows(texts.map((t) => ({ text: t })), 222);
+    check('chips that don’t fit in one row get another', chips('1 needs you', '1 idle') === 1 && chips('1 needs you', '1 stuck', '2 working', '1 idle') === 2
+      && chips('12 need you', '14 working', '11 idle') === 2 && chips() === 0);
     check('it is never narrower than it can be read, nor endless', T.layout(g, 300).width === 720 && T.layout(g, 2600).width === 1240);
   }
 

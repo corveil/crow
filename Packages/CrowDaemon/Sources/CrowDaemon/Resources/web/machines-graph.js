@@ -39,10 +39,11 @@ function machinesClientRoute(hostname) {
 
 // -- sessions ---------------------------------------------------------------
 
-// {needs, working, idle} as chips, what needs you first.
+// {needs, stuck, working, idle} as chips, what needs you first.
 function machineSessionChips(n) {
   const chips = [];
   if (n.needs) chips.push({ tone: 'needs', text: machinePlural(n.needs, 'needs you', 'need you') });
+  if (n.stuck) chips.push({ tone: 'needs', text: n.stuck + ' stuck' });
   if (n.working) chips.push({ tone: 'working', text: n.working + ' working' });
   if (n.idle) chips.push({ tone: '', text: n.idle + ' idle' });
   return chips;
@@ -53,10 +54,30 @@ const MACHINE_ACTIVITY = {
   working: ['working', 'Working'], idle: ['idle', 'Idle'],
 };
 
+// The stuck reasons that don't say by themselves that it waits for you: Crow
+// may still be retrying a merge or a rebase, and only that machine knows.
+const MACHINE_STUCK = { auto_merge_stuck: 'Merge stuck', auto_rebase_stuck: 'Rebase stuck', checks_failing: 'Checks failing' };
+
+// What another machine's session is doing: {state, word, notes}. `activity` is
+// the agent's alone, so a PR that waits for Ship or Hold while the agent is idle
+// shows only in `stuck_reasons`. As in the sidebar, that comes before Working.
+function machineSessionState(s) {
+  const reasons = Array.isArray(s.stuck_reasons) ? s.stuck_reasons : [];
+  let [state, word] = MACHINE_ACTIVITY[s.activity];
+  let notes = Object.keys(MACHINE_STUCK).filter((r) => reasons.includes(r)).map((r) => MACHINE_STUCK[r]);
+  if (reasons.includes('waiting_on_input')) [state, word] = MACHINE_ACTIVITY.waiting_input;
+  else if (state === 'idle' && notes.length && notes[0] !== MACHINE_STUCK.checks_failing) {
+    state = 'stuck';
+    [word, ...notes] = notes;
+  }
+  return { state, word, notes };
+}
+
 // Another machine's sessions, from its rows in Corveil: {known, list, counts,
-// why}. `known` only when at least one current session was reported. An empty
-// report can't be told from a machine that doesn't send its sessions, so it
-// stays unknown, with the reason.
+// why, partial}. `known` only when a current session was reported, finished
+// ones included. An empty report can't be told from a machine that doesn't send
+// its sessions, so it stays unknown, with the reason. `partial` is why more may
+// be missing though some are known.
 // `pending` says why Corveil's list isn't here although it is asked for.
 function machineRemoteSessions(rows, list, flags, pending) {
   const unknown = (why) => ({ known: false, list: [], counts: null, why });
@@ -84,17 +105,19 @@ function machineRemoteSessions(rows, list, flags, pending) {
   const refused = (list.sessions_errors || []).find((e) => bases.includes(machineBase(e.base_url)));
   const couldntSay = 'Corveil couldn’t say' + (refused ? ': ' + refused.error : '.');
   if (!read) return unknown(couldntSay);
+  const partial = refused ? couldntSay : failed;
   const open = [...all.values()].filter((s) => MACHINE_ACTIVITY[s.activity] && !/^(completed|archived)$/.test(s.status || ''));
   const current = open.filter((s) => !s.stale);
-  if (!current.length) {
-    const last = open.map((s) => s.last_seen_at).filter(Boolean).sort().pop();
+  if (!current.length && partial) return unknown(partial);
+  // A current report of a finished session: it sends them, and none is open.
+  if (!current.length && ![...all.values()].some((s) => !s.stale)) {
+    const last = [...all.values()].map((s) => s.last_seen_at).filter(Boolean).sort().pop();
     return unknown(last ? 'The last report is from ' + machineAgo(last) + '.'
-      : refused ? couldntSay : failed ? failed
       : 'It reports none. Either none is open, or machines.fleet is off there.');
   }
-  const counts = { needs: 0, working: 0, idle: 0 };
-  for (const s of current) counts[MACHINE_ACTIVITY[s.activity][0]]++;
-  return { known: true, list: current, counts, why: '' };
+  const counts = { needs: 0, stuck: 0, working: 0, idle: 0 };
+  for (const s of current) counts[machineSessionState(s).state]++;
+  return { known: true, list: current, counts, why: '', partial };
 }
 
 // Why part of Corveil's list is missing though `machines-list` answered: a
@@ -388,8 +411,22 @@ const MMAP_MAX_WIDTH = 1240;
 const MMAP_PILL_HEIGHT = 24;
 const MMAP_PAD = 20;
 
-function mmapNodeHeight(n, ports) {
-  const own = 42 + 17 * (1 + n.lines.length) + (n.chips.length ? 30 : 0);
+// How many rows the chips wrap to in a card `w` px wide. A chip's width is
+// reckoned from its text, a little wide, so the card is never too short.
+function mmapChipRows(chips, w) {
+  let rows = chips.length ? 1 : 0;
+  let x = 0;
+  for (const c of chips) {
+    const chip = 14 + 6.4 * c.text.length;
+    if (x && x + chip > w - 26) { rows++; x = 0; }
+    x += chip + 5;
+  }
+  return rows;
+}
+
+function mmapNodeHeight(n, ports, w) {
+  const rows = mmapChipRows(n.chips, w);
+  const own = 42 + 17 * (1 + n.lines.length) + (rows ? 6 + 24 * rows : 0);
   return Math.max(own, ports * (MMAP_PILL_HEIGHT + 4) + 12);
 }
 
@@ -415,7 +452,7 @@ function machinesLayout(graph, width) {
   const space = [40, 18, 40];
   const ends = (id, key) => graph.wires.filter((e) => e[key] === id);
   const heights = new Map(graph.nodes.map((n) =>
-    [n.id, mmapNodeHeight(n, n.col === 1 ? Math.max(ends(n.id, 'from').length, ends(n.id, 'to').length) : 0)]));
+    [n.id, mmapNodeHeight(n, n.col === 1 ? Math.max(ends(n.id, 'from').length, ends(n.id, 'to').length) : 0, w[n.col])]));
   const tall = cols.map((ns, c) => ns.reduce((sum, n) => sum + heights.get(n.id), 0) + Math.max(0, ns.length - 1) * space[c]);
   const height = Math.max(...tall) + 2 * MMAP_PAD;
   const boxes = {};

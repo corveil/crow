@@ -291,16 +291,17 @@ function mmapSessions(n) {
     rows = machinesLocalSections().flatMap(({ rows: list }) => list.filter((s) => isRunning(s, now)).concat(list.filter((s) => !isRunning(s, now))))
       .map((s) => row(mmapSessionLink(s), sessionStateBadge(s), []));
   } else {
-    const order = Object.keys(MACHINE_ACTIVITY);
-    rows = n.sessions.list.slice().sort((a, b) => order.indexOf(a.activity) - order.indexOf(b.activity))
-      .map((s) => row(el('span', 'mmap-session-name', s.name || 'Unnamed session'),
-        el('span', 'mmap-chip ' + MACHINE_ACTIVITY[s.activity][0], MACHINE_ACTIVITY[s.activity][1]),
-        [s.ticket_url && linkChip('Ticket', s.ticket_url, 'ticket'), s.pr_url && linkChip('PR', s.pr_url, 'pr')].filter(Boolean)));
+    const order = ['needs', 'stuck', 'working', 'idle'];
+    rows = n.sessions.list.map((s) => ({ s, at: machineSessionState(s) })).sort((a, b) => order.indexOf(a.at.state) - order.indexOf(b.at.state))
+      .map(({ s, at }) => row(el('span', 'mmap-session-name', s.name || 'Unnamed session'),
+        el('span', 'mmap-chip ' + (at.state === 'stuck' ? 'needs' : at.state), at.word),
+        [...at.notes.map((note) => el('span', 'mmap-note', note)), s.ticket_url && linkChip('Ticket', s.ticket_url, 'ticket'), s.pr_url && linkChip('PR', s.pr_url, 'pr')].filter(Boolean)));
   }
   box.appendChild(el('div', 'mmap-sub', rows.length ? 'Sessions' : 'No open sessions'));
   for (const r of rows.slice(0, MACHINES_SESSIONS_SHOWN)) box.appendChild(r);
   const more = rows.length - MACHINES_SESSIONS_SHOWN;
   if (more > 0) box.appendChild(el('p', 'mmap-note', 'And ' + more + ' more' + (n.me ? ', in the sidebar.' : '.')));
+  if (n.sessions.partial) box.appendChild(el('p', 'mmap-note', n.sessions.partial + (/\.$/.test(n.sessions.partial) ? '' : '.') + ' It may have more.'));
   if (!n.me) box.appendChild(el('p', 'mmap-note', 'As it last told Corveil, for the workspaces that upload session logs. It may have others.'));
   return box;
 }
@@ -342,13 +343,14 @@ function mmapDetail(graph, id, inList) {
 
 function mmapSummary(graph) {
   const machines = graph.nodes.filter((n) => n.kind === 'machine');
-  const sum = { needs: 0, working: 0 };
-  for (const m of machines) if (m.sessions.known) for (const k of Object.keys(sum)) sum[k] += m.sessions.counts[k];
+  const sum = { needs: 0, stuck: 0, working: 0 };
+  for (const m of machines) if (m.sessions.known) for (const k of Object.keys(sum)) sum[k] += m.sessions.counts[k] || 0;
   const unknown = machines.filter((m) => !m.sessions.known).length;
   const up = machines.filter((m) => m.tone === 'ok').length;
   return [
     machines.length === 1 ? '1 machine' : up + ' of ' + machines.length + ' machines up',
     sum.working + ' working', machinePlural(sum.needs, 'needs you', 'need you'),
+    ...(sum.stuck ? [sum.stuck + ' stuck'] : []),
   ].join(' · ') + (unknown ? ' (not counting ' + machinePlural(unknown, 'machine', 'machines') + ' whose sessions aren’t known)' : '');
 }
 
