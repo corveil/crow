@@ -100,8 +100,10 @@ func makeMachineDispatchHandlers(
         try await picker.perform(request, d)
     }
 
-    @Sendable func corveilError(_ reply: CorveilReply, _ d: MachineHeartbeatService.Destination) -> RPCError {
-        picker.corveilError(reply, d)
+    @Sendable func corveilError(
+        _ reply: CorveilReply, _ d: MachineHeartbeatService.Destination, feature: CorveilFeature?
+    ) -> RPCError {
+        picker.corveilError(reply, d, feature: feature)
     }
 
     @Sendable func machines(_ d: MachineHeartbeatService.Destination) async throws -> [[String: Any]] {
@@ -390,7 +392,7 @@ func makeMachineDispatchHandlers(
                     throw error
                 }
                 guard reply.ok else {
-                    let error = corveilError(reply, d)
+                    let error = corveilError(reply, d, feature: .dispatch)
                     recordPick("failed", error: error.localizedDescription)
                     throw error
                 }
@@ -456,7 +458,8 @@ func makeMachineDispatchHandlers(
                             guard reply.ok,
                                   let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
                             else {
-                                lastError = corveilError(reply, d).localizedDescription
+                                // Reading a run is behind no switch of its own.
+                                lastError = corveilError(reply, d, feature: nil).localizedDescription
                                 continue
                             }
                             var out: [String: JSONValue] = [

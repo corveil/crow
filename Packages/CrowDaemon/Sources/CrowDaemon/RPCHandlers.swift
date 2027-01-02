@@ -236,6 +236,11 @@ func makeCommandRouter(
         makeMachineDispatchHandlers(service: machineDispatch, devRoot: devRoot, picker: machinePicker)
     ) { existing, _ in existing }
     handlers.merge(makeMachinePickerHandlers(picker: machinePicker)) { existing, _ in existing }
+    handlers.merge(makeMachineDoctorHandlers(doctor: MachineDoctor(
+        devRoot: devRoot, identity: .shared, httpPort: httpPort,
+        host: .live(
+            devRoot: devRoot, heartbeat: machineHeartbeat, runtime: agentRuntimeStatus, update: versionUpdateService)
+    ))) { existing, _ in existing }
     handlers.merge(makeTailnetPeerHandlers(service: tailnetPeers)) { existing, _ in existing }
     handlers.merge(makeWebDiagHandlers(log: webDiag)) { existing, _ in existing }
     handlers.merge(makeStartWorkHandlers(

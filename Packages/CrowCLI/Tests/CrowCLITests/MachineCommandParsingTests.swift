@@ -38,6 +38,24 @@ func machineLabelRefusesBadArguments(args: [String]) {
         == ["destination": .string("https://c.example/"), "workspace": .string("RadiusMethod")])
 }
 
+// MARK: - `crow machine doctor`
+
+@Test func machineDoctorSendsTheWorkspaceAndListsOnlyProblems() throws {
+    #expect(try Machine.parseAsRoot(["doctor"]) is MachineDoctor)
+    #expect(try MachineDoctor.parse([]).params() == [:])
+    #expect(try MachineDoctor.parse(["--workspace", "Acme"]).params() == ["workspace": .string("Acme")])
+    let result: [String: JSONValue] = ["ok": .bool(false), "checks": .array([
+        .object(["check": .string("build"), "status": .string("ok"), "subject": .null, "text": .string("fine"), "fix": .null]),
+        .object(["check": .string("clone"), "status": .string("warn"), "subject": .string("Acme: acme/api"),
+                 "text": .string("it isn't cloned"), "fix": .string("gh repo clone acme/api")]),
+        .object(["check": .string("heartbeat"), "status": .string("fail"), "subject": .null,
+                 "text": .string("off"), "fix": .null]),
+    ])]
+    #expect(MachineDoctor.problemLines(result) == [
+        "WARN clone: Acme: acme/api: it isn't cloned", "     fix: gh repo clone acme/api", "FAIL heartbeat: off",
+    ])
+}
+
 // crow#1832: `crow machine set --always-on`.
 
 @Test func machineSetSendsAlwaysOnOrNullForTheBatteryRule() throws {
