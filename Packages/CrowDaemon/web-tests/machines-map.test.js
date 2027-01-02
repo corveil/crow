@@ -270,6 +270,28 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('and is then ready again', !board.querySelector('[data-refresh]').disabled);
   }
 
+  console.log('A flag turned on while the page is open');
+  {
+    const off = copy(F.FULL);
+    off.flags['machines.fleet'] = false;
+    off.list.sessions_flag.on = false;
+    off.list.machines.forEach((m) => { delete m.sessions; });
+    const { T, board, answer, called } = load(off);
+    await T.refreshSessions();
+    T.selectBoard('machines');
+    await settle();
+    check('off, it says so', text(pick(board, 'Mac mini')).includes('It is off here'));
+    answer['list-sessions'].flags = F.FULL.flags;
+    let reply;
+    answer['machines-list'] = () => new Promise((done) => { reply = done; });
+    await T.refreshSessions();
+    await settle();
+    check('Corveil is asked again at once', called('machines-list').length === 2 && text(pick(board, 'Mac mini')).includes('Still asking Corveil'));
+    reply(F.FULL.list);
+    await settle();
+    check('and the sessions come', text(board.querySelector('.mmap-detail')).includes('nightly-import'));
+  }
+
   console.log('The sign-in ends');
   {
     const { T, board, answer } = load(F.FULL);
@@ -301,6 +323,17 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('no sessions reported is not "none"', why((d) => { mini(d).sessions = []; }).includes('Either none is open'));
     check('a failed read gives its error', why((d) => { mini(d).sessions = null; d.list.sessions_errors = [{ base_url: F.BASE + '/', error: 'HTTP 403' }]; }) === 'Corveil couldn’t say: HTTP 403');
     check('with machines.fleet off, it says so', why((d) => { d.list.sessions_flag.on = false; delete mini(d).sessions; }, { ...all, 'machines.fleet': false }).includes('off here'));
+    const refusal = F.BASE + ' answered HTTP 401: This API key is gateway-only: it works for model requests under /v1';
+    const noList = (over) => (d) => Object.assign(d.list, { machines: [] }, over);
+    check('a Corveil that failed is not one that doesn’t list it', why(noList({ errors: [{ base_url: F.BASE, error: 'HTTP 502' }] })) === 'Corveil couldn’t be read: HTTP 502');
+    check('nor is a key that couldn’t be read', why(noList({ warning: 'a key didn’t resolve' })) === 'Corveil couldn’t be read: a key didn’t resolve.');
+    check('a Corveil that answered and lacks it still says so', why(noList({})).includes('doesn’t list this machine'));
+    check('a second Corveil that failed is named before "none"', why((d) => { mini(d).sessions = []; d.list.errors = [{ base_url: 'https://other.example.com', error: 'HTTP 502' }]; }).includes('HTTP 502'));
+    check('a gateway-only key gives its own next step', (() => {
+      const d = copy(F.FULL);
+      noList({ errors: [{ base_url: F.BASE, error: refusal }] })(d);
+      return T.steps(d, here(all)).map((s) => s.title).join() === 'Let Crow read your machines from Corveil';
+    })());
     check('a stale load sample is not shown', !nodeNamed(draw((d) => { mini(d).skip = 'stale_sample'; }), 'Mac mini').lines.join().includes('CPU'));
 
     const checkIn = (over) => wiresOf(draw((d) => Object.assign(d.machine.destinations[0], over)), 'Laptop').find((w) => w.route === 'Check-in');
@@ -309,6 +342,17 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
       && JSON.stringify(checkIn({ consecutive_failures: 2, last_error: 'HTTP 500' }).facts).includes('HTTP 500'));
     check('so is a paused one', checkIn({ paused: 'HTTP 403' }).state === 'down');
     check('one not answered yet is waiting', checkIn({ last_ok_at: null }).state === 'waiting');
+
+    const second = { base_url: F.BASE + '/', workspaces: ['OrgTwo'], last_ok_at: null, last_error: 'HTTP 403', consecutive_failures: 9, paused: 'feature_disabled' };
+    for (const order of ['push', 'unshift']) {
+      const ins = wiresOf(draw((d) => d.machine.destinations[order](second)), 'Laptop').filter((w) => w.route === 'Check-in');
+      const facts = JSON.stringify(ins[0].facts);
+      check('two orgs on one host (' + order + '): one wire, the failure shown, both named', ins.length === 1 && ins[0].state === 'down'
+        && ['Acme', 'OrgTwo', 'feature_disabled'].every((x) => facts.includes(x)) && ins[0].text.includes('1 of them isn’t working'));
+    }
+    const listed = wiresOf(draw((d) => d.list.machines.push(F.row(F.MINI, 'Mac mini', { online: false, workspaces: ['OrgTwo'] }))), 'Mac mini').filter((w) => w.route === 'Check-in');
+    check('and the same for another machine', listed.length === 1 && listed[0].state === 'down' && JSON.stringify(listed[0].facts).includes('OrgTwo'));
+    check('a host read in part says so', nodeNamed(draw((d) => { d.list.errors = [{ base_url: F.BASE, error: 'HTTP 401' }]; }), 'Corveil').lines.join() === 'Read in part');
 
     const two = draw((d) => { d.list.machines.push(F.row(F.MINI, 'Mac mini', { base_url: 'https://other.example.com' })); });
     check('two Corveils: one machine, a wire to each', two.nodes.filter((n) => n.name === 'Mac mini').length === 1

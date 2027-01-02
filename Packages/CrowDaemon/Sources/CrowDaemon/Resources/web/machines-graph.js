@@ -61,7 +61,10 @@ const MACHINE_ACTIVITY = {
 function machineRemoteSessions(rows, list, flags, pending) {
   const unknown = (why) => ({ known: false, list: [], counts: null, why });
   if (pending) return unknown(pending);
+  // A Corveil that failed gives no rows either, and may be the one that knows.
+  const failed = machineListFailure(list);
   if (!rows.length) {
+    if (failed && list.sessions_flag && list.sessions_flag.on) return unknown(failed);
     return unknown(list && list.sessions_flag && list.sessions_flag.on
       ? 'Corveil doesn’t list this machine, and that is where Crow reads other machines’ sessions.'
       : 'Crow reads other machines’ sessions from Corveil, while machines.identity and machines.fleet are on at both ends.');
@@ -77,21 +80,29 @@ function machineRemoteSessions(rows, list, flags, pending) {
     read = true;
     for (const s of r.sessions) if (s && s.id) all.set(machineKey(s.id), s);
   }
-  if (!read) {
-    const bases = rows.map((r) => machineBase(r.base_url));
-    const failed = (list.sessions_errors || []).find((e) => bases.includes(machineBase(e.base_url)));
-    return unknown('Corveil couldn’t say' + (failed ? ': ' + failed.error : '.'));
-  }
+  const bases = rows.map((r) => machineBase(r.base_url));
+  const refused = (list.sessions_errors || []).find((e) => bases.includes(machineBase(e.base_url)));
+  const couldntSay = 'Corveil couldn’t say' + (refused ? ': ' + refused.error : '.');
+  if (!read) return unknown(couldntSay);
   const open = [...all.values()].filter((s) => MACHINE_ACTIVITY[s.activity] && !/^(completed|archived)$/.test(s.status || ''));
   const current = open.filter((s) => !s.stale);
   if (!current.length) {
     const last = open.map((s) => s.last_seen_at).filter(Boolean).sort().pop();
     return unknown(last ? 'The last report is from ' + machineAgo(last) + '.'
+      : refused ? couldntSay : failed ? failed
       : 'It reports none. Either none is open, or machines.fleet is off there.');
   }
   const counts = { needs: 0, working: 0, idle: 0 };
   for (const s of current) counts[MACHINE_ACTIVITY[s.activity][0]]++;
   return { known: true, list: current, counts, why: '' };
+}
+
+// Why part of Corveil's list is missing though `machines-list` answered: a
+// gateway that failed, or a key that couldn't be read. '' when it is whole.
+function machineListFailure(list) {
+  const error = ((list && list.errors) || [])[0];
+  if (error) return 'Corveil couldn’t be read: ' + error.error;
+  return list && list.warning ? 'Corveil couldn’t be read: ' + list.warning + '.' : '';
 }
 
 function machineAgo(iso) {
@@ -106,6 +117,49 @@ function machineLoadText(row) {
   if (typeof row.cpu === 'number') parts.push('CPU ' + Math.round(row.cpu * 100) + '%');
   if (typeof row.free_memory === 'number') parts.push(Math.round(row.free_memory * 100) + '% memory free');
   return parts.join(' · ');
+}
+
+// -- check-ins ----------------------------------------------------------------
+
+// This machine's check-in with one org, from `machine-get`:
+// {state, text, facts, workspaces}.
+function machineOwnCheckIn(name, d) {
+  const error = d.paused || (d.consecutive_failures > 0 && d.last_error) || null;
+  const facts = [];
+  if (d.last_ok_at) facts.push(['Last check-in', machineAgo(d.last_ok_at)]);
+  if (error) facts.push(['Error', error]);
+  return {
+    state: error ? 'down' : d.last_ok_at ? 'control' : 'waiting',
+    text: d.paused ? 'Corveil turned the check-in away, so Crow pauses between tries.'
+      : error ? 'The last check-in failed. Crow keeps trying.'
+      : d.last_ok_at ? name + ' tells Corveil it is up, every 30 seconds.' : 'The first check-in hasn’t been answered yet.',
+    facts, workspaces: d.workspaces || [],
+  };
+}
+
+// Another machine's, as Corveil lists it.
+function machineListedCheckIn(name, r) {
+  return {
+    state: r.online ? 'control' : 'down',
+    text: r.online ? name + ' checks in with Corveil.' : 'Corveil hasn’t heard from ' + name + ' for a while.',
+    facts: r.last_seen_at ? [['Last check-in', machineAgo(r.last_seen_at)]] : [], workspaces: r.workspaces || [],
+  };
+}
+
+// One wire for a machine's check-ins at one address. Two orgs there are two
+// check-ins: the wire shows the worse one, and its details name both.
+function machineCheckIns(parts) {
+  if (parts.length === 1) {
+    const [p] = parts;
+    return { state: p.state, text: p.text, facts: p.facts.concat(p.workspaces.length ? [['Workspaces', p.workspaces.join(', ')]] : []) };
+  }
+  const state = ['down', 'waiting', 'control'].find((s) => parts.some((p) => p.state === s));
+  const off = parts.filter((p) => p.state !== 'control').length;
+  return {
+    state,
+    text: parts.length + ' check-ins, one for each Corveil key. ' + (off ? off + ' of them ' + (off === 1 ? 'isn’t' : 'aren’t') + ' working.' : 'All of them work.'),
+    facts: parts.flatMap((p, i) => [[p.workspaces.join(', ') || 'Check-in ' + (i + 1), MACHINE_WIRE_STATES[p.state]]].concat(p.facts)),
+  };
 }
 
 // -- the graph ----------------------------------------------------------------
@@ -224,35 +278,18 @@ function machinesGraph(data, here) {
   for (const c of bases.values()) {
     nodes.push({
       id: c.id, col: 2, kind: 'corveil', name: 'Corveil', status: machineHostOf(c.url), tone: c.error ? 'warn' : 'ok',
-      lines: c.error ? ['Couldn’t be read'] : [], chips: [],
+      // One address can hold two orgs, each with a key of its own.
+      lines: !c.error ? [] : [rows.some((r) => machineBase(r.base_url) === c.id.slice(2)) ? 'Read in part' : 'Couldn’t be read'], chips: [],
       text: 'Keeps the list of your machines and hands work to them. It carries no session traffic, and never calls a machine: each one checks in.',
       facts: [['Address', machineHostOf(c.url)]].concat(c.error ? [['Error', c.error]] : []),
     });
   }
   for (const m of machines) {
     for (const c of bases.values()) {
-      const d = m.me ? dests.find((x) => machineBase(x.base_url) === c.id.slice(2)) : null;
-      const r = m.found.rows.find((x) => machineBase(x.base_url) === c.id.slice(2));
-      if (!d && !r) continue;
-      let state;
-      let text;
-      const facts = [];
-      if (d) {
-        const error = d.paused || (d.consecutive_failures > 0 && d.last_error) || null;
-        state = error ? 'down' : d.last_ok_at ? 'control' : 'waiting';
-        text = d.paused ? 'Corveil turned the check-in away, so Crow pauses between tries.'
-          : error ? 'The last check-in failed. Crow keeps trying.'
-          : d.last_ok_at ? m.name + ' tells Corveil it is up, every 30 seconds.' : 'The first check-in hasn’t been answered yet.';
-        if (d.last_ok_at) facts.push(['Last check-in', machineAgo(d.last_ok_at)]);
-        if (error) facts.push(['Error', error]);
-        if ((d.workspaces || []).length) facts.push(['Workspaces', d.workspaces.join(', ')]);
-      } else {
-        state = r.online ? 'control' : 'down';
-        text = r.online ? m.name + ' checks in with Corveil.' : 'Corveil hasn’t heard from ' + m.name + ' for a while.';
-        if (r.last_seen_at) facts.push(['Last check-in', machineAgo(r.last_seen_at)]);
-        if ((r.workspaces || []).length) facts.push(['Workspaces', r.workspaces.join(', ')]);
-      }
-      wire({ from: m.id, to: c.id, route: 'Check-in', state, text, facts });
+      const there = (x) => machineBase(x.base_url) === c.id.slice(2);
+      const own = m.me ? dests.filter(there) : [];
+      const parts = own.length ? own.map((d) => machineOwnCheckIn(m.name, d)) : m.found.rows.filter(there).map((r) => machineListedCheckIn(m.name, r));
+      if (parts.length) wire(Object.assign({ from: m.id, to: c.id, route: 'Check-in' }, machineCheckIns(parts)));
     }
   }
   return { nodes, wires, me: meNode };
@@ -266,6 +303,12 @@ function machinesNeighborhood(graph, id) {
   }
   if (graph.nodes.some((n) => n.id === id)) lit.add(id);
   return lit;
+}
+
+// Corveil refuses a gateway-only key for everything but check-ins and model
+// requests, and says so in the error.
+function machineKeyIsNarrow(list) {
+  return [].concat((list && list.errors) || [], (list && list.sessions_errors) || []).some((e) => /gateway-only/i.test(e.error || ''));
 }
 
 // -- what to do next ----------------------------------------------------------
@@ -310,6 +353,11 @@ function machinesNextSteps(data, here, graph) {
     });
   } else if (data.machine && !(data.machine.destinations || []).length) {
     steps.push({ title: 'No workspace checks in with Corveil', text: 'Turn on session-log upload for a workspace on a Corveil gateway, in Settings → Workspaces.' });
+  } else if (machineKeyIsNarrow(data.list)) {
+    steps.push({
+      title: 'Let Crow read your machines from Corveil',
+      text: 'A workspace’s Corveil key is gateway-only. Check-ins work with it, and reading your machines and their sessions doesn’t. That takes a full-access key from a Corveil admin, in Settings → Workspaces. Every agent in that workspace can then use that key too.',
+    });
   } else if (!flags['machines.fleet']) {
     steps.push({
       title: others.length ? 'See what your other machines are running' : 'Show this machine’s sessions on the others',

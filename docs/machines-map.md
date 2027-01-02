@@ -27,13 +27,15 @@ Each wire is one route that exists. Its state shows in its dash, and the legend 
 | **Tailscale** | This window, to another machine's own page, found with [`machines.tailnet`](tailnet.md) | Ready, in a tab of its own; or Down, when Crow there doesn't answer the machine that serves this page |
 | **Check-in** | A machine, to Corveil, with `machines.identity` | Control only, no sessions; No answer yet; or Down |
 
+Two orgs at one Corveil address are one wire. It shows the worse of the two check-ins, and its details name both.
+
 Corveil never carries a session and never calls a machine, so nothing is drawn from it to them.
 
 ## The cards
 
 A machine's card has its state, its Crow build, its load while [`machines.picker`](dispatch.md#picking-the-machine) measures it, and how many sessions need you, work or sit idle. A machine that both Tailscale and Corveil know is one card.
 
-**This machine's sessions** are the ones in the sidebar. **Another machine's** come from Corveil, and only while `machines.identity` and `machines.fleet` are on at both ends and Corveil's `crow_fleet` switch is on for the org. They cover the workspaces that [upload session logs](session-log-collector.md), and were true at that machine's last report.
+**This machine's sessions** are the ones in the sidebar. **Another machine's** come from Corveil, and only while `machines.identity` and `machines.fleet` are on at both ends and Corveil's `crow_fleet` switch is on for the org. Reading them also takes a full-access Corveil key on a workspace here: a gateway-only key, the kind Corveil makes by default, can check in and nothing more. Every agent in a workspace can use its key, so weigh that before you widen one. They cover the workspaces that [upload session logs](session-log-collector.md), and were true at that machine's last report.
 
 Otherwise the card says **Sessions not known**, and the details say why. That is also what you see when Corveil has no session for a machine, since an idle machine and one that doesn't send its sessions look the same from here. An old report or load sample isn't shown as the current one.
 

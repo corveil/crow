@@ -28,11 +28,23 @@ let machinesHot = null; // the one under the pointer or the keyboard
 let machinesBusy = false; // while Check now waits for its answers
 let machinesChecks = 0;
 let machinesListAt = 0;
+let machinesStale = false; // a flag changed since the last read
 const machinesTurns = { peers: 0, machine: 0, list: 0 }; // per read, so a slow answer never replaces a newer one
 let machinesGraphNow = null;
 
 function machinesOnFlags(flags) {
+  const before = machinesFlags;
   machinesFlags = flags || {};
+  // What Corveil was asked for depends on these: an older list is no answer now.
+  if (MACHINES_CORVEIL_FLAGS.some((k) => before[k] !== machinesFlags[k])) {
+    machinesListAt = 0;
+    machinesTurns.list++;
+    if (boardData.machines) {
+      boardData.machines.list = null;
+      delete boardData.machines.errors.list;
+      machinesStale = true;
+    }
+  }
   machinesMapOn = machinesFlags[MACHINES_MAP_FLAG_KEY] === true;
 }
 
@@ -42,8 +54,8 @@ function machinesOffered() { return machinesMapOn || selectedBoard === 'machines
 // The sessions or the flags may have moved (sidebar.js).
 function machinesOnSessions() {
   if (selectedBoard !== 'machines') return;
-  // Opened by its address, before any flag was known.
-  if (machinesMapOn && !boardData.machines) refreshMachines();
+  // Opened by its address before any flag was known, or a flag changed.
+  if (machinesMapOn && (!boardData.machines || machinesStale)) refreshMachines();
   renderBoard();
 }
 
@@ -61,6 +73,7 @@ function clearMachinesData() {
 
 async function refreshMachines(force) {
   if (!machinesMapOn) return;
+  machinesStale = false;
   const data = boardData.machines = boardData.machines || { peers: null, machine: null, list: null, errors: {} };
   const show = () => { if (selectedBoard === 'machines') renderBoard(); };
   // A failed read keeps the last answer, and says that it failed.
