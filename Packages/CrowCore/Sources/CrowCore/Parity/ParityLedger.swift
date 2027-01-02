@@ -800,6 +800,9 @@ public enum ParityLedger {
         .write("machine-set", cli: "machine set"),
         .write("machines-weight-set", cli: "machines weight"),
         .read("machines-picks-get", cli: "machines picks"),
+        // ADR 0055: the operator's other Crows, found on Tailscale. A read with
+        // no secret in it, open to a signed-in browser.
+        .read("machines-peers-get", cli: "machines peers"),
 
         // Jobs
         .read("job-list", cli: "job list"),

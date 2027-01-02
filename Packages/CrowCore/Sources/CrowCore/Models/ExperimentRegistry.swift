@@ -144,7 +144,7 @@ extension ExperimentSpec {
 public enum ExperimentRegistry {
     /// The shipped flags. Each epic ticket that adds one lists it here.
     public static let all: [ExperimentSpec] = [
-        .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .ciFullChip,
+        .machinesIdentity, .machinesFleet, .machinesDispatch, .machinesPicker, .machinesTailnet, .ciFullChip,
         .mergeTrainShadow, .releaseApprovals, .managerOpenList, .sessionWebhooks,
     ]
 
