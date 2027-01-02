@@ -57,8 +57,10 @@ const MACHINE_ACTIVITY = {
 // why}. `known` only when at least one current session was reported. An empty
 // report can't be told from a machine that doesn't send its sessions, so it
 // stays unknown, with the reason.
-function machineRemoteSessions(rows, list, flags) {
+// `pending` says why Corveil's list isn't here although it is asked for.
+function machineRemoteSessions(rows, list, flags, pending) {
   const unknown = (why) => ({ known: false, list: [], counts: null, why });
+  if (pending) return unknown(pending);
   if (!rows.length) {
     return unknown(list && list.sessions_flag && list.sessions_flag.on
       ? 'Corveil doesn’t list this machine, and that is where Crow reads other machines’ sessions.'
@@ -109,7 +111,8 @@ function machineLoadText(row) {
 // -- the graph ----------------------------------------------------------------
 
 // `data`: {peers, machine, list}, the answers of `machines-peers-get`,
-// `machine-get` and `machines-list`, each null until it answered.
+// `machine-get` and `machines-list`, each null until it answered, and `errors`
+// by the same keys.
 // `here`: {hostname, isLocal, isApp, flags, counts}, with this crowd's own
 // sessions counted as {needs, working, idle}.
 // → {nodes, wires, me}. A node: {id, col, kind, name, status, tone, lines,
@@ -118,6 +121,8 @@ function machinesGraph(data, here) {
   const peers = data.peers || {};
   const list = data.list || {};
   const flags = here.flags || {};
+  const pending = data.list || !flags['machines.identity'] || !flags['machines.fleet'] ? ''
+    : (data.errors || {}).list ? 'Corveil’s list of your machines couldn’t be read.' : 'Still asking Corveil.';
   const self = peers.this_machine || {};
   const rows = (Array.isArray(list.machines) ? list.machines : []).filter((m) => m && m.machine_uid);
   const mine = rows.find((m) => m.this_machine);
@@ -173,7 +178,7 @@ function machinesGraph(data, here) {
     const name = m.me ? meName : (p && p.label) || (row && row.label) || 'Unnamed machine';
     const build = (m.me ? self.build : p && p.build) || (row && row.crow_version) || '';
     const load = machineLoadText(row);
-    const sessions = m.me ? { known: true, counts: here.counts, why: '' } : machineRemoteSessions(m.rows, list, flags);
+    const sessions = m.me ? { known: true, counts: here.counts, why: '' } : machineRemoteSessions(m.rows, list, flags, pending);
     const chips = sessions.known ? machineSessionChips(sessions.counts) : [{ tone: 'quiet', text: 'Sessions not known' }];
     if (!chips.length) chips.push({ tone: 'quiet', text: 'No open sessions' });
     const facts = [['Crow build', build || 'Not known']];

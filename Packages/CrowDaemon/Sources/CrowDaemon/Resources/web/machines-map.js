@@ -47,6 +47,16 @@ function machinesOnSessions() {
   renderBoard();
 }
 
+// The sign-in is over (clearPageDataOnExpiry): keep nothing of what was shown,
+// and drop any answer still on its way.
+function clearMachinesData() {
+  for (const key of Object.keys(machinesTurns)) machinesTurns[key]++;
+  machinesPage = machinesGraphNow = machinesHot = null;
+  machinesSel = undefined;
+  machinesListAt = 0;
+  machinesBusy = false;
+}
+
 // -- reading ------------------------------------------------------------------
 
 async function refreshMachines(force) {
@@ -238,6 +248,14 @@ function mmapFacts(facts) {
   return dl;
 }
 
+// Opens a session by its address alone. A handler would stay with the row when
+// a redraw gives it another session's name (dom-morph.js).
+function mmapSessionLink(s) {
+  const a = el('a', 'mmap-session-link', s.name);
+  a.href = '#/sessions/' + encodeURIComponent(s.id);
+  return a;
+}
+
 // This crowd's sessions link to themselves; another machine's only to their
 // ticket and PR.
 function mmapSessions(n) {
@@ -258,7 +276,7 @@ function mmapSessions(n) {
   if (n.me) {
     const now = Date.now();
     rows = machinesLocalSections().flatMap(({ rows: list }) => list.filter((s) => isRunning(s, now)).concat(list.filter((s) => !isRunning(s, now))))
-      .map((s) => row(dispatchSessionLink(s.id, s.name), sessionStateBadge(s), []));
+      .map((s) => row(mmapSessionLink(s), sessionStateBadge(s), []));
   } else {
     const order = Object.keys(MACHINE_ACTIVITY);
     rows = n.sessions.list.slice().sort((a, b) => order.indexOf(a.activity) - order.indexOf(b.activity))
@@ -454,7 +472,8 @@ function machinesListen(page) {
   page.addEventListener('pointerover', (e) => { if (e.pointerType !== 'touch') light(over(e)); });
   page.addEventListener('pointerleave', () => light(null));
   page.addEventListener('focusin', (e) => { if (e.target.matches(':focus-visible')) light(over(e)); });
-  page.addEventListener('focusout', () => light(null));
+  // Clicking another card moves the focus after the pointer has lit that one.
+  page.addEventListener('focusout', (e) => { if (machinesHot && over(e) === machinesHot) light(null); });
 }
 
 // Redrawn on every poll, in place: focus, scrolling and an open "not shown"

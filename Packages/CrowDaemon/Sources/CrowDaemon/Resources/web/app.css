@@ -2784,7 +2784,7 @@ select.text-prompt-input { cursor: pointer; }
 .dispatch-entry-meta { display: flex; gap: 10px; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .dispatch-entry-detail { margin-top: 4px; color: var(--text-secondary); }
 .dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
-.dispatch-session-link { color: var(--accent); }
+.dispatch-session-link, .mmap-session-link { color: var(--accent); }
 
 /* The Manager as a list of what is open (manager-list.js). Rows wrap, so
    nothing scrolls sideways at phone width. */

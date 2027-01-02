@@ -21,7 +21,10 @@ globalThis.__t = {
   layout: (g, w) => machinesLayout(g, w),
   hood: (g, id) => [...machinesNeighborhood(g, id)],
   route: (h) => machinesClientRoute(h),
+  expire() { clearPageDataOnExpiry(); },
+  held: () => [machinesPage, machinesGraphNow].filter(Boolean).length,
   get selectedBoard() { return selectedBoard; },
+  get selectedId() { return selectedId; },
 };
 `;
 
@@ -115,6 +118,28 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('Corveil is not asked', !called('machines-list').length);
   }
 
+  console.log('A session link after the list reorders');
+  for (const id of ['S1', 'S2', 'S3', 'S4']) {
+    const { T, board, answer } = load(F.ALONE);
+    await T.refreshSessions();
+    T.selectBoard('machines');
+    await settle();
+    const names = () => [...board.querySelectorAll('.mmap-session a')].map(text).join();
+    const before = names();
+    const kept = board.querySelector('.mmap-session a');
+    // S3 no longer needs anything, so it leaves the top.
+    answer['list-sessions'].sessions = F.SESSIONS.map((s) => (s.id === 'S3' ? { ...s, needs_you: [] } : s));
+    await T.refreshSessions();
+    await settle();
+    const link = board.querySelector('.mmap-session a[href="#/sessions/' + id + '"]');
+    const named = F.SESSIONS.find((s) => s.id === id).name;
+    const moved = names() !== before && board.querySelector('.mmap-session a') === kept;
+    const reads = text(link) === named;
+    link.click();
+    await new Promise((r) => setTimeout(r, 20));
+    check(id + ': the link opens the session it names', moved && reads && T.selectedId === id);
+  }
+
   console.log('Opened by its address');
   {
     const { T, board } = load(F.ALONE, '#/machines');
@@ -182,6 +207,11 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     check('and its two wires only', board.querySelectorAll('.mmap-wires .hit').length === 2);
     board.querySelector('.mmap-page').dispatchEvent(new window.Event('pointerleave'));
     check('leaving ends it', !board.querySelector('.hit') && !board.querySelector('.mmap.dim'));
+    cardOf(board, 'Studio').focus();
+    over(cardOf(board, 'Mac mini'));
+    cardOf(board, 'Mac mini').focus();
+    check('moving the focus by a click keeps it', cardOf(board, 'Mac mini').classList.contains('hit'));
+    board.querySelector('.mmap-page').dispatchEvent(new window.Event('pointerleave'));
 
     console.log('The list');
     board.querySelector('[data-view="list"]').click();
@@ -226,6 +256,7 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     T.selectBoard('machines');
     await settle();
     check('the rest is drawn without waiting for it', !!cardOf(board, 'Mac mini') && !cardOf(board, 'Studio'));
+    check('sessions aren’t known, because it is still being asked', text(pick(board, 'Mac mini')).includes('Still asking Corveil'));
     await T.refreshBoard('machines');
     await settle();
     reply(F.FULL.list);
@@ -237,6 +268,25 @@ const wiresOf = (g, name) => g.wires.filter((w) => w.from === nodeNamed(g, name)
     reply(F.FULL.list);
     await settle();
     check('and is then ready again', !board.querySelector('[data-refresh]').disabled);
+  }
+
+  console.log('The sign-in ends');
+  {
+    const { T, board, answer } = load(F.FULL);
+    await T.refreshSessions();
+    T.selectBoard('machines');
+    await settle();
+    pick(board, 'Mac mini');
+    let reply;
+    answer['machines-peers-get'] = () => new Promise((done) => { reply = done; });
+    T.refreshBoard('machines');
+    await settle();
+    const page = board.querySelector('.mmap-page');
+    T.expire();
+    check('the page, its graph and its names are gone', T.held() === 0 && !page.isConnected && !text(board));
+    reply(F.FULL.peers);
+    await settle();
+    check('and a late answer brings nothing back', T.held() === 0 && !text(board));
   }
 
   console.log('What is drawn, and what isn’t');
