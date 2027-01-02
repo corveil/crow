@@ -342,6 +342,10 @@ public final class IssueTracker {
     /// by URL: a poll can come without the reviews that decide it (crow#1987).
     var mergeAsksDecided: Set<String> = []
 
+    /// The stuck reasons whose absence has meant something for each session's
+    /// PR at least once since crowd started (``unsettledStuckReasons(for:)``).
+    var stuckReasonsKnown: [UUID: (prURL: String, reasons: Set<String>)] = [:]
+
     public init(appState: AppState, providerManager: ProviderManager, store: JSONStore) {
         self.appState = appState
         self.providerManager = providerManager

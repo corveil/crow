@@ -202,32 +202,34 @@ struct FleetSnapshotTests {
 
     // MARK: - Before the first board poll (crow#1928)
 
-    @Test("Stuck reasons are left out while the linked PR is unread, and only then")
-    func stuckReasonsWaitForThePR() throws {
-        let link: JSONValue = .object(["label": .string("PR #40"), "url": .string("https://github.com/acme/api/pull/40")])
-        let unread: JSONValue = .object(["has_pr": .bool(false)])
-        func built(_ row: [String: JSONValue], _ live: [String: JSONValue]) throws -> [String: JSONValue] {
+    @Test("Stuck reasons are left out while they lack one that is unsettled, and only then")
+    func stuckReasonsWaitForTheVerdicts() throws {
+        let all: JSONValue = .array(
+            ["auto_merge_stuck", "auto_rebase_stuck", "checks_failing", "waiting_on_input"].map(JSONValue.string))
+        let merge: JSONValue = .array([.string("auto_merge_stuck")])
+        let failing: JSONValue = .object(["has_pr": .bool(true), "checks": .string("failing")])
+        let stuck: JSONValue = .object(["phase": .string("blocked")])
+        func reasons(_ row: [String: JSONValue], _ live: [String: JSONValue]) throws -> JSONValue? {
             try #require(session(FleetSnapshot.build(
-                .init(sessions: [row], live: [Self.workID: .object(live)]), scope: scope(), now: now), Self.workID))
+                .init(sessions: [row], live: [Self.workID: .object(live)]), scope: scope(), now: now),
+                Self.workID))["stuck_reasons"]
         }
-        // Linked and unread: no key, even for a reason already known, since a
-        // list without the PR's reasons would close them.
+        // Left out even when another reason is known: a list without the
+        // unsettled one would close it.
         var waiting = workingRow()
         waiting["activity"] = .string("waiting")
-        for row in [workingRow(), waiting] {
-            let s = try built(row, ["pr": unread, "pr_link": link])
-            #expect(s["stuck_reasons"] == nil)
-            #expect(s["pr_url"] == .string("https://github.com/acme/api/pull/40"))
-        }
-        // Read and healthy: an empty list, which is final.
-        #expect(try built(workingRow(), ["pr": .object(["has_pr": .bool(true), "checks": .string("passing")]),
-                                         "pr_link": link])["stuck_reasons"] == .array([]))
-        // No PR: nothing to wait for.
-        #expect(try built(waiting, ["pr": unread])["stuck_reasons"] == .array([.string("waiting_on_input")]))
-        // Done: never stuck, whatever its PR says.
+        #expect(try reasons(workingRow(), ["unsettled_reasons": all]) == nil)
+        #expect(try reasons(waiting, ["unsettled_reasons": all]) == nil)
+        #expect(try reasons(workingRow(), ["pr": failing, "unsettled_reasons": merge]) == nil)
+        // The unsettled one is there already: nothing is missing.
+        #expect(try reasons(workingRow(), ["auto_merge_state": stuck, "unsettled_reasons": merge]) == merge)
+        // All settled: the list is final, empty or not.
+        #expect(try reasons(workingRow(), ["pr": failing]) == .array([.string("checks_failing")]))
+        #expect(try reasons(workingRow(), [:]) == .array([]))
+        // Done: never stuck, whatever is unsettled.
         var done = workingRow()
         done["status"] = .string("completed")
-        #expect(try built(done, ["pr": unread, "pr_link": link])["stuck_reasons"] == .array([]))
+        #expect(try reasons(done, ["unsettled_reasons": all]) == .array([]))
     }
 
     @Test("Reviews that crowd hasn't read yet are left out, not sent empty", arguments: [false, nil] as [Bool?])

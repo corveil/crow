@@ -103,9 +103,9 @@ public enum FleetSnapshot {
         _ invoke: @escaping MCPInvoke,
         wantsContent: @Sendable ([String: JSONValue]) -> Bool = { _ in true }
     ) async throws -> Source {
-        // The live rows first: they say whether a PR's status was read. If the
-        // first board poll lands between the two calls, the PR still counts as
-        // unread, rather than as read with reasons from before the poll.
+        // The live rows first: they say which stuck reasons are unsettled. If a
+        // board poll lands between the two calls, those still count as
+        // unsettled, rather than as settled with a row from before the poll.
         let live = (try await invoke("list-sessions-live", [:]))["sessions"]?.objectValue ?? [:]
         let sessions = (try await invoke("list-sessions", [:])["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
 
@@ -209,8 +209,9 @@ public enum FleetSnapshot {
 
     /// One session as Corveil takes it. Fields with no value are left out.
     /// `stuck_reasons` is there even when empty, which tells Corveil nothing is
-    /// stuck, and is left out while the PR is unread, so Corveil keeps the
-    /// reasons it has (crow#1928).
+    /// stuck. It is left out while it lacks a reason crowd hasn't worked out
+    /// since it started (the live row's `unsettled_reasons`), so Corveil keeps
+    /// the reasons it has (crow#1928).
     static func session(
         _ row: [String: JSONValue], live: [String: JSONValue], snapshot: [String: JSONValue]?,
         workspace: String, now: Date
@@ -221,8 +222,10 @@ public enum FleetSnapshot {
             "activity": .string(activity),
             "workspace": .string(cap(workspace, maxWorkspaceChars)),
         ]
-        if isFinished(row) || !isPRUnread(row, live: live) {
-            out["stuck_reasons"] = .array(stuckReasons(row, live: live, now: now).map(JSONValue.string))
+        let reasons = stuckReasons(row, live: live, now: now)
+        let unsettled = (live["unsettled_reasons"]?.arrayValue ?? []).compactMap(\.stringValue)
+        if isFinished(row) || unsettled.allSatisfy(reasons.contains) {
+            out["stuck_reasons"] = .array(reasons.map(JSONValue.string))
         }
         func text(_ key: String, _ field: String, _ limit: Int) {
             if let value = row[field]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
@@ -289,13 +292,6 @@ public enum FleetSnapshot {
             .filter { seen.insert($0).inserted }
             .prefix(maxStuckReasons)
             .map { $0 }
-    }
-
-    /// Whether the session links a PR whose status crowd hasn't read since it
-    /// started. The checks, the auto-merge verdict and an approved PR's ask all
-    /// come from the board poll that reads the status, so none is known yet.
-    static func isPRUnread(_ row: [String: JSONValue], live: [String: JSONValue]) -> Bool {
-        prURL(row, live: live) != nil && live["pr"]?.objectValue?["has_pr"]?.boolValue != true
     }
 
     /// The session's PR: `list-sessions-live`'s PR link, else the row's first

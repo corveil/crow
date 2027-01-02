@@ -8,47 +8,77 @@ import Testing
 @testable import CrowDaemon
 @testable import CrowEngine
 
-/// crow#1928: a restarted crowd holds no reviews and no PR status until its
-/// first board poll, and must not push that as "every review is done and
-/// nothing is stuck". Runs the real handlers over a tracker whose polls are
-/// applied by hand.
+/// crow#1928: a restarted crowd holds no reviews, no PR status and no merge
+/// verdict until it has worked them out again, and must not push that as
+/// "every review is done and nothing is stuck". Runs the real handlers over a
+/// tracker whose polls are applied by hand, and whose merge attempts wait
+/// until the test lets them run.
 @Suite("Fleet snapshot across a crowd restart (crow#1928)")
 @MainActor
-struct FleetSnapshotAfterRestartTests {
+final class FleetSnapshotAfterRestartTests {
     static let prURL = "https://github.com/acme/api/pull/40"
     static let reviewURL = "https://github.com/acme/api/pull/41"
 
+    /// The PR's commits carry no Crow-Session trailer, and nothing else works.
+    struct NoTrailer: ShellRunner {
+        func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
+            guard args.contains(where: { $0.hasSuffix("/pulls/40/commits") }) else {
+                throw ShellRunnerError.nonZeroExit(exitCode: 1, output: "HTTP 502")
+            }
+            return #"[{"sha":"abc","commit":{"message":"Fix it"}}]"#
+        }
+    }
+
     let appState = AppState()
-    let session = Session(name: "api-12-fix", status: .active, kind: .work)
+    let session: Session
     let tracker: IssueTracker
     let router: CommandRouter
+    private var attempts: [@MainActor () async -> Void] = []
 
     init() {
         let store = JSONStore.temporary()
+        session = Session(name: "api-12-fix", status: .active, kind: .work, provider: .github)
         appState.sessions = [session]
         appState.links[session.id] = [
             SessionLink(sessionID: session.id, label: "PR #40", url: Self.prURL, linkType: .pr),
         ]
-        tracker = IssueTracker(appState: appState, providerManager: ProviderManager(), store: store)
+        tracker = IssueTracker(
+            appState: appState, providerManager: ProviderManager(shellRunner: NoTrailer()), store: store)
         router = makeCommandRouter(
             appState: appState, store: store, git: GitManager(),
             devRoot: FileManager.default.temporaryDirectory.appendingPathComponent("fleet-\(UUID().uuidString)").path,
             cockpit: nil, tracker: tracker)
+        tracker.mergeIO.spawn = { [unowned self] in attempts.append($0) }
     }
 
-    /// What a poll read. `prQueryFailed` is a poll whose PR query errored.
-    func poll(checks: String = "FAILURE", reviews: [ReviewRequest] = [], prQueryFailed: Bool = false) {
-        let pr = PRRecord(
-            number: 40, url: Self.prURL, state: "OPEN", isDraft: false, repoNameWithOwner: "acme/api",
-            checksState: checks)
+    /// Set the PR to Ship, with the auto-merge watcher on.
+    func ship() {
+        appState.sessions[0].mergeSetting = StoredMergeSetting(mode: .ship, source: .set)
+        tracker.autoMergeWatcherEnabledProvider = { true }
+    }
+
+    func runAttempts() async {
+        while !attempts.isEmpty { await attempts.removeFirst()() }
+    }
+
+    func pr(checks: String = "FAILURE", review: String = "", merge: String = "BLOCKED") -> PRRecord {
+        PRRecord(
+            number: 40, url: Self.prURL, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: merge,
+            reviewDecision: review, isDraft: false, headRefName: "fix", headRefOid: "abc", baseRefName: "main",
+            repoNameWithOwner: "acme/api", labels: [LabelInfo(name: "crow:merge")], checksState: checks,
+            reviewsFetched: true)
+    }
+
+    /// What a poll read. Nil is a poll whose PR query failed.
+    func poll(_ pr: PRRecord?, reviews: [ReviewRequest] = []) {
         tracker.applyFetchedBoard(
             BoardPoller.BoardPollFetch(
                 issues: [], doneCount: 0,
                 ghResult: BoardPoller.ConsolidatedGitHubResponse(
                     openIssues: [], closedIssues: [], closedTotalCount: 0,
-                    viewerPRs: prQueryFailed ? [] : [pr], reviewRequests: reviews, reviewedPRs: [],
-                    viewerLogin: "me", rateLimit: nil, prDataAvailable: !prQueryFailed),
-                githubEvents: [], staleFetch: .init(prs: [], complete: !prQueryFailed)),
+                    viewerPRs: pr.map { [$0] } ?? [], reviewRequests: reviews, reviewedPRs: [],
+                    viewerLogin: "me", rateLimit: nil, prDataAvailable: pr != nil),
+                githubEvents: [], staleFetch: .init(prs: [], complete: pr != nil)),
             config: AppConfig())
     }
 
@@ -68,6 +98,11 @@ struct FleetSnapshotAfterRestartTests {
         return (body, try #require(body["sessions"]?.arrayValue?.first?.objectValue))
     }
 
+    /// The `stuck_reasons` the next push would send, nil when left out.
+    func reasons() async throws -> [String]? {
+        try await push().session["stuck_reasons"]?.arrayValue?.compactMap(\.stringValue)
+    }
+
     @Test func reviewsAndStuckReasonsWaitForTheFirstPoll() async throws {
         let before = try await push()
         #expect(before.body["reviews"] == nil)
@@ -75,12 +110,12 @@ struct FleetSnapshotAfterRestartTests {
         #expect(before.session["pr_url"] == .string(Self.prURL))
 
         // A poll that couldn't read the PRs knows no more than that.
-        poll(prQueryFailed: true)
+        poll(nil)
         let failed = try await push()
         #expect(failed.body["reviews"] == nil)
         #expect(failed.session["stuck_reasons"] == nil)
 
-        poll(reviews: [ReviewRequest(
+        poll(pr(), reviews: [ReviewRequest(
             id: "github:acme/api#41", prNumber: 41, title: "Review me", url: Self.reviewURL, repo: "acme/api",
             author: "alice", headBranch: "feature", baseBranch: "main")])
         let after = try await push()
@@ -88,10 +123,37 @@ struct FleetSnapshotAfterRestartTests {
         #expect(after.session["stuck_reasons"] == .array([.string("checks_failing")]))
 
         // Once read, empty lists are an answer, and a later failed poll keeps them.
-        poll(checks: "SUCCESS")
-        poll(prQueryFailed: true)
+        poll(pr(checks: "SUCCESS"))
+        poll(nil)
         let healthy = try await push()
         #expect(healthy.body["reviews"] == .array([]))
         #expect(healthy.session["stuck_reasons"] == .array([]))
+    }
+
+    /// The first evaluation starts a branch update and gives no verdict.
+    @Test func aPRReadButNotJudgedYetSendsNoFinalList() async throws {
+        ship()
+        poll(pr(checks: "SUCCESS", review: "APPROVED", merge: "BEHIND"))
+        #expect(appState.prStatus[session.id] != nil)
+        #expect(appState.autoMergeState[session.id] == nil)
+        #expect(try await reasons() == nil)
+        // The update ends in the verdict the old crowd had: no Crow trailer.
+        await runAttempts()
+        #expect(try await reasons() == ["auto_merge_stuck"])
+    }
+
+    /// None of these gets a merge verdict, ever, so waiting for one would hide
+    /// the failing checks for good.
+    @Test(arguments: ["draft", "conflict", "changes requested"])
+    func aShipPRWithNoVerdictToShowIsJudged(_ why: String) async throws {
+        ship()
+        let record = PRRecord(
+            number: 40, url: Self.prURL, state: "OPEN", mergeable: why == "conflict" ? "CONFLICTING" : "MERGEABLE",
+            mergeStateStatus: "BLOCKED", reviewDecision: why == "changes requested" ? "CHANGES_REQUESTED" : "",
+            isDraft: why == "draft", headRefName: "fix", headRefOid: "abc", baseRefName: "main",
+            repoNameWithOwner: "acme/api", labels: [LabelInfo(name: "crow:merge")], checksState: "FAILURE",
+            reviewsFetched: true)
+        poll(record)
+        #expect(try await reasons() == ["checks_failing"])
     }
 }

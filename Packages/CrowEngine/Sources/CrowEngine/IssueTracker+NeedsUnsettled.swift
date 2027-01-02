@@ -44,6 +44,61 @@ extension IssueTracker {
     }
 }
 
+// MARK: - The same question for the stuck reasons (crow#1928)
+
+extension IssueTracker {
+    /// The reasons of `list_stuck_sessions` that come from a session's PR.
+    public static let prStuckReasons: Set<String> = [
+        "checks_failing", "auto_merge_stuck", "auto_rebase_stuck", "waiting_on_input",
+    ]
+
+    /// The stuck reasons whose absence says nothing yet about `session`,
+    /// because crowd hasn't worked them out since it started. The live-state
+    /// push sends no list that lacks one: Corveil reads it as final.
+    ///
+    /// Only the first answer after a start is waited for. Once a reason was
+    /// known, either way, a later attempt or a busy agent doesn't hold back
+    /// what else changed on the PR. Reading it records that.
+    public func unsettledStuckReasons(for session: Session) -> [String] {
+        guard let link = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else { return [] }
+        var unsettled: Set<String> = []
+        for (kind, why) in unsettledNeeds(for: session) {
+            guard let reason = Self.stuckReason(for: kind) else { continue }
+            if why == .unread {
+                unsettled.formUnion([reason, "checks_failing"])
+            } else if !holdsVerdict(kind, sessionID: session.id) {
+                unsettled.insert(reason)
+            }
+        }
+        var known = stuckReasonsKnown[session.id].flatMap { $0.prURL == link.url ? $0.reasons : nil } ?? []
+        known.formUnion(Self.prStuckReasons.subtracting(unsettled))
+        stuckReasonsKnown[session.id] = (link.url, known)
+        return unsettled.subtracting(known).sorted()
+    }
+
+    /// The reason `MCPToolCatalog.stuckReasons` gives for a need.
+    private static func stuckReason(for kind: SessionNeedKind) -> String? {
+        switch kind {
+        case .mergeBlocked: "auto_merge_stuck"
+        case .rebaseStuck: "auto_rebase_stuck"
+        case .mergeAsk, .reviewStopped: "waiting_on_input"
+        default: nil
+        }
+    }
+
+    /// Whether Crow has something to say about the need now, so the row's
+    /// reasons already reflect it even while Crow goes on trying.
+    private func holdsVerdict(_ kind: SessionNeedKind, sessionID: UUID) -> Bool {
+        switch kind {
+        case .mergeBlocked: appState.autoMergeState[sessionID] != nil
+        case .rebaseStuck: appState.autoRebaseState[sessionID] != nil
+        case .mergeAsk: appState.mergeAsks[sessionID] != nil
+        case .reviewStopped: appState.reviewPromptStops[sessionID] != nil
+        default: false
+        }
+    }
+}
+
 extension AutoRebaseController {
     /// Whether the watcher is still working towards a verdict on this head: an
     /// attempt runs, one is due again, or auto-merge is updating the branch
@@ -69,6 +124,7 @@ extension AutoMergeController {
         guard owner.autoMergeWatcherEnabledProvider(), Self.sessionEligibleForAutoMerge(session),
               owner.autonomy(for: session)?.mode == .ship else { return nil }
         if attemptsRunning.contains(prURL) || mergeFailureCounts[headKey] != nil { return .trying }
+        if judgedWithoutVerdict.contains(session.id) { return nil }
         return mergeable == .unknown || appState.autoMergeState[session.id] == nil ? .undecided : nil
     }
 
