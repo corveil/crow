@@ -633,7 +633,7 @@ The web UI shows the same switch as a **Terminal / SDK** pill in a work session'
 crow delete-session --session <uuid>
 ```
 
-Deletes the session metadata. Sessions on protected branches (main/master/develop) preserve the repo folder and branch — see [Configuration › Safe Deletion](configuration.md#safe-deletion).
+Deletes the session, its terminals, and its worktree with the branch, or its review clone. It answers `{"deleted": true}` once the session is gone. When the folder can't be removed, or git has it locked, it fails with the reason and the session stays. Sessions on protected branches (main/master/develop) preserve the repo folder and branch — see [Configuration › Safe Deletion](configuration.md#safe-deletion).
 
 ### `crow reorder-manager`
 
@@ -2085,6 +2085,20 @@ crow machines list --workspace Acme --mode manager | jq '{auto, machines: [.mach
  "auto": {"machine_uid": "BBBB0000-0000-4000-8000-0000000000B1", "label": "Mac mini", "this_machine": false, "automatic": true},
  "flag": {"key": "machines.picker", "on": true}}
 ```
+
+#### `crow machines peers`
+
+List your other Crows, found on your tailnet, behind the `machines.tailnet` trial flag. It needs no Corveil. Each machine needs the flag on, and `tailscale serve` in front of its Crow. Every field and reason is in [Your other Crows on Tailscale](tailnet.md#the-list).
+
+```bash
+crow machines peers | jq '.peers[] | {label, web_url, reachable, path}'
+crow machines peers --refresh | jq '.others[] | {node, reason, error}'   # ask every machine now
+crow machines peers | jq '.this_machine | {web_url, hint}'               # can the others find this one?
+```
+
+- `peers` are the Crows found, each machine id once. One that went away stays with `reachable: false` until crowd restarts.
+- `others` are your machines that aren't in `peers`, with the reason: `offline`, `not_asked`, `no_answer`, `not_crow`, `duplicate_machine_id` or `this_machine_id`.
+- With the flag off, nothing is asked and both lists are empty.
 
 #### `crow machines weight`
 
@@ -3859,7 +3873,7 @@ crow list-reviews
 crow list-reviews | jq -r '.reviews[] | select(.review_session_id == null) | .url'
 ```
 
-Returns `{"reviews": [...], "loading": bool, "unseen": N}`. Each review carries `id`, `pr_number`, `title`, `url`, `repo`, `author`, `head_branch`, `base_branch`, `is_draft`, `requested_at`, `labels`, `provider`, and `review_session_id` (`null` when no review session exists yet).
+Returns `{"reviews": [...], "loading": bool, "loaded": bool, "unseen": N}`. `loaded` is `false` until a board poll has read the reviews since crowd started; until then an empty list means they aren't known yet. Each review carries `id`, `pr_number`, `title`, `url`, `repo`, `author`, `head_branch`, `base_branch`, `is_draft`, `requested_at`, `labels`, `provider`, and `review_session_id` (`null` when no review session exists yet).
 
 ### `crow refresh-tickets`
 

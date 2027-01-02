@@ -430,6 +430,10 @@ final class PRStatusController {
         if !pendingMergeLabelSessions.isEmpty {
             pendingMergeLabelSessions.formIntersection(Set(sessionsWithPRs.map { $0.id }))
         }
+        // Same for what is known of each session's stuck reasons (crow#1928).
+        let liveSessions = Set(sessionsWithPRs.map { $0.id })
+        owner.stuckReasonsSettled = owner.stuckReasonsSettled.filter { liveSessions.contains($0.key) }
+        owner.autoMerge.judgedWithoutVerdict.formIntersection(liveSessions)
         // Same for direct-merge marks (CROW-1602), plus any past their hold
         // window: a mark whose PR this poll didn't fetch has nothing left to
         // guard once a late poll can't be a stale one.

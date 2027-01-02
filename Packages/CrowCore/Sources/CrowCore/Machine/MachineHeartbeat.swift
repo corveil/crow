@@ -60,10 +60,15 @@ public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
     /// the owner's other machines. Nil (left out of the body) while
     /// `machines.picker` is off.
     public var resources: HostResources?
+    /// Where this machine's own Crow answers on the operator's tailnet (ADR
+    /// 0055). Corveil shows it to the machine's owner only. Nil (left out of
+    /// the body, which clears it in Corveil) while `machines.tailnet` is off or
+    /// nothing serves crowd there.
+    public var webURL: String?
 
     public init(
         label: String, os: String, arch: String, crowVersion: String, alwaysOn: Bool,
-        capabilities: Capabilities, resources: HostResources? = nil
+        capabilities: Capabilities, resources: HostResources? = nil, webURL: String? = nil
     ) {
         self.label = label
         self.os = os
@@ -72,6 +77,7 @@ public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
         self.alwaysOn = alwaysOn
         self.capabilities = capabilities
         self.resources = resources
+        self.webURL = webURL
     }
 
     enum CodingKeys: String, CodingKey {
@@ -80,6 +86,7 @@ public struct MachineHeartbeatBody: Codable, Sendable, Equatable {
         case alwaysOn = "always_on"
         case capabilities
         case resources
+        case webURL = "web_url"
     }
 }
 

@@ -594,7 +594,7 @@ func makeSessionHandlers(
                 FreshGitIndex.settleSoon(checkout: path)
             } else {
                 do {
-                    try await git.createWorktree(repoPath: repoPath, worktreePath: path, branch: branch)
+                    try await git.forClone(at: repoPath).createWorktree(repoPath: repoPath, worktreePath: path, branch: branch)
                 } catch {
                     throw DaemonRPCError.applicationError("git worktree add failed: \(error.localizedDescription)")
                 }
@@ -825,7 +825,17 @@ func makeSessionHandlers(
                 throw DaemonRPCError.applicationError("Cannot delete manager session")
             }
             await sessionService.deleteSession(id: id)
-            return ["deleted": .bool(true)]
+            // It is still there when its folder could not be removed, or when
+            // an earlier delete of it is running.
+            return try await MainActor.run {
+                if let problem = appState.sessionDeletionError[id] {
+                    throw DaemonRPCError.applicationError("The session was not deleted: \(problem)")
+                }
+                if appState.isDeletingSession[id] == true {
+                    throw DaemonRPCError.applicationError("The session is already being deleted")
+                }
+                return ["deleted": .bool(true)]
+            }
         },
 
         // Live PR status (checks/review/merge). Forwarded to the app when it's

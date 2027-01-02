@@ -22,7 +22,7 @@ crow set-locked --session <uuid> true|false     → exempt a session from (or re
 crow set-mcp-writes-blocked --session <uuid> true|false   → block (or allow) MCP send_prompt/answer_question/approve_request/interrupt_session/set_session_status on it; on the primary also start_work, on a live Scratch Manager also explore_todo/ticket_todo
 crow handoff-agent --session <uuid> --agent cursor [--note "..."] → {"session_id":"...","agent_kind":"...","terminal_id":"..."}
 crow set-runtime --session <uuid> terminal|sdk [--force] → {"session_id":"...","agent_runtime":"...","conversation_id":"...","changed":true,"terminal_id":"..."}  move a Claude Code or Codex work session, review or Manager between the terminal and the SDK runtime, resuming the same conversation by id; changed:false if already there
-crow delete-session --session <uuid>            → {"deleted":true}
+crow delete-session --session <uuid>            → {"deleted":true}  an error when its folder could not be removed: the session stays
 crow reorder-manager --session <uuid> (--before <uuid> | --after <uuid>) → {"session_id":"...","order":["..."]}
 ```
 
@@ -400,7 +400,7 @@ The CLI half of the web Ticket Board / Reviews board buttons — drive the board
 
 ```
 crow list-tickets                               → {issues:[...], counts:{...}, done_last_24h:N, loading:bool}
-crow list-reviews                               → {reviews:[...], loading:bool, unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
+crow list-reviews                               → {reviews:[...], loading:bool, loaded:bool (false until the first poll after crowd starts), unseen:N, group_counts:{...}, group_order:[...], group_announces_new_request:{...}, hidden_by_filters:N}
 crow refresh-tickets                            → {"ok":true}   (awaits the poll; see note below)
 crow work-on-issue --url "..." [--wait] [--cascade [--cascade-flags "..."]] [--agent KIND] [--model M] [--effort E] [--permission-mode plan|default|acceptEdits|auto]
                                                 → {"ok":true,"route":"start-work","status":"dispatched"|"already_dispatching"}; with --wait the outcome: {"status":"ok","session_id","session_name"} | {"status":"error","step","message","fallback_manager":{"id","name"}?,"no_fallback_reason"?} (exit 1) | {"status":"already_dispatching"} (exit 1: another start has it)
@@ -689,6 +689,16 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 
 - A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs the SDK runtime on for work sessions).
 - `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `crow dispatch --workspace` must name a workspace configured here; the run goes only through its own gateway. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
+
+## Other Crows on Your Tailnet
+
+Your other Crows, found through Tailscale without an address or Corveil, behind the `machines.tailnet` trial flag (on at both machines, each behind `tailscale serve` on port 443).
+
+```
+crow machines peers [--refresh]                 → {version, flag, tailscale:{state, error, checked_at}, this_machine:{machine_id, label, build, protocol, node, web_url, hint}, peers:[{machine_id, label, build, protocol, web_url, node, node_id, os, owner, online, reachable, path: direct|relayed|null, last_seen_at, last_ok_at, last_error}], others:[{node, os, online, reason, error}]}
+```
+
+- `--refresh` asks every machine now; without it the answers are up to a minute old. `others` says why a machine of yours isn't a peer: `offline`, `not_asked`, `no_answer`, `not_crow` (or its trial is off), `duplicate_machine_id`, `this_machine_id`. `hint` says what keeps others from finding this one. With the flag off both lists are empty.
 
 ## Picking the Machine
 

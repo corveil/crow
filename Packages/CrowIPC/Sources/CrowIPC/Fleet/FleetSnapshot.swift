@@ -77,7 +77,8 @@ public enum FleetSnapshot {
         /// `page-list`'s pages; nil when the read failed, so the section is
         /// left out rather than sent empty.
         public var pages: [[String: JSONValue]]?
-        /// `list-reviews`' rows; nil when the read failed.
+        /// `list-reviews`' rows; nil when the read failed, or when crowd hasn't
+        /// read the reviews since it started (`loaded` isn't true).
         public var reviews: [[String: JSONValue]]?
 
         public init(
@@ -102,8 +103,11 @@ public enum FleetSnapshot {
         _ invoke: @escaping MCPInvoke,
         wantsContent: @Sendable ([String: JSONValue]) -> Bool = { _ in true }
     ) async throws -> Source {
-        let sessions = (try await invoke("list-sessions", [:])["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
+        // The live rows first: they say which stuck reasons are unsettled. If a
+        // board poll lands between the two calls, those still count as
+        // unsettled, rather than as settled with a row from before the poll.
         let live = (try await invoke("list-sessions-live", [:]))["sessions"]?.objectValue ?? [:]
+        let sessions = (try await invoke("list-sessions", [:])["sessions"]?.arrayValue ?? []).compactMap(\.objectValue)
 
         var snapshots: [String: [String: JSONValue]] = [:]
         for row in sessions where readsPendingContent(row) && wantsContent(row) {
@@ -113,7 +117,11 @@ public enum FleetSnapshot {
             }
         }
         let pages = (try? await invoke("page-list", [:]))?["pages"]?.arrayValue.map { $0.compactMap(\.objectValue) }
-        let reviews = (try? await invoke("list-reviews", [:]))?["reviews"]?.arrayValue.map { $0.compactMap(\.objectValue) }
+        // Just after a start the list is empty because nothing has read it yet.
+        // Corveil takes an empty list as every review done (crow#1928).
+        let reviewsReply = try? await invoke("list-reviews", [:])
+        let reviews = reviewsReply?["loaded"]?.boolValue == true
+            ? reviewsReply?["reviews"]?.arrayValue.map { $0.compactMap(\.objectValue) } : nil
         return Source(sessions: sessions, live: live, snapshots: snapshots, pages: pages, reviews: reviews)
     }
 
@@ -167,8 +175,10 @@ public enum FleetSnapshot {
     }
 
     /// One destination's body: `{sessions, pages, reviews}`. `pages` and
-    /// `reviews` are left out when their read failed. Corveil ignores the
-    /// sections it doesn't store yet.
+    /// `reviews` are left out when their read failed, and `reviews` also until
+    /// crowd has read them since it started: Corveil keeps the last list of a
+    /// section that is left out, and takes an empty one as final. It ignores
+    /// the sections it doesn't store yet.
     public static func build(_ source: Source, scope: Scope, now: Date) -> [String: JSONValue] {
         var sessions: [JSONValue] = []
         var sentIDs: Set<String> = []
@@ -198,6 +208,10 @@ public enum FleetSnapshot {
     }
 
     /// One session as Corveil takes it. Fields with no value are left out.
+    /// `stuck_reasons` is there even when empty, which tells Corveil nothing is
+    /// stuck. It is left out while it lacks a reason crowd hasn't worked out
+    /// since it started (the live row's `unsettled_reasons`), so Corveil keeps
+    /// the reasons it has (crow#1928).
     static func session(
         _ row: [String: JSONValue], live: [String: JSONValue], snapshot: [String: JSONValue]?,
         workspace: String, now: Date
@@ -206,9 +220,13 @@ public enum FleetSnapshot {
         var out: [String: JSONValue] = [
             "session_uid": .string(row["id"]?.stringValue ?? ""),
             "activity": .string(activity),
-            "stuck_reasons": .array(stuckReasons(row, live: live, now: now).map(JSONValue.string)),
             "workspace": .string(cap(workspace, maxWorkspaceChars)),
         ]
+        let reasons = stuckReasons(row, live: live, now: now)
+        let unsettled = (live["unsettled_reasons"]?.arrayValue ?? []).compactMap(\.stringValue)
+        if isFinished(row) || unsettled.allSatisfy(reasons.contains) {
+            out["stuck_reasons"] = .array(reasons.map(JSONValue.string))
+        }
         func text(_ key: String, _ field: String, _ limit: Int) {
             if let value = row[field]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
                 out[key] = .string(cap(value, limit))

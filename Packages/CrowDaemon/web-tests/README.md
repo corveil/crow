@@ -216,6 +216,10 @@ and opening ours; and non-keydown / unmodified keys passing through untouched.
 
 Drives `attachWindow` against a fake xterm + a live `/terminal` socket. Coverage: switching to a Claude (alt-buffer) or Cursor (inline agent) surface is in-place — no new WebSocket, `clearTermBuffer` + `select-window` with `replay: false` on the existing socket, neither agent class arms the CROW-1027 heal on that path (no PTY resize; a second replay stacks Cursor chrome, CROW-1048); a plain shell still takes the #673 full reload; re-clicking the attached window is a no-op; a missing socket only records `attachedWindow`. Connect/reload still heals a one-screen attach (`terminal-reload.test.js`). CROW-1162: tab refocus sends `if_needed` rather than zeroing the fit dedup, so a same-size reclaim does not SIGWINCH; a real geometry change still ioctl's; an ordinary same-size `applyTermFit` stays silent.
 
+## `terminal-ack.test.js` — telling crowd how much output has arrived
+
+Runs the real `connectTerminalWs` against a fake `/terminal` socket. Coverage: an `ack` goes out after every 4 KB, with the socket's running total; on arrival, so a hidden tab that draws late doesn't hold output back; also for an agent, and for output dropped while the session has no terminal; a new socket counts from zero; typing sends none; and 4 KB stays well within `TerminalOutbox.minWindow`, or crowd would wait for an ack the page isn't going to send. What crowd does with it is in `TerminalOutboxTests` and `TerminalInterruptTests`.
+
 ## `terminal-reload.test.js` — header ↻ Reload button (CROW-979)
 
 Drives `renderHeader` and `reloadTerminalAction` against a fake xterm + a fake
@@ -398,12 +402,15 @@ of a link it can slow down, stall or cut. A cut link says nothing: no answer, no
 
 Coverage: a good link carrying no pings; a dead one noticed within 16 s, with
 the cover, the reconnect, the boards read again, the live events resumed from
-their cursor, and a write that was in flight refused and never sent again; a
-slow link keeping its socket, or losing it once and not over and over; a big
-message on a slow uplink; a busy crowd, with and without `ping`; an hour's
+their cursor, and a write that was in flight never sent again, and called failed
+only after a minute; a slow link keeping its socket, or losing it once and not
+over and over; a big message on a slow uplink; a link or a crowd that stalls,
+where the page goes on with the socket it had and the write gets its answer; one
+big reply on a good link, where a second socket takes over, the first stays only
+to answer the write, and asking again for the big one works; a busy crowd, with and without `ping`; an hour's
 sleep; a hidden tab with one timer a minute, and coming back to it; `online` and
-`offline`; a connect that hangs; and the terminal's socket going and coming back
-with `/rpc`, or staying when it still brings something.
+`offline`; a connect that hangs; and the terminal's socket starting over once
+`/rpc` is back, or staying when it still brings something.
 
 ## `remote-access-off.test.js` — a remote tab when no web password is set
 
@@ -735,7 +742,10 @@ sends), moves with ↑/↓ (wrapping) and names the active row as the box's
 nothing), closes on Esc without the key reaching the page, leaves ⌘+Enter to
 the queue, closes after a send, stays closed (and isn't asked again at once)
 when the list fails or is unsupported, stays out of an approval's feedback, and
-reads the new session's list after a switch. The phone
+reads the new session's list after a switch. Typing (`warm-agent`) is said on
+the second typed key, once a minute for each session, and not for a stray key,
+a draft, a paste, dictation, autofill, the page's own edits, a `/` command
+being picked, an answer or a running turn; a failure shows nothing. The phone
 rules (44 px Stop and Force stop, the pickers' bottom sheet, the ring-only
 meter, 16 px text, 44 px `/` menu rows) are checked in the stylesheet, and
 `agent-composer.js` and `agent-slash.js` call none of `chat.js`'s functions.

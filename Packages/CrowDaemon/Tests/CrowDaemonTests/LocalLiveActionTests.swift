@@ -256,6 +256,48 @@ import CrowPersistence
         #expect(resp.error?.message == "Cannot delete manager session")
     }
 
+    /// The folder can't be removed, so the session stays. The caller hears why
+    /// instead of `deleted: true`.
+    @Test @MainActor func deleteSessionReportsAFailedCleanUp() async throws {
+        guard getuid() != 0 else { return } // root ignores folder permissions
+        let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("crow-delete-\(UUID().uuidString)")
+        let clone = base.appendingPathComponent("crow-reviews/repo-pr-1")
+        try FileManager.default.createDirectory(at: clone, withIntermediateDirectories: true)
+        let parent = clone.deletingLastPathComponent().path
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent)
+            try? FileManager.default.removeItem(at: base)
+        }
+        let appState = AppState()
+        let session = Session(name: "__TEST__FailedDelete", kind: .review)
+        appState.sessions = [session]
+        appState.worktrees[session.id] = [SessionWorktree(
+            sessionID: session.id, repoName: "repo", repoPath: clone.path, worktreePath: clone.path, branch: "feature/x")]
+        let service = SessionService(
+            store: JSONStore.temporary(), appState: appState,
+            providerManager: ProviderManager(), hostBridge: NoopHostBridge())
+        service.managerDevRoot = { nil }
+        let request = JSONRPCRequest(
+            id: 1, method: "delete-session", params: ["session_id": .string(session.id.uuidString)])
+
+        let failed = await router(appState: appState, sessionService: service).handle(request: request)
+        #expect(failed.result?["deleted"] == nil)
+        #expect(failed.error?.message.hasPrefix("The session was not deleted: Failed to remove review clone") == true)
+        #expect(appState.sessions.count == 1)
+
+        appState.sessionDeletionError = [:]
+        appState.isDeletingSession[session.id] = true
+        let second = await router(appState: appState, sessionService: service).handle(request: request)
+        #expect(second.error?.message == "The session is already being deleted")
+
+        appState.isDeletingSession = [:]
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent)
+        let done = await router(appState: appState, sessionService: service).handle(request: request)
+        #expect(done.result?["deleted"]?.boolValue == true)
+        #expect(appState.sessions.isEmpty)
+    }
+
     // MARK: run-job
 
     @Test @MainActor func runJobErrorsWithoutScheduler() async {

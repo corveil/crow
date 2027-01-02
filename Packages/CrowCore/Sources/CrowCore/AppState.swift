@@ -337,6 +337,10 @@ public final class AppState {
     /// PRs where the current user has been requested as a reviewer.
     public var reviewRequests: [ReviewRequest] = []
     public var isLoadingReviews: Bool = false
+    /// Whether a board poll has read the reviews since crowd started. Until one
+    /// has, an empty `reviewRequests` means "not read yet", not "none"
+    /// (crow#1928). In-memory only, like the lists it describes.
+    public var reviewsLoaded: Bool = false
 
     /// PRs the viewer has reviewed that are **no longer** in the requested
     /// queue, from the separate `reviewed-by:@me` searches (CROW-982, widened by

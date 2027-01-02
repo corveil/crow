@@ -9,6 +9,7 @@ const { loadClientSource } = require('./load-client');
 // never the caller's own copy of it, and never anything from an earlier socket.
 const epilogue = `
 ;globalThis.__t = { rpc(m, p, o){ return rpc(m, p, o); }, rpcState, RPC_DIGEST_METHODS, RPC_MAX_HELD,
+  doubt() { linkDoubt(rpcState.ws); },
   expire() { sessionDead = true; clearPageDataOnExpiry(); } };
 `;
 const dom = new JSDOM('<!doctype html><html><body><div id="sidebar"></div><div id="board"></div></body></html>',
@@ -28,7 +29,7 @@ window.WebSocket = function () {
     close(code) { this._onclose && this._onclose({ code }); },
     deliver(msg) { this._onmessage({ data: JSON.stringify(msg) }); },
   };
-  Object.defineProperty(s, 'onopen', { set(fn) { s._onopen = fn; fn(); } });
+  Object.defineProperty(s, 'onopen', { set(fn) { s._onopen = fn; if (fn) fn(); } });
   Object.defineProperty(s, 'onmessage', { set(fn) { s._onmessage = fn; } });
   Object.defineProperty(s, 'onclose', { set(fn) { s._onclose = fn; } });
   Object.defineProperty(s, 'onerror', { set() {} });
@@ -174,11 +175,20 @@ const board = (n) => ({ issues: [{ number: n }], loading: true });
   console.log('\nThe login expires:');
   c = await call('release-get', { release: 'a' });
   await c.reply({ digest: 'a1', result: card('a') });
+  // The link went silent with a write under way: that socket waits for its
+  // answer beside another one, with what it holds.
+  const silent = cur();
+  T.rpc('send', { text: 'x' }).catch(() => {});
+  await flush();
+  T.doubt();
+  c = await call('release-get', { release: 'a' });
+  check('the other socket starts from nothing', cur() !== silent && c.req.params.if_digest === '' && silent.heldReplies.size > 0);
+  await c.reply({ digest: 'a1', result: card('a') });
   const same = await call('release-get', { release: 'a' });
   const fresh = await call('release-get', { release: 'b' });
   check('something is held', held().size > 0 && T.rpcState.pending.get(same.req.id).held);
   T.expire();
-  check('nothing stays held', held().size === 0 && [...T.rpcState.pending.values()].every((w) => !w.held));
+  check('nothing stays held, on the silent one either', held().size === 0 && silent.heldReplies.size === 0 && [...T.rpcState.pending.values()].every((w) => !w.held));
   await same.reply({ digest: 'a1', unchanged: true, result: {} });
   check('an unchanged on its way brings nothing back', !same.result.release);
   await fresh.reply({ digest: 'b1', result: card('b') });

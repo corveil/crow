@@ -1118,6 +1118,17 @@ import CrowPersistence
         }
     }
 
+    @Test func typingHasTheSameAccessAsSending() {
+        // The composer says that the operator types (`warm-agent`) to whoever
+        // may send the message, from a phone too. An outside page that
+        // couldn't send can't start an agent either: both pass one gate.
+        let params: [String: JSONValue] = ["session_id": .string(UUID().uuidString)]
+        for method in ["send", "warm-agent"] {
+            let req = JSONRPCRequest(id: 1, method: method, params: params)
+            #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
+        }
+    }
+
     @Test func secretMethodsAreLocalOnly() {
         // Gateways and the web password are the CLI's route to the same secrets
         // `SecretRoutes` guards for the browser (CROW-815). Reads are gated too:
@@ -1276,7 +1287,7 @@ import CrowPersistence
                 == "setting whether this machine stays up is local-only")
         }
         // Weights stay on this machine and spend no key; the pick log is a read.
-        for method in ["machines-weight-set", "machines-picks-get"] {
+        for method in ["machines-weight-set", "machines-picks-get", "machines-peers-get"] {
             let req = JSONRPCRequest(id: 1, method: method, params: ["machine": .string("this"), "weight": .string("prefer")])
             #expect(RPCWebSocketHandler.localOnlyDenial(for: req, devRoot: tempDevRoot()) == nil, "\(method)")
         }

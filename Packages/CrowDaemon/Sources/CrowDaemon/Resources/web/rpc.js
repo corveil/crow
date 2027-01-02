@@ -48,6 +48,9 @@ const RPC_TIMEOUTS_MS = {
   'todo-work': 60000,
   'get-state': 60000,
   'mark-issue-done': 60000,
+  // Uploads the session's log, then removes its folder: at once when it can be
+  // renamed, else file by file. CLI: 300s.
+  'delete-session': 300000,
   'add-merge-label': 60000,
   // The label, ci:full, GitHub auto-merge, then a fresh read of the PR.
   'set-autonomy': 60000,
@@ -103,10 +106,11 @@ function holdReply(ws, key, reply) {
   if (ws.heldReplies.size > RPC_MAX_HELD) ws.heldReplies.delete(ws.heldReplies.keys().next().value);
 }
 
-// The login expired: no reply stays in memory, a call under way keeps none
-// either, and its `unchanged` then brings nothing.
+// The login expired: no reply stays in memory, also on a silent socket that
+// waits beside a new one (linkOld). A call under way keeps none either, and its
+// `unchanged` then brings nothing.
 function dropHeldReplies() {
-  if (rpcState.ws) rpcState.ws.heldReplies.clear();
+  [rpcState.ws, ...linkOld].forEach((ws) => { if (ws) ws.heldReplies.clear(); });
   rpcState.pending.forEach((w) => { w.held = undefined; });
 }
 
@@ -203,6 +207,19 @@ function setWsConnected(v, code) {
 // sending one (LINK_BIG_SEND) takes the short limit away until the socket has
 // shown again that it is quick.
 //
+// That silence is a suspicion and not proof, so it closes nothing. The page says
+// it is disconnected and opens a second socket while the first stays open
+// (linkDoubt), and the first of the two to say something is used:
+//   - The old one speaks: the page goes on with it, and nothing was lost. That
+//     is a stalled link, a laptop whose Wi-Fi is still coming back, or a crowd
+//     that was stopped; a new connect waits behind the same thing.
+//   - The new one opens: the page uses it. The old one is closed once no write
+//     waits on it, or after LINK_SLOW_LIMIT_MS without a word. Reads are given
+//     up at once: the page makes them again on the new socket, and an old answer
+//     could land on top of a newer one. The answer to one of them may have been
+//     what took so long, so asking for it again gets the long limit (linkLate).
+// Nothing is sent again.
+//
 // Time counts only while the page runs. A page that slept, or whose timers a
 // hidden tab slows to one a minute, learns nothing from how late it is.
 const LINK_TICK_MS = 1500;
@@ -216,9 +233,14 @@ const LINK_LATE_TICK_MS = 5000;
 const LINK_TICK_MAX_MS = 3000;
 const LINK_BIG_SEND = 65536;    // characters
 const LINK_DEAD_CODE = 4000;    // the close code for a socket the page gave up on
+const LINK_READ = /^(list|get)-|-(list|get)$|^(agent-events-subscribe|agent-runtime-status|claude-auth-status|release-urls|start-options|start-preview|workspace-repos)$/;
 let linkConnectLost = false; // the last connect got no answer: wait longer for this one
-let linkFoundDead = false;   // until /rpc is open again
 let linkTickAt = Date.now();
+// Suspected sockets that are still open. `replaced` is set on one once another
+// opened in its place.
+const linkOld = new Set();
+const linkLate = new Set();  // the reads given up with one, by method, until one like it is answered soon
+let linkSilentSince = null;  // from a suspicion or a connect that hung, until /rpc is open: when the link last failed to answer
 
 function linkPing(ws) {
   ws.pingedAt = ws.quiet;
@@ -232,7 +254,7 @@ function linkHeard(ws) {
   if (ws.quiet > ws.longestWait) {
     const now = Date.now();
     rpcState.pending.forEach((w) => {
-      if (!w.settled) ws.longestWait = Math.max(ws.longestWait, Math.min(ws.quiet, now - w.sentAt));
+      if (w.ws === ws && !w.settled) ws.longestWait = Math.max(ws.longestWait, Math.min(ws.quiet, now - w.sentAt));
     });
   }
   ws.quiet = 0;
@@ -243,24 +265,26 @@ function linkTick() {
   const now = Date.now();
   const gap = Math.max(0, now - linkTickAt);
   linkTickAt = now;
-  const ws = rpcState.ws;
-  if (!ws) return;
   if (gap > LINK_LATE_TICK_MS && !document.hidden) { linkCheck(true); return; }
   const ran = Math.min(gap, LINK_TICK_MAX_MS);
+  linkOld.forEach((old) => linkOldTick(old, ran));
+  const ws = rpcState.ws;
+  if (!ws) return;
   ws.quiet += ran;
   ws.age += ran;
   if (ws.readyState === 0) {
     if (ws.quiet >= LINK_CONNECT_LIMIT_MS * (linkConnectLost ? 2 : 1)) {
       linkConnectLost = true;
-      linkDead(ws);
+      linkGiveUpConnect(ws);
     }
   } else if (ws.readyState === 1) {
     if (!ws.quick && ws.age >= LINK_PROOF_MS && ws.longestWait < LINK_SLOW_WAIT_MS
-        && ![...rpcState.pending.values()].some((w) => !w.settled)) ws.quick = true;
+        && ![...rpcState.pending.values()].some((w) => w.ws === ws && !w.settled)) ws.quick = true;
     if (ws.pingedAt == null) {
       if (ws.quiet >= LINK_QUIET_MS) linkPing(ws);
-    } else if (ws.quiet - ws.pingedAt >= (ws.quick ? LINK_LIMIT_MS : LINK_SLOW_LIMIT_MS)) {
-      linkDead(ws);
+    } else {
+      const late = [...rpcState.pending.values()].some((w) => w.ws === ws && !w.settled && linkLate.has(w.method));
+      if (ws.quiet - ws.pingedAt >= (ws.quick && !late ? LINK_LIMIT_MS : LINK_SLOW_LIMIT_MS)) linkDoubt(ws);
     }
   }
 }
@@ -273,17 +297,65 @@ function linkCheck(again) {
   const ws = rpcState.ws;
   if (!ws) return;
   if (ws.readyState === 0) {
-    if (ws.quiet >= LINK_TICK_MAX_MS) linkDead(ws);
+    if (ws.quiet >= LINK_TICK_MAX_MS) linkGiveUpConnect(ws);
   } else if (ws.readyState === 1 && (again || ws.pingedAt == null)) {
     linkPing(ws);
   }
 }
 
-function linkDead(ws) {
-  linkFoundDead = true;
+function linkGiveUpConnect(ws) {
+  linkSilentSince = Date.now();
   dropSocket(ws);
-  // The terminal's socket ran over the same link.
-  if (typeof onTerminalLinkDead === 'function') onTerminalLinkDead(ws.pingSentAt || 0);
+}
+
+// Nothing came within the limit. See above for what becomes of `ws`.
+function linkDoubt(ws) {
+  if (sessionDead) { dropSocket(ws); return; }
+  linkOld.add(ws);
+  linkSilentSince = ws.pingSentAt;
+  setWsConnected(false, LINK_DEAD_CODE);
+  rpcState.ready = rpcConnect();
+}
+
+// A suspected socket said something, and no other opened yet: go on with this
+// one. Whoever waits for the other to open gets this one.
+function linkGoOnWith(old) {
+  linkOld.delete(old);
+  const other = rpcState.ws;
+  if (other) {
+    other.onclose = null;
+    dropSocket(other);
+    other.resolveReady(old);
+  }
+  rpcState.ws = old;
+  rpcState.ready = old.ready;
+  linkSilentSince = null;
+  linkConnectLost = false;
+  // It has to show again that it is quick, and the wait just now doesn't count.
+  Object.assign(old, { age: 0, longestWait: 0, quick: false });
+  setWsConnected(true);
+}
+
+// Another socket opened while these were silent.
+function linkReplaceOld() {
+  linkOld.forEach((old) => {
+    if (old.replaced) return;
+    old.replaced = true;
+    rejectClosed(old, false, (w) => {
+      if (!LINK_READ.test(w.method)) return false;
+      linkLate.add(w.method);
+      return true;
+    });
+    linkOldTick(old, 0);
+  });
+}
+
+function linkOldTick(old, ran) {
+  const waiting = [...rpcState.pending.values()].some((w) => w.ws === old);
+  old.quiet += ran;
+  if (sessionDead || (old.replaced && !waiting)) dropSocket(old);
+  else if (old.pingedAt == null) { if (old.quiet >= LINK_QUIET_MS) linkPing(old); }
+  else if (old.quiet - old.pingedAt >= LINK_SLOW_LIMIT_MS) dropSocket(old);
 }
 
 // Ends a socket that can't be closed in the ordinary way: its `onclose` would
@@ -296,12 +368,44 @@ function dropSocket(ws) {
   if (closed) closed({ code: LINK_DEAD_CODE });
 }
 
+// Rejects the calls that wait on `ws`, those `only` picks, instead of leaving
+// them stuck until their deadline. Entries already settled by a timeout are
+// dropped WITHOUT firing `onLate`: the socket died before the daemon answered,
+// so we genuinely don't know the outcome, and "connection closed" is not an
+// honest replacement for a "still running" advisory the user can already
+// dismiss. Dropping them also keeps the map empty across a reconnect.
+function rejectClosed(ws, tooLarge, only) {
+  rpcState.pending.forEach((w, id) => {
+    if (w.ws !== ws || (only && !only(w))) return;
+    rpcState.pending.delete(id);
+    if (w.timer) clearTimeout(w.timer);
+    if (w.settled) return;
+    if (!tooLarge) {
+      const closed = new Error('rpc: connection closed');
+      // Tagged too: crowd may have acted on the call before it went away.
+      closed.rpcClosed = true;
+      closed.rpcMethod = w.method;
+      w.reject(closed);
+      return;
+    }
+    const err = new Error(
+      'rpc: ' + w.method
+      + ' was too large for the daemon, which closed the connection (1009)');
+    // Tagged like the timeout rejection below, so a caller can tell "too
+    // big" from "daemon went away" without matching on the message text.
+    err.rpcTooLarge = true;
+    err.rpcMethod = w.method;
+    w.reject(err);
+  });
+}
+
 // app.js runs linkTick.
 document.addEventListener('visibilitychange', () => { if (!document.hidden) linkCheck(false); });
 window.addEventListener('online', () => linkCheck(false));
 window.addEventListener('offline', () => linkCheck(false));
 
 function rpcConnect() {
+  let opening = null;
   const p = new Promise((resolve, reject) => {
     let opened = false;
     const ws = new WebSocket(wsURL('/rpc'));
@@ -312,23 +416,31 @@ function rpcConnect() {
     // linkTick's account of this socket, in ms the page was running: since it
     // opened, since its last message, where in that a ping went out, and the
     // longest it let a call wait in silence.
-    Object.assign(ws, { age: 0, quiet: 0, pingedAt: null, longestWait: 0, quick: false });
+    Object.assign(ws, { age: 0, quiet: 0, pingedAt: null, longestWait: 0, quick: false, resolveReady: resolve });
     rpcState.ws = ws;
     ws.onopen = () => {
       opened = true;
       ws.age = ws.quiet = 0;
       linkConnectLost = false;
+      linkReplaceOld();
       setWsConnected(true);
-      if (linkFoundDead) {
-        linkFoundDead = false;
-        if (typeof onTerminalLinkBack === 'function') onTerminalLinkBack();
+      if (linkSilentSince != null) {
+        // The terminal's socket ran over the same link.
+        if (typeof onTerminalLinkBack === 'function') onTerminalLinkBack(linkSilentSince);
+        linkSilentSince = null;
       }
       resolve(ws);
     };
     ws.onmessage = (event) => {
       linkHeard(ws);
+      if (linkOld.has(ws)) {
+        if (sessionDead) { dropSocket(ws); return; }
+        if (!ws.replaced) linkGoOnWith(ws);
+      }
       let msg;
       try { msg = JSON.parse(event.data); } catch (_) { return; }
+      // crowd pushes to the new socket as well.
+      if (msg.id == null && ws.replaced) return;
       // Server-initiated notification (no id): a state-change nudge from the
       // daemon — re-fetch the live surfaces now instead of waiting for the
       // interval poll (CROW-581, M-D).
@@ -356,6 +468,7 @@ function rpcConnect() {
       const waiter = rpcState.pending.get(msg.id);
       if (!waiter) return;
       rpcState.pending.delete(msg.id);
+      if (Date.now() - waiter.sentAt < LINK_SLOW_WAIT_MS) linkLate.delete(waiter.method);
       if (waiter.timer) clearTimeout(waiter.timer);
       if (msg.digest && !msg.unchanged && !msg.error && waiter.heldKey) {
         holdReply(ws, waiter.heldKey, { digest: msg.digest, text: event.data });
@@ -379,8 +492,11 @@ function rpcConnect() {
       else waiter.resolve(rpcResultOf(msg, waiter));
     };
     ws.onclose = (event) => {
+      // An old socket takes only its own calls with it: the page is on another.
+      const old = linkOld.delete(ws);
       if (rpcState.ws === ws) rpcState.ws = null;
-      setWsConnected(false, event && event.code);
+      if (!old) setWsConnected(false, event && event.code);
+      if (linkSilentSince != null && !old) linkSilentSince = Date.now();
       // CROW-956: 1009 is `messageTooLarge` — crowd's per-message ceiling, not a
       // dead daemon. Both used to arrive here as a bare close, so a `set-config`
       // whose JSON outgrew the frame limit reported the same "connection closed"
@@ -391,33 +507,8 @@ function rpcConnect() {
       // Fail fast: a socket that closed before opening must reject so `await
       // rpcState.ready` can't hang when the daemon is down (review #8).
       if (!opened) reject(new Error('rpc: socket closed before open'));
-      // Reject in-flight rpcs instead of leaving them stuck until their
-      // deadline. Entries already settled by a timeout are dropped WITHOUT
-      // firing `onLate`: the socket died before the daemon answered, so we
-      // genuinely don't know the outcome, and "connection closed" is not an
-      // honest replacement for a "still running" advisory the user can already
-      // dismiss. Dropping them also keeps the map empty across a reconnect.
-      rpcState.pending.forEach((w) => {
-        if (w.timer) clearTimeout(w.timer);
-        if (w.settled) return;
-        if (!tooLarge) {
-          const closed = new Error('rpc: connection closed');
-          // Tagged too: crowd may have acted on the call before it went away.
-          closed.rpcClosed = true;
-          closed.rpcMethod = w.method;
-          w.reject(closed);
-          return;
-        }
-        const err = new Error(
-          'rpc: ' + w.method
-          + ' was too large for the daemon, which closed the connection (1009)');
-        // Tagged like the timeout rejection below, so a caller can tell "too
-        // big" from "daemon went away" without matching on the message text.
-        err.rpcTooLarge = true;
-        err.rpcMethod = w.method;
-        w.reject(err);
-      });
-      rpcState.pending.clear();
+      rejectClosed(ws, tooLarge);
+      if (old) return;
       // Daemon's gone, so its in-flight refresh flag will never be cleared for
       // us. Drop it here rather than waiting for a board poll that may not run
       // (the interval only polls an *open* board) (CROW-771).
@@ -438,7 +529,9 @@ function rpcConnect() {
       }
     };
     ws.onerror = () => ws.close();
+    opening = ws;
   });
+  if (opening) opening.ready = p;
   return p;
 }
 
@@ -464,7 +557,7 @@ async function rpc(method, params, opts) {
       method, resolve, reject, held, heldKey,
       settled: false, settledAt: 0, sentAt: Date.now(),
       onLate: typeof o.onLate === 'function' ? o.onLate : null,
-      timer: 0,
+      timer: 0, ws,
     };
     rpcState.pending.set(id, waiter);
     const text = JSON.stringify({ jsonrpc: '2.0', id, method, params: sent });

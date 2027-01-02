@@ -271,6 +271,49 @@ struct RuntimeSessionStatusPublisherTests {
         #expect(RuntimeSessionStatusPublisher.phase(.live, session: w.appState.sessions[0]) == .live)
     }
 
+    /// A page shows "Task complete" when `done` comes back after anything
+    /// else, so typing must not pass through `starting`.
+    @Test("the agent typing starts, and its next park, leave a parked session's status as it was")
+    func typingChangesNoStatus() {
+        final class Runner: @unchecked Sendable { var info = AgentRunnerInfo.stopped }
+        let runner = Runner()
+        let w = Self.world(runnerPhase: { _ in RuntimeRunnerPhase(runner.info) })
+        var state = AgentProjectionState(sessionID: w.session.id)
+        Self.project(w.session.id, [
+            .turnStarted(AgentRuntimeTurnStarted(turnID: "turn:1", status: .running)),
+            .turnCompleted(AgentRuntimeTurnCompleted(
+                turnID: "turn:1", status: .completed,
+                usage: AgentRuntimeTurnUsage(totalInputTokens: 1, outputTokens: 1), durationMs: 10)),
+            .sessionEnded(AgentRuntimeSessionEnded(reason: .stopped)),
+        ], into: &state)
+        Self.feed(w, state)
+        w.clock.advance(60)
+        w.appState.sessions[0].agentParkedAt = w.clock.now
+        w.publisher.refresh(sessionID: w.session.id)
+        let hook = w.appState.hookState(for: w.session.id)
+        #expect(hook.runtimeStatus?.runner == .parked)
+        let activity = hook.activityState
+        let session = w.appState.sessions[0]
+        for info in [
+            AgentRunnerInfo(state: .starting, connected: false, warmed: true),
+            AgentRunnerInfo(state: .running, connected: true, turnState: "idle", warmed: true),
+            AgentRunnerInfo(state: .stopping, connected: true, warmed: true), .stopped,
+        ] {
+            runner.info = info
+            if info.state == .stopped {
+                Self.project(w.session.id, [.sessionEnded(AgentRuntimeSessionEnded(reason: .stopped))], into: &state)
+                Self.feed(w, state)
+            }
+            w.publisher.refresh(sessionID: w.session.id)
+            #expect(hook.activityState == activity, "\(info.state)")
+            #expect(hook.runtimeStatus?.agentState == .idle, "\(info.state)")
+            #expect(hook.runtimeStatus?.runner == (info.state == .running ? .live : .parked), "\(info.state)")
+        }
+        #expect(w.appState.sessions[0].status == session.status)
+        #expect(w.appState.sessions[0].updatedAt == session.updatedAt)
+        #expect(RuntimeRunnerPhase(AgentRunnerInfo(state: .starting, connected: false)) == .starting)
+    }
+
     @Test("a session that fell back to the terminal gets idle once, then hooks drive it")
     func fallbackRetires() {
         let w = Self.world()

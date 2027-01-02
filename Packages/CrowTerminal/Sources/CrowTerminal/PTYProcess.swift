@@ -18,6 +18,8 @@ public final class PTYProcess: @unchecked Sendable {
     /// module does not import this macro — using `POSIX_SPAWN_SETSID` by name
     /// fails to compile on the Linux CI image (verified CROW-645).
     static let linuxPosixSpawnSetsid: Int16 = 0x80
+    /// `POSIX_SPAWN_SETSIGMASK`, not imported either.
+    static let linuxPosixSpawnSetsigmask: Int16 = 0x08
     #endif
 
     /// The open master and the child on its other end, from one `start()`.
@@ -157,14 +159,23 @@ public final class PTYProcess: @unchecked Sendable {
         // from ever reaching EOF, so the reader blocks and the caller wedges for
         // as long as the attach client survives (CROW-874). The explicit dup2s
         // above are exempt from the flag, so the PTY wiring is unaffected.
+        //
+        // SETSIGMASK starts the child with no signal blocked. It would inherit
+        // this thread's mask, and the threads Swift tasks and dispatch run on
+        // block most signals. tmux's client then never saw a SIGWINCH, so a
+        // resize after the attach did nothing, and only SIGKILL ended it.
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigmask(&attrs, &noSignals)
         #if canImport(Darwin)
-        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setflags(
+            &attrs, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK))
         #elseif canImport(Glibc)
         // POSIX_SPAWN_SETSID — see linuxPosixSpawnSetsid. Linux has no
         // CLOEXEC_DEFAULT; Foundation opens its own pipes O_CLOEXEC, but a
         // long-lived cockpit-attach child can still inherit unrelated descriptors
         // (CROW-874) — a narrower gap than Darwin, not none.
-        guard posix_spawnattr_setflags(&attrs, Int16(PTYProcess.linuxPosixSpawnSetsid)) == 0 else {
+        guard posix_spawnattr_setflags(&attrs, Int16(PTYProcess.linuxPosixSpawnSetsid | PTYProcess.linuxPosixSpawnSetsigmask)) == 0 else {
             close(master)
             close(slave)
             throw PTYProcessError.spawnFailed(errno)
@@ -219,6 +230,17 @@ public final class PTYProcess: @unchecked Sendable {
             #else
             _ = ioctl(masterFD, TIOCSWINSZ, &win)
             #endif
+        }
+    }
+
+    /// Ask the child to draw everything again, by telling it the window size
+    /// changed when it didn't. For a tmux client that is the full redraw a real
+    /// resize gives: attributes, modes and scroll region as well as the screen,
+    /// which `refresh-client` leaves out. The pane's program is told nothing.
+    public func redraw() {
+        readQueue.async {
+            guard let attachment = self.attachment, attachment.childPID > 0 else { return }
+            kill(attachment.childPID, SIGWINCH)
         }
     }
 
