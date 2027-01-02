@@ -122,4 +122,47 @@ import CrowPersistence
         #expect(resp.error == nil)
         #expect(appState.worktrees(for: session.id).first?.isPrimary == true)
     }
+
+    /// setup.sh's worktree exists before this call. Its first `git status`
+    /// shouldn't read the files git wrote in the index's own second.
+    @Test @MainActor func aWorktreeMadeBeforeTheCallGetsItsIndexSettled() async throws {
+        let root = NSTemporaryDirectory() + "crow-index-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try configureWorkspace(devRoot: root)
+        let wt = root + "/corveil/wt-1"
+        try FileManager.default.createDirectory(atPath: wt, withIntermediateDirectories: true)
+        try Data("one\n".utf8).write(to: URL(fileURLWithPath: wt + "/a.txt"))
+        for args in [["init", "-q"], ["add", "a.txt"]] {
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            git.arguments = ["git", "-C", wt] + args
+            try git.run()
+            git.waitUntilExit()
+            try #require(git.terminationStatus == 0)
+        }
+        func second(_ path: String) throws -> Int {
+            let date = try FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
+            return Int(try #require(date).timeIntervalSince1970)
+        }
+        // The last moment of its file's second, whenever the test ran.
+        let file = try second(wt + "/a.txt")
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: Double(file) + 0.9999)], ofItemAtPath: wt + "/.git/index")
+        let appState = AppState()
+        let session = Session(name: "index")
+        appState.sessions.append(session)
+
+        let resp = await router(appState: appState, store: JSONStore.temporary(), devRoot: root).handle(
+            request: JSONRPCRequest(id: 1, method: "add-worktree", params: [
+                "session_id": .string(session.id.uuidString),
+                "repo": .string("crow"),
+                "path": .string(wt),
+                "branch": .string("main"),
+            ]))
+        #expect(resp.error == nil)
+        for _ in 0..<200 where try second(wt + "/.git/index") <= file {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(try second(wt + "/.git/index") > file)
+    }
 }

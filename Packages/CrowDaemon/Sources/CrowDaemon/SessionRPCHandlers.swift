@@ -588,7 +588,11 @@ func makeSessionHandlers(
             // metadata only — do not fail or re-run git worktree add.
             let gitMarker = (path as NSString).appendingPathComponent(".git")
             let alreadyMaterialized = FileManager.default.fileExists(atPath: gitMarker)
-            if !alreadyMaterialized {
+            if alreadyMaterialized {
+                // setup.sh made it moments ago, before its agent starts.
+                // `createWorktree` does this itself.
+                FreshGitIndex.settleSoon(checkout: path)
+            } else {
                 do {
                     try await git.createWorktree(repoPath: repoPath, worktreePath: path, branch: branch)
                 } catch {
