@@ -29,29 +29,75 @@ import Foundation
 
 /// The Tailscale switch in Settings → Web access (`crow tailscale on`).
 ///
-/// Written only by the local-only `tailscale-serve-set` RPC and by crowd, never
-/// through `set-config`.
+/// Kept in `machine.json`, not `config.json`: a copied config must not open
+/// another machine. Written only by the local-only `tailscale-serve-set` RPC
+/// and by crowd.
 public struct TailscaleServeSettings: Codable, Sendable, Equatable {
+    /// A tailnet, as this machine sees it.
+    public struct Tailnet: Codable, Sendable, Equatable {
+        /// `example.ts.net`.
+        public var name: String
+        /// Tailscale's id for this machine there. Another tailnet gives it
+        /// another one.
+        public var nodeID: String
+
+        public init(name: String, nodeID: String) {
+            self.name = name
+            self.nodeID = nodeID
+        }
+
+        /// The tailnet `node` is on, where `node` is this machine.
+        public init(of node: TailscaleStatus.Node) {
+            self.init(name: node.tailnet, nodeID: node.id)
+        }
+
+        /// Either is enough: an admin can rename a tailnet, and signing in
+        /// anew can give the machine a new id.
+        public func isSame(as other: Tailnet) -> Bool { (!name.isEmpty && name == other.name) || nodeID == other.nodeID }
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case nodeID = "node_id"
+        }
+    }
+
+    /// A route crowd made and hasn't taken away.
+    public struct Route: Codable, Sendable, Equatable {
+        public var tailnet: Tailnet
+        /// The HTTPS port. Saved before the route is made, so one is never
+        /// left behind unknown.
+        public var port: Int
+        /// The port crowd listened on then: a route to it is crowd's own, also
+        /// after crowd moved to another.
+        public var crowdPort: Int
+
+        public init(tailnet: Tailnet, port: Int, crowdPort: Int) {
+            self.tailnet = tailnet
+            self.port = port
+            self.crowdPort = crowdPort
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case tailnet, port
+            case crowdPort = "crowd_port"
+        }
+    }
+
     public var enabled: Bool
-    /// The HTTPS port crowd put its route on. Nil while it has none. Saved
-    /// before the route is made, so one is never left behind unknown.
-    public var port: Int?
-    /// The port crowd listened on then: a route to it is crowd's own, also
-    /// after crowd moved to another.
-    public var crowdPort: Int?
+    /// The tailnet it was turned on for. Nil while off, and until Tailscale is
+    /// connected to one.
+    public var tailnet: Tailnet?
+    /// At most one per tailnet: Tailscale keeps what a machine serves apart
+    /// for each.
+    public var routes: [Route]
 
-    public init(enabled: Bool = false, port: Int? = nil, crowdPort: Int? = nil) {
+    public init(enabled: Bool = false, tailnet: Tailnet? = nil, routes: [Route] = []) {
         self.enabled = enabled
-        self.port = port
-        self.crowdPort = crowdPort
+        self.tailnet = tailnet
+        self.routes = routes
     }
 
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        port = try c.decodeIfPresent(Int.self, forKey: .port)
-        crowdPort = try c.decodeIfPresent(Int.self, forKey: .crowdPort)
-    }
+    public func route(on tailnet: Tailnet) -> Route? { routes.first { $0.tailnet.isSame(as: tailnet) } }
 }
 
 /// What `tailscale serve status --json` says, cut to what Crow uses.
@@ -159,7 +205,9 @@ public struct TailscaleServe: Sendable, Equatable {
     /// route.
     ///
     /// A port with another app on any path counts as that app's: a page there
-    /// would share Crow's origin, and with it the signed-in browser.
+    /// would share Crow's origin, and with it the signed-in browser. Unless
+    /// its root is crowd's already, set up by hand or before the app came:
+    /// then ``otherPaths(on:dnsName:crowdPort:)`` says who shares it.
     public func holder(of port: Int, dnsName: String, crowdPort: Int, formerPort: Int? = nil) -> Holder {
         guard usedPorts.contains(port) else { return .nobody }
         guard !closedPorts.contains(port) else { return .other }
@@ -171,6 +219,13 @@ public struct TailscaleServe: Sendable, Equatable {
             Self.localTarget(route.proxy).map { own.contains($0.port) } ?? false
         }
         return allOurs ? .stale : .other
+    }
+
+    /// The paths of crowd's own address that open something else. Their pages
+    /// share Crow's origin.
+    public func otherPaths(on port: Int, dnsName: String, crowdPort: Int) -> [String] {
+        routes.filter { $0.port == port && $0.host == dnsName && Self.localTarget($0.proxy)?.port != crowdPort }
+            .map(\.path).sorted()
     }
 
     private static func isRoot(_ route: Route, dnsName: String, crowdPorts: [Int]) -> Bool {

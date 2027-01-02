@@ -206,12 +206,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
     /// the `mcp-public-url-set` RPC and `set-config`.
     public var publicURL: String?
 
-    /// The Tailscale switch in Settings → Web access (ADR 0056). Absent while
-    /// it is off and crowd has no route left to remove. Written only by the
-    /// local-only `tailscale-serve-set` and by crowd itself: `set-config` keeps
-    /// what is stored (``SettingsSecrets``).
-    public var tailscaleServe: TailscaleServeSettings?
-
     /// Effective review-exclude patterns: the global `defaults.excludeReviewRepos`
     /// unioned with every workspace's per-workspace `excludeReviewRepos`. A repo
     /// excluded by any workspace (or the global default) is hidden from the review
@@ -373,8 +367,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
         logSync: LogSyncConfig? = nil,
         corveilConnection: CorveilConnection? = nil,
         webDefaultSkin: String? = nil,
-        publicURL: String? = nil,
-        tailscaleServe: TailscaleServeSettings? = nil
+        publicURL: String? = nil
     ) {
         self.workspaces = workspaces
         self.defaults = defaults
@@ -417,7 +410,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         self.corveilConnection = corveilConnection
         self.webDefaultSkin = webDefaultSkin
         self.publicURL = publicURL
-        self.tailscaleServe = tailscaleServe
     }
 
     public init(from decoder: Decoder) throws {
@@ -498,8 +490,6 @@ public struct AppConfig: Codable, Sendable, Equatable {
         corveilConnection = try container.decodeIfPresent(CorveilConnection.self, forKey: .corveilConnection)
         webDefaultSkin = try container.decodeIfPresent(String.self, forKey: .webDefaultSkin)
         publicURL = try container.decodeIfPresent(String.self, forKey: .publicURL)
-        // A malformed block reads as off, never a failed config.
-        tailscaleServe = (try? container.decodeIfPresent(TailscaleServeSettings.self, forKey: .tailscaleServe)) ?? nil
     }
 
     /// Pre-CROW-528 shape of the now-removed `atlassianMCP` config, decoded only
@@ -523,7 +513,7 @@ public struct AppConfig: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, mergeTrain, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL, tailscaleServe
+        case workspaces, defaults, notifications, sidebar, switcher, chatView, debugMode, remoteControlEnabled, managerAutoPermissionMode, jobsAutoPermissionMode, reviewAutoPermissionMode, coderViewAutoPermissionMode, telemetry, terminal, autoRespond, contextCompaction, attributionTrailers, attributionModel, autoMergeWatcherEnabled, autoCreateWatcherEnabled, reviewInProgressLabelEnabled, autoKickoff, cleanup, versionUpdate, jobs, sharedJobs, defaultAgentKind, agentsByKind, sdkRuntime, ciQueue, mergeTrain, experiments, managerGateway, jiraCredential, webAuth, mcpTokens, mcpOAuthGrants, logSync, corveilConnection, webDefaultSkin, publicURL
     }
 
     /// Resolve the agent that should drive a newly-created session of the

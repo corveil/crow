@@ -13,6 +13,8 @@ Crow then has an address such as `https://macbook.example.ts.net`, which only yo
 - **It needs a web password.** Without one the switch can't be turned on. When you remove the password, the address goes too, also for MCP clients with a token, and comes back once you set one.
 - **It needs HTTPS certificates on the tailnet.** If they are off, Crow links to [the page that turns them on](https://login.tailscale.com/admin/dns).
 - **It never takes another app's port.** Crow uses 443, or 8443, 9443 or 10443 when something else has it. On another port than 443 the address works in a browser and for MCP clients, but [your other Crows](#your-other-crows) don't find this one. To move it, free port 443 (`tailscale serve status` shows what has it), then turn the switch off and on.
+- **Trust the other apps on this machine's tailnet name.** Their pages can't open Crow, because the port makes them another origin. But browsers don't keep cookies apart by port, so a browser signed in to Crow also sends its sign-in cookie to any other HTTPS app on that name, whichever port each has. An app that reads the cookie could use it to sign in to Crow. An app on a path of Crow's own address, such as `/grafana`, is worse: its pages can do in Crow what you can. Crow never puts itself beside one, but keeps an address where one is there already, and says so.
+- **It is for one tailnet,** the one the machine was on when you turned it on, or the first one after if Tailscale was off. On another, such as your work account, Crow sets nothing up. To use it there instead, turn the switch off and on. A route left on the first tailnet is removed when the machine is there again.
 - **It is never public.** Crow doesn't run `tailscale funnel` and doesn't use a port it opens. If you open Crow's port with Funnel later, Crow tells you and changes nothing.
 - **It stays when Crow stops or restarts.** Turn the switch off to remove it. Only Crow's own route goes.
 - **You change it on the machine itself,** in a browser there or with `crow`. A remote browser shows the state.
@@ -26,7 +28,7 @@ If you ran `tailscale serve --bg 8787` yourself, turning the switch on keeps tha
  "message": "https://macbook.example.ts.net:8443 reaches this Crow", "fix": null,
  "url": "https://macbook.example.ts.net:8443", "port": 8443,
  "port_note": "https://macbook.example.ts.net:8443 isn't on HTTPS port 443, the only port other Crows look on. …",
- "checked_at": "2027-01-02T15:04:05Z"}
+ "shared_note": null, "checked_at": "2027-01-02T15:04:05Z"}
 ```
 
 | `state` | Meaning |
@@ -42,6 +44,7 @@ If you ran `tailscale serve --bg 8787` yourself, turning the switch on keeps tha
 | `no_password` | The web password was removed |
 | `not_loopback` | `crowd` listens on an address `tailscale serve` can't send to |
 | `not_installed`, `not_connected` | Tailscale is missing, or not connected |
+| `other_tailnet` | The switch was turned on for another tailnet than the one the machine is on |
 | `https_off` | The tailnet gives out no HTTPS certificates |
 | `no_free_port` | Other apps have all four ports |
 | `port_taken` | Another app has Crow's port now |
@@ -50,7 +53,9 @@ If you ran `tailscale serve --bg 8787` yourself, turning the switch on keeps tha
 | `no_answer` | This machine gets no answer at the address. Try another device |
 | `wrong_answer` | Something other than this Crow answers there |
 | `tailscale_failed` | A `tailscale` command failed, or printed something Crow can't read |
-| `config_failed` | `config.json` couldn't be saved |
+| `config_failed` | `machine.json` couldn't be saved |
+
+`port_note` is set when the address isn't on port 443, and `shared_note` when another app is on a path of it.
 
 ## Your other Crows
 
@@ -99,7 +104,7 @@ The list is in memory. A Crow that goes away stays in it, with `reachable: false
 | `build` | Crow's version and commit |
 | `protocol` | What this `crowd` speaks to another `crowd`. 1 is this descriptor and nothing more |
 
-Anyone who can open the address can read these five fields, so nothing else goes in. It is a 404 while the trial is off (except for `crowd`'s own check of its address, which carries a value good for one answer), for a host that connects directly and not through a proxy on the machine, and for a request from the public internet through Tailscale Funnel. Another public proxy, such as ngrok, does pass it on.
+Anyone who can open the address can read these five fields, so nothing else goes in. It is a 404 while the trial is off (except for `crowd`'s own check of its address, which carries a random value that stops working once `crowd` has its answer), for a host that connects directly and not through a proxy on the machine, and for a request from the public internet through Tailscale Funnel. Another public proxy, such as ngrok, does pass it on.
 
 ### The list
 

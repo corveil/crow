@@ -934,13 +934,6 @@ public enum ParityLedger {
         skipped or failed). Runtime bookkeeping like `lastRunAt`, not a setting.
         """
 
-    /// Why the record of crowd's own Tailscale route has no write verb (ADR 0056).
-    static let tailscaleServeRecord = """
-        crowd's own note of the route it made: the HTTPS port it found free and \
-        the port it listened on then. Without it crowd couldn't tell its route \
-        from another app's. Not a setting.
-        """
-
     public static let configFields: [ConfigEntry] = [
         // MARK: Covered — settings blocks with dedicated verbs
 
@@ -961,10 +954,6 @@ public enum ParityLedger {
         .field("webDefaultSkin", read: "skin list", write: "skin default set"),
 
         .field("publicURL", read: "mcp connect", write: "mcp public-url set"),
-
-        .field("tailscaleServe.enabled", read: "tailscale status", write: "tailscale on"),
-        .field("tailscaleServe.port", read: "tailscale status", writeNoCLI: tailscaleServeRecord),
-        .field("tailscaleServe.crowdPort", noCLI: tailscaleServeRecord),
 
         .field("switcher.enabled", read: "ui get", write: "ui set"),
         .field("switcher.binding", read: "ui get", write: "ui set"),

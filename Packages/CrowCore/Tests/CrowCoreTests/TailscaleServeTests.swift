@@ -90,16 +90,12 @@ struct TailscaleServeTests {
         #expect(try parse("").httpsEnabled == nil)
     }
 
-    @Test func theSwitchIsKeptThroughAConfigSaveFromABrowser() throws {
-        let current = AppConfig(tailscaleServe: TailscaleServeSettings(enabled: true, port: 8443, crowdPort: 8787))
-        var incoming = current
-        incoming.tailscaleServe = nil
-        #expect(SettingsSecrets.preservingSecrets(incoming: incoming, current: current).tailscaleServe == current.tailscaleServe)
-        incoming.tailscaleServe = TailscaleServeSettings(enabled: true)
-        #expect(SettingsSecrets.preservingSecrets(incoming: incoming, current: AppConfig()).tailscaleServe == nil)
-        #expect(SettingsSecrets.preservingSecrets(incoming: incoming, current: nil).tailscaleServe == nil)
-        // A block of the wrong type is off, not a config that can't be read.
-        let odd = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"tailscaleServe":true,"publicURL":"https://a.example"}"#.utf8))
-        #expect(odd.tailscaleServe == nil && odd.publicURL == "https://a.example")
+    @Test func eitherTheNameOrTheMachineIdMakesItTheSameTailnet() {
+        typealias Tailnet = TailscaleServeSettings.Tailnet
+        let home = Tailnet(name: "example.ts.net", nodeID: "n1")
+        #expect(home.isSame(as: Tailnet(name: "renamed.ts.net", nodeID: "n1")))
+        #expect(home.isSame(as: Tailnet(name: "example.ts.net", nodeID: "n2")))
+        #expect(!home.isSame(as: Tailnet(name: "work.ts.net", nodeID: "n2")))
+        #expect(!Tailnet(name: "", nodeID: "n1").isSame(as: Tailnet(name: "", nodeID: "n2")))
     }
 }

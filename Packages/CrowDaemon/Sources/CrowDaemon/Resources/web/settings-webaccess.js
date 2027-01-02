@@ -145,12 +145,13 @@
     if (info.state === 'ok') {
       line.classList.add('st-mcp-status', 'ready');
       line.textContent = 'Working. Open this address on any device on your tailnet:';
-    } else if (info.state !== 'off' || info.url) {
+    } else if (info.state !== 'off' || info.message !== 'Off') {
       line.textContent = info.message + '.';
     } else if (!S.cfg.webAuth) {
       line.textContent = 'Needs a web password: set one above first.';
     }
     if (info.url) wrap.appendChild(copyLine(info.url));
+    if (info.shared_note) wrap.appendChild(el('div', 'st-perm-status st-tailscale-shared', info.shared_note + '.'));
     if (info.port_note && info.state !== 'removing') {
       wrap.appendChild(el('div', 'st-help st-tailscale-port', info.port_note + '.'));
     }

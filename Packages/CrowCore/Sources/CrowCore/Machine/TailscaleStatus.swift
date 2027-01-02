@@ -73,6 +73,9 @@ public struct TailscaleStatus: Sendable, Equatable {
             self.isOperators = isOperators
         }
 
+        /// The tailnet it is on: `example.ts.net`.
+        public var tailnet: String { String(TailscaleStatus.tailnet(dnsName)) }
+
         /// crowd runs on macOS and Linux only.
         public var canRunCrow: Bool { ["macos", "linux"].contains(os.lowercased()) }
 
@@ -167,7 +170,7 @@ public struct TailscaleStatus: Sendable, Equatable {
     }
 
     /// `example.ts.net` of `mac-mini.example.ts.net`.
-    private static func tailnet(_ dnsName: String) -> Substring {
+    static func tailnet(_ dnsName: String) -> Substring {
         dnsName.drop { $0 != "." }.dropFirst()
     }
 

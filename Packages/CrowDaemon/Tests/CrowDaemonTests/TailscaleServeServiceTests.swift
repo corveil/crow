@@ -19,6 +19,9 @@ struct TailscaleServeServiceTests {
 
         // What Tailscale has: port → path → target, all over HTTPS.
         private var _name = "laptop"
+        private var _tailnet = "example.ts.net"
+        private var _nodeID = "nSELF"
+        private var _others: [String: [Int: [String: String]]] = [:]
         private var _sites: [Int: [String: String]] = [:]
         private var _host: [Int: String] = [:]
         private var _funnel: Set<Int> = []
@@ -36,6 +39,7 @@ struct TailscaleServeServiceTests {
         private var _asked: [String] = []
 
         var name: String { get { locked { _name } } set { locked { _name = newValue } } }
+        var tailnet: String { get { locked { _tailnet } } set { locked { _tailnet = newValue } } }
         var sites: [Int: [String: String]] { get { locked { _sites } } set { locked { _sites = newValue } } }
         var funnel: Set<Int> { get { locked { _funnel } } set { locked { _funnel = newValue } } }
         var state: String { get { locked { _state } } set { locked { _state = newValue } } }
@@ -60,7 +64,7 @@ struct TailscaleServeServiceTests {
                 _reads += 1
                 if let _failure { return .failure(_failure) }
                 var own: [String: Any] = [
-                    "ID": "nSELF", "DNSName": "\(_name).example.ts.net.", "OS": "macOS", "Online": true, "UserID": 1,
+                    "ID": _nodeID, "DNSName": "\(_name).\(_tailnet).", "OS": "macOS", "Online": true, "UserID": 1,
                     "TailscaleIPs": ["100.64.0.7", "fd7a::7"],
                 ]
                 if let _https { own["CapMap"] = _https ? ["https": NSNull()] : ["ssh": NSNull()] }
@@ -74,7 +78,7 @@ struct TailscaleServeServiceTests {
                 if let _serveText { return .success(Data(_serveText.utf8)) }
                 var tcp: [String: Any] = [:], web: [String: Any] = [:], funnel: [String: Any] = [:]
                 for (port, handlers) in _sites {
-                    let site = "\(_host[port] ?? _name).example.ts.net:\(port)"
+                    let site = "\(_host[port] ?? _name).\(_tailnet):\(port)"
                     tcp[String(port)] = ["HTTPS": true]
                     web[site] = ["Handlers": handlers.mapValues { ["Proxy": $0] }]
                     if _funnel.contains(port) { funnel[site] = true }
@@ -108,6 +112,16 @@ struct TailscaleServeServiceTests {
             }
         }
 
+        /// The operator signs in to another account. Tailscale keeps what the
+        /// machine serves apart for each.
+        func move(to tailnet: String) {
+            locked {
+                _others[_tailnet] = _sites
+                _sites = _others[tailnet] ?? [:]
+                (_tailnet, _nodeID) = (tailnet, "n-\(tailnet)")
+            }
+        }
+
         /// The machine gets another name; what was served stays under the old.
         func rename(_ name: String) {
             locked {
@@ -121,7 +135,7 @@ struct TailscaleServeServiceTests {
                 _asked.append(url)
                 if let _answer { return _answer }
                 let port = URLComponents(string: url)?.port ?? 443
-                guard url.hasPrefix("https://\(_host[port] ?? _name).") else { return .noAnswer("host not found") }
+                guard url.hasPrefix("https://\(_host[port] ?? _name).\(_tailnet)") else { return .noAnswer("host not found") }
                 guard let root = _sites[port]?["/"] else { return .noAnswer("could not connect") }
                 return root == "http://127.0.0.1:\(crowdPort)"
                     ? .crow(CrowPeerDescriptor(machineID: id, label: "laptop", build: "1.2.3+abc1234")) : .notCrow
@@ -133,6 +147,7 @@ struct TailscaleServeServiceTests {
         let world: World
         let devRoot: String
         let service: Service
+        let identity: MachineIdentityStore
 
         init(password: Bool = true, host: String = "127.0.0.1", port: Int = 8787, after other: Fixture? = nil) throws {
             let world = other?.world ?? World()
@@ -148,6 +163,7 @@ struct TailscaleServeServiceTests {
             let identity = MachineIdentityStore(
                 url: URL(fileURLWithPath: devRoot).appendingPathComponent("machine.json"),
                 platformUUID: { "TEST-PLATFORM-UUID" }, log: { _ in })
+            self.identity = identity
             let id = identity.current().machineID
             service = Service(
                 devRoot: devRoot, httpHost: host, httpPort: port, identity: identity,
@@ -159,7 +175,7 @@ struct TailscaleServeServiceTests {
                 now: { world.now }, log: { _ in })
         }
 
-        var saved: TailscaleServeSettings? { ConfigStore.loadConfig(devRoot: devRoot)?.tailscaleServe }
+        var saved: TailscaleServeSettings? { identity.current().tailscale }
 
         func setPassword(_ on: Bool) throws {
             var config = try #require(ConfigStore.loadConfig(devRoot: devRoot))
@@ -175,6 +191,14 @@ struct TailscaleServeServiceTests {
 
     static let target = "http://127.0.0.1:8787"
 
+    /// The record of a switch with crowd's route on `example.ts.net`.
+    static func record(enabled: Bool = true, port: Int = 443, crowdPort: Int = 8787) -> TailscaleServeSettings {
+        let here = TailscaleServeSettings.Tailnet(name: "example.ts.net", nodeID: "nSELF")
+        return TailscaleServeSettings(
+            enabled: enabled, tailnet: enabled ? here : nil,
+            routes: [.init(tailnet: here, port: port, crowdPort: crowdPort)])
+    }
+
     // MARK: Turning on
 
     @Test func turnsOnChecksTheAddressAndRemembersItsRoute() async throws {
@@ -186,17 +210,15 @@ struct TailscaleServeServiceTests {
         #expect(await f.url() == "https://laptop.example.ts.net")
         #expect(await f.service.snapshot()["port_note"] == .null)
         #expect(await f.service.checkedURL() == "https://laptop.example.ts.net")
-        #expect(f.saved == TailscaleServeSettings(enabled: true, port: 443, crowdPort: 8787))
+        #expect(f.saved == Self.record())
     }
 
     @Test func refusesWithNoWebPassword() async throws {
         let f = try Fixture(password: false)
         await #expect(throws: (any Error).self) { try await f.service.set(enabled: true) }
         #expect(f.saved == nil)
-        // Nor does a config edited by hand get past it.
-        var config = try #require(ConfigStore.loadConfig(devRoot: f.devRoot))
-        config.tailscaleServe = TailscaleServeSettings(enabled: true)
-        try ConfigStore.saveConfig(config, devRoot: f.devRoot)
+        // Nor does a machine.json edited by hand get past it.
+        try f.identity.updateTailscale { $0.enabled = true }
         await f.service.tick()
         #expect(await f.reason() == "no_password")
         #expect(f.world.commands.isEmpty)
@@ -220,6 +242,7 @@ struct TailscaleServeServiceTests {
             #expect(f.world.sites[443] == [path: "http://127.0.0.1:3000"])
             #expect(await f.url() == "https://laptop.example.ts.net:8443")
             #expect(await f.text("port_note")?.contains("443, the only port other Crows look on") == true)
+            #expect(await f.text("port_note")?.contains("sends Crow's sign-in cookie to the app on any other port") == true)
         }
     }
 
@@ -262,7 +285,23 @@ struct TailscaleServeServiceTests {
         try await f.service.set(enabled: true)
         #expect(f.world.commands.isEmpty)
         #expect(await f.state() == "ok")
-        #expect(f.saved?.port == 8443)
+        #expect(f.saved == Self.record(port: 8443))
+    }
+
+    /// crowd doesn't put its root beside another app. When one is there
+    /// already, or comes later, the operator is told: its pages share Crow's
+    /// origin.
+    @Test func anAppOnCrowsOwnAddressIsTold() async throws {
+        let f = try Fixture()
+        f.world.sites = [443: ["/": Self.target, "/grafana": "http://127.0.0.1:3000", "/again": Self.target]]
+        await f.service.refresh()
+        #expect(await f.text("shared_note")?.contains("https://laptop.example.ts.net/grafana. Its pages") == true)
+        try await f.service.set(enabled: true)
+        #expect(await f.state() == "ok" && f.world.commands.isEmpty)
+        #expect(await f.text("shared_note")?.contains("they can do in Crow what you can") == true)
+        f.world.sites[443]?["/grafana"] = nil
+        await f.service.refresh()
+        #expect(await f.service.snapshot()["shared_note"] == .null)
     }
 
     // MARK: Before it can work
@@ -418,7 +457,7 @@ struct TailscaleServeServiceTests {
         await next.service.tick()
         #expect(f.world.commands.last == "on 443 http://127.0.0.1:9000")
         #expect(await next.state() == "ok")
-        #expect(next.saved == TailscaleServeSettings(enabled: true, port: 443, crowdPort: 9000))
+        #expect(next.saved == Self.record(crowdPort: 9000))
     }
 
     @Test func aFailedMoveStillKnowsItsOldRoute() async throws {
@@ -432,7 +471,7 @@ struct TailscaleServeServiceTests {
         await next.service.tick()
         #expect(await next.state() == "ok")
         #expect(f.world.sites == [443: ["/": "http://127.0.0.1:9000"]])
-        #expect(next.saved == TailscaleServeSettings(enabled: true, port: 443, crowdPort: 9000))
+        #expect(next.saved == Self.record(crowdPort: 9000))
     }
 
     @Test func aPortAnAppTookMeanwhileIsLeftToIt() async throws {
@@ -471,7 +510,7 @@ struct TailscaleServeServiceTests {
         (f.world.change, f.world.takesEffect) = (.failed("tailscale serve failed (exit code 1)"), false)
         try await f.service.set(enabled: false)
         #expect(await f.state() == "removing")
-        #expect(f.saved == TailscaleServeSettings(enabled: false, port: 443, crowdPort: 8787))
+        #expect(f.saved == Self.record(enabled: false))
         // Also by the crowd that starts next.
         (f.world.change, f.world.takesEffect) = (.done, true)
         let next = try Fixture(after: f)
@@ -502,6 +541,91 @@ struct TailscaleServeServiceTests {
         await next.service.tick()
         #expect(await next.state() == "ok")
         #expect(f.world.commands.count == 1)
+    }
+
+    // MARK: Another tailnet
+
+    @Test func onAnotherTailnetNothingIsSetUp() async throws {
+        let f = try Fixture()
+        try await f.service.set(enabled: true)
+        f.world.move(to: "work.ts.net")
+        for _ in 0..<2 { await f.service.tick() }
+        #expect(f.world.commands.count == 1 && f.world.sites.isEmpty)
+        #expect(await f.reason() == "other_tailnet")
+        #expect(await f.text("message")?.contains("turned on for example.ts.net, and this machine is on work.ts.net") == true)
+        #expect(await f.service.checkedURL() == nil)
+        // Also for the crowd that starts there.
+        let next = try Fixture(after: f)
+        await next.service.tick()
+        #expect(await next.reason() == "other_tailnet")
+        // Back, the address is as it was.
+        f.world.move(to: "example.ts.net")
+        await next.service.tick()
+        #expect(await next.state() == "ok")
+        #expect(f.world.commands.count == 1)
+    }
+
+    @Test(arguments: [true, false])
+    func aRouteOnAnotherTailnetIsRememberedUntilItIsGone(byPassword: Bool) async throws {
+        let f = try Fixture()
+        try await f.service.set(enabled: true)
+        f.world.move(to: "work.ts.net")
+        if byPassword {
+            try f.setPassword(false)
+            await f.service.tick()
+            #expect(await f.reason() == "no_password")
+        } else {
+            try await f.service.set(enabled: false)
+            #expect(await f.state() == "off")
+        }
+        #expect(await f.text("message")?.contains("Crow's address on example.ts.net is still set up there") == true)
+        #expect(f.saved?.routes == Self.record().routes)
+        #expect(f.world.commands.count == 1)
+        f.world.move(to: "example.ts.net")
+        await f.service.tick()
+        #expect(f.world.commands.last == "off 443" && f.world.sites.isEmpty)
+        #expect(f.saved?.routes ?? [] == [])
+        #expect(await f.text("message")?.contains("still set up") == false)
+    }
+
+    @Test func turnedOnAgainItMovesToTheTailnetItIsOn() async throws {
+        let f = try Fixture()
+        try await f.service.set(enabled: true)
+        f.world.move(to: "work.ts.net")
+        try await f.service.set(enabled: false)
+        try await f.service.set(enabled: true)
+        #expect(await f.url() == "https://laptop.work.ts.net")
+        #expect(await f.state() == "ok")
+        // The first tailnet's route goes when the machine is there again.
+        f.world.move(to: "example.ts.net")
+        await f.service.tick()
+        #expect(f.world.sites.isEmpty)
+        #expect(await f.reason() == "other_tailnet")
+        #expect(f.saved?.routes.map(\.tailnet.name) == ["work.ts.net"])
+    }
+
+    /// An admin can rename a tailnet, often just before turning HTTPS on.
+    @Test func aRenamedTailnetIsTheSameOne() async throws {
+        let f = try Fixture()
+        try await f.service.set(enabled: true)
+        f.world.tailnet = "renamed.ts.net"
+        await f.service.refresh()
+        #expect(await f.state() == "ok")
+        #expect(await f.url() == "https://laptop.renamed.ts.net")
+        #expect(f.saved?.tailnet?.name == "renamed.ts.net" && f.saved?.routes.count == 1)
+    }
+
+    @Test func withTailscaleOffTheFirstTailnetIsTheOne() async throws {
+        let f = try Fixture()
+        f.world.state = "Stopped"
+        try await f.service.set(enabled: true)
+        #expect(f.saved == TailscaleServeSettings(enabled: true))
+        f.world.state = "Running"
+        await f.service.tick()
+        #expect(f.saved == Self.record())
+        f.world.move(to: "work.ts.net")
+        await f.service.tick()
+        #expect(await f.reason() == "other_tailnet")
     }
 
     // MARK: The RPCs

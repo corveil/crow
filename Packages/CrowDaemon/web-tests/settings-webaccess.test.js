@@ -267,6 +267,12 @@ const publicURLInput = (doc) => doc.querySelector('.settings-body input[type="ur
       && p.box().textContent.includes('only be turned on or off from a local browser'));
     check('port 443 needs no note', !p.box().querySelector('.st-tailscale-port'));
 
+    p = await open({ local: true }, { webAuth }, ts({ enabled: true, state: 'ok', url: 'https://laptop.example.ts.net', port: 443,
+      message: 'm', shared_note: 'Another app is at https://laptop.example.ts.net/grafana' }));
+    check('an app on Crow\'s own address is told', p.box().querySelector('.st-tailscale-shared').textContent.includes('/grafana'));
+    p = await open({ local: true }, { webAuth }, ts({ message: 'Off. Crow\'s address on example.ts.net is still set up there' }));
+    check('off says what is left on another tailnet', p.box().textContent.includes('still set up there'));
+
     p = await open({ local: true }, { webAuth }, null);
     check('a crowd that can\'t say leaves the switch alone', p.toggle().disabled
       && p.box().textContent.includes('Could not read the Tailscale state'));

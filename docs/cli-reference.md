@@ -4571,7 +4571,7 @@ crow tailscale off                                      # takes only Crow's own 
 | ----------- | ---------- | ------------------------------------------------- |
 | `--refresh` | status     | Check now, instead of printing the last check     |
 
-All three print `{version, enabled, password_set, state, reason, message, fix, url, port, port_note, checked_at}`. `state` is `off`, `checking`, `ok`, `problem` or `removing`; each one and every `reason` is in [Crow on Tailscale](tailnet.md#open-crow-on-your-tailnet). `on` fails only without a web password. Any other obstacle is a `problem`, and the switch stays on while `crowd` tries again every 30 seconds.
+All three print `{version, enabled, password_set, state, reason, message, fix, url, port, port_note, shared_note, checked_at}`. `state` is `off`, `checking`, `ok`, `problem` or `removing`; each one and every `reason` is in [Crow on Tailscale](tailnet.md#open-crow-on-your-tailnet). The switch is for the tailnet the machine is on when you turn it on. `on` fails without a web password, or when `machine.json` can't be saved. Any other obstacle is a `problem`, and the switch stays on while `crowd` tries again every 30 seconds.
 
 ---
 

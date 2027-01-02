@@ -51,6 +51,30 @@ struct MachineIdentityStoreTests {
         #expect(siblings == [MachineIdentityStore.fileName])
     }
 
+    /// ADR 0056: the Tailscale switch stays with the machine.
+    @Test func theTailscaleSwitchIsKeptHereAndNotOnACopy() throws {
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let here = TailscaleServeSettings.Tailnet(name: "example.ts.net", nodeID: "n1")
+        let on = TailscaleServeSettings(
+            enabled: true, tailnet: here, routes: [.init(tailnet: here, port: 8443, crowdPort: 8787)])
+        try store(url, platform: platformUUID).updateTailscale { $0 = on }
+        #expect(store(url, platform: platformUUID).current().tailscale == on)
+        // Off with a route left is kept, and with none there is nothing to keep.
+        let again = store(url, platform: platformUUID)
+        try again.updateTailscale { $0.enabled = false }
+        #expect(again.current().tailscale?.routes == on.routes)
+        try again.updateTailscale { $0.routes = [] }
+        #expect(store(url, platform: platformUUID).current().tailscale == nil)
+        try again.updateTailscale { $0 = on }
+        #expect(store(url, platform: "another-machine").current().tailscale == nil)
+        // A block that can't be read is off, not a new machine id.
+        let id = store(url, platform: "another-machine").current().machineID
+        try #"{"machine_id":"\#(id)","hw":"","tailscale":true}"#.write(to: url, atomically: true, encoding: .utf8)
+        let odd = store(url, platform: "another-machine").current()
+        #expect(odd.machineID == id && odd.tailscale == nil)
+    }
+
     @Test func aCopyFromOtherHardwareGetsANewIdAndSaysSo() throws {
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

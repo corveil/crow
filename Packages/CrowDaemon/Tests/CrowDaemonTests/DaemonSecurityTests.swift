@@ -89,6 +89,21 @@ import CrowPersistence
             forwardedHost: "host.example.ts.net.", peerIsLoopback: true))
     }
 
+    /// Another app on another port of the same name (ADR 0056) gets the same
+    /// cookie, so only the port tells its pages from Crow's.
+    @Test func anotherPortOfTheSameHostIsAnotherOrigin() {
+        func allowed(_ origin: String, at forwardedHost: String) -> Bool {
+            WebSocketOriginGuard.isAllowedOrigin(origin, forwardedHost: forwardedHost, peerIsLoopback: true)
+        }
+        #expect(allowed("https://laptop.example.ts.net:8443", at: "laptop.example.ts.net:8443"))
+        #expect(allowed("https://laptop.example.ts.net:443", at: "laptop.example.ts.net"))
+        #expect(allowed("https://laptop.example.ts.net.:8443", at: "LAPTOP.example.ts.net:8443, 10.0.0.1"))
+        #expect(!allowed("https://laptop.example.ts.net", at: "laptop.example.ts.net:8443"))
+        #expect(!allowed("https://laptop.example.ts.net:8443", at: "laptop.example.ts.net"))
+        #expect(!allowed("https://laptop.example.ts.net:9443", at: "laptop.example.ts.net:8443"))
+        #expect(!allowed("http://laptop.example.ts.net", at: "laptop.example.ts.net"))
+    }
+
     @Test func rejectsProxiedOriginMismatchOrUntrustedPeer() {
         // Cross-site page routed through the proxy: Origin != forwarded host → rejected.
         #expect(!WebSocketOriginGuard.isAllowedOrigin(

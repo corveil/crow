@@ -675,7 +675,7 @@ struct MachineDoctor: Sendable {
         case .success(let data):
             return Self.serve(
                 data, dnsName: this.dnsName, port: httpPort, hasPassword: WebAuthGuard.hasPassword(config),
-                switchOn: config.tailscaleServe?.enabled == true, findsPeers: ExperimentFlags.isOn(.machinesTailnet, in: config))
+                switchOn: identity.current().tailscale?.enabled == true, findsPeers: ExperimentFlags.isOn(.machinesTailnet, in: config))
         }
     }
 
@@ -720,6 +720,11 @@ struct MachineDoctor: Sendable {
             out.append(.init(.tailscale, .warn, "\(TailscaleServe.url(dnsName: dnsName, port: open)) is open to the internet "
                 + "through Tailscale Funnel" + (shared ? ". The fix also takes the other paths on that address off the internet" : ""),
                              fix: "tailscale serve --https=\(open) --bg \(port), which keeps it on your tailnet"))
+        }
+        let shared = serve.otherPaths(on: first, dnsName: dnsName, crowdPort: port)
+        if !shared.isEmpty {
+            out.append(.init(.tailscale, .warn, TailscaleServeService.sharedNote(url, shared),
+                             fix: "Move that app to another port (tailscale serve status shows it)"))
         }
         if !hasPassword {
             out.append(.init(.tailscale, .warn, "\(url) reaches this Crow, but with no web password it refuses every other machine",

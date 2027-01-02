@@ -4674,7 +4674,7 @@ Set up this Crow's address on your tailnet and keep it working (local-only).
 crow tailscale on
 ```
 
-Needs a web password (`crow web-password set`). Uses HTTPS port 443, or 8443, 9443 or 10443 when another app has it: a port another app uses is never taken. Prints what `crow tailscale status` prints. When state is problem, the switch stays on and crowd tries again every 30 seconds.
+Needs a web password (`crow web-password set`). Uses HTTPS port 443, or 8443, 9443 or 10443 when another app has it: a port another app uses is never taken. It is for the tailnet this machine is on now; on another one, crowd sets nothing up. Prints what `crow tailscale status` prints. When state is problem, the switch stays on and crowd tries again every 30 seconds.
 
 ---
 
@@ -4686,7 +4686,7 @@ Show the address and whether it works.
 crow tailscale status [--refresh]
 ```
 
-Prints {version, enabled, password_set, state, reason, message, fix, url, port, port_note, checked_at}. state is off, checking (set up, no answer yet), ok (url reaches this Crow), problem (reason and message say what, fix says what to run or open) or removing. port_note is set when the address isn't on port 443, where your other Crows look.
+Prints {version, enabled, password_set, state, reason, message, fix, url, port, port_note, shared_note, checked_at}. state is off, checking (set up, no answer yet), ok (url reaches this Crow), problem (reason and message say what, fix says what to run or open) or removing. port_note is set when the address isn't on port 443, where your other Crows look. shared_note is set when another app is on a path of the address.
 
 | Flag | Value | Required | Description |
 | --- | --- | --- | --- |

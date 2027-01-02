@@ -595,12 +595,12 @@ struct MachineDoctorTests {
         #expect(checks.first?.fix == "crow tailscale on")
         #expect(checks.first?.text.contains("Port 443 already serves something else") == onAnotherPort)
         // With the switch on already, what is in its way.
-        f.config.value.tailscaleServe = TailscaleServeSettings(enabled: true)
+        try f.identity.updateTailscale { $0.enabled = true }
         #expect(try await f.checks(.tailscale).first?.fix?.contains("crow tailscale status --refresh") == true)
         // It needs the web password first.
         f.config.value.webAuth = nil
         #expect(try await f.checks(.tailscale).first?.fix == "crow web-password set")
-        f.config.value.tailscaleServe = nil
+        try f.identity.updateTailscale { $0.enabled = false }
         #expect(try await f.checks(.tailscale).first?.fix == "crow web-password set, then crow tailscale on")
     }
 
@@ -656,8 +656,17 @@ struct MachineDoctorTests {
         #expect(check.status == .warn && check.text.contains("look for it on port 443"))
         // An address set up by hand goes by hand: the switch would keep it.
         #expect(check.fix?.contains("tailscale serve --https=8443 --set-path=/ off and crow tailscale on") == true)
-        f.config.value.tailscaleServe = TailscaleServeSettings(enabled: true, port: 8443, crowdPort: 8787)
+        try f.identity.updateTailscale { $0.enabled = true }
         #expect(try await f.checks(.tailscale).first?.fix?.contains("crow tailscale off and crow tailscale on") == true)
+    }
+
+    @Test func anAppOnCrowsOwnAddressIsTold() async throws {
+        var f = try fixture()
+        f.host.tailscale = Self.tailscale(Self.served.replacingOccurrences(
+            of: #"{"/":"#, with: #"{"/grafana":{"Proxy":"http://127.0.0.1:3000"},"/":"#))
+        let checks = try await f.checks(.tailscale)
+        #expect(checks.map(\.status) == [.warn])
+        #expect(checks.first?.text.contains("https://mini.tail.example/grafana") == true)
     }
 
     @Test func aFunnelAndAMissingWebPasswordAreTold() async throws {

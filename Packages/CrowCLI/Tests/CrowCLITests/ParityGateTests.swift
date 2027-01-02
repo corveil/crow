@@ -266,8 +266,7 @@ struct ParityGateTests {
                 health: CorveilConnectionHealth(
                     lastRefreshAt: Date(), lastRefreshError: "probe", needsReconnect: true)),
             webDefaultSkin: "graphite",
-            publicURL: "https://crow.example.ts.net",
-            tailscaleServe: TailscaleServeSettings(enabled: true, port: 443, crowdPort: 8787)
+            publicURL: "https://crow.example.ts.net"
         )
     }
 
