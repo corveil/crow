@@ -29,7 +29,7 @@ struct PTYProcessTeardownTests {
     func theMasterIsClosedBeforeTheChildIsSignalled(_ release: Release) throws {
         let report = NSTemporaryDirectory() + "crow-pty-order-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: report) }
-        let client = try Client(signalsUnblocked: true, command: """
+        let client = try Client(command: """
             trap '' HUP
             trap 'state=open
                 for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -90,6 +90,40 @@ struct PTYProcessTeardownTests {
         #expect(client.exits.isEmpty)
     }
 
+    /// Started from a task, as crowd's `/terminal` does. Those threads block most
+    /// signals, and a child that inherits that never hears of a resize.
+    @Test func aChildStartedFromATaskHearsOfAResize() async throws {
+        let client = try await Task.detached {
+            try Client(command: """
+                trap 'echo "size=$(stty size)"' WINCH
+                \(Client.announce)
+                while :; do sleep 0.01; done
+                """)
+        }.value
+        _ = try client.childPID()
+        client.pty?.resize(rows: 31, cols: 97)
+        #expect(waitUntil { client.text.contains("size=31 97") })
+        client.release(.terminate)
+    }
+
+    /// The size stays as it was, so only the signal can tell the child.
+    @Test func redrawTellsTheChildAndIsSafeAroundItsLife() throws {
+        PTYProcess(deliverOnMainQueue: false).redraw()
+        let client = try Client(command: """
+            trap 'echo "redraw=$(stty size)"' WINCH
+            \(Client.announce)
+            while :; do sleep 0.01; done
+            """)
+        let pid = try client.childPID()
+        #expect(!client.text.contains("redraw="))
+        client.pty?.redraw()
+        #expect(waitUntil { client.text.contains("redraw=24 80") })
+        client.pty?.terminate()
+        client.pty?.redraw()
+        #expect(waitUntil { isGone(pid) })
+        client.pty?.redraw()
+    }
+
     @Test func terminateBeforeStartDoesNothing() throws {
         let pty = PTYProcess(deliverOnMainQueue: false)
         pty.terminate()
@@ -140,9 +174,7 @@ struct PTYProcessTeardownTests {
         }
         // Started over a PTY, not with `newSessionDetached`: Foundation on Linux
         // waits for the daemonized server to exit as well, so that call hangs.
-        // Signals unblocked, or `kill-server` (a SIGTERM to itself) does nothing
-        // and the flood outlives the test.
-        let boot = try Client(signalsUnblocked: true, command: """
+        let boot = try Client(command: """
             exec '\(server.tmuxBinary)' -S '\(server.socketPath)' -f /dev/null \
                 new-session -d -s close /bin/cat \\; set-option -g status off
             """)
@@ -204,10 +236,7 @@ private final class Client: @unchecked Sendable {
     private(set) var pty: PTYProcess?
     private let log = Log()
 
-    /// A child inherits the signal mask of the thread that spawns it, and
-    /// dispatch and Swift concurrency threads block SIGTERM. `signalsUnblocked`
-    /// is for a child that has to receive it.
-    init(signalsUnblocked: Bool = false, command: String) throws {
+    init(command: String) throws {
         let pty = PTYProcess(deliverOnMainQueue: false)
         let log = log
         pty.onOutput = { data in
@@ -222,10 +251,6 @@ private final class Client: @unchecked Sendable {
             log.exits.append(code)
             log.changed.unlock()
         }
-        var none = sigset_t(), saved = sigset_t()
-        sigemptyset(&none)
-        if signalsUnblocked { pthread_sigmask(SIG_SETMASK, &none, &saved) }
-        defer { if signalsUnblocked { pthread_sigmask(SIG_SETMASK, &saved, nil) } }
         try pty.start(command: command, workingDirectory: nil, initialSize: (rows: 24, cols: 80))
         self.pty = pty
     }
