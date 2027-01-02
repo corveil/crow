@@ -2,12 +2,14 @@ const vm = require('vm');
 const { JSDOM } = require('jsdom');
 const { loadClientSource } = require('./load-client');
 
-// Board reads carry the digest of the reply the client holds, and crowd answers
-// `unchanged` instead of sending the board again (RPCReplyDigest.swift). What
+// Board reads, and the open release's, carry the digest of the reply the client
+// holds, and crowd answers `unchanged` instead of sending it again
+// (RPCReplyDigest.swift). What
 // must hold: `unchanged` gives back the very content whose digest went out,
 // never the caller's own copy of it, and never anything from an earlier socket.
 const epilogue = `
-;globalThis.__t = { rpc(m, p, o){ return rpc(m, p, o); }, rpcState, RPC_DIGEST_METHODS };
+;globalThis.__t = { rpc(m, p, o){ return rpc(m, p, o); }, rpcState, RPC_DIGEST_METHODS, RPC_MAX_HELD,
+  expire() { sessionDead = true; clearPageDataOnExpiry(); } };
 `;
 const dom = new JSDOM('<!doctype html><html><body><div id="sidebar"></div><div id="board"></div></body></html>',
   { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
@@ -97,13 +99,53 @@ const board = (n) => ({ issues: [{ number: n }], loading: true });
   await c.reply({ digest: 'r1', unchanged: true, result: {} });
   check('a late unchanged still carries the content', late && late.reviews[0] === 7);
 
+  console.log('\nA read with params (release-get):');
+  const card = (n) => ({ release: { id: n, card: {} } });
+  c = await call('release-get', { release: 'a' });
+  check('goes out with its params and a digest', c.req.params.release === 'a' && c.req.params.if_digest === '');
+  await c.reply({ digest: 'a1', result: card('a') });
+  c = await call('release-get', { release: 'b' });
+  check('another release is another reply', c.req.params.release === 'b' && c.req.params.if_digest === '');
+  await c.reply({ digest: 'b1', result: card('b') });
+  c = await call('release-get', { release: 'a' });
+  check('each sends its own digest', c.req.params.if_digest === 'a1');
+  await c.reply({ digest: 'a1', unchanged: true, result: {} });
+  check('and unchanged gives its own release back', c.result.release.id === 'a');
+  c = await call('release-get', { release: 'a' });
+  await c.reply({ error: { code: -32602, message: 'its file is damaged' } });
+  check('a read that fails is an error, whatever is held', c.error && c.error.message === 'its file is damaged');
+  const asked = { release: 'b' };
+  c = await call('release-get', asked);
+  check('the caller\'s own params stay as they were', Object.keys(asked).join() === 'release');
+  await c.reply({ digest: 'b2', result: card('b') });
+
+  console.log('\nOnly a few are held:');
+  const held = () => cur().heldReplies;
+  for (let i = 0; i < 20; i++) {
+    c = await call('release-get', { release: 'r' + i });
+    await c.reply({ digest: 'r' + i, result: card('r' + i) });
+    c = await call('list-tickets'); // a board is read all the time
+    await c.reply({ digest: 'd3', unchanged: true, result: {} });
+  }
+  check('no more than the limit', held().size === T.RPC_MAX_HELD && T.RPC_MAX_HELD === 8);
+  check('a reply in use stays', c.req.params.if_digest === 'd3' && c.result.issues[0].number === 3);
+  c = await call('release-get', { release: 'a' });
+  check('one that went is read whole', c.req.params.if_digest === '');
+  await c.reply({ digest: 'a1', result: card('a') });
+  const slow = await call('release-get', { release: 'a' });
+  for (let i = 0; i < 20; i++) {
+    c = await call('release-get', { release: 's' + i });
+    await c.reply({ digest: 's' + i, result: card('s' + i) });
+  }
+  await slow.reply({ digest: 'a1', unchanged: true, result: {} });
+  check('a call keeps what it was sent with, even when that goes', slow.result.release.id === 'a');
+  c = await call('list-tickets');
+  await c.reply({ digest: 'd3', result: board(3) });
+
   console.log('\nEverything else is as it was:');
   c = await call('get-session', { session_id: 'x' });
   check('a method off the list sends no digest', !('if_digest' in c.req.params));
   await c.reply({ result: { ok: 1 } });
-  c = await call('list-tickets', { some: 'param' });
-  check('nor does a call with params', !('if_digest' in c.req.params) && c.req.params.some === 'param');
-  await c.reply({ result: board(9) });
   c = await call('list-sessions-live');
   await c.reply({ error: { code: -32000, message: 'no' } });
   check('an error rejects', c.error && c.error.message === 'no');
@@ -128,6 +170,19 @@ const board = (n) => ({ issues: [{ number: n }], loading: true });
   check('and sends no digest from the old one', c.req.params.if_digest === '');
   await c.reply({ digest: 'n1', result: board(4) });
   check('so it reads the board whole', c.result.issues[0].number === 4);
+
+  console.log('\nThe login expires:');
+  c = await call('release-get', { release: 'a' });
+  await c.reply({ digest: 'a1', result: card('a') });
+  const same = await call('release-get', { release: 'a' });
+  const fresh = await call('release-get', { release: 'b' });
+  check('something is held', held().size > 0 && T.rpcState.pending.get(same.req.id).held);
+  T.expire();
+  check('nothing stays held', held().size === 0 && [...T.rpcState.pending.values()].every((w) => !w.held));
+  await same.reply({ digest: 'a1', unchanged: true, result: {} });
+  check('an unchanged on its way brings nothing back', !same.result.release);
+  await fresh.reply({ digest: 'b1', result: card('b') });
+  check('nor is a whole reply kept', held().size === 0);
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

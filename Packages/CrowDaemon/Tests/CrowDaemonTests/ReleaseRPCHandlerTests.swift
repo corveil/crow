@@ -124,6 +124,129 @@ struct ReleaseRPCHandlerTests {
         #expect(await rows(nil) == [])
     }
 
+    // MARK: Read again with the digest of what the page holds
+
+    /// `release-get` as the page sends it over `/rpc`: what crowd answers, and
+    /// the digest it came with.
+    private func read(
+        _ id: String, held: String?, from handlers: [String: CommandRouter.Handler]
+    ) async throws -> (unchanged: Bool, release: [String: JSONValue]?, digest: String?, error: String?) {
+        var params: [String: JSONValue] = ["release": .string(id)]
+        params["if_digest"] = held.map(JSONValue.string)
+        let (routed, asked) = RPCReplyDigest.take(from: JSONRPCRequest(id: 1, method: "release-get", params: params))
+        #expect(routed.params == ["release": .string(id)])
+        let response = await CommandRouter(handlers: handlers).handle(request: routed)
+        guard let asked, let text = RPCReplyDigest.frame(for: response, method: routed.method, held: asked) else {
+            return (false, response.result?["release"]?.objectValue, nil, response.error?.message)
+        }
+        let frame = try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
+        return (
+            frame["unchanged"] == .bool(true), frame["result"]?.objectValue?["release"]?.objectValue,
+            frame["digest"]?.stringValue, nil)
+    }
+
+    @Test func aReleaseThatDidntChangeIsntSentAgainAndAnyChangeIs() async throws {
+        let id = "acme/api@v0.6.0", release: JSONValue = .string(id)
+        let handlers = handlers(approving: true)
+        _ = try await handlers["release-recipe-set"]!(["repo": .string("acme/api"), "recipe": .object(["tag_starts": .array([])])])
+        _ = try await handlers["release-plan"]!(["release": release])
+        var held = try #require(try await read(id, held: "", from: handlers).digest)
+
+        /// Right after an unchanged read, `change` must reach the page.
+        func arrives(
+            _ what: String, _ change: () async throws -> Void, _ shows: ([String: JSONValue]) -> Bool
+        ) async throws {
+            let before = try await read(id, held: held, from: handlers)
+            #expect(before.unchanged && before.release == nil, "\(what)")
+            try await change()
+            let after = try await read(id, held: held, from: handlers)
+            #expect(!after.unchanged && after.release.map(shows) == true, "\(what)")
+            held = try #require(after.digest)
+        }
+        try await arrives("the plan", {
+            _ = try await handlers["release-hold"]!(["release": release, "reason": .string("Wait")])
+        }, { $0["holds"]?.arrayValue?.count == 1 })
+        for result in ["open", "passed", "failed"] {
+            try await arrives("a test that is \(result)", {
+                _ = try await handlers["release-note"]!([
+                    "release": release, "kind": .string("test"), "name": .string("Sign in"), "result": .string(result)])
+            }, { $0["tests"]?.arrayValue?.first?.objectValue?["result"]?.stringValue == (result == "open" ? nil : result) })
+        }
+        try await arrives("an approval", {
+            let shown = try await handlers["release-get"]!(["release": release])["release"]?.objectValue
+            let offer = try #require(shown?["card"]?.objectValue?["approvals"]?.objectValue?["offers"]?.arrayValue?
+                .compactMap(\.objectValue).first { $0["kind"] == .string("recipe") })
+            let answer = try await RPCCaller.$isWebUI.withValue(true) {
+                try await handlers["release-approve"]!(["release": release, "id": offer["id"]!, "shown": offer["shown"]!])
+            }
+            #expect(answer["approved"] == .bool(true))
+        }, { $0["card"]?.objectValue?["approvals"]?.objectValue?["given"]?.arrayValue?.count == 1 })
+    }
+
+    /// Nobody writes anything when an hour starts in which the plan allows no
+    /// tag, and the card's tag locks all the same.
+    @Test func whatOnlyTheClockChangesArrivesToo() async throws {
+        final class Clock: @unchecked Sendable { var now = Date(timeIntervalSince1970: 1_780_000_000) }
+        let clock = Clock(), id = try ReleaseID("acme/api@v0.6.0")
+        let store = ReleaseStore(directory: folder)
+        var record = ReleaseRecord(
+            id: id, commit: Self.sha, createdAt: clock.now, since: "v0.5.0", sinceCommit: Self.tagged, changes: [])
+        // 20:26:40 UTC now.
+        record.noTag = ReleaseNoTagHours(windows: ["20:27-20:28"], timeZone: "UTC")
+        try store.transaction { try $0.save(record) }
+        let handlers = makeReleaseHandlers(releases: ReleaseRPC(
+            store: store, planner: ReleasePlanner(io: .init(clone: { _ in nil }, git: { _, _ in "" }, gh: { _ in "" })),
+            approving: { true }, now: { clock.now }))
+        func locked(_ release: [String: JSONValue]?) -> Bool {
+            String(describing: release?["card"]).contains("The plan allows no tag now")
+        }
+        let first = try await read("\(id)", held: "", from: handlers)
+        #expect(first.release != nil && !locked(first.release))
+        clock.now += 19
+        #expect(try await read("\(id)", held: first.digest, from: handlers).unchanged)
+        clock.now += 1
+        let later = try await read("\(id)", held: first.digest, from: handlers)
+        #expect(!later.unchanged && locked(later.release))
+    }
+
+    /// Whatever the page holds, a record that can't be read is an error.
+    @Test func aReleaseThatCantBeReadIsNeverUnchanged() async throws {
+        let id = try ReleaseID("acme/api@v0.6.0"), file = ReleaseStore(directory: folder).recordURL(try ReleaseID("acme/api@v0.6.0"))
+        let handlers = handlers()
+        _ = try await handlers["release-plan"]!(["release": .string("\(id)")])
+        let held = try #require(try await read("\(id)", held: "", from: handlers).digest)
+        #expect(try await read("\(id)", held: held, from: handlers).unchanged)
+        let good = try Data(contentsOf: file)
+        try Data("{".utf8).write(to: file)
+        for _ in 1...2 {
+            let bad = try await read("\(id)", held: held, from: handlers)
+            #expect(!bad.unchanged && bad.digest == nil && bad.error?.contains("couldn't be read") == true)
+        }
+        // Repaired: what the page holds is right again, and crowd says so.
+        try FileManager.default.removeItem(at: file.appendingPathExtension(ReleaseStore.corruptExtension))
+        try good.write(to: file)
+        #expect(try await read("\(id)", held: held, from: handlers).unchanged)
+    }
+
+    /// The digest of one release says nothing about another, and a page from
+    /// before this sends none.
+    @Test func twoReleasesAndAnOlderPage() async throws {
+        let handlers = handlers(), one = "acme/api@v0.6.0", two = "acme/api@v0.7.0"
+        for id in [one, two] { _ = try await handlers["release-plan"]!(["release": .string(id)]) }
+        let digest = try #require(try await read(one, held: "", from: handlers).digest)
+        #expect(try await read(two, held: digest, from: handlers).release?["id"] == .string(two))
+        let plain = try await read(one, held: nil, from: handlers)
+        #expect(plain.release?["id"] == .string(one) && plain.digest == nil)
+    }
+
+    /// An older crowd hands the digest to the handler, which takes no notice.
+    @Test func anOlderCrowdAnswersAPageThatSendsADigest() async throws {
+        let id: JSONValue = .string("acme/api@v0.6.0")
+        let planned = try await handlers()["release-plan"]!(["release": id])
+        let read = try await handlers()["release-get"]!(["release": id, "if_digest": .string("abc")])
+        #expect(read["release"] == planned["release"])
+    }
+
     // MARK: Approving (crow#2018)
 
     static let cardOnly = ["release-approve", "release-tag-cancel", "release-stop", "release-choose", "release-close", "release-later-answer"]
