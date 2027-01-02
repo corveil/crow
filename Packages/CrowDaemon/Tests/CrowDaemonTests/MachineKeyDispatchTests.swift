@@ -343,6 +343,29 @@ struct MachineKeyDispatchTests {
         #expect(out["machines"]?.arrayValue?.count == 1)
     }
 
+    /// Corveil doesn't let a machine key read live sessions, so it isn't sent
+    /// there, and a gateway key that lists the same machine still answers.
+    @Test(arguments: [true, false])
+    func sessionsAreNeverReadWithAMachineKey(onEveryWorkspace: Bool) async throws {
+        let f = try Picker().sessionsFixture(pickerOn: false)
+        Self.setKey(Self.machineKey, on: ["Acme"], in: &f.config.value)
+        if !onEveryWorkspace {
+            f.config.value.workspaces.append(WorkspaceInfo(name: "Beta", uploadSessionLogs: true, gateway: WorkspaceGateway(
+                baseURL: try #require(f.config.value.workspaces[0].gateway?.baseURL),
+                customHeaders: ["x-citadel-api-key": Picker.keyB])))
+        }
+        let out = try await f.handlers["machines-list"]!(["sessions": .bool(true)])
+        let sent = f.transport.requests.filter { Self.auth($0) == Self.machineKey }
+        #expect(!sent.isEmpty && sent.allSatisfy(Self.allowed))
+        #expect(out["sessions_errors"]?.arrayValue?.contains { "\($0)".contains("uses a machine key") } == true)
+        let mini = try #require(Picker.rows(out)["Mini"])
+        if onEveryWorkspace {
+            #expect(mini["sessions"] == .null)
+        } else {
+            #expect(mini["sessions"]?.arrayValue?.isEmpty == false)
+        }
+    }
+
     @Test func aPromptIsNeverSentWhileTheGatewaysOrgIsUnknown() async throws {
         let f = try picker()
         Self.setKey(Self.machineKey, org: nil, on: ["Acme"], in: &f.config.value)

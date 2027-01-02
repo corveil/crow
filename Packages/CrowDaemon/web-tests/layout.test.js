@@ -732,6 +732,98 @@ async function managerList(chrome, where, size) {
   await page.close();
 }
 
+// Every text under `selector` with a contrast under 4.5 against what is painted
+// behind it, washes included, but for two badges every page shares. Runs in
+// the page.
+function faintText(selector) {
+  const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+  const paint = (colors) => {
+    canvas.clearRect(0, 0, 1, 1);
+    for (const c of colors) { canvas.fillStyle = c; canvas.fillRect(0, 0, 1, 1); }
+    return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const light = (rgb) => rgb.map((v) => v / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const bad = [];
+  for (const node of document.querySelectorAll(selector + ' *')) {
+    const own = [...node.childNodes].some((n) => n.nodeType === 3 && n.nodeValue.trim());
+    if (!own || !node.getClientRects().length || node.matches('button:disabled, .group-count, .status-badge')) continue;
+    const grounds = [];
+    for (let n = node; n; n = n.parentElement) grounds.unshift(getComputedStyle(n).backgroundColor);
+    const [a, b] = [light(paint(grounds.concat(getComputedStyle(node).color))), light(paint(grounds))];
+    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (ratio < 4.5) bad.push('"' + node.textContent.slice(0, 30) + '" has contrast ' + ratio.toFixed(1));
+  }
+  return bad;
+}
+
+// The Machines page (machines-map.js): the map and the list, with nothing turned
+// on and with everything, in both themes.
+async function machinesPage(chrome, where, size) {
+  const scenes = require('./fixtures/machines');
+  for (const [name, scene] of [['alone', scenes.ALONE], ['full', scenes.FULL]]) {
+    const page = await chrome.open(size);
+    await page.run((answers) => { Object.assign(window.__server, answers); }, scenes.answers(scene));
+    await page.run(async () => { localStorage.removeItem('crow.machines.view'); uiConfig.isLocal = innerWidth > 720; await refreshSessions(); selectBoard('machines'); });
+    await page.until('the page', (n) => document.querySelectorAll('#board .mmap-node').length === n, name === 'full' ? 6 : 2);
+    const first = size.touch ? 'list' : 'map';
+    check(where + ' ' + name + ': it opens as a ' + first, await page.run((v) => !!document.querySelector(v === 'map' ? '#board .mmap' : '#board .mmap-list'), first));
+    for (const view of ['list', 'map']) {
+      await page.run((v) => { document.querySelector('#board [data-view="' + v + '"]').click(); }, view);
+      await page.frames();
+      if (view === 'list') {
+        await page.run(() => { document.querySelectorAll('#board .mmap-node.machine')[document.querySelectorAll('#board .mmap-node.machine').length > 1 ? 1 : 0].click(); });
+        check(where + ' ' + name + ': a card in the list opens its details under it', await page.run(() => {
+          const open = document.querySelector('#board [aria-expanded="true"]');
+          return !!open && open.nextElementSibling.matches('.mmap-detail');
+        }));
+      }
+      for (const theme of ['dark', 'light']) {
+        await page.run((t) => { document.documentElement.setAttribute('data-theme', t); }, theme);
+        await page.frames();
+        const found = await page.run(() => {
+          const board = document.getElementById('board');
+          const box = (n) => n.getBoundingClientRect();
+          const right = Math.min(innerWidth, box(board).right);
+          const out = [...board.querySelectorAll('*')].filter((n) => !n.closest('.mmap') && n.getClientRects().length && box(n).right > right + 0.5)
+            .map((n) => 'off the side: ' + n.className + ' ' + n.textContent.slice(0, 40));
+          if (board.scrollWidth > board.clientWidth) out.push('#board scrolls sideways');
+          // On the map nothing covers anything, and every card's text fits its height.
+          const placed = [...board.querySelectorAll('.mmap [data-map]')];
+          placed.forEach((a, i) => placed.slice(i + 1).forEach((b) => {
+            const [p, q] = [box(a), box(b)];
+            if (p.left < q.right && q.left < p.right && p.top < q.bottom && q.top < p.bottom) out.push(a.textContent + ' covers ' + b.textContent);
+          }));
+          const map = board.querySelector('.mmap');
+          for (const n of placed) {
+            if (n.matches('.mmap-node') ? n.scrollHeight > n.clientHeight + 1 : n.scrollWidth > n.clientWidth) out.push('cut off: ' + n.textContent);
+            if (box(n).right > box(map).right || box(n).bottom > box(map).bottom) out.push('off the map: ' + n.textContent);
+          }
+          for (const c of board.querySelectorAll('.mmap .mmap-chip')) if (box(c).right > box(c.closest('.mmap-node')).right) out.push('chip cut off: ' + c.textContent);
+          return out;
+        });
+        check([where, name, view, theme].join(' ') + ': it fits', found.length === 0, found.slice(0, 6).join('\n       '));
+        const faint = await page.run(faintText, '#board .mmap-page');
+        check([where, name, view, theme].join(' ') + ': every text can be read', faint.length === 0, faint.slice(0, 6).join('\n       '));
+        await shot(page, [where, 'machines', name, view, theme].join('-'));
+      }
+    }
+    if (name === 'full' && !size.touch) {
+      const lit = await page.run(() => {
+        const card = [...document.querySelectorAll('#board .mmap-node')].find((n) => n.textContent.startsWith('Mac mini'));
+        card.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        return [...document.querySelectorAll('#board .mmap .hit')].map((n) => n.textContent || 'wire').length;
+      });
+      // The Mac mini, its two wires and their labels, this browser and Corveil.
+      check(where + ': hover lights one hop', lit === 7, String(lit));
+      await page.frames();
+      await new Promise((r) => setTimeout(r, 250));
+      await shot(page, where + '-machines-hover');
+    }
+    await page.close();
+  }
+}
+
 async function ciChips(chrome, where, size) {
   const page = await openSession(chrome, size, 'claude');
   for (const [name, label, ci, checks] of CI_CHIPS) {
@@ -1019,6 +1111,9 @@ async function settings(chrome) {
     console.log('The Manager list:');
     await managerList(chrome, 'desktop', DESKTOP);
     await managerList(chrome, 'phone', PHONE);
+    console.log('The Machines page:');
+    await machinesPage(chrome, 'desktop', DESKTOP);
+    await machinesPage(chrome, 'phone', PHONE);
     console.log('New:');
     await newBox(chrome, 'desktop', DESKTOP);
     await newBox(chrome, 'phone', PHONE);

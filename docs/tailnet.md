@@ -8,7 +8,7 @@ It is a [trial](trial-flags.md), off until you turn it on, **on each machine**:
 crow flag on machines.tailnet
 ```
 
-It needs no Corveil. Why it works this way is in [ADR 0055](adr/0055-find-other-crows-on-tailscale.md).
+It needs no Corveil. The [Machines page](machines-map.md) draws the same list as a map. Why it works this way is in [ADR 0055](adr/0055-find-other-crows-on-tailscale.md).
 
 ## Set up a machine to be found
 

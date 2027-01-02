@@ -2784,7 +2784,7 @@ select.text-prompt-input { cursor: pointer; }
 .dispatch-entry-meta { display: flex; gap: 10px; color: var(--text-muted); font-size: 12px; margin-top: 2px; }
 .dispatch-entry-detail { margin-top: 4px; color: var(--text-secondary); }
 .dispatch-message { color: var(--text-muted); font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
-.dispatch-session-link { color: var(--accent); }
+.dispatch-session-link, .mmap-session-link { color: var(--accent); }
 
 /* The Manager as a list of what is open (manager-list.js). Rows wrap, so
    nothing scrolls sideways at phone width. */
@@ -2821,6 +2821,86 @@ select.text-prompt-input { cursor: pointer; }
 .train-table th:first-child, .train-table td:first-child { text-align: left; padding-left: 0; }
 .train-table th { font-weight: 500; color: var(--text-secondary); border-bottom: 1px solid var(--border-subtle); }
 .train-table .over { color: var(--orange); }
+
+/* The Machines page (machines-map.js). The map's cards, labels and wires are
+   placed by machinesLayout in px, one line of text to a row, so a long name is
+   cut, never wrapped. Each state of a wire has a dash of its own. */
+.mmap-views { display: flex; gap: 6px; }
+.mmap-views .active { color: var(--text-primary); border-color: var(--accent); }
+.mmap-summary { margin: 0 0 12px; font-size: 13px; color: var(--text-secondary); }
+.mmap-error { margin: 0 0 10px; font-size: 12px; color: var(--orange); overflow-wrap: anywhere; }
+.mmap-scroll { overflow-x: auto; border: 1px solid var(--border-subtle); border-radius: 10px 10px 0 0; background: var(--bg-surface) radial-gradient(var(--border-subtle) 1px, transparent 1.5px) 0 0 / 24px 24px; }
+.mmap { position: relative; margin: 0 auto; }
+.mmap-wires { position: absolute; inset: 0; pointer-events: none; }
+.mmap-wire { fill: none; stroke: var(--text-secondary); stroke-width: 1.5; transition: opacity .15s; }
+.mmap-wire.live { stroke: var(--green); stroke-width: 2.5; }
+.mmap-wire.ready { stroke-dasharray: 12 5; }
+.mmap-wire.control { stroke: var(--accent); stroke-width: 2.25; stroke-linecap: round; stroke-dasharray: 0.5 6; }
+.mmap-wire.waiting { stroke: var(--text-muted); stroke-dasharray: 12 4 2 4; }
+.mmap-wire.down { stroke: var(--red); stroke-dasharray: 4 5; }
+.mmap-node {
+  display: flex; flex-direction: column; align-items: stretch; min-width: 0; margin: 0; padding: 9px 12px; text-align: left;
+  font: inherit; color: var(--text-primary); cursor: pointer;
+  background: var(--bg-elev); border: 1px solid var(--border-strong); border-radius: 10px;
+}
+.mmap .mmap-node, .mmap .mmap-pill { position: absolute; box-sizing: border-box; transition: opacity .15s; }
+.mmap-node:hover, .mmap-pill:hover { border-color: var(--text-primary); }
+.mmap-node.off { border-style: dashed; background: var(--bg-surface); }
+.mmap-node.corveil { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.mmap-node.corveil .mmap-line { color: inherit; }
+.mmap-name { flex: none; display: block; font-size: 14px; font-weight: 600; line-height: 22px; }
+.mmap-node.machine .mmap-name::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; border-radius: 50%; box-sizing: border-box; background: var(--green); }
+.mmap-node.warn.machine .mmap-name::before { border-radius: 2px; background: var(--orange); }
+.mmap-node.off.machine .mmap-name::before { background: none; border: 2px solid var(--text-muted); }
+.mmap-line { flex: none; display: block; font-size: 12px; line-height: 17px; color: var(--text-secondary); }
+.mmap .mmap-name, .mmap .mmap-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mmap-list .mmap-name, .mmap-list .mmap-line { overflow-wrap: anywhere; }
+.mmap-chips { flex: none; display: flex; flex-wrap: wrap; gap: 4px 5px; margin-top: 7px; overflow: hidden; }
+.mmap-chip { flex: none; padding: 0 7px; border-radius: 5px; font-size: 12px; line-height: 20px; white-space: nowrap; background: var(--bg-deep); color: var(--text-secondary); }
+.mmap-chip.needs { color: var(--orange); font-weight: 600; }
+.mmap-chip.working { color: var(--green); font-weight: 600; }
+.mmap-chip.quiet { padding-left: 0; background: none; font-style: italic; }
+.mmap-pill {
+  padding: 0 4px; font: inherit; font-size: 12px; line-height: 1; text-align: center; white-space: nowrap; cursor: pointer;
+  color: var(--text-primary); background: var(--bg-deep); border: 1px solid var(--border-strong); border-radius: 6px;
+}
+.mmap-pill.down { color: var(--red); }
+.mmap [aria-pressed="true"] { outline: 2px solid var(--text-primary); outline-offset: 2px; }
+.mmap-node:focus-visible, .mmap-pill:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.mmap.dim [data-map]:not(.hit), .mmap.dim [data-lit]:not(.hit) { opacity: .25; }
+.mmap-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 2px 0; font-size: 12px; color: var(--text-secondary); }
+.mmap-key { display: inline-flex; align-items: center; gap: 7px; }
+.mmap-sample { flex: none; }
+.mmap-detail {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 32px; padding: 14px 16px; font-size: 13px; line-height: 1.5;
+  background: var(--bg-card); border: 1px solid var(--border-subtle); border-top: 0; border-radius: 0 0 10px 10px;
+}
+.mmap-detail h3, .mmap-next h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.mmap-detail p { margin: 0 0 8px; color: var(--text-secondary); overflow-wrap: anywhere; }
+.mmap-open { text-decoration: none; }
+.mmap-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-content: start; gap: 4px 14px; margin: 0; font-size: 12px; }
+.mmap-facts dt { color: var(--text-muted); }
+.mmap-facts dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
+.mmap-sessions { grid-column: 1 / -1; border-top: 1px solid var(--border-subtle); padding-top: 10px; }
+.mmap-sub { font-size: 13px; font-weight: 600; }
+.mmap-session { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 4px 0; font-size: 13px; }
+.mmap-session .status-badge { margin-left: 0; }
+.mmap-session > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.mmap-note, .mmap-detail .mmap-note { margin: 2px 0 6px; font-size: 12px; line-height: 1.5; color: var(--text-secondary); max-width: 80ch; overflow-wrap: anywhere; }
+.mmap-list .mmap-item { margin-bottom: 10px; }
+.mmap-list .mmap-node { width: 100%; }
+.mmap-list .mmap-node[aria-expanded="true"] { border-radius: 10px 10px 0 0; }
+.mmap-list .mmap-detail { grid-template-columns: minmax(0, 1fr); }
+.mmap-route { display: flex; align-items: center; gap: 8px; margin-top: 5px; font-size: 12px; line-height: 17px; color: var(--text-secondary); }
+.mmap-off { margin-top: 16px; font-size: 13px; }
+.mmap-off summary { cursor: pointer; padding: 6px 0; color: var(--text-secondary); }
+.mmap-next { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border-subtle); }
+.mmap-step { margin-bottom: 14px; }
+.mmap-command { display: inline-block; padding: 4px 9px; border-radius: 6px; background: var(--bg-elev); font-family: var(--font-mono); font-size: 12px; user-select: all; overflow-wrap: anywhere; }
+.mmap-next .action-btn { text-decoration: none; }
+@media (max-width: 720px) { .mmap-detail { grid-template-columns: minmax(0, 1fr); } }
+@media (pointer: coarse) { .mmap-pill::after { content: ""; position: absolute; inset: -4px 0; } .mmap-page .action-btn { min-height: 36px; } }
+@media (prefers-reduced-motion: reduce) { .mmap .mmap-node, .mmap .mmap-pill, .mmap-wire { transition: none; } }
 
 /* The CI queue on the Merge train page (crow#1787, ci-queue-view.js). */
 .ciq-repo { margin: 8px 0 12px; padding: 8px 10px; border: 1px solid var(--border-subtle); border-radius: 8px; }
