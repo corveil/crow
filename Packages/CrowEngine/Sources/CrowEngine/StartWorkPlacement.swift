@@ -127,12 +127,12 @@ public struct StartWorkPlacement: Equatable, Sendable {
     /// What ``resolve(ticket:config:devRoot:clones:)`` found. `noClone` is the
     /// one refusal `start-work` can do something about: no trace of the repo
     /// in any workspace folder. Every other one is thrown.
-    enum Location {
+    public enum Location {
         case placed(StartWorkPlacement)
         case noClone(StartWorkFailure)
     }
 
-    static func locate(
+    public static func locate(
         ticket: StartWorkTicket, config: AppConfig, devRoot: String,
         clones allClones: [UUID: [StartWorkClone]]
     ) throws -> Location {

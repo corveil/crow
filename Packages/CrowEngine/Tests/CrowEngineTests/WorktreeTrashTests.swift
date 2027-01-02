@@ -14,7 +14,7 @@ import Glibc
 struct WorktreeTrashTests {
     /// `{temp}/dev/ws/repo`, a clone with one commit, and a folder outside the
     /// dev root that must survive everything.
-    private final class Fixture {
+    final class Fixture {
         let base: String
         var dev: String { base + "/dev" }
         var ws: String { dev + "/ws" }

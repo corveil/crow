@@ -58,22 +58,38 @@ struct DispatchPlacement: Sendable {
     static func live(devRoot: String, config: AppConfig) -> DispatchPlacement {
         DispatchPlacement(
             workspaceForIssue: { url in
-                let gitLabHosts = Set(config.workspaces.compactMap { $0.host?.lowercased() }.filter { !$0.isEmpty })
-                guard let ticket = try? StartWork.parseTicketURL(url, gitLabHosts: gitLabHosts) else { return nil }
                 var clones: [UUID: [StartWorkClone]] = [:]
                 for workspace in config.workspaces {
                     clones[workspace.id] = StartWorkCloneScan.scan("\(devRoot)/\(workspace.name)")
                 }
-                return (try? StartWorkPlacement.resolve(
-                    ticket: ticket, config: config, devRoot: devRoot, clones: clones))?.workspace.name
+                guard case .placed(let placed)? = try? locateIssue(
+                    url, config: config, devRoot: devRoot, clones: clones) else { return nil }
+                return placed.workspace.name
             },
             hasClone: { workspace, repo in
-                let folder = (repo as NSString).lastPathComponent.lowercased()
-                return StartWorkCloneScan.scan("\(devRoot)/\(workspace)").contains { clone in
-                    guard clone.isUsable else { return false }
-                    return clone.name.lowercased() == folder || clone.remote?.slug == repo.lowercased()
-                }
+                holds(StartWorkCloneScan.scan("\(devRoot)/\(workspace)"), repo: repo)
             })
+    }
+
+    /// Where `start-work` places the issue at `url`, or why it can't. `crow
+    /// machine doctor` asks it too, so the two can't disagree.
+    static func locateIssue(
+        _ url: String, config: AppConfig, devRoot: String, clones: [UUID: [StartWorkClone]]
+    ) throws -> StartWorkPlacement.Location {
+        let gitLabHosts = Set(config.workspaces.compactMap { $0.host?.lowercased() }.filter { !$0.isEmpty })
+        let ticket = try StartWork.parseTicketURL(url, gitLabHosts: gitLabHosts)
+        return try StartWorkPlacement.locate(ticket: ticket, config: config, devRoot: devRoot, clones: clones)
+    }
+
+    /// Whether `clones` has one `spawn-child` takes for `repo`, as a run with
+    /// a task and no issue needs. It takes more than ``locateIssue`` does: a
+    /// folder with the repo's name is enough, whatever its `origin`.
+    static func holds(_ clones: [StartWorkClone], repo: String) -> Bool {
+        let folder = (repo as NSString).lastPathComponent.lowercased()
+        return clones.contains { clone in
+            guard clone.isUsable else { return false }
+            return clone.name.lowercased() == folder || clone.remote?.slug == repo.lowercased()
+        }
     }
 }
 

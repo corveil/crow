@@ -16,8 +16,11 @@ struct SessionServiceDiskCleanupTests {
     }
 
     @Test func deletesReviewClone() {
-        let clone = Self.makeTempDir(name: "review-clone")
-        defer { try? FileManager.default.removeItem(at: clone) }
+        let root = Self.makeTempDir(name: "review-clone")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let clone = root.appendingPathComponent("crow-reviews/repo-pr-123")
+        try? FileManager.default.createDirectory(
+            at: clone.appendingPathComponent(".git"), withIntermediateDirectories: true)
 
         // Matches how `deleteSession` builds the item for review sessions:
         // repoPath == worktreePath == clonePath, isMainCheckout: true (because
@@ -70,8 +73,9 @@ struct SessionServiceDiskCleanupTests {
     }
 
     @Test func reviewCleanupDoesNotRemoveParent() {
-        let parent = Self.makeTempDir(name: "reviews-parent")
-        defer { try? FileManager.default.removeItem(at: parent) }
+        let root = Self.makeTempDir(name: "reviews-parent")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let parent = root.appendingPathComponent("crow-reviews")
         let clone = parent.appendingPathComponent("repo-pr-123")
         try? FileManager.default.createDirectory(at: clone, withIntermediateDirectories: true)
 

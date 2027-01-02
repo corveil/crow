@@ -583,7 +583,7 @@ public struct MCPSpawnURL: Sendable, Equatable {
     }
 
     /// `https://Acme.atlassian.net/` → `acme.atlassian.net`.
-    static func normalizedHost(_ raw: String) -> String {
+    public static func normalizedHost(_ raw: String) -> String {
         var host = raw.trimmingCharacters(in: .whitespaces).lowercased()
         for scheme in ["https://", "http://"] where host.hasPrefix(scheme) { host.removeFirst(scheme.count) }
         while host.hasSuffix("/") { host.removeLast() }

@@ -14,10 +14,11 @@ import Foundation
 /// and the file opens before the first SDK runner starts (crow#1677), so
 /// turning the runtime on needs no restart, and a Crow that never turns it on
 /// gets no file. The store prunes now and every 10 minutes, and drops the
-/// rows of sessions that are gone from `store.json`. crowd closes it before
-/// it exits or re-execs, as it does the telemetry database. The runners'
-/// events reach it through `StoreAgentRuntimeEventSink`, and the browsers
-/// that follow a session read it through `AgentEventHub` (#1620).
+/// rows of sessions that are gone from `store.json`, unless that file was
+/// unreadable and began again empty. crowd closes it before it exits or
+/// re-execs, as it does the telemetry database. The runners' events reach it
+/// through `StoreAgentRuntimeEventSink`, and the browsers that follow a
+/// session read it through `AgentEventHub` (#1620).
 final class AgentEventStoreHost: Sendable {
     let store: AgentEventStore
     private let maintenance: Task<Void, Never>
@@ -32,7 +33,7 @@ final class AgentEventStoreHost: Sendable {
     /// open is tried again when a runner starts, which is refused with why.
     static func start(
         directory: URL, sdkRuntimeEnabled: Bool,
-        liveSessionIDs: @escaping @Sendable () -> Set<UUID>,
+        liveSessionIDs: @escaping @Sendable () -> Set<UUID>?,
         log: (String) -> Void
     ) async -> AgentEventStoreHost {
         let store = AgentEventStore.deferred(directory: directory)

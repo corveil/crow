@@ -834,6 +834,22 @@ struct ReleaseCardTests {
         for (name, make) in scenes { #expect(try await make().card()["approvals"] == nil, "\(name)") }
     }
 
+    /// The page reads the open release about once a second, and crowd answers
+    /// "unchanged" when the reply is the same (`RPCReplyDigest`). A value that
+    /// moves with the clock on every call would end that without a word. Only the
+    /// countdown before a push does, and the page needs each second of it.
+    @Test func aReadASecondLaterIsTheSame() async throws {
+        for (name, make) in scenes + approvalScenes {
+            let scene = try await make()
+            let first = try scene.shown()
+            for second in 1...5 {
+                scene.github.wait(minutes: 1.0 / 60)
+                let same = try scene.shown() == first
+                #expect(same == (name != "approve_counting"), "\(name), \(second) s later")
+            }
+        }
+    }
+
     // MARK: The web tests' fixtures
 
     /// What `release-get` and `list-sessions` say in each state, which
