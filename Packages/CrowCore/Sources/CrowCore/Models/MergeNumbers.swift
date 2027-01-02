@@ -67,14 +67,18 @@ public enum MergeNumbers {
         public var at: Date
         /// It only brought the branch up to date with its base.
         public var isBranchUpdate: Bool
-        /// When its work was done. A rebase gives every commit it moves a new
-        /// `at`, and only the newest of them was ever the head.
+        /// When new work arrived with it: `at`, or for a commit a force-push
+        /// only moved, when it was written.
         public var workAt: Date
+        /// Its place among the PR's commits, the head last; nil for one a
+        /// force-push replaced.
+        public var place: Int?
 
-        public init(at: Date, isBranchUpdate: Bool, workAt: Date? = nil) {
+        public init(at: Date, isBranchUpdate: Bool, workAt: Date? = nil, place: Int? = nil) {
             self.at = at
             self.isBranchUpdate = isBranchUpdate
             self.workAt = workAt ?? at
+            self.place = place
         }
     }
 
@@ -132,11 +136,14 @@ public enum MergeNumbers {
         public var reviewRequests: [ReviewRequest]
         /// Oldest first.
         public var draftEvents: [DraftEvent]
+        /// GitHub has a review decision on it, which it gives only where the
+        /// base branch requires reviews.
+        public var hasReviewDecision: Bool
 
         public init(
             number: Int, branch: String, fromFork: Bool = false, createdAt: Date, mergedAt: Date? = nil,
             closedAt: Date? = nil, labelEvents: [LabelEvent] = [], pushes: [String: Push] = [:], reviews: [Review] = [],
-            reviewRequests: [ReviewRequest] = [], draftEvents: [DraftEvent] = []
+            reviewRequests: [ReviewRequest] = [], draftEvents: [DraftEvent] = [], hasReviewDecision: Bool = false
         ) {
             self.number = number
             self.branch = branch
@@ -149,6 +156,7 @@ public enum MergeNumbers {
             self.reviews = reviews.sorted { $0.at < $1.at }
             self.reviewRequests = reviewRequests.sorted { $0.at < $1.at }
             self.draftEvents = draftEvents.sorted { $0.at < $1.at }
+            self.hasReviewDecision = hasReviewDecision
         }
 
         public var usesFullSuiteLabel: Bool { labelEvents.contains(where: \.isFullSuite) }
@@ -169,25 +177,43 @@ public enum MergeNumbers {
         }
 
         /// Whether `reviewer` was asked for a review at `date` and hadn't given
-        /// one; nil for a team. Any review of theirs answers, a comment too, as
-        /// on GitHub. Which team someone reviewed for isn't known, so the next
-        /// verdict of anyone answers a team.
-        private func isAsked(_ reviewer: String?, at date: Date) -> Bool {
+        /// one. Any review of theirs answers, a comment too, as on GitHub.
+        private func isAsked(_ reviewer: String, at date: Date) -> Bool {
             guard let last = reviewRequests.last(where: { $0.reviewer == reviewer && $0.at <= date }),
                   !last.removed else { return false }
-            return !reviews.contains {
-                $0.at > last.at && $0.at <= date && (reviewer == nil ? $0.verdict != .comment : $0.reviewer == reviewer)
-            }
+            return !reviews.contains { $0.at > last.at && $0.at <= date && $0.reviewer == reviewer }
+        }
+
+        /// The same for any team. Which team an event or a review is for isn't
+        /// known, so requests are counted, each removal takes one back, and
+        /// the next verdict of anyone answers them all.
+        private func isTeamAsked(at date: Date) -> Bool {
+            let answered = reviews.last { $0.at <= date && $0.verdict != .comment }?.at ?? .distantPast
+            return reviewRequests.filter { $0.reviewer == nil && $0.at > answered && $0.at <= date }
+                .reduce(0) { max(0, $0 + ($1.removed ? -1 : 1)) } > 0
         }
 
         /// Whether an approval still counted at `date`: the head was one
-        /// GitHub kept it for. On a commit we don't know, only new work ends
-        /// it, since GitHub usually keeps one through a branch update.
+        /// GitHub kept it for. A commit after that one in the PR was pushed
+        /// later, whatever its dates say, because work can be written before
+        /// an update and replayed on top of it. Dates tell only for a commit
+        /// that was replaced since.
+        ///
+        /// On a commit we don't know, only new work ends it, since GitHub
+        /// usually keeps an approval through a branch update.
         private func holds(_ approval: Review, at date: Date) -> Bool {
-            let last = approval.commit.flatMap { pushes[$0] }
-            return !pushes.values.contains {
-                $0.workAt <= date && $0.workAt > (last?.at ?? approval.at) && (last != nil || !$0.isBranchUpdate)
+            guard let commit = approval.commit, let last = pushes[commit] else {
+                return !hasNewWork(after: approval.at, until: date)
             }
+            return !pushes.contains { id, push in
+                guard id != commit else { return false }
+                if let place = push.place, let lastPlace = last.place { return place > lastPlace && push.at <= date }
+                return push.workAt > last.at && push.workAt <= date
+            }
+        }
+
+        private func hasNewWork(after start: Date, until date: Date) -> Bool {
+            pushes.values.contains { !$0.isBranchUpdate && $0.workAt > start && $0.workAt <= date }
         }
 
         /// Whether the PR couldn't merge at `date` because someone had to
@@ -198,9 +224,9 @@ public enum MergeNumbers {
         /// False while the next step after a change request is the agent's:
         /// until it pushes new work, or its reviewer is asked again.
         ///
-        /// - Parameter mergesWithoutReview: the gate merges this repo's PRs
-        ///   unreviewed, so there an approval that no longer counts is as good
-        ///   as none.
+        /// - Parameter mergesWithoutReview: the repo is on that list, so the
+        ///   gate takes an approval that no longer counts for none, and needs
+        ///   none unless GitHub requires a review.
         func needsReview(at date: Date, mergesWithoutReview: Bool = false) -> Bool {
             var verdicts: [String: Review] = [:]
             for review in reviews where review.at <= date && review.verdict != .comment {
@@ -210,14 +236,13 @@ public enum MergeNumbers {
             let objections = standing.filter { $0.verdict == .changesRequested }
             if !objections.isEmpty {
                 return objections.allSatisfy { objection in
-                    isAsked(objection.reviewer, at: date) || isAsked(nil, at: date)
-                        || pushes.values.contains {
-                            !$0.isBranchUpdate && $0.workAt > objection.at && $0.workAt <= date
-                        }
+                    isAsked(objection.reviewer, at: date) || isTeamAsked(at: date)
+                        || hasNewWork(after: objection.at, until: date)
                 }
             }
-            if Set(reviewRequests.map(\.reviewer)).contains(where: { isAsked($0, at: date) }) { return true }
-            return !mergesWithoutReview && !standing.contains { holds($0, at: date) }
+            if isTeamAsked(at: date) { return true }
+            if Set(reviewRequests.compactMap(\.reviewer)).contains(where: { isAsked($0, at: date) }) { return true }
+            return !(mergesWithoutReview && !hasReviewDecision) && !standing.contains { holds($0, at: date) }
         }
 
         /// The time from first approval to merge, split by who it waited for,
@@ -243,7 +268,7 @@ public enum MergeNumbers {
             var marks = labelEvents.filter { $0.isNamed(MergeNumbers.shipLabel) }.map(\.at)
             marks += draftEvents.map(\.at) + shipped.map(\.from) + shipped.compactMap(\.to)
             marks += reviews.map(\.at) + reviews.compactMap(\.dismissedAt) + reviewRequests.map(\.at)
-            marks += pushes.values.map(\.workAt)
+            marks += pushes.values.flatMap { [$0.at, $0.workAt] }
             marks = [approved] + marks.filter { $0 > approved && $0 < merged }.sorted() + [merged]
             var crow: TimeInterval = 0
             var person: TimeInterval = 0

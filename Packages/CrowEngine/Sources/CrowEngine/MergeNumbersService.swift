@@ -594,7 +594,7 @@ enum MergeNumbersParse {
         issueCount
         pageInfo { hasNextPage endCursor }
         nodes { ... on PullRequest {
-          number headRefName isCrossRepository createdAt updatedAt mergedAt closedAt
+          number headRefName isCrossRepository createdAt updatedAt mergedAt closedAt reviewDecision
           timelineItems(last: 100, itemTypes: [
             LABELED_EVENT, UNLABELED_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT,
             CONVERT_TO_DRAFT_EVENT, READY_FOR_REVIEW_EVENT
@@ -678,9 +678,12 @@ enum MergeNumbersParse {
             guard let oid = commit["oid"] as? String, pr.pushes[oid] == nil,
                   let at = CIQueueGitHubParse.date(commit["committedDate"]) else { return }
             pr.pushes[oid] = .init(
-                at: at, isBranchUpdate: MergeNumbers.isMergeSubject(commit["messageHeadline"] as? String ?? ""),
-                workAt: CIQueueGitHubParse.date(commit["authoredDate"]))
+                at: at, isBranchUpdate: MergeNumbers.isMergeSubject(commit["messageHeadline"] as? String ?? ""))
         }
+        // The PR's commits as they are now, in order, and the heads that
+        // force-pushes made.
+        var listed: [(id: String, authored: Date?)] = []
+        var forced = Set<String>()
         for event in CIQueueGitHubParse.nodes(node["timelineItems"]) {
             let at = CIQueueGitHubParse.date(event["createdAt"])
             switch event["__typename"] as? String {
@@ -688,7 +691,9 @@ enum MergeNumbersParse {
                 guard let at, let name = (event["lbl"] as? [String: Any])?["name"] as? String else { continue }
                 labels.append(.init(at: at, name: name, added: event["__typename"] as? String == "LabeledEvent"))
             case "PullRequestCommit":
-                if let commit = event["commit"] as? [String: Any] { note(commit) }
+                guard let commit = event["commit"] as? [String: Any], let oid = commit["oid"] as? String else { continue }
+                note(commit)
+                listed.append((oid, CIQueueGitHubParse.date(commit["authoredDate"])))
             case "HeadRefForcePushedEvent":
                 // The replaced commit is in no other event, so note it too.
                 let before = event["beforeCommit"] as? [String: Any]
@@ -697,12 +702,22 @@ enum MergeNumbersParse {
                 else { continue }
                 let rebased = before.map { MergeNumbers.isRebase(before: identity($0), after: identity(after)) } ?? false
                 pr.pushes[oid] = .init(at: at, isBranchUpdate: rebased)
+                forced.insert(oid)
             case "ConvertToDraftEvent", "ReadyForReviewEvent":
                 guard let at else { continue }
                 drafts.append(.init(at: at, draft: event["__typename"] as? String == "ConvertToDraftEvent"))
             default: continue
             }
         }
+        let lastForced = listed.lastIndex { forced.contains($0.id) } ?? 0
+        for (place, commit) in listed.enumerated() {
+            pr.pushes[commit.id]?.place = place
+            // Under a force-pushed head, so that push may only have moved it.
+            if place < lastForced, !forced.contains(commit.id), let authored = commit.authored {
+                pr.pushes[commit.id]?.workAt = authored
+            }
+        }
+        pr.hasReviewDecision = node["reviewDecision"] is String
         pr.labelEvents = labels.sorted { $0.at < $1.at }
         pr.draftEvents = drafts.sorted { $0.at < $1.at }
         (pr.reviews, pr.reviewRequests) = reviews(CIQueueGitHubParse.nodes(node["reviewItems"]))

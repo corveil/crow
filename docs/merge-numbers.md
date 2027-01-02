@@ -33,16 +33,16 @@ A PR that was on Ship before its approval and needed no second review waited for
 
 **When a PR needs another review** follows the merge gate's rule for a PR on Ship, read back from GitHub's timeline:
 
-- **From the first push its approval wasn't kept through**, until the next approval or change request. GitHub moves an approval to the new head when it keeps it, and the gate reads the same field: a branch update that keeps the approval starts no wait, and one that loses it does ([When an approval goes stale](automation.md#when-an-approval-goes-stale-crow1973)). Checks that run or fail meanwhile don't change whose time it is.
+- **From the first push its approval wasn't kept through**, until the next approval or change request. GitHub moves an approval to the new head when it keeps it, and the gate reads the same field: a branch update that keeps the approval starts no wait, and one that loses it does ([When an approval goes stale](automation.md#when-an-approval-goes-stale-crow1973)). What came after the approved commit is read from the order of the PR's commits, not from their dates, so a fix written before an update and replayed on top of it counts. Checks that run or fail meanwhile don't change whose time it is.
 - **While a review is asked for**, from a person or a team, also when someone else has approved. An App isn't a person, so a request to one doesn't count.
 - **After a change request it is the agent's turn**, so that time is Ship to merge, until new work is pushed or that reviewer is asked again. A branch update isn't new work. From then until the reviewer answers, it is a person's.
-- In a repo that [merges without review](automation.md#the-merge-gate), an approval that wasn't kept is no wait. A review asked for or a change request still is.
+- In a repo that [merges without review](automation.md#the-merge-gate), an approval that wasn't kept is no wait, unless GitHub requires a review there. A review asked for or a change request still is.
 
 GitHub can't tell everything, so:
 
-- A push counts from when its commit was made, or from the force-push. GitHub doesn't give the time of an ordinary push.
+- A push counts from when its commit was made or last replayed, or from the force-push. GitHub doesn't give the time of an ordinary push. So a fix committed before a change request and pushed after it, as it was, doesn't count as the answer: asking for review again does.
 - When the approved commit is no longer in the PR's history, a branch update is taken to keep the approval, as it usually does, and new work to end it.
-- GitHub doesn't say which team someone reviewed for. The next approval or change request from anyone answers a request to a team.
+- crowd doesn't know which team was asked or reviewed, because reading that takes a permission its GitHub sign-in may not have. Each removed request takes one team off, and the next approval or change request from anyone answers all of them.
 - Days from before the gate asked for an approval of the newest commit (December 2026) are counted by today's rule too, so they compare with newer ones.
 
 Ship is read from the `crow:merge` label on GitHub, so it also counts for PRs of another person's Crow, and for days when crowd was off. Crow leaves that label off a Ship PR that has `ci:full`. For those, crowd notes the setting itself, when it is chosen and every minute. Without either record, such as for another person's PR that got `ci:full` first, the whole time counts as waiting for a person.

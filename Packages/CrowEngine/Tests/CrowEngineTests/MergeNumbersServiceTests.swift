@@ -550,7 +550,8 @@ struct MergeNumbersServiceTests {
         #expect(page.prs.count == 1)
         #expect(pr.pushes.mapValues(\.isBranchUpdate) == ["m1": true, "w1": false, "w2": true, "w3": false])
         #expect(pr.labelEvents.map(\.name) == ["ci:full"])
-        #expect(pr.pushes["w1"]?.workAt == when("2026-03-01T00:00"), "when the work was done")
+        #expect(!pr.hasReviewDecision)
+        #expect(pr.pushes["w1"] == .init(at: when("2026-03-10T01:00"), isBranchUpdate: false), "replaced, so no place")
         #expect(pr.pushes["w2"]?.workAt == when("2026-03-10T02:00"), "a force-push is the head from then on")
         #expect(pr.reviews == [
             .init(at: when("2026-03-10T04:30"), reviewer: "kim", verdict: .comment, commit: "w2"),
@@ -564,6 +565,48 @@ struct MergeNumbersServiceTests {
         ], "an App isn't a person to wait for")
         #expect(pr.draftEvents.map(\.draft) == [true, false])
         #expect(pr.usesFullSuiteLabel)
+    }
+
+    /// Only GitHub's order says what came after an approved commit, and which
+    /// commits a force-push merely moved.
+    @Test func thePRsCommitsKeepTheirOrder() throws {
+        func when(_ minute: String) -> Date { ISO8601DateFormatter().date(from: "2026-03-10T\(minute):00Z")! }
+        func commit(_ oid: String, _ authored: String, _ committed: String, _ subject: String = "Add prices") -> String {
+            #"{"oid":"\#(oid)","authoredDate":"2026-03-10T\#(authored):00Z","committedDate":"2026-03-10T\#(committed):00Z","#
+                + #""messageHeadline":"\#(subject)","additions":3,"deletions":1}"#
+        }
+        func listed(_ commit: String) -> String { #"{"__typename":"PullRequestCommit","commit":\#(commit)}"# }
+        let text = """
+        {"data":{"search":{"issueCount":1,"pageInfo":{"hasNextPage":false},"nodes":[{
+          "number":5,"updatedAt":"2026-03-10T09:00:00Z","headRefName":"b5","createdAt":"2026-03-10T00:00:00Z",
+          "mergedAt":"2026-03-10T09:00:00Z","reviewDecision":"APPROVED",
+          "timelineItems":{"nodes":[
+            \(listed(commit("moved", "01:00", "02:59"))),\(listed(commit("head", "01:10", "02:59", "Add tests"))),
+            {"__typename":"HeadRefForcePushedEvent","createdAt":"2026-03-10T03:00:00Z",
+             "beforeCommit":\(commit("old", "01:10", "01:10", "Add tests")),
+             "afterCommit":\(commit("head", "01:10", "02:59", "Add tests"))},
+            \(listed(commit("update", "05:00", "05:00", "Merge branch 'main' into b5"))),
+            \(listed(commit("fix", "04:50", "05:10", "Fix the total")))
+          ]},
+          "reviewItems":{"nodes":[
+            {"__typename":"PullRequestReview","id":"r1","state":"APPROVED","submittedAt":"2026-03-10T04:00:00Z",
+             "author":{"login":"kim"},"commit":{"oid":"update"}}
+          ]}}]}}}
+        """
+        let pr = try #require(try MergeNumbersParse.prs(text).prs.first)
+        #expect(pr.hasReviewDecision)
+        #expect(pr.pushes == [
+            "moved": .init(at: when("02:59"), isBranchUpdate: false, workAt: when("01:00"), place: 0),
+            "head": .init(at: when("03:00"), isBranchUpdate: true, place: 1),
+            "old": .init(at: when("01:10"), isBranchUpdate: false),
+            "update": .init(at: when("05:00"), isBranchUpdate: true, place: 2),
+            "fix": .init(at: when("05:10"), isBranchUpdate: false, place: 3),
+        ])
+        let day = MergeNumbers.count(
+            runs: [], prs: [pr], labelGated: false, held: [], shipped: [.init(pr: 5, from: when("00:00"))],
+            heldSince: nil, days: ["2026-03-10"], now: when("23:00"))[0]
+        #expect(day.waits == [70], "approved at 4:00, and the fix replayed at 5:10 was never reviewed")
+        #expect(day.personWaits == [230])
     }
 
     @Test func anErrorAnswerIsNotAnEmptyOne() {
