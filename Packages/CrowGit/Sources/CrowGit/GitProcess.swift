@@ -72,6 +72,7 @@ enum GitProcess {
             }
         }
         if !exited { exit.wait() }
+        release(process)
         return Output(end: .exited(process.terminationStatus), stdout: stdout.data, stderr: stderr.data)
     }
 
@@ -98,8 +99,13 @@ enum GitProcess {
         let deadline = DispatchTime.now() + grace
         while kill(target, 0) == 0, DispatchTime.now() < deadline { usleep(50_000) }
         if kill(target, 0) == 0 { kill(target, SIGKILL) }
-        _ = exit.wait(timeout: .now() + 2)
+        if exit.wait(timeout: .now() + 2) == .success { release(process) }
     }
+
+    /// Let Foundation let go of a `process` that has ended. On Linux it does so
+    /// only in `waitUntilExit()`. Without it the process and our ends of its
+    /// pipes stay for good: two open files for every git command.
+    private static func release(_ process: Process) { process.waitUntilExit() }
 
     /// One of git's outputs, and what was read from it.
     private struct Stream {

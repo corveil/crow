@@ -518,6 +518,28 @@ struct GitProcessTests {
     }
     #endif
 
+    #if os(Linux)
+    /// The command names its own pipes, so what other tests have open at the
+    /// same time doesn't count.
+    @Test(arguments: ["exit 0", "exec sleep 300"])
+    func noPipeStaysOpenAfterTheCommand(ending: String) async throws {
+        let output = try GitProcess.run(
+            ["sh", "-c", "readlink /proc/self/fd/1 /proc/self/fd/2; \(ending)"],
+            environment: environment, silenceLimit: ending == "exit 0" ? nil : 2)
+        let pipes = String(decoding: output.stdout, as: UTF8.self).split(separator: "\n").map(String.init)
+        try #require(pipes.count == 2 && pipes.allSatisfy { $0.hasPrefix("pipe:") })
+
+        func stillOpen() -> [String] {
+            let fds = (try? FileManager.default.contentsOfDirectory(atPath: "/proc/self/fd")) ?? []
+            return fds.compactMap { try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/fd/" + $0) }
+                .filter(pipes.contains)
+        }
+        // Foundation lets go on a thread of its own.
+        for _ in 0..<100 where !stillOpen().isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(stillOpen().isEmpty)
+    }
+    #endif
+
     @Test func theProgressMeterIsLeftOutOfAnError() {
         let stderr = "remote: Enumerating objects: 5, done.        \n"
             + "remote: Counting objects:  50% (1/2)        \rremote: Counting objects: 100% (2/2), done.        \n"
