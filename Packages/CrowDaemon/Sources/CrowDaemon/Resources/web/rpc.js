@@ -89,14 +89,34 @@ function rpcTimeoutFor(method) {
   return typeof ms === 'number' ? ms : RPC_DEFAULT_TIMEOUT_MS;
 }
 
-// Board reads that every `changed` nudge repeats, mostly for the same answer.
-// Each is sent with the digest of the reply this socket last brought, and crowd
-// answers `unchanged` when the fresh one matches, instead of sending the board
+// Reads that every `changed` nudge repeats, mostly for the same answer: the
+// boards, and the open session's release. Each is sent with the digest of the
+// reply this socket last brought for the same method and params, and crowd
+// answers `unchanged` when the fresh one matches, instead of sending it all
 // again. crowd keeps the same list (RPCReplyDigest.swift). A crowd from before
 // this ignores `if_digest` and sends no `digest`, so nothing is ever held.
 const RPC_DIGEST_METHODS = new Set([
-  'list-sessions', 'list-sessions-live', 'list-tickets', 'list-reviews', 'version-update-get',
+  'list-sessions', 'list-sessions-live', 'list-tickets', 'list-reviews', 'version-update-get', 'release-get',
 ]);
+// Replies a socket holds at most: every board, and the last few releases shown.
+// The one that went unused the longest goes first, and is then read whole.
+const RPC_MAX_HELD = 8;
+
+// Holds a reply as the one used last.
+function holdReply(ws, key, reply) {
+  if (sessionDead) return; // a late answer brings nothing back
+  ws.heldReplies.delete(key);
+  ws.heldReplies.set(key, reply);
+  if (ws.heldReplies.size > RPC_MAX_HELD) ws.heldReplies.delete(ws.heldReplies.keys().next().value);
+}
+
+// The login expired: no reply stays in memory, also on a silent socket that
+// waits beside a new one (linkOld). A call under way keeps none either, and its
+// `unchanged` then brings nothing.
+function dropHeldReplies() {
+  [rpcState.ws, ...linkOld].forEach((ws) => { if (ws) ws.heldReplies.clear(); });
+  rpcState.pending.forEach((w) => { w.held = undefined; });
+}
 
 // A reply's result. `unchanged` means the one whose digest went out with this
 // very request, so it is read from the waiter: a reply that landed in between
@@ -393,9 +413,9 @@ function rpcConnect() {
   const p = new Promise((resolve, reject) => {
     let opened = false;
     const ws = new WebSocket(wsURL('/rpc'));
-    // Method -> { digest, text }: the last board reply this socket brought. It
-    // goes with the socket, so a reconnect (a new crowd, a new login) starts
-    // by fetching every board whole.
+    // Method and params -> { digest, text }: the last such reply this socket
+    // brought. It goes with the socket, so a reconnect (a new crowd, a new
+    // login) starts by reading everything whole.
     ws.heldReplies = new Map();
     // linkTick's account of this socket, in ms the page was running: since it
     // opened, since its last message, where in that a ping went out, and the
@@ -454,8 +474,8 @@ function rpcConnect() {
       rpcState.pending.delete(msg.id);
       if (Date.now() - waiter.sentAt < LINK_SLOW_WAIT_MS) linkLate.delete(waiter.method);
       if (waiter.timer) clearTimeout(waiter.timer);
-      if (msg.digest && !msg.unchanged && !msg.error && RPC_DIGEST_METHODS.has(waiter.method)) {
-        ws.heldReplies.set(waiter.method, { digest: msg.digest, text: event.data });
+      if (msg.digest && !msg.unchanged && !msg.error && waiter.heldKey) {
+        holdReply(ws, waiter.heldKey, { digest: msg.digest, text: event.data });
       }
       const rpcErr = msg.error ? new Error(msg.error.message || 'rpc error') : null;
       // The error's code and its JSON-RPC `data`, for callers that act on
@@ -532,13 +552,13 @@ async function rpc(method, params, opts) {
   const o = opts || {};
   const ms = typeof o.timeoutMs === 'number' ? o.timeoutMs : rpcTimeoutFor(method);
   gcSettledRPCs();
-  // Only for a call without params: a reply is held per method.
-  const digests = RPC_DIGEST_METHODS.has(method) && !Object.keys(params || {}).length;
-  const held = digests ? ws.heldReplies.get(method) : undefined;
-  const sent = digests ? { if_digest: held ? held.digest : '' } : (params || {});
+  const heldKey = RPC_DIGEST_METHODS.has(method) ? method + ' ' + JSON.stringify(params || {}) : null;
+  const held = heldKey ? ws.heldReplies.get(heldKey) : undefined;
+  if (held) holdReply(ws, heldKey, held);
+  const sent = heldKey ? Object.assign({}, params, { if_digest: held ? held.digest : '' }) : (params || {});
   return new Promise((resolve, reject) => {
     const waiter = {
-      method, resolve, reject, held,
+      method, resolve, reject, held, heldKey,
       settled: false, settledAt: 0, sentAt: Date.now(),
       onLate: typeof o.onLate === 'function' ? o.onLate : null,
       timer: 0, ws,
