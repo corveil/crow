@@ -21,6 +21,7 @@ const epilogue = `
   resetScrollbackSync(){ return resetScrollbackSync(); },
   requestReplay(lines){ return requestReplay(lines); },
   attachReplayLines(){ return attachReplayLines(); },
+  scrollLocal(n){ return scrollLocal(n); },
   withAllScrollback(fn){ return withAllScrollback(fn); },
   handleTerminalKey(e){ return handleTerminalKey(e); },
   showTerminalMenu(e){ return showTerminalMenu(e); },
@@ -298,6 +299,71 @@ console.log('\n  scrolling up into live output');
   check('output sent before the replay is in the replay', T.scrollbackDirty === false);
   T.writeTerminalFrame(bytes('sent after\r\n'));
   check('output sent after it may have holes', T.scrollbackDirty === true);
+}
+{
+  // Ctrl-C on a slow link: crowd drops the output it still holds, sends CAN, and
+  // tmux draws the screen again. The dropped lines are only in the pane.
+  const CAN = '\x18';
+  const skip = (lines) => { pane += lines; T.writeTerminalFrame(bytes(CAN)); };
+  attach();
+  skip(13000);
+  check('output dropped on Ctrl-C counts as missing, whatever is drawn next', T.scrollbackDirty === true);
+  scrollTo(edge() - 3);
+  check('  ... and a look up fetches the newest lines', selects().length === 2 && asked().lines === 2000);
+  skip(500);
+  land();
+  T.writeTerminalFrame(bytes(CAN));
+  check('a drop while that fetch runs counts as well', T.scrollbackDirty === true);
+  scrollTo(edge());
+  scrollTo(edge() - 3);
+  advance(T.HYDRATE_MIN_INTERVAL_MS);
+  check('  ... and is fetched on the next look', selects().length === 3);
+  land();
+  scrollTo(0);
+  check('the top still fetches everything', selects().length === 4 && asked().lines === undefined);
+  land();
+  check('  ... with no line left out', edge() === pane);
+}
+{
+  // A reader part of the way up who scrolls down onto the gap.
+  attach();
+  scrollTo(1000);
+  T.writeTerminalFrame(bytes('\x18'));
+  output(3);
+  advance(20000);
+  check('a reader above the gap is left alone', selects().length === 1);
+  scrollTo(edge() - ROWS + 1);
+  advance(T.HYDRATE_SCROLL_IDLE_MS);
+  check('  ... until the gap is in view', selects().length === 2 && asked().lines === 2000);
+}
+{
+  // tmux repainted the whole burst in place: nothing to scroll, so no onScroll.
+  attach({ history: 0 });
+  burst(5000, 0);
+  T.scrollLocal(3);
+  check('scrolling down with no history here fetches nothing', selects().length === 1);
+  T.scrollLocal(-3);
+  check('looking up with no history here fetches it', selects().length === 2 && asked().lines === 2000);
+  T.scrollLocal(-3);
+  check('  ... once', selects().length === 2);
+  land();
+  T.scrollLocal(-3);
+  check('  ... and then there is something to scroll', selects().length === 2 && edge() === 2000);
+  attach({ history: 0 });
+  burst(5000, 0);
+  T.handleTerminalKey({ type: 'keydown', key: 'PageUp', shiftKey: true });
+  check('Shift+PageUp does the same', selects().length === 2);
+  attach({ history: 0 });
+  T.scrollLocal(-3);
+  check('a pane with no output since the replay has none to fetch', selects().length === 1);
+  menu('Clear');
+  output(0);
+  T.scrollLocal(-3);
+  check('what the menu cleared stays cleared', selects().length === 1);
+  setup({ agentSurface: true });
+  output(0);
+  T.scrollLocal(-3);
+  check('an agent never fetches this way either (CROW-1048)', selects().length === 0);
 }
 for (const usesAltScreen of [true, false]) {
   // CROW-1048: a capture injected onto a painted TUI stacks its idle chrome.

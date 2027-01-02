@@ -216,6 +216,10 @@ and opening ours; and non-keydown / unmodified keys passing through untouched.
 
 Drives `attachWindow` against a fake xterm + a live `/terminal` socket. Coverage: switching to a Claude (alt-buffer) or Cursor (inline agent) surface is in-place — no new WebSocket, `clearTermBuffer` + `select-window` with `replay: false` on the existing socket, neither agent class arms the CROW-1027 heal on that path (no PTY resize; a second replay stacks Cursor chrome, CROW-1048); a plain shell still takes the #673 full reload; re-clicking the attached window is a no-op; a missing socket only records `attachedWindow`. Connect/reload still heals a one-screen attach (`terminal-reload.test.js`). CROW-1162: tab refocus sends `if_needed` rather than zeroing the fit dedup, so a same-size reclaim does not SIGWINCH; a real geometry change still ioctl's; an ordinary same-size `applyTermFit` stays silent.
 
+## `terminal-ack.test.js` — telling crowd how much output has arrived
+
+Runs the real `connectTerminalWs` against a fake `/terminal` socket. Coverage: an `ack` goes out after every 4 KB, with the socket's running total; on arrival, so a hidden tab that draws late doesn't hold output back; also for an agent, and for output dropped while the session has no terminal; a new socket counts from zero; typing sends none; and 4 KB stays well within `TerminalOutbox.minWindow`, or crowd would wait for an ack the page isn't going to send. What crowd does with it is in `TerminalOutboxTests` and `TerminalInterruptTests`.
+
 ## `terminal-reload.test.js` — header ↻ Reload button (CROW-979)
 
 Drives `renderHeader` and `reloadTerminalAction` against a fake xterm + a fake

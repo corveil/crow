@@ -27,7 +27,7 @@ struct MergeControllerIO {
     static func live(providerManager: ProviderManager) -> MergeControllerIO {
         MergeControllerIO(
             codeBackend: { providerManager.codeBackend(for: $0) },
-            git: GitManager(),
+            git: PerCloneBranchUpdating(),
             now: { Date() },
             spawn: { attempt in Task { await attempt() } })
     }
@@ -53,3 +53,44 @@ protocol BranchUpdating: Sendable {
 }
 
 extension GitManager: BranchUpdating {}
+
+/// Each clone's git work in its own line, so a remote that stops answering
+/// keeps only its own repository's pull requests waiting.
+struct PerCloneBranchUpdating: BranchUpdating {
+    var git = GitManager()
+
+    func behindBase(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> BaseBehindState {
+        await git.forClone(at: worktreePath).behindBase(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+    }
+
+    func baseBehindSince(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> BaseBehindSince {
+        await git.forClone(at: worktreePath).baseBehindSince(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+    }
+
+    func mergeConflictsWithBase(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> BaseConflictState {
+        await git.forClone(at: worktreePath).mergeConflictsWithBase(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+    }
+
+    func rebaseOntoBase(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> RebaseOutcome {
+        await git.forClone(at: worktreePath).rebaseOntoBase(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+    }
+
+    func mergeBaseIntoBranch(
+        worktreePath: String, branch: String, baseBranch: String, head: HeadRemote
+    ) async -> RebaseOutcome {
+        await git.forClone(at: worktreePath).mergeBaseIntoBranch(
+            worktreePath: worktreePath, branch: branch, baseBranch: baseBranch, head: head)
+    }
+}

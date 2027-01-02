@@ -226,6 +226,27 @@ self-heal a diverged worktree — by definition it holds commits `origin` doesn'
 automated reset would destroy them — and, unlike the conflict path, it does not hand off to
 the agent, for the same reason.
 
+#### A remote that goes silent
+
+A dropped connection can leave `git` waiting for an answer that never comes: its `ssh`
+doesn't always notice. Crow stops a `git fetch` or `ls-remote` that has printed nothing for
+2 minutes, and a `git push` after 10 (a repo's `pre-push` hook runs inside the push and may
+be quiet for long). The limit is on silence, not on time. Crow runs git with `--progress`, so
+a fetch that is moving data says so about once a second, and a slow link or a big repo is left
+alone. Your `ssh` and git settings are used as they are. A local command, such as the rebase
+itself, is never stopped.
+
+- **The log says so once per attempt**: `failed (attempt 1/3, will retry): git fetch got no
+  answer for 120 s in <worktree>, so Crow stopped it`. It counts as a failed attempt, so a
+  third one in a row raises **Rebase Stuck**.
+- **Other repos don't wait.** Each clone's git work has its own line, so a silent remote
+  holds up only the pull requests of its own clone.
+- **A push that was stopped may have arrived.** The next attempt's fetch tells. If it did,
+  there is nothing left to do. If it didn't, Crow puts the branch back on the remote head it
+  was rebased from and starts again, but only when nobody has committed on either side,
+  during the update or since. An uncommitted edit is never overwritten: if one is in the way,
+  Crow waits for a clean tree.
+
 #### Repos that track `.claude/settings.local.json` (CROW-1785)
 
 Crow writes each session's hooks, `CROW_SESSION_ID`, gateway headers and attribution

@@ -153,7 +153,7 @@ function withLines(rows, viewportY, next) {
   const t = xtermish(0, 0);
   const ROWS = 40;
   const load = (lines) => {
-    t.lines = lines;
+    t.lines = [...lines];
     t.buffer.active.baseY = Math.max(0, lines.length - ROWS);
   };
   t.rows = ROWS;
@@ -166,6 +166,9 @@ function withLines(rows, viewportY, next) {
     const str = typeof data === 'string' ? data : Buffer.from(data).toString('latin1');
     t.sequences.push(str);
     if (str.includes('\x1b[3J')) {
+      // ED2 first: it blanks the live screen, and the ED3 finds it blank.
+      T.noteScrollbackClear([2]);
+      for (let i = t.buffer.active.baseY; i < t.lines.length; i++) t.lines[i] = '';
       T.noteScrollbackClear([3]);
       t.buffer.active.viewportY = 0;
       load(next);
@@ -195,6 +198,34 @@ console.log('\na reader at the top asked for older lines: they come in above, th
   replay(openSocket());
   check('the line is found across output that had lines missing',
     T.term.lines[T.term.buffer.active.viewportY] === 'line 300');
+}
+
+console.log('\na view across the gap Ctrl-C left on a slow link stays at its live end:');
+{
+  // Lines 0-599 arrived, 600-4999 were skipped, and the live screen is 4960-4999.
+  const gappy = [...numbered(0, 600), ...numbered(4960, 5000)];
+  const row = () => T.term.lines[T.term.buffer.active.viewportY];
+  T.term = withLines(gappy, 590, numbered(3000, 5000)); // ten rows up: 590-599, then 4960-4989
+  T.term.selection = { start: { x: 0, y: 595 }, end: { x: 9, y: 605 } };
+  replay(openSocket());
+  check('ten rows up from the end, not at line 590', row() === 'line 4950');
+  check('a selection from above the gap is put back on the lines that are here',
+    T.term.selected && T.term.lines[T.term.selected.y] !== undefined);
+
+  T.term = withLines(gappy, 590, numbered(0, 5000));
+  T.term.selection = { start: { x: 0, y: 595 }, end: { x: 9, y: 605 } };
+  replay(openSocket());
+  check('  ... the same when the lines above the gap come back too', row() === 'line 4950');
+  check('  ... and the selection takes in the skipped lines',
+    T.term.selected.y === 595 && T.term.selected.length === (4965 - 595) * 120 + 9);
+
+  T.term = withLines(gappy, 590, [...numbered(0, 5000), ...numbered(5000, 5060)]);
+  replay(openSocket());
+  check('  ... and when more was printed meanwhile', row() === 'line 4950');
+
+  T.term = withLines(gappy, 300, numbered(0, 5000));
+  replay(openSocket());
+  check('a reader with no live row in view stays on their line', row() === 'line 300');
 }
 
 console.log('\nthe rows in view decide between repeated lines:');
