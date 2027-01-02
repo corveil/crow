@@ -125,17 +125,17 @@ const check = (name, cond) => {
   console.log('\nanother machine with an old Crow is named when this one is fine:');
   {
     const { T } = load(makeStorage());
-    const mini = { machine_id: 'm1', label: 'Studio', sha: 'abc1234', commit_date: '2026-12-01', behind_by: 41 };
-    T.render({ state: 'up_to_date' }, [mini]);
+    const studio = { machine_id: 'm1', label: 'Studio', sha: 'abc1234', commit_date: '2026-12-01', behind_by: 41 };
+    T.render({ state: 'up_to_date' }, [studio]);
     check('shown', T.visible());
     check('says which and how old', T.bannerText()
       === 'Studio runs a Crow from 2026-12-01, 41 commits behind origin/main. Settings → About lists them.');
     T.dismiss();
-    T.render({ state: 'up_to_date' }, [mini]);
+    T.render({ state: 'up_to_date' }, [studio]);
     check('stays dismissed', !T.visible());
-    T.render({ state: 'up_to_date' }, [mini, { ...mini, machine_id: 'm2', label: 'Attic' }]);
+    T.render({ state: 'up_to_date' }, [studio, { ...studio, machine_id: 'm2', label: 'Attic' }]);
     check('a second one shows again', T.visible() && T.bannerText().startsWith('2 of your machines'));
-    T.render({ state: 'behind', behind_by: 2, remote_sha: 'bbb' }, [mini]);
+    T.render({ state: 'behind', behind_by: 2, remote_sha: 'bbb' }, [studio]);
     check('this machine goes first', T.bannerText().startsWith('A newer Crow build'));
     T.render({ state: 'up_to_date' }, []);
     check('hidden with none', !T.visible());
