@@ -718,6 +718,11 @@ struct MachinePickerDaemonTests {
         #expect(error?["error"]?.stringValue?.contains("Not for this key") == true)
         // The machines themselves were read.
         #expect(out["errors"] == .array([]))
+
+        // Off for the org: the switch it names is the sessions' own.
+        f.transport.answer(path: Self.fleetPath, with: .status(403, MachineHeartbeatServiceTests.featureDisabled))
+        let off = try await f.handlers["machines-list"]!(["sessions": .bool(true)])
+        #expect(off["sessions_errors"]?.arrayValue?.first?.objectValue?["error"]?.stringValue?.contains("crow_fleet") == true)
     }
 
     @Test(arguments: [true, false])

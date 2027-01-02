@@ -139,6 +139,7 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow machine dispatch disable`](#crow-machine-dispatch-disable) | Stop taking dispatched sessions (the allowlists are kept for the next enable) |
 | [`crow machine dispatch enable`](#crow-machine-dispatch-enable) | Let this machine take dispatched sessions for some workspaces and kinds |
 | [`crow machine dispatch show`](#crow-machine-dispatch-show) | Show the opt-in, the poller's state, runs waiting for approval and recent runs |
+| [`crow machine doctor`](#crow-machine-doctor) | Check whether this machine can take work sent from another, and say what fixes each problem |
 | [`crow machine fleet-preview`](#crow-machine-fleet-preview) | Print exactly what the next live-state push to Corveil would send, without sending it |
 | [`crow machine label`](#crow-machine-label) | Name this machine in Corveil, or go back to the host name |
 | [`crow machine set`](#crow-machine-set) | Say whether this machine stays up, for the machine picker |
@@ -2390,12 +2391,12 @@ Live: the collector re-reads config each tick, so changes apply within a few min
 This machine's identity: its machine id, its label and its Corveil heartbeat.
 
 ```
-crow machine <show|label|set|fleet-preview|dispatch>
+crow machine <show|label|set|fleet-preview|doctor|dispatch>
 ```
 
 crowd mints a machine id once per install and keeps it in machine.json in Application Support, checked against a hash of this machine's hardware UUID on every start: a copy from another machine gets a new id. The raw hardware UUID is never stored or sent. While the machines.identity trial flag is on (crow flag on machines.identity), crowd registers the machine with each Corveil destination of the workspaces that upload session logs, with a heartbeat every 30 s, and each session-log upload carries the machine id.
 
-Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`set`](#crow-machine-set), [`fleet-preview`](#crow-machine-fleet-preview), [`dispatch`](#crow-machine-dispatch).
+Subcommands: [`show`](#crow-machine-show), [`label`](#crow-machine-label), [`set`](#crow-machine-set), [`fleet-preview`](#crow-machine-fleet-preview), [`doctor`](#crow-machine-doctor), [`dispatch`](#crow-machine-dispatch).
 
 ---
 
@@ -2483,6 +2484,26 @@ crow machine dispatch show
 ```
 
 Prints {machine_id, label, flag, identity_flag_on, enabled, settings, active, idle_reason, destinations, pending_approvals, in_flight, recent}. idle_reason says why nothing is polled (a flag off, or dispatch not enabled). Each recent run has its state: starting, started, completed, failed, refused or declined.
+
+---
+
+## `crow machine doctor`
+
+Check whether this machine can take work sent from another, and say what fixes each problem.
+
+```
+crow machine doctor [--workspace <workspace>]
+```
+
+Run it on the machine that should do the work, before you send it some. It checks the crowd build, the heartbeat to each Corveil gateway, the dispatch opt-in, whether each gateway's key can be read and is accepted, the agents and the SDK runtime, each workspace's folder, gateway and upload, which tracked repos are cloned, and whether tailscale serve gives this Crow an address. It changes nothing.
+
+Prints {ok, failures, warnings, checks:[{check, status, subject, text, fix}]} on stdout, and each problem with its fix on stderr. A fail means no work starts here, or none for that workspace or gateway; a warn that some work is refused, or that your other machines can't open this Crow. Exits 1 when anything failed. No key is printed.
+
+Without --workspace it checks the workspaces dispatch is on for, or those that upload session logs when dispatch was never set up. Corveil doesn't tell a machine whether its crow_dispatch switch is on: crow dispatch says so when you send. Local-only.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` | no | Check only what concerns this workspace |
 
 ---
 

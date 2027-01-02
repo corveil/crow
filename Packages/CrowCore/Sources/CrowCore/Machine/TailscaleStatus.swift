@@ -137,11 +137,23 @@ public struct TailscaleStatus: Sendable, Equatable {
     /// doesn't. Only a whole site counts, since Crow's pages need the root
     /// path. Port 443 first, where other Crows look.
     public static func serveURL(_ data: Data, dnsName: String, port: Int) -> String? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let ports = servedPorts(data, dnsName: dnsName, port: port)
+        return (ports.contains(443) ? 443 : ports.first).map { siteURL(dnsName, port: $0) }
+    }
+
+    /// `https://<dnsName>`, with the port when it isn't HTTPS's own.
+    public static func siteURL(_ dnsName: String, port: Int) -> String {
+        "https://\(dnsName)" + (port == 443 ? "" : ":\(port)")
+    }
+
+    /// Every port on which ``serveURL(_:dnsName:port:)``'s rule holds, lowest
+    /// first.
+    public static func servedPorts(_ data: Data, dnsName: String, port: Int) -> [Int] {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [] }
         // `tailscale serve` without `--bg` keeps its setup under `Foreground`,
         // one per running command.
         let configs = [object] + (object["Foreground"] as? [String: Any] ?? [:]).values.compactMap { $0 as? [String: Any] }
-        var ports: [Int] = []
+        var ports: Set<Int> = []
         for config in configs {
             let tcp = config["TCP"] as? [String: Any] ?? [:]
             for (site, value) in config["Web"] as? [String: Any] ?? [:] {
@@ -152,11 +164,10 @@ public struct TailscaleStatus: Sendable, Equatable {
                       let proxy = (handlers["/"] as? [String: Any])?["Proxy"] as? String,
                       isCrowd(proxy, port: port)
                 else { continue }
-                ports.append(served)
+                ports.insert(served)
             }
         }
-        guard let best = ports.contains(443) ? 443 : ports.min() else { return nil }
-        return "https://\(dnsName)" + (best == 443 ? "" : ":\(best)")
+        return ports.sorted()
     }
 
     /// Whether a serve target is crowd: plain HTTP to this machine, on its port.

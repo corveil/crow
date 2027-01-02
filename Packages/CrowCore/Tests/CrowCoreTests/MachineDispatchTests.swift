@@ -195,6 +195,10 @@ struct MachineDispatchTests {
         let off = CorveilReply(status: 404, body: Data(
             #"{"error":{"message":"This feature is not enabled.","type":"feature_disabled"}}"#.utf8))
         #expect(off.featureDisabled)
+        // The reply names no switch, so the caller's route does.
+        #expect(CorveilFeature.offText(.machines) == "Corveil's crow_machines switch (the machine registry) is off for this org")
+        #expect(CorveilFeature.offText(.dispatch).contains("crow_dispatch"))
+        #expect(!CorveilFeature.offText(nil).contains("crow_"))
         #expect(!off.ok)
         #expect(off.errorText == "HTTP 404: This feature is not enabled.")
         #expect(CorveilReply(status: 503, body: Data()).transient)

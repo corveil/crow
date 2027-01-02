@@ -209,10 +209,13 @@ final class MachineHostPicker: @unchecked Sendable {
         reply.status == 502 || reply.status == 504
     }
 
-    func corveilError(_ reply: CorveilReply, _ d: Destination) -> RPCError {
+    /// An error reply as an RPC error. `feature` is the Corveil switch behind
+    /// the route that was asked, named when the reply says it is off; nil for
+    /// a route behind none.
+    func corveilError(_ reply: CorveilReply, _ d: Destination, feature: CorveilFeature?) -> RPCError {
         let text = MachineHeartbeat.redacting(reply.errorText, [d.apiKey])
         if reply.featureDisabled {
-            return .applicationError("Corveil's dispatch is off for this org (\(text))")
+            return .applicationError("\(CorveilFeature.offText(feature)) (\(text))")
         }
         return .applicationError("\(d.baseURL) answered \(text)")
     }
@@ -241,7 +244,7 @@ final class MachineHostPicker: @unchecked Sendable {
             throw error
         }
         guard reply.ok else {
-            let error = corveilError(reply, d)
+            let error = corveilError(reply, d, feature: .dispatch)
             if Self.mayHaveArrived(reply) {
                 let text = "\(error.localizedDescription), so " + mayBeQueued
                 record("failed", text, nil)
@@ -258,7 +261,7 @@ final class MachineHostPicker: @unchecked Sendable {
     /// The owner's machines on one destination.
     func machines(_ d: Destination) async throws -> [[String: Any]] {
         let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.apiKey), d)
-        guard reply.ok else { throw corveilError(reply, d) }
+        guard reply.ok else { throw corveilError(reply, d, feature: .machines) }
         let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
         return (object?["machines"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
     }
@@ -270,7 +273,7 @@ final class MachineHostPicker: @unchecked Sendable {
     /// One destination's live sessions, by the machine's registry id.
     func fleetSessions(_ d: Destination) async throws -> [String: [[String: Any]]] {
         let reply = try await perform(CorveilDispatchAPI.fleet(baseURL: d.baseURL, apiKey: d.apiKey), d)
-        guard reply.ok else { throw corveilError(reply, d) }
+        guard reply.ok else { throw corveilError(reply, d, feature: .fleet) }
         guard let sessions = CorveilDispatchAPI.parseFleetSessions(reply.body) else {
             throw RPCError.applicationError("\(d.baseURL) sent an answer Crow can't read")
         }

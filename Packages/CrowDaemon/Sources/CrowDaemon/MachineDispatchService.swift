@@ -111,7 +111,7 @@ actor MachineDispatchService {
         var lastError: String?
         var failures = 0
         var nextPollAt: Date?
-        /// `feature_disabled` while Corveil's dispatch is off for that org.
+        /// `feature_disabled` while Corveil answers that a feature is off for that org.
         var paused: String?
         /// How many runs the next listing asks for
         /// (``nextListLimit(listed:asked:)``).
@@ -1574,7 +1574,8 @@ actor MachineDispatchService {
         state.lastError = text
         if reply?.featureDisabled == true {
             if state.paused == nil {
-                log("[dispatch] Corveil's dispatch is off for \(redacted(d.baseURL, d)) (\(text)); checked again hourly")
+                // Reading runs is behind no switch Crow knows the name of.
+                log("[dispatch] \(CorveilFeature.offText(nil)): \(redacted(d.baseURL, d)) (\(text)); checked again hourly")
             }
             state.paused = "feature_disabled"
             state.nextPollAt = at.addingTimeInterval(MachineHeartbeat.pausedRetry)
