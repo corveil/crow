@@ -815,7 +815,7 @@ public enum ParityLedger {
         // no secret in it, open to a signed-in browser.
         .read("machines-peers-get", cli: "machines peers"),
 
-        // ADR 0056: every machine's build, a read like the two lists it joins.
+        // ADR 0058: every machine's build, a read like the two lists it joins.
         // Updating this machine and going back run a build and replace crowd,
         // so both are local-only. None is exported over MCP.
         .read("machines-builds-get", cli: "machines builds"),

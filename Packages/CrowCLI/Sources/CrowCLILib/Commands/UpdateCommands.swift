@@ -5,7 +5,7 @@ import Foundation
 
 // MARK: - crow update
 
-/// `crow update` — a newer Crow with a trial start, and the way back (ADR 0056).
+/// `crow update` — a newer Crow with a trial start, and the way back (ADR 0058).
 public struct Update: ParsableCommand {
     public static let configuration = CommandConfiguration(
         commandName: "update",

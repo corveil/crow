@@ -81,7 +81,7 @@ public struct StateLocation: Codable, Sendable, Equatable {
 }
 
 /// One update or rollback. `crowd` writes it up to ``Phase/stopping``, and the
-/// supervisor alone after that (ADR 0056).
+/// supervisor alone after that (ADR 0058).
 public struct UpdateRecord: Codable, Sendable, Equatable {
     public enum Kind: String, Codable, Sendable { case update, rollback }
 

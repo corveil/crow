@@ -3,7 +3,7 @@ import CrowIPC
 import CrowUpdate
 import Foundation
 
-/// `crow update status`, `start` and `rollback` (ADR 0056). The two writes are
+/// `crow update status`, `start` and `rollback` (ADR 0058). The two writes are
 /// local-only on `/rpc`, and none is exported over MCP.
 func makeUpdateHandlers(service: UpdateService?) -> [String: CommandRouter.Handler] {
     @Sendable func live() throws -> UpdateService {

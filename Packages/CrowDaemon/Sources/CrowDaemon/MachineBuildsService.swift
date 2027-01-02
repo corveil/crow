@@ -5,7 +5,7 @@ import CrowPersistence
 import Foundation
 
 /// The Crow build on each of the operator's machines, and how far behind
-/// `main` it is (ADR 0056).
+/// `main` it is (ADR 0058).
 ///
 /// A machine is known from its own answer on Tailscale (ADR 0055), from its
 /// heartbeat in Corveil, or both. Each source fails by itself: one that can't

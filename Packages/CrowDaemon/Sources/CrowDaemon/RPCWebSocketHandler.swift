@@ -512,7 +512,7 @@ enum RPCWebSocketHandler {
             // status stays un-gated, like the heartbeat's.
             return "previewing the live-state push is local-only"
         case "update-start", "update-rollback":
-            // Each runs a build or replaces the running crowd (ADR 0056). A
+            // Each runs a build or replaces the running crowd (ADR 0058). A
             // web password isn't enough for that: an update asked for from
             // another machine waits for a key that may do only this.
             // `update-get` is a read and stays un-gated.

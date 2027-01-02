@@ -3,7 +3,7 @@ const { JSDOM } = require('jsdom');
 const { loadClientSource, loadSettingsSource } = require('./load-client');
 
 // Settings → About: every machine's build, and updating this one or going
-// back (ADR 0056). The real settings scripts under jsdom, against a fake crowd.
+// back (ADR 0058). The real settings scripts under jsdom, against a fake crowd.
 
 const epilogue = `
 ;globalThis.__t = {

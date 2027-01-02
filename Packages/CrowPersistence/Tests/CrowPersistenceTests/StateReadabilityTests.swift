@@ -3,7 +3,7 @@ import CrowCore
 import Foundation
 import Testing
 
-/// What an update and a rollback ask a build before they give it the state (ADR 0056).
+/// What an update and a rollback ask a build before they give it the state (ADR 0058).
 @Suite struct StateReadabilityTests {
     private func scratch() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("readable-\(UUID().uuidString)", isDirectory: true)

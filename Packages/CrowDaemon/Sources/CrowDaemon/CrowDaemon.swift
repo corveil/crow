@@ -72,7 +72,7 @@ public enum CrowDaemon {
         extensions: [WebSocketDeflate.factory(maxMessageSize: maxWebSocketFrameSize)])
 
     public static func run(arguments: [String] = CommandLine.arguments) async throws {
-        // Before anything can start a process that would inherit it (ADR 0056).
+        // Before anything can start a process that would inherit it (ADR 0058).
         updateLaunch = UpdateLaunch.take()
         stopWithSupervisor()
         // As it is on disk now, so a later rebuild by hand is noticed.
@@ -1081,7 +1081,7 @@ public enum CrowDaemon {
         startVersionUpdatePoll(
             service: versionUpdateService, devRoot: options.devRoot, eventHub: eventHub)
 
-        // Every machine's build, and updating this one (ADR 0056).
+        // Every machine's build, and updating this one (ADR 0058).
         let machineBuilds = MachineBuildsService.live(
             build: buildInfo, devRoot: options.devRoot, peers: tailnetPeers, versions: versionUpdateService)
         _ = machineBuilds.start(changed: { await eventHub.broadcast() })
@@ -1457,7 +1457,7 @@ public enum CrowDaemon {
     /// first-run wizard instead of restarting (review Yellow #2 / CROW-605).
     static func reexec(_ argv: [String]) {
         releaseLocks()
-        // The new image still has its supervisor (ADR 0056).
+        // The new image still has its supervisor (ADR 0058).
         if updateLaunch.isSupervised { setenv(UpdateSupervisor.supervisedVariable, "\(getppid())", 1) }
         guard let argv0 = argv.first, !argv0.isEmpty else {
             logAndExit("re-exec failed: empty argv")

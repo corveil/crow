@@ -45,7 +45,7 @@ echo "Generated CLI version info (version: $VERSION, build: $BUILD_NUMBER, SHA: 
 
 # Emit build info for the web UI's Settings → About tab (served at /version.json).
 # updateProtocol says that this build can start on trial and check state for a
-# rollback (UpdateFolder.updateProtocol in CrowUpdate, ADR 0056).
+# rollback (UpdateFolder.updateProtocol in CrowUpdate, ADR 0058).
 WEB_DIR="$ROOT_DIR/Packages/CrowDaemon/Sources/CrowDaemon/Resources/web"
 if [ -d "$WEB_DIR" ]; then
     cat > "$WEB_DIR/version.json" << EOF

@@ -27,7 +27,7 @@ let package = Package(
                 "CrowCodex",
                 "CrowAutostart",
                 // `crow` becomes the active build's, and `crow update rollback`
-                // works with crowd down (ADR 0056).
+                // works with crowd down (ADR 0058).
                 "CrowUpdate",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]

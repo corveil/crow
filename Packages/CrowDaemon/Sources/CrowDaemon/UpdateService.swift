@@ -5,7 +5,7 @@ import CrowUpdate
 import Foundation
 
 /// Builds a newer Crow while this one keeps working, then hands over to the
-/// supervisor that tries it (ADR 0056). Also going back to the build before.
+/// supervisor that tries it (ADR 0058). Also going back to the build before.
 ///
 /// Nothing but `update/` in the app-support folder changes until the handover:
 /// not the clone Crow was built from, not the binary that is launched.

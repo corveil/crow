@@ -9,7 +9,7 @@ import CrowUpdate
 import Foundation
 import Hummingbird
 
-/// The parts of an update that are this process (ADR 0056): what `crowd` was
+/// The parts of an update that are this process (ADR 0058): what `crowd` was
 /// started as, its start on trial, and handing over to the supervisor.
 extension CrowDaemon {
     /// The entry point. `crowd` starts in one of four ways:

@@ -5,7 +5,7 @@ import CrowUpdate
 import Foundation
 import Testing
 
-/// Building and handing over (ADR 0056), with git and make faked and every
+/// Building and handing over (ADR 0058), with git and make faked and every
 /// file in a scratch folder. What the supervisor does next is tested in
 /// CrowUpdate, with real processes.
 @Suite struct UpdateServiceTests {

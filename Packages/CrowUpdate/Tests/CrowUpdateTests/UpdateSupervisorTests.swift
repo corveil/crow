@@ -3,7 +3,7 @@ import CrowCore
 import Foundation
 import Testing
 
-/// Updates and rollbacks with real processes (ADR 0056).
+/// Updates and rollbacks with real processes (ADR 0058).
 @Suite(.serialized, .timeLimit(.minutes(5))) struct UpdateSupervisorTests {
     typealias Step = FakeCrow.Step
 

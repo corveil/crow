@@ -211,7 +211,7 @@ enum StaticAssets {
         return fileResponse(data, name: name, request: request)
     }
 
-    /// A page this build can't serve, or nil. For its trial (ADR 0056): a build
+    /// A page this build can't serve, or nil. For its trial (ADR 0058): a build
     /// copied without its resources starts fine and shows nothing.
     static func missingFile() -> String? {
         [("index", "html"), ("app", "js"), ("version", "json")].first {

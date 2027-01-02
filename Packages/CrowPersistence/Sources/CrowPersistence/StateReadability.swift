@@ -2,7 +2,7 @@ import CrowCore
 import Foundation
 
 /// Whether this build can read Crow's state, asked before an update or a
-/// rollback lets it (ADR 0056).
+/// rollback lets it (ADR 0058).
 ///
 /// It has to be asked: ``JSONStore`` starts empty on a `store.json` it can't
 /// decode, and the config loader answers nil. Both are right for a damaged file

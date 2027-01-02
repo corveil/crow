@@ -110,7 +110,7 @@ final class VersionUpdateService {
     static let otherBuildsInterval: TimeInterval = 3600
     private var others: [String: (status: VersionUpdateStatus, at: Date)] = [:]
 
-    /// Other machines' builds against `main` (ADR 0056), from a cache of an
+    /// Other machines' builds against `main` (ADR 0058), from a cache of an
     /// hour; forced ones at most every ``minimumForcedSpacing``.
     func statuses(of builds: [BuildInfo], force: Bool) async -> [VersionUpdateStatus] {
         let maxAge = force ? Self.minimumForcedSpacing : Self.otherBuildsInterval

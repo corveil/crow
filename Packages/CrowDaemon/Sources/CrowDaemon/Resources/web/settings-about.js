@@ -7,7 +7,7 @@
     set(_, k, v) { window.CrowSettings[k] = v; return true; },
   });
 
-  // What the last update or rollback came to, in one line (ADR 0056).
+  // What the last update or rollback came to, in one line (ADR 0058).
   function updateLine(last) {
     if (!last) return '';
     const back = last.kind === 'rollback';

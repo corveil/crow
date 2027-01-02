@@ -1,4 +1,4 @@
-# 0056 — An update is tried before it is kept, can always be undone, and is asked for from the machine itself
+# 0058 — An update is tried before it is kept, can always be undone, and is asked for from the machine itself
 
 - **Status:** Accepted
 - **Date:** 2027-01-02

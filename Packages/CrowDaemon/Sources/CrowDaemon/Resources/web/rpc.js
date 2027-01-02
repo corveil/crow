@@ -643,7 +643,7 @@ function hideVersionUpdateBanner(banner, text) {
   syncUpdateBannerLayout(banner);
 }
 
-// Another machine whose Crow is behind and more than a week old (ADR 0056).
+// Another machine whose Crow is behind and more than a week old (ADR 0058).
 // Shown when this one has nothing to say: a machine nobody looks at would
 // otherwise go on missing what this one has.
 function staleMachinesNotice(machines) {

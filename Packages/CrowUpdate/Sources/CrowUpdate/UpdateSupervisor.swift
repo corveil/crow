@@ -2,7 +2,7 @@ import CrowCore
 import CrowIPC
 import Foundation
 
-/// Runs an update or a rollback from outside the `crowd` it replaces (ADR 0056).
+/// Runs an update or a rollback from outside the `crowd` it replaces (ADR 0058).
 ///
 /// `crowd` shuts down and turns into this, in the same process, so whatever
 /// started it (the desktop app, launchd, systemd) still has its pid. It is the

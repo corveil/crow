@@ -1,6 +1,6 @@
 # Updating Crow, and going back
 
-Crow can update itself where it was built from source, with a trial start and a way back. It can also tell you which of your machines run an old build. Why it works this way is in [ADR 0056](adr/0056-update-with-a-trial-and-a-way-back.md).
+Crow can update itself where it was built from source, with a trial start and a way back. It can also tell you which of your machines run an old build. Why it works this way is in [ADR 0058](adr/0058-update-with-a-trial-and-a-way-back.md).
 
 ## Which build each machine runs
 

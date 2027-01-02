@@ -167,7 +167,7 @@ func makeSettingsHandlers(
                 // run, which is when `status` is null; `setup.sh` reads it.
                 "crow_version_header": CrowVersionHeader.current.map { .string($0) } ?? .null,
                 // Your other machines that run a build more than a week old,
-                // for the banner (ADR 0056).
+                // for the banner (ADR 0058).
                 "stale_machines": await machineBuilds?.staleMachines() ?? .array([]),
             ]
         },

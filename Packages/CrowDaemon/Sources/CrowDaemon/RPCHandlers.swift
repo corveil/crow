@@ -126,7 +126,7 @@ func makeCommandRouter(
     // Finds the operator's other Crows on Tailscale (ADR 0055). Nil, the
     // default: `machines-peers-get` answers with an application error.
     tailnetPeers: TailnetPeerService? = nil,
-    // Every machine's build, and updating this one (ADR 0056). Nil, the
+    // Every machine's build, and updating this one (ADR 0058). Nil, the
     // default: `machines-builds-get` and the `update-*` RPCs answer with an
     // application error.
     machineBuilds: MachineBuildsService? = nil,
