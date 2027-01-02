@@ -112,6 +112,11 @@ func dispatchRefusesBadArguments(args: [String]) {
     #expect(throws: (any Error).self) { try MachinesList.parse(["--mode", "deploy"]) }
 }
 
+@Test func machinesListAsksForSessionsOnlyWithTheFlagAndNoWorkspace() throws {
+    #expect(try MachinesList.parse(["--sessions"]).params() == ["sessions": .bool(true)])
+    #expect(throws: (any Error).self) { try MachinesList.parse(["--sessions", "--workspace", "Acme"]) }
+}
+
 @Test func machinesWeightTakesEachWeightByItsName() throws {
     for (arg, sent) in [("prefer", "prefer"), ("Normal", "normal"), ("less", "less"), ("less-often", "less"),
                         ("manual", "manual"), ("manual-only", "manual")] {

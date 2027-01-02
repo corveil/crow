@@ -20,7 +20,7 @@ let liveById = {};
 // Boards (Ticket Board / Reviews), mirroring the desktop's full-pane boards.
 // Served by `crowd` off its own IssueTracker (CROW-581 M-C), so they populate
 // whether or not the desktop app is running.
-let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'manager' | 'merge-train' | 'new-session' | null
+let selectedBoard = null; // 'tickets' | 'reviews' | 'scorecard' | 'scratch' | 'inbox' | 'dispatch-log' | 'manager' | 'merge-train' | 'machines' | 'new-session' | null
 const boardData = { tickets: null, reviews: null, scorecard: null, scratch: null };
 
 // Last-known sidebar layout (sessions + ticket/review badge counts) so first
@@ -75,6 +75,7 @@ function clearPageDataOnExpiry() {
   if (typeof chatState !== 'undefined') chatState = null;
   if (typeof leaveAgentView === 'function') leaveAgentView(); // crow#1626
   if (typeof clearReleaseData === 'function') clearReleaseData(); // crow#2017
+  if (typeof clearMachinesData === 'function') clearMachinesData(); // machines-map.js
   ['sidebar', 'board', 'detail-header', 'detail-release', 'detail-artifacts', 'detail-recordings', 'tabbar', 'chat-view', 'agent-view']
     .forEach((id) => { const n = document.getElementById(id); if (n) n.textContent = ''; });
 }
@@ -577,6 +578,8 @@ async function refreshSessions() {
     if (typeof mergeTrainOnFlags === 'function') mergeTrainOnFlags(res.flags);
     // What the Manager pill opens, by `manager.openList` (manager-list.js).
     if (typeof managerListOnFlags === 'function') managerListOnFlags(res.flags);
+    // The Machines pill and page, by `machines.map` (machines-map.js).
+    if (typeof machinesOnFlags === 'function') machinesOnFlags(res.flags);
     if (typeof webhooksOnFlags === 'function') webhooksOnFlags(res.flags);
     // A deep link held back until the id could actually be judged (CROW-936).
     if (pendingRoute) {
@@ -597,6 +600,7 @@ async function refreshSessions() {
     }
     renderSidebar();
     if (typeof managerListOnSessions === 'function') managerListOnSessions();
+    if (typeof machinesOnSessions === 'function') machinesOnSessions();
     // The open SDK session's status line, and its view when a runtime switch
     // flipped it (agent-view.js, crow#1626).
     if (typeof onAgentViewSessions === 'function') onAgentViewSessions();
@@ -623,6 +627,7 @@ async function refreshLive() {
   detectSessionSounds();
   renderSidebar();
   if (typeof managerListOnSessions === 'function') managerListOnSessions();
+  if (typeof machinesOnSessions === 'function') machinesOnSessions();
   if (selectedId) {
     const s = sessions.find((x) => x.id === selectedId);
     if (s) renderHeaderIfChanged(s);
@@ -713,6 +718,7 @@ function sidebarSignature() {
     // The Inbox's count (crow#1714), the same as the Needs you heading's.
     inboxCount(),
     typeof mergeTrainOffered === 'function' ? mergeTrainOffered() : false,
+    typeof machinesOffered === 'function' ? machinesOffered() : false,
     // The ↻ spins off this, and the local half isn't in `boardData` (CROW-771).
     ticketsRefreshing(),
     !!uiConfig.debugMode,

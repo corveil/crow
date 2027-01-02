@@ -199,8 +199,21 @@ public struct MachinesList: ParsableCommand {
         machine as crow dispatch does, through its own opt-in, so auto is \
         what crow dispatch --host auto picks; auto_routing corveil means it \
         would leave the run to Corveil's routing.
+
+        --sessions adds to each machine the live sessions Corveil has for it: \
+        {id, name, kind, status, agent_kind, activity, activity_since, \
+        stuck_reasons, repo, workspace, ticket_url, pr_url, last_seen_at, \
+        stale}. They are read only while machines.fleet and machines.identity \
+        are on here (sessions_flag says so), and a machine sends its own only \
+        with both on there, for workspaces that upload session logs. So an \
+        empty list means none was reported, not that none runs. sessions is \
+        null, and sessions_errors says why, when a gateway couldn't say. It \
+        doesn't go with --workspace.
         """
     )
+
+    @Flag(name: .customLong("sessions"), help: "Add each machine's live sessions, as Corveil has them (machines.fleet)")
+    var sessions = false
 
     @Option(name: .customLong("workspace"), help: "Score for a session in this workspace (machines.picker)")
     var workspace: String?
@@ -217,10 +230,12 @@ public struct MachinesList: ParsableCommand {
         if let mode, MachineDispatchMode(rawValue: mode.lowercased()) == nil {
             throw ValidationError("--mode must be work, explore, review or manager.")
         }
+        if sessions, workspace != nil { throw ValidationError("--sessions doesn't go with --workspace.") }
     }
 
     func params() -> [String: JSONValue] {
         var p: [String: JSONValue] = [:]
+        if sessions { p["sessions"] = .bool(true) }
         if let workspace { p["workspace"] = .string(workspace) }
         if let agent { p["agent"] = .string(agent) }
         if let mode { p["mode"] = .string(mode.lowercased()) }
