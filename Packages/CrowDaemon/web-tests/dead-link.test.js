@@ -16,7 +16,10 @@ const source = loadClientSource() + `
   setTerminal(t) { activeTerminal = t; },
   get replayWait() { return replayWait; },
   withAllScrollback: (fn) => withAllScrollback(fn),
+  notified: 0,
+  expire() { sessionDead = true; },
 };
+onServerNotify = () => { __t.notified++; };
 `;
 
 let pass = 0, fail = 0;
@@ -26,7 +29,7 @@ const check = (name, ok, got) => {
 };
 const flush = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
 
-function open() {
+function open(opts) {
   const dom = new JSDOM(`<!doctype html><html><body>
       <div id="sidebar"></div><div id="board"></div><div id="header"></div><div id="conn-cover" hidden></div>
     </body></html>`, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/' });
@@ -35,11 +38,13 @@ function open() {
   const p = {
     window, sockets: [], now: Date.UTC(2027, 0, 1), hidden: false,
     cut: false,       // nothing crosses the link, either way
+    stalled: 0,       // until then nothing crosses it, and after that all of it does
     connect: 30,      // ms until a socket opens
     latency: 30,      // ms from a request to its answer
     uplink: Infinity, // characters a ms; what is sent later waits behind it
     busy: false,      // handlers hang; a ping is still answered
     knowsPing: true,  // false: a crowd from before `ping`
+    ...opts,
   };
 
   // --- clock and timers
@@ -84,11 +89,18 @@ function open() {
       this.url = url; this.readyState = 0; this.sent = []; this.closes = 0;
       this.lost = p.cut; // a connect started on a dead link stays lost
       p.sockets.push(this);
-      add(() => {
+      this.arrive(() => {
         if (this.lost || this.readyState !== 0) return;
         this.readyState = 1;
         if (this.onopen) this.onopen();
       }, p.connect);
+    }
+    // `held`: a big reply on this socket's way holds up all that comes behind it.
+    arrive(fn, after) {
+      add(() => {
+        const wait = Math.max(p.stalled, this.held || 0) - p.now;
+        if (wait > 0) this.arrive(fn, wait); else fn();
+      }, after);
     }
     send(data) {
       if (typeof data !== 'string') return;
@@ -105,7 +117,7 @@ function open() {
     }
     // What was on its way when the link went, or comes after, never arrives.
     say(msg, after = p.latency + Math.max(0, (this.gone || 0) - p.now)) {
-      add(() => { if (!this.lost && this.readyState === 1) this.hear(JSON.stringify(msg)); }, after);
+      this.arrive(() => { if (!this.lost && this.readyState === 1) this.hear(JSON.stringify(msg)); }, after);
     }
     hear(data) { if (this.onmessage) this.onmessage({ data }); }
     close() { this.closes++; this.readyState = 2; } // and no onclose: nobody answers
@@ -161,10 +173,9 @@ async function settled() {
     check('the page says so within 16 s', took >= 9000 && took <= 16000, took);
     await p.run(3000);
     check('the cover goes up after its grace', p.covered());
-    check('the old socket was closed', old.closes === 1);
     const drop = p.window.crowDiag.pending().find((e) => e.type === 'ws' && !e.connected);
-    check('the diagnostic log says the page gave up on it', !!drop && drop.code === 4000, drop);
-    check('the call in flight is refused as "may have landed"', errors.length === 1 && errors[0].rpcClosed === true);
+    check('the diagnostic log says the page stopped trusting it', !!drop && drop.code === 4000, drop);
+    check('the write in flight isn’t called failed: it may have landed', errors.length === 0, errors.map((e) => e.message));
 
     p.heal();
     const back = await p.until(() => p.T.wsConnected, 60000);
@@ -178,6 +189,10 @@ async function settled() {
     check('the lost write is not sent again', !p.rpcs().some((s) => s !== old && s.sent.some((m) => m.method === 'set-status')));
     const ids = p.rpcs().flatMap((s) => s.sent.map((m) => m.id));
     check('no request id is used twice', new Set(ids).size === ids.length);
+    await p.run(30000);
+    check('the write runs into its own deadline', errors.length === 1 && errors[0].rpcTimeout === true, errors.map((e) => e.message));
+    await p.run(60000);
+    check('the old socket is closed after a minute', old.closes === 1, old.closes);
     old.hear(JSON.stringify({ id: 1, result: {} }));
     check('the old socket can say nothing more', old.onmessage === null && p.T.wsConnected);
     p.end();
@@ -231,6 +246,139 @@ async function settled() {
     check('sending one takes the short limit away', !p.T.rpcState.ws.quick);
     await p.run(10000);
     check('and a quick answer brings it back', p.T.rpcState.ws.quick);
+    p.end();
+  }
+
+  // The alarm is false in these. Before, each one closed the good socket and
+  // called the write failed.
+  console.log('\nA link that only stalls, and then brings everything:');
+  for (const [what, ms, asleep] of [
+    ['a stall of 20 s (a file going up, a weak signal)', 20000, 0],
+    ['a crowd stopped for 40 s (a debugger, a Mac asleep)', 40000, 0],
+    ['a laptop awake again, its Wi-Fi back 15 s later', 15000, 60000],
+  ]) {
+    const p = await settled();
+    p.T.setTerm({ write() {}, reset() {}, buffer: null });
+    p.T.connectTerminalWs();
+    await p.run(1000);
+    const sock = p.rpc();
+    const termSock = p.T.termWs;
+    let got = null;
+    p.sleep(asleep);
+    p.stalled = p.now + ms;
+    p.T.rpc('send', { text: 'hello' }).then(() => { got = 'ok'; }, (e) => { got = e.message; });
+    const said = await p.until(() => !p.T.wsConnected, ms);
+    check(what + ': the page still says so', said <= 16000, said);
+    await p.run(p.stalled - p.now - 200);
+    let late = null; // made while another connect is under way
+    p.T.rpc('todo-add', { text: 'x' }).then(() => { late = 'ok'; }, (e) => { late = e.message; });
+    await p.run(1200);
+    check('  ... the write gets its answer', got === 'ok', got);
+    check('  ... and so does one made while the page said so', late === 'ok', late);
+    check('  ... on the same socket, which the page goes on with', p.T.rpcState.ws === sock && sock.closes === 0 && p.T.wsConnected && !p.covered());
+    check('  ... the terminal’s socket stays', p.T.termWs === termSock && termSock.closes === 0);
+    check('  ... the write went out once', p.rpcs().flatMap((s) => s.sent).filter((m) => m.method === 'send').length === 1);
+    await p.run(60000);
+    const live = p.rpcs().filter((s) => s.readyState < 2);
+    check('  ... no other socket is left', live.length === 1 && live[0] === sock, live.length);
+    p.cutLink();
+    const took = await p.until(() => !p.T.wsConnected, 60000);
+    check('  ... and a dead link is still found within 16 s', took <= 16000, took);
+    p.end();
+  }
+
+  console.log('\nOne big reply on a link that is fine:');
+  {
+    const p = await settled();
+    const sock = p.rpc();
+    const got = [];
+    const call = (m) => p.T.rpc(m, {}).then(() => got.push(m + ' ok'), (e) => got.push(m + ' ' + e.message));
+    sock.held = p.now + 25000;
+    call('set-status');
+    call('get-agent-snapshot');
+    await p.until(() => p.rpcs().length === 2, 20000);
+    await p.run(1000);
+    check('the page moves to a second socket', p.rpcs().length === 2 && p.T.wsConnected && p.T.rpcState.ws !== sock);
+    check('the first stays open for the write', sock.closes === 0 && !got.some((g) => g.startsWith('set-status')), got);
+    check('a read is given up, to be made again', got.length === 1 && /^get-agent-snapshot .*closed/.test(got[0]), got);
+    sock.hear(JSON.stringify({ method: 'notify', params: {} }));
+    p.rpc().hear(JSON.stringify({ method: 'notify', params: {} }));
+    check('a push that comes over both counts once', p.T.notified === 1, p.T.notified);
+    await p.run(18000);
+    check('the write gets its answer over the first', got[1] === 'set-status ok', got);
+    check('which is closed then, and the page stays connected', sock.closes === 1 && p.T.wsConnected);
+    for (let i = 0; i < 3; i++) {
+      await p.run(15000);
+      p.rpc().held = p.now + 25000;
+      call('get-agent-snapshot');
+      await p.run(26000);
+    }
+    check('the next big replies arrive, and change no socket', got.slice(2).join() === 'get-agent-snapshot ok,get-agent-snapshot ok,get-agent-snapshot ok'
+      && p.rpcs().length === 2, [got.slice(2), p.rpcs().length]);
+    p.end();
+  }
+  {
+    const p = await settled();
+    const sock = p.rpc();
+    p.T.rpc('get-agent-snapshot', {}).catch(() => {});
+    sock.held = p.now + 50000;
+    await p.until(() => p.rpcs().length === 2, 20000);
+    await p.run(1000);
+    check('with only reads on it, the old socket is closed at once: it would slow the new one', sock.closes === 1 && p.T.wsConnected);
+    p.end();
+  }
+  {
+    const p = await settled();
+    const sock = p.rpc();
+    const got = [];
+    const call = (m) => p.T.rpc(m, {}).then(() => got.push(m + ' ok'), (e) => got.push(m + (e.rpcClosed ? ' closed' : ' ?')));
+    sock.held = p.now + 50000;
+    call('send');
+    await p.until(() => p.rpcs().length === 2, 20000);
+    await p.run(1000);
+    p.latency = 2000;
+    call('set-status');
+    await p.run(100);
+    if (sock.onclose) sock.onclose({ code: 1006 }); // the old one closes by itself
+    await p.run(3000);
+    check('an old socket that closes takes only its own calls with it', got.join() === 'send closed,set-status ok'
+      && p.T.wsConnected && p.rpcs().length === 2, got);
+    p.end();
+  }
+  {
+    const p = await settled();
+    const sock = p.rpc();
+    p.stalled = p.now + 20000;
+    await p.run(30000);
+    sock.readyState = 3;
+    if (sock.onclose) sock.onclose({ code: 1001 });
+    await p.run(2000);
+    check('a socket the page went on with reconnects when it closes', p.rpc() !== sock && p.T.wsConnected);
+    p.end();
+  }
+  {
+    const p = await settled();
+    const sock = p.rpc();
+    p.T.rpc('send', { text: 'hello' }).catch(() => {});
+    sock.held = p.now + 50000;
+    await p.until(() => p.rpcs().length === 2, 20000);
+    p.T.expire();
+    await p.run(2000);
+    check('a login that expires closes the old socket too', sock.closes === 1);
+    p.end();
+  }
+  {
+    const p = await settled();
+    let error = null;
+    p.cutLink();
+    p.T.rpc('send', { text: 'hello' }).catch((e) => { error = e; }); // may take 190 s
+    await p.until(() => !p.T.wsConnected, 60000);
+    p.heal();
+    const took = await p.until(() => error, 200000);
+    check('a write lost with a dead link is given up after a minute, as "may have landed"', took <= 61000 && error.rpcClosed === true, took);
+    p.cutLink();
+    const again = await p.until(() => !p.T.wsConnected, 90000);
+    check('that alarm was right, so the next dead link is found as fast', again <= 16000, again);
     p.end();
   }
 
@@ -332,18 +480,49 @@ async function settled() {
     check('(it is open)', first.readyState === 1);
     p.cutLink();
     await p.until(() => !p.T.wsConnected, 60000);
-    check('goes when /rpc finds the link dead', first.closes === 1);
+    check('is left alone while nobody knows', first.closes === 0);
     await p.run(45000); // its own retries are seconds apart by now
     p.heal();
     await p.until(() => p.T.wsConnected, 60000);
     await p.run(1200);
-    check('is back with /rpc', p.T.termWs !== first && p.T.termWs.readyState === 1, p.T.termWs.readyState);
+    check('is let go and back with /rpc', first.closes === 1 && p.T.termWs !== first && p.T.termWs.readyState === 1, p.T.termWs.readyState);
 
     const second = p.T.termWs;
     await p.run(20000);
     p.rpc().lost = true; // only /rpc's connection dies
-    for (let i = 0; i < 40 && p.T.wsConnected; i++) { second.hear(''); await p.run(1000); }
-    check('stays if it brought something meanwhile', !p.T.wsConnected && second.closes === 0 && p.T.termWs === second);
+    const before = p.rpcs().length;
+    for (let i = 0; i < 40 && p.rpcs().length === before; i++) { second.hear(''); await p.run(1000); }
+    await p.run(1000);
+    check('stays if it brought something meanwhile', p.rpcs().length > before && p.T.wsConnected && second.closes === 0 && p.T.termWs === second);
+    p.end();
+  }
+  {
+    const p = await settled();
+    p.T.setTerm({ write() {}, reset() {}, buffer: null });
+    p.T.connectTerminalWs();
+    await p.run(1000);
+    const first = p.T.termWs;
+    p.rpc().lost = true;
+    await p.until(() => p.rpc().pingedAt != null, 20000);
+    await p.run(1000);
+    first.hear(''); // the last it brings
+    p.cutLink();
+    await p.run(60000);
+    p.heal();
+    await p.until(() => p.T.wsConnected, 60000);
+    await p.run(1200);
+    check('what it brought before the link went doesn’t keep it, frozen', p.T.termWs !== first && p.T.termWs.readyState === 1);
+    p.end();
+  }
+  {
+    const p = open({ cut: true });
+    p.T.setTerm({ write() {}, reset() {}, buffer: null });
+    p.T.connectTerminalWs();
+    await p.run(8000);
+    p.heal();
+    await p.until(() => p.T.wsConnected, 60000);
+    await p.run(1200);
+    check('a connect that hung since the page opened starts over with /rpc', p.T.termWs.readyState === 1);
     p.end();
   }
 
@@ -373,14 +552,14 @@ async function settled() {
 
     p.cutLink();
     await p.until(() => !p.T.wsConnected, 60000);
+    await p.run(10000);
+    p.heal();
+    p.connect = 500;
+    await p.until(() => p.T.termWs !== first, 60000);
     check('a dead link takes the socket and the wait with it', first.closes === 1 && p.T.replayWait === null);
     land(first, 50000);
     check('what the old socket still had is not drawn as the new one’s', p.T.replayWait === null && searched === 0);
     buf.baseY = 2000; buf.viewportY = 500;
-
-    await p.run(45000);
-    p.heal();
-    await p.until(() => p.T.wsConnected, 60000);
     await p.run(1200);
     const second = p.T.termWs;
     check('the new socket asks once, for the lines around the reader',

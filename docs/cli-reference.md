@@ -633,7 +633,7 @@ The web UI shows the same switch as a **Terminal / SDK** pill in a work session'
 crow delete-session --session <uuid>
 ```
 
-Deletes the session metadata. Sessions on protected branches (main/master/develop) preserve the repo folder and branch — see [Configuration › Safe Deletion](configuration.md#safe-deletion).
+Deletes the session, its terminals, and its worktree with the branch, or its review clone. It answers `{"deleted": true}` once the session is gone. When the folder can't be removed, or git has it locked, it fails with the reason and the session stays. Sessions on protected branches (main/master/develop) preserve the repo folder and branch — see [Configuration › Safe Deletion](configuration.md#safe-deletion).
 
 ### `crow reorder-manager`
 

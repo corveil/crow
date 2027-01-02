@@ -57,13 +57,13 @@ struct SessionServiceTelemetryDeleteTests {
     func failedDiskCleanupKeepsTelemetryRows() async {
         let fm = FileManager.default
         let parent = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("crow-tel-del-locked-\(UUID().uuidString)")
-        let clone = parent.appendingPathComponent("clone")
+            .appendingPathComponent("crow-tel-del-locked-\(UUID().uuidString)/crow-reviews")
+        let clone = parent.appendingPathComponent("repo-pr-1")
         try? fm.createDirectory(at: clone, withIntermediateDirectories: true)
         try? fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: parent.path)
         defer {
             try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: parent.path)
-            try? fm.removeItem(at: parent)
+            try? fm.removeItem(at: parent.deletingLastPathComponent())
         }
 
         // A review session: repoPath == worktreePath == the clone, which is the

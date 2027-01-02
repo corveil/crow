@@ -292,10 +292,10 @@ window.crowDiag = (() => {
   }
 
   // rpc.js: the /rpc socket opened or dropped (what the Disconnected cover
-  // follows). `code` is a drop's close code: 4000 when the page gave up on a
-  // link that answered nothing, so a false alarm can be told from a real close. Deferred a tick: an open is reported from inside rpcConnect(),
-  // before its promise is stored, so an rpc() issued here would open a second
-  // socket.
+  // follows). `code` is a drop's close code: 4000 when the page stopped trusting
+  // a link that answered nothing. Deferred a tick: an open is reported from
+  // inside rpcConnect(), before its promise is stored, so an rpc() issued here
+  // would open a second socket.
   function wsChanged(connected, code) {
     if (connected) totals.ws_opens += 1; else totals.ws_drops += 1;
     const ev = { connected: !!connected, opens: totals.ws_opens, drops: totals.ws_drops };

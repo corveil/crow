@@ -74,6 +74,19 @@ public struct StoreData: Codable, Sendable {
     /// The Inbox cards the operator dismissed, by ``InboxDismissKind/key(_:)``.
     /// Optional for the same backward-compat reason as `hookStates`.
     public var inboxDismissals: [String: InboxDismissal]?
+    /// When `store.json` could not be read and Crow started with an empty one.
+    /// The sessions it held may come back with `store.json.bak`, so none is
+    /// taken for deleted (``remainingSessionIDs``). Nothing in Crow clears the
+    /// date. Restoring the backup, once repaired, ends that, and so does
+    /// removing this field (`docs/agent-event-store.md`). Optional for the same
+    /// backward-compat reason as `hookStates`.
+    public var sessionsLostAt: Date?
+
+    /// The sessions Crow still has, for deciding whose data to delete; `nil`
+    /// when that can't be told from this store.
+    public var remainingSessionIDs: Set<UUID>? {
+        sessionsLostAt == nil ? Set(sessions.map(\.id)) : nil
+    }
 
     public init(
         sessions: [Session] = [],
@@ -90,7 +103,8 @@ public struct StoreData: Codable, Sendable {
         prRoundHistory: [String: PRRoundHistory]? = nil,
         mergeSettingsMigratedAt: Date? = nil,
         terminalVisitsSince: Date? = nil,
-        inboxDismissals: [String: InboxDismissal]? = nil
+        inboxDismissals: [String: InboxDismissal]? = nil,
+        sessionsLostAt: Date? = nil
     ) {
         self.sessions = sessions
         self.worktrees = worktrees
@@ -107,6 +121,7 @@ public struct StoreData: Codable, Sendable {
         self.mergeSettingsMigratedAt = mergeSettingsMigratedAt
         self.terminalVisitsSince = terminalVisitsSince
         self.inboxDismissals = inboxDismissals
+        self.sessionsLostAt = sessionsLostAt
     }
 }
 
@@ -289,10 +304,11 @@ public final class JSONStore: Sendable {
                 let backupURL = dir.appendingPathComponent("store.json.bak")
                 try? FileManager.default.removeItem(at: backupURL)
                 try? FileManager.default.copyItem(at: fileURL, to: backupURL)
-                self._data = StoreData()
+                self._data = StoreData(sessionsLostAt: Date())
             }
         } else {
-            self._data = StoreData()
+            let exists = FileManager.default.fileExists(atPath: fileURL.path)
+            self._data = StoreData(sessionsLostAt: exists ? Date() : nil)
         }
     }
 
