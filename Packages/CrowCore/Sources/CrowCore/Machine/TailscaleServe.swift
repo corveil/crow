@@ -164,7 +164,7 @@ public struct TailscaleServe: Sendable, Equatable {
         guard usedPorts.contains(port) else { return .nobody }
         guard !closedPorts.contains(port) else { return .other }
         if hasCrowdRoot(on: port, dnsName: dnsName, crowdPorts: [crowdPort]) { return .crowd }
-        let own = [crowdPort] + (formerPort.map { [$0] } ?? [])
+        let own: [Int] = [crowdPort, formerPort].compactMap { $0 }
         if hasCrowdRoot(on: port, dnsName: dnsName, crowdPorts: own) { return .stale }
         let here = routes.filter { $0.port == port }
         let allOurs = !here.isEmpty && here.allSatisfy { route in

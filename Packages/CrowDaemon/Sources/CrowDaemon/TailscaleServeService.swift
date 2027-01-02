@@ -394,7 +394,7 @@ actor TailscaleServeService {
             guard let this = found.this else { return stuck("Tailscale isn't connected (\(found.state))", fix: "tailscale up") }
             own = this
         }
-        let crowdPorts = [httpPort] + (settings.crowdPort.map { [$0] } ?? [])
+        let crowdPorts: [Int] = [httpPort, settings.crowdPort].compactMap { $0 }
         switch await readServe() {
         case .failure(.notInstalled): return forget()
         case .failure(.failed(let why)): return stuck(why)
