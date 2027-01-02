@@ -335,3 +335,149 @@ private func startServer(
         _ = try client.send(method: "slow", timeoutSeconds: 1)
     }
 }
+
+// MARK: - Reading and backlog
+
+/// A reply and a request far past one read, so they arrive in many pieces.
+@Test func aLargeMessageArrivesWholeBothWays() throws {
+    let path = tempSocketPath()
+    let server = try startServer(path: path, handlers: ["echo": { @Sendable params in params }])
+    defer { server.stop(); unlink(path) }
+
+    for size in [65_490, 65_536, 200_000, 900_000] {
+        let text = String((0..<size).map { Character(UnicodeScalar(UInt8(97 + $0 % 26))) })
+        let reply = try SocketClient(socketPath: path).send(method: "echo", params: ["x": .string(text)])
+        #expect(reply.result?["x"]?.stringValue == text, "\(size) bytes")
+    }
+}
+
+@Test func aLineEndsAtItsNewlineWhateverTheSplit() throws {
+    func read(_ parts: [String], limit: Int = 100, close closes: Bool = false) throws -> SocketLine.Result {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, crowSockStream, 0, &fds) == 0)
+        defer { close(fds[0]); if !closes { close(fds[1]) } }
+        let writer = fds[1]
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            for part in parts {
+                _ = part.withCString { write(writer, $0, strlen($0)) }
+                usleep(20_000)
+            }
+            if closes { close(writer) }
+            done.signal()
+        }.start()
+        let result = SocketLine.read(from: fds[0], limit: limit)
+        done.wait()
+        return result
+    }
+    for parts in [["abc\n"], ["a", "bc\n"], ["ab", "c\n"], ["abc", "\n"], ["a", "b", "c", "\n"], ["abc\nrest"]] {
+        #expect(try read(parts) == .line(Data("abc".utf8)), "\(parts)")
+    }
+    #expect(try read(["\n"]) == .line(Data()))
+    #expect(try read(["abc"], close: true) == .closed(Data("abc".utf8)))
+    #expect(try read([String(repeating: "x", count: 99) + "\n"]) == .line(Data(repeating: 120, count: 99)))
+    #expect(try read([String(repeating: "x", count: 100) + "\n"]) == .tooLong)
+}
+
+/// The newline as the last byte of a full read, and as the first of the next.
+@Test func aLineMayEndOnEitherSideOfAFullRead() throws {
+    for count in 65_534...65_537 {
+        var fds: [Int32] = [0, 0]
+        #expect(socketpair(AF_UNIX, crowSockStream, 0, &fds) == 0)
+        defer { close(fds[0]); close(fds[1]) }
+        var room: Int32 = 200_000
+        setsockopt(fds[1], SOL_SOCKET, SO_SNDBUF, &room, socklen_t(MemoryLayout<Int32>.size))
+        let line = Data(repeating: 120, count: count)
+        // All of it is waiting before the read starts, so the reads are full.
+        let sent = (line + Data("\n".utf8)).withUnsafeBytes { write(fds[1], $0.baseAddress, $0.count) }
+        #expect(sent == count + 1)
+        #expect(SocketLine.read(from: fds[0], limit: 100_000) == .line(line), "\(count) bytes")
+    }
+}
+
+/// A read takes what has arrived, not one byte. A datagram shows how much one
+/// read asks for: the kernel drops what the read had no room for.
+@Test func oneReadTakesAWholeChunk() {
+    var fds: [Int32] = [0, 0]
+    #if canImport(Darwin)
+    let datagram = SOCK_DGRAM
+    #else
+    let datagram = Int32(SOCK_DGRAM.rawValue)
+    #endif
+    #expect(socketpair(AF_UNIX, datagram, 0, &fds) == 0)
+    defer { close(fds[0]); close(fds[1]) }
+    var timeout = timeval(tv_sec: 2, tv_usec: 0)
+    setsockopt(fds[0], SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+    let message = Data(repeating: 120, count: 1_000) + Data("\n".utf8)
+    _ = message.withUnsafeBytes { write(fds[1], $0.baseAddress, $0.count) }
+    #expect(SocketLine.read(from: fds[0], limit: 10_000) == .line(message.dropLast()))
+}
+
+/// Both ends go through that read: a 900 KB echo is 1.8 million system calls
+/// when they read byte by byte. A count, not a time, so a loaded machine can't
+/// fail it. Linux counts only `read`, which is what the old loops called.
+@Test func aLargeEchoTakesFewSystemCalls() throws {
+    let path = tempSocketPath()
+    let server = try startServer(path: path, handlers: ["echo": { @Sendable params in params }])
+    defer { server.stop(); unlink(path) }
+
+    let before = try #require(systemCalls())
+    _ = try SocketClient(socketPath: path).send(
+        method: "echo", params: ["x": .string(String(repeating: "x", count: 900_000))])
+    #expect(try #require(systemCalls()) - before < 400_000)
+}
+
+/// System calls this process has made; on Linux, its `read` calls.
+private func systemCalls() -> Int? {
+    #if canImport(Darwin)
+    var info = task_events_info()
+    var count = mach_msg_type_number_t(MemoryLayout<task_events_info>.size / MemoryLayout<natural_t>.size)
+    let status = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_EVENTS_INFO), $0, &count)
+        }
+    }
+    return status == KERN_SUCCESS ? Int(info.syscalls_unix) : nil
+    #else
+    return (try? String(contentsOfFile: "/proc/self/io", encoding: .utf8))?
+        .split(separator: "\n").first { $0.hasPrefix("syscr:") }
+        .flatMap { Int($0.dropFirst(6).trimmingCharacters(in: .whitespaces)) }
+    #endif
+}
+
+/// Binds and listens as crowd does, but accepts only after the hook has
+/// returned: crowd when it can't get to its socket. A hook must hand over a
+/// whole file, return, and still have its event arrive.
+@Test func postDoesNotWaitForAServerThatIsNotReading() throws {
+    let path = tempSocketPath()
+    let fd = socket(AF_UNIX, crowSockStream, 0)
+    defer { close(fd); unlink(path) }
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    path.withCString { source in
+        withUnsafeMutablePointer(to: &addr.sun_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: 104) { _ = strlcpy($0, source, 104) }
+        }
+    }
+    let bound = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    #expect(bound == 0 && listen(fd, 5) == 0)
+
+    let posted = DispatchSemaphore(value: 0)
+    Thread {
+        try? SocketClient(socketPath: path).post(
+            method: "hook-event", params: ["x": .string(String(repeating: "x", count: 150_000))])
+        posted.signal()
+    }.start()
+    try #require(posted.wait(timeout: .now() + 20) == .success)
+
+    let peer = accept(fd, nil, nil)
+    defer { close(peer) }
+    guard case .line(let data) = SocketLine.read(from: peer, limit: SocketServer.maxMessageSize) else {
+        Issue.record("the event didn't arrive whole")
+        return
+    }
+    let request = try JSONDecoder().decode(JSONRPCRequest.self, from: data)
+    #expect(request.params?["x"]?.stringValue?.count == 150_000)
+}
