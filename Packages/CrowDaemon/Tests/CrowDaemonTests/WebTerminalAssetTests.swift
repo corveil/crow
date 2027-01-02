@@ -144,7 +144,10 @@ import Testing
         #expect(
             body.contains("appOwnsScroll()"),
             "the wheel must route by surface ownership, not unconditionally")
-        #expect(body.contains("term.scrollLines("), "must scroll the local scrollback")
+        #expect(
+            try body.contains("scrollLocal(")
+                && Self.functionBody("scrollLocal", in: Self.webClientJS()).contains("term.scrollLines("),
+            "must scroll the local scrollback")
         #expect(
             body.contains("sendScrollToPTY("),
             "must forward the wheel to the app when it is mouse-tracking")

@@ -149,8 +149,11 @@ import Testing
     @Test func outputTaskTeeIncludesReplayShapedBytes() throws {
         let ws = try source("TerminalWebSocket.swift")
         #expect(ws.contains("if let tee = slot.tee { tee.yieldOutput(chunk) }"))
-        #expect(ws.contains("continuation.yield(replay)"))
-        #expect(ws.contains("for await chunk in stream"))
+        #expect(ws.contains("outbox.append(replay, live: false)"))
+        #expect(ws.contains("while let chunk = await outbox.next()"))
+        // A recorded view is never held back or skipped, so the tee misses nothing.
+        #expect(ws.contains("outbox.limited = showsShell && slot.tee == nil"))
+        #expect(ws.contains("outbox.joinsReads = slot.tee == nil"))
     }
 
     @Test func streamedGetDoesNotSlurpTheFile() throws {

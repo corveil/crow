@@ -16,6 +16,10 @@ import NIOCore
 /// the chosen window without disturbing any other client — including the
 /// running desktop app, which shares the same cockpit (CROW-581).
 enum TerminalWebSocket {
+    /// What xterm sends for Ctrl-C. Alone in its message: the same byte inside a
+    /// paste is not someone asking for the output to stop.
+    private static let interrupt = Data([0x03])
+
     static func mount(
         on router: Router<CrowWSContext>,
         cockpit: TerminalCockpit,
@@ -65,11 +69,11 @@ enum TerminalWebSocket {
 
             // deliverOnMainQueue: false — the daemon has no main run loop, so PTY
             // output is delivered synchronously on the PTY read queue and bridged
-            // into this async task via an AsyncStream.
+            // into this async task via the outbox.
             let pty = PTYProcess(deliverOnMainQueue: false)
-            let (stream, continuation) = AsyncStream<Data>.makeStream()
-            pty.onOutput = { data in continuation.yield(data) }
-            pty.onExit = { _ in continuation.finish() }
+            let outbox = TerminalOutbox()
+            pty.onOutput = { data in outbox.append(data) }
+            pty.onExit = { _ in outbox.finish() }
 
             do {
                 try pty.start(
@@ -77,7 +81,6 @@ enum TerminalWebSocket {
                     workingDirectory: nil,
                     initialSize: initialSize)
             } catch {
-                continuation.finish()
                 return
             }
 
@@ -88,17 +91,27 @@ enum TerminalWebSocket {
             let slot = TuiTeeSlot()
 
             // Pump PTY output → binary WebSocket frames. Tee at dequeue so
-            // CROW-606 replay (`continuation.yield(replay)`) is captured too.
+            // CROW-606 replay (`outbox.append(replay)`) is captured too.
             let outputTask = Task {
-                for await chunk in stream {
+                while let chunk = await outbox.next() {
                     if let tee = slot.tee { tee.yieldOutput(chunk) }
                     try await outbound.write(.binary(ByteBuffer(bytes: chunk)))
                 }
             }
             defer {
                 pty.terminate()
-                continuation.finish()
+                outbox.close()
                 outputTask.cancel()
+            }
+
+            // Whether the window on screen is a shell. Set on every
+            // `select-window`, because one socket shows many windows.
+            var showsShell = false
+            // Only a shell may miss output: its page fetches history again
+            // (ADR 0013). A recording gets every byte, when it always did.
+            func updateLimit() {
+                outbox.limited = showsShell && slot.tee == nil
+                outbox.joinsReads = slot.tee == nil
             }
 
             // Inbound: binary = keystrokes → PTY; text = JSON control frame.
@@ -109,6 +122,9 @@ enum TerminalWebSocket {
                         let bytes = Data(buffer.readableBytesView)
                         if let tee = slot.tee { tee.yieldInput(bytes) }
                         pty.write(bytes)
+                        // Ctrl-C: don't make the user sit through output that
+                        // was waiting for a slow link.
+                        if bytes == Self.interrupt, outbox.skipBacklog() { pty.redraw() }
                     case .text(let text):
                         guard let data = text.data(using: .utf8),
                               let control = try? JSONDecoder().decode(TerminalControl.self, from: data) else { continue }
@@ -126,6 +142,9 @@ enum TerminalWebSocket {
                                     slot.recordingID = nil
                                 }
                             }
+                            updateLimit()
+                        case "ack":
+                            if let bytes = control.bytes { outbox.acked(bytes) }
                         case "tui-sample":
                             if slot.tee != nil, let recorder = tuiRecorder,
                                let id = slot.recordingID, let sample = control.sample {
@@ -184,8 +203,11 @@ enum TerminalWebSocket {
                                 // (`swallowMouseMode` drops it). Yielded through the same
                                 // stream as the replay/live output so it serializes on
                                 // the single `outputTask`.
-                                if let reArm = cockpit.mouseModeReArmData(group: group, index: window) {
-                                    continuation.yield(reArm)
+                                let pane = cockpit.selectedPane(group: group, index: window)
+                                showsShell = pane.isShell
+                                updateLimit()
+                                if let reArm = pane.mouseModes {
+                                    outbox.append(reArm, live: false)
                                 }
                                 // Replay the pane's tmux scrollback into the xterm buffer
                                 // so history survives a crowd restart / browser reload —
@@ -202,7 +224,7 @@ enum TerminalWebSocket {
                                 if control.replay != false,
                                    let replay = cockpit.replayData(
                                        group: group, index: window, lines: control.lines) {
-                                    continuation.yield(replay)
+                                    outbox.append(replay, live: false)
                                 }
                             }
                         default:
@@ -281,6 +303,8 @@ private struct TerminalControl: Decodable {
     /// so a tab-refocus can reclaim `window-size latest` without a same-size
     /// SIGWINCH (CROW-1162). Omitted/`false` always resizes (ordinary fit).
     let if_needed: Bool?
+    /// `ack` only: output bytes the page has received on this socket so far.
+    let bytes: Int?
     let recording_id: String?
     let sample: TuiClientSample?
     let note: String?

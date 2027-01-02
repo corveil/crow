@@ -591,7 +591,7 @@ function enableTouchScroll(node) {
     // Same ownership test as the wheel (ADR-0013) so touch and wheel never
     // disagree about who owns the surface.
     if (appOwnsScroll()) sendScrollToPTY(delta);
-    else term.scrollLines(delta);
+    else scrollLocal(delta);
     if (typeof tuiNoteTouchmove === 'function') tuiNoteTouchmove(true, delta);
   }, { passive: false });
   node.addEventListener('touchend', () => { lastY = null; accum = 0; }, { passive: true });
@@ -660,7 +660,7 @@ function enableWheelScroll(node) {
     if (notches !== 0) {
       accum -= notches;
       if (appOwnsScroll()) sendScrollToPTY(notches * (uiConfig.agentWheelNotches || 1));
-      else term.scrollLines(notches * (uiConfig.wheelScrollLines || 3));
+      else scrollLocal(notches * (uiConfig.wheelScrollLines || 3));
     }
   }, { capture: true, passive: false });
 }
@@ -931,6 +931,7 @@ function handleTerminalKey(e) {
     e.stopPropagation();
     return false;
   }
+  if (e.key === 'PageUp' && e.shiftKey) healEmptyScrollback(); // xterm does the scrolling
   const mod = e.metaKey || e.ctrlKey;
   if (mod && (e.key === 'c' || e.key === 'C') && term.hasSelection()) {
     copyToClipboard(term.getSelection());
@@ -1090,7 +1091,12 @@ function terminalSocketPath() {
 // at the very top ask for older lines and stay on the line they were reading:
 // without the text, a few hundred thinned rows would put them near the bottom of
 // a 20k history (#1435 review), which is why line 1 used to be left alone.
-let replayScrollAnchor = null; // { linesFromBottom, viewportY, rows, selection } between an ED3 and the end of its message
+//
+// A view that still shows part of the live screen can have a gap in the middle:
+// Ctrl-C skips what a slow link hadn't carried. Its top rows are then from before
+// the gap, thousands of lines up, and its bottom rows are where the reader is. So
+// the live screen's rows are remembered as well, and come first in such a view.
+let replayScrollAnchor = null; // { linesFromBottom, viewportY, baseY, rows, liveRows, selection } between an ED3 and the end of its message
 const ANCHOR_ROWS = 10; // rows compared: enough to tell one build-log line from the next
 
 function bufferRowText(buf, row) {
@@ -1098,20 +1104,34 @@ function bufferRowText(buf, row) {
   return line ? line.translateToString(true) : null;
 }
 
+// A replay clears the screen (ED2) just before the scrollback (ED3). By the ED3
+// the live rows are blank, so the view is read at the ED2.
+let viewBeforeErase = null;
+
+function scrolledUpView() {
+  const buf = term && term.buffer && term.buffer.active;
+  if (!buf || buf.viewportY >= buf.baseY) return null;
+  const rowsFrom = (first) => Array.from({ length: ANCHOR_ROWS }, (_, i) => bufferRowText(buf, first + i));
+  return {
+    linesFromBottom: buf.baseY - buf.viewportY,
+    viewportY: buf.viewportY,
+    baseY: buf.baseY,
+    rows: rowsFrom(buf.viewportY),
+    liveRows: rowsFrom(buf.baseY),
+    selection: typeof term.getSelectionPosition === 'function' ? term.getSelectionPosition() : null,
+  };
+}
+
 function noteScrollbackClear(params) {
   const arr = params && params.params ? params.params : params; // same shapes swallowMouseMode takes
   const first = arr && arr.length ? arr[0] : 0;
-  if ((Array.isArray(first) ? first[0] : first) !== 3) return false;
-  const buf = term && term.buffer && term.buffer.active;
-  if (replayScrollAnchor === null && buf && buf.viewportY < buf.baseY) {
-    const rows = [];
-    for (let i = 0; i < ANCHOR_ROWS; i++) rows.push(bufferRowText(buf, buf.viewportY + i));
-    replayScrollAnchor = {
-      linesFromBottom: buf.baseY - buf.viewportY,
-      viewportY: buf.viewportY,
-      rows,
-      selection: typeof term.getSelectionPosition === 'function' ? term.getSelectionPosition() : null,
-    };
+  const what = Array.isArray(first) ? first[0] : first;
+  if (what === 2) viewBeforeErase = scrolledUpView();
+  if (what === 3 && replayScrollAnchor === null) {
+    const now = scrolledUpView();
+    const before = viewBeforeErase;
+    const same = now && before && before.viewportY === now.viewportY && before.baseY === now.baseY;
+    replayScrollAnchor = same ? before : now;
   }
   return false; // xterm still performs the clear
 }
@@ -1146,18 +1166,27 @@ function findAnchorRows(buf, rows, near) {
 function restoreReplayScroll() {
   const anchor = replayScrollAnchor;
   replayScrollAnchor = null;
+  viewBeforeErase = null;
   if (!anchor || !term || typeof term.scrollToLine !== 'function') return;
   const buf = term.buffer && term.buffer.active;
   if (!buf) return;
   const byDistance = Math.max(0, buf.baseY - anchor.linesFromBottom);
-  const found = findAnchorRows(buf, anchor.rows, byDistance);
-  term.scrollToLine(found === null ? byDistance : found);
+  const top = findAnchorRows(buf, anchor.rows, byDistance);
+  // How far each part moved: what was on the live screen, and what was above it.
+  const live = findAnchorRows(buf, anchor.liveRows, buf.baseY);
+  const liveMove = live === null ? null : live - anchor.baseY;
+  const topMove = top === null ? liveMove : top - anchor.viewportY;
+  const move = anchor.linesFromBottom < term.rows && liveMove !== null ? liveMove : topMove;
+  term.scrollToLine(move === null ? byDistance : Math.max(0, anchor.viewportY + move));
   // The rebuild drops xterm's selection. Put it back on the same text, so
   // selecting upward past the lines we have doesn't lose what was selected.
   const sel = anchor.selection;
-  if (!sel || found === null || typeof term.select !== 'function') return;
-  const startRow = sel.start.y + found - anchor.viewportY;
-  const length = (sel.end.y - sel.start.y) * term.cols + sel.end.x - sel.start.x;
+  if (!sel || move === null || typeof term.select !== 'function') return;
+  // Each end moves with its own part, so a selection across a gap takes in the
+  // lines that filled it.
+  const moved = (y) => y + (y >= anchor.baseY && liveMove !== null ? liveMove : topMove);
+  const startRow = moved(sel.start.y);
+  const length = (moved(sel.end.y) - startRow) * term.cols + sel.end.x - sel.start.x;
   if (startRow >= 0 && length > 0) term.select(sel.start.x, startRow, length);
 }
 
@@ -1182,6 +1211,23 @@ function writeTerminalFrame(data) {
   });
 }
 
+// Tell crowd how much of this socket's output has arrived. For a shell, crowd
+// then hands a slow link only what it can carry soon, and can drop the rest when
+// the user presses Ctrl-C. On arrival, not once drawn: a hidden tab draws late,
+// and would hold output back for no reason. A running total, so crowd can't lose
+// count. An older crowd ignores the message.
+const TERM_ACK_BYTES = 4096; // crowd keeps at least four times this in flight
+function terminalAcks(socket) {
+  let received = 0;
+  let told = 0;
+  return (bytes) => {
+    received += bytes;
+    if (received - told < TERM_ACK_BYTES || socket.readyState !== WebSocket.OPEN) return;
+    told = received;
+    socket.send(JSON.stringify({ type: 'ack', bytes: received }));
+  };
+}
+
 function connectTerminalWs() {
   if (sessionDead) { hideTerminalSkeleton(); return; } // don't loop after an expired remote cookie (review Yellow); clear any overlay so the #679 scrim owns the screen
   // CROW-1027: this attach supersedes any queued auto-reconnect — drop it so two
@@ -1197,6 +1243,9 @@ function connectTerminalWs() {
   termWs = new WebSocket(wsURL(terminalSocketPath()));
   termWs.binaryType = 'arraybuffer';
   termWs.onopen = () => {
+    // Says that this page acks. Otherwise crowd learns it only once the first
+    // replay has arrived whole, and until then sends a flood without a limit.
+    termWs.send(JSON.stringify({ type: 'ack', bytes: 0 }));
     // Connected — this is the brief attach case, not a reconnect loop. Drop the
     // steady "Reconnecting…" treatment, reset the backoff, and (only now) arm
     // the safety auto-hide so the overlay never strands on a quiet PTY that
@@ -1226,8 +1275,10 @@ function connectTerminalWs() {
   };
   const ws = termWs;
   ws.startedAt = Date.now();
+  const ack = terminalAcks(ws);
   termWs.onmessage = (event) => {
     ws.heardAt = Date.now();
+    if (event.data instanceof ArrayBuffer) ack(event.data.byteLength);
     // The socket is still the previous session's window until the next
     // select-window. Drop those frames while the empty state is up.
     if (terminalDetached) return;
@@ -1675,6 +1726,21 @@ function healScrollback() {
   if (wait > 0) { scheduleHydrateIdle(wait); return; }
   lastHydrateAt = now;
   requestReplay(Math.max(ATTACH_REPLAY_LINES, buf.baseY - buf.viewportY + term.rows));
+}
+
+// Scroll xterm's own buffer, for the wheel and for touch.
+function scrollLocal(lines) {
+  if (lines < 0) healEmptyScrollback();
+  term.scrollLines(lines);
+}
+
+// Looking up with no history here at all. tmux scrolls several lines with one
+// `CSI n S`, and xterm doesn't keep those. After a fast command it can have
+// nothing to scroll, and then it reports no scroll, so nothing else would notice
+// that the pane has lines to show.
+function healEmptyScrollback() {
+  const buf = term.buffer && term.buffer.active;
+  if (buf && buf.baseY === 0 && !scrollbackCleared) healScrollback();
 }
 
 // The reader is at the top: fetch everything when lines are missing.
