@@ -124,9 +124,8 @@ func errorText(_ error: Error) -> String {
 /// Writes the request and returns without reading a response, so the agent
 /// doesn't wait on the daemon's reply: the app still processes the event once
 /// its serialized MainActor frees, but a busy daemon can't stall the hook up to
-/// its timeout (#903). See `SocketClient.post` for the one residual wait — a
-/// payload past the socket send buffer can still block in `write()` until the
-/// daemon drains it.
+/// its timeout (#903). See `SocketClient.post` for the one residual wait, a
+/// payload past the socket's send buffer.
 ///
 /// Falls back to `POST /rpc` when the Unix socket is unreachable and HTTP
 /// fallback is allowed (CROW-1220), matching ``rpc``.
