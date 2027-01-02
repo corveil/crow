@@ -7,10 +7,11 @@ import CrowProvider
 // MARK: - Review clone preparation (CROW-1302)
 //
 // Off-main-actor `prepareReviewClone`: clone (or reuse), restore-before-pull,
-// fetch/checkout/pull, then strip-after-pull for the reviewing agent only,
-// then write the prompt, the skill copy (frontmatter kept), and bundled
-// `settings.json` (removed first, fail-closed). Clone failure and a missing
-// prompt file throw; `git fetch` / `checkout` / `pull` stay `try?`-swallowed.
+// fetch/checkout/pull unless the new clone is at the head, then
+// strip-after-pull for the reviewing agent only, then write the prompt, the
+// skill copy (frontmatter kept), and bundled `settings.json` (removed first,
+// fail-closed). Clone failure and a missing prompt file throw; `git fetch` /
+// `checkout` / `pull` stay `try?`-swallowed.
 extension ReviewSessionController {
     /// The clone every review round of a PR shares.
     nonisolated static func reviewClonePath(devRoot: String, repoName: String, prNumber: Int) -> String {
@@ -39,7 +40,8 @@ extension ReviewSessionController {
         reviewInstructions: String? = nil,
         prMetadata: PRMetadata,
         inlinePrompt: Bool = false,
-        roundArguments: String? = nil
+        roundArguments: String? = nil,
+        gh: String = "gh"
     ) async throws -> ReviewClonePrep {
         let prTitle = prMetadata.title
         let headBranch = prMetadata.headRefName
@@ -68,15 +70,15 @@ extension ReviewSessionController {
         // build a `agent "$(cat .crow-review-prompt.md)"` command pointing at a
         // path that doesn't exist, and the agent would launch with an empty
         // prompt. Throwing here aborts session creation cleanly.
-        if !fm.fileExists(atPath: (clonePath as NSString).appendingPathComponent(".git")) {
+        let isNewClone = !fm.fileExists(atPath: (clonePath as NSString).appendingPathComponent(".git"))
+        if isNewClone {
             // A folder left without `.git` would make `gh repo clone` refuse
             // on every kickoff for this PR (crow#1863).
             try Self.clearLeftoverCloneFolder(clonePath: clonePath)
             CrowLog.info("[SessionService] Cloning \(repoSlug) into \(clonePath)")
             do {
-                try Task.checkCancellation()
-                _ = try await SessionService.runShellAsync(env: env, args: ["gh", "repo", "clone", repoSlug, clonePath])
-                try Task.checkCancellation()
+                try await Self.cloneForReview(
+                    repoSlug: repoSlug, branch: headBranch, clonePath: clonePath, devRoot: devRoot, env: env, gh: gh)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -86,7 +88,8 @@ extension ReviewSessionController {
                     userInfo: [NSLocalizedDescriptionKey: "Failed to clone \(repoSlug) into \(clonePath): \(error.localizedDescription)"]
                 )
             }
-            // The checkout below reads what `git status` would.
+            // Its files and index are written. When the clone is at the PR's
+            // head already, nothing below writes them again.
             FreshGitIndex.settleSoon(checkout: clonePath)
         }
 
@@ -182,10 +185,22 @@ extension ReviewSessionController {
                 try await bestEffortGit("git", "-C", clonePath, "checkout", "--", path)
             }
         }
-        try await bestEffortGit("git", "-C", clonePath, "fetch", "origin", headBranch)
-        try await bestEffortGit("git", "-C", clonePath, "checkout", headBranch)
-        try await bestEffortGit("git", "-C", clonePath, "pull", "origin", headBranch)
-        FreshGitIndex.settleSoon(checkout: clonePath)
+        // A clone made just now is on the PR's branch already. Unless it isn't
+        // at the head GitHub named (a fork's PR, a push in between), don't
+        // fetch it twice more.
+        var isAtHead = false
+        if isNewClone, let headRefOid {
+            let head = try? await SessionService.runShellAsync(
+                env: env, args: ["git", "-C", clonePath, "rev-parse", "HEAD"])
+            try Task.checkCancellation()
+            isAtHead = head?.trimmingCharacters(in: .whitespacesAndNewlines) == headRefOid
+        }
+        if !isAtHead {
+            try await bestEffortGit("git", "-C", clonePath, "fetch", "origin", headBranch)
+            try await bestEffortGit("git", "-C", clonePath, "checkout", headBranch)
+            try await bestEffortGit("git", "-C", clonePath, "pull", "origin", headBranch)
+            FreshGitIndex.settleSoon(checkout: clonePath)
+        }
 
         // Defense-in-depth for Codex reviews (#843 review round 5): strip any
         // committed `.codex/` from the checked-out PR head before the agent

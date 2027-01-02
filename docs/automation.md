@@ -838,6 +838,10 @@ When a session completes its work locally but no PR is linked, Crow surfaces a "
 
 A per-workspace setting (Workspaces → edit workspace → Auto-review). When on, any reviewable PR in that workspace's repos triggers a review session in the background — Crow clones into `{devRoot}/crow-reviews/`, launches Claude Code with the review prompt, and surfaces it on the review board when ready.
 
+If a workspace folder already holds a clone of the repo, the review's clone takes the commits and files from it that are also on GitHub, and downloads only the rest. The review is still of the PR's head on GitHub, and your clone is only read: unpushed commits, stashes, config and hooks stay out of the review's clone, which works without yours from then on. Crow downloads everything, as it does with no local clone, when yours is shallow, partial, small or mostly unpacked (`git gc` fixes that), or when taking from it fails.
+
+The clone is made in a hidden `.cloning-…` folder in `crow-reviews/` and moved to its place when it is complete. One that a crash left behind is removed by the first new review clone made a day or more later.
+
 ### #214 — Auto-respond to PR status changes
 
 See the **Auto-respond** toggles in the Settings tab section above. Crow watches the PR for review-changed and check-failed transitions on the standard 60-second polling cycle.
