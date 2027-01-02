@@ -226,17 +226,20 @@ final class MachineHostPicker: @unchecked Sendable {
     func checkOrg(_ d: Destination) async throws {
         guard d.expectedOrg != nil, !orgChecked.contains(d.id) else { return }
         let reply = try await perform(CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.key), d)
-        guard reply.ok else { throw corveilError(reply, d) }
+        guard reply.ok else { throw corveilError(reply, d, feature: nil) }
         if let problem = d.orgProblem(MachineDispatchService.orgID(reply.body)) {
             throw RPCError.applicationError(problem)
         }
         orgChecked.insert(d.id)
     }
 
-    func corveilError(_ reply: CorveilReply, _ d: Destination) -> RPCError {
+    /// An error reply as an RPC error. `feature` is the Corveil switch behind
+    /// the route that was asked, named when the reply says it is off; nil for
+    /// a route behind none.
+    func corveilError(_ reply: CorveilReply, _ d: Destination, feature: CorveilFeature?) -> RPCError {
         let text = MachineHeartbeat.redacting(d.errorText(reply), [d.key])
         if reply.featureDisabled {
-            return .applicationError("Corveil's dispatch is off for this org (\(text))")
+            return .applicationError("\(CorveilFeature.offText(feature)) (\(text))")
         }
         return .applicationError("\(d.baseURL) answered \(text)")
     }
@@ -272,7 +275,7 @@ final class MachineHostPicker: @unchecked Sendable {
             throw error
         }
         guard reply.ok else {
-            let error = corveilError(reply, d)
+            let error = corveilError(reply, d, feature: .dispatch)
             if Self.mayHaveArrived(reply) {
                 let text = "\(error.localizedDescription), so " + mayBeQueued
                 record("failed", text, nil)
@@ -289,7 +292,7 @@ final class MachineHostPicker: @unchecked Sendable {
     /// The owner's machines on one destination.
     func machines(_ d: Destination) async throws -> [[String: Any]] {
         let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.key), d)
-        guard reply.ok else { throw corveilError(reply, d) }
+        guard reply.ok else { throw corveilError(reply, d, feature: .machines) }
         let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
         return (object?["machines"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
     }

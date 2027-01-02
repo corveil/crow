@@ -100,8 +100,10 @@ func makeMachineDispatchHandlers(
         try await picker.perform(request, d)
     }
 
-    @Sendable func corveilError(_ reply: CorveilReply, _ d: DispatchDestination) -> RPCError {
-        picker.corveilError(reply, d)
+    @Sendable func corveilError(
+        _ reply: CorveilReply, _ d: DispatchDestination, feature: CorveilFeature?
+    ) -> RPCError {
+        picker.corveilError(reply, d, feature: feature)
     }
 
     @Sendable func machines(_ d: DispatchDestination) async throws -> [[String: Any]] {
@@ -392,7 +394,7 @@ func makeMachineDispatchHandlers(
                     throw error
                 }
                 guard reply.ok else {
-                    let error = corveilError(reply, d)
+                    let error = corveilError(reply, d, feature: .dispatch)
                     recordPick("failed", error: error.localizedDescription)
                     throw error
                 }
@@ -458,7 +460,8 @@ func makeMachineDispatchHandlers(
                             guard reply.ok,
                                   let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
                             else {
-                                lastError = corveilError(reply, d).localizedDescription
+                                // Reading a run is behind no switch of its own.
+                                lastError = corveilError(reply, d, feature: nil).localizedDescription
                                 continue
                             }
                             var out: [String: JSONValue] = [
@@ -504,9 +507,10 @@ func makeMachineDispatchHandlers(
 
 /// Where `dispatch-send` queues a run for `workspace`: the workspace as
 /// configured here, and its own gateway's destination (ADR 0020: one key per
-/// workspace), with its machine key when it has one (ADR 0057). Never another gateway's, so a workspace's name and prompt only
-/// go to its own org's Corveil. Throws, saying why, when the workspace isn't
-/// configured here or its gateway can't be used; nothing is sent then.
+/// workspace), with its machine key when it has one (ADR 0057). Never another
+/// gateway's, so a workspace's name and prompt only go to its own org's
+/// Corveil. Throws, saying why, when the workspace isn't configured here or
+/// its gateway can't be used; nothing is sent then.
 func dispatchSendDestination(
     workspace name: String, config: AppConfig, resolveSecret: (String) -> String?
 ) throws -> (workspace: String, destination: DispatchDestination) {

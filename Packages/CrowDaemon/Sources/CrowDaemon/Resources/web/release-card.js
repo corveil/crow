@@ -12,7 +12,8 @@
 //     later check that needs the operator (`later_waits`, crow#2021).
 //   - `release-get` has the open session's release in full. crowd works out
 //     its steps and words (`card`, CrowEngine's ReleaseCard); this file draws
-//     them. It is read again with every `list-sessions`.
+//     them. It is read again with every `list-sessions`. crowd works it out
+//     each time, and sends it again only when it changed (rpc.js).
 //   - `aws_waits` (inbox.js) says whether the session waits on an AWS sign-in.
 //     The sign-in buttons are the Inbox's own.
 //
@@ -127,6 +128,7 @@ function clearReleaseData() {
   releaseSessionOf.clear();
   releasePicks.clear();
   releaseActs.clear();
+  dropHeldReplies();
   renderReleaseCard();
 }
 
