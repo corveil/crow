@@ -162,7 +162,8 @@ struct TerminalCockpit: Sendable {
     /// does when a client's window changes. `refresh-client` without flags
     /// resizes nothing, so the pane gets no SIGWINCH (#637, CROW-1162). It takes
     /// a client, not a session, so look the view's client up first. A view has
-    /// one, the browser's PTY. Best-effort.
+    /// one, the browser's PTY. Best-effort. Not for after dropped output: this
+    /// leaves out the modes, which `PTYProcess.redraw` gets sent again.
     func redrawView(group: String) {
         guard let out = try? controller.run(["list-clients", "-t", group, "-F", "#{client_name}"])
         else { return }

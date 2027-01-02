@@ -1243,6 +1243,9 @@ function connectTerminalWs() {
   termWs = new WebSocket(wsURL(terminalSocketPath()));
   termWs.binaryType = 'arraybuffer';
   termWs.onopen = () => {
+    // Says that this page acks. Otherwise crowd learns it only once the first
+    // replay has arrived whole, and until then sends a flood without a limit.
+    termWs.send(JSON.stringify({ type: 'ack', bytes: 0 }));
     // Connected — this is the brief attach case, not a reconnect loop. Drop the
     // steady "Reconnecting…" treatment, reset the backoff, and (only now) arm
     // the safety auto-hide so the overlay never strands on a quiet PTY that

@@ -48,6 +48,10 @@ T.term = { rows: 40, cols: 120, buffer: { active: { baseY: 0, viewportY: 0, curs
 T.activeTerminal = { id: 't1', window: 1, agent_surface: false };
 T.connectTerminalWs();
 const first = sockets[0];
+first.onopen();
+check('the page says that it acks before it asks for the window',
+  first.sent[0].type === 'ack' && first.sent[0].bytes === 0 && first.sent.some((m) => m.type === 'select-window'));
+first.sent.length = 0;
 first.onmessage({ data: ab(T.TERM_ACK_BYTES - 1) });
 check('typing is not acked key by key', acks(first).length === 0);
 first.onmessage({ data: ab(1) });

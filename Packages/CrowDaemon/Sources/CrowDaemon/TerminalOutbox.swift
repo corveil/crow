@@ -14,9 +14,11 @@ import NIOCore
 /// `skipBacklog` drops output, and only for a client that is `limited` and has
 /// acked. Any other client gets every byte as fast as the socket takes it.
 final class TerminalOutbox: @unchecked Sendable {
-    /// Least in flight, whatever the link. Must stay well above the page's
-    /// `TERM_ACK_BYTES`, or it would wait for output that is held back here.
+    /// Least in flight, whatever the link. Must stay well above `ackSize`, or the
+    /// page would wait for output that is held back here.
     static let minWindow = 16 * 1024
+    /// The page's `TERM_ACK_BYTES`: less than this may stay unacked.
+    static let ackSize = 4096
     /// In flight until the link has been measured.
     static let firstWindow = 64 * 1024
     static let maxWindow = 16 * 1024 * 1024
@@ -26,6 +28,14 @@ final class TerminalOutbox: @unchecked Sendable {
     /// Held this long without an ack, output goes out as if there were no limit,
     /// until the next ack. A page that stopped acking must not freeze.
     static let ackPatience: TimeInterval = 10
+    /// A crowd frame is one message and can't be acked in part. While one is in
+    /// flight, the patience also covers its length at this speed.
+    static let slowestLink = 25_000.0
+    /// How long the shortest round trip counts. Then a little of what is in
+    /// flight drains and it is measured again. A link that got slower to answer
+    /// would otherwise look like a full queue, and the window would shrink for
+    /// as long as output kept coming.
+    static let roundTripAge: TimeInterval = 2
     /// A smaller backlog isn't worth a full redraw. Fast links stay below it.
     static let minSkip = 16 * 1024
     /// Reads are often a few bytes each. Queued ones are joined up to this size:
@@ -50,6 +60,8 @@ final class TerminalOutbox: @unchecked Sendable {
         let liveEnd: Int
         let at: TimeInterval
         let ackedBefore: Int
+        /// No big crowd frame was on its way, which would have delayed this one.
+        let timesTheLink: Bool
     }
 
     private let now: @Sendable () -> TimeInterval
@@ -73,6 +85,12 @@ final class TerminalOutbox: @unchecked Sendable {
     private var window = TerminalOutbox.firstWindow
     private var rate = 0.0
     private var roundTrip: TimeInterval?
+    private var roundTripAt: TimeInterval = 0
+    /// Holding until less is in flight, to measure the round trip again.
+    private var draining = false
+    /// Little was in flight here, so the next frame sent past this point gives
+    /// the round trip afresh, also when it has become longer.
+    private var measureFrom: Int? = 0
 
     private var heldSince: TimeInterval?
     private var lastAck: TimeInterval = 0
@@ -142,9 +160,11 @@ final class TerminalOutbox: @unchecked Sendable {
     }
 
     /// The page has received `total` bytes of output on this socket so far. A
-    /// running total, so a lost or repeated ack does no harm.
+    /// running total, so a lost or repeated ack does no harm. A page says 0 when
+    /// it connects: that it acks is known before the first replay has arrived.
     func acked(_ total: Int) {
         change {
+            if total == 0 { acks = true }
             let total = min(total, sentTotal)
             guard total > ackedTotal else { return }
             let time = now()
@@ -167,9 +187,14 @@ final class TerminalOutbox: @unchecked Sendable {
         let sample = Double(ackedTotal - frame.ackedBefore) / elapsed
         // One slow sample is often only output that came slowly.
         rate = max(sample, rate * 0.9)
-        let shortest = min(roundTrip ?? elapsed, elapsed)
-        roundTrip = shortest
-        window = Int(min(max(rate * (shortest + Self.queueDelay), Double(Self.minWindow)), Double(Self.maxWindow)))
+        let isFresh = measureFrom.map { frame.end > $0 } ?? false
+        if frame.timesTheLink, isFresh || elapsed <= roundTrip ?? .infinity {
+            roundTrip = elapsed
+            roundTripAt = time
+            if isFresh { measureFrom = nil }
+        }
+        let wanted = rate * ((roundTrip ?? 0) + Self.queueDelay)
+        window = Int(min(max(wanted, Double(Self.minWindow)), Double(Self.maxWindow)))
     }
 
     /// Throw away the live output that hasn't been handed to the socket. Returns
@@ -218,20 +243,37 @@ final class TerminalOutbox: @unchecked Sendable {
     }
 
     private func mustHold(_ item: Item) -> Bool {
-        item.live && _limited && acks && !outOfPatience && sentLive - ackedLive >= window
+        guard item.live, _limited, acks, !outOfPatience else {
+            draining = false
+            return false
+        }
+        if draining {
+            // A little less than the link holds: no queue, and hardly idle.
+            let enough = max(Self.ackSize, Int(rate * (roundTrip ?? 0) * 0.75))
+            if sentTotal - ackedTotal >= enough, crowdInFlight < Self.ackSize { return true }
+            draining = false
+            measureFrom = sentTotal
+        }
+        guard sentLive - ackedLive >= window else { return false }
+        draining = measureFrom == nil && now() - roundTripAt > Self.roundTripAge && crowdInFlight < Self.ackSize
+        return true
     }
+
+    /// Bytes of crowd's own frames handed over and not acked.
+    private var crowdInFlight: Int { max(0, (sentTotal - sentLive) - (ackedTotal - ackedLive)) }
 
     private func send(_ item: Item) {
         // Nothing much in flight: the next ack times the bare round trip, so a
         // link that changed is measured afresh.
-        if sentTotal - ackedTotal < Self.minWindow / 4 { roundTrip = nil }
+        if sentTotal - ackedTotal < Self.ackSize { measureFrom = sentTotal }
         sentTotal += item.data.count
         if item.live {
             sentLive += item.data.count
             queuedLive -= item.data.count
         }
         if acks {
-            inFlight.append(Sent(end: sentTotal, liveEnd: sentLive, at: now(), ackedBefore: ackedTotal))
+            inFlight.append(Sent(end: sentTotal, liveEnd: sentLive, at: now(), ackedBefore: ackedTotal,
+                                 timesTheLink: crowdInFlight < Self.ackSize))
         }
     }
 
@@ -255,7 +297,7 @@ final class TerminalOutbox: @unchecked Sendable {
                 patienceTimer = false
                 return
             }
-            let left = max(heldSince, lastAck) + ackPatience - now()
+            let left = max(heldSince, lastAck) + ackPatience + Double(crowdInFlight) / Self.slowestLink - now()
             if left > 0 {
                 wakeForPatience(after: left)
             } else {

@@ -17,6 +17,7 @@ import Testing
     private final class Writer: @unchecked Sendable {
         private let lock = NSLock()
         private var frames: [Data] = []
+        private var count = 0
         private var ended = false
         private var task: Task<Void, Never>?
 
@@ -26,10 +27,15 @@ import Testing
                 self?.end()
             }
         }
-        private func take(_ frame: Data) { lock.withLock { frames.append(frame) } }
+        private func take(_ frame: Data) {
+            lock.withLock {
+                frames.append(frame)
+                count += frame.count
+            }
+        }
         private func end() { lock.withLock { ended = true } }
         var sent: [Data] { lock.withLock { frames } }
-        var bytes: Int { sent.reduce(0) { $0 + $1.count } }
+        var bytes: Int { lock.withLock { count } }
         var isDone: Bool { lock.withLock { ended } }
         func cancel() { task?.cancel() }
     }
@@ -184,43 +190,98 @@ import Testing
         #expect(outbox.skipBacklog())
     }
 
-    /// The window follows the link: about 0.2 s plus a round trip of output.
-    @Test(arguments: [(50_000.0, 0.15, 16_384), (200_000.0, 0.15, 70_000), (12_000_000.0, 0.15, 4_200_000)])
-    func theWindowFitsTheLink(rate: Double, roundTrip: Double, expected: Int) async {
+    /// Wait until `next` has taken all it may.
+    private func settle(_ outbox: TerminalOutbox, _ writer: Writer, _ appended: Int) async {
+        for _ in 0..<1_000_000 {
+            if outbox.isHolding || writer.bytes == appended { return }
+            await Task.yield()
+        }
+        Issue.record("the writer never came to rest")
+    }
+
+    /// An endless flood over a link simulated on the test's clock: one frame at
+    /// a time at `rate`, each ack back one round trip after its frame left.
+    /// Returns bytes acked and the most in flight, for each second.
+    private func flood(
+        rate: Double, seconds: Int, roundTrip: (Double) -> Double
+    ) async -> (acked: [Int], inFlight: [Int]) {
         let clock = Clock()
         let outbox = TerminalOutbox(ackPatience: 1000, now: { clock.now })
         outbox.limited = true
-        // A link simulated on the test's clock: one frame at a time at `rate`,
-        // each ack back one round trip after its frame left.
-        var arrives: [(at: Double, total: Int)] = []
-        var total = 0, linkFree = 0.0, inFlight = 0, most = 0
-        outbox.append(Self.chunk)
-        _ = await outbox.next()
-        outbox.acked(4096)
-        total = 4096
+        outbox.acked(0)
         let writer = Writer(outbox)
-        var seen = 0
-        for _ in 0..<6000 { outbox.append(Self.chunk) }
-        for step in 0..<3000 {
-            // The writer is idle once the outbox holds.
-            #expect(await until { writer.bytes > seen || outbox.isHolding })
-            _ = await until { outbox.isHolding || writer.bytes == 6000 * 4096 }
-            let now = clock.now
-            while seen < writer.bytes {
-                seen += 4096
-                linkFree = max(linkFree, now) + 4096 / rate
-                arrives.append((linkFree + roundTrip, 4096 + seen))
+        var arrives: [(at: Double, total: Int)] = []
+        var (appended, seen, acked, linkFree) = (0, 0, 0, 0.0)
+        var ackedIn = [Int](repeating: 0, count: seconds), most = ackedIn
+        while clock.now < Double(seconds) {
+            while appended < seen + TerminalOutbox.maxWindow / 2 {
+                outbox.append(Self.chunk)
+                appended += 4096
             }
-            inFlight = 4096 + seen - total
-            if step > 1000 { most = max(most, inFlight) }
-            if arrives.isEmpty || seen >= 6000 * 4096 { break }
+            await settle(outbox, writer, appended)
+            let bytes = writer.bytes
+            while seen < bytes {
+                seen += 4096
+                linkFree = max(linkFree, clock.now) + 4096 / rate
+                arrives.append((max(linkFree + roundTrip(clock.now), arrives.last?.at ?? 0), seen))
+            }
+            most[Int(clock.now)] = max(most[Int(clock.now)], seen - acked)
             let next = arrives.removeFirst()
-            clock.advance(max(0, next.at - now))
-            total = next.total
-            outbox.acked(total)
+            clock.advance(max(0, next.at - clock.now))
+            guard clock.now < Double(seconds) else { break }
+            ackedIn[Int(clock.now)] += next.total - acked
+            acked = next.total
+            outbox.acked(acked)
         }
-        #expect(most <= expected * 3 / 2)
-        #expect(most >= expected / 2)
+        outbox.close()
+        return (ackedIn, most)
+    }
+
+    /// The window follows the link: about 0.2 s plus a round trip of output.
+    @Test(arguments: [(50_000.0, 0.15, 16_384), (200_000.0, 0.15, 70_000), (4_000_000.0, 0.15, 1_400_000)])
+    func theWindowFitsTheLink(rate: Double, roundTrip: Double, expected: Int) async {
+        let (acked, inFlight) = await flood(rate: rate, seconds: 10) { _ in roundTrip }
+        for second in 4..<10 {
+            #expect(inFlight[second] <= expected * 3 / 2)
+            #expect(Double(acked[second]) >= rate * 0.85, "the link is kept busy")
+        }
+    }
+
+    /// A link that starts to answer later looks like one with a long queue. The
+    /// window must not shrink for good: it is measured afresh.
+    @Test(arguments: [0.2, 0.3, 0.5])
+    func theWindowRecoversWhenTheRoundTripGrows(_ later: Double) async {
+        let (acked, inFlight) = await flood(rate: 1_000_000, seconds: 14) { $0 < 3 ? 0.02 : later }
+        for second in 10..<14 {
+            #expect(acked[second] >= 800_000)
+            #expect(Double(inFlight[second]) <= 1_000_000 * (later + 0.2) * 3 / 2)
+        }
+    }
+
+    /// Someone opens a shell that is already flooding, to stop it. The replay is
+    /// one message, so for seconds there is nothing to ack.
+    @Test func aFloodIsHeldBackDuringTheFirstReplay() async {
+        let clock = Clock()
+        let outbox = TerminalOutbox(ackPatience: 0.05, now: { clock.now })
+        let writer = Writer(outbox)
+        outbox.acked(0)
+        outbox.limited = true
+        let replay = Data(count: 25_000) // a second, at the slowest link allowed for
+        outbox.append(replay, live: false)
+        for _ in 0..<100 { outbox.append(Self.chunk) }
+        let held = replay.count + TerminalOutbox.firstWindow
+        #expect(await until { writer.bytes == held })
+        // Longer than the patience, but not than the replay may take.
+        clock.advance(0.5)
+        outbox.append(Self.chunk)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        #expect(writer.bytes == held)
+        #expect(outbox.skipBacklog())
+        #expect(await until { writer.sent.last == TerminalOutbox.cancelSequence })
+        // A replay that never arrives holds nothing for ever.
+        for _ in 0..<100 { outbox.append(Self.chunk) }
+        clock.advance(2)
+        #expect(await until { writer.bytes == held + 1 + 100 * 4096 })
     }
 
     @Test(arguments: ["finish", "close", "cancel"])
