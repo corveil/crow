@@ -143,6 +143,43 @@ import Testing
         #expect(!outbox.skipBacklog())
     }
 
+    /// Little is in flight, so the page's pings get through and nothing else ends
+    /// this queue. It has to be seen to, and only where it may be dropped.
+    @Test func onlyAShellThatAcksCountsAsFarBehind() async {
+        func outbox(limited: Bool, acks: Bool) -> TerminalOutbox {
+            let outbox = TerminalOutbox(maxBacklog: 20 * 4096)
+            outbox.limited = limited
+            if acks { outbox.acked(0) }
+            return outbox
+        }
+        let shell = outbox(limited: true, acks: true)
+        for _ in 0..<20 { shell.append(Self.chunk) }
+        #expect(!shell.isFarBehind)
+        shell.append(Self.chunk)
+        #expect(shell.isFarBehind)
+        #expect(shell.skipBacklog())
+        #expect(!shell.isFarBehind)
+        for other in [outbox(limited: false, acks: true), outbox(limited: true, acks: false)] {
+            for _ in 0..<100 { other.append(Self.chunk) }
+            #expect(!other.isFarBehind)
+            #expect(!other.canSkip)
+        }
+    }
+
+    /// Whoever the client is, and whatever it says, its queue ends.
+    @Test(arguments: [true, false])
+    func aQueueThatReachesTheHardLimitIsGivenUp(limited: Bool) async {
+        let outbox = TerminalOutbox(hardLimit: 20 * 4096)
+        outbox.limited = limited
+        outbox.append(Data(count: 1_000_000), live: false) // a replay doesn't count
+        for _ in 0..<20 { outbox.append(Self.chunk) }
+        #expect(!outbox.overflowed)
+        outbox.append(Self.chunk)
+        #expect(outbox.overflowed)
+        outbox.append(Self.chunk)
+        #expect(await outbox.next() == nil)
+    }
+
     /// The prompt after a 3 MB replay must not wait for the replay's ack too.
     @Test func aReplayTakesNoneOfTheWindow() async {
         let (outbox, writer) = await flooded(chunks: 0)

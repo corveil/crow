@@ -558,6 +558,8 @@ async function settled() {
     await p.until(() => p.T.termWs !== first, 60000);
     check('a dead link takes the socket and the wait with it', first.closes === 1 && p.T.replayWait === null);
     land(first, 50000);
+    check('  ... and the reader is told that the search ended with it',
+      /dropped while earlier output was loading/.test(p.window.document.querySelector('.notice-toast')?.textContent || ''));
     check('what the old socket still had is not drawn as the new one’s', p.T.replayWait === null && searched === 0);
     buf.baseY = 2000; buf.viewportY = 500;
     await p.run(1200);
