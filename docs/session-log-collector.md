@@ -552,12 +552,14 @@ final: nothing is stuck, or every review is done. So crowd leaves out:
 - `reviews`, until a board poll has read them;
 - an open session's `stuck_reasons`, until each reason its PR can give has been
   worked out once: the checks with the first poll that reads the PR, the merge
-  and rebase verdicts when the first attempt ends, which can be some polls
+  and rebase verdicts when an attempt ends in one, which can be some polls
   later. A reason that is already in the list needs no waiting for.
 
 Each reason is waited for once per start, so a later attempt doesn't hold back
-what else changes on the PR. A PR crowd can't read (deleted, no access, or a
-GitLab MR on a crowd with no GitHub workspace) keeps its session's
+what else changes on the PR, and for at most 10 minutes after the PR was read,
+since some never come: a merge GitHub keeps refusing, or a review Crow stopped
+prompting about with no agent running. A PR crowd can't read (deleted, no
+access, or a GitLab MR on a crowd with no GitHub workspace) keeps its session's
 `stuck_reasons` out until the session is done; `activity` and
 `pending_request` are still sent.
 

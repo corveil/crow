@@ -19,10 +19,12 @@ final class FleetSnapshotAfterRestartTests {
     static let prURL = "https://github.com/acme/api/pull/40"
     static let reviewURL = "https://github.com/acme/api/pull/41"
 
-    /// The PR's commits carry no Crow-Session trailer, and nothing else works.
-    struct NoTrailer: ShellRunner {
+    /// The PR's commits carry no Crow-Session trailer, and nothing else works:
+    /// with `outage`, not even reading those.
+    final class NoTrailer: ShellRunner, @unchecked Sendable {
+        var outage = false
         func run(args: [String], env: [String: String], cwd: String?) async throws -> String {
-            guard args.contains(where: { $0.hasSuffix("/pulls/40/commits") }) else {
+            guard !outage, args.contains(where: { $0.hasSuffix("/pulls/40/commits") }) else {
                 throw ShellRunnerError.nonZeroExit(exitCode: 1, output: "HTTP 502")
             }
             return #"[{"sha":"abc","commit":{"message":"Fix it"}}]"#
@@ -33,6 +35,8 @@ final class FleetSnapshotAfterRestartTests {
     let session: Session
     let tracker: IssueTracker
     let router: CommandRouter
+    let gh = NoTrailer()
+    private var now = Date()
     private var attempts: [@MainActor () async -> Void] = []
 
     init() {
@@ -43,12 +47,13 @@ final class FleetSnapshotAfterRestartTests {
             SessionLink(sessionID: session.id, label: "PR #40", url: Self.prURL, linkType: .pr),
         ]
         tracker = IssueTracker(
-            appState: appState, providerManager: ProviderManager(shellRunner: NoTrailer()), store: store)
+            appState: appState, providerManager: ProviderManager(shellRunner: gh), store: store)
         router = makeCommandRouter(
             appState: appState, store: store, git: GitManager(),
             devRoot: FileManager.default.temporaryDirectory.appendingPathComponent("fleet-\(UUID().uuidString)").path,
             cockpit: nil, tracker: tracker)
         tracker.mergeIO.spawn = { [unowned self] in attempts.append($0) }
+        tracker.mergeIO.now = { [unowned self] in now }
     }
 
     /// Set the PR to Ship, with the auto-merge watcher on.
@@ -155,5 +160,88 @@ final class FleetSnapshotAfterRestartTests {
             reviewsFetched: true)
         poll(record)
         #expect(try await reasons() == ["checks_failing"])
+    }
+
+    // MARK: - Verdicts that never come
+
+    /// Polls once a minute for `minutes`, pushing after each.
+    func run(_ pr: PRRecord, minutes: Int) async throws {
+        for _ in 0..<minutes {
+            poll(pr)
+            await runAttempts()
+            _ = try await reasons()
+            now += 60
+        }
+    }
+
+    /// Changes requested on `checks`, with every prompt about them used.
+    func stopPrompting(checks: String) -> PRRecord {
+        tracker.respondToChangesRequestedProvider = { true }
+        let reviewedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        appState.links[session.id]?[0].changesRequestedPrompts = ChangesRequestedPrompts(
+            reviewedAt: reviewedAt, prompts: ChangesRequestedPrompts.limit, lastPromptAt: reviewedAt)
+        return PRRecord(
+            number: 40, url: Self.prURL, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED",
+            reviewDecision: "CHANGES_REQUESTED", headRefName: "fix", headRefOid: "abc", baseRefName: "main",
+            repoNameWithOwner: "acme/api", checksState: checks, latestReviewStates: ["CHANGES_REQUESTED"],
+            lastChangesRequestedAt: reviewedAt, lastSubstantiveCommitAt: reviewedAt.addingTimeInterval(-60),
+            reviewsFetched: true)
+    }
+
+    /// Crow says it stopped prompting only to an idle agent, and none runs.
+    @Test func aStopWithNoAgentRunningHoldsTheListBackForTenMinutesAtMost() async throws {
+        let failing = stopPrompting(checks: "FAILURE")
+        try await run(failing, minutes: 10)
+        #expect(tracker.unsettledNeeds(for: appState.sessions[0])[.reviewStopped] == .undecided)
+        #expect(try await reasons() == ["checks_failing"])
+        // And what changes from here is sent at once.
+        try await run(stopPrompting(checks: "SUCCESS"), minutes: 1)
+        #expect(try await reasons() == [])
+    }
+
+    @Test func aStopHoldsTheListBackBeforeThat() async throws {
+        try await run(stopPrompting(checks: "FAILURE"), minutes: 9)
+        #expect(try await reasons() == nil)
+    }
+
+    @Test func aReviewSessionIsNeverPromptedSoItWaitsForNoStop() async throws {
+        appState.sessions[0].kind = .review
+        poll(stopPrompting(checks: "FAILURE"))
+        #expect(try await reasons() == ["checks_failing"])
+    }
+
+    /// An outage is retried without limit, and gives no verdict.
+    @Test func aMergeThatNeverGoesThroughHoldsTheListBackForTenMinutesAtMost() async throws {
+        ship()
+        gh.outage = true
+        let green = PRRecord(
+            number: 40, url: Self.prURL, state: "OPEN", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+            reviewDecision: "APPROVED", headRefName: "fix", headRefOid: "abc", baseRefName: "main",
+            repoNameWithOwner: "acme/api", labels: [LabelInfo(name: "crow:merge")], checksState: "SUCCESS",
+            latestReviewStates: ["APPROVED"], approvedCommitOids: ["abc"], reviewsFetched: true)
+        try await run(green, minutes: 9)
+        #expect(appState.autoMergeState[session.id] == nil)
+        #expect(try await reasons() == nil)
+        try await run(green, minutes: 1)
+        #expect(try await reasons() == [])
+    }
+
+    @Test func aPRThatIsNotReadIsWaitedForWithoutALimit() async throws {
+        #expect(try await reasons() == nil)
+        now += 3600
+        poll(nil)
+        #expect(try await reasons() == nil)
+    }
+
+    @Test func aDeletedSessionLeavesNothingBehind() async throws {
+        ship()
+        poll(pr(review: "CHANGES_REQUESTED"))
+        #expect(try await reasons() == ["checks_failing"])
+        #expect(tracker.stuckReasonsSettled.count == 1)
+        #expect(tracker.autoMerge.judgedWithoutVerdict.count == 1)
+        appState.sessions = []
+        poll(pr())
+        #expect(tracker.stuckReasonsSettled.isEmpty)
+        #expect(tracker.autoMerge.judgedWithoutVerdict.isEmpty)
     }
 }
