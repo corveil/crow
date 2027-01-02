@@ -212,7 +212,9 @@ public final class UpdateSupervisor {
     /// crash or a hang becomes a rollback, as if a person had asked for it: the
     /// build has worked since, so what it did has to be kept.
     private func keepWatch(over child: ChildProcess, _ record: inout UpdateRecord) -> WatchResult {
-        guard record.kind == .update else { return .ended(ending(child.waitUntilEnd(), of: record.to ?? record.from)) }
+        // A build gone back to has nothing behind it, so it is started again
+        // when it ends at once, not taken back.
+        guard record.kind == .update else { return .ended(serve(record.to ?? record.from, running: child)) }
         let began = Date(), until = began.addingTimeInterval(timing.watch)
         var misses = 0, answered = false
         while Date() < until {
@@ -295,20 +297,21 @@ public final class UpdateSupervisor {
     }
 
     /// Runs `build` without a trial, and again when it ends at once: nobody may
-    /// be there to start it.
-    private func serve(_ build: StagedBuild) -> Ending {
-        var attempt = 1
+    /// be there to start it. `child` is its first start, when it runs already.
+    private func serve(_ build: StagedBuild, running child: ChildProcess? = nil) -> Ending {
+        var attempt = 1, child = child
         while true {
-            if stopRequested() { return .exit(0) }
+            if child == nil, stopRequested() { return .exit(0) }
             let began = Date()
             let end: ChildEnd
             do {
-                end = try start(build, trial: nil).waitUntilEnd()
+                end = try (child ?? start(build, trial: nil)).waitUntilEnd()
             } catch {
                 log(error.localizedDescription)
                 end = .exited(1)
             }
             SupervisorSignals.child = 0
+            child = nil
             let wanted = end == .exited(0) || end == .exited(Self.handOverCode) || stopRequested()
             if wanted || attempt >= timing.starts || Date().timeIntervalSince(began) > timing.quickExit {
                 return ending(end, of: build)

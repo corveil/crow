@@ -165,7 +165,9 @@ extension CrowDaemon {
                 }
             })
         let server = Task {
-            do { try await app.runService(gracefulShutdownSignals: []) } catch is CancellationError {} catch {
+            do { try await app.runService(gracefulShutdownSignals: []) } catch {
+                // Cancelled below, it may end with an error of any kind.
+                guard !Task.isCancelled else { return }
                 endTrial(id, build, "It couldn't listen on port \(options.httpPort): \(error)")
             }
         }

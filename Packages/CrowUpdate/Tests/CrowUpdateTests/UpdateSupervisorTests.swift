@@ -212,6 +212,18 @@ import Testing
         #expect(crow.folder.active()?.previous?.build == old)
     }
 
+    /// The crash of the new build may have a cause outside it, which then hits
+    /// the old one as well. Nobody is there to start Crow again.
+    @Test func aBuildGoneBackToIsStartedAgainWhenItEndsAtOnce() throws {
+        let crow = try FakeCrow()
+        let old = try crow.build("old", trial: [Step.ready, Step.untilCommitted, "exit 1"])
+        let new = try crow.build("new", trial: [Step.ready, Step.untilCommitted, "exit 1"])
+        try crow.begin(.update, from: old, to: new)
+        #expect(crow.supervise(fallback: old) == .exit(0))
+        #expect(crow.events.suffix(3) == ["old trial --http-port 1", "old committed", "old plain --http-port 1"])
+        #expect(crow.folder.active()?.build == old)
+    }
+
     // MARK: The process around it
 
     @Test func itEndsTheWayCrowdEnds() throws {
