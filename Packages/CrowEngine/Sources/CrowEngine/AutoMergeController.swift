@@ -159,6 +159,12 @@ final class AutoMergeController {
     /// by ``runAttempt(prURL:_:)``. Internal so `@testable` tests can set it.
     var attemptsRunning: Set<String> = []
 
+    /// Sessions whose PR was judged and has no verdict to show: a draft, a
+    /// conflict or requested changes already says on the row why it doesn't
+    /// merge. Tells "judged" from "not judged yet", which
+    /// `appState.autoMergeState` holds nothing for either (crow#1928).
+    var judgedWithoutVerdict: Set<UUID> = []
+
     /// PR URLs a `retry-auto-merge` is fetching right now (CROW-1793). A
     /// second retry of the same PR is refused while the first one runs.
     var retriesRunning: Set<String> = []
@@ -309,6 +315,7 @@ final class AutoMergeController {
     /// fake provider backend, matching ``pendingMergeLabelSessions``.
     @discardableResult
     func evaluateAutoMerge(session: Session, byURL: [String: ViewerPR]) -> AutoMergeOutcome {
+        judgedWithoutVerdict.remove(session.id)
         guard let prLink = appState.links(for: session.id).first(where: { $0.linkType == .pr }) else {
             appState.autoMergeState.removeValue(forKey: session.id)
             return AutoMergeOutcome()
@@ -595,6 +602,7 @@ final class AutoMergeController {
         guard let state = reason.state(
             repo: repo, optInCommand: optInCommand, gateReasons: gateReasons) else {
             appState.autoMergeState.removeValue(forKey: session.id)
+            judgedWithoutVerdict.insert(session.id)
             clearAutoMergeBlockNotifications(prURL: pr?.url)
             return
         }

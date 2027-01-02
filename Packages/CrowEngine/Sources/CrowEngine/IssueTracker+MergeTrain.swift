@@ -48,6 +48,8 @@ extension AutoMergeController {
         if let pr, let reason = Self.autoMergeSkipReason(pr: pr, session: session) {
             if reason == .noMergeLabel ? !publishSettingNotApplied(session: session, prURL: prURL) : reason != .alreadyEnabled {
                 publishAutoMergeVerdict(reason, session: session, pr: pr)
+            } else if reason == .alreadyEnabled {
+                judgedWithoutVerdict.insert(session.id)
             }
             return outcome
         }

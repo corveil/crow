@@ -13,7 +13,8 @@ func makeSnapshotHandlers(
     rebuildScorecard: (@MainActor @Sendable () async -> Void)?,
     devRoot: String,
     ciQueue: CIQueueController? = nil,
-    mergeTrain: MergeTrain? = nil
+    mergeTrain: MergeTrain? = nil,
+    tracker: IssueTracker? = nil
 ) -> [String: CommandRouter.Handler] {
     // The explicit annotation is load-bearing, not decoration: a large
     // dictionary of closures without a contextual type blows Swift's
@@ -39,7 +40,8 @@ func makeSnapshotHandlers(
                 snapshotLiveSessions(
                     from: appState, stored: store.data, trainRepos: Set(mergeTrain?.actingRepos ?? []),
                     ciFull: CIFullChipSource(
-                        appState: appState, config: config, queue: ciQueue, train: mergeTrain))
+                        appState: appState, config: config, queue: ciQueue, train: mergeTrain),
+                    tracker: tracker)
             }
             return encodeLiveSessions(snapshots)
         },
@@ -385,6 +387,9 @@ struct LiveSessionSnapshot: Sendable {
     var prRounds: PRRoundSummary? = nil
     /// The CI chip's facts (crow#2007). Nil with `ci.fullChip` off.
     var ciFull: CIFullSnapshot? = nil
+    /// The PR's stuck reasons crowd hasn't worked out since it started, so
+    /// that they are missing says nothing yet (crow#1928).
+    var unsettledReasons: [String] = []
 }
 
 /// Walk `appState.sessions` and copy every field the live payload needs.
@@ -392,10 +397,12 @@ struct LiveSessionSnapshot: Sendable {
 /// need a consistent copy of RC / PR / watcher / analytics inputs. `stored` is
 /// where the per-PR rounds are read from, `trainRepos` where the merge train
 /// acts, and `ciFull` where the CI chip's facts are, nil with its trial flag off.
+/// `tracker` says which stuck reasons are still unsettled; without one, no PR
+/// is ever read, so all of a PR's are.
 @MainActor
 func snapshotLiveSessions(
     from appState: AppState, stored: StoreData = StoreData(), now: Date = Date(),
-    trainRepos: Set<String> = [], ciFull: CIFullChipSource? = nil
+    trainRepos: Set<String> = [], ciFull: CIFullChipSource? = nil, tracker: IssueTracker? = nil
 ) -> [LiveSessionSnapshot] {
     appState.sessions.map { session in
         let id = session.id
@@ -452,7 +459,9 @@ func snapshotLiveSessions(
             autoRebase: appState.autoRebaseState[id],
             analytics: analytics,
             prRounds: prRounds,
-            ciFull: ciFull?.snapshot(for: id)
+            ciFull: ciFull?.snapshot(for: id),
+            unsettledReasons: tracker?.unsettledStuckReasons(for: session)
+                ?? (storedPRLink == nil ? [] : IssueTracker.prStuckReasons.sorted())
         )
     }
 }
@@ -485,6 +494,9 @@ nonisolated func encodeLiveSessions(_ snapshots: [LiveSessionSnapshot]) -> [Stri
         }
         if let autoRebase = snap.autoRebase {
             entry["auto_rebase_state"] = watcherStateJSON(autoRebase)
+        }
+        if !snap.unsettledReasons.isEmpty {
+            entry["unsettled_reasons"] = .array(snap.unsettledReasons.map(JSONValue.string))
         }
         if let ciFull = snap.ciFull {
             entry["ci_full"] = ciFull.json

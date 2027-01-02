@@ -533,7 +533,8 @@ public enum MCPToolCatalog {
         description: """
             Pull requests on the Crow reviews board, grouped as in_review, \
             not_approved_yet, waiting_on_author, or recently_completed. Every field is \
-            bounded, so this is safe to call unfiltered.
+            bounded, so this is safe to call unfiltered. While `loaded` is false, Crow \
+            hasn't read the reviews since it started, so an empty list says nothing yet.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -567,6 +568,7 @@ public enum MCPToolCatalog {
                 "group_order": result["group_order"] ?? .array([]),
                 "hidden_by_filters": result["hidden_by_filters"] ?? .int(0),
                 "loading": result["loading"] ?? .bool(false),
+                "loaded": result["loaded"] ?? .bool(false),
             ])
         })
 

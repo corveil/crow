@@ -3873,7 +3873,7 @@ crow list-reviews
 crow list-reviews | jq -r '.reviews[] | select(.review_session_id == null) | .url'
 ```
 
-Returns `{"reviews": [...], "loading": bool, "unseen": N}`. Each review carries `id`, `pr_number`, `title`, `url`, `repo`, `author`, `head_branch`, `base_branch`, `is_draft`, `requested_at`, `labels`, `provider`, and `review_session_id` (`null` when no review session exists yet).
+Returns `{"reviews": [...], "loading": bool, "loaded": bool, "unseen": N}`. `loaded` is `false` until a board poll has read the reviews since crowd started; until then an empty list means they aren't known yet. Each review carries `id`, `pr_number`, `title`, `url`, `repo`, `author`, `head_branch`, `base_branch`, `is_draft`, `requested_at`, `labels`, `provider`, and `review_session_id` (`null` when no review session exists yet).
 
 ### `crow refresh-tickets`
 

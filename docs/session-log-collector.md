@@ -526,7 +526,7 @@ Per session:
 | `session_uid` | Crow's session id, the same one session-log uploads carry |
 | `name`, `kind`, `status`, `agent_kind` | as `crow list-sessions` has them |
 | `activity` | `working`, `waiting_input`, `needs_approval`, `idle` or `done` (below) |
-| `stuck_reasons` | the reasons `list_stuck_sessions` gives: `waiting_on_input`, `idle_too_long` (an hour), `checks_failing`, `auto_merge_stuck`, `auto_rebase_stuck`; empty once done |
+| `stuck_reasons` | the reasons `list_stuck_sessions` gives: `waiting_on_input`, `idle_too_long` (an hour), `checks_failing`, `auto_merge_stuck`, `auto_rebase_stuck`; empty once done. Left out while crowd hasn't worked out one of the PR's reasons since it started (below) |
 | `ticket_url`, `pr_url`, `repo` | the session's ticket, its PR (the live PR link, else its `pr` link) and repo |
 | `workspace` | the workspace the opt-in matched |
 | `parent_session_uid` | the session that spawned it, if any |
@@ -549,6 +549,25 @@ each with its title, URL and the number of items waiting on a person (at most
 on this user's review (`crow list-reviews`), with URL, title, repo and when the
 review was requested (at most 200). Either section is left out when crowd
 couldn't read it; Corveil ignores the sections it doesn't store.
+
+**Just after a start.** crowd keeps the reviews, each PR's status and its merge
+and rebase verdicts in memory only, so after a start it works them out again.
+Corveil keeps what it last had for anything left out, and takes an empty list as
+final: nothing is stuck, or every review is done. So crowd leaves out:
+
+- `reviews`, until a board poll has read them;
+- an open session's `stuck_reasons`, until each reason its PR can give has been
+  worked out once: the checks with the first poll that reads the PR, the merge
+  and rebase verdicts when an attempt ends in one, which can be some polls
+  later. A reason that is already in the list needs no waiting for.
+
+Each reason is waited for once per start, so a later attempt doesn't hold back
+what else changes on the PR, and for at most 10 minutes after the PR was read,
+since some never come: a merge GitHub keeps refusing, or a review Crow stopped
+prompting about with no agent running. A PR crowd can't read (deleted, no
+access, or a GitLab MR on a crowd with no GitHub workspace) keeps its session's
+`stuck_reasons` out until the session is done; `activity` and
+`pending_request` are still sent.
 
 **Scrubbing.** Every string in the snapshot goes through the `ActivityScrubber`
 the MCP tools use, with every destination's key added: a gateway key anywhere is

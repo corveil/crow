@@ -167,7 +167,7 @@ func makeCommandRouter(
     handlers.merge(
         makeSnapshotHandlers(
             appState: appState, store: store, rebuildScorecard: rebuildScorecard, devRoot: devRoot,
-            ciQueue: ciQueue, mergeTrain: mergeTrain)
+            ciQueue: ciQueue, mergeTrain: mergeTrain, tracker: tracker)
     ) { existing, _ in existing }
     handlers.merge(makeSecretsHandlers(devRoot: devRoot)) { existing, _ in existing }
     handlers.merge(
