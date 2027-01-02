@@ -1324,21 +1324,17 @@ function connectTerminalWs() {
   termWs.onerror = () => termWs.close(); // funnels to onclose (keeps overlay up)
 }
 
-// rpc.js found the link dead (linkDead). This socket has no polls to notice it
-// by, and once /rpc was back it would sit frozen under "Connected". Let go of
-// it, which shows "Reconnecting…", unless it brought something since `since`.
-function onTerminalLinkDead(since) {
-  if (termWs && termWs.readyState <= 1 && !(termWs.heardAt > since)) dropSocket(termWs);
-}
-
-// /rpc is open again: connect now, not at the end of a wait of up to 10 s, and
-// not with a connect the dead link swallowed.
-function onTerminalLinkBack() {
-  if (!termWs || termWs.readyState === 1) return;
-  if (termWs.readyState === 0) {
-    if (Date.now() - termWs.startedAt < 3000) return; // as new as /rpc's own
-    dropSocket(termWs);
-  }
+// /rpc went silent and has opened again on another socket (rpc.js). This socket
+// has no polls to notice a dead link by, and would sit frozen under "Connected".
+// So it starts over, and at once, not at the end of a wait of up to 10 s, unless
+// it brought something since `since`. Until /rpc is back it is left alone: the
+// link may only have stalled.
+function onTerminalLinkBack(since) {
+  if (!termWs) return;
+  if (termWs.readyState === 1 && termWs.heardAt > since) return;
+  // As new as /rpc's own.
+  if (termWs.readyState === 0 && Date.now() - termWs.startedAt < 3000) return;
+  if (termWs.readyState <= 1) dropSocket(termWs);
   connectTerminalWs();
 }
 
