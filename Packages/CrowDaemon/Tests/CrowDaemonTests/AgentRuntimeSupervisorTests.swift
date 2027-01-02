@@ -1248,12 +1248,13 @@ struct AgentRuntimeSupervisorTests {
     }
 
     private func parkSetup(
-        status: SessionStatus = .active, kind: SessionKind = .work
+        status: SessionStatus = .active, kind: SessionKind = .work,
+        timing: AgentRuntimeSupervisor.Timing = Fixture.timing
     ) async throws -> ParkSetup {
         let f = try Fixture()
         let session = f.sessions.add(kind: kind, status: status, conversation: "conv-parked")
         let clock = Clock()
-        let supervisor = f.supervisor(now: { clock.now })
+        let supervisor = f.supervisor(timing: timing, now: { clock.now })
         _ = try await supervisor.start(session: session.id)
         let runner = try #require(f.world.read { $0.runners.first })
         return ParkSetup(f: f, session: session, supervisor: supervisor, runner: runner, clock: clock)
@@ -1620,12 +1621,6 @@ struct AgentRuntimeSupervisorTests {
     func parkIsNoCrash() async throws {
         let s = try await parkSetup()
         defer { s.f.cleanUp() }
-        final class Heard: @unchecked Sendable {
-            private let lock = NSLock()
-            private var ids: [UUID] = []
-            func add(_ id: UUID) { lock.withLock { ids.append(id) } }
-            var all: [UUID] { lock.withLock { ids } }
-        }
         let heard = Heard()
         await s.supervisor.onUnexpectedExit { heard.add($0) }
         try await s.idle(for: ParkSetup.window)
@@ -1658,6 +1653,283 @@ struct AgentRuntimeSupervisorTests {
         #expect(options?["continue"] == nil)
         #expect(s.parkedAt == nil)
         #expect(s.f.sessions.read { $0.parks.last.map { $0.1 == nil } } == true)
+    }
+
+    // MARK: Typing starts a parked session's agent
+
+    /// Park it, then let the operator's typing start it: the runner typing started.
+    private func warmedSetup(
+        timing: AgentRuntimeSupervisor.Timing = Fixture.timing, configure: (@Sendable (FakeRunner) -> Void)? = nil
+    ) async throws -> (s: ParkSetup, runner: FakeRunner, parkedAt: Date) {
+        let s = try await parkSetup(timing: timing)
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        let parkedAt = try #require(s.parkedAt)
+        s.f.world.configure = configure
+        #expect(await s.supervisor.warm(session: s.session.id))
+        let runner = try #require(s.f.world.read { $0.runners.count == 2 ? $0.runners[1] : nil })
+        return (s, runner, parkedAt)
+    }
+
+    final class Heard: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [UUID] = []
+        func add(_ id: UUID) { lock.withLock { ids.append(id) } }
+        var all: [UUID] { lock.withLock { ids } }
+    }
+
+    @Test("typing starts a parked session's agent on its conversation and writes nothing; the message ends the park")
+    func warmStartsParkedSession() async throws {
+        let (s, runner, parkedAt) = try await warmedSetup()
+        defer { s.f.cleanUp() }
+        #expect(runner.frames("start").first?["options"]?.objectValue?["resume"]?.stringValue == "conv-parked")
+        #expect(await Self.eventually { runner.frames("warm").count == 1 })
+        #expect(runner.frames("message").isEmpty)
+        #expect(s.info().state == .running && s.info().warmed)
+        #expect(s.parkedAt == parkedAt, "still parked: only a message changes that")
+        #expect(s.f.sessions.read { $0.parks.count } == 1)
+
+        try await s.supervisor.send(
+            session: s.session.id, content: [.text("hi")], attachments: [], commandID: UUID(), mode: .steer)
+        #expect(runner.frames("message").count == 1)
+        #expect(runner.frames.compactMap { $0["type"]?.stringValue }.filter { ["start", "warm", "message"].contains($0) }
+            == ["start", "warm", "message"])
+        #expect(s.parkedAt == nil)
+        #expect(!s.info().warmed)
+        // From here the ordinary window counts.
+        try await s.idle(for: ParkSetup.window - 1)
+        #expect(runner.frames("shutdown").isEmpty)
+        #expect(s.f.world.read { $0.runners.count } == 2)
+    }
+
+    @Test("an agent typing started and no message used parks 5 minutes after the last key, view open or not, and stays so")
+    func unusedWarmParksAgain() async throws {
+        let (s, runner, parkedAt) = try await warmedSetup()
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        let window = AgentRuntimeSupervisor.Timing().warmedIdle
+        #expect(window == 300)
+        s.f.sessions.update { $0.viewers[id] = 1 }
+        try await s.idle(for: window - 1)
+        #expect(await s.supervisor.warm(session: id), "they type on")
+        try await s.idle(for: window - 1)
+        #expect(runner.frames("shutdown").isEmpty, "the last key counts, not the first")
+        try await s.idle(for: 1)
+        #expect(await Self.eventually { s.info().state == .stopped })
+        #expect(runner.frames("shutdown").first?["when"]?.stringValue == "now")
+        #expect(s.parkedAt == parkedAt)
+        #expect(s.f.sessions.read { $0.parks.count } == 1)
+        #expect(s.f.sessions.read { $0.notifications.isEmpty && $0.fallbacks.isEmpty })
+
+        // A hook ran for nothing once. It doesn't run again for more typing.
+        #expect(await !s.supervisor.warm(session: id))
+        #expect(s.f.world.read { $0.runners.count } == 2)
+        // After a message, typing counts again.
+        _ = try await s.supervisor.start(session: id)
+        #expect(s.parkedAt == nil)
+        try await s.idle(for: AgentRuntimeSupervisor.Timing().viewedIdle)
+        #expect(await Self.eventually { s.info().state == .stopped })
+        #expect(await s.supervisor.warm(session: id))
+        #expect(s.f.world.read { $0.runners.count } == 4)
+    }
+
+    @Test("typing leaves every other session as it is: a runner that runs, one never parked, put aside, or crash-stopped")
+    func warmLeavesTheRest() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        #expect(await !s.supervisor.warm(session: id), "its runner runs")
+        #expect(!s.info().warmed)
+        #expect(s.runner.frames("warm").isEmpty)
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        let parked = try #require(s.f.sessions.read { $0.sessions[id] })
+        func refused(_ why: String, _ change: (inout Session) -> Void) async {
+            var changed = parked
+            change(&changed)
+            s.f.sessions.update { $0.sessions[id] = changed }
+            #expect(await !s.supervisor.warm(session: id), "\(why)")
+            s.f.sessions.update { $0.sessions[id] = parked }
+        }
+        await refused("paused") { $0.status = .paused }
+        await refused("completed") { $0.status = .completed }
+        await refused("archived") { $0.status = .archived }
+        await refused("snoozed") { $0.snoozedUntil = SessionSnooze.indefiniteUntil }
+        await refused("the crash limit stopped it") { $0.agentCrashStoppedAt = s.clock.now }
+        await refused("never parked") { $0.agentParkedAt = nil }
+        await refused("nothing to resume") { $0.harnessConversationID = nil }
+        await refused("a terminal") { $0.agentRuntime = .terminal }
+        #expect(await !s.supervisor.warm(session: UUID()), "no such session")
+        #expect(s.f.world.read { $0.runners.count } == 1)
+        // The SDK runtime turned off: refused like any start, and quietly.
+        s.f.sessions.update { $0.flag = false }
+        #expect(await !s.supervisor.warm(session: id))
+        #expect(s.f.world.read { $0.runners.count } == 1)
+        #expect(s.f.sessions.read { $0.notifications.isEmpty && $0.fallbacks.isEmpty })
+    }
+
+    @Test("a start for typing that fails is no crash, runs no recovery, and the message starts its own runner")
+    func warmThatFailsCostsNothing() async throws {
+        let s = try await parkSetup(timing: Fixture.fast)
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        let heard = Heard()
+        await s.supervisor.onUnexpectedExit { heard.add($0) }
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        let parkedAt = s.parkedAt
+        s.f.world.configure = { $0.answersHello = false }
+        #expect(await !s.supervisor.warm(session: id))
+        #expect(s.parkedAt == parkedAt)
+        #expect(await !s.supervisor.warm(session: id), "not tried again for the next key")
+        #expect(s.f.world.read { $0.runners.count } == 2)
+        // The limit is 3: a counted failure would reach it here.
+        await s.supervisor.noteFailure(id, "one")
+        await s.supervisor.noteFailure(id, "two")
+        #expect(s.f.sessions.read { $0.fallbacks.isEmpty && $0.notifications.isEmpty })
+        s.f.world.configure = nil
+        #expect(try await s.supervisor.start(session: id).state == .running)
+        #expect(s.parkedAt == nil)
+        #expect(heard.all.isEmpty)
+    }
+
+    @Test("a runner that dies while the operator still types is no crash and leaves the session parked")
+    func warmedRunnerDies() async throws {
+        let (s, runner, parkedAt) = try await warmedSetup()
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        let heard = Heard()
+        await s.supervisor.onUnexpectedExit { heard.add($0) }
+        runner.crash()
+        #expect(await Self.eventually { s.info().state == .stopped })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(heard.all.isEmpty, "recovery would start it again and write a notice")
+        await s.supervisor.noteFailure(id, "one")
+        await s.supervisor.noteFailure(id, "two")
+        #expect(s.f.sessions.read { $0.fallbacks.isEmpty && $0.notifications.isEmpty })
+        #expect(s.parkedAt == parkedAt)
+        let reasons = await s.f.stored(id).compactMap { $0.event.objectValue }
+            .filter { $0["type"]?.stringValue == "session.ended" }
+            .compactMap { $0["payload"]?.objectValue?["reason"]?.stringValue }
+        #expect(!reasons.contains("crashed"))
+        #expect(await !s.supervisor.warm(session: id))
+        #expect(try await s.supervisor.start(session: id).state == .running)
+
+        // The same death once a message used it is a crash as ever.
+        let third = try #require(s.f.world.read { $0.runners.last })
+        third.crash()
+        #expect(await Self.eventually { heard.all == [id] })
+    }
+
+    @Test("a runner that refuses `warm`, or never answers it, takes the message at once",
+          arguments: [true, false])
+    func warmNeverHoldsTheMessage(refuses: Bool) async throws {
+        var timing = Fixture.timing
+        timing.command = .seconds(60)
+        let (s, runner, _) = try await warmedSetup(timing: timing) {
+            if refuses { $0.failing["warm"] = "unknown command warm" } else { $0.silent = ["warm"] }
+        }
+        defer { s.f.cleanUp() }
+        let sent = Task {
+            try await s.supervisor.send(
+                session: s.session.id, content: [.text("hi")], attachments: [], commandID: UUID(), mode: .steer)
+        }
+        #expect(await Self.eventually { runner.frames("message").count == 1 })
+        try await sent.value
+        #expect(s.parkedAt == nil)
+        #expect(s.f.sessions.read { $0.fallbacks.isEmpty && $0.notifications.isEmpty })
+    }
+
+    @Test("a message sent while typing's runner starts waits for that runner and is the only one")
+    func messageDuringWarmStart() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        s.f.world.configure = { $0.receiveDelay = 0.1 }
+        let warm = Task { await s.supervisor.warm(session: id) }
+        #expect(await Self.eventually { s.info().state == .starting })
+        #expect(s.info().warmed)
+        #expect(try await s.supervisor.start(session: id).state == .running)
+        try await s.supervisor.send(
+            session: id, content: [.text("hi")], attachments: [], commandID: UUID(), mode: .steer)
+        _ = await warm.value
+        let runner = try #require(s.f.world.read { $0.runners.count == 2 ? $0.runners[1] : nil })
+        #expect(runner.frames("start").count == 1)
+        #expect(runner.frames("message").count == 1)
+        #expect(s.parkedAt == nil)
+        #expect(!s.info().warmed)
+    }
+
+    @Test("two tabs typing at once start one runner, and its agent once")
+    func twoTabsWarmOnce() async throws {
+        let s = try await parkSetup()
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        try await s.idle(for: ParkSetup.window)
+        await s.expectParked()
+        await withTaskGroup(of: Bool.self) { group in
+            for _ in 0..<6 { group.addTask { await s.supervisor.warm(session: id) } }
+            for await answer in group { #expect(answer) }
+        }
+        let runner = try #require(s.f.world.read { $0.runners.count == 2 ? $0.runners[1] : nil })
+        #expect(await Self.eventually { runner.frames("warm").count == 1 })
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(runner.frames("warm").count == 1)
+    }
+
+    @Test("a stop, a snooze, a complete or an archive ends the agent typing started, as it does any other")
+    func warmedRunnerObeysTheOperator() async throws {
+        for change in ["stop", "snooze", "complete", "archive"] {
+            let (s, runner, parkedAt) = try await warmedSetup()
+            defer { s.f.cleanUp() }
+            let id = s.session.id
+            switch change {
+            case "stop": try await s.supervisor.stop(session: id, reason: "stopped")
+            case "snooze": s.f.sessions.update { $0.sessions[id]?.snoozedUntil = SessionSnooze.indefiniteUntil }
+            case "complete": s.f.sessions.update { $0.sessions[id]?.status = .completed }
+            default: s.f.sessions.update { $0.sessions[id]?.status = .archived }
+            }
+            try await s.idle(for: change == "complete" ? AgentRuntimeSupervisor.Timing().warmedIdle : 1)
+            #expect(await Self.eventually { s.info().state == .stopped }, "\(change)")
+            #expect(!runner.frames("shutdown").isEmpty, "\(change)")
+            #expect(s.parkedAt == parkedAt, "\(change)")
+            #expect(s.f.sessions.read { $0.parks.count } == 1, "\(change)")
+            #expect(s.f.sessions.read { $0.fallbacks.isEmpty && $0.notifications.isEmpty }, "\(change)")
+        }
+    }
+
+    @Test("an interrupt reaches an agent typing started and uses nothing; the message still goes")
+    func interruptDuringWarm() async throws {
+        let (s, runner, parkedAt) = try await warmedSetup { $0.answers["interrupt"] = ["idle": .bool(true)] }
+        defer { s.f.cleanUp() }
+        try await s.supervisor.interrupt(session: s.session.id, commandID: "stop-1")
+        #expect(runner.frames("interrupt").count == 1)
+        #expect(s.parkedAt == parkedAt)
+        try await s.supervisor.send(
+            session: s.session.id, content: [.text("hi")], attachments: [], commandID: UUID(), mode: .steer)
+        #expect(runner.frames("message").count == 1)
+    }
+
+    @Test("a crowd restart while the operator types keeps the runner, which then parks by the ordinary rule")
+    func restartDuringWarm() async throws {
+        let (s, runner, _) = try await warmedSetup()
+        defer { s.f.cleanUp() }
+        let id = s.session.id
+        await s.supervisor.detachAll()
+        let second = s.f.supervisor(now: { s.clock.now })
+        await second.bootstrap()
+        #expect(second.runnerInfo(session: id).state == .running)
+        #expect(s.parkedAt == nil)
+        #expect(await !second.warm(session: id), "it runs already")
+        try await second.send(
+            session: id, content: [.text("hi")], attachments: [], commandID: UUID(), mode: .steer)
+        #expect(runner.frames("message").count == 1)
+        #expect(s.f.world.read { $0.runners.count } == 2)
+        s.clock.advance(ParkSetup.window)
+        await second.reap()
+        #expect(await Self.eventually { second.runnerInfo(session: id).state == .stopped })
     }
 
     @Test("a crowd restart leaves a parked session parked, and clears a park a still-running runner outlived")

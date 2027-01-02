@@ -378,7 +378,14 @@ public final class AgentInputRouter {
     /// any origin, so Crow's prompts go instead of waiting for a runner.
     public func isParked(_ sessionID: UUID) -> Bool {
         guard session(sessionID)?.isAgentParked == true else { return false }
-        return Self.restartable(runnerInfo(sessionID).state)
+        let info = runnerInfo(sessionID)
+        return Self.restartable(info.state) || Self.startingForTyping(info)
+    }
+
+    /// The operator began to type and the runner is on its way up. Input
+    /// doesn't wait for a state change: `start` returns it once it runs.
+    nonisolated static func startingForTyping(_ info: AgentRunnerInfo) -> Bool {
+        info.state == .starting && info.warmed
     }
 
     /// Whether the route can take text now: the terminal's window is bound,
@@ -501,7 +508,7 @@ public final class AgentInputRouter {
             throw AgentInputError.sessionArchived(name: session.name, id: sessionID)
         }
         var info = runnerInfo(sessionID)
-        if origin.mayStartRunner(of: session), Self.restartable(info.state) {
+        if origin.mayStartRunner(of: session), Self.restartable(info.state) || Self.startingForTyping(info) {
             info = try await startStoppedRunner(session, runtime: runtime, origin: origin)
         }
         guard info.state == .running, info.connected else { throw AgentInputError.runnerDetached(name: session.name) }
@@ -575,6 +582,21 @@ public final class AgentInputRouter {
         }
         guard Self.restartable(runnerInfo(sessionID).state) else { return }
         _ = try await startStoppedRunner(session, runtime: runtime, origin: .operatorSend)
+    }
+
+    /// The operator is typing to a parked SDK session
+    /// (``Session/agentStartsWhileTyping``): start its agent, so that its
+    /// start-up runs while they type and not after they press Send. This is no
+    /// message: it wakes no snoozed session, ends no Stop and is no touch in
+    /// the attention record. Returns the start, which nobody has to wait for,
+    /// or nil when typing starts nothing: any other session, and one at its
+    /// usage limit, where the message wouldn't run.
+    @discardableResult
+    public func operatorIsTyping(sessionID: UUID) throws -> Task<Bool, Never>? {
+        guard let runtime, let session = session(sessionID) else { throw AgentInputError.sessionNotFound }
+        guard session.agentStartsWhileTyping,
+              appState.existingHookState(for: sessionID)?.runtimeStatus?.agentState != .usageLimited else { return nil }
+        return Task { await runtime.warm(session: sessionID) }
     }
 
     /// Start the session's runner for a message (crow#1685): the operator's,

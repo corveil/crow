@@ -599,6 +599,23 @@ struct AgentComposerRPCTests {
                           containing: "runs its agent in a terminal")
     }
 
+    @Test("warm-agent starts a parked session's agent, says whether it does, and sends and queues nothing")
+    func warmAgent() async throws {
+        let f = try Self.fixture()
+        #expect(try await call(f, "warm-agent") == ["warming": .bool(false)], "not parked")
+        f.base.appState.sessions[0].agentParkedAt = Date(timeIntervalSince1970: 1_000)
+        f.base.appState.sessions[0].harnessConversationID = "conv-1"
+        #expect(try await call(f, "warm-agent") == ["warming": .bool(true)])
+        for _ in 0..<200 where f.runtime.warms.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(f.runtime.warms == [f.sdk.id])
+        #expect(f.runtime.attempts.isEmpty && f.runtime.starts.isEmpty)
+        #expect(f.base.queue.state(f.sdk.id).entries.isEmpty)
+        #expect(try await call(f, "warm-agent", ["session_id": .string(f.base.base.term.id.uuidString)])
+            == ["warming": .bool(false)])
+        await expectError(f, "warm-agent", ["session_id": .string(UUID().uuidString)], containing: "not found")
+        await expectError(f, "warm-agent", ["session_id": .string("x")], containing: "session_id")
+    }
+
     @Test("set-agent-options validates against the model, applies through the runtime and keeps the mode it reports")
     func setOptions() async throws {
         let f = try Self.fixture()
