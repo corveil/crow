@@ -690,6 +690,16 @@ crow dispatch-status <run-id>                   → {run_id, status, output, err
 - A pinned run that fails a check is failed with the check's name (`workspace`, `mode`, `requester`, `url`, `agent`, `autonomy`, `prompt`, `hourly-budget`, `ticketless`, `repo`, `request`); a `--host auto` run is left for another machine. A session that hasn't appeared 15 minutes after the claim fails the run. `--prompt` with `--repo` is ticketless work, started with `spawn-child` (the receiving machine needs the SDK runtime on for work sessions).
 - `--max-concurrent` and `--per-hour` count each Corveil gateway (each org) on its own. `crow dispatch --workspace` must name a workspace configured here; the run goes only through its own gateway. `start_warning` means the session exists but its agent didn't start or the Manager didn't get its prompt.
 
+## Other Crows on Your Tailnet
+
+Your other Crows, found through Tailscale without an address or Corveil, behind the `machines.tailnet` trial flag (on at both machines, each behind `tailscale serve` on port 443).
+
+```
+crow machines peers [--refresh]                 → {version, flag, tailscale:{state, error, checked_at}, this_machine:{machine_id, label, build, protocol, node, web_url, hint}, peers:[{machine_id, label, build, protocol, web_url, node, os, owner, online, reachable, path: direct|relayed|null, last_seen_at, last_ok_at, last_error}], others:[{node, os, online, reason, error}]}
+```
+
+- `--refresh` asks every machine now; without it the answers are up to a minute old. `others` says why a machine of yours isn't a peer: `offline`, `not_asked`, `no_answer`, `not_crow` (or its trial is off), `duplicate_machine_id`, `this_machine_id`. `hint` says what keeps others from finding this one. With the flag off both lists are empty.
+
 ## Picking the Machine
 
 Pick which machine a new Manager runs on, or let Crow pick the least-loaded one (crow#1832), behind the `machines.picker` trial flag. Heartbeats then carry each machine's cores, one-minute CPU and memory. Score = weight × cores × (1 − CPU) × free memory; Automatic skips a machine that is offline, lacks the workspace or agent (or, this machine, whose own dispatch policy would refuse the run: `refused_here`), is over 95% CPU, has ≤5% memory free, is Manual only, whose sample is over 90 s old, or whose dispatch opt-in Corveil doesn't report (`dispatch_unconfirmed`: today every other machine's). A machine that stays up beats one that doesn't; a tie goes to this machine.

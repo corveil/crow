@@ -410,6 +410,12 @@ out …`). The key goes in `Authorization: Bearer`,
 as for uploads, and never into a log line: every heartbeat log line is redacted
 against every key crowd holds.
 
+While the `machines.tailnet` trial flag is on too, the body also has `web_url`,
+this machine's own Crow on your tailnet (`https://mac-mini.example.ts.net`).
+Corveil shows it only to the machine's owner. It is left out, and Corveil
+forgets it, while `tailscale serve` sends nothing to crowd
+([docs](tailnet.md#the-address-in-corveil)).
+
 - **Failures back off**: 60 s after the first, doubling to 15 minutes, and back
   to 30 s after a success.
 - **`feature_disabled` pauses the destination.** Corveil answers 404 (or 403)

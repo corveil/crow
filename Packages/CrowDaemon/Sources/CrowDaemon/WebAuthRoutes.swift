@@ -141,6 +141,11 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
     /// consent POST always demands the web password, and refuses outright when none
     /// is set.
     ///
+    /// `CrowPeerDescriptor.path` is exempt because the operator's other Crows ask
+    /// for it, and have no cookie (ADR 0055). `MachineDescriptorRoute` answers only
+    /// while its trial flag is on, and with nothing but this machine's id, label
+    /// and build.
+    ///
     /// `/fonts/<face>` is only a single safe component that is a font or the OFL
     /// text. A traversal or a script under that prefix stays gated.
     static func isBundledFont(path: String) -> Bool {
@@ -169,6 +174,7 @@ struct WebAuthMiddleware<Context: RemoteAddressRequestContext>: RouterMiddleware
             || path == "/manifest.webmanifest" || path == "/icon-192.png"
             || path == "/icon-512.png" || path == "/apple-touch-icon.png"
             || path == "/mcp"
+            || path == CrowPeerDescriptor.path
             || MCPOAuth.isOAuthPath(path)
     }
 
