@@ -26,11 +26,29 @@ public struct WorkspaceGateway: Codable, Sendable, Equatable {
     /// Not a secret — it travels to the browser unredacted — but it is written
     /// only through the local-only gateway doors, like the rest of the struct.
     public var codexUpstream: CodexUpstream?
+    /// The workspace's Corveil **machine key**, or an `op://` reference to one
+    /// (ADR 0056): what crowd sends on the dispatch calls in place of the key
+    /// in ``customHeaders``. `nil` means none is set, and dispatch uses that
+    /// key as before.
+    ///
+    /// A secret, and one no agent may hold: it can start sessions on its
+    /// owner's machines. Only crowd's dispatch code reads it
+    /// (`DispatchDestination`). It isn't a header on purpose, because every
+    /// header here is exported to the agents. No read returns it, not even
+    /// `gateway-get` with `reveal`. An empty string means "set, value
+    /// withheld" (what a browser gets), or a hand-edited value that can't be
+    /// used. It never means "none": dispatch then fails, and says so, rather
+    /// than going back to the gateway key.
+    public var machineKey: String?
 
-    public init(baseURL: String, customHeaders: [String: String], codexUpstream: CodexUpstream? = nil) {
+    public init(
+        baseURL: String, customHeaders: [String: String], codexUpstream: CodexUpstream? = nil,
+        machineKey: String? = nil
+    ) {
         self.baseURL = baseURL
         self.customHeaders = customHeaders
         self.codexUpstream = codexUpstream
+        self.machineKey = machineKey
     }
 
     /// Whether this gateway has anything to apply. A gateway whose `baseURL` is
@@ -69,10 +87,17 @@ public struct WorkspaceGateway: Codable, Sendable, Equatable {
         codexUpstream = (try? container.decodeIfPresent(String.self, forKey: .codexUpstream))
             .flatMap { $0 }
             .flatMap(CodexUpstream.init(rawValue:))
+        // Lenient for the same reason. A value that isn't a string reads as
+        // set but unusable, never as "no machine key".
+        if container.contains(.machineKey), (try? container.decodeNil(forKey: .machineKey)) != true {
+            machineKey = (try? container.decode(String.self, forKey: .machineKey)) ?? ""
+        } else {
+            machineKey = nil
+        }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case baseURL, customHeaders, codexUpstream
+        case baseURL, customHeaders, codexUpstream, machineKey
     }
 }
 
@@ -200,7 +225,8 @@ extension WorkspaceGateway {
         else { return self }
         var headers = customHeaders
         for (name, value) in headers where value == oldSecret { headers[name] = newSecret }
-        return WorkspaceGateway(baseURL: baseURL, customHeaders: headers, codexUpstream: codexUpstream)
+        return WorkspaceGateway(
+            baseURL: baseURL, customHeaders: headers, codexUpstream: codexUpstream, machineKey: machineKey)
     }
 
     /// This gateway with `stored`'s ``codexUpstream`` carried over when this one
@@ -214,6 +240,20 @@ extension WorkspaceGateway {
         guard codexUpstream == nil, let kept = stored?.codexUpstream else { return self }
         var copy = self
         copy.codexUpstream = kept
+        return copy
+    }
+
+    /// This gateway with `stored`'s ``machineKey`` carried over (ADR 0056), for
+    /// the same writers as ``carryingCodexUpstream(from:)``. Only while the base
+    /// URL stays the same: a machine key belongs to one Corveil, so it is never
+    /// sent to another address because a gateway was edited. The writers say so
+    /// when it was left behind.
+    public func carryingMachineKey(from stored: WorkspaceGateway?) -> WorkspaceGateway {
+        guard machineKey == nil, let stored, let kept = stored.machineKey,
+              CorveilGatewayMigration.normalizedBaseURL(stored.baseURL)
+                == CorveilGatewayMigration.normalizedBaseURL(baseURL) else { return self }
+        var copy = self
+        copy.machineKey = kept
         return copy
     }
 }

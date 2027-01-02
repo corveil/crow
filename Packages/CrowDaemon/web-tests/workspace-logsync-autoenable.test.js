@@ -62,7 +62,7 @@ function connectedConfig(gateway) {
   });
 }
 
-function load({ config, logSyncEnabled, gatewayOrgs }) {
+function load({ config, logSyncEnabled, gatewayOrgs, machineKeyRemoved }) {
   const dom = new JSDOM(MARKUP, {
     runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://localhost/',
   });
@@ -98,7 +98,8 @@ function load({ config, logSyncEnabled, gatewayOrgs }) {
       // The daemon flips uploadSessionLogs in the same write and reports it back.
       return Promise.resolve({
         ok: true, status: 200,
-        json: () => Promise.resolve({ saved: true, gateway_set: true, log_sync_enabled: !!logSyncEnabled }),
+        json: () => Promise.resolve({ saved: true, gateway_set: true, log_sync_enabled: !!logSyncEnabled,
+          machine_key_removed: !!machineKeyRemoved }),
       });
     }
     return Promise.resolve({ ok: false, json: () => Promise.reject(new Error('n/a')) });
@@ -231,6 +232,16 @@ const check = (name, cond) => {
     const branch = h.window.document.querySelector('.settings-subform-overlay .settings-body .st-input')
       || h.window.document.querySelector('.settings-body .st-input');
     if (branch) { branch.value = 'x/'; if (branch.oninput) branch.oninput(); }
+  }
+
+  console.log('\nA gateway change that also removed the machine key says so (ADR 0056):');
+  for (const removed of [true, false]) {
+    const h = load({ config: connectedConfig(), machineKeyRemoved: removed });
+    await openWorkspaceForm(h);
+    const note = () => byText(h.window, '.st-note', /machine key of this workspace was removed/);
+    check('no note before the change', !!note() && note().hidden === true);
+    await pickOrg(h);
+    check(removed ? 'the note shows after it' : 'no note when it was kept', note().hidden === !removed);
   }
 
   console.log('\nLazy org load / pick do not rebuild the workspace sub-form:');

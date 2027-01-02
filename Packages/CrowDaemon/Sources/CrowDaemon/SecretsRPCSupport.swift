@@ -111,7 +111,8 @@ enum SecretsRPC {
     /// paste into a ticket. Keys and the base URL always pass through.
     static func gatewayJSON(_ gateway: WorkspaceGateway?, reveal: Bool) -> [String: JSONValue] {
         guard let gateway else {
-            return ["gateway_set": .bool(false), "base_url": .string(""), "headers": .object([:])]
+            return ["gateway_set": .bool(false), "base_url": .string(""), "headers": .object([:]),
+                    "machine_key": .string("none")]
         }
         let headers = gateway.customHeaders.mapValues { JSONValue.string(reveal ? $0 : "") }
         return [
@@ -120,6 +121,113 @@ enum SecretsRPC {
             "headers": .object(headers),
             // CROW-1407: not a secret, so never redacted. `off` = Codex not routed.
             "codex_upstream": .string(gateway.codexUpstream?.rawValue ?? "off"),
+            // ADR 0056: which kind is stored. The key itself is never returned,
+            // `reveal` or not: nothing needs to read it back.
+            "machine_key": .string(machineKeyState(gateway.machineKey)),
+        ]
+    }
+
+    /// What `gateway-get` says of a stored machine key: `none`, `set`,
+    /// `op_reference`, or `unusable` (a hand-edited value without a machine
+    /// key's shape).
+    static func machineKeyState(_ stored: String?) -> String {
+        guard let stored else { return "none" }
+        if CorveilMachineKey.isReference(stored) { return "op_reference" }
+        return CorveilMachineKey.isKey(stored.trimmingCharacters(in: .whitespacesAndNewlines)) ? "set" : "unusable"
+    }
+
+    /// Whether writing `merged` over `stored` loses its machine key: the
+    /// gateway was cleared, or now points at another Corveil.
+    static func machineKeyRemoved(from stored: WorkspaceGateway?, by merged: WorkspaceGateway?) -> Bool {
+        stored?.machineKey != nil && merged?.machineKey == nil
+    }
+
+    /// What a gateway write says about the machine key it left behind or kept.
+    static func machineKeyNotes(from stored: WorkspaceGateway?, to merged: WorkspaceGateway?) -> [String: JSONValue] {
+        var out: [String: JSONValue] = ["machine_key": .string(machineKeyState(merged?.machineKey))]
+        if machineKeyRemoved(from: stored, by: merged) {
+            out["machine_key_removed"] = .bool(true)
+            out["warnings"] = .array([.string(merged == nil
+                ? "The workspace's machine key was removed with the gateway."
+                : "The workspace's machine key was removed, because it belongs to the Corveil at the old base URL. "
+                    + "Dispatch uses the gateway key until you set one with `crow gateway machine-key set`.")])
+        } else if let merged, merged.machineKey != nil, merged.customHeaders != stored?.customHeaders {
+            out["warnings"] = .array([.string(
+                "The workspace's machine key was kept. If the new gateway key is for another Corveil org, "
+                    + "replace the machine key too, with `crow gateway machine-key set`.")])
+        }
+        return out
+    }
+
+    // MARK: - gateway-machine-key-set (ADR 0056)
+
+    /// Decode `gateway-machine-key-set`: one or more workspaces, and a key or
+    /// `clear: true`. An error never quotes the key.
+    static func decodeMachineKey(_ params: [String: JSONValue]) throws -> (workspaces: [String], key: String?) {
+        let refs = try (params["workspaces"]?.arrayValue ?? []).map { value -> String in
+            guard let ref = value.stringValue?.trimmingCharacters(in: .whitespaces), !ref.isEmpty else {
+                throw DaemonRPCError.invalidParams("workspaces must be workspace names or ids")
+            }
+            return ref
+        }
+        guard !refs.isEmpty else {
+            throw DaemonRPCError.invalidParams("workspaces must name at least one workspace")
+        }
+        let given = params["key"].flatMap { $0 == .null ? nil : $0 }
+        if params["clear"]?.boolValue == true {
+            guard given == nil else { throw DaemonRPCError.invalidParams("key and clear are mutually exclusive") }
+            return (refs, nil)
+        }
+        guard let key = given?.stringValue else {
+            throw DaemonRPCError.invalidParams("key must be a machine key or an op:// reference (or pass clear: true)")
+        }
+        if let problem = CorveilMachineKey.storageProblem(key) { throw DaemonRPCError.invalidParams(problem) }
+        return (refs, key.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Store or remove the machine key on every named workspace, or on none.
+    static func applyMachineKey(
+        _ key: String?, to refs: [String], in config: inout AppConfig
+    ) throws -> [String: JSONValue] {
+        var indices: [Int] = []
+        for ref in refs {
+            let index = try resolveWorkspace(ref, in: config)
+            guard !indices.contains(index) else { continue }
+            if key != nil {
+                // The key goes only to the Corveil this workspace's gateway names.
+                guard let gateway = config.workspaces[index].gateway, RecordingStatus.hasCorveilKey(gateway) else {
+                    throw DaemonRPCError.applicationError(
+                        "Workspace \(config.workspaces[index].name) has no Corveil gateway. A machine key goes to its "
+                            + "gateway's Corveil, so set the gateway first. Nothing was changed.")
+                }
+            }
+            indices.append(index)
+        }
+        for index in indices { config.workspaces[index].gateway?.machineKey = key }
+
+        var warnings: [String] = []
+        if key != nil {
+            let off = indices.map { config.workspaces[$0] }.filter { !$0.uploadSessionLogs }.map(\.name)
+            if !off.isEmpty {
+                warnings.append("Session-log upload is off for \(off.joined(separator: ", ")), so this Mac sends and "
+                    + "takes no work there and the machine key isn't used yet.")
+            }
+            let bases = Set(indices.compactMap { config.workspaces[$0].gateway?.baseURL }
+                .map(CorveilGatewayMigration.normalizedBaseURL))
+            let others = config.workspaces.filter { w in
+                guard w.uploadSessionLogs, let gateway = w.gateway, gateway.machineKey == nil else { return false }
+                return bases.contains(CorveilGatewayMigration.normalizedBaseURL(gateway.baseURL))
+            }.map(\.name)
+            if !others.isEmpty {
+                warnings.append("Dispatch still uses the gateway key for \(others.joined(separator: ", ")), on the same "
+                    + "Corveil. Set a machine key there too before you narrow the gateway key.")
+            }
+        }
+        return [
+            "saved": .bool(true),
+            "machine_key": .string(machineKeyState(key)),
+            "workspaces": .array(indices.map { .string(config.workspaces[$0].name) }),
+            "warnings": .array(warnings.map(JSONValue.string)),
         ]
     }
 

@@ -4426,7 +4426,7 @@ crow gateway get --workspace Corveil --reveal
 | `--workspace` | one of   | Target a workspace's gateway (name or UUID)          |
 | `--reveal`    | no       | Print header values instead of blanking them         |
 
-Returns `{"gateway_set": true, "base_url": "...", "headers": {...}, "codex_upstream": "off"}`, plus `workspace_id` / `workspace_name` for a workspace target.
+Returns `{"gateway_set": true, "base_url": "...", "headers": {...}, "codex_upstream": "off", "machine_key": "none"}`, plus `workspace_id` / `workspace_name` for a workspace target.
 
 ### `crow gateway set`
 
@@ -4477,9 +4477,11 @@ crow gateway set --workspace corveil --base-url https://corveil.io \
 
 Returns `{"saved": true, "gateway_set": true, "codex_upstream": "…"}`. `crow gateway get` reports `codex_upstream` too (`off` when Codex is not routed); it is not a secret, so it is never blanked.
 
+A workspace's [machine key](#crow-gateway-machine-key-set) is kept while the base URL stays the same. A new base URL removes it, and the answer then has `"machine_key_removed": true` and a warning.
+
 ### `crow gateway clear`
 
-Remove a gateway. Agents launched afterwards fall back to vanilla Anthropic (the env vars are explicitly unset, so a global `~/.zshrc` export cannot leak in).
+Remove a gateway, and its machine key with it. Agents launched afterwards fall back to vanilla Anthropic (the env vars are explicitly unset, so a global `~/.zshrc` export cannot leak in).
 
 ```bash
 crow gateway clear --manager
@@ -4490,6 +4492,37 @@ crow gateway clear --workspace Corveil
 | ------------- | -------- | ------------------------------------------- |
 | `--manager`   | one of   | Target the Manager AI gateway               |
 | `--workspace` | one of   | Target a workspace's gateway (name or UUID) |
+
+### `crow gateway machine-key set`
+
+Set or replace the Corveil machine key `crowd` sends on the dispatch calls in place of the gateway key. What it may do, and how to create, replace and revoke one, is in [Dispatch](dispatch.md#the-key-it-uses). No agent gets it, and no command prints it: `crow gateway get` shows `machine_key` as `none`, `set`, `op_reference` or `unusable` (a hand-edited value), also with `--reveal`.
+
+```bash
+crow gateway machine-key set --workspace Corveil            # asks for the key, without showing it
+printf '%s' "$KEY" | crow gateway machine-key set --workspace Corveil --stdin
+crow gateway machine-key set --workspace Corveil --workspace Acme \
+  --op-reference "op://Private/Crow machine key/credential"
+```
+
+| Flag             | Required | Description                                                       |
+| ---------------- | -------- | ----------------------------------------------------------------- |
+| `--workspace`    | yes      | Workspace name or UUID (repeatable). All are changed, or none     |
+| `--stdin`        | no       | Read the key from stdin instead of asking                         |
+| `--op-reference` | no       | Store an `op://` reference, read when the key is needed           |
+
+There is no flag for the key itself: it would be in your shell history and in `ps`. A workspace needs a Corveil gateway first. Returns `{"saved": true, "machine_key": "set", "workspaces": ["Corveil"], "warnings": []}`. A warning names a workspace where dispatch is still without one.
+
+### `crow gateway machine-key clear`
+
+Remove the machine key from this machine. Dispatch uses the gateway key again. This doesn't revoke the key: do that in Corveil.
+
+```bash
+crow gateway machine-key clear --workspace Corveil
+```
+
+| Flag          | Required | Description                         |
+| ------------- | -------- | ----------------------------------- |
+| `--workspace` | yes      | Workspace name or UUID (repeatable) |
 
 Returns `{"saved": true, "gateway_set": false}`.
 

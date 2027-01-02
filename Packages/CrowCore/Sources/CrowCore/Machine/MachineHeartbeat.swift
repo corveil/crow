@@ -300,11 +300,13 @@ public enum MachineHeartbeat {
     }
 
     /// `text` with every non-empty secret replaced, so a message can't carry a
-    /// key into a log line even if a server echoed one back.
+    /// key into a log line even if a server echoed one back. Anything else
+    /// shaped like a Corveil credential goes too: a run token, say, or another
+    /// gateway's key.
     public static func redacting(_ text: String, _ secrets: [String]) -> String {
-        secrets.reduce(text) { text, secret in
+        TranscriptRedactor.redact(secrets.reduce(text) { text, secret in
             let s = secret.trimmingCharacters(in: .whitespacesAndNewlines)
             return s.isEmpty ? text : text.replacingOccurrences(of: s, with: "[redacted]")
-        }
+        })
     }
 }

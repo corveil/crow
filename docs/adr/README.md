@@ -92,3 +92,4 @@ Don't delete the old file. Update its `Status` to `Superseded by NNNN` and point
 | 0053 | [crowd sends Web Push itself, to devices that turn it on](./0053-web-push-from-crowd.md) | Accepted | 2026-12-29 |
 | 0054 | [crowd posts an agent's last reply to a webhook, and the agent isn't told](./0054-webhooks-for-finished-sessions.md) | Accepted | 2026-12-29 |
 | 0055 | [crowd finds your other Crows through Tailscale, and a public descriptor says which Crow answers](./0055-find-other-crows-on-tailscale.md) | Accepted | 2027-01-02 |
+| 0056 | [crowd dispatches with a key of its own, and no agent ever holds it](./0056-machine-key-for-dispatch.md) | Accepted | 2027-01-02 |

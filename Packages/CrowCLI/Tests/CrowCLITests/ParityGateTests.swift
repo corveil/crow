@@ -144,7 +144,8 @@ struct ParityGateTests {
     /// hide behind an unpopulated container.
     static func parityProbeConfig() -> AppConfig {
         let gateway = WorkspaceGateway(
-            baseURL: "https://gw.example", customHeaders: ["X-Probe": "1"], codexUpstream: .auto)
+            baseURL: "https://gw.example", customHeaders: ["X-Probe": "1"], codexUpstream: .auto,
+            machineKey: "op://Probe/Corveil/machine-key")
         return AppConfig(
             workspaces: [
                 WorkspaceInfo(

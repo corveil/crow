@@ -267,6 +267,7 @@ enum RPCLanePolicy {
         "workspace-edit": .fixed(.config),
         "workspace-remove": .fixed(.config),
         "gateway-set": .fixed(.config),
+        "gateway-machine-key-set": .fixed(.config),
         "web-password-set": .fixed(.config),
         "logsync-set": .fixed(.config),
         // MCP tokens live in config.json, so they share its lane — two concurrent

@@ -106,13 +106,14 @@ struct MCPSessionActivityTests {
         #expect(past["next_offset"] == .null)
     }
 
-    @Test("A key is redacted also where two pages meet")
-    func fullReplyRedacts() throws {
-        let key = "sk-citadel-TESTTESTTESTTESTTESTTEST"
+    @Test("A key is redacted also where two pages meet", arguments: [
+        "sk-citadel-TESTTESTTESTTESTTESTTEST", "crv_machine_TESTTEST" + String(repeating: "0f", count: 20),
+    ])
+    func fullReplyRedacts(_ key: String) throws {
         let text = String(repeating: "a", count: MCPToolCatalog.maxActivityReplyChars - 12) + " " + key + " end"
         for offset in [0, MCPToolCatalog.maxActivityReplyChars] {
             let page = try #require(reply([Self.event("assistant", text)], offset: offset)?.objectValue?["text"]?.stringValue)
-            #expect(!page.contains("sk-citadel") && !page.contains("TESTTEST"), "\(page.suffix(60))")
+            #expect(!page.contains("sk-citadel") && !page.contains("crv_") && !page.contains("TESTTEST"), "\(page.suffix(60))")
         }
     }
 

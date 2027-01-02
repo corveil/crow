@@ -10,8 +10,9 @@ import FoundationNetworking
 ///
 /// While `machines.identity` and `machines.dispatch` are on and the operator
 /// opted this machine in (`crow machine dispatch enable`), every 15 s it asks
-/// each Corveil destination (the heartbeat's: a gateway an uploading
-/// workspace sends to) for claimable `crow-session` runs, reads each one, and
+/// each Corveil destination (``DispatchDestination``: a gateway an uploading
+/// workspace sends to, asked with the workspace's machine key when it has one,
+/// ADR 0056) for claimable `crow-session` runs, reads each one, and
 /// runs ``MachineDispatchPolicy`` on it. Each destination is polled by its
 /// own task, so one gateway's queue or slow answers never delay another's:
 ///
@@ -101,6 +102,7 @@ actor MachineDispatchService {
     struct DestinationState: Sendable, Equatable {
         var baseURL: String
         var workspaces: [String]
+        var keyKind: DispatchDestination.KeyKind
         var userID: String?
         /// The org the key belongs to (`whoami`'s `org_id`), when Corveil
         /// says.
@@ -136,7 +138,7 @@ actor MachineDispatchService {
     private let effects: Effects
 
     private var idleReason: String? = "not started"
-    private var destinations: [MachineHeartbeatService.Destination] = []
+    private var destinations: [DispatchDestination] = []
     private var states: [String: DestinationState] = [:]
     private var signature: String?
     /// An opted-in workspace's Corveil key is an `op://` reference whose read
@@ -354,8 +356,8 @@ actor MachineDispatchService {
     /// that can't be read, or a gateway's rejected key, never holds up or
     /// drops another gateway. A test's pass (`waitForKeys`) waits for them.
     private func refreshDestinations(_ config: AppConfig, waitForKeys: Bool = false) async {
-        let sig = MachineHeartbeatService.signature(config)
-        var resolution = keys.destinations(in: config)
+        let sig = DispatchDestination.signature(config)
+        var resolution = keys.dispatchDestinations(in: config)
         // Each reference in its own task: one that takes its full timeout
         // holds up no other gateway's read.
         for reference in resolution.toRead.sorted() where keyReads[reference] == nil {
@@ -367,7 +369,7 @@ actor MachineDispatchService {
         }
         if waitForKeys, !keyReads.isEmpty {
             for task in Array(keyReads.values) { await task.value }
-            resolution = keys.destinations(in: config)
+            resolution = keys.dispatchDestinations(in: config)
         }
         let resolved = resolution.list, unresolved = resolution.unresolved
         if unresolved && !anyUnresolved {
@@ -381,14 +383,15 @@ actor MachineDispatchService {
         let served = Set(resolved.flatMap(\.workspaces))
         unreadKeyWorkspaces = config.workspaces.compactMap { workspace in
             guard workspace.uploadSessionLogs, !served.contains(workspace.name), let gateway = workspace.gateway,
-                  MachineHeartbeatService.hasKeyReference(gateway) else { return nil }
+                  DispatchDestination.hasKeyReference(workspace) else { return nil }
             var base = gateway.baseURL.trimmingCharacters(in: .whitespaces)
             if base.hasSuffix("/") { base.removeLast() }
             return (base, workspace.name)
         }
         var next: [String: DestinationState] = [:]
         for d in resolved {
-            var state = states[d.id] ?? DestinationState(baseURL: d.baseURL, workspaces: d.workspaces)
+            var state = states[d.id] ?? DestinationState(
+                baseURL: d.baseURL, workspaces: d.workspaces, keyKind: d.keyKind)
             state.workspaces = d.workspaces
             next[d.id] = state
         }
@@ -400,25 +403,36 @@ actor MachineDispatchService {
     }
 
     private func poll(
-        _ d: MachineHeartbeatService.Destination, machineID: String,
+        _ d: DispatchDestination, machineID: String,
         settings: MachineDispatchSettings, installed: [String], inputs: String
     ) async {
         let at = now()
         states[d.id]?.lastPollAt = at
         failedSincePoll.remove(d.id)
+        // A machine key that can't be used: nothing is sent, and no other key
+        // is tried in its place.
+        if let problem = d.keyProblem {
+            failed(d, reply: nil, message: problem)
+            return
+        }
 
         // Whose key this is: a run's requester must be that user.
         if states[d.id]?.userID == nil
             || at.timeIntervalSince(states[d.id]?.whoamiAt ?? .distantPast) >= Self.whoamiTTL {
-            guard let reply = await send(CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.apiKey), d) else {
+            guard let reply = await send(CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.key), d) else {
                 return
             }
             guard reply.ok, let user = Self.userID(reply.body) else {
                 failed(d, reply: reply)
                 return
             }
+            let org = Self.orgID(reply.body)
+            if let problem = d.orgProblem(org) {
+                failed(d, reply: nil, message: problem)
+                return
+            }
             states[d.id]?.userID = user
-            states[d.id]?.orgID = Self.orgID(reply.body)
+            states[d.id]?.orgID = org
             states[d.id]?.whoamiAt = at
         }
 
@@ -433,7 +447,7 @@ actor MachineDispatchService {
             machineID: machineID, workspaces: routable, agents: MachineHeartbeat.advertised(agentKinds: installed))
         let limit = states[d.id]?.listLimit ?? Self.listLimit
         guard let reply = await send(
-            CorveilDispatchAPI.listClaimable(baseURL: d.baseURL, apiKey: d.apiKey, caps: caps, limit: limit), d)
+            CorveilDispatchAPI.listClaimable(baseURL: d.baseURL, apiKey: d.key, caps: caps, limit: limit), d)
         else { return }
         guard reply.ok else {
             failed(d, reply: reply)
@@ -464,7 +478,7 @@ actor MachineDispatchService {
             // began: the rest of its runs aren't read.
             guard pollGoesOn(d.id) else { return }
             guard let fetched = await send(
-                CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: row.id), d) else { return }
+                CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.key, runID: row.id), d) else { return }
             if fetched.status == 404 { continue }
             guard fetched.ok, let run = CrowSessionRun.parseOne(fetched.body), run.id == row.id else {
                 failed(d, reply: fetched)
@@ -499,7 +513,7 @@ actor MachineDispatchService {
         return min(maxListLimit, max(listLimit, listed + listLimit))
     }
 
-    private func noteListed(_ count: Int, asked: Int, _ d: MachineHeartbeatService.Destination) {
+    private func noteListed(_ count: Int, asked: Int, _ d: DispatchDestination) {
         guard var state = states[d.id] else { return }
         state.listLimit = Self.nextListLimit(listed: count, asked: asked)
         let full = count >= Self.maxListLimit
@@ -551,7 +565,7 @@ actor MachineDispatchService {
     }
 
     private func consider(
-        _ run: CrowSessionRun, destination polled: MachineHeartbeatService.Destination, installed: [String]
+        _ run: CrowSessionRun, destination polled: DispatchDestination, installed: [String]
     ) async {
         // Decide from the config, opt-in and destinations as they are now,
         // not as `tick` read them before this poll's waits on Corveil: a
@@ -644,10 +658,10 @@ actor MachineDispatchService {
     /// 502, 503, 504), backs the whole gateway off, as a failed listing
     /// does, and ends its poll.
     private func claim(
-        _ run: CrowSessionRun, destination d: MachineHeartbeatService.Destination, machineID: String
+        _ run: CrowSessionRun, destination d: DispatchDestination, machineID: String
     ) async -> Claim? {
         guard let reply = await send(CorveilDispatchAPI.claim(
-            baseURL: d.baseURL, apiKey: d.apiKey, runID: run.id,
+            baseURL: d.baseURL, apiKey: d.key, runID: run.id,
             workerID: CorveilDispatchAPI.workerID(machineID: machineID), leaseSeconds: Self.leaseSeconds), d)
         else { return nil }
         if Self.gatewayTrouble.contains(reply.status) {
@@ -655,7 +669,7 @@ actor MachineDispatchService {
             return nil
         }
         guard reply.ok else {
-            let text = redacted(reply.errorText, d)
+            let text = redacted(d.errorText(reply), d)
             let previous = claimRefused[run.id]
             let wait = previous.map { min($0.wait * 2, Self.maxClaimRetry) } ?? Self.claimRetry
             claimRefused[run.id] = (d.id, now().addingTimeInterval(wait), wait, text)
@@ -663,7 +677,7 @@ actor MachineDispatchService {
                 log("[dispatch] couldn't claim run \(run.id): \(text); the poll tries again in "
                     + "\(Int(wait / 60)) minutes, then less often")
             }
-            if reply.status == 401 { keys.reject(d.apiKey) }
+            if reply.status == 401 { keys.reject(d.key) }
             return nil
         }
         claimRefused[run.id] = nil
@@ -673,7 +687,7 @@ actor MachineDispatchService {
     }
 
     private func claimAndRefuse(
-        _ run: CrowSessionRun, destination d: MachineHeartbeatService.Destination, machineID: String,
+        _ run: CrowSessionRun, destination d: DispatchDestination, machineID: String,
         check: String, reason: String
     ) async {
         guard let claimed = await claim(run, destination: d, machineID: machineID) else { return }
@@ -698,7 +712,7 @@ actor MachineDispatchService {
     /// Claim `run` and start it in the background. Returns the error text when
     /// the claim failed.
     private func claimAndStart(
-        _ run: CrowSessionRun, plan: DispatchPlan, destination d: MachineHeartbeatService.Destination,
+        _ run: CrowSessionRun, plan: DispatchPlan, destination d: DispatchDestination,
         machineID: String, approvedBy: String?
     ) async -> String? {
         guard let claimed = await claim(run, destination: d, machineID: machineID) else {
@@ -778,7 +792,7 @@ actor MachineDispatchService {
     }
 
     private func runStart(
-        _ run: CrowSessionRun, plan: DispatchPlan, destination d: MachineHeartbeatService.Destination,
+        _ run: CrowSessionRun, plan: DispatchPlan, destination d: DispatchDestination,
         machineID: String, token: String?
     ) async {
         let lease = keepLease(run.id, destination: d, machineID: machineID, token: token)
@@ -985,7 +999,7 @@ actor MachineDispatchService {
     /// poll every ``completionRepoll``, and the entry stays in flight.
     private func finish(
         _ entry: inout DispatchLedgerEntry, session: (id: UUID, name: String),
-        destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
+        destination d: DispatchDestination, machineID: String, token: String?,
         autonomy problem: AutonomyProblem? = nil
     ) async {
         entry.sessionID = session.id.uuidString
@@ -1035,7 +1049,7 @@ actor MachineDispatchService {
     /// when the reason holds local detail, or the reason itself.
     private func fail(
         _ entry: inout DispatchLedgerEntry, _ reason: String, toSender: String? = nil,
-        destination d: MachineHeartbeatService.Destination, machineID: String, token: String?
+        destination d: DispatchDestination, machineID: String, token: String?
     ) async {
         entry.state = .failed
         entry.error = reason
@@ -1073,7 +1087,7 @@ actor MachineDispatchService {
     /// was lost is checked against the run: if Corveil shows it completed
     /// with this session, the earlier try landed.
     private func deliverCompletion(
-        _ runID: String, destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
+        _ runID: String, destination d: DispatchDestination, machineID: String, token: String?,
         output: [String: String]? = nil, error: String? = nil, sessionID: UUID? = nil
     ) async -> CompletionOutcome {
         var wait = Self.completionRetry
@@ -1100,11 +1114,11 @@ actor MachineDispatchService {
     }
 
     private func complete(
-        _ runID: String, destination d: MachineHeartbeatService.Destination, machineID: String, token: String?,
+        _ runID: String, destination d: DispatchDestination, machineID: String, token: String?,
         output: [String: String]? = nil, error: String? = nil
     ) async -> CompletionOutcome {
         let request = CorveilDispatchAPI.complete(
-            baseURL: d.baseURL, credential: token ?? d.apiKey, runID: runID,
+            baseURL: d.baseURL, credential: token ?? d.key, runID: runID,
             workerID: CorveilDispatchAPI.workerID(machineID: machineID), output: output, error: error)
         guard let request else { return .refused("the gateway's base URL is not an http(s) URL") }
         let reply: CorveilReply
@@ -1115,16 +1129,17 @@ actor MachineDispatchService {
             return .unreachable(redacted(MachineHeartbeatService.describe(error), d))
         }
         if reply.ok { return .accepted }
-        let text = redacted(reply.errorText, d)
+        // With the claim's run token, a 401 is about the token, not the key.
+        let text = redacted(token == nil ? d.errorText(reply) : reply.errorText, d)
         if reply.status == 408 || reply.status == 429 || reply.status >= 500 { return .unreachable(text) }
         return .refused(text)
     }
 
     /// Whether Corveil shows `runID` completed with `sessionID`.
     private func completedWith(
-        _ runID: String, sessionID: UUID, destination d: MachineHeartbeatService.Destination
+        _ runID: String, sessionID: UUID, destination d: DispatchDestination
     ) async -> Bool {
-        guard let request = CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.apiKey, runID: runID),
+        guard let request = CorveilDispatchAPI.getRun(baseURL: d.baseURL, apiKey: d.key, runID: runID),
               let (status, body) = try? await transport.perform(request), (200..<300).contains(status),
               let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               let state = object["status"] as? String, ["completed", "succeeded"].contains(state)
@@ -1169,7 +1184,7 @@ actor MachineDispatchService {
     /// cancelled. Not on the injected clock: a test's clock that jumps ahead
     /// would spin it.
     private func keepLease(
-        _ runID: String, destination d: MachineHeartbeatService.Destination, machineID: String, token: String?
+        _ runID: String, destination d: DispatchDestination, machineID: String, token: String?
     ) -> Task<Void, Never> {
         let transport = self.transport
         return Task {
@@ -1177,7 +1192,7 @@ actor MachineDispatchService {
                 try? await Task.sleep(for: .seconds(Self.leaseRenewal))
                 if Task.isCancelled { return }
                 guard let request = CorveilDispatchAPI.heartbeat(
-                    baseURL: d.baseURL, credential: token ?? d.apiKey, runID: runID,
+                    baseURL: d.baseURL, credential: token ?? d.key, runID: runID,
                     workerID: CorveilDispatchAPI.workerID(machineID: machineID), leaseSeconds: Self.leaseSeconds)
                 else { return }
                 _ = try? await transport.perform(request)
@@ -1240,7 +1255,7 @@ actor MachineDispatchService {
     }
 
     private func resume(
-        _ start: DispatchLedgerEntry, destination d: MachineHeartbeatService.Destination, machineID: String
+        _ start: DispatchLedgerEntry, destination d: DispatchDestination, machineID: String
     ) async {
         // The claim's token, kept in the ledger: a Corveil that requires it
         // refuses the API key on the heartbeat and the completion.
@@ -1294,7 +1309,7 @@ actor MachineDispatchService {
         let config: AppConfig
         let record: MachineIdentityRecord
         let settings: MachineDispatchSettings
-        let destination: MachineHeartbeatService.Destination
+        let destination: DispatchDestination
     }
 
     enum CurrentStateProblem: Error {
@@ -1334,7 +1349,7 @@ actor MachineDispatchService {
         case .failure(let problem):
             return .failure(problem)
         case .success(let (config, record, settings)):
-            guard MachineHeartbeatService.signature(config) == signature else { return .failure(.changing) }
+            guard DispatchDestination.signature(config) == signature else { return .failure(.changing) }
             guard let d = destinations.first(where: { $0.id == destinationID }) else { return .failure(.gone) }
             return .success(CurrentState(config: config, record: record, settings: settings, destination: d))
         }
@@ -1459,6 +1474,8 @@ actor MachineDispatchService {
             .object([
                 "base_url": .string(s.baseURL),
                 "workspaces": .array(s.workspaces.map(JSONValue.string)),
+                // Which key its calls carry, never the key (ADR 0056).
+                "credential": .string(s.keyKind.rawValue),
                 "last_poll_at": Self.iso(s.lastPollAt),
                 "last_ok_at": Self.iso(s.lastOKAt),
                 "next_poll_at": Self.iso(s.nextPollAt),
@@ -1538,7 +1555,7 @@ actor MachineDispatchService {
 
     /// Send `request`. Nil (logged, backed off) when it couldn't be built or
     /// sent.
-    private func send(_ request: URLRequest?, _ d: MachineHeartbeatService.Destination) async -> CorveilReply? {
+    private func send(_ request: URLRequest?, _ d: DispatchDestination) async -> CorveilReply? {
         guard let request else {
             failed(d, reply: nil, message: "the gateway's base URL is not an http(s) URL")
             return nil
@@ -1552,7 +1569,7 @@ actor MachineDispatchService {
         }
     }
 
-    private func succeeded(_ d: MachineHeartbeatService.Destination) {
+    private func succeeded(_ d: DispatchDestination) {
         guard var state = states[d.id] else { return }
         let at = now()
         if state.failures > 0 || state.paused != nil {
@@ -1566,11 +1583,11 @@ actor MachineDispatchService {
         states[d.id] = state
     }
 
-    private func failed(_ d: MachineHeartbeatService.Destination, reply: CorveilReply?, message: String? = nil) {
+    private func failed(_ d: DispatchDestination, reply: CorveilReply?, message: String? = nil) {
         failedSincePoll.insert(d.id)
         guard var state = states[d.id] else { return }
         let at = now()
-        let text = redacted(reply?.errorText ?? message ?? "failed", d)
+        let text = redacted(reply.map(d.errorText) ?? message ?? "failed", d)
         state.lastError = text
         if reply?.featureDisabled == true {
             if state.paused == nil {
@@ -1581,7 +1598,7 @@ actor MachineDispatchService {
         } else {
             if reply?.status == 401 {
                 // This gateway's key only: no other gateway's is read again.
-                keys.reject(d.apiKey)
+                keys.reject(d.key)
                 state.userID = nil
             }
             state.failures += 1
@@ -1609,8 +1626,8 @@ actor MachineDispatchService {
         polling[destinationID] = nil
     }
 
-    private func redacted(_ text: String, _ d: MachineHeartbeatService.Destination) -> String {
-        MachineHeartbeat.redacting(text, destinations.map(\.apiKey) + [d.apiKey])
+    private func redacted(_ text: String, _ d: DispatchDestination) -> String {
+        MachineHeartbeat.redacting(text, destinations.map(\.key) + [d.key])
     }
 
     static func userID(_ body: Data) -> String? {
@@ -1637,7 +1654,7 @@ actor MachineDispatchService {
     /// never answers (or a Corveil that sends no `org_id`) leaves such a run
     /// queued, never started: only the destination serving a run's
     /// workspace starts it.
-    func sameOrgWorkspaces(_ d: MachineHeartbeatService.Destination) -> [String] {
+    func sameOrgWorkspaces(_ d: DispatchDestination) -> [String] {
         let org = states[d.id]?.orgID
         let resolved = destinations.filter { other in
             guard other.id != d.id, other.baseURL == d.baseURL else { return false }

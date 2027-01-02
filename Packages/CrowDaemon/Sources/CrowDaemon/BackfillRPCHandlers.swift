@@ -54,6 +54,7 @@ func makeBackfillHandlers(devRoot: String) -> [String: CommandRouter.Handler] {
                 }
                 let logSync = config.logSync ?? LogSyncConfig()
                 let service = BackfillService(devRoot: devRoot)
+                let machineKeys = DispatchDestination.storedMachineKeys(config)
 
                 // Selection: an explicit UID list (what the Settings table sends),
                 // or a `select` selector over a fresh scan scoped to this
@@ -110,7 +111,8 @@ func makeBackfillHandlers(devRoot: String) -> [String: CommandRouter.Handler] {
                 for session in toUpload {
                     let outcome = await service.upload(
                         session: session, upload: upload,
-                        maxUploadBytes: max(1, logSync.maxUploadBytes))
+                        maxUploadBytes: max(1, logSync.maxUploadBytes),
+                        machineKeys: machineKeys)
                     results.append(outcome)
                 }
                 return [

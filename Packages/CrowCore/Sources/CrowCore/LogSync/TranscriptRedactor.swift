@@ -7,11 +7,15 @@ import Foundation
 /// upload it unchanged. Two passes run over the raw NDJSON bytes:
 ///
 /// 1. **Known secrets.** Each value in `secrets` (the session's own gateway
-///    key, which is also the key log sync uploads with) is replaced wherever it
-///    appears, whatever its shape.
-/// 2. **The Corveil key shape.** `sk-citadel-` followed by at least
+///    key, which is also the key log sync uploads with, and the stored machine
+///    keys) is replaced wherever it appears, whatever its shape.
+/// 2. **The Corveil credential shapes.** `sk-citadel-` followed by at least
 ///    ``minimumTokenLength`` key characters (`[A-Za-z0-9_-]`) is replaced, so a
-///    key from another workspace, or a rotated one, is caught too.
+///    key from another workspace, or a rotated one, is caught too. So is the
+///    `crv_` family (ADR 0056): `crv_`, a kind in lowercase letters and digits,
+///    `_`, and at least ``minimumFamilyTokenLength`` of `[A-Za-z0-9._-]`. That
+///    covers machine keys, agent keys, run tokens and OAuth tokens, the rule
+///    Corveil redacts by.
 ///
 /// Both are replaced with ``replacement``, which is plain ASCII with no quote
 /// or backslash, so every NDJSON line stays valid JSON and the line count is
@@ -23,6 +27,14 @@ public enum TranscriptRedactor {
 
     /// The prefix every Corveil virtual key starts with.
     public static let corveilKeyPrefix = "sk-citadel-"
+
+    /// What every other Corveil credential starts with, before its kind
+    /// (`crv_machine_…`, `crv_run_…`, `crv_at_…`).
+    public static let corveilFamilyPrefix = "crv_"
+
+    /// Characters after `crv_<kind>_` needed to count as a credential. Longer
+    /// than ``minimumTokenLength``: `crv_agent_key_prefix` is a name in code.
+    public static let minimumFamilyTokenLength = 16
 
     /// Key characters after ``corveilKeyPrefix`` needed to count as a key.
     /// Short enough to catch a printed key prefix (`sk-citadel-0a1b2c3d4`),
@@ -68,6 +80,17 @@ public enum TranscriptRedactor {
             }
         }
 
+        let family = Array(corveilFamilyPrefix.utf8)
+        for start in occurrences(of: family, in: bytes).map(\.lowerBound) {
+            var end = start + family.count
+            while end < bytes.count, isKindByte(bytes[end]) { end += 1 }
+            guard end > start + family.count, end < bytes.count, bytes[end] == 0x5F else { continue }
+            end += 1
+            let token = end
+            while end < bytes.count, isKeyByte(bytes[end]) || bytes[end] == 0x2E { end += 1 }
+            if end - token >= minimumFamilyTokenLength { ranges.append(start..<end) }
+        }
+
         guard !ranges.isEmpty else { return Result(data: data, count: 0) }
 
         // Merge overlapping or touching matches, then rebuild in one pass.
@@ -106,6 +129,26 @@ public enum TranscriptRedactor {
             toolCallCount: transcript.toolCallCount,
             truncated: transcript.truncated,
             gzipped: false), result.count)
+    }
+
+    /// Whether `text` holds the start of a Corveil credential: a cheap check
+    /// before ``redact(_:secrets:)`` on text that almost never has one.
+    public static func mayHoldCredential(_ text: String) -> Bool {
+        text.contains(corveilFamilyPrefix) || text.contains(corveilKeyPrefix)
+    }
+
+    /// `text` with everything shaped like a Corveil credential replaced, and
+    /// each of `secrets`.
+    public static func redact(_ text: String, secrets: [String] = []) -> String {
+        guard mayHoldCredential(text) || secrets.contains(where: { !$0.isEmpty && text.contains($0) }) else {
+            return text
+        }
+        let result = redact(Data(text.utf8), secrets: secrets)
+        return result.count > 0 ? String(decoding: result.data, as: UTF8.self) : text
+    }
+
+    private static func isKindByte(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x7A)
     }
 
     private static func isKeyByte(_ b: UInt8) -> Bool {

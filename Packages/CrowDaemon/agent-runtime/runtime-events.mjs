@@ -553,6 +553,9 @@ function count(n) {
 }
 
 const SECRET_PATTERNS = [
+  // Corveil's credentials: gateway keys, and the crv_ family (machine keys, run and OAuth tokens).
+  /sk-citadel-[A-Za-z0-9_-]{8,}/g,
+  /crv_[a-z0-9]+_[A-Za-z0-9._-]{16,}/g,
   /sk-ant-[A-Za-z0-9_-]+/g,
   /sk-[A-Za-z0-9]{20,}/g,
   /(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi,

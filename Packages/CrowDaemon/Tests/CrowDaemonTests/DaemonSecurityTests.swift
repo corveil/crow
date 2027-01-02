@@ -1135,7 +1135,7 @@ import CrowPersistence
         // `gateway-get` with reveal returns the gateway auth headers, and
         // `web-password-set` from a remote peer would let it change the password
         // gating remote access.
-        for method in ["gateway-get", "gateway-set", "web-password-get", "web-password-set"] {
+        for method in ["gateway-get", "gateway-set", "gateway-machine-key-set", "web-password-get", "web-password-set"] {
             let req = JSONRPCRequest(id: 1, method: method, params: [
                 "target": .string("manager"),
             ])

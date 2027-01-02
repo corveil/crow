@@ -112,18 +112,20 @@ enum SecretRoutes {
                 return json(["error": "a valid workspaceId is required"], status: .badRequest)
             }
             do {
-                let outcome: Result<(found: Bool, set: Bool, logSync: Bool), GatewayValidationError>
+                let outcome: Result<(found: Bool, set: Bool, logSync: Bool, keyGone: Bool), GatewayValidationError>
                     = try ConfigStore.withConfigLock {
                         var c = ConfigStore.loadConfig(devRoot: devRoot) ?? AppConfig()
                         guard let idx = c.workspaces.firstIndex(where: { $0.id == uid }) else {
-                            return .success((false, false, false))
+                            return .success((false, false, false, false))
                         }
                         let resolved = resolveGatewayWrite(
                             body: body.gatewayBody, config: c, stored: c.workspaces[idx].gateway)
                         guard case .success(let merged) = resolved else {
                             // Carry the validation failure out; the success type is unused.
-                            return resolved.map { _ in (found: true, set: false, logSync: false) }
+                            return resolved.map { _ in (found: true, set: false, logSync: false, keyGone: false) }
                         }
+                        let keyGone = SecretsRPC.machineKeyRemoved(
+                            from: c.workspaces[idx].gateway, by: merged)
                         c.workspaces[idx].gateway = merged
                         // Enabling an org for a workspace opts it into log upload, which
                         // reuses this same derived gateway for destination + credential
@@ -133,7 +135,7 @@ enum SecretRoutes {
                             body: body.gatewayBody, resolvedGateway: merged)
                         if enableLogSync { c.workspaces[idx].uploadSessionLogs = true }
                         try ConfigStore.saveConfig(c, devRoot: devRoot)
-                        return .success((true, merged != nil, enableLogSync))
+                        return .success((true, merged != nil, enableLogSync, keyGone))
                     }
                 switch outcome {
                 case .failure(let e):
@@ -142,6 +144,9 @@ enum SecretRoutes {
                     guard r.found else { return json(["error": "workspace not found"], status: .notFound) }
                     return json([
                         "saved": true, "gateway_set": r.set, "log_sync_enabled": r.logSync,
+                        // ADR 0056: another Corveil, or no gateway, so the
+                        // workspace's machine key went too. The page says so.
+                        "machine_key_removed": r.keyGone,
                     ])
                 }
             } catch let e as GatewayValidationError {
@@ -433,7 +438,9 @@ enum SecretRoutes {
         return .success(WorkspaceGateway(baseURL: incoming.baseURL, customHeaders: headers)
             // CROW-1407: a base-URL or header edit keeps the Codex opt-in; only an
             // explicit change (`crow gateway set --codex-upstream`) moves it.
-            .carryingCodexUpstream(from: incoming.codexUpstream == nil ? stored : incoming))
+            .carryingCodexUpstream(from: incoming.codexUpstream == nil ? stored : incoming)
+            // ADR 0056: so does the machine key, while the base URL stays the same.
+            .carryingMachineKey(from: stored))
     }
 
     /// Resolve the gateway a `/config/*-gateway` POST should store, given the
@@ -454,7 +461,7 @@ enum SecretRoutes {
         if let orgId = body?.orgId?.trimmingCharacters(in: .whitespaces), !orgId.isEmpty {
             // CROW-1407: re-picking an org must not drop the Codex opt-in.
             return deriveOrgGateway(orgId: orgId, connection: config.corveilConnection)
-                .map { $0?.carryingCodexUpstream(from: stored) }
+                .map { $0?.carryingCodexUpstream(from: stored).carryingMachineKey(from: stored) }
         }
         return buildGateway(body).flatMap { mergingPreservedHeaders(incoming: $0, stored: stored) }
     }

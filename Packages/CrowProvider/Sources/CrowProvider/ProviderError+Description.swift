@@ -60,14 +60,15 @@ extension ProviderError: LocalizedError {
     }
 
     /// Credential shapes that could plausibly ride along in CLI output: GitHub
-    /// and GitLab tokens, Corveil/OpenAI-style `sk-` keys, and HTTP auth
-    /// header values. Nothing Crow builds puts one there today; this is the
-    /// backstop for whatever a CLI decides to echo.
+    /// and GitLab tokens, Corveil/OpenAI-style `sk-` keys, Corveil's `crv_`
+    /// credentials, and HTTP auth header values. Nothing Crow builds puts one
+    /// there today; this is the backstop for whatever a CLI decides to echo.
     private static let secretPatterns = [
         "\\bgh[pousr]_[A-Za-z0-9]{16,}",
         "\\bgithub_pat_[A-Za-z0-9_]{16,}",
         "\\bglpat-[A-Za-z0-9_-]{16,}",
         "\\bsk-[A-Za-z0-9_-]{16,}",
+        "\\bcrv_[a-z0-9]+_[A-Za-z0-9._-]{16,}",
         "(?i)\\b(?:bearer|basic|token)\\s+[A-Za-z0-9._~+/=-]{16,}",
     ]
 

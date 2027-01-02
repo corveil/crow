@@ -81,7 +81,7 @@ final class MachinePickLog: @unchecked Sendable {
 /// router: `machines-list`, `dispatch-send`, `machines-weight-set` and the
 /// `create-manager` host route share its key cache, sampler and log.
 final class MachineHostPicker: @unchecked Sendable {
-    typealias Destination = MachineHeartbeatService.Destination
+    typealias Destination = DispatchDestination
 
     let devRoot: String
     let identity: MachineIdentityStore
@@ -90,6 +90,8 @@ final class MachineHostPicker: @unchecked Sendable {
     /// `op://` reads kept a few minutes (``DispatchSecretCache``).
     let secrets: DispatchSecretCache
     let log: MachinePickLog
+    /// The machine keys whose org was checked (``checkOrg(_:)``).
+    private let orgChecked = CheckedDestinations()
     private let sampler: HostResourceSampler?
     let defaultLabel: @Sendable () -> String
     private let defaultAlwaysOn: @Sendable () -> Bool
@@ -124,6 +126,13 @@ final class MachineHostPicker: @unchecked Sendable {
         self.now = now
     }
 
+    private final class CheckedDestinations: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: Set<String> = []
+        func contains(_ id: String) -> Bool { lock.withLock { ids.contains(id) } }
+        func insert(_ id: String) { lock.withLock { _ = ids.insert(id) } }
+    }
+
     func isOn(_ config: AppConfig) -> Bool { ExperimentFlags.isOn(.machinesPicker, in: config) }
 
     // MARK: Corveil
@@ -134,7 +143,7 @@ final class MachineHostPicker: @unchecked Sendable {
     func destinations(of group: AppConfig) async -> (list: [Destination], unresolved: Bool) {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let (list, unresolved) = MachineHeartbeatService.destinations(
+                let (list, unresolved) = DispatchDestination.all(
                     in: group, resolveSecret: self.secrets.resolveSecret)
                 continuation.resume(returning: (list, unresolved))
             }
@@ -154,6 +163,7 @@ final class MachineHostPicker: @unchecked Sendable {
     }
 
     func perform(_ request: URLRequest?, _ d: Destination) async throws -> CorveilReply {
+        if let problem = d.keyProblem { throw RPCError.applicationError(problem) }
         guard let request else {
             throw RPCError.applicationError("the gateway's base URL is not an http(s) URL")
         }
@@ -209,8 +219,22 @@ final class MachineHostPicker: @unchecked Sendable {
         reply.status == 502 || reply.status == 504
     }
 
+    /// Refuses a machine key of another org than the workspace's gateway,
+    /// before a prompt is sent with it (``DispatchDestination/orgProblem(_:)``).
+    /// Asks `whoami` once for each key, and only where the gateway's org is
+    /// known.
+    func checkOrg(_ d: Destination) async throws {
+        guard d.expectedOrg != nil, !orgChecked.contains(d.id) else { return }
+        let reply = try await perform(CorveilDispatchAPI.whoami(baseURL: d.baseURL, apiKey: d.key), d)
+        guard reply.ok else { throw corveilError(reply, d) }
+        if let problem = d.orgProblem(MachineDispatchService.orgID(reply.body)) {
+            throw RPCError.applicationError(problem)
+        }
+        orgChecked.insert(d.id)
+    }
+
     func corveilError(_ reply: CorveilReply, _ d: Destination) -> RPCError {
-        let text = MachineHeartbeat.redacting(reply.errorText, [d.apiKey])
+        let text = MachineHeartbeat.redacting(d.errorText(reply), [d.key])
         if reply.featureDisabled {
             return .applicationError("Corveil's dispatch is off for this org (\(text))")
         }
@@ -231,7 +255,14 @@ final class MachineHostPicker: @unchecked Sendable {
     ) async throws -> [String: JSONValue] {
         let reply: CorveilReply
         do {
-            reply = try await perform(CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.apiKey, body: body), d)
+            try await checkOrg(d)
+        } catch {
+            // Before the run is sent: whatever went wrong, nothing is queued.
+            record("failed", error.localizedDescription, nil)
+            throw error
+        }
+        do {
+            reply = try await perform(CorveilDispatchAPI.enqueue(baseURL: d.baseURL, apiKey: d.key, body: body), d)
         } catch let lost as Unanswered where lost.mayHaveArrived {
             let text = "Crow didn't hear back from \(lost.baseURL) (\(lost.reason)), so " + mayBeQueued
             record("failed", text, nil)
@@ -257,7 +288,7 @@ final class MachineHostPicker: @unchecked Sendable {
 
     /// The owner's machines on one destination.
     func machines(_ d: Destination) async throws -> [[String: Any]] {
-        let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.apiKey), d)
+        let reply = try await perform(CorveilDispatchAPI.machines(baseURL: d.baseURL, apiKey: d.key), d)
         guard reply.ok else { throw corveilError(reply, d) }
         let object = try? JSONSerialization.jsonObject(with: reply.body) as? [String: Any]
         return (object?["machines"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
@@ -298,6 +329,13 @@ final class MachineHostPicker: @unchecked Sendable {
             all.errors += part.errors
             all.asked += part.asked
             all.unresolved = all.unresolved || part.unresolved
+        }
+        // Two keys on one Corveil list the same machines: a workspace with a
+        // machine key beside one still on the gateway key (ADR 0056), say.
+        var listed: Set<String> = []
+        all.rows = all.rows.filter { row in
+            guard let id = row.machine["id"] as? String else { return true }
+            return listed.insert("\(row.baseURL)\n\(id)").inserted
         }
         return all
     }
@@ -784,7 +822,7 @@ func makeCreateManagerHostRoute(
             // This machine by hand needs nothing from the gateway: no answer
             // could change the choice, and a silent one would hold up a start
             // here. The pick log then lists only this machine.
-            let found: (list: [MachineCandidate], destination: MachineHeartbeatService.Destination?, problem: String?)
+            let found: (list: [MachineCandidate], destination: DispatchDestination?, problem: String?)
             if ["this", "local"].contains(host.lowercased()) {
                 found = ([picker.thisMachine(route: .local, config: config)], nil, nil)
             } else {
@@ -967,7 +1005,7 @@ func makeSpawnChildHostRoute(
             // would hold up a start here. The pick log then lists this
             // machine alone.
             let automatic = host.lowercased() == "auto"
-            let found: (list: [MachineCandidate], destination: MachineHeartbeatService.Destination?, problem: String?)
+            let found: (list: [MachineCandidate], destination: DispatchDestination?, problem: String?)
             if automatic || ["this", "local"].contains(host.lowercased()) {
                 found = ([picker.thisMachine(route: .local, config: config)], nil, nil)
             } else {

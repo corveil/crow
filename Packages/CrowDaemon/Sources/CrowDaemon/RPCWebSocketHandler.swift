@@ -402,7 +402,7 @@ enum RPCWebSocketHandler {
             // the worktree path). Restrict to loopback callers — a remote web
             // session must not spawn host processes (CROW-749).
             return "opening host apps is local-only"
-        case "gateway-get", "gateway-set", "web-password-get", "web-password-set":
+        case "gateway-get", "gateway-set", "gateway-machine-key-set", "web-password-get", "web-password-set":
             // Secret reads *and* writes (CROW-815) — see the doc comment above.
             return "gateway and web-password management is local-only"
         case "mcp-token-list", "mcp-token-mint", "mcp-token-revoke":

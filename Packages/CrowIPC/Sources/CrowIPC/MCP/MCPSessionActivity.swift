@@ -412,7 +412,7 @@ extension MCPToolCatalog {
 
 /// Cleans every string `get_session_activity` returns.
 ///
-/// - Corveil gateway keys are redacted with `TranscriptRedactor`'s key-shape
+/// - Corveil credentials are redacted with `TranscriptRedactor`'s shape
 ///   pass, the one log sync applies before upload (CROW-1484). The web Chat path
 ///   applies nothing; this is the off-box path, so it does.
 /// - The RPC's own transcript path, should any event quote it, is replaced:
@@ -434,11 +434,7 @@ struct ActivityScrubber {
     static let worktreePlaceholder = "<worktree>"
 
     func clean(_ text: String) -> String {
-        var out = text
-        if out.contains(TranscriptRedactor.corveilKeyPrefix) || secrets.contains(where: { !$0.isEmpty && out.contains($0) }) {
-            let redacted = TranscriptRedactor.redact(Data(out.utf8), secrets: secrets)
-            if redacted.count > 0 { out = String(decoding: redacted.data, as: UTF8.self) }
-        }
+        var out = TranscriptRedactor.redact(text, secrets: secrets)
         if let localPath, !localPath.isEmpty, out.contains(localPath) {
             out = out.replacingOccurrences(of: localPath, with: MCPToolCatalog.transcriptPathPlaceholder)
         }

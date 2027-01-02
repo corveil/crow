@@ -54,7 +54,8 @@ cat > "$DEV_ROOT/.claude/config.json" <<'JSON'
         "customHeaders": {
           "x-citadel-api-key": "op://Vault/Citadel/api_key",
           "x-plain": "literal-value"
-        }
+        },
+        "machineKey": "op://Vault/Machine/key"
       }
     },
     {
@@ -112,6 +113,10 @@ check "auto-mode server stays off settings.local.json (CROW-1426)" "0" "$(grep -
 # store for re-runs) but the bearer reference scheme must be gone.
 contains "resolved secret in env" "$(cat "$settings")" "RESOLVED-SECRET-for-op://Vault/Citadel/api_key"
 contains "both headers serialized in env" "$(cat "$settings")" "x-plain: literal-value"
+# ADR 0056: the workspace's machine key never reaches an agent.
+check "no machine key in settings.local.json" "0" "$(grep -ciE 'machine' "$settings" || true)"
+check "no machine key in the resolved headers or launch line" "0" \
+  "$([[ "$WS_CUSTOM_HEADERS$prefix" == *[Mm]achine* ]] && echo 1 || echo 0)"
 # The file caches a resolved bearer token, so it must be owner-only (0600).
 check "settings.local.json is 0600" "600" "$(stat -f '%Lp' "$settings" 2>/dev/null || stat -c '%a' "$settings")"
 # CROW-1484: CLAUDE_ENV_FILE names the script that unsets the headers before

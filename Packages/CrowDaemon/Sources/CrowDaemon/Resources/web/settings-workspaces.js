@@ -39,6 +39,9 @@
 
   // ---- Workspace sub-form -------------------------------------------------
 
+  // The workspace whose last gateway change also removed its machine key.
+  let machineKeyRemovedFor = null;
+
   const SESSION_LOGS_NEED_GATEWAY = 'Turn on the AI Gateway for this workspace first — the upload reuses its URL and credential.';
   const SESSION_LOGS_HELP_ON = 'Uploads this workspace’s coding-session transcripts to Corveil, reusing its AI-gateway URL and credential (no second key or host needed). That’s the only setting required — collector timing and size limits live under Settings → General → Session logs.';
   const SESSION_LOGS_HELP_OFF = 'Turn on the AI Gateway for this workspace above first — the upload reuses its URL and credential.';
@@ -238,9 +241,18 @@
       // desktop editor, not part of Save (`preservingSecrets` restores the stored
       // gateway on set-config, so the blank header the org path leaves is never
       // written back).
+      // The write says when the workspace's machine key went with the old
+      // gateway (ADR 0056). It is set and replaced only with the crow CLI.
+      const keyNote = S.readonlyNote('The machine key of this workspace was removed with its old gateway. '
+        + 'To set one again, run crow gateway machine-key set.');
+      keyNote.hidden = machineKeyRemovedFor !== d.id;
+      const noteMachineKey = (res) => {
+        machineKeyRemovedFor = res && res.machine_key_removed ? d.id : null;
+        keyNote.hidden = !machineKeyRemovedFor;
+      };
       const applyManual = async (g) => {
-        await S.postConfig('/config/workspace-gateway',
-          Object.assign({ workspaceId: d.id }, g ? { baseURL: g.baseURL, headers: g.customHeaders } : { clear: true }));
+        noteMachineKey(await S.postConfig('/config/workspace-gateway',
+          Object.assign({ workspaceId: d.id }, g ? { baseURL: g.baseURL, headers: g.customHeaders } : { clear: true })));
         d.gateway = g;
         // Manual write/clear is not an org pick — drop the cached selection so
         // the rebuilt dropdown does not keep showing the last org (#1213 review).
@@ -264,6 +276,7 @@
           // clobber the server's opt-in back off.
           postOrg: async (orgId) => {
             const res = await S.postConfig('/config/workspace-gateway', { workspaceId: d.id, orgId });
+            noteMachineKey(res);
             if (res && res.log_sync_enabled) {
               d.uploadSessionLogs = true;
               const ws = (S.cfg.workspaces || []).find((w) => w.id === d.id);
@@ -284,6 +297,7 @@
       } else {
         body.appendChild(manual);
       }
+      body.appendChild(keyNote);
     }
 
     // Session-log upload opt-in (CROW-1066; sole opt-in since CROW-1070). A plain

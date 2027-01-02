@@ -22,6 +22,36 @@ private let validUUID = "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
     #expect(try WebPassword.parseAsRoot(["clear"]) is WebPasswordClear)
 }
 
+// MARK: - Machine key (ADR 0056)
+
+@Test func machineKeyGroupRoutesToSubcommands() throws {
+    let set = try #require(try Gateway.parseAsRoot(
+        ["machine-key", "set", "--workspace", "Acme", "--workspace", "Beta", "--stdin"]) as? GatewayMachineKeySet)
+    #expect(set.stdin)
+    #expect(set.target.params["workspaces"] == .array([.string("Acme"), .string("Beta")]))
+    #expect(try Gateway.parseAsRoot(["machine-key", "clear", "--workspace", "Acme"]) is GatewayMachineKeyClear)
+    let ref = try GatewayMachineKeySet.parse(["--workspace", "Acme", "--op-reference", "op://V/Item/key"])
+    #expect(ref.opReference == "op://V/Item/key")
+}
+
+@Test func machineKeySetNeedsAWorkspaceAndOneSource() {
+    let key = "crv_machine_" + String(repeating: "0f", count: 24)
+    for bad in [
+        [], ["--workspace", " "], ["--workspace", "Acme", "--stdin", "--op-reference", "op://V/I/k"],
+        ["--manager"], ["--workspace", "Acme", "--key", key],
+    ] {
+        #expect(throws: (any Error).self) { _ = try GatewayMachineKeySet.parse(bad) }
+    }
+    // The key itself where its reference goes: refused, and not echoed.
+    do {
+        _ = try GatewayMachineKeySet.parse(["--workspace", "Acme", "--op-reference", key])
+        Issue.record("a key was taken as a reference")
+    } catch {
+        #expect(!GatewayMachineKeySet.fullMessage(for: error).contains(key))
+    }
+    #expect(throws: (any Error).self) { _ = try GatewayMachineKeyClear.parse([]) }
+}
+
 // MARK: - Target selector
 
 @Test func gatewayGetParsesManagerTarget() throws {

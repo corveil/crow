@@ -93,6 +93,9 @@ Every subcommand and flag the `crow` binary accepts, generated from the commands
 | [`crow gateway`](#crow-gateway) | Manage AI gateways (local-only) |
 | [`crow gateway clear`](#crow-gateway-clear) | Remove a gateway |
 | [`crow gateway get`](#crow-gateway-get) | Show a gateway's base URL and header names |
+| [`crow gateway machine-key`](#crow-gateway-machine-key) | Manage the Corveil key a workspace's dispatch uses (local-only) |
+| [`crow gateway machine-key clear`](#crow-gateway-machine-key-clear) | Remove a workspace's machine key; dispatch uses the gateway key again |
+| [`crow gateway machine-key set`](#crow-gateway-machine-key-set) | Set or replace a workspace's machine key |
 | [`crow gateway set`](#crow-gateway-set) | Set a gateway's base URL and headers |
 | [`crow generate-docs`](#crow-generate-docs) | Regenerate the generated CLI reference from ArgumentParser metadata |
 | [`crow get-agent-options`](#crow-get-agent-options) | Show the model, effort and permission mode an SDK session runs with |
@@ -1732,10 +1735,10 @@ The flag must have a trial (crow flag on). A later verdict on the same trial rep
 Manage AI gateways (local-only).
 
 ```
-crow gateway <get|set|clear>
+crow gateway <get|set|clear|machine-key>
 ```
 
-Subcommands: [`get`](#crow-gateway-get), [`set`](#crow-gateway-set), [`clear`](#crow-gateway-clear).
+Subcommands: [`get`](#crow-gateway-get), [`set`](#crow-gateway-set), [`clear`](#crow-gateway-clear), [`machine-key`](#crow-gateway-machine-key).
 
 ---
 
@@ -1769,6 +1772,60 @@ Header values are blanked by default so the output is safe to share. Pass --reve
 | `--manager` | — | no | Target the Manager AI gateway |
 | `--workspace` | `<workspace>` | no | Target a workspace's AI gateway (workspace name or UUID) |
 | `--reveal` | — | no | Print header values instead of blanking them |
+
+---
+
+## `crow gateway machine-key`
+
+Manage the Corveil key a workspace's dispatch uses (local-only).
+
+```
+crow gateway machine-key <set|clear>
+```
+
+A machine key may only list, claim, complete and send its owner's own Crow sessions. With one set, crowd sends it on the dispatch calls in place of the gateway key, and it never reaches an agent. Without one, dispatch uses the gateway key. `crow gateway get` says whether one is set; no command prints it.
+
+Subcommands: [`set`](#crow-gateway-machine-key-set), [`clear`](#crow-gateway-machine-key-clear).
+
+---
+
+## `crow gateway machine-key clear`
+
+Remove a workspace's machine key; dispatch uses the gateway key again.
+
+```
+crow gateway machine-key clear [--workspace <workspace> ...]
+```
+
+This doesn't revoke the key: do that in Corveil, also when a Mac is lost.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` _(repeatable)_ | no | Workspace name or UUID (repeatable) |
+
+---
+
+## `crow gateway machine-key set`
+
+Set or replace a workspace's machine key.
+
+```
+crow gateway machine-key set [--workspace <workspace> ...] [--stdin] [--op-reference <op-reference>]
+```
+
+Prompts with echo off. For scripts, pipe the key and pass --stdin. Or keep the key in 1Password and store only its reference, so the key never rests in config.json:
+
+```
+crow gateway machine-key set --workspace Acme --op-reference "op://Private/Crow machine key/credential"
+```
+
+There is no flag for the key itself on purpose: a key in argv is visible in shell history and to local `ps`. One key serves every workspace of the same Corveil org: repeat --workspace.
+
+| Flag | Value | Required | Description |
+| --- | --- | --- | --- |
+| `--workspace` | `<workspace>` _(repeatable)_ | no | Workspace name or UUID (repeatable) |
+| `--stdin` | — | no | Read the key from stdin instead of prompting |
+| `--op-reference` | `<op-reference>` | no | Store an op:// 1Password reference instead of the key |
 
 ---
 

@@ -10,6 +10,7 @@ import Foundation
 ///   - `jiraCredential.tokenRef` (Jira API token — `op://` ref or plaintext)
 ///   - `managerGateway.customHeaders` values (AI-gateway auth headers)
 ///   - each `workspaces[].gateway.customHeaders` value (per-workspace gateway auth)
+///   - each `workspaces[].gateway.machineKey` (the Corveil machine key, ADR 0056)
 ///   - `corveilConnection.oauth` token strings (Corveil OAuth access / refresh /
 ///     registration-access tokens — CROW-1118)
 ///   - `corveilConnection.orgKeySecrets` values (per-org `sk-citadel-…` gateway
@@ -168,12 +169,16 @@ public enum SettingsSecrets {
         return result
     }
 
-    /// Blank a gateway's header values while keeping its keys and `baseURL`.
+    /// Blank a gateway's header values and machine key while keeping its header
+    /// names and `baseURL`.
     private static func stripHeaderValues(_ gateway: WorkspaceGateway) -> WorkspaceGateway {
         WorkspaceGateway(
             baseURL: gateway.baseURL,
             customHeaders: gateway.customHeaders.mapValues { _ in "" },
             // Not a secret (CROW-1407) — kept so the browser can show it.
-            codexUpstream: gateway.codexUpstream)
+            codexUpstream: gateway.codexUpstream,
+            // The machine key (ADR 0056): blanked, so the browser can tell one
+            // is set.
+            machineKey: gateway.machineKey.map { _ in "" })
     }
 }

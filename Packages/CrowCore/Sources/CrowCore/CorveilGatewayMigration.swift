@@ -316,7 +316,7 @@ public enum CorveilGatewayMigration {
     /// does (`CorveilAPIClient.Endpoints` / `CorveilOAuthClient.Endpoints`): trim
     /// whitespace and drop a single trailing slash, so `…/example` and `…/example/`
     /// — the same host typed two ways — compare equal.
-    static func normalizedBaseURL(_ value: String) -> String {
+    public static func normalizedBaseURL(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
         return trimmed.hasSuffix("/") ? String(trimmed.dropLast()) : trimmed
     }
